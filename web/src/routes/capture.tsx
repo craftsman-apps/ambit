@@ -118,7 +118,7 @@ function WindowSummary({ w, detail }: { w: WindowView; detail?: boolean }) {
         <div className={`${notice} border-warn bg-warn-soft`} data-testid="window-not-capturing">
           <b>Not capturing</b>
           <span className="[overflow-wrap:anywhere]" data-testid="window-not-capturing-why">{w.notCapturingWhy}</span>
-          <span className="text-small">No content is stored until the window is in the gateway's filter.</span>
+          <span className="text-small">This window stores no content until it is in the gateway's filter.</span>
         </div>
       ) : <p className="text-small text-muted" data-testid="window-why">{w.stateWhy}</p>}
       {w.erased && w.erased.length > 0 && w.erased.map((e) => (

@@ -21,31 +21,35 @@ type eraseStore struct {
 	steps     map[string]uint64
 	order     []string // what happened, in order
 	never     bool     // capture was never turned on: no audit table
+	noColumn  bool     // the audit table is there, an older one without the column erase_id
 	failRows  error    // EraseSubject fails with it
+	onErase   func()   // called at the start of EraseSubject (a test does what another console does meanwhile)
 }
 
-func (e *eraseStore) Ready(context.Context) (bool, error) { return !e.never, nil }
+func (e *eraseStore) Ready(context.Context) (bool, error)       { return !e.never && !e.noColumn, nil }
+func (e *eraseStore) TableExists(context.Context) (bool, error) { return !e.never, nil }
 
-// EraseRecords reads the proofs the way the audit table does: the newest erase-started of each person, and whether an erased record is later.
+// EraseRecords reads the proofs the way the audit table does: the newest erase-started of each person, and whether an erased record with its ID
+// (or, for a record without an ID, a later one without an ID) exists.
 func (e *eraseStore) EraseRecords(context.Context) (map[string]ErasedPerson, error) {
 	out := map[string]ErasedPerson{}
-	finished := map[string]time.Time{}
 	for _, p := range e.proofs {
 		h := padHash(p.SubjectHash)
-		switch p.Action {
-		case ProofEraseStarted:
+		if p.Action == ProofEraseStarted {
 			if cur, ok := out[h]; !ok || p.Time.After(cur.At) {
-				out[h] = ErasedPerson{SubjectHash: h, Actor: p.Actor, At: p.Time}
-			}
-		case ProofErased:
-			if p.Time.After(finished[h]) {
-				finished[h] = p.Time
+				out[h] = ErasedPerson{SubjectHash: h, Actor: p.Actor, At: p.Time, EraseID: p.EraseID}
 			}
 		}
 	}
-	for h, p := range out {
-		p.Unfinished = p.At.After(finished[h]) && h != noSubjectHash
-		out[h] = p
+	for h, started := range out {
+		finished := false
+		for _, p := range e.proofs {
+			if p.Action == ProofErased && padHash(p.SubjectHash) == h && p.EraseID == started.EraseID && (started.EraseID != "" || p.Time.After(started.At)) {
+				finished = true
+			}
+		}
+		started.Unfinished = !finished && h != noSubjectHash
+		out[h] = started
 	}
 	return out, nil
 }
@@ -56,12 +60,28 @@ func (e *eraseStore) InsertProof(ctx context.Context, p CaptureProof) error {
 }
 func (e *eraseStore) EraseSubject(_ context.Context, h string) (uint64, uint64, error) {
 	e.order = append(e.order, "rows")
+	if e.onErase != nil {
+		e.onErase()
+	}
 	if e.failRows != nil {
 		return 0, 0, e.failRows
 	}
 	n := e.bySubject[h]
 	delete(e.bySubject, h)
 	return n, 0, nil
+}
+
+// EraseLate deletes the rows that "bySubject" holds for the people it is asked about, as ClickHouse does.
+func (e *eraseStore) EraseLate(_ context.Context, hashes []string) ([]LateErasure, error) {
+	e.order = append(e.order, "late")
+	var out []LateErasure
+	for _, h := range hashes {
+		if n := e.bySubject[h]; n > 0 {
+			delete(e.bySubject, h)
+			out = append(out, LateErasure{SubjectHash: h, Before: n})
+		}
+	}
+	return out, nil
 }
 func (e *eraseStore) EraseSteps(_ context.Context, email string) (uint64, error) {
 	e.order = append(e.order, "steps")
@@ -245,11 +265,11 @@ func steppingClock() func() time.Time {
 func interrupt(t *testing.T, e *CaptureErase, st *eraseStore, keys *CaptureKeys, hash string, n int) {
 	t.Helper()
 	ctx := context.Background()
-	if err := keys.MarkErasing(ctx, hash); err != nil {
+	if err := keys.MarkErasing(ctx, hash, "e1"); err != nil {
 		t.Fatal(err)
 	}
 	if n >= 2 {
-		if err := e.record(ctx, CaptureProof{Time: e.Now().UTC(), Action: ProofEraseStarted, Actor: "sec.lead@corp.example", SubjectHash: hash, Reason: "Case 4411"}); err != nil {
+		if err := e.record(ctx, CaptureProof{Time: e.Now().UTC(), Action: ProofEraseStarted, Actor: "sec.lead@corp.example", SubjectHash: hash, Reason: "Case 4411", EraseID: "e1"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -264,7 +284,7 @@ func interrupt(t *testing.T, e *CaptureErase, st *eraseStore, keys *CaptureKeys,
 		}
 	}
 	if n >= 5 {
-		if err := e.record(ctx, CaptureProof{Time: e.Now().UTC(), Action: ProofErased, Actor: "sec.lead@corp.example", SubjectHash: hash, Reason: "Case 4411", RowsBefore: 4}); err != nil {
+		if err := e.record(ctx, CaptureProof{Time: e.Now().UTC(), Action: ProofErased, Actor: "sec.lead@corp.example", SubjectHash: hash, Reason: "Case 4411", RowsBefore: 4, EraseID: "e1"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -443,8 +463,9 @@ func TestResumeEdges(t *testing.T) {
 	other, _ := keys.SubjectHash(ctx, "other@corp.example")
 	interrupt(t, e, st, keys, other, 2)
 	st.never = true
-	if n, err := e.Resume(ctx); err != nil || n != 0 || len(st.order) != 0 { // capture was never turned on: nothing to prove
-		t.Fatalf("never on: %d %v %v", n, err, st.order)
+	// No audit table (or no erase_id column yet) with a note: nothing is written, and the error makes RunResume try again when the console has made it.
+	if n, err := e.Resume(ctx); err == nil || n != 0 || len(st.order) != 0 {
+		t.Fatalf("not ready: %d %v %v", n, err, st.order)
 	}
 	st.never = false
 	st.failRows = errors.New("clickhouse is down")

@@ -91,6 +91,9 @@ func TestDeleteRowsFallsBackToDeleteWhenTheDropIsRefused(t *testing.T) {
 			if strings.Contains(q, "system.parts") {
 				return [][]driver.Value{{"p-big"}, {"p-small"}}, nil
 			}
+			if strings.Contains(q, "system.mutations") {
+				return [][]driver.Value{{uint64(0)}}, nil // no unfinished DELETE
+			}
 			return [][]driver.Value{{left}}, nil // count()
 		},
 		exec: func(q string) error {
@@ -128,6 +131,9 @@ func TestDeleteRowsReportsTheDropAndTheDeleteWhenBothFail(t *testing.T) {
 			if strings.Contains(q, "system.parts") {
 				return [][]driver.Value{{"p-big"}}, nil
 			}
+			if strings.Contains(q, "system.mutations") {
+				return [][]driver.Value{{uint64(0)}}, nil
+			}
 			return [][]driver.Value{{uint64(3)}}, nil
 		},
 		exec: func(q string) error {
@@ -142,6 +148,32 @@ func TestDeleteRowsReportsTheDropAndTheDeleteWhenBothFail(t *testing.T) {
 	err := (ClickHouseCaptureStore{DB: db}).DeleteRows(context.Background(), "cw-1")
 	if err == nil || !strings.Contains(err.Error(), "max_partition_size_to_drop") || !strings.Contains(err.Error(), "the mutation timed out") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// #913: while an unfinished DELETE of the window exists in system.mutations, no second one is submitted, and the expiry treats it as "not yet", not as a
+// failure.
+func TestDeleteRowsDoesNotSubmitASecondDeleteWhileOneRuns(t *testing.T) {
+	d := &scriptDB{
+		query: func(q string) ([][]driver.Value, error) {
+			switch {
+			case strings.Contains(q, "system.parts"):
+				return nil, nil
+			case strings.Contains(q, "system.mutations"):
+				return [][]driver.Value{{uint64(1)}}, nil // an unfinished DELETE of this window
+			}
+			return [][]driver.Value{{uint64(7)}}, nil // rows are still there
+		},
+		exec: func(string) error { return nil },
+	}
+	db := d.open()
+	defer db.Close()
+	err := (ClickHouseCaptureStore{DB: db}).DeleteRows(context.Background(), "cw-1")
+	if !errors.Is(err, ErrDeleteRunning) {
+		t.Fatalf("%v, want ErrDeleteRunning", err)
+	}
+	if strings.Contains(d.statements(), "DELETE WHERE") {
+		t.Fatalf("a second DELETE was submitted:\n%s", d.statements())
 	}
 }
 
@@ -201,5 +233,39 @@ func TestRowCostIsOneConstantOf32(t *testing.T) {
 	}
 	if q := heldSQL(); !strings.Contains(q, "sum(length(sealed)) + 32 * count()") {
 		t.Fatalf("the console counts another cost for a row: %s", q)
+	}
+}
+
+// Review: an erasure of a person does not queue a second DELETE while one of that person's rows is not done; it waits, then deletes.
+func TestEraseSubjectWaitsForARunningDeleteOfThePerson(t *testing.T) {
+	old := mutationPoll
+	mutationPoll = time.Millisecond
+	defer func() { mutationPoll = old }()
+	looks := 0
+	d := &scriptDB{
+		query: func(q string) ([][]driver.Value, error) {
+			if strings.Contains(q, "system.mutations") {
+				looks++
+				if looks < 3 {
+					return [][]driver.Value{{uint64(1)}}, nil // a DELETE of this person is not done
+				}
+				return [][]driver.Value{{uint64(0)}}, nil
+			}
+			return [][]driver.Value{{uint64(4)}}, nil
+		},
+		exec: func(string) error {
+			if looks < 3 {
+				t.Errorf("a DELETE was submitted while another one ran (after %d looks)", looks)
+			}
+			return nil
+		},
+	}
+	db := d.open()
+	defer db.Close()
+	if _, _, err := (ClickHouseCaptureStore{DB: db}).EraseSubject(context.Background(), "0102030405060708090a0b0c0d0e0f10"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(d.statements(), "DELETE WHERE subject_hash") {
+		t.Fatalf("no DELETE was submitted:\n%s", d.statements())
 	}
 }

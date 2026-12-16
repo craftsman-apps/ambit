@@ -78,6 +78,7 @@ type memAccess struct {
 	records    []CaptureAccess
 	down       bool
 	failInsert bool
+	insertErr  error // the record write fails with this error (a ClickHouse error with a code, for example)
 	views      []CaptureViewRef
 	onInsert   func(CaptureAccess) // called while the record is written (a test ends the session here)
 	ats        map[time.Time]bool  // the times that the reads gave for the retention
@@ -87,6 +88,9 @@ type memAccess struct {
 func (m *memAccess) InsertAccess(_ context.Context, a CaptureAccess) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.insertErr != nil {
+		return fmt.Errorf("write the %s record: %w", a.Action, m.insertErr)
+	}
 	if m.failInsert {
 		return errors.New("clickhouse: connection refused")
 	}

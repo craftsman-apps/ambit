@@ -201,6 +201,17 @@ func TestCaptureReceiverRender(t *testing.T) {
 	}
 
 	role := find(t, docs, "Role", "ambit-capture")
+	var named []string
+	for _, r := range get(t, role, "rules").([]any) {
+		names, _ := r.(map[string]any)["resourceNames"].([]any)
+		for _, n := range names {
+			named = append(named, n.(string))
+		}
+	}
+	// The receiver reads the window keys and the controller's list of the windows that capture (#928).
+	if strings.Join(named, ",") != "ambit-capture-pubkeys,ambit-capture-state" {
+		t.Errorf("the receiver may read the objects %v", named)
+	}
 	for _, r := range get(t, role, "rules").([]any) {
 		for _, res := range r.(map[string]any)["resources"].([]any) {
 			if res == "secrets" {

@@ -458,6 +458,8 @@ func run(ctx context.Context) error {
 				}
 			}
 			go audit.RunCapture(ctx, captureWindows, captureKeys, captureSettings.MaxBytes, callDays, 15*time.Second)
+		} else {
+			go audit.RunAuditColumn(ctx, 15*time.Second) // an audit table of an older release still gets erase_id: expiry and erasure write proofs with capture off
 		}
 	}
 	if captureSettings.Enabled { // the certificate of ambit-capture: made here, and made again 30 days before it ends
@@ -483,8 +485,19 @@ func run(ctx context.Context) error {
 		}
 		captureEmit = emit
 		go (&console.CaptureExpiry{Windows: captureWindows, Keys: captureKeys, Store: store, Emit: emit, Margin: 10 * time.Minute}).Run(ctx)
-		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
-		go captureErase.RunResume(ctx) // an erasure that the last run did not finish is finished by its hash
+		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second, Enabled: captureSettings.Enabled, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
+		firstTry := make(chan struct{})
+		go captureErase.RunResume(ctx, firstTry) // an erasure that the last run did not finish is finished by its hash
+		// For as long as the console runs: rows of erased people that ClickHouse stored after the erasure (a write that the receiver gave up on).
+		// It starts after the first attempt of the recovery (so that the recovery counts the rows of an erasure that it finishes, and the sweep does not
+		// record them as late), and apart from it: a recovery that keeps failing must not stop the sweep of the other people.
+		go func() {
+			select {
+			case <-firstTry:
+				captureErase.RunSweep(ctx, 10*time.Minute)
+			case <-ctx.Done():
+			}
+		}()
 	}
 	// Notifications (docs/notifications.md): off unless the chart sets notifications.enabled. The address comes from a Secret
 	// file; no console screen sets it. Nothing starts when it is off.

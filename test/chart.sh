@@ -555,6 +555,21 @@ for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id"):
     assert len(dels)==1 and "^[0-9a-f]{16}$" in dels[0] and "not IsString(" in dels[0], dels  # fail closed: anything but a 16-hex text is deleted' "the collector hashes the session IDs in place and fails closed"
 noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set evidence.enabled=false)
 ! grep -q 'name: ambit-access-log-base' <<<"$noev" || { echo "FAIL chart: no access-log base without evidence"; exit 1; }
+# The audit trail is on by default (0.9.0, RP1): a render with no values has ClickHouse (limit 2048Mi, a 10Gi volume), the collector
+# and the access-log base; evidence.enabled=false removes all of them and the objects that only they use.
+EVR='ambit-clickhouse|ambit-otel-collector|ambit-access-log-base'
+evnames() { uv run --no-project --with pyyaml python -c "import sys,yaml,re
+for d in yaml.safe_load_all(sys.stdin):
+    if d and re.fullmatch('$EVR', d['metadata']['name']): print(d['kind']+'/'+d['metadata']['name'])" | sort; }
+evdef=$(helm template ambit charts/ambit -n ambit-system)
+for want in StatefulSet/ambit-clickhouse Deployment/ambit-otel-collector ConfigMap/ambit-access-log-base Service/ambit-clickhouse Service/ambit-otel-collector; do
+  grep -qx "$want" <<<"$(evnames <<<"$evdef")" || { echo "FAIL chart: a render with no values must have $want (audit on by default)"; exit 1; }
+done
+out=$evdef check 'ch=one("StatefulSet","ambit-clickhouse")["spec"]
+c=ch["template"]["spec"]["containers"][0]
+assert c["resources"]["limits"]["memory"]=="2048Mi" and c["resources"]["requests"]["memory"]=="512Mi", c["resources"]
+assert ch["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"]=="10Gi", ch["volumeClaimTemplates"]' "default render: ClickHouse limit 2048Mi, volume 10Gi"
+[ -z "$(evnames <<<"$(helm template ambit charts/ambit -n ambit-system --set evidence.enabled=false)")" ] || { echo "FAIL chart: evidence.enabled=false must remove ClickHouse, the collector and the access-log base"; exit 1; }
 # Without evidence the gateway's pod log must still not hold the raw MCP session ID: a small policy replaces it by the hash. With
 # evidence, ambit-access-log (the controller's) does it, and agentgateway uses only one access-log policy per Gateway.
 sl() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml "$@"; }

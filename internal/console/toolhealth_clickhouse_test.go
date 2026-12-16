@@ -357,7 +357,7 @@ func TestCardsCountPeopleByOneRule(t *testing.T) {
 	insertLog(t, a, at.Add(time.Second), gwMCP("crm", "t-erased", "tools/call", "stays@example.com", "403", rec{"ambit.refusal": "no-rule"}))
 	insertLog(t, a, at.Add(2*time.Second), gwMCP("crm", "t-erased", "tools/call", "", "502", rec{"error": "upstream failed", "ambit.agent": "grok-bot", "jwt.sub": "sub-gone"}))
 	insertLog(t, a, at.Add(3*time.Second), gwMCP("crm", "t-erased", "tools/call", "", "403", rec{"ambit.refusal": "no-rule", "ambit.agent": "grok-bot", "jwt.sub": "sub-gone"}))
-	if n, err := (ClickHouseCaptureStore{DB: a.DB}).EraseSteps(ctx, "gone@example.com"); err != nil || n != 4 {
+	if n, _, err := (ClickHouseCaptureStore{DB: a.DB}).EraseSteps(ctx, "gone@example.com"); err != nil || n != 4 {
 		t.Fatalf("EraseSteps: %d rows (%v), want 4 (email and subject-only rows)", n, err)
 	}
 	for _, stmt := range []string{

@@ -17,13 +17,15 @@ import (
 // eraseStore adds what an erasure needs to memStore: rows by subject hash and Sessions rows by email.
 type eraseStore struct {
 	*memStore
-	bySubject map[string]uint64
-	steps     map[string]uint64
-	order     []string // what happened, in order
-	never     bool     // capture was never turned on: no audit table
-	noColumn  bool     // the audit table is there, an older one without the column erase_id
-	failRows  error    // EraseSubject fails with it
-	onErase   func()   // called at the start of EraseSubject (a test does what another console does meanwhile)
+	bySubject                    map[string]uint64
+	steps                        map[string]uint64
+	stepsSubjects                map[string][]ErasedSubject
+	tombstonePairs, tombstoneAny []string
+	order                        []string // what happened, in order
+	never                        bool     // capture was never turned on: no audit table
+	noColumn                     bool     // the audit table is there, an older one without the column erase_id
+	failRows                     error    // EraseSubject fails with it
+	onErase                      func()   // called at the start of EraseSubject (a test does what another console does meanwhile)
 }
 
 func (e *eraseStore) Ready(context.Context) (bool, error)       { return !e.never && !e.noColumn, nil }
@@ -83,11 +85,17 @@ func (e *eraseStore) EraseLate(_ context.Context, hashes []string) ([]LateErasur
 	}
 	return out, nil
 }
-func (e *eraseStore) EraseSteps(_ context.Context, email string) (uint64, error) {
+func (e *eraseStore) EraseSteps(_ context.Context, email string) (uint64, []ErasedSubject, error) {
 	e.order = append(e.order, "steps")
 	n := e.steps[email]
 	delete(e.steps, email)
-	return n, nil
+	return n, e.stepsSubjects[email], nil
+}
+func (e *eraseStore) AddSubjectTombstones(_ context.Context, pairHashes, anyHashes []string) error {
+	e.order = append(e.order, "tombstones")
+	e.tombstonePairs = append(e.tombstonePairs, pairHashes...)
+	e.tombstoneAny = append(e.tombstoneAny, anyHashes...)
+	return nil
 }
 
 func eraseFixture(t *testing.T) (*CaptureErase, *eraseStore, *CaptureKeys, *[]*logspb.LogRecord) {
@@ -236,7 +244,8 @@ func TestEraseRefusesAReasonThatNamesThePerson(t *testing.T) {
 	}
 }
 
-// Capture was never used (no salt): the Sessions rows are still deleted, and no marker is written.
+// Capture was never used (no salt and no ConfigMap): an erasure makes the salt, writes the erased mark and deletes the
+// Sessions rows, so nothing of the person can be restored later.
 func TestEraseWithoutCaptureStillErasesTheSessions(t *testing.T) {
 	keys, kube := newKeys() // no Provision: no ConfigMap
 	st := &eraseStore{memStore: &memStore{rows: map[string]uint64{}}, bySubject: map[string]uint64{}, steps: map[string]uint64{"dev.042@corp.example": 3}}
@@ -245,11 +254,18 @@ func TestEraseWithoutCaptureStillErasesTheSessions(t *testing.T) {
 	if err != nil || res.SessionRows != 3 || res.CaptureRows != 0 {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if strings.Join(st.order, ",") != "proof:erase-started,steps,proof:erased" {
+	if strings.Join(st.order, ",") != "proof:erase-started,rows,steps,proof:erased" {
 		t.Fatalf("%v", st.order)
 	}
-	if _, err := kube.CoreV1().ConfigMaps(testNS).Get(context.Background(), capture.PubKeysConfigMap, metav1.GetOptions{}); err == nil {
-		t.Fatal("a marker was written for a person that capture never saw")
+	cm, err := kube.CoreV1().ConfigMaps(testNS).Get(context.Background(), capture.PubKeysConfigMap, metav1.GetOptions{})
+	if err != nil || cm.Data["salt"] == "" {
+		t.Fatalf("no install salt was made: %v %v", cm, err)
+	}
+	hash, _ := keys.SubjectHash(context.Background(), "dev.042@corp.example")
+	reader := &capture.ConfigMapKeys{Client: kube, Namespace: testNS}
+	reader.Load(canceled())
+	if !reader.Erased(hash) {
+		t.Fatal("the erased mark was not written")
 	}
 }
 

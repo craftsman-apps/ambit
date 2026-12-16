@@ -581,7 +581,7 @@ func TestStepsSubjectFillCost(t *testing.T) {
 	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE subject = '' WHERE 1 SETTINGS mutations_sync = 2"); err != nil {
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE subject = '', issuer = '' WHERE 1 SETTINGS mutations_sync = 2"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
@@ -596,12 +596,12 @@ func TestStepsSubjectFillCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	took := time.Since(start)
-	var filled uint64
-	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(subject != '') FROM "+stepsTable).Scan(&filled); err != nil {
+	var filled, withIssuer uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(subject != ''), countIf(issuer != '') FROM "+stepsTable).Scan(&filled, &withIssuer); err != nil {
 		t.Fatal(err)
 	}
 	perMillion := time.Duration(float64(took) / float64(max(total, 1)) * 1e6)
-	t.Logf("RESULT subject fill: %d rows (%d with a subject) in %v: %v for 1 million rows; 30 days of 1 million calls: %v", total, filled, took.Round(time.Second), perMillion.Round(time.Second), (30 * perMillion).Round(time.Second))
+	t.Logf("RESULT subject fill: %d rows (%d with a subject, %d with an issuer) in %v: %v for 1 million rows; 30 days of 1 million calls: %v", total, filled, withIssuer, took.Round(time.Second), perMillion.Round(time.Second), (30 * perMillion).Round(time.Second))
 }
 
 // TestMostRefusedQueryCost measures the Most refused card (package P4) on the database that TestSessionsQueryCost seeded

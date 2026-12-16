@@ -411,6 +411,7 @@ func run(ctx context.Context) error {
 			Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE"), Password: pw, TLS: tlsc})
 		audit.AgentOwners = keySvc.AgentOwners
 		audit.KeyAgents = keySvc.AgentKeyPrefixes
+		audit.CaptureKeys = captureKeys
 		audit.Prices = func(ctx context.Context) map[string]v1.ModelPrice { // by the model name clients send
 			var l v1.ModelList
 			if objects.List(ctx, &l, client.InNamespace(ns)) != nil {
@@ -451,6 +452,9 @@ func run(ctx context.Context) error {
 		audit.LogsRetentionOff = keepAll
 		days = min(days, console.MaxRetentionDays)
 		go audit.RunSummaries(ctx, days, callDays, 15*time.Second) // retries until the collector has created otel_logs
+		keySvc.SetOnLeader(func(lead context.Context) {            // the steps copies/fills and only the leader runs them
+			audit.RunStepsBackfill(lead, callDays, 15*time.Second)
+		})
 		if captureSettings.Enabled {
 			if !external {
 				if err := console.EnsureCaptureClickHousePassword(ctx, kube, ns); err != nil {

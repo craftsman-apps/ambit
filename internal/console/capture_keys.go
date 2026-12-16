@@ -117,18 +117,63 @@ func (k *CaptureKeys) Destroy(ctx context.Context, window string) error {
 // ErrCaptureNoSalt: capture has never made a key, so no person was ever stored (the install salt is made with the first key).
 var ErrCaptureNoSalt = errors.New("capture has no install salt yet: nothing was ever captured")
 
-// SubjectHash is the hash the receiver stores for a person (their lower-case email), with the install salt.
-func (k *CaptureKeys) SubjectHash(ctx context.Context, email string) (string, error) {
+// decodeSalt reads the install salt of the capture ConfigMap (nil when there is none or it is too short).
+func decodeSalt(d map[string]string) []byte {
+	salt, err := base64.StdEncoding.DecodeString(d["salt"])
+	if err != nil || len(salt) < 16 {
+		return nil
+	}
+	return salt
+}
+
+// Salt reads the install salt of capture (without changing anything); ErrCaptureNoSalt when it does not exist yet.
+func (k *CaptureKeys) Salt(ctx context.Context) ([]byte, error) {
 	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return "", ErrCaptureNoSalt
+		return nil, ErrCaptureNoSalt
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	salt, err := base64.StdEncoding.DecodeString(cm.Data["salt"])
-	if err != nil || len(salt) < 16 {
-		return "", ErrCaptureNoSalt
+	salt := decodeSalt(cm.Data)
+	if salt == nil {
+		return nil, ErrCaptureNoSalt
+	}
+	return salt, nil
+}
+
+// EnsureSalt reads the install salt, or makes and stores one when capture has none yet (an erasure makes one, so every
+// erasure leaves an erased mark even when no capture window was ever opened). It does not make a window key.
+func (k *CaptureKeys) EnsureSalt(ctx context.Context) ([]byte, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if salt, err := k.Salt(ctx); err == nil {
+		return salt, nil
+	} else if !errors.Is(err, ErrCaptureNoSalt) {
+		return nil, err
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, err
+	}
+	b64 := base64.StdEncoding.EncodeToString(raw)
+	if err := k.editPubKeys(ctx, func(d map[string]string) bool {
+		if decodeSalt(d) != nil {
+			return false
+		}
+		d["salt"] = b64
+		return true
+	}); err != nil {
+		return nil, fmt.Errorf("make the capture install salt: %w", err)
+	}
+	return k.Salt(ctx)
+}
+
+// SubjectHash is the hash the receiver stores for a person (their lower-case email), with the install salt.
+func (k *CaptureKeys) SubjectHash(ctx context.Context, email string) (string, error) {
+	salt, err := k.Salt(ctx)
+	if err != nil {
+		return "", err
 	}
 	return capture.SubjectHash(salt, strings.ToLower(strings.TrimSpace(email))), nil
 }

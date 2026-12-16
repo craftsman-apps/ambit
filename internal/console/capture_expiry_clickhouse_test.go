@@ -107,7 +107,7 @@ func TestCaptureEraseOnClickHouse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, err := s.EraseSteps(ctx, "alice@corp.example"); err != nil || n != 0 { // no Sessions table yet
+	if n, _, err := s.EraseSteps(ctx, "alice@corp.example"); err != nil || n != 0 { // no Sessions table yet
 		t.Fatalf("%d %v", n, err)
 	}
 	before, after, err := s.EraseSubject(ctx, alice)
@@ -162,7 +162,7 @@ func TestCaptureEraseOnClickHouse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	n, err := s.EraseSteps(ctx, "alice@corp.example")
+	n, _, err := s.EraseSteps(ctx, "alice@corp.example")
 	if err != nil || n != 3 {
 		t.Fatalf("%d %v", n, err)
 	}
@@ -377,7 +377,7 @@ func TestCaptureEraseStepsDeletesBySubject(t *testing.T) {
 		}
 	}
 	s := ClickHouseCaptureStore{DB: a.DB}
-	n, err := s.EraseSteps(ctx, "alice@corp.example")
+	n, _, err := s.EraseSteps(ctx, "alice@corp.example")
 	if err != nil || n != 4 {
 		t.Fatalf("EraseSteps: %d rows (%v), want 4", n, err)
 	}
@@ -401,7 +401,7 @@ func TestCaptureEraseStepsDeletesBySubject(t *testing.T) {
 		t.Errorf("rows left: %q, want %q", left, wantRows)
 	}
 	// An older Sessions table without the subject column cannot be deleted by subject, but the deletion by email still works.
-	oldDDL := strings.Replace(stepsDDL(30, "2026-12-01 00:00:00")[0], ", subject String", "", 1)
+	oldDDL := strings.Replace(stepsDDL(30, "2026-12-01 00:00:00")[0], ", subject String, issuer String", "", 1)
 	if _, err := a.DB.ExecContext(ctx, "DROP TABLE "+stepsTable+" SYNC"); err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestCaptureEraseStepsDeletesBySubject(t *testing.T) {
 	if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+stepsTable+" (ts, email, actor, call_id) VALUES (?, 'alice@corp.example', 'alice@corp.example', 'c')", ts); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.EraseSteps(ctx, "alice@corp.example"); err != nil || n != 1 {
+	if n, _, err := s.EraseSteps(ctx, "alice@corp.example"); err != nil || n != 1 {
 		t.Fatalf("old table EraseSteps: %d rows (%v), want 1", n, err)
 	}
 }

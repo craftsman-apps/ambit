@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -120,5 +122,26 @@ func TestMissingURL(t *testing.T) {
 	ee, ok := err.(*exec.ExitError)
 	if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "-url is required") {
 		t.Fatalf("want exit code 2 and a message about -url, got %v: %s", err, out)
+	}
+}
+
+// The -stats-file document: totals over the cohorts, status counts with the codes as text (0 = no HTTP answer) and
+// the merged percentiles.
+func TestStatsDocument(t *testing.T) {
+	doc := statsOf([]int{3, 2}, []int{2, 1}, []int{1, 1}, [][]float64{{10, 20, 30}, {40, 50}}, map[int]int{200: 3, 502: 1, 0: 1})
+	want := statsDoc{Offered: 5, Completed: 3, Errors: 2, P50MS: 30, P95MS: 50, P99MS: 50,
+		Statuses: map[string]int{"200": 3, "502": 1, "0": 1}}
+	if !reflect.DeepEqual(doc, want) {
+		t.Fatalf("got %+v, want %+v", doc, want)
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(b); !strings.Contains(s, `"statuses":{"0":1,"200":3,"502":1}`) {
+		t.Fatalf("statuses not written as sorted text keys: %s", s)
+	}
+	if empty := statsOf([]int{0}, []int{0}, []int{0}, [][]float64{nil}, map[int]int{}); empty.P99MS != 0 || len(empty.Statuses) != 0 {
+		t.Fatalf("empty run: %+v", empty)
 	}
 }

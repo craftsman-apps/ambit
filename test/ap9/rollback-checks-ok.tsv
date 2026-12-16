@@ -1,0 +1,12 @@
+before_upgrade	model_call	true	HTTP 200 mock/echo
+before_upgrade	mcp_tool_call	true	crm_get_rows masked
+before_upgrade	approved_tools_unchanged	true	2 tools pinned
+before_upgrade	audit_records_arrive	true	1 record stored
+after_upgrade	model_call	true	HTTP 200 mock/echo
+after_upgrade	mcp_tool_call	true	crm_get_rows masked
+after_upgrade	approved_tools_unchanged	true	2 tools pinned
+after_upgrade	audit_records_arrive	true	1 record stored
+after_rollback	model_call	true	HTTP 200 mock/echo
+after_rollback	mcp_tool_call	true	crm_get_rows masked
+after_rollback	approved_tools_unchanged	true	2 tools pinned
+after_rollback	audit_records_arrive	true	1 record stored

@@ -1,0 +1,11 @@
+{
+  "rollback": {
+    "order": [
+      "ambit",
+      "ambit-crds"
+    ],
+    "ambit_revision": 1,
+    "crds_revision": 1,
+    "crd_changes_detected": false
+  }
+}

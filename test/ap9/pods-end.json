@@ -1,0 +1,202 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "name": "ambit-agentgateway-a",
+        "labels": {
+          "gateway.networking.k8s.io/gateway-name": "ambit"
+        },
+        "uid": "u1"
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "c",
+            "resources": {
+              "limits": {
+                "memory": "512Mi"
+              }
+            }
+          }
+        ]
+      },
+      "status": {
+        "containerStatuses": [
+          {
+            "restartCount": 0
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "ambit-guard-a",
+        "labels": {
+          "app.kubernetes.io/name": "ambit-guard"
+        },
+        "uid": "u1"
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "c",
+            "resources": {
+              "limits": {
+                "memory": "256Mi"
+              }
+            }
+          }
+        ]
+      },
+      "status": {
+        "containerStatuses": [
+          {
+            "restartCount": 1,
+            "lastState": {
+              "terminated": {
+                "reason": "OOMKilled",
+                "finishedAt": "2026-12-16T00:00:05Z"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "ambit-otel-collector-a",
+        "labels": {
+          "app.kubernetes.io/name": "ambit-otel-collector"
+        },
+        "uid": "u1"
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "c",
+            "resources": {
+              "limits": {
+                "memory": "256Mi"
+              }
+            }
+          }
+        ]
+      },
+      "status": {
+        "containerStatuses": [
+          {
+            "restartCount": 0
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "ambit-clickhouse-0",
+        "labels": {
+          "app.kubernetes.io/name": "ambit-clickhouse"
+        },
+        "uid": "u1"
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "c",
+            "resources": {
+              "limits": {
+                "memory": "2048Mi"
+              }
+            }
+          }
+        ]
+      },
+      "status": {
+        "containerStatuses": [
+          {
+            "restartCount": 0
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "ambit-console-a",
+        "labels": {
+          "app.kubernetes.io/name": "ambit-console"
+        },
+        "uid": "u1"
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "c",
+            "resources": {
+              "limits": {
+                "memory": "128Mi"
+              }
+            }
+          }
+        ]
+      },
+      "status": {
+        "containerStatuses": [
+          {
+            "restartCount": 0
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "ambit-controller-a",
+        "labels": {
+          "app.kubernetes.io/name": "ambit-controller"
+        },
+        "uid": "u1"
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "c",
+            "resources": {
+              "limits": {
+                "memory": "128Mi"
+              }
+            }
+          }
+        ]
+      },
+      "status": {
+        "containerStatuses": [
+          {
+            "restartCount": 0
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "mock-llm-a",
+        "labels": {
+          "app": "mock-llm"
+        },
+        "uid": "u1"
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "c",
+            "resources": {}
+          }
+        ]
+      },
+      "status": {
+        "containerStatuses": [
+          {
+            "restartCount": 0
+          }
+        ]
+      }
+    }
+  ]
+}

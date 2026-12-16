@@ -1,0 +1,4 @@
+before_upgrade	model_call	true	HTTP 200 mock/echo
+after_upgrade	model_call	true	HTTP 200 mock/echo
+after_rollback	model_call	true	HTTP 200 mock/echo
+after_rollback	approved_tools_unchanged	false	tools changed: 2 -> 0

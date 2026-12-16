@@ -35,6 +35,38 @@ func percentiles(d []float64) map[int]float64 {
 // bodyFor alternates the request bodies (request i uses body i mod n): with two, half the load is each cohort.
 func bodyFor(i int, bodies [][]byte) []byte { return bodies[i%len(bodies)] }
 
+// statsDoc is the JSON document of -stats-file: the totals of all cohorts, the status counts of the measured
+// requests (status "0" is a transport error or a timeout with no HTTP answer) and the merged percentiles.
+// statuses holds every answer of a measured request; completed counts HTTP 200 answers read whole. A status 200
+// whose body was cut short is counted in statuses as 200 and in errors, not in completed.
+type statsDoc struct {
+	Offered   int            `json:"offered"`
+	Completed int            `json:"completed"`
+	Errors    int            `json:"errors"`
+	P50MS     float64        `json:"p50_ms"`
+	P95MS     float64        `json:"p95_ms"`
+	P99MS     float64        `json:"p99_ms"`
+	Statuses  map[string]int `json:"statuses"`
+}
+
+// statsOf makes the -stats-file document from per-cohort counts, latencies and status counts.
+func statsOf(offered, completed, errs []int, lat [][]float64, statuses map[int]int) statsDoc {
+	doc := statsDoc{Statuses: map[string]int{}}
+	var all []float64
+	for c := range offered {
+		doc.Offered += offered[c]
+		doc.Completed += completed[c]
+		doc.Errors += errs[c]
+		all = append(all, lat[c]...)
+	}
+	p := percentiles(all)
+	doc.P50MS, doc.P95MS, doc.P99MS = p[50], p[95], p[99]
+	for code, n := range statuses {
+		doc.Statuses[fmt.Sprintf("%d", code)] = n
+	}
+	return doc
+}
+
 // answerLine is one JSON line for -answers-file: the status, and the model and content of a non-streamed answer
 // (the mock echoes the routing headers in its content).
 func answerLine(status int, body []byte) string {
@@ -137,6 +169,8 @@ func main() {
 	bodyFile := flag.String("body-file", "", "file with the JSON request body")
 	bodyFile2 := flag.String("body-file2", "", "optional second body: requests alternate, and each cohort gets its own percentiles")
 	answersFile := flag.String("answers-file", "", "optional: one JSON line per measured request (status, model, content)")
+	statsFile := flag.String("stats-file", "", "optional: write a JSON document of the totals, status counts and percentiles")
+	timeout := flag.Duration("timeout", 0, "per-request timeout; 0 waits without a limit (as before)")
 	var extra headers
 	flag.Var(&extra, "header", "extra request header, Name: value (repeatable)")
 	flag.Parse()
@@ -166,9 +200,14 @@ func main() {
 		defer f.Close()
 		answers = f
 	}
+	client := http.DefaultClient
+	if *timeout > 0 {
+		client = &http.Client{Timeout: *timeout}
+	}
 	var mu sync.Mutex
 	lat := make([][]float64, len(bodies))
 	offered, completed, errs := make([]int, len(bodies)), make([]int, len(bodies)), make([]int, len(bodies))
+	statuses := map[int]int{}
 	causes := map[string]int{}
 	var wg sync.WaitGroup
 	start := time.Now()
@@ -199,7 +238,7 @@ func main() {
 			for _, h := range extra {
 				req.Header.Set(h[0], h[1])
 			}
-			resp, err := http.DefaultClient.Do(req)
+			resp, err := client.Do(req)
 			ok := err == nil && resp.StatusCode == 200
 			var ms float64
 			var rest []byte
@@ -226,6 +265,7 @@ func main() {
 			if !measured {
 				return
 			}
+			statuses[status]++
 			if answers != nil {
 				fmt.Fprintln(answers, answerLine(status, rest))
 			}
@@ -253,5 +293,17 @@ func main() {
 			prefix = fmt.Sprintf("cohort%d ", c+1)
 		}
 		fmt.Printf("%sp50=%.1fms p95=%.1fms p99=%.1fms offered=%d completed=%d errors=%d\n", prefix, p[50], p[95], p[99], offered[c], completed[c], errs[c])
+	}
+	if *statsFile != "" {
+		doc := statsOf(offered, completed, errs, lat, statuses)
+		b, err := json.Marshal(doc)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if err := os.WriteFile(*statsFile, append(b, '\n'), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 	}
 }

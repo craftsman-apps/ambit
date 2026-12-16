@@ -451,8 +451,9 @@ assert not any(e["name"].startswith("AMBIT_EXPORT") for e in dep["containers"][0
 ON=(--set evidence.export.otlp.enabled=true --set evidence.export.otlp.endpoint=siem.example.com:4317 --set evidence.export.otlp.headers[0].name=Authorization --set evidence.export.otlp.headers[0].secret=siem-token --set evidence.export.otlp.headers[0].key=header --set evidence.export.otlp.tls.caSecret=siem-ca)
 on=$(ex "${ON[@]}")
 exq 'p=c["service"]["pipelines"]
-assert p["logs"]["exporters"]==["clickhouse","forward/export","count/export"] and p["logs"]["processors"]==["memory_limiter","transform/session","batch"], p["logs"]
-assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","batch/export","groupbyattrs/export"],"exporters":["otlp/export"]}, p["logs/export"]
+assert p["logs"]["exporters"]==["clickhouse","forward/export"] and p["logs"]["processors"]==["memory_limiter","transform/session","batch"], p["logs"]
+assert p["logs/export-clean"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/nonfinite"],"exporters":["forward/export-clean","count/export"]}, p["logs/export-clean"]
+assert p["logs/export"]=={"receivers":["forward/export-clean"],"processors":["transform/export","batch/export","groupbyattrs/export"],"exporters":["otlp/export"]}, p["logs/export"]
 e=c["exporters"]["otlp/export"]
 assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and e["sending_queue"]["queue_size"]==8388608 and e["sending_queue"]["block_on_overflow"] is False, e
 assert e["headers"]=={"Authorization":"${env:AMBIT_EXPORT_HEADER_0}"}, e
@@ -538,7 +539,7 @@ pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; asse
 assert [i["ports"] for i in one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133},{"port":8889}]]
 assert {"name":"export-metrics","containerPort":8889} in dep["containers"][0]["ports"], dep["containers"][0]["ports"]
 p=c["service"]["pipelines"]; assert p["metrics/export"]=={"receivers":["count/export"],"processors":["delta_to_cumulative"],"exporters":["prometheus/export"]}, p
-assert c["exporters"]["prometheus/export"]["endpoint"]=="0.0.0.0:8889" and "count/export" in p["logs"]["exporters"], c["exporters"]["prometheus/export"]' "$(ex "${ON[@]}" --set alerts.enabled=true)" "with the export: the export alert, the second metrics endpoint, port 8889 and the count pipeline"
+assert c["exporters"]["prometheus/export"]["endpoint"]=="0.0.0.0:8889" and "count/export" in p["logs/export-clean"]["exporters"], c["exporters"]["prometheus/export"]' "$(ex "${ON[@]}" --set alerts.enabled=true)" "with the export: the export alert, the second metrics endpoint, port 8889 and the count pipeline"
 # TLS on, no CA Secret: the CA of the collector image is used (no init container, no CA volume, one --config)
 exq 'assert c["exporters"]["otlp/export"]["tls"]=={"insecure":False}, c["exporters"]["otlp/export"]
 assert all(not v["name"].startswith("export-ca") for v in dep["volumes"]) and all(not m["name"].startswith("export-ca") for m in dep["containers"][0]["volumeMounts"])
@@ -550,6 +551,7 @@ assert c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"
 # #778 and #779: the export statements clear the top-level fields that can hold text, and keep only scalar values under an allowed name
 exq 'g=c["processors"]["transform/export"]["log_statements"]
 res,sc,lg=[x["statements"] for x in g]
+ss_=c["processors"]["transform/session"]["log_statements"][0]["statements"]
 for want in ("set(resource.schema_url, \"\")","set(resource.dropped_attributes_count, 0)"): assert want in res, res
 for want in ("set(scope.name, \"\")","set(scope.version, \"\")","set(scope.schema_url, \"\")","set(scope.dropped_attributes_count, 0)"): assert want in sc, sc
 for want in ("set(log.severity_text, \"\")","set(log.event_name, \"\")","set(log.dropped_attributes_count, 0)","set(log.body, \"\")"): assert want in lg, lg
@@ -557,32 +559,40 @@ import json,re
 l=yaml.safe_load(open("charts/ambit/files/otel-export-fields.yaml"))
 assert l["lists"]==["jwt.groups","ambit.promptGuard"] and set(l["lists"])<=set(l["attributes"]), l["lists"]
 assert not any("IsMap" in x for x in lg), "IsMap alone is replaced by the scalar check"
-assert any(x.startswith("delete_matching_keys(log.attributes") and "Len(ParseJSON(" in x for x in lg), "a name listed twice: the attributes of the record are checked"
-assert any(x.startswith("delete_matching_keys(resource.attributes") and "Len(ParseJSON(" in x for x in res), "a name listed twice: the attributes of the resource are checked"
+# #1034: a name listed twice and a number that is not finite are handled by transform/nonfinite (the pipeline before), without writing the attributes as JSON
+ng=c["processors"]["transform/nonfinite"]["log_statements"]
+assert [x.get("error_mode") for x in ng]==[None,"silent",None,None,"silent",None,None], [(x["context"],x.get("error_mode")) for x in ng]
+assert not any("ParseJSON(String(log.attributes))" in x or "ParseJSON(String(resource.attributes))" in x for x in lg+res+ss_+ng[0]["statements"]+ng[3]["statements"]), "no statement parses the whole attribute map from JSON text"
+assert ng[0]["statements"][1:4]==["merge_maps(resource.cache, resource.attributes, \"upsert\")","delete_matching_keys(resource.attributes, \".*\") where Len(resource.attributes) != Len(resource.cache)","delete_matching_keys(resource.cache, \".*\")"], ng[0]
+assert ng[3]["statements"][1:4]==["merge_maps(log.cache, log.attributes, \"upsert\")","delete_matching_keys(log.attributes, \".*\") where Len(log.attributes) != Len(log.cache)","delete_matching_keys(log.cache, \".*\")"], ng[3]
+assert "delete_key(resource.attributes, \"ambit.export.nonfinite\") where Len(String(resource.attributes)) >= 0" in ng[1]["statements"] and "delete_key(log.attributes, \"ambit.export.nonfinite\") where Len(String(log.attributes)) >= 0" in ng[4]["statements"], ng
+for k in l["lists"]:
+    assert "set(log.attributes[\"ambit.export.nonfinite.%s\"], true) where IsList(log.attributes[\"%s\"])"%(k,k) in ng[3]["statements"], k
+    assert "delete_key(log.attributes, \"ambit.export.nonfinite.%s\") where Len(String(log.attributes[\"%s\"])) >= 0"%(k,k) in ng[4]["statements"], k
+    assert "delete_key(log.attributes, \"%s\") where log.attributes[\"ambit.export.nonfinite.%s\"] != nil"%(k,k) in ng[5]["statements"], k
 for k in l["attributes"]:
     st=[x for x in lg if x.startswith("delete_key(log.attributes, \"%s\") where not ("%k)]
     assert len(st)==1, (k, st)
     for t in ("IsString","IsBool","IsInt","IsDouble"): assert t in st[0], (k, st[0])
     assert ("IsList" in st[0]) == (k in l["lists"]), (k, st[0])
     assert ("Len(String(" in st[0]) == (k in l["lists"]), (k, st[0])  # a list is limited in length (8192 characters as text)
-    # #884: a number that is not finite is removed before the check for a name that is listed twice, for every name
-    nf=[i for i,x in enumerate(lg) if x.startswith("delete_key(log.attributes, \"%s\") where IsDouble("%k) and "!=" in x]
-    dup=[i for i,x in enumerate(lg) if x.startswith("delete_matching_keys(log.attributes") and "Len(ParseJSON(" in x]
-    assert len(nf)==1 and len(dup)==1 and nf[0]<dup[0], (k, nf, dup)
+    # #884, #1034: a number that is not finite is removed for every name (by transform/nonfinite, not by transform/export)
+    assert len([x for x in ng[5]["statements"] if x.startswith("delete_key(log.attributes, \"%s\") where IsDouble("%k) and "!=" in x])==1, k
+    assert not [x for x in lg if x.startswith("delete_key(log.attributes, \"%s\") where IsDouble("%k)], k
 for k in ["service.name","service.namespace"]:
     st=[x for x in res if x.startswith("delete_key(resource.attributes, \"%s\") where not ("%k)]
     assert len(st)==1 and all(t in st[0] for t in ("IsString","IsBool","IsInt","IsDouble")), (k, st)
-    nf=[i for i,x in enumerate(res) if x.startswith("delete_key(resource.attributes, \"%s\") where IsDouble("%k)]
-    dup=[i for i,x in enumerate(res) if x.startswith("delete_matching_keys(resource.attributes") and "Len(ParseJSON(" in x]
-    assert len(nf)==1 and len(dup)==1 and nf[0]<dup[0], (k, nf, dup)
+    assert len([x for x in ng[2]["statements"] if x.startswith("delete_key(resource.attributes, \"%s\") where IsDouble("%k)])==1 and not [x for x in res if "IsDouble(" in x and "where IsDouble(" in x], k
 # #884: the trace ID, the span ID and the flags are cleared; strings are cut; key_strindex is dropped by a copy of the maps
 for want in ("set(log.trace_id, TraceID(0x00000000000000000000000000000000))","set(log.span_id, SpanID(0x0000000000000000))","set(log.flags, 0)","truncate_all(log.attributes, 256)",
              "merge_maps(log.cache, log.attributes, \"upsert\")","merge_maps(log.attributes, log.cache, \"upsert\")"): assert want in lg, (want, lg)
 for want in ("truncate_all(resource.attributes, 256)","merge_maps(resource.attributes, resource.cache, \"upsert\")"): assert want in res, (want, res)
-# the count connector has one condition for each name that is sent
-cc=c["connectors"]["count/export"]["logs"]["ambit.export.nonfinite_records"]["conditions"]; assert len(cc)==len(l["attributes"])+len(l["resource"]), len(cc)
-# the session processor: the guard for a name that is listed twice comes first
-ss=c["processors"]["transform/session"]["log_statements"][0]["statements"]; assert ss[0].startswith("delete_matching_keys(log.attributes") and "Len(ParseJSON(" in ss[0], ss[0]' "$on" "the export statements clear the top-level fields that can hold text and keep only scalars (a list of strings for the list fields)"
+# the count connector counts the records that transform/nonfinite marked (a number that is not finite at any depth, in the record or its resource)
+cc=c["connectors"]["count/export"]["logs"]["ambit.export.nonfinite_records"]["conditions"]; assert cc==["log.attributes[\"ambit.export.nonfinite\"] != nil"], cc
+# the mark is removed from the resource again (the count connector copies the resource into its metric)
+assert ng[6]["statements"]==["delete_key(resource.attributes, \"ambit.export.nonfinite\")"], ng[6]
+# the session processor: the guard for a name that is listed twice comes first, and does not write the attributes as JSON (#1034)
+assert ss_[:3]==["merge_maps(log.cache, log.attributes, \"upsert\")",ss_[1],"delete_matching_keys(log.cache, \".*\")"] and ss_[1].startswith("delete_matching_keys(log.attributes") and ss_[1].endswith("where Len(log.attributes) != Len(log.cache)"), ss_[:3]' "$on" "the export statements clear the top-level fields that can hold text and keep only scalars (a list of strings for the list fields)"
 ! ex --set evidence.export.otlp.enabled=true >/dev/null 2>&1 || { echo "FAIL chart: the export needs an endpoint"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=false "${ON[@]}" >/dev/null 2>&1 || { echo "FAIL chart: the export needs evidence.enabled"; exit 1; }
 # Audit-only mode (#81): one value, refused unless enforce or audit, and audit only with the audit store.
@@ -621,9 +631,12 @@ assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"nam
 check_qs 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector")["data"]["config.yaml"])
 assert c["service"]["pipelines"]["logs"]["processors"]==["memory_limiter","transform/session","batch"], c["service"]["pipelines"]
 t=c["processors"]["transform/session"]; st=t["log_statements"][0]["statements"]
-assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==8, t
-# #884: a name that is listed twice: the first statement removes every entry of the four session names (delete_key removes only the first)
-assert st[0].startswith("delete_matching_keys(log.attributes, \"^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$\") where Len(log.attributes) != Len(ParseJSON(String(log.attributes)))"), st[0]
+assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==10, t
+# #884, #1034: a name that is listed twice: the first statements remove every entry of the four session names (delete_key removes only the first); the check merges the
+# attributes into the cache and compares the counts, it does not write them as JSON (a number that is not finite cannot be written)
+assert st[0]=="merge_maps(log.cache, log.attributes, \"upsert\")" and st[2]=="delete_matching_keys(log.cache, \".*\")", st[:3]
+assert st[1]=="delete_matching_keys(log.attributes, \"^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$\") where Len(log.attributes) != Len(log.cache)", st[1]
+assert not any("ParseJSON(" in x for x in st), st
 assert "delete_key(log.attributes, \"agentgateway.session\")" in st, st  # always deleted, never kept as a hash
 for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id"):
     sets=[x for x in st if x.startswith("set(") and f"\"{k}\"" in x]; dels=[x for x in st if x.startswith("delete_key(") and f"\"{k}\"" in x]

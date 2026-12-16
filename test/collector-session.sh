@@ -45,9 +45,12 @@ UUID = "7f1c2b3a-1111-4222-8333-444455556666"
 LONG = "x" * 1_000_000
 hh = lambda s: hashlib.sha256(s.encode()).hexdigest()[:16]
 HASH_C, HASH_M = hh(UUID), hh("mcp-session-AbC-123")
+NAN, INF = float("nan"), float("inf")
 def v(x):
     if isinstance(x, bool): return {"boolValue": x}
     if isinstance(x, int): return {"intValue": str(x)}
+    if isinstance(x, float): return {"doubleValue": "NaN" if x != x else "Infinity" if x > 0 else "-Infinity"}  # OTLP JSON writes a double that is not finite as text
+    if isinstance(x, dict): return {"kvlistValue": {"values": [{"key": k, "value": v(i)} for k, i in x.items()]}}
     if isinstance(x, list): return {"arrayValue": {"values": [v(i) for i in x]}}
     return {"stringValue": x}
 def rec(name, **attrs):
@@ -77,6 +80,13 @@ cases = {
     "dup_gw":     [(G, "SECOND-RAW-GW-3"), (G, "mcp-session-AbC-123"), (A, "SECOND-RAW-STD-4"), (A, "SECOND-RAW-STD-5"), ("ambit.agent", "keep")],
     "dup_other":  [("ambit.agent", "keep"), ("ambit.agent", "keep-2"), (C, UUID)],  # another name twice: the check cannot tell which entry is the real one, so the session names go too
     "dup_hashed": [(C, HASH_C), (C, "SECOND-RAW-CLIENT-6")],  # even a hash is not kept next to a second entry
+    # A number that is not finite (NaN, infinity) cannot be written as JSON. The check for a name that is listed twice must not depend on that: it used to read the
+    # whole attribute map as JSON, failed, and (error mode ignore) left the second entry of the name in place. Every case below has a second raw ID.
+    "nan_dup_attr":  [(C, UUID), (C, "SECOND-RAW-CLIENT-7"), ("duration", NAN), ("ambit.agent", "keep")],            # a number that is not finite in another attribute
+    "nan_dup_entry": [(C, UUID), (C, NAN), (M, "SECOND-RAW-MCP-8"), (M, "mcp-session-AbC-123")],                      # in an entry of the duplicated name itself
+    "nan_dup_list":  [(G, "mcp-session-AbC-123"), (G, "SECOND-RAW-GW-9"), ("jwt.groups", [NAN, "g1"]), ("ambit.agent", "keep")],  # inside a list
+    "nan_dup_map":   [(A, "SECOND-RAW-STD-10"), (A, "SECOND-RAW-STD-11"), ("x.map", {"inner": INF}), ("ambit.agent", "keep")],  # inside a map
+    "nan_client":    {C: UUID, "duration": NAN, "gen_ai.usage.input_tokens": -INF, "ambit.agent": "keep"},          # no name twice: the ID is hashed as always, the record stays
 }
 pairs = lambda a: a if isinstance(a, list) else list(a.items())
 body = {"resourceLogs": [{"resource": {"attributes": []}, "scopeLogs": [{"scope": {}, "logRecords": [
@@ -121,11 +131,15 @@ assert got["unicode"][C] == h("séssion-ü-日本語-12345"), got["unicode"]
 for n in ("dup_client", "dup_mcp", "dup_gw", "dup_other", "dup_hashed"):
     check_keys = got[n].keys() & {C, M, G, A}
     assert not check_keys, f"{n}: a session name is still there: {got[n]}"
+for n in ("nan_dup_attr", "nan_dup_entry", "nan_dup_list", "nan_dup_map"):
+    assert not (got[n].keys() & {C, M, G, A}), f"{n}: a session name is still there (the check for a name that is listed twice must work next to a number that is not finite): {got[n]}"
+assert got["nan_dup_attr"]["ambit.agent"] == got["nan_dup_list"]["ambit.agent"] == got["nan_dup_map"]["ambit.agent"] == "keep", "a name listed twice next to a NaN: the other attributes are kept"
+assert got["nan_client"][C] == h(UUID) and got["nan_client"]["ambit.agent"] == "keep" and "duration" in got["nan_client"], got["nan_client"]  # ClickHouse keeps the number itself
 assert got["dup_client"]["ambit.agent"] == got["dup_mcp"]["ambit.agent"] == got["dup_gw"]["ambit.agent"] == "keep", "a name listed twice: the other attributes are kept"
 assert got["dup_other"]["ambit.agent"] in ("keep", "keep-2"), got["dup_other"]
 # No raw text anywhere in what the exporter received: attributes, body, resource.
 raw = open(out).read()
-for s in (UUID, "mcp-session-AbC-123", LONG[:100], "séssion", "日本語", *[f"SECOND-RAW-{x}" for x in ("CLIENT-1", "MCP-2", "GW-3", "STD-4", "STD-5", "CLIENT-6")]):
+for s in (UUID, "mcp-session-AbC-123", LONG[:100], "séssion", "日本語", *[f"SECOND-RAW-{x}" for x in ("CLIENT-1", "MCP-2", "GW-3", "STD-4", "STD-5", "CLIENT-6", "CLIENT-7", "MCP-8", "GW-9", "STD-10", "STD-11")]):
     assert s not in raw and json.dumps(s)[1:-1] not in raw, f"the raw value {s[:30]!r} reached the exporter"
 print("ok", len(got), "records,", sum(1 for r in got.values() for k in (C, M) if k in r), "session hashes")
 PY

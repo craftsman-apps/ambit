@@ -358,6 +358,43 @@ check(wait(lambda: metric2(s1, "ambit_export_nonfinite_records_total") - before 
 check(wait(lambda: all(f in open(s1.ch).read() for f in ("nf-1", "nf-2", "nf-3"))), "the ClickHouse copy lost a record with a number that is not finite")
 print("ok a number that is not finite (NaN, +infinity, -infinity) is removed from the export copy, the record is exported without it and counted; ClickHouse keeps it")
 
+# ---- 1d2. A number that is not finite anywhere in a value (inside a list, inside a map), and next to a name that is listed twice (#1034): no batch is dropped, the value is
+# removed, the record is counted once. A name that is listed twice loses every attribute of its record or resource, also when one of its entries is not finite.
+def nf_batch():
+    """One batch: a record with a number that is not finite inside a list (twice) and inside a map, two with a duplicated name next to a NaN, and a normal record."""
+    m = pb.ExportLogsServiceRequest(); rl = m.resource_logs.add(); sl = rl.scope_logs.add()
+    rl.resource.attributes.add(key="service.name").value.string_value = "gw"
+    def rec(call_id, t):
+        lr = sl.log_records.add(); lr.time_unix_nano = t; lr.attributes.add(key="ambit.call_id").value.string_value = call_id; lr.attributes.add(key="jwt.email").value.string_value = "ana@example.com"; return lr
+    arr = rec("nf6-list", 7001).attributes.add(key="jwt.groups").value.array_value; arr.values.add().string_value = "g1"; arr.values.add().double_value = NAN
+    arr = rec("nf6-list2", 7002).attributes.add(key="ambit.promptGuard").value.array_value; arr.values.add().double_value = -INF; arr.values.add().string_value = "request:regex:reject"
+    rec("nf6-map", 7003).attributes.add(key="route").value.kvlist_value.values.add(key="inner").value.double_value = INF
+    rec("nf6-dup-last", 7004).attributes.add(key="jwt.email").value.double_value = NAN                                    # jwt.email twice: the second entry is not finite
+    lr = sl.log_records.add(); lr.time_unix_nano = 7005                                                                    # the first entry is not finite, the second is text
+    lr.attributes.add(key="jwt.email").value.double_value = NAN; lr.attributes.add(key="jwt.email").value.string_value = "second@example.com"; lr.attributes.add(key="ambit.call_id").value.string_value = "nf6-dup-first"
+    rec("nf6-ok", 7006)
+    return m
+m2 = pb.ExportLogsServiceRequest(); rl2 = m2.resource_logs.add()  # a resource: service.name that is not finite, then text; and the other way round
+rl2.resource.attributes.add(key="service.name").value.double_value = NAN; rl2.resource.attributes.add(key="service.name").value.string_value = "second-gw"; rl2.resource.attributes.add(key="service.namespace").value.string_value = "ns-1"
+lr = rl2.scope_logs.add().log_records.add(); lr.time_unix_nano = 7010; lr.attributes.add(key="ambit.call_id").value.string_value = "nf7-res"
+rl3 = m2.resource_logs.add(); rl3.resource.attributes.add(key="service.name").value.string_value = "first-gw"; rl3.resource.attributes.add(key="service.name").value.double_value = INF
+lr = rl3.scope_logs.add().log_records.add(); lr.time_unix_nano = 7011; lr.attributes.add(key="ambit.call_id").value.string_value = "nf7-res2"
+before = metric2(s1, "ambit_export_nonfinite_records_total")
+check(post_pb(s1, nf_batch()), "ingest refused (a number that is not finite in a list, a map or next to a duplicated name)")
+check(post_pb(s1, m2), "ingest refused (service.name twice, one not finite)")
+TIMES = (7001, 7002, 7003, 7004, 7005, 7006, 7010, 7011)
+tm = lambda t: [x for x in r1.records() if x[2].get("timeUnixNano") == str(t)]
+check(wait(lambda: all(tm(t) for t in TIMES), 30), f"a batch with numbers that are not finite was dropped: the receiver got {sorted(t for t in TIMES if tm(t))} of {TIMES}; collector log: {logs(s1).stderr[-600:]}")
+for t, cid in ((7001, "nf6-list"), (7002, "nf6-list2"), (7003, "nf6-map"), (7006, "nf6-ok")):
+    check(typed(tm(t)[0][2]) == {"ambit.call_id": cid, "jwt.email": "ana@example.com"}, f"record {cid}: {typed(tm(t)[0][2])}")  # the value that is not finite (or not a list of text) is gone, the rest stays
+for t in (7004, 7005): check(not tm(t)[0][2].get("attributes"), f"a name listed twice next to a number that is not finite: attributes arrived at {t}: {tm(t)[0][2].get('attributes')}")
+for t in (7010, 7011): check(not tm(t)[0][0]["resource"].get("attributes"), f"service.name listed twice, one entry not finite: the resource kept attributes: {tm(t)[0][0]['resource']}")
+check("second-gw" not in json.dumps(r1.got) and "first-gw" not in json.dumps(r1.got) and "second@example.com" not in json.dumps(r1.got), "the second entry of a name that is listed twice reached the receiver")
+check(wait(lambda: metric2(s1, "ambit_export_nonfinite_records_total") - before >= 3, 30) and metric2(s1, "ambit_export_nonfinite_records_total") - before == 3,
+      f"the records with a number that is not finite inside a list or a map are counted once each (3 of them): {metric2(s1, 'ambit_export_nonfinite_records_total') - before}")
+check(wait(lambda: all(c in open(s1.ch).read() for c in ("nf6-list", "nf6-list2", "nf6-map", "nf6-ok", "nf7-res", "nf7-res2", "second@example.com", "second-gw"))), "the ClickHouse copy lost a record or a value")
+print("ok a number that is not finite inside a list or a map, or next to a name that is listed twice, drops no batch; the value goes, the record is counted; a name listed twice loses all attributes")
+
 # ---- 1e. A string value is cut to 256 bytes (never in the middle of a character), a list that is too long is removed (#884); ClickHouse keeps the full text
 mixed = "é" * 100 + "a" + "é" * 100  # 401 bytes: byte 256 is in the middle of a character
 LONGS = {"mcp.target": "t" * 300, "gen_ai.tool.name": mixed, "jwt.email": "e" * 241 + "@x.io", "ambit.agent": "é" * 128, "route": "r" * 256}

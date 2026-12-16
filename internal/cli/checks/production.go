@@ -565,31 +565,78 @@ func markMissingLine(ctx context.Context, e *Env, all map[string]any, verr error
 	return Line{Status: Pass, Message: fmt.Sprintf("%s: 0", what)}
 }
 
-// P13: the release namespace has a Pod Security level that refuses privileged pods and host settings. The CLI sets baseline
-// when the namespace has none (Helm only: kubectl label); a person's own level stays, so this says which level is there.
+// P13: the release namespace and the grants namespace (<namespace>-grants, or connections.grantsNamespace; it exists with mcp.enabled)
+// have a Pod Security level that refuses privileged pods and host settings. The CLI sets baseline when the release namespace has none
+// (Helm only: kubectl label); a person's own level stays, so this says which level is there. A grants namespace that does not exist
+// is not a problem: only MCP creates it.
 func p13PodSecurity(ctx context.Context, e *Env) Result {
-	src := "namespace " + e.Namespace
-	cur, err := e.Kube.CoreV1().Namespaces().Get(ctx, e.Namespace, metav1.GetOptions{})
+	rel := podSecurityOf(ctx, e, e.Namespace)
+	if rel.Status == Unknown { // the same error would come for the grants namespace
+		return rel
+	}
+	grants := e.Namespace + "-grants"
+	if _, all, err := e.values(); err == nil {
+		if g := str(all, "connections.grantsNamespace"); g != "" {
+			grants = g
+		}
+	}
+	if grants == e.Namespace {
+		return rel
+	}
+	gr := podSecurityOf(ctx, e, grants)
+	if gr.Status == NA { // not found
+		return rel
+	}
+	out := rel
+	out.Source = "namespaces " + e.Namespace + " and " + grants
+	out.Message = rel.Message + "; " + gr.Message
+	if rel.Next != "" && gr.Next != "" {
+		out.Next = rel.Next + "; " + gr.Next
+	} else if gr.Next != "" {
+		out.Next = gr.Next
+	}
+	// the worse of the two: warn, then unknown, then pass
+	rank := map[Status]int{Pass: 0, Unknown: 1, Warn: 2}
+	if rank[gr.Status] > rank[rel.Status] {
+		out.Status = gr.Status
+	}
+	return out
+}
+
+// podSecurityOf is the Pod Security result of one namespace; NA when the namespace does not exist.
+func podSecurityOf(ctx context.Context, e *Env, name string) Result {
+	src := "namespace " + name
+	cur, err := e.Kube.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) && name != e.Namespace {
+		return Result{Status: NA}
+	}
 	if err != nil {
 		return unknownFor(err, "get", "namespaces", "", src)
 	}
 	level, ok := cur.Labels[kube.PodSecurityLabel]
-	fix := fmt.Sprintf("kubectl label namespace %s %s=%s", e.Namespace, kube.PodSecurityLabel, kube.PodSecurityLevel)
+	fix := fmt.Sprintf("kubectl label namespace %s %s=%s", name, kube.PodSecurityLabel, kube.PodSecurityLevel)
+	what, of := "the namespace", "" // the grants namespace is named in the text, the release namespace is the one that the check is about
+	if name != e.Namespace {
+		what, of = "the grants namespace "+name, "the grants namespace "+name+": "
+	}
 	if !ok {
-		return res(Warn, src, "the namespace has no Pod Security level: pods with host settings are not refused by the API server").next(fix)
+		return res(Warn, src, "%s has no Pod Security level: pods with host settings are not refused by the API server", what).next(fix)
 	}
 	if risk := kube.PodSecurityRisk(level); risk != "" {
 		if level == "privileged" {
-			return res(Warn, src, "%s", risk).next("use baseline or restricted (" + fix + " --overwrite) unless pods of your own need privileged")
+			return res(Warn, src, "%s%s", of, risk).next("use baseline or restricted (" + fix + " --overwrite) unless pods of your own need privileged")
 		}
-		return res(Warn, src, "%s", risk).next("correct the label: " + fix + " --overwrite")
+		return res(Warn, src, "%s%s", of, risk).next("correct the label: " + fix + " --overwrite")
+	}
+	if of != "" {
+		return res(Pass, src, "the Pod Security level of %s is %s", what, level)
 	}
 	return res(Pass, src, "the Pod Security level is %s", level)
 }
 
 // P14: the controllers that start workloads (the agentgateway controller, the ToolHive operator) write only in Ambit's namespaces. An empty
-// or missing agentgateway.rbac.gatewayNamespaces (helm upgrade --reuse-values from a release before 0.8.0) lets the agentgateway controller
-// write in every namespace; the ToolHive scope "cluster" does the same for the operator. Ambit's admission policies name the listed
+// or missing agentgateway.rbac.gatewayNamespaces (helm upgrade --reuse-values from a release before 0.8.0, or
+// agentgateway.rbac.allowAllGatewayNamespaces set on purpose) lets the agentgateway controller write in every namespace; the ToolHive scope "cluster" does the same for the operator. Ambit's admission policies name the listed
 // namespaces, so workloads elsewhere are not covered. A chart of 0.8.2 or later refuses the scope "cluster".
 func p14GatewayNamespaces(_ context.Context, e *Env) Result {
 	_, all, err := e.values()
@@ -598,9 +645,15 @@ func p14GatewayNamespaces(_ context.Context, e *Env) Result {
 	}
 	const gw, th = "agentgateway.rbac.gatewayNamespaces", "toolhive-operator.operator.rbac.scope"
 	var problems, fixes []string
-	if v, _ := get(all, gw); !nonEmptyList(v) && get2(all, "agentgateway.rbac.create") != false {
-		problems = append(problems, gw+" is empty or not set: the agentgateway controller can write in every namespace")
-		fixes = append(fixes, fmt.Sprintf("--set 'agentgateway.rbac.gatewayNamespaces={%s}' (add the namespaces of your own gateways)", e.Namespace))
+	// The subchart binds its deployer role in every namespace only with its RBAC and its service account (the chart's own test of
+	// this is ambit.agentgateway.writesEverywhere).
+	if v, _ := get(all, gw); !nonEmptyList(v) && get2(all, "agentgateway.rbac.create") != false && get2(all, "agentgateway.serviceAccount.create") != false {
+		if boolean(all, "agentgateway.rbac.allowAllGatewayNamespaces") {
+			problems = append(problems, gw+" is empty and agentgateway.rbac.allowAllGatewayNamespaces is true: the agentgateway controller can write in every namespace (set on purpose)")
+		} else {
+			problems = append(problems, gw+" is empty or not set: the agentgateway controller can write in every namespace (a chart of 0.9.0 or later refuses this)")
+		}
+		fixes = append(fixes, fmt.Sprintf("--set 'agentgateway.rbac.gatewayNamespaces={%s}' --set agentgateway.rbac.allowAllGatewayNamespaces=false (add the namespaces of your own gateways)", e.Namespace))
 	}
 	if boolean(all, "mcp.enabled") && str(all, th) != "namespace" {
 		problems = append(problems, fmt.Sprintf("%s is %q: the ToolHive operator can write in every namespace", th, str(all, th)))

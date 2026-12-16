@@ -348,7 +348,7 @@ func (c *Catalog) createKeyWithGrant(w http.ResponseWriter, r *http.Request, aut
 	noteActor(r.Context(), "", "") // the person is the grant's; a session cookie sent along is not read
 	s, want, via, ok := c.cliSignIn().Consume(grant)
 	noteActor(r.Context(), s.Email, s.Role) // empty when the grant is unknown
-	if !ok || !auth.Sessions.Valid(s.ID) || time.Now().Unix() > s.Exp || identity.IsService(s.Email) {
+	if !ok || !auth.Sessions.Valid(s.ID) || time.Now().Unix() > s.Exp || identity.IsService(s.Email) || !auth.SessionAllowed(r.Context(), s) {
 		noteRefused(r.Context(), refusal.CLISignIn, "grant-expired", "")
 		writeErr(w, http.StatusUnauthorized, errCLIExpired)
 		return

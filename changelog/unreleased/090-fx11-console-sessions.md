@@ -1,0 +1,2 @@
+- Fixed: the Most refused card no longer puts a server, tool or model name that looks like a key in the Add a rule link or in the link to the Sessions list.
+- Changed: adding a person to the offboarding list, or SCIM deactivation or deletion, ends their open console sessions and CLI device sign-ins within a few seconds. A role change from the identity provider still applies at the next sign-in, because Ambit's SCIM endpoint does not provision groups.

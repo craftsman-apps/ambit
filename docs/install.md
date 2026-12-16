@@ -118,7 +118,7 @@ Ambit reads the `groups` claim of the token. The claim decides two things:
 - **Access rules.** An `AccessRule` lists group names in `spec.groups`.
 - **Console roles.** A person in the group `ambit-admins` is an admin. A person in `ambit-approvers` is an approver. Everyone else can only view. Create these two groups in your identity provider and make sure the connector sends groups.
 
-Group changes reach the console at the next sign-in. `console.sessionHours` (default 1) is the longest a session lasts, so keep it short.
+Group changes reach the console at the next sign-in; Ambit's SCIM endpoint provisions users only and does not receive group changes. `console.sessionHours` (default 1) is the longest a session lasts, so keep it short. Adding a person to the offboarding list, or SCIM deactivation or deletion, ends their open console sessions and CLI device sign-ins within a few seconds (see [Offboarding](offboarding.md)).
 
 ### Offboarding
 

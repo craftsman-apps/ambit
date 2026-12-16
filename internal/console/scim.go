@@ -615,11 +615,16 @@ func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingR
 }
 
 // setBlocked adds or removes the email in the ConfigMap the controller turns into a gateway Deny rule,
-// so tokens the identity provider already issued stop working now rather than when they expire.
+// so tokens the identity provider already issued stop working now rather than when they expire. When it
+// blocks the person it also writes data.sessionsBefore (unix seconds, never lowered): open console sessions
+// signed in at or before that time are void, also after a later reactivation. Both entries are changed on
+// the ConfigMap read with its resourceVersion and RetryOnConflict re-reads the list, so a concurrent edit
+// of data.emails is not lost.
 func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) error {
 	if reserved(email, "block") {
 		return nil
 	}
+	who := scimEmail(email)
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var cm corev1.ConfigMap
 		err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: OffboardedConfigMap}, &cm)
@@ -632,25 +637,56 @@ func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) error
 				Labels: map[string]string{"app.kubernetes.io/managed-by": "ambit-console"}}}
 		}
 		var emails []string
-		_ = json.Unmarshal([]byte(cm.Data["emails"]), &emails)
+		if raw := cm.Data[offboardedEmailsKey]; raw != "" {
+			if err := json.Unmarshal([]byte(raw), &emails); err != nil {
+				return fmt.Errorf("%s: data.%s: %w", OffboardedConfigMap, offboardedEmailsKey, err) // never replace an unreadable list
+			}
+		}
 		present := false
 		keep := []string{}
 		for _, e := range emails {
-			if scimEmail(e) == scimEmail(email) {
+			if scimEmail(e) == who {
 				present = true
 			} else {
 				keep = append(keep, e)
 			}
 		}
-		if present == blocked {
+		marks := map[string]int64{}
+		if raw := cm.Data[offboardedSessionsBeforeKey]; raw != "" {
+			var before map[string]int64
+			if err := json.Unmarshal([]byte(raw), &before); err != nil {
+				return fmt.Errorf("%s: data.%s: %w", OffboardedConfigMap, offboardedSessionsBeforeKey, err)
+			}
+			for e, at := range before {
+				marks[scimEmail(e)] = at
+			}
+		}
+		emailChanged := present != blocked
+		markChanged := false
+		if blocked {
+			if _, ok := marks[who]; !ok {
+				marks[who] = s.now().Unix()
+				markChanged = true
+			}
+		}
+		if !emailChanged && !markChanged {
 			return nil // nothing would change: do not write the shared list
 		}
-		if blocked {
-			keep = append(keep, scimEmail(email))
+		if cm.Data == nil {
+			cm.Data = map[string]string{}
 		}
-		sort.Strings(keep)
-		b, _ := json.Marshal(keep)
-		cm.Data = map[string]string{"emails": string(b)}
+		if emailChanged {
+			if blocked {
+				keep = append(keep, who)
+			}
+			sort.Strings(keep)
+			b, _ := json.Marshal(keep)
+			cm.Data[offboardedEmailsKey] = string(b)
+		}
+		if markChanged {
+			b, _ := json.Marshal(marks)
+			cm.Data[offboardedSessionsBeforeKey] = string(b)
+		}
 		if create {
 			if err := s.Client.Create(ctx, &cm); apierrors.IsAlreadyExists(err) {
 				return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, cm.Name, err) // retry as an update

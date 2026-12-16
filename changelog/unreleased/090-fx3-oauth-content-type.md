@@ -1,0 +1,1 @@
+- Changed: the OAuth token and revoke endpoints now send Hydra the fixed `Content-Type` value `application/x-www-form-urlencoded`. The `Content-Type` header of the caller is checked and not passed on. A request with another letter case, white space or a parameter such as `charset` still works.

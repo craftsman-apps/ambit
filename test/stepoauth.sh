@@ -199,6 +199,10 @@ c=$(auth "$PA" POST /oauth2/token -H 'Content-Type: application/json' -d '{"gran
 head -c 40000 /dev/zero | tr '\0' x > "$W/big"
 c=$(auth "$PA" POST /oauth2/revoke --data-urlencode "token@$W/big"); [[ "$c" == 413 ]] || fail "2 POST /oauth2/revoke with a body of 40 KB: HTTP $c, want 413"
 c=$(auth "$PA" POST /oauth2/token --data-raw "grant_type=refresh_token&refresh_token=ory_rt_made-up.x&client_id=nobody"); [[ "$c" == 400 || "$c" == 401 ]] && grep -q '"error"' "$W/au" || fail "2 POST /oauth2/token with an unknown client: HTTP $c, want Hydra's error: $(head -c 200 "$W/au")"
+# the form type in another spelling (letter case, white space, a parameter) is accepted, and Hydra answers it like any other form
+for ct in 'Application/X-WWW-Form-Urlencoded' 'application/x-www-form-urlencoded ; charset=UTF-8 ; x=y' '  application/x-www-form-urlencoded;charset=ISO-8859-1'; do
+  c=$(auth "$PA" POST /oauth2/token -H "Content-Type: $ct" --data-raw "grant_type=refresh_token&refresh_token=ory_rt_made-up.x&client_id=nobody"); [[ "$c" == 400 || "$c" == 401 ]] && grep -q '"error"' "$W/au" || fail "2 POST /oauth2/token with Content-Type '$ct': HTTP $c, want Hydra's error: $(head -c 200 "$W/au")"
+done
 FRONTLOG=$(for h in ambit-hydra-0 ambit-hydra-1; do kubectl -n "$NS" logs "$h" -c hydra-public 2>/dev/null; done)
 grep -q 'oauth-token' <<<"$FRONTLOG" && grep -q 'client-assertion' <<<"$FRONTLOG" && grep -q 'jwk-header' <<<"$FRONTLOG" && grep -q '0b1c2d3e-aaaa-bbbb-cccc-1234567890ab' <<<"$FRONTLOG" || fail "2 the refusals of the front are not in the log of hydra-public with the area, the reason and the client"
 ! grep -q 'eyJ\|ory_rt_made-up' <<<"$FRONTLOG" || fail "2 the log of hydra-public repeats a refused assertion or token"

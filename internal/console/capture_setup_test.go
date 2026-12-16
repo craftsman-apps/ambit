@@ -481,3 +481,67 @@ func TestASecondCAChangeKeepsTheCAOfACertificateInUse(t *testing.T) {
 		t.Fatalf("%d CAs in the bundle, want 3: A still signs the certificates in use", n)
 	}
 }
+
+// A failed read of a certificate Secret in the pass that makes a new CA fails the pass, and nothing is written: the next pass keeps the CA
+// that signs the certificate in use.
+func TestAFailedReadOfACertificateSecretDoesNotDropACAInUse(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	kube, at := installWithNewCA(t, now) // CAs: B, A; the certificates are of A
+	ctx := context.Background()
+	_ = kube.CoreV1().Secrets("ambit-system").Delete(ctx, captureCAKeySecret, metav1.DeleteOptions{})
+	bundle0 := bundleOf(t, kube)
+	fail := true
+	kube.PrependReactor("get", "secrets", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if fail && a.(clienttesting.GetAction).GetName() == CaptureClientSecret {
+			return true, nil, errors.New("the API server did not answer")
+		}
+		return false, nil, nil
+	})
+	late := at.Add(3 * captureCAOverlap) // B's period is over: only the certificates in use keep A
+	if err := EnsureCaptureTLS(ctx, kube, "ambit-system", late); err == nil {
+		t.Fatal("a failed read of the client certificate Secret was not reported")
+	}
+	if got := bundleOf(t, kube); len(got) != len(bundle0) || !got[0].Equal(bundle0[0]) {
+		t.Fatal("the bundle changed in a pass that failed")
+	}
+	fail = false
+	if err := EnsureCaptureTLS(ctx, kube, "ambit-system", late.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(bundleOf(t, kube)); n != 3 {
+		t.Fatalf("%d CAs after the retry, want 3: A still signs the certificates in use", n)
+	}
+}
+
+// A cluster admin replaces the CA at once by deleting the key Secret and the ConfigMap together: one CA in the bundle, and both certificates
+// are made again from it in the same pass (the old CA does not stay for the overlap).
+func TestDeletingTheKeyAndTheConfigMapReplacesTheCAAtOnce(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	kube := fake.NewSimpleClientset()
+	ctx := context.Background()
+	const ns = "ambit-system"
+	_ = EnsureCaptureTLS(ctx, kube, ns, now)
+	first, server0, client0 := bundleOf(t, kube), secretCrt(t, kube, CaptureTLSSecret), secretCrt(t, kube, CaptureClientSecret)
+	_ = kube.CoreV1().Secrets(ns).Delete(ctx, captureCAKeySecret, metav1.DeleteOptions{})
+	_ = kube.CoreV1().ConfigMaps(ns).Delete(ctx, CaptureCAConfigMap, metav1.DeleteOptions{})
+	at := now.Add(time.Hour)
+	if err := EnsureCaptureTLS(ctx, kube, ns, at); err != nil {
+		t.Fatal(err)
+	}
+	got := bundleOf(t, kube)
+	if len(got) != 1 || got[0].Equal(first[0]) {
+		t.Fatalf("%d CAs in the bundle, or the CA is the old one: want the new CA alone", len(got))
+	}
+	if secretCrt(t, kube, CaptureTLSSecret) == server0 || secretCrt(t, kube, CaptureClientSecret) == client0 {
+		t.Fatal("a certificate was not made again in the same pass")
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(got[0])
+	for name, use := range map[string]x509.ExtKeyUsage{CaptureTLSSecret: x509.ExtKeyUsageServerAuth, CaptureClientSecret: x509.ExtKeyUsageClientAuth} {
+		b, _ := pem.Decode([]byte(secretCrt(t, kube, name)))
+		c, _ := x509.ParseCertificate(b.Bytes)
+		if _, err := c.Verify(x509.VerifyOptions{Roots: pool, CurrentTime: at.Add(time.Minute), KeyUsages: []x509.ExtKeyUsage{use}}); err != nil {
+			t.Errorf("%s does not verify against the new CA: %v", name, err)
+		}
+	}
+}

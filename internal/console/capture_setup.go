@@ -106,7 +106,11 @@ func ensureCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string,
 		// A CA that signed a certificate that is still in a Secret stays too (the console was away and the certificates did not move).
 		var inUse []string
 		for _, name := range []string{CaptureTLSSecret, CaptureClientSecret} {
-			if cur, gerr := secrets.Get(ctx, name, metav1.GetOptions{}); gerr == nil {
+			cur, gerr := secrets.Get(ctx, name, metav1.GetOptions{})
+			if gerr != nil && !apierrors.IsNotFound(gerr) { // a failed read must not let a CA that signs a certificate in use leave the bundle; nothing is written yet
+				return false, gerr
+			}
+			if gerr == nil {
 				inUse = append(inUse, string(cur.Data["tls.crt"]))
 			}
 		}

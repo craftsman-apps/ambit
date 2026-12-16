@@ -194,6 +194,43 @@ How the sessions are cut (`sessionsSQL` in `steps_api.go`): the first version us
 
 **The one-time copy** (`BackfillSteps`, the first start after the upgrade) took 16 s for the 7,722,000 records of the seed, 2 s for 1,000,000 calls, so about 1 minute for the 30 days at 1,000,000 calls a day (`TestStepsBackfillCost`; the limit of the test is 30 minutes). It runs in the background, two threads, one day at a time. The 30 days stay.
 
+**The token subject column and its copy (0.9.0, issue 945).** The `subject` column is new in 0.9.0 (`String`, `LogAttributes['jwt.sub']`). The Sessions list queries do not select it, and the copy uses the same `backfillDay` query as before with one more column (`subject`). `TestSessionsQueryCost` was run before (main `c1feade0`, table without `subject`) and after (this change, `subject` filled for 7,000,000 of the 7,724,880 steps) on the same seed: 7 days of 1,000,000 calls a day, the 2,000-step session, the 6-day session and the 720,000 steps of `cron-agent`, in the same local Docker container of ClickHouse 26.3.77.6 on the Mac mini M1, `limit=200`, median of 3 runs (the first cold). This machine is slower than the reference above: in both runs some 7-day lists take 6 to 12 s, over the 8 s limit, and the test exits 1 for those limits in both runs; compare the two columns of this table. No list was more than 10 % slower (the largest list change was +5.2 %); the replays stayed between 83 and 98 ms (limit 300 ms). On the same seed, `TestStepsBackfillCost` copied the 7,724,880 rows in 23 s (3 s for 1,000,000 rows, 1 minute 31 seconds for 30 days of 1,000,000 calls a day), with `subject` selected.
+
+| Case | Before | After | Change |
+|---|---|---|---|
+| list 24h by agent-run | 1.207 s | 1.104 s | -8.5 % |
+| list 24h by person | 0.715 s | 0.693 s | -3.1 % |
+| list 24h by agent | 1.409 s | 1.049 s | -25.6 % |
+| list 24h by key | 1.064 s | 0.963 s | -9.5 % |
+| list 24h by client-session | 1.165 s | 1.053 s | -9.6 % |
+| list 24h by provider | 1.267 s | 1.015 s | -19.9 % |
+| list 24h by server | 1.234 s | 1.010 s | -18.2 % |
+| list 24h by tool | 1.234 s | 1.181 s | -4.3 % |
+| list 7d by agent-run | 9.593 s | 9.527 s | -0.7 % |
+| list 7d by person | 7.298 s | 6.409 s | -12.2 % |
+| list 7d by agent | 11.749 s | 10.423 s | -11.3 % |
+| list 7d by key | 11.018 s | 9.766 s | -11.4 % |
+| list 7d by client-session | 10.089 s | 9.615 s | -4.7 % |
+| list 7d by provider | 7.392 s | 7.780 s | +5.2 % |
+| list 7d by server | 8.404 s | 7.300 s | -13.1 % |
+| list 7d by tool | 7.619 s | 7.620 s | +0.0 % |
+| list 30d by agent-run | 11.413 s | 11.761 s | +3.0 % |
+| list 30d by person | 8.064 s | 7.540 s | -6.5 % |
+| list 30d by agent | 13.550 s | 12.185 s | -10.1 % |
+| list 30d by key | 13.209 s | 10.818 s | -18.1 % |
+| list 30d by client-session | 11.575 s | 10.685 s | -7.7 % |
+| list 7d by provider, search | 2.204 s | 2.143 s | -2.8 % |
+| list 7d by provider, step filters | 2.048 s | 1.687 s | -17.6 % |
+| list 7d by provider, csv | 5.660 s | 5.469 s | -3.4 % |
+| list 7d by server, search | 2.074 s | 2.016 s | -2.8 % |
+| list 7d by server, step filters | 1.535 s | 1.515 s | -1.3 % |
+| list 7d by server, csv | 5.395 s | 5.294 s | -1.9 % |
+| list 7d by tool, search | 2.746 s | 2.692 s | -2.0 % |
+| list 7d by tool, step filters | 2.223 s | 2.215 s | -0.4 % |
+| list 7d by tool, csv | 6.654 s | 6.771 s | +1.8 % |
+| replay of 2,000 steps | 0.116 s | 0.083 s | -28.4 % |
+| replay of a session 6 days old | 0.086 s | 0.098 s | +14.0 % |
+
 **The Most refused card** (package P4, `TestMostRefusedQueryCost`) cuts all the sessions of its period like the list by `agent-run`, and the Sessions page asks for it on every load. Measured on the same seed (7,722,880 steps: 1,000,000 calls a day for 7 days and the cron agent for 30 days), in a ClickHouse container of 1,536 MiB (measured at 1,536 MiB, the limit before 0.9.0), on a laptop with 4 CPUs, median of 3 runs of the whole request (two queries: the refusals of each row, and their sessions):
 
 | Period | Whole request | Rows read (two queries) | Memory of the larger query |

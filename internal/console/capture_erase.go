@@ -603,7 +603,12 @@ func (s ClickHouseCaptureStore) EraseSteps(ctx context.Context, email string) (u
 	}
 	// The person's token subjects: the subjects of rows with the person's email in the Sessions table, and in otel_logs (a row
 	// written before the subject copy ran, or a call whose row has no email). A call with no email, only a subject, is then
-	// found by its subject.
+	// found by its subject. An older table that the console has not brought up to date yet has no subject column: it can only be
+	// deleted by email and actor.
+	var hasSubject uint64
+	if err := s.row(ctx, &hasSubject, "SELECT count() FROM system.columns WHERE database = currentDatabase() AND table = ? AND name = 'subject'", stepsTable); err != nil {
+		return 0, err
+	}
 	seen := map[string]bool{}
 	var subjects []string
 	addSubjects := func(q string, qargs ...any) error {
@@ -624,15 +629,17 @@ func (s ClickHouseCaptureStore) EraseSteps(ctx context.Context, email string) (u
 		}
 		return rows.Err()
 	}
-	if err := addSubjects("SELECT DISTINCT subject FROM "+stepsTable+" WHERE (email = ? OR actor = ?) AND subject != ''", email, email); err != nil {
-		return 0, fmt.Errorf("read the subjects of the person in Sessions: %w", err)
-	}
-	if err := addSubjects("SELECT DISTINCT LogAttributes['jwt.sub'] FROM otel_logs WHERE LogAttributes['jwt.email'] = ? AND LogAttributes['jwt.sub'] != ''", email); err != nil {
-		return 0, fmt.Errorf("read the subjects of the person in the audit records: %w", err)
+	if hasSubject > 0 {
+		if err := addSubjects("SELECT DISTINCT subject FROM "+stepsTable+" WHERE (email = ? OR actor = ?) AND subject != ''", email, email); err != nil {
+			return 0, fmt.Errorf("read the subjects of the person in Sessions: %w", err)
+		}
+		if err := addSubjects("SELECT DISTINCT LogAttributes['jwt.sub'] FROM otel_logs WHERE LogAttributes['jwt.email'] = ? AND LogAttributes['jwt.sub'] != ''", email); err != nil {
+			return 0, fmt.Errorf("read the subjects of the person in the audit records: %w", err)
+		}
 	}
 	where := " WHERE email = ? OR actor = ?"
 	args := []any{email, email}
-	if len(subjects) > 0 {
+	if hasSubject > 0 && len(subjects) > 0 {
 		where += " OR subject IN (" + strings.TrimSuffix(strings.Repeat("?,", len(subjects)), ",") + ")"
 		for _, sub := range subjects {
 			args = append(args, sub)

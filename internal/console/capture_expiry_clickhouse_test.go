@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -398,5 +399,19 @@ func TestCaptureEraseStepsDeletesBySubject(t *testing.T) {
 	slices.Sort(wantRows)
 	if !slices.Equal(left, wantRows) {
 		t.Errorf("rows left: %q, want %q", left, wantRows)
+	}
+	// An older Sessions table without the subject column cannot be deleted by subject, but the deletion by email still works.
+	oldDDL := strings.Replace(stepsDDL(30, "2026-12-01 00:00:00")[0], ", subject String", "", 1)
+	if _, err := a.DB.ExecContext(ctx, "DROP TABLE "+stepsTable+" SYNC"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, oldDDL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+stepsTable+" (ts, email, actor, call_id) VALUES (?, 'alice@corp.example', 'alice@corp.example', 'c')", ts); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.EraseSteps(ctx, "alice@corp.example"); err != nil || n != 1 {
+		t.Fatalf("old table EraseSteps: %d rows (%v), want 1", n, err)
 	}
 }

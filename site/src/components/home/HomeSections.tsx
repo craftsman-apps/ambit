@@ -134,7 +134,7 @@ export default function HomeSections({version, released, stack}: {version: strin
           <div className="stack" role="table" aria-label="The Ambit stack, layer by layer">
             <div className="srow shead" role="row">
               <div className="hd" role="columnheader">Layer</div>
-              <div className="hd" role="columnheader">{`Open-source part, version pinned in ${version}, licence`}</div>
+              <div className="hd" role="columnheader">Open-source part, version pinned in the charts of this build, licence</div>
               <div className="hd am" role="columnheader">What Ambit adds</div>
             </div>
 

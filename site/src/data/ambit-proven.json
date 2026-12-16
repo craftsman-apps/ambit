@@ -26,8 +26,8 @@
     {
       "id": "sigstore",
       "label": "Sigstore signatures",
-      "value": "Image, CLI, charts",
-      "detail": "Cosign signatures for the image, CLI files and both charts.",
+      "value": "Image",
+      "detail": "The console image is signed with cosign; CLI files carry build attestations.",
       "href": "/proven#sigstore"
     },
     {

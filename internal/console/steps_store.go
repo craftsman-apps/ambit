@@ -550,54 +550,44 @@ func (a *Audit) deleteTombstonedRows(ctx context.Context, extraWhere string) err
 	if err != nil {
 		return err
 	}
-	var emptyIssuer []string
-	var pairsToDelete []ErasedSubject
-	seenEmpty, seenPair := map[string]bool{}, map[ErasedSubject]bool{}
+	var matched []ErasedSubject
+	seenPair := map[ErasedSubject]bool{}
 	for rows.Next() {
 		var sub, iss string
 		if err := rows.Scan(&sub, &iss); err != nil {
 			rows.Close()
 			return err
 		}
+		p := ErasedSubject{Subject: sub, Issuer: iss}
+		hit := false
 		if iss == "" {
-			if subjectSet[subjectTombstoneHash(salt, sub)] && !seenEmpty[sub] {
-				seenEmpty[sub] = true
-				emptyIssuer = append(emptyIssuer, sub)
-			}
+			hit = subjectSet[subjectTombstoneHash(salt, sub)]
 		} else {
-			p := ErasedSubject{Subject: sub, Issuer: iss}
-			if (pairSet[subjectTombstonePairHash(salt, sub, iss)] || anySet[subjectTombstoneHash(salt, sub)]) && !seenPair[p] {
-				seenPair[p] = true
-				pairsToDelete = append(pairsToDelete, p)
-			}
+			hit = pairSet[subjectTombstonePairHash(salt, sub, iss)] || anySet[subjectTombstoneHash(salt, sub)]
+		}
+		if hit && !seenPair[p] {
+			seenPair[p] = true
+			matched = append(matched, p)
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	sort.Strings(emptyIssuer)
-	for _, batch := range boundedChunks(emptyIssuer, 100) {
-		qc := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"subs": arrayLiteral(batch)}))
-		q := "ALTER TABLE " + stepsTable + " DELETE WHERE " + where + "email = '' AND issuer = '' AND has({subs:Array(String)}, subject) SETTINGS mutations_sync = 2"
-		if _, err := a.DB.ExecContext(qc, q); err != nil {
-			return err
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].Subject != matched[j].Subject {
+			return matched[i].Subject < matched[j].Subject
 		}
-	}
-	sort.Slice(pairsToDelete, func(i, j int) bool {
-		if pairsToDelete[i].Subject != pairsToDelete[j].Subject {
-			return pairsToDelete[i].Subject < pairsToDelete[j].Subject
-		}
-		return pairsToDelete[i].Issuer < pairsToDelete[j].Issuer
+		return matched[i].Issuer < matched[j].Issuer
 	})
-	for _, batch := range boundedChunks(pairsToDelete, 100) {
+	for _, batch := range boundedChunks(matched, 100) {
 		ps := make([]string, len(batch))
 		pi := make([]string, len(batch))
 		for i, p := range batch {
 			ps[i], pi[i] = p.Subject, p.Issuer
 		}
 		qc := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"ps": arrayLiteral(ps), "pi": arrayLiteral(pi)}))
-		q := "ALTER TABLE " + stepsTable + " DELETE WHERE " + where + "email = '' AND issuer != '' AND arrayExists((ss, ii) -> ss = subject AND ii = issuer, {ps:Array(String)}, {pi:Array(String)}) SETTINGS mutations_sync = 2"
+		q := "ALTER TABLE " + stepsTable + " DELETE WHERE " + where + "email = '' AND arrayExists((s, i) -> s = subject AND i = issuer, {ps:Array(String)}, {pi:Array(String)}) SETTINGS mutations_sync = 2"
 		if _, err := a.DB.ExecContext(qc, q); err != nil {
 			return err
 		}
@@ -668,6 +658,12 @@ func (a *Audit) deleteErasedMarksInRange(ctx context.Context, lo, hi string) err
 	return nil
 }
 
+// stepsPersonFillUpdate runs the person-row UPDATE (a variable for the tests).
+var stepsPersonFillUpdate = func(ctx context.Context, db execer, q string) error {
+	_, err := db.ExecContext(ctx, q)
+	return err
+}
+
 // BackfillStepSubjects runs at each leader start: it fills the person rows without email from actor (they already hold the
 // subject there; no otel_logs lookup, no issuer: an empty issuer means "cannot tell"), over the whole table (the table TTL
 // bounds it), and deletes the rows of tombstoned subjects. It is deterministic, idempotent and safe on Replicated tables.
@@ -680,7 +676,7 @@ func (a *Audit) BackfillStepSubjects(ctx context.Context) error {
 	var updateErr error
 	if need > 0 {
 		upd := "ALTER TABLE " + stepsTable + " UPDATE subject = actor WHERE subject = '' AND email = '' AND actor_kind = 'person' SETTINGS mutations_sync = 2, max_threads = 2"
-		if _, err := a.DB.ExecContext(ctx, upd); err != nil {
+		if err := stepsPersonFillUpdate(ctx, a.DB, upd); err != nil {
 			updateErr = fmt.Errorf("person subject fill: %w", err)
 		}
 	}

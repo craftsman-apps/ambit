@@ -875,7 +875,7 @@ func (s ClickHouseCaptureStore) FindErasedIdentity(ctx context.Context, email st
 				return out, err
 			}
 		}
-		legacyWhere := "email = ''"
+		legacyWhere := "email = '' AND actor_kind = 'agent'"
 		if hasSubject > 0 {
 			legacyWhere += " AND subject = ''"
 		}
@@ -901,55 +901,26 @@ func (s ClickHouseCaptureStore) FindErasedIdentity(ctx context.Context, email st
 		}
 	}
 	type candidate struct {
-		ts     time.Time
-		issuer string
+		ts time.Time
 	}
 	candidates := map[string]candidate{}
-	if legacyExists {
-		// One scan over otel_logs for the person's email gives both the token subjects and the raw-call keys of the
-		// person's email calls (kept only in the time range of the legacy rows, where a key can match).
-		q := "SELECT subject, issuer, lower(hex(sipHash128(" + stepsKeyCols + "))) AS k, ts FROM (" +
-			stepsSelect(" AND "+emailComparison("LogAttributes['jwt.email']", email)) + ")"
-		rows, err := s.DB.QueryContext(qctx, q)
-		if err != nil {
-			return out, fmt.Errorf("read the subjects and raw calls of the person: %w", err)
-		}
-		for rows.Next() {
-			var sub, iss, k string
-			var ts time.Time
-			if err := rows.Scan(&sub, &iss, &k, &ts); err != nil {
-				rows.Close()
-				return out, err
-			}
-			add(sub, iss)
-			t := ts.UTC()
-			if !t.Before(legacyLo) && !t.After(legacyHi) {
-				if _, ok := candidates[k]; !ok {
-					candidates[k] = candidate{ts: t, issuer: iss}
-				}
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+	// The email scan reads the token subjects of the person; legacy keys come only from the person's raw calls with no
+	// email (a call with an email has that email in its Sessions row since 0.8.0, so it is not a legacy row).
+	rows, err := s.DB.QueryContext(qctx, "SELECT DISTINCT subject, issuer FROM ("+stepsSelect(" AND "+emailComparison("LogAttributes['jwt.email']", email))+") WHERE subject != ''")
+	if err != nil {
+		return out, fmt.Errorf("read the subjects of the person in the audit records: %w", err)
+	}
+	for rows.Next() {
+		var sub, iss string
+		if err := rows.Scan(&sub, &iss); err != nil {
+			rows.Close()
 			return out, err
 		}
-	} else {
-		rows, err := s.DB.QueryContext(qctx, "SELECT DISTINCT subject, issuer FROM ("+stepsSelect(" AND "+emailComparison("LogAttributes['jwt.email']", email))+") WHERE subject != ''")
-		if err != nil {
-			return out, fmt.Errorf("read the subjects of the person in the audit records: %w", err)
-		}
-		for rows.Next() {
-			var sub, iss string
-			if err := rows.Scan(&sub, &iss); err != nil {
-				rows.Close()
-				return out, err
-			}
-			add(sub, iss)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return out, err
-		}
+		add(sub, iss)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
 	}
 	if legacyExists {
 		wildSet, allSet, pairSet := map[string]bool{}, map[string]bool{}, map[ErasedSubject]bool{}
@@ -1007,7 +978,7 @@ func (s ClickHouseCaptureStore) FindErasedIdentity(ctx context.Context, email st
 					return err
 				}
 				if _, ok := candidates[k]; !ok {
-					candidates[k] = candidate{ts: ts.UTC(), issuer: iss}
+					candidates[k] = candidate{ts: ts.UTC()}
 				}
 			}
 			return rows.Err()
@@ -1329,7 +1300,7 @@ func (s ClickHouseCaptureStore) EraseSteps(ctx context.Context, email string, id
 			kb[i], ib[i] = k.Key, k.Issuer
 		}
 		params := clickhouse.Parameters{"keys": arrayLiteral(kb), "ki": arrayLiteral(ib)}
-		base := "email = ''"
+		base := "email = '' AND actor_kind = 'agent'"
 		if hasSubject {
 			base += " AND subject = ''"
 		}

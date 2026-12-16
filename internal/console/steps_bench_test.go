@@ -614,9 +614,27 @@ func TestStepsEraseCost(t *testing.T) {
 	ctx := context.Background()
 	a := OpenAudit(ClickHouse{Addr: os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR"), User: os.Getenv("AMBIT_TEST_CLICKHOUSE_USER"), Password: os.Getenv("AMBIT_TEST_CLICKHOUSE_PASSWORD"), Database: "steps_bench"})
 	t.Cleanup(func() { a.DB.Close() })
-	var rows, total uint64
+	// One no-credentials refusal row on the first and on the last day of the seed: these are legacy rows (no email, no
+	// subject, actor_kind agent) so the erasure takes the legacy path.
+	var refusalRows uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE tool = 'no-creds-refusal'").Scan(&refusalRows); err != nil {
+		t.Fatal(err)
+	}
+	if refusalRows == 0 {
+		now := time.Now().UTC()
+		attrs := with(gwMCP("crm", "no-creds-refusal", "tools/call", "", "403", nil), rec{"ambit.agent": "ghost-agent", "ambit.refusal": "no-rule"})
+		insertLog(t, a, now.Add(-7*24*time.Hour).Add(time.Hour), attrs)
+		insertLog(t, a, now.Add(-time.Hour), attrs)
+	}
+	var rows, total, legacy uint64
 	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&total); err != nil {
 		t.Fatal(err)
+	}
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE email = '' AND subject = '' AND actor_kind = 'agent'").Scan(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy < 2 {
+		t.Fatalf("legacy rows: %d, want at least 2 (the refusal rows on the first and last day)", legacy)
 	}
 	var email string
 	if err := a.DB.QueryRowContext(ctx, "SELECT email FROM "+stepsTable+" WHERE email != '' GROUP BY email ORDER BY count() DESC LIMIT 1").Scan(&email); err != nil {
@@ -643,7 +661,7 @@ func TestStepsEraseCost(t *testing.T) {
 	}
 	totalTime := found + erased
 	perMillion := time.Duration(float64(totalTime) / float64(max(total, 1)) * 1e6)
-	t.Logf("RESULT erase: %d rows of %q out of %d in %v (lookup %v, delete %v): %v for 1 million calls; 365 days of 1 million calls: %v", deleted, email, total, totalTime.Round(time.Millisecond), found.Round(time.Millisecond), erased.Round(time.Millisecond), perMillion.Round(time.Millisecond), (365 * perMillion).Round(time.Second))
+	t.Logf("RESULT erase: %d rows of %q out of %d (with %d legacy rows on the first and last day) in %v (lookup %v, delete %v): %v for 1 million calls; 365 days of 1 million calls: %v", deleted, email, total, legacy, totalTime.Round(time.Millisecond), found.Round(time.Millisecond), erased.Round(time.Millisecond), perMillion.Round(time.Millisecond), (365 * perMillion).Round(time.Second))
 }
 
 // TestMostRefusedQueryCost measures the Most refused card (package P4) on the database that TestSessionsQueryCost seeded

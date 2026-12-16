@@ -78,7 +78,7 @@ cases = {
     "dup_client": [(C, UUID), (C, "SECOND-RAW-CLIENT-1"), ("ambit.agent", "keep")],
     "dup_mcp":    [(M, "SECOND-RAW-MCP-2"), (M, "mcp-session-AbC-123"), ("ambit.agent", "keep")],
     "dup_gw":     [(G, "SECOND-RAW-GW-3"), (G, "mcp-session-AbC-123"), (A, "SECOND-RAW-STD-4"), (A, "SECOND-RAW-STD-5"), ("ambit.agent", "keep")],
-    "dup_other":  [("ambit.agent", "keep"), ("ambit.agent", "keep-2"), (C, UUID)],  # another name twice: the check cannot tell which entry is the real one, so the session names go too
+    "dup_other":  [("ambit.agent", "keep"), ("ambit.agent", "keep-2"), (C, UUID)],  # another name twice: it does not touch the session name, which is hashed as always
     "dup_hashed": [(C, HASH_C), (C, "SECOND-RAW-CLIENT-6")],  # even a hash is not kept next to a second entry
     # A number that is not finite (NaN, infinity) cannot be written as JSON. The check for a name that is listed twice must not depend on that: it used to read the
     # whole attribute map as JSON, failed, and (error mode ignore) left the second entry of the name in place. Every case below has a second raw ID.
@@ -128,7 +128,7 @@ assert got["long"][C] == h(LONG), "a 1 MB value is hashed, not kept"
 assert got["hex16"][C] == "0123456789abcdef", got["hex16"]                       # 16 hex characters: kept as it is (a hash is never hashed twice)
 assert got["hashed"][C] == h(UUID) and got["hashed"][M] == h("mcp-session-AbC-123"), got["hashed"]  # the gateway's hash equals shasum of the ID, unchanged
 assert got["unicode"][C] == h("séssion-ü-日本語-12345"), got["unicode"]
-for n in ("dup_client", "dup_mcp", "dup_gw", "dup_other", "dup_hashed"):
+for n in ("dup_client", "dup_mcp", "dup_gw", "dup_hashed"):
     check_keys = got[n].keys() & {C, M, G, A}
     assert not check_keys, f"{n}: a session name is still there: {got[n]}"
 for n in ("nan_dup_attr", "nan_dup_entry", "nan_dup_list", "nan_dup_map"):
@@ -136,7 +136,7 @@ for n in ("nan_dup_attr", "nan_dup_entry", "nan_dup_list", "nan_dup_map"):
 assert got["nan_dup_attr"]["ambit.agent"] == got["nan_dup_list"]["ambit.agent"] == got["nan_dup_map"]["ambit.agent"] == "keep", "a name listed twice next to a NaN: the other attributes are kept"
 assert got["nan_client"][C] == h(UUID) and got["nan_client"]["ambit.agent"] == "keep" and "duration" in got["nan_client"], got["nan_client"]  # ClickHouse keeps the number itself
 assert got["dup_client"]["ambit.agent"] == got["dup_mcp"]["ambit.agent"] == got["dup_gw"]["ambit.agent"] == "keep", "a name listed twice: the other attributes are kept"
-assert got["dup_other"]["ambit.agent"] in ("keep", "keep-2"), got["dup_other"]
+assert got["dup_other"]["ambit.agent"] in ("keep", "keep-2") and got["dup_other"][C] == h(UUID), got["dup_other"]
 # No raw text anywhere in what the exporter received: attributes, body, resource.
 raw = open(out).read()
 for s in (UUID, "mcp-session-AbC-123", LONG[:100], "séssion", "日本語", *[f"SECOND-RAW-{x}" for x in ("CLIENT-1", "MCP-2", "GW-3", "STD-4", "STD-5", "CLIENT-6", "CLIENT-7", "MCP-8", "GW-9", "STD-10", "STD-11")]):

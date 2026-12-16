@@ -359,7 +359,7 @@ check(wait(lambda: all(f in open(s1.ch).read() for f in ("nf-1", "nf-2", "nf-3")
 print("ok a number that is not finite (NaN, +infinity, -infinity) is removed from the export copy, the record is exported without it and counted; ClickHouse keeps it")
 
 # ---- 1d2. A number that is not finite anywhere in a value (inside a list, inside a map), and next to a name that is listed twice (#1034): no batch is dropped, the value is
-# removed, the record is counted once. A name that is listed twice loses every attribute of its record or resource, also when one of its entries is not finite.
+# removed, the record is counted once. A name that is listed twice loses every attribute of its record or resource, also when one of its entries is not finite; such a record is counted too.
 def nf_batch():
     """One batch: a record with a number that is not finite inside a list (twice) and inside a map, two with a duplicated name next to a NaN, and a normal record."""
     m = pb.ExportLogsServiceRequest(); rl = m.resource_logs.add(); sl = rl.scope_logs.add()
@@ -390,10 +390,17 @@ for t, cid in ((7001, "nf6-list"), (7002, "nf6-list2"), (7003, "nf6-map"), (7006
 for t in (7004, 7005): check(not tm(t)[0][2].get("attributes"), f"a name listed twice next to a number that is not finite: attributes arrived at {t}: {tm(t)[0][2].get('attributes')}")
 for t in (7010, 7011): check(not tm(t)[0][0]["resource"].get("attributes"), f"service.name listed twice, one entry not finite: the resource kept attributes: {tm(t)[0][0]['resource']}")
 check("second-gw" not in json.dumps(r1.got) and "first-gw" not in json.dumps(r1.got) and "second@example.com" not in json.dumps(r1.got), "the second entry of a name that is listed twice reached the receiver")
-check(wait(lambda: metric2(s1, "ambit_export_nonfinite_records_total") - before >= 3, 30) and metric2(s1, "ambit_export_nonfinite_records_total") - before == 3,
-      f"the records with a number that is not finite inside a list or a map are counted once each (3 of them): {metric2(s1, 'ambit_export_nonfinite_records_total') - before}")
+# counted once each: the list, the second list, the map, the two records with a name listed twice (they lose their attributes, also next to a number that is not finite), and the two records of the resources
+check(wait(lambda: metric2(s1, "ambit_export_nonfinite_records_total") - before >= 7, 30) and metric2(s1, "ambit_export_nonfinite_records_total") - before == 7,
+      f"the records that held a number that is not finite, or a name listed twice, are counted once each (7 of them): {metric2(s1, 'ambit_export_nonfinite_records_total') - before}")
+# The count does not depend on the time of the records: a record with a time far in the future, then one with a time in the past, are both counted.
+for t in (4102444800 * 10**9, 1000):
+    mt = nonfinite(f"nf8-{t}", duration=NAN); mt.resource_logs[0].scope_logs[0].log_records[0].time_unix_nano = t
+    n0 = metric2(s1, "ambit_export_nonfinite_records_total")
+    check(post_pb(s1, mt), "ingest refused (a number that is not finite, a record with an unusual time)")
+    check(wait(lambda: metric2(s1, "ambit_export_nonfinite_records_total") - n0 == 1, 30), f"a record with the time {t} was not counted: {metric2(s1, 'ambit_export_nonfinite_records_total') - n0} of 1")
 check(wait(lambda: all(c in open(s1.ch).read() for c in ("nf6-list", "nf6-list2", "nf6-map", "nf6-ok", "nf7-res", "nf7-res2", "second@example.com", "second-gw"))), "the ClickHouse copy lost a record or a value")
-print("ok a number that is not finite inside a list or a map, or next to a name that is listed twice, drops no batch; the value goes, the record is counted; a name listed twice loses all attributes")
+print("ok a number that is not finite inside a list or a map, or next to a name that is listed twice, drops no batch; the value goes, the record is counted; a name listed twice loses all attributes and is counted")
 
 # ---- 1e. A string value is cut to 256 bytes (never in the middle of a character), a list that is too long is removed (#884); ClickHouse keeps the full text
 mixed = "é" * 100 + "a" + "é" * 100  # 401 bytes: byte 256 is in the middle of a character

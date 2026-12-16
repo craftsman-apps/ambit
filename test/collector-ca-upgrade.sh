@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # An upgrade that adds evidence.export.otlp.tls.caSecret to an export that already runs (#1034, point 4): the new collector pod must never
-# export without the CA. Before, the new pod could start with a ConfigMap that the kubelet still held in the older version (no ca_file),
-# and then trusted the system roots. Now the checksum of the config is in the name of the ConfigMap, so a new config is a new object.
+# export without the CA. The checksum of the config is in the name of the collector's ConfigMap, so a config change always starts pods with
+# the matching config.
 #
 # Runs on a kind cluster of your own (set KUBECONFIG; the cluster must not be `ambit`, the shared one). It installs only the evidence part of
 # the chart (ClickHouse and the collector), twice: first the release FROM (default v0.8.2: the export is on, no CA Secret), then this

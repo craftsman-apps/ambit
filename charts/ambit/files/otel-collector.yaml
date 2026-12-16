@@ -68,6 +68,8 @@ connectors:
   forward/export: {}
   # From the pipeline that removes the numbers that are not finite to the pipeline of the allow-list.
   forward/export-clean: {}
+  # From the pipeline that removes the numbers that are not finite to the pipeline that counts them.
+  forward/export-count: {}
   # Counts the records of the export copy that held a number that is not finite (NaN or infinity) under a name that is exported, at any depth of its
   # value. transform/nonfinite sets the attribute below on such a record or resource, and removes the number. The record is exported without that value;
   # ClickHouse keeps it. The count is the metric ambit_export_nonfinite_records_total (port 8889, below).
@@ -100,14 +102,19 @@ processors:
       - context: log
         statements:
           # A name that is listed twice (invalid OTLP, but the collector accepts it) hides the second value from the statements below,
-          # which read the first: a raw ID in the second entry would stay. The attributes are merged into the cache, which holds each name once
-          # (the same name replaces the earlier entry): when it has fewer entries, a name is listed twice, and every entry of the four session names is
-          # removed (delete_matching_keys removes all of them; delete_key only the first). The record keeps its other attributes: the path to
-          # ClickHouse never drops audit data. This does not write the attributes as JSON: a number that is not finite (NaN, infinity), anywhere in a
-          # value, cannot be written as JSON, and that would make the statement fail and leave the second entry in place.
-          - 'merge_maps(log.cache, log.attributes, "upsert")'
-          - 'delete_matching_keys(log.attributes, "^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$") where Len(log.attributes) != Len(log.cache)'
-          - 'delete_matching_keys(log.cache, ".*")'
+          # which read the first: a raw ID in the second entry would stay. A copy of the attributes keeps only the four session names (every
+          # entry of them, also a name twice); delete_key removes the first entry of a name from that copy, and when an entry of that name is still there,
+          # the name was listed twice: every entry of the four session names is removed from the record (delete_matching_keys removes all of
+          # them; delete_key only the first). The record keeps its other attributes: the path to ClickHouse never drops audit data. This does not
+          # write the attributes as JSON (a number that is not finite, anywhere in a value, cannot be written, and the statement would fail and leave the
+          # second entry in place), and it takes time in proportion to the number of attributes (the copy holds at most the session names).
+          - 'set(log.cache, log.attributes)'
+          - 'keep_matching_keys(log.cache, "^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$")'
+          {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" "agentgateway.session" }}
+          - 'delete_key(log.cache, "{{ $k }}")'
+          - 'set(log.cache["twice"], true) where log.cache["{{ $k }}"] != nil'
+          {{- end }}
+          - 'delete_matching_keys(log.attributes, "^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$") where log.cache["twice"] != nil'
           {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" }}
           - 'set(log.attributes["{{ $k }}"], Substring(SHA256(log.attributes["{{ $k }}"]), 0, 16)) where IsString(log.attributes["{{ $k }}"]) and log.attributes["{{ $k }}"] != "" and not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$")'
           - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $k }}"] != nil and (not IsString(log.attributes["{{ $k }}"]) or not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$"))'
@@ -121,13 +128,13 @@ processors:
   # First step of the export copy: removes the numbers that are not finite (NaN, infinity). Such a number cannot be written as JSON, and the
   # steps that read a value as JSON text (the check of a list below) would fail on it and drop the whole batch. The copy of a record keeps only the
   # names that are exported, then:
-  # 1. A name that is listed twice (invalid OTLP, but the collector accepts it) would hide the second value from every check, which reads the first:
-  #    every attribute of that record or resource is removed. The attributes are merged into the cache, which holds each name once, and the counts
-  #    are compared: this does not write the attributes as JSON, so it works next to a number that is not finite (also when one of the entries of the
-  #    name is not finite: all its entries go).
-  # 2. The attribute {{ $mark }} is set, and removed again when the attributes can be written as JSON. It stays on a record or resource that
-  #    holds a number that is not finite at any depth (also inside a list or a map). count/export counts it. The statements that may fail are in
-  #    groups of their own with error_mode silent: a statement that fails is skipped, and the next group sees what stayed.
+  # 1. The attribute {{ $mark }} is set on the record or resource, and removed again when its attributes can be written as JSON. It stays when
+  #    they hold a number that is not finite at any depth (also inside a list or a map). count/export counts it. The statements that can fail are
+  #    in groups of their own with error_mode silent: a statement that fails is skipped, and the next group sees what stayed.
+  # 2. A name that is listed twice (invalid OTLP, but the collector accepts it) would hide the second value from every check, which reads the first:
+  #    every attribute of that record or resource is removed, and the record is marked too (it loses attributes in the export). The attributes are
+  #    merged into the cache, which holds each name once, and the counts are compared: this does not write the attributes as JSON, so it works next
+  #    to a number that is not finite, also when one of the entries of the name is not finite: all its entries go.
   # 3. Each name that may be a list (the lists key): a list that cannot be written as JSON is removed (the same test, for that value alone). Under every
   #    other name a list or a map is removed by transform/export without being written as JSON, so a number that is not finite inside it does no harm.
   #    A number that is not finite in a scalar value is removed (the value only). The record or resource is counted once, whatever it held.
@@ -137,9 +144,6 @@ processors:
       - context: resource
         statements:
           - keep_keys(resource.attributes, {{ toJson $f.resource }})
-          - merge_maps(resource.cache, resource.attributes, "upsert")
-          - delete_matching_keys(resource.attributes, ".*") where Len(resource.attributes) != Len(resource.cache)
-          - delete_matching_keys(resource.cache, ".*")
           - 'set(resource.attributes["{{ $mark }}"], true)'
       - context: resource
         error_mode: silent
@@ -147,15 +151,16 @@ processors:
           - 'delete_key(resource.attributes, "{{ $mark }}") where Len(String(resource.attributes)) >= 0'
       - context: resource
         statements:
+          - merge_maps(resource.cache, resource.attributes, "upsert")
+          - delete_matching_keys(resource.attributes, ".*") where Len(resource.attributes) != Len(resource.cache)
+          - 'set(resource.attributes["{{ $mark }}"], true) where Len(resource.attributes) != Len(resource.cache)'
+          - delete_matching_keys(resource.cache, ".*")
           {{- range $k := $f.resource }}
           - 'delete_key(resource.attributes, "{{ $k }}") where {{ include "ambit.export.nonfinite" (printf "resource.attributes[\"%s\"]" $k) }}'
           {{- end }}
       - context: log
         statements:
           - keep_keys(log.attributes, {{ toJson $f.attributes }})
-          - merge_maps(log.cache, log.attributes, "upsert")
-          - delete_matching_keys(log.attributes, ".*") where Len(log.attributes) != Len(log.cache)
-          - delete_matching_keys(log.cache, ".*")
           - 'set(log.attributes["{{ $mark }}"], true)'
           {{- range $k := $f.lists }}
           - 'set(log.attributes["{{ $mark }}.{{ $k }}"], true) where IsList(log.attributes["{{ $k }}"])'
@@ -169,6 +174,10 @@ processors:
           {{- end }}
       - context: log
         statements:
+          - merge_maps(log.cache, log.attributes, "upsert")
+          - delete_matching_keys(log.attributes, ".*") where Len(log.attributes) != Len(log.cache)
+          - 'set(log.attributes["{{ $mark }}"], true) where Len(log.attributes) != Len(log.cache)'
+          - delete_matching_keys(log.cache, ".*")
           {{- range $k := $f.lists }}
           - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $mark }}.{{ $k }}"] != nil'
           - 'delete_key(log.attributes, "{{ $mark }}.{{ $k }}")'
@@ -181,6 +190,21 @@ processors:
       - context: resource
         statements:
           - 'delete_key(resource.attributes, "{{ $mark }}")'
+  # The pipeline of the count (logs/export-count) works on its own copy: only the records that carry the attribute are kept, and their time is set to
+  # now. The count connector gives each metric point the time of the records, and delta_to_cumulative drops a point that is older than the last one of
+  # its series: a record with an old time (or with a time far in the future, which a sender chooses) would not be counted, or would stop the count.
+  # The copy that is exported keeps the time of the record.
+  filter/count:
+    error_mode: propagate
+    logs:
+      log_record:
+        - 'log.attributes["{{ $mark }}"] == nil'
+  transform/count:
+    error_mode: propagate
+    log_statements:
+      - context: log
+        statements:
+          - set(log.time, Now())
   # The allow-list of evidence.export.otlp (files/otel-export-fields.yaml, docs/audit.md): of the copy that is exported, every
   # attribute not named is removed, at every level: the record, the resource and the scope. The body is emptied, and so are the other
   # fields that can hold text (the severity text, the event name, the names and schema URLs of the scope and the resource, the counts
@@ -267,7 +291,8 @@ service:
   pipelines:
     {{- if include "ambit.export.enabled" . }}
     logs: { receivers: [otlp], processors: [memory_limiter, transform/session, batch], exporters: [clickhouse, forward/export] }
-    logs/export-clean: { receivers: [forward/export], processors: [memory_limiter/export, transform/nonfinite], exporters: [forward/export-clean, count/export] }
+    logs/export-clean: { receivers: [forward/export], processors: [memory_limiter/export, transform/nonfinite], exporters: [forward/export-clean, forward/export-count] }
+    logs/export-count: { receivers: [forward/export-count], processors: [filter/count, transform/count], exporters: [count/export] }
     logs/export: { receivers: [forward/export-clean], processors: [transform/export, batch/export, groupbyattrs/export], exporters: [{{ ternary "otlp" "otlphttp" (eq .Values.evidence.export.otlp.protocol "grpc") }}/export] }
     metrics/export: { receivers: [count/export], processors: [delta_to_cumulative], exporters: [prometheus/export] }
     {{- else }}

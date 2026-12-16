@@ -64,6 +64,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.8.2", "To the release with a wider token Secret rule and a Pod Security value (0.8.2)"},
 	{"0.8.2", "To the release with a network policy for the agentgateway controller (0.8.2)"},
 	{"0.8.2", "To the release with network policies in every mode (0.8.2)"},
+	{"0.9.0", "To the release with the audit trail on by default (0.9.0)"},
 }
 
 type upgradeFlags struct {
@@ -317,6 +318,7 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 		p.Line("%s", l)
 	}
 	a.warnServerNames(ctx, p, c, h)
+	a.warnAuditOn(ctx, p, c, h, app, vals)
 	if f.dryRun {
 		p.Line("%s (dry run)", target)
 	} else if err := kube.Confirm(p, a.stdin(), a.stdinTTY(), a.g.yes, []string{target}, "Upgrade?"); err != nil {
@@ -390,6 +392,51 @@ func (a *app) warnServerNames(ctx context.Context, p *out.Printer, c *kube.Clien
 		p.Line("  Read %s before you upgrade.", r.Next)
 	case r.Next != "":
 		p.Line("  next: %s", r.Next)
+	}
+}
+
+// auditOnVersion is the first release whose chart turns the audit trail on when the values do not set evidence.enabled.
+const auditOnVersion = "0.9.0"
+
+// warnAuditOn says, before the question, that this upgrade turns the audit trail on: the values that the upgrade installs
+// (the stored values with the files on top, or the files alone) do not set evidence.enabled, the chart's default is true since 0.9.0, and the
+// release runs without the audit trail today. It also says when the cluster has no default StorageClass (a read-only check: R4).
+func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, h helmx.Client, rel *helmx.Release, vals map[string]any) {
+	if lookup(vals, "evidence.enabled") != nil {
+		return // the person decided: true or false stays as it is
+	}
+	on, known := false, false // does the release run the audit trail today?
+	if all, err := h.Values(rel.Name, true); err == nil {
+		on, known = lookup(all, "evidence.enabled").(bool)
+	}
+	if !known {
+		on = !semverLess(rel.ChartVersion, auditOnVersion) // the values cannot be read: the chart's own default at that version
+	}
+	if on {
+		return
+	}
+	host, _ := lookup(vals, "evidence.clickhouse.external.host").(string)
+	own := host == ""
+	p.Line("%s The audit trail turns on with this upgrade: your values do not set evidence.enabled, and its default is true since %s.", p.Mark("warn"), auditOnVersion)
+	if own {
+		p.Line("  It starts ClickHouse and the collector: about 2 GiB more memory (the ClickHouse limit is 2048Mi) and a 10 GiB volume of the default StorageClass.")
+	} else {
+		p.Line("  It sends the audit records to your ClickHouse (evidence.clickhouse.external.host).")
+	}
+	p.Line("  To keep it off, set evidence.enabled to false: add `evidence: {enabled: false}` to your values file, or write only that line into a new file")
+	p.Line("  and run ambit upgrade --reuse-values -f <that file> (helm upgrade: --reuse-values --set evidence.enabled=false).")
+	if !own {
+		return
+	}
+	if r, ok := checks.RunID(ctx, a.checksEnv(c, h, vals), "R4"); ok && (r.Status == checks.Fail || r.Status == checks.Unknown) {
+		mark := p.Mark("warn")
+		if r.Status == checks.Unknown {
+			mark = "?"
+		}
+		p.Line("%s %s %s", mark, r.ID, r.Message)
+		if r.Status == checks.Fail {
+			p.Line("  The ClickHouse volume would stay pending: mark a StorageClass as default, or keep the audit trail off.")
+		}
 	}
 }
 

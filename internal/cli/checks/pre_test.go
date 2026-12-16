@@ -57,6 +57,10 @@ func TestR4StorageClass(t *testing.T) {
 	want(t, one(t, "R4", fx{values: map[string]any{"evidence": map[string]any{"enabled": false}}}), NA, "not used")
 	want(t, one(t, "R4", fx{values: bundled, ctrlObjs: []runtime.Object{def}}), Pass, "default StorageClass standard")
 	want(t, one(t, "R4", fx{values: bundled}), Fail, "no default StorageClass")
+	// 0.9.0: the audit trail is on when the values do not set it.
+	want(t, one(t, "R4", fx{values: map[string]any{}}), Fail, "no default StorageClass")
+	want(t, one(t, "R4", fx{values: map[string]any{}, ctrlObjs: []runtime.Object{def}}), Pass, "default StorageClass standard")
+	want(t, one(t, "R4", fx{values: map[string]any{"evidence": map[string]any{"clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}}), NA, "not used")
 	want(t, one(t, "R4", fx{values: bundled, ctrlDenied: true}), Unknown, "cannot list storageclasses")
 }
 

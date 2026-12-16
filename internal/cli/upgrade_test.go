@@ -11,6 +11,9 @@ import (
 	"github.com/craftsman-apps/ambit/internal/cli/checks"
 	"github.com/craftsman-apps/ambit/internal/cli/helmx"
 	"github.com/craftsman-apps/ambit/internal/cli/local"
+	storagev1 "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func installed(version, status string, updated time.Time) []helmx.Release {
@@ -81,6 +84,79 @@ func TestUpgradeValuesRules(t *testing.T) {
 	o, v := r.helm.applyOpts[1], r.helm.applyVals[1]
 	if !o.ResetThenReuseValues || v["protection"].(map[string]any)["enabled"] != false || v["limits"] != nil {
 		t.Fatalf("-f --reuse-values: apply = %+v, only the file must go on top: %+v", o, v)
+	}
+}
+
+// 0.9.0 (RP1): the audit trail is on when the values do not set it. The upgrade says so before the question, unless the
+// release runs it already or the values say true or false.
+func TestUpgradeWarnsThatTheAuditTrailTurnsOn(t *testing.T) {
+	const turnsOn = "The audit trail turns on with this upgrade"
+	ev := func(on bool) map[string]any { return map[string]any{"evidence": map[string]any{"enabled": on}} }
+	other := map[string]any{"limits": map[string]any{"enabled": true}}
+	def := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "standard", Annotations: map[string]string{"storageclass.kubernetes.io/is-default-class": "true"}}}
+	fileOff := "evidence:\n  enabled: false\n"
+	for _, tc := range []struct {
+		name   string
+		values map[string]map[string]any
+		file   string // -f with this content ("" = no -f)
+		ctrl   []client.Object
+		warn   bool // the audit warning
+		stor   bool // the StorageClass warning
+	}{
+		{name: "stored values without the key", values: map[string]map[string]any{"ambit/user": other}, warn: true, stor: true},
+		{name: "stored values without the key, a default StorageClass", values: map[string]map[string]any{"ambit/user": other}, ctrl: []client.Object{def}, warn: true},
+		{name: "nothing stored", warn: true, stor: true},
+		{name: "stored false", values: map[string]map[string]any{"ambit/user": ev(false)}},
+		{name: "stored true", values: map[string]map[string]any{"ambit/user": ev(true)}},
+		{name: "the release runs it already", values: map[string]map[string]any{"ambit/user": other, "ambit/all": ev(true)}},
+		{name: "-f without the key", values: map[string]map[string]any{"ambit/user": ev(false)}, file: "limits:\n  enabled: true\n", warn: true, stor: true},
+		{name: "-f with false", values: map[string]map[string]any{"ambit/user": other}, file: fileOff},
+		{name: "-f with true", values: map[string]map[string]any{"ambit/user": other}, file: "evidence:\n  enabled: true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRig(t)
+			r.helm.list, r.helm.values = installed("0.4.0", "deployed", time.Now()), tc.values
+			r.ctrl = fakeCtrl(nil, tc.ctrl...)
+			args := []string{"upgrade", "--yes"}
+			if tc.file != "" {
+				os.WriteFile(r.path("f.yaml"), []byte(tc.file), 0o600)
+				args = append(args, "-f", r.path("f.yaml"))
+			}
+			code, s := r.run(args...)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, s)
+			}
+			if got := strings.Contains(s, turnsOn); got != tc.warn {
+				t.Errorf("audit warning = %v, want %v\n%s", got, tc.warn, s)
+			}
+			if got := strings.Contains(s, "no default StorageClass"); got != tc.stor {
+				t.Errorf("StorageClass warning = %v, want %v\n%s", got, tc.stor, s)
+			}
+			if tc.warn {
+				for _, want := range []string{"2 GiB more memory", "10 GiB volume", "evidence: {enabled: false}", "ambit upgrade --reuse-values -f <that file>"} {
+					if !strings.Contains(s, want) {
+						t.Errorf("missing %q in\n%s", want, s)
+					}
+				}
+				if i, j := strings.Index(s, turnsOn), strings.Index(s, "Upgrade Ambit"); i > j {
+					t.Errorf("the warning comes after the question:\n%s", s)
+				}
+			}
+		})
+	}
+}
+
+// An own ClickHouse (evidence.clickhouse.external.host): no memory or volume text and no StorageClass check.
+func TestUpgradeAuditWarningWithAnExternalClickHouse(t *testing.T) {
+	r := newInstallRig(t)
+	r.helm.list = installed("0.4.0", "deployed", time.Now())
+	r.helm.values = map[string]map[string]any{"ambit/user": {"evidence": map[string]any{"clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}}
+	code, s := r.run("upgrade", "--yes")
+	if code != 0 || !strings.Contains(s, "The audit trail turns on with this upgrade") || strings.Contains(s, "2 GiB") || strings.Contains(s, "StorageClass") {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+	if strings.Contains(s, "ch.example.com") {
+		t.Fatalf("the host is printed:\n%s", s)
 	}
 }
 

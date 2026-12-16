@@ -414,7 +414,7 @@
     "actions": [
       "disable"
     ],
-    "reason": "Dex uses its service account token for its Kubernetes storage CRDs in the release namespace.",
+    "reason": "Dex uses its service account token for its Kubernetes storage CRDs in the release namespace, and the container dex-api uses it to create TokenReviews.",
     "resources": [
       {
         "designatorType": "Attributes",
@@ -975,6 +975,31 @@
           "namespace": "ambit-system",
           "binding": "ambit-system-ambit-dex",
           "role": "ambit-system-ambit-dex"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0053"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-ambit-dex-c-0053-ambit-system-ambit-dex-tokenreview-ambit-system-ambit-dex-tokenreview",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The proxy dex-api in Dex's pod uses this ClusterRole to create TokenReviews that validate the console's token.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-dex",
+          "namespace": "ambit-system",
+          "binding": "ambit-system-ambit-dex-tokenreview",
+          "role": "ambit-system-ambit-dex-tokenreview"
         }
       }
     ],

@@ -104,6 +104,45 @@ for l in "" app.kubernetes.io/name=ambit-router gateway.networking.k8s.io/gatewa
 done
 pass "10 Dex's web port answers pods of the private Gateway, the agentgateway controller and the console; a pod without those labels, the public Gateway's label, ambit-router's and ambit-auth's get no answer"
 
+# 11 · Dex's management API (port 5557): the proxy in Dex's pod passes a call only with the console's service account token (audience
+# ambit-dex-api, pod-bound). The probe pod has the console's labels, so the network policy admits it: the refusals come from the proxy.
+# The gRPC status is in the response headers (a refused call) or the trailers (a call that passed); an empty request message is 5 zero bytes.
+kubectl -n "$NS" get passwords.dex.coreos.com -o name | grep -q . || fail "11 the bootstrap password is not stored in Dex (the console's CreatePassword through the proxy did not work)"
+kubectl -n "$NS" delete pod dex-api-probe --ignore-not-found --now >/dev/null
+kubectl -n "$NS" run dex-api-probe --restart=Never --image="$CURL_IMAGE" --labels=app.kubernetes.io/name=ambit-console --command -- sleep 600 >/dev/null
+kubectl -n "$NS" wait pod/dex-api-probe --for=condition=Ready --timeout=120s >/dev/null
+probe_uid=$(kubectl -n "$NS" get pod dex-api-probe -o jsonpath='{.metadata.uid}')
+console_pod=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-console -o jsonpath='{.items[0].metadata.name}')
+console_uid=$(kubectl -n "$NS" get pod "$console_pod" -o jsonpath='{.metadata.uid}')
+dexapi() { # dexapi ADDRESS [TOKEN]: the gRPC status of ListPasswords from the probe pod ("none": no answer). The token goes in through
+  # the standard input, not the command line, which the API server may record.
+  local o
+  o=$(printf '%s\n' "${2:-}" | kubectl -n "$NS" exec -i dex-api-probe -- sh -c 'IFS= read -r T; printf "\0\0\0\0\0" | curl -s --max-time 10 --http2-prior-knowledge -o /dev/null -D - -X POST --data-binary @- -H "content-type: application/grpc" -H "te: trailers" ${T:+-H "authorization: Bearer $T"} "http://$1/api.Dex/ListPasswords"' sh "$1" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="grpc-status"{print $2}' | tail -1) || true
+  echo "${o:-none}"
+}
+tok() { kubectl -n "$NS" create token "$@"; }
+dex_svc=ambit-dex.$NS.svc:5557
+[[ $(dexapi "$dex_svc") == 16 ]] || fail "11 a call without a token was not refused with Unauthenticated (16): $(dexapi "$dex_svc")"
+[[ $(dexapi "$dex_svc" garbage) == 16 ]] || fail "11 a call with a token that is not one was not refused with Unauthenticated (16)"
+[[ $(dexapi "$dex_svc" "$(tok default --bound-object-kind Pod --bound-object-name dex-api-probe --bound-object-uid "$probe_uid")") == 16 ]] \
+  || fail "11 a token for the API server's own audience was not refused with Unauthenticated (16)"
+[[ $(dexapi "$dex_svc" "$(tok default --audience ambit-dex-api --bound-object-kind Pod --bound-object-name dex-api-probe --bound-object-uid "$probe_uid")") == 7 ]] \
+  || fail "11 another service account's token for ambit-dex-api was not refused with PermissionDenied (7)"
+[[ $(dexapi "$dex_svc" "$(tok ambit-console --audience ambit-dex-api)") == 7 ]] \
+  || fail "11 the console's token that is bound to no pod was not refused with PermissionDenied (7)"
+[[ $(dexapi "$dex_svc" "$(tok ambit-console --audience ambit-hydra-admin --bound-object-kind Pod --bound-object-name "$console_pod" --bound-object-uid "$console_uid")") == 16 ]] \
+  || fail "11 the console's token for the audience of Hydra's admin API was not refused with Unauthenticated (16)"
+[[ $(dexapi "$dex_svc" "$(tok ambit-console --audience ambit-dex-api --bound-object-kind Pod --bound-object-name "$console_pod" --bound-object-uid "$console_uid")") == 0 ]] \
+  || fail "11 the console's token for ambit-dex-api was refused (the control: the same call must pass)"
+# Dex's own gRPC port is on the pod's loopback address: Dex says so, and it does not answer on the pod address (the network policy
+# blocks that port as well, so the log is the proof of the address)
+kubectl -n "$NS" logs deploy/ambit-dex -c dex | grep 'msg="listening on" server=grpc' | grep -q 'address=127.0.0.1:5559$' \
+  || fail "11 Dex does not listen for gRPC on 127.0.0.1:5559 only: $(kubectl -n "$NS" logs deploy/ambit-dex -c dex | grep 'server=grpc')"
+dex_ip=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=dex -o jsonpath='{.items[0].status.podIP}')
+[[ $(dexapi "$dex_ip:5559") == none ]] || fail "11 Dex's gRPC port answers on the pod address"
+kubectl -n "$NS" delete pod dex-api-probe --wait=false >/dev/null
+pass "11 Dex's gRPC API: no token, another audience, another service account and an unbound token are refused (Unauthenticated, PermissionDenied) by a pod with the console's labels; the console's token passes; Dex does not answer on the pod address"
+
 # 8 · the chart renders identically (GitOps rule 6)
 helm template ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml > "$W/r1"
 helm template ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml > "$W/r2"

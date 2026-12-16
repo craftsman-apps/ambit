@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {FIXED_TAGS, readBlogPosts, readReleasePosts, sentenceCount} from './blog-posts.mjs';
+import {normalizeTags} from '@docusaurus/utils';
+import {getTagsFile} from '@docusaurus/utils-validation';
+import {FEED_LIMIT, FIXED_TAGS, POSTS_PER_PAGE, parseFrontMatter, readBlogPosts, readReleasePosts, sentenceCount} from './blog-posts.mjs';
 import {extractFaq} from './blog-content.mjs';
 import {releasePages} from './releases-pages.mjs';
 import {blogPostingLd, faqPageLd} from '../src/data/blog.ts';
@@ -75,11 +77,39 @@ test('the blog plugin, navbar, sitemap and search settings are the ones the task
   assert.ok(config.includes("path: './generated-releases'"));
   assert.ok(config.includes("routeBasePath: 'releases'"));
   assert.ok(config.includes('indexBlog: false'), 'local search stays as it is');
+  assert.ok(config.includes('postsPerPage: POSTS_PER_PAGE'));
+  assert.ok(config.includes('limit: FEED_LIMIT'));
+  assert.equal(POSTS_PER_PAGE, 10);
+  assert.equal(FEED_LIMIT, 20);
   const releasesAt = config.indexOf("to: '/releases'");
   const blogAt = config.indexOf("to: '/blog'");
   const githubAt = config.indexOf("href: 'https://github.com/craftsman-apps/ambit', label: 'GitHub'");
   assert.ok(releasesAt > 0 && blogAt > releasesAt && githubAt > blogAt, 'Blog must be in the navbar after Releases');
-  for (const pattern of ["'/blog/page/**'", "'/blog/tags/**'", "'/blog/archive'"]) assert.ok(config.includes(pattern), pattern);
+  for (const pattern of ["'/blog/page/**'", "'/blog/tags/**'", "'/blog/archive'", "'/why'"]) assert.ok(config.includes(pattern), pattern);
+});
+
+test('a fixture post with a tag outside the fixed set fails the Docusaurus tag check', async () => {
+  const fixture = join(siteDir, 'scripts', 'fixtures', 'blog-unknown-tag.md');
+  const {data} = parseFrontMatter(readFileSync(fixture, 'utf8'));
+  assert.deepEqual(data.tags, ['quick-tips']);
+  assert.ok(!FIXED_TAGS.includes(data.tags[0]));
+  const tagsFile = await getTagsFile({tags: 'tags.yml', contentPaths: {contentPath: blogDir}});
+  assert.throws(() => normalizeTags({
+    options: {onInlineTags: 'throw', tags: 'tags.yml'},
+    source: 'fixtures/blog-unknown-tag.md',
+    frontMatterTags: data.tags,
+    tagsBaseRoutePath: '/blog/tags',
+    tagsFile,
+  }), /not defined in tags\.yml/);
+});
+
+test('FAQ extraction strips marks and reads an independent fixture', () => {
+  const md = '## Questions\n\n**What is it?**\nIt is a [thing](/docs/x) with `code`.\n\n**Why?**\nBecause **yes**.\n';
+  assert.deepEqual(extractFaq(md), [
+    {q: 'What is it?', a: 'It is a thing with code.'},
+    {q: 'Why?', a: 'Because yes.'},
+  ]);
+  assert.deepEqual(extractFaq('## Sources\n\nNo questions here.\n'), []);
 });
 
 test('a description of more than two sentences is reported by the helper', () => {

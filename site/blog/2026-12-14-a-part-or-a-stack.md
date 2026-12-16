@@ -75,15 +75,16 @@ If you need models only, LiteLLM. If you need MCP servers and run Kubernetes, tr
 
 ## Sources
 
-All pages were read on 2026-12-17, and GitHub licence and creation-date fields with the GitHub API on the same date.
+All pages, URLs, GitHub licence fields and repository created dates below were read on 2026-12-17.
 
-- LiteLLM: https://www.litellm.ai/, https://docs.litellm.ai/docs/enterprise, https://docs.litellm.ai/docs/proxy/access_management/inheritance, https://docs.litellm.ai/docs/proxy/agent_identity/overview, https://docs.litellm.ai/docs/proxy/agent_identity/best_practices, https://github.com/BerriAI/litellm/blob/main/LICENSE
-- agentgateway: https://agentgateway.dev/, https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/, https://agentgateway.dev/enterprise/
+- LiteLLM: https://www.litellm.ai/, https://docs.litellm.ai/docs/enterprise, https://docs.litellm.ai/docs/proxy/access_management/llm, https://docs.litellm.ai/docs/proxy/access_management/inheritance, https://docs.litellm.ai/docs/proxy/agent_identity/overview, https://docs.litellm.ai/docs/proxy/agent_identity/best_practices and https://github.com/BerriAI/litellm/blob/main/LICENSE
+- agentgateway: https://agentgateway.dev/, https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/ and https://agentgateway.dev/enterprise/
 - ToolHive: https://toolhive.dev/
-- Obot: https://obot.ai/, https://obot.ai/pricing, https://obot.ai/blog/obot-platform-v0-28-0-release, https://docs.obot.ai/mcp-gateway/publish
+- Obot: https://obot.ai/, https://obot.ai/pricing, https://obot.ai/blog/obot-platform-v0-28-0-release/, https://docs.obot.ai/configuration/auth-providers/ and https://docs.obot.ai/mcp-gateway/publish/
 - AWS Bedrock AgentCore Gateway: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html
 - Cloudflare AI Gateway: https://developers.cloudflare.com/ai-gateway/
-- Ambit: the repository, README and documentation on 2026-12-17.
+- GitHub repository created dates (created_at) and licence fields, read with the GitHub API on 2026-12-17: https://api.github.com/repos/BerriAI/litellm, https://api.github.com/repos/agentgateway/agentgateway, https://api.github.com/repos/stacklok/toolhive, https://api.github.com/repos/obot-platform/obot and https://api.github.com/repos/craftsman-apps/ambit
+- Ambit: https://github.com/craftsman-apps/ambit, https://github.com/craftsman-apps/ambit/releases, its README and https://ambitproject.dev/docs on 2026-12-17.
 
 ## Related docs
 

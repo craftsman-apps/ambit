@@ -1,6 +1,6 @@
 ---
 title: "What we believe"
-description: "The Ambit project's point of view: an AI gateway for a company is seven jobs, the open-source parts are good, and the work is joining them and checking the result on every release."
+description: "The Ambit project believes that an AI gateway for a company is seven jobs, that open-source projects already do each job well, and that the hard work is joining them and checking the result at every release. Ambit does that work once, in the open, so that a company can read and change its own AI gateway cluster."
 date: 2026-12-14
 authors: [ambit]
 tags: [point-of-view]
@@ -39,11 +39,13 @@ Ambit Proven is the name of our verification suite. Today, every change that tou
 
 ## Sources
 
-Read on 2026-12-17.
+All pages, URLs and GitHub licence fields below were read on 2026-12-17.
 
 - Amazon Bedrock AgentCore Gateway: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html
 - Cloudflare AI Gateway: https://developers.cloudflare.com/ai-gateway/
 - Ambit security advisories: https://github.com/craftsman-apps/ambit/security/advisories
+- Open-source projects named in this post (their licences and repositories): https://github.com/BerriAI/litellm, https://github.com/agentgateway/agentgateway, https://github.com/stacklok/toolhive, https://github.com/dexidp/dex, https://github.com/valkey-io/valkey, https://github.com/ClickHouse/ClickHouse and https://github.com/open-telemetry/opentelemetry-collector-contrib
+- GitHub licence fields, read with the GitHub API on 2026-12-17: https://api.github.com/repos/BerriAI/litellm, https://api.github.com/repos/agentgateway/agentgateway, https://api.github.com/repos/stacklok/toolhive, https://api.github.com/repos/dexidp/dex, https://api.github.com/repos/valkey-io/valkey, https://api.github.com/repos/ClickHouse/ClickHouse and https://api.github.com/repos/open-telemetry/opentelemetry-collector-contrib
 
 ## Related docs
 

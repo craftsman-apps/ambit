@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {describeRelease, postOf, releasePages, writeReleases} from './releases-pages.mjs';
+import {readReleasePosts} from './blog-posts.mjs';
 
 const real = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8');
 
@@ -79,6 +80,22 @@ test('a link to the release post comes from the release_version in the post fron
 test('markdown link text escapes a backslash before the brackets in a post title', () => {
   const posts = [{release_version: '2.0.0', title: 'Release \\ [2.0.0]', permalink: '/blog/ambit-2-0-0'}];
   assert.equal(postOf('2.0.0', posts), 'Read the release post: [Release \\\\ \\[2.0.0\\]](/blog/ambit-2-0-0)\n\n---\n\n');
+});
+
+test('front matter uses the YAML parser: a folded description works and a draft release post is not linked', () => {
+  const posts = readReleasePosts(new URL('./fixtures/blog/', import.meta.url));
+  const folded = posts.find((p) => p.release_version === '9.9.9');
+  assert.ok(folded, 'folded fixture missing');
+  assert.equal(folded.description.trim(), 'A folded description that wraps over two lines.');
+  const draft = posts.find((p) => p.release_version === '9.9.10');
+  assert.equal(draft?.draft, true, 'draft release fixture missing');
+  const md = '## 9.9.9 (2026-01-02)\n\nAmbit 9.9.9 is small.\n\n## 9.9.10 (2026-01-03)\n\nAmbit 9.9.10 is small.\n';
+  const [posted, drafted] = releasePages(md, posts);
+  assert.ok(posted.content.includes('Read the release post: [Fixture with a folded description](/blog/fixture-folded)'));
+  const desc = JSON.parse(posted.content.match(/^description: (.+)$/m)[1]);
+  assert.equal(desc.trim(), 'A folded description that wraps over two lines.');
+  assert.ok(!drafted.content.includes('Read the release post:'), 'a draft release post must not be linked');
+  assert.ok(drafted.content.includes('description: "Ambit 9.9.10 is small."'));
 });
 
 test('the description is the first sentences of the "Ambit <version>" paragraph, without marks, up to 155 characters', () => {

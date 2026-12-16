@@ -1,26 +1,55 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {stackVersions, stackVersionsTable} from './stack-versions.mjs';
+import {parseStackVersions, stackVersions, stackVersionsTable} from './stack-versions.mjs';
 
-test('the generated versions table escapes a backslash before a pipe in a cell', () => {
-  const versions = {
-    agentgateway: 'v1.8.1', toolhive: '0.80.0', dex: 'v2.46.1', hydra: 'v26.2.0',
-    ratelimit: 'a\\b|c', valkey: '9.1.5', otel: '0.167.0', clickhouse: '26.3', gatewayApi: 'v1.7.0',
-    ambit: '0.8.2', date: '2026-12-15',
-  };
-  const table = stackVersionsTable(versions);
-  const budgetRow = table.children.find((row) => row.children[0].children[0].value === 'Budgets');
-  assert.equal(budgetRow.children[2].children[0].value, 'commit a\\\\b\\|c; 9.1.5');
+const chart = `dependencies:
+  - name: agentgateway
+    version: v1.8.1
+  - name: toolhive-operator
+    version: 0.80.0
+`;
+const values = `images:
+  image: oryd/hydra:v26.2.0@sha256:aa
+  image: clickhouse/clickhouse-server:26.3.77.6@sha256:bb
+  image: otel/opentelemetry-collector-contrib:0.167.0@sha256:cc
+  image: envoyproxy/ratelimit:a\\b|c@sha256:dd
+  image: valkey/valkey:9.1.5-alpine@sha256:ee
+dex:
+  image: ghcr.io/dexidp/dex
+  repository: ghcr.io/dexidp/dex
+  tag: v2.46.1-distroless@sha256:ff
+`;
+const crdFiles = ['gateway-api-standard-v1.7.0.yaml'];
+
+test('the versions table has exact cells from the chart pins, with no release number', () => {
+  const versions = parseStackVersions({chart, values, crdFiles});
+  assert.deepEqual(stackVersionsTable(versions).children.map((row) => row.children.map((cell) => cell.children[0].value)), [
+    ['Layer', 'Part', 'Version', 'Licence'],
+    ['Traffic', 'agentgateway', 'v1.8.1', 'Apache-2.0'],
+    ['MCP servers', 'ToolHive operator', '0.80.0', 'Apache-2.0'],
+    ['Sign-in', 'Dex; Ory Hydra (optional, experimental)', 'v2.46.1; v26.2.0', 'Apache-2.0'],
+    ['Budgets', 'envoyproxy/ratelimit; Valkey', 'commit a\\\\b\\|c; 9.1.5', 'Apache-2.0; BSD-3-Clause'],
+    ['Audit', 'OpenTelemetry Collector contrib; ClickHouse', '0.167.0; 26.3.77.6', 'Apache-2.0'],
+    ['Cluster', 'Gateway API CRDs', 'v1.7.0', 'Apache-2.0'],
+  ]);
 });
 
-test('the generated versions table has the chart versions and the Ambit release from CHANGELOG.md', () => {
+test('a missing pin fails the build with the name of the missing part', () => {
+  assert.throws(() => parseStackVersions({chart: chart.replace('agentgateway', 'other'), values, crdFiles}), /missing pin for chart dependency agentgateway/);
+  assert.throws(() => parseStackVersions({chart, values: values.replace(/image: oryd[^\n]*\n/, ''), crdFiles}), /missing pin for Ory Hydra/);
+  assert.throws(() => parseStackVersions({chart, values, crdFiles: []}), /missing pin for Gateway API CRDs/);
+});
+
+test('the real charts and CRD folder give all pins', () => {
   const v = stackVersions();
   assert.match(v.agentgateway, /^v?\d+\.\d+\.\d+$/);
   assert.match(v.toolhive, /^\d+\.\d+\.\d+$/);
   assert.match(v.dex, /^v?\d+\.\d+\.\d+$/);
-  assert.match(v.ambit, /^\d+\.\d+\.\d+$/);
-  assert.match(v.date, /^\d{4}-\d{2}-\d{2}$/);
-  const table = stackVersionsTable(v);
-  assert.equal(table.children.length, 8);
-  for (const row of table.children) assert.equal(row.children.length, 4);
+  assert.match(v.hydra, /^v?\d+\.\d+\.\d+$/);
+  assert.match(v.ratelimit, /^[0-9a-f]+$/);
+  assert.match(v.valkey, /^\d+\.\d+\.\d+$/);
+  assert.match(v.otel, /^\d+\.\d+\.\d+$/);
+  assert.match(v.clickhouse, /^\d+\.\d+/);
+  assert.match(v.gatewayApi, /^v\d+\.\d+\.\d+$/);
+  assert.equal('ambit' in v, false, 'no release number in the chart versions');
 });

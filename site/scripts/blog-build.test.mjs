@@ -1,11 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {readBlogPosts, readReleasePosts} from './blog-posts.mjs';
+import {FEED_LIMIT, POSTS_PER_PAGE, readBlogPosts, readReleasePosts} from './blog-posts.mjs';
 import {extractFaq} from './blog-content.mjs';
-import {stackVersions} from './stack-versions.mjs';
+import {stackVersions, stackVersionsTable} from './stack-versions.mjs';
 
 // These checks read the Docusaurus build output. CI runs this file after `npm run build` (site.yml); `npm test`
 // before the build skips it. Run locally after a build to check the built HTML, feeds, sitemap and release pages.
@@ -32,7 +32,40 @@ function jsonLd(html) {
     });
 }
 
-test('built pages of Blog posts exist, have BlogPosting with an Organization author, canonical and FAQPage only where there are questions', {skip: !hasBuild && 'run npm run build first'}, () => {
+function htmlText(html) {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<\/(?:p|li|h[1-6]|tr|td|th|div|section)>|<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#x27;|&#39;/g, "'").replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function canonicalLinks(html) {
+  return [...html.matchAll(/<link[^>]+rel="canonical"[^>]+href="([^"]+)"/g)].map((m) => m[1]);
+}
+
+function listPageFiles() {
+  const first = existsSync(join(buildDir, 'blog.html')) ? join(buildDir, 'blog.html') : join(buildDir, 'blog', 'index.html');
+  const files = [first];
+  const pageDir = join(buildDir, 'blog', 'page');
+  if (existsSync(pageDir)) {
+    const numbered = readdirSync(pageDir).filter((f) => /^\d+\.html$/.test(f))
+      .map((f) => [Number(f.match(/\d+/)[0]), join(pageDir, f)]).sort((a, b) => a[0] - b[0]);
+    for (const [, file] of numbered) files.push(file);
+  }
+  return files;
+}
+
+function scrollRegionTags(html) {
+  return [...html.matchAll(/<div\b[^>]*class="table-scroll"[^>]*>/g)].map((m) => m[0]);
+}
+
+test('built pages of Blog posts exist, have BlogPosting with an Organization author, one canonical and FAQPage only where there are questions', {skip: !hasBuild && 'run npm run build first'}, () => {
   const site = 'https://ambitproject.dev';
   assert.ok(posts.length >= 4);
   for (const post of posts) {
@@ -55,46 +88,69 @@ test('built pages of Blog posts exist, have BlogPosting with an Organization aut
     if (expected.length) {
       assert.equal(faqs[0].mainEntity.length, expected.length);
       assert.deepEqual(faqs[0].mainEntity.map((x) => x.name), expected.map((x) => x.q));
+      const text = htmlText(html);
+      for (const [i, item] of expected.entries()) {
+        assert.equal(faqs[0].mainEntity[i].acceptedAnswer.text, item.a);
+        assert.ok(text.includes(item.a), `${post.permalink}: FAQ answer "${item.q}" is not in the rendered page`);
+      }
     }
     assert.ok(html.includes('By the Ambit project'), `${post.permalink}: no "By the Ambit project" byline`);
     assert.ok(html.includes(post.title), `${post.permalink}: no title in page text`);
-    const canon = [...html.matchAll(/<link[^>]+rel="canonical"[^>]+href="([^"]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(canon, [`${site}${post.permalink}`], `${post.permalink}: canonical`);
+    assert.deepEqual(canonicalLinks(html), [`${site}${post.permalink}`], `${post.permalink}: canonical`);
   }
 });
 
-test('the Blog list shows title, date, description and tags newest first, with Organization authors in its Blog data', {skip: !hasBuild && 'run npm run build first'}, () => {
-  const file = existsSync(join(buildDir, 'blog.html')) ? join(buildDir, 'blog.html') : join(buildDir, 'blog', 'index.html');
-  assert.ok(existsSync(file), 'missing built /blog list page');
-  const html = readFileSync(file, 'utf8');
-  const list = jsonLd(html).find((x) => x['@type'] === 'Blog');
-  assert.ok(list, 'no Blog structured data on the list');
-  for (const entry of list.blogPost ?? []) {
-    assert.equal(entry.author?.['@type'], 'Organization');
-    assert.equal(entry.author.name, 'The Ambit project');
-  }
-  const ordered = [...posts].sort((a, b) => new Date(b.date) - new Date(a.date));
-  let last = -1;
-  for (const post of ordered) {
-    const at = html.indexOf(`href="${post.permalink}"`);
-    assert.ok(at >= 0, `the list does not link to ${post.permalink}`);
-    assert.ok(at > last, `the list is not newest first at ${post.permalink}`);
-    last = at;
-    assert.ok(html.includes(post.description), `the list does not show the description of ${post.permalink}`);
-  }
-});
-
-test('/blog/rss.xml and /blog/atom.xml exist in the build and list every published post', {skip: !hasBuild && 'run npm run build first'}, () => {
-  for (const f of ['rss.xml', 'atom.xml']) {
-    const file = join(buildDir, 'blog', f);
-    assert.ok(existsSync(file), `build/blog/${f} missing`);
-    const xml = readFileSync(file, 'utf8');
-    assert.ok(xml.includes('<feed') || xml.includes('<rss'), f);
-    const urls = urlsIn(xml);
-    for (const post of posts) {
-      assert.ok(urls.has(`https://ambitproject.dev${post.permalink}`), `${f} misses ${post.permalink}`);
+test('every Blog list page has one h1 Blog, card h2s, and all cards newest first across pages, with Organization authors in Blog data', {skip: !hasBuild && 'run npm run build first'}, () => {
+  const files = listPageFiles();
+  assert.equal(files.length, Math.max(1, Math.ceil(posts.length / POSTS_PER_PAGE)), 'number of list pages');
+  const cardLinks = [];
+  for (const file of files) {
+    const html = readFileSync(file, 'utf8');
+    assert.match(html, /<h1[^>]*>\s*Blog\s*<\/h1>/, `${file}: no visible h1 Blog`);
+    const list = jsonLd(html).find((x) => x['@type'] === 'Blog');
+    assert.ok(list, `${file}: no Blog structured data on the list`);
+    for (const entry of list.blogPost ?? []) {
+      assert.equal(entry.author?.['@type'], 'Organization');
+      assert.equal(entry.author.name, 'The Ambit project');
+    }
+    const articles = [...html.matchAll(/<article class="blog-card">([\s\S]*?)<\/article>/g)].map((m) => m[1]);
+    assert.ok(articles.length > 0, `${file}: no cards on the list page`);
+    assert.ok(articles.length <= POSTS_PER_PAGE, `${file}: more cards than the configured page size`);
+    for (const article of articles) {
+      const link = article.match(/<h2 class="blog-card-title"><a[^>]*href="([^"]+)"/);
+      assert.ok(link, `${file}: a card has no h2 title link`);
+      const post = posts.find((p) => p.permalink === link[1]);
+      assert.ok(post, `${file}: card link ${link[1]} is not a published post`);
+      cardLinks.push(post.permalink);
+      assert.ok(article.includes(post.description), `${post.permalink}: card does not show the description`);
+      assert.ok(article.includes('href="/blog/tags/'), `${post.permalink}: card does not show its tags`);
     }
   }
+  assert.deepEqual(cardLinks, posts.length ? [...cardLinks].sort((a, b) => {
+    const pa = posts.find((p) => p.permalink === a), pb = posts.find((p) => p.permalink === b);
+    return new Date(pb.date) - new Date(pa.date);
+  }) : []);
+  assert.equal(cardLinks.length, posts.length, 'every published post is on a list page once');
+  assert.equal(new Set(cardLinks).size, posts.length, 'no post is on two list pages');
+});
+
+test('/blog/rss.xml and /blog/atom.xml exist in the build and match the configured feed limit and post order', {skip: !hasBuild && 'run npm run build first'}, () => {
+  const listFiles = listPageFiles();
+  const ordered = [];
+  for (const file of listFiles) {
+    const html = readFileSync(file, 'utf8');
+    for (const m of html.matchAll(/<h2 class="blog-card-title"><a[^>]*href="([^"]+)"/g)) ordered.push(m[1]);
+  }
+  const expected = ordered.slice(0, FEED_LIMIT).map((p) => `https://ambitproject.dev${p}`);
+  assert.equal(expected.length, Math.min(posts.length, FEED_LIMIT));
+
+  const rss = readFileSync(join(buildDir, 'blog', 'rss.xml'), 'utf8');
+  const rssItems = [...rss.matchAll(/<item>([\s\S]*?)<\/item>/g)].map((m) => m[1].match(/<link>([^<]+)<\/link>/)?.[1]);
+  assert.deepEqual(rssItems, expected, 'RSS items differ from the latest posts within the feed limit');
+
+  const atom = readFileSync(join(buildDir, 'blog', 'atom.xml'), 'utf8');
+  const atomItems = [...atom.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].map((m) => m[1].match(/<link\s+href="([^"]+)"/)?.[1]);
+  assert.deepEqual(atomItems, expected, 'Atom entries differ from the latest posts within the feed limit');
 });
 
 test('every release page in the build links to its Blog release post and keeps the changelog', {skip: !hasBuild && 'run npm run build first'}, () => {
@@ -110,35 +166,63 @@ test('every release page in the build links to its Blog release post and keeps t
   }
 });
 
-test('/why is a small page with a link and a canonical to What we believe', {skip: !hasBuild && 'run npm run build first'}, () => {
+test('/why is a small page with a link and exactly one canonical to What we believe', {skip: !hasBuild && 'run npm run build first'}, () => {
   const file = join(buildDir, 'why.html');
   assert.ok(existsSync(file), 'build/why.html missing');
   const html = readFileSync(file, 'utf8');
   assert.ok(html.includes('href="/blog/what-we-believe"'));
-  const canon = [...html.matchAll(/<link[^>]+rel="canonical"[^>]+href="([^"]+)"/g)].map((m) => m[1]);
-  const canonical = canon.map((href) => new URL(href)).find((u) => u.origin === 'https://ambitproject.dev' && u.pathname === '/blog/what-we-believe');
-  assert.ok(canonical, `/why canonical is ${canon.join(', ')}`);
+  const canon = canonicalLinks(html);
+  assert.equal(canon.length, 1, `/why must have exactly one canonical, found ${canon.join(', ')}`);
+  const canonical = new URL(canon[0]);
+  assert.equal(canonical.origin, 'https://ambitproject.dev');
+  assert.equal(canonical.pathname, '/blog/what-we-believe');
   assert.ok(!html.includes('The Ambit project believes that an AI gateway for a company is seven jobs'), '/why repeats the post text');
 });
 
-test('docs/ai-gateway-stack is built with the versions table generated from the chart', {skip: !hasBuild && 'run npm run build first'}, () => {
-  const file = join(buildDir, 'docs', 'ai-gateway-stack.html');
-  assert.ok(existsSync(file), 'build/docs/ai-gateway-stack.html missing');
-  const html = readFileSync(file, 'utf8');
-  const v = stackVersions();
-  assert.ok(html.includes('The AI gateway stack on Kubernetes, layer by layer'));
-  assert.ok(!html.includes('The versions table is generated from charts/ambit'), 'the versions-table placeholder stayed in the page');
-  for (const value of [v.agentgateway, v.toolhive, v.dex, v.hydra, v.valkey, v.otel, v.gatewayApi, v.ambit].filter(Boolean)) {
-    assert.ok(html.includes(value), `versions table misses ${value}`);
+test('wide tables on E4 and the stack page are focusable labelled scroll regions', {skip: !hasBuild && 'run npm run build first'}, () => {
+  for (const [file, label] of [
+    [htmlFile('/blog/a-part-or-a-stack'), 'E4'],
+    [join(buildDir, 'docs', 'ai-gateway-stack.html'), 'stack page'],
+  ]) {
+    const html = readFileSync(file, 'utf8');
+    const tables = (html.match(/<table\b/g) ?? []).length;
+    assert.ok(tables > 0, `${label}: no tables`);
+    const tags = scrollRegionTags(html);
+    assert.equal(tags.length, tables, `${label}: not every table is in a scroll region`);
+    for (const tag of tags) {
+      assert.match(tag, /role="region"/, `${label}: ${tag}`);
+      assert.match(tag, /tabindex="0"/, `${label}: ${tag}`);
+      assert.match(tag, /aria-label="Table: [^"]+"/, `${label}: ${tag}`);
+    }
+    const wrapped = (html.match(/<div\b[^>]*class="table-scroll"[^>]*>\s*<table\b/g) ?? []).length;
+    assert.equal(wrapped, tables, `${label}: a scroll region does not wrap a table`);
   }
 });
 
-test('the sitemap has every published post and hides the Blog lists; llms.txt in the build lists every post', {skip: !hasBuild && 'run npm run build first'}, () => {
+test('docs/ai-gateway-stack is built with exact versions cells taken from the charts of this build, with no release number', {skip: !hasBuild && 'run npm run build first'}, () => {
+  const file = join(buildDir, 'docs', 'ai-gateway-stack.html');
+  assert.ok(existsSync(file), 'build/docs/ai-gateway-stack.html missing');
+  const html = readFileSync(file, 'utf8');
+  assert.ok(html.includes('The AI gateway stack on Kubernetes, layer by layer'));
+  assert.ok(html.includes('pinned in the charts of this build'));
+  assert.ok(!html.includes('The versions table is generated from charts/ambit'), 'the versions-table placeholder stayed in the page');
+  const tableHtml = [...html.matchAll(/<table>([\s\S]*?)<\/table>/g)].map((m) => m[1])
+    .find((t) => t.includes('<th>Layer</th>') && t.includes('<th>Part</th>') && t.includes('<th>Version</th>'));
+  assert.ok(tableHtml, 'no versions table in the stack page');
+  const rendered = [...tableHtml.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map((row) => [...row[1].matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/g)]
+    .map((cell) => cell[1].replace(/<[^>]+>/g, '').trim()));
+  const expected = stackVersionsTable(stackVersions()).children
+    .map((row) => row.children.map((cell) => cell.children[0].value));
+  assert.deepEqual(rendered, expected);
+  assert.ok(!rendered.some((row) => row.some((cell) => /\b\d+\.\d+\.\d+ \(\d{4}-\d{2}-\d{2}\)/.test(cell))), 'a release number appeared in the versions table');
+});
+
+test('the sitemap has every published post and hides the Blog lists and /why; llms.txt in the build lists every post', {skip: !hasBuild && 'run npm run build first'}, () => {
   const sitemap = readFileSync(join(buildDir, 'sitemap.xml'), 'utf8');
   const locs = new Set([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]));
   for (const post of posts) assert.ok(locs.has(`https://ambitproject.dev${post.permalink}`), `sitemap misses ${post.permalink}`);
   const paths = [...locs].map((u) => new URL(u).pathname);
-  for (const hidden of ['/blog/tags', '/blog/archive', '/blog/page', '/blog/authors', '/releases/archive', '/releases/page', '/search']) {
+  for (const hidden of ['/blog/tags', '/blog/archive', '/blog/page', '/blog/authors', '/releases/archive', '/releases/page', '/search', '/why']) {
     assert.ok(!paths.some((p) => p === hidden || p.startsWith(`${hidden}/`)), `sitemap includes ${hidden}`);
   }
   const llms = urlsIn(readFileSync(join(buildDir, 'llms.txt'), 'utf8'));

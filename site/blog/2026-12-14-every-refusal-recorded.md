@@ -42,7 +42,7 @@ On 2026-12-05 the project owner decided that every refused request must be recor
 | Sign-in | Refused OAuth sign-ins and token refreshes did not log the email, although Ambit knew it. |
 | Console | Console requests answered with 401 or 403 wrote nothing (except decisions on server requests). Refused key or agent creation wrote nothing. Command-line device sign-in abuse (wrong-code lockouts, cancelled codes) wrote nothing. |
 
-Two more gaps were in what we told readers. With the default install, no refused request was recorded durably, because audit is off by default, and our concepts page said "denied calls included" without that condition. And audit delivery is best effort, which the pages that describe audit did not state clearly enough.
+Two more gaps were in what we told readers in 0.7.0. In 0.7.0, a bare Helm install left it off, so no refused request was recorded durably, and our concepts page said "denied calls included" without that condition. And audit delivery is best effort, which the pages that describe audit did not state clearly enough.
 
 ## What 0.7.0 changed
 
@@ -53,9 +53,9 @@ These are the changes listed in the 0.7.0 section of the [CHANGELOG](https://git
 - **A call with a deleted key can be linked to its agent.** Ambit keeps a short prefix of an invalid key (never the key). When a stop deleted an agent's keys, Audit names the agent as the probable one. This is a hint, not proof, and the docs say so.
 - **Guard refusals count as refused**, with the guard's reason. Masking and withheld results are recorded with the person and call ID, never with the data.
 - **Refused sign-ins, console requests and key requests are recorded** with the reason and, when known, the person. The audit export has a new file, `refusals.csv`.
-- **The documentation and `ambit check` say what audit does not record:** audit is off by default, delivery is best effort (the collector can drop records under pressure, and an alert exists), and a connection refused before any HTTP request (for example no PROXY protocol header) has no record. `ambit check` warns when audit is off.
+- **The documentation and `ambit check` say what audit does not record:** in 0.7.0, a bare Helm install left it off, delivery is best effort (the collector can drop records under pressure, and an alert exists), and a connection refused before any HTTP request (for example no PROXY protocol header) has no record. `ambit check` warns when audit is off.
 
-Two limits remain. A refusal is recorded only with audit on, and in a bare Helm install it is off until your values turn it on; `ambit init` proposes it and `ambit local up` turns it on. And because delivery is best effort, a missing record does not prove that nothing happened.
+Two limits remain. A refusal is recorded only with audit on. In 0.7.0, a bare Helm install left it off until your values turned it on; `ambit init` proposed it and `ambit local up` turned it on. From 0.9.0, audit is on by default, and an install that sets `evidence.enabled: false` keeps it off. And because delivery is best effort, a missing record does not prove that nothing happened.
 
 ## A test you can run on any gateway
 
@@ -80,20 +80,22 @@ If the counts do not match, you have found a join that nobody built. Then wait a
 They show attempts that the controls stopped. An auditor needs them to see that the controls work, and a security team needs them to see what was tried.
 
 **Does Ambit record every refusal today?**
-According to the 0.7.0 changelog and the Audit documentation read on 2026-12-17: with audit on, every refusal that reaches a gateway as an HTTP request, and the refusals of sign-in, console and key requests. Refusals before any HTTP request are not recorded, and delivery is best effort.
+According to the 0.7.0 changelog and the Audit documentation read on 2026-12-17: with audit on (audit is on by default from 0.9.0; in 0.7.0, a bare Helm install left it off), every refusal that reaches a gateway as an HTTP request, and the refusals of sign-in, console and key requests. Refusals before any HTTP request are not recorded, and delivery is best effort.
 
 **Is audit on by default?**
-Not in the bare Helm chart. `ambit init` proposes it, `ambit local up` turns it on, and `ambit check` warns when it is off.
+From 0.9.0, yes: audit is on by default, and an install that sets `evidence.enabled: false` keeps it off. In 0.7.0, a bare Helm install left it off; `ambit init` proposed it, `ambit local up` turned it on, and `ambit check` warned when it was off.
 
 **Can I run this test on LiteLLM, agentgateway or Obot?**
 Yes. We have not run it on them, so we do not say what they record.
 
 ## Sources
 
-All pages were read on 2026-12-17.
+All pages and URLs were read on 2026-12-17.
 
 - LiteLLM Enterprise: https://docs.litellm.ai/docs/enterprise
+- LiteLLM sources re-checked for these posts: https://docs.litellm.ai/docs/proxy/access_management/llm and https://docs.litellm.ai/docs/proxy/agent_identity/best_practices
 - Obot pricing: https://obot.ai/pricing
+- Obot sources re-checked for these posts: https://obot.ai/blog/obot-platform-v0-28-0-release/, https://docs.obot.ai/configuration/auth-providers/ and https://docs.obot.ai/mcp-gateway/publish/
 - Ambit issues #564, #565 and #566: https://github.com/craftsman-apps/ambit/issues/564, https://github.com/craftsman-apps/ambit/issues/565, https://github.com/craftsman-apps/ambit/issues/566
 - Ambit CHANGELOG, section 0.7.0: https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md
 - Ambit Audit documentation: https://ambitproject.dev/docs/audit

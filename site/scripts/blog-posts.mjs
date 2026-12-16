@@ -1,59 +1,25 @@
-// Reads the blog posts in site/blog/ for the release pages script and the tests. Front matter here is simple
-// (strings, booleans and one-line lists), so this parser needs no dependency. Docusaurus itself uses js-yaml.
+// Reads the blog posts in site/blog/ for the release pages script and the tests. Front matter uses the YAML parser
+// in the Docusaurus dependency tree (js-yaml; no new dependency).
 import {existsSync, readFileSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import yaml from 'js-yaml';
 
 // The one tag set of the Blog (site/blog/tags.yml). A post with another tag fails the Docusaurus build (onInlineTags).
 export const FIXED_TAGS = ['point-of-view', 'stack', 'security', 'audit', 'comparison', 'release', 'how-to'];
 
-function parseScalar(raw) {
-  const s = raw.trim();
-  if (s === 'true') return true;
-  if (s === 'false') return false;
-  if (s === 'null' || s === '~') return null;
-  if (s.startsWith('"') && s.endsWith('"')) return JSON.parse(s);
-  if (s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
-  return s;
-}
-
-function parseValue(raw) {
-  const s = raw.trim();
-  if (s.startsWith('[') && s.endsWith(']')) {
-    const inner = s.slice(1, -1).trim();
-    if (!inner) return [];
-    // Our lists hold simple tag or author keys; split on commas outside quotes.
-    const out = [];
-    let cur = '', quote = '';
-    for (const ch of inner) {
-      if (quote) { cur += ch; if (ch === quote) quote = ''; continue; }
-      if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
-      if (ch === ',') { out.push(parseScalar(cur)); cur = ''; continue; }
-      cur += ch;
-    }
-    if (cur.trim()) out.push(parseScalar(cur));
-    return out;
-  }
-  return parseScalar(s);
-}
+// The Blog plugin options in docusaurus.config.ts; the build tests use the same values.
+export const POSTS_PER_PAGE = 10;
+export const FEED_LIMIT = 20;
 
 export function parseFrontMatter(text) {
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!m) return {data: {}, body: text};
-  const data = {};
-  let listKey = null;
-  for (const rawLine of m[1].split(/\r?\n/)) {
-    const line = rawLine.replace(/\s+$/, '');
-    if (!line.trim() || line.trim().startsWith('#')) continue;
-    const item = line.match(/^\s*-\s+(.*)$/);
-    if (item && listKey) { data[listKey].push(parseScalar(item[1])); continue; }
-    const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-    if (!kv) throw new Error(`front matter line not understood: ${line}`);
-    const [, key, value] = kv;
-    if (value === '') { data[key] = []; listKey = key; continue; }
-    listKey = null;
-    data[key] = parseValue(value);
-  }
+  const loaded = yaml.load(m[1]);
+  const data = loaded == null ? {} : loaded;
+  if (typeof data !== 'object' || Array.isArray(data)) throw new Error('front matter must be a YAML object');
+  // js-yaml reads an unquoted YYYY-MM-DD date as a Date; keep it as the YYYY-MM-DD string the blog scripts use.
+  if (data.date instanceof Date) data.date = data.date.toISOString().slice(0, 10);
   return {data, body: text.slice(m[0].length)};
 }
 

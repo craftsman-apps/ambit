@@ -40,7 +40,7 @@ A join is the place where one job must agree with another. No single project own
 | New MCP server → review and network rule | Unknown code runs with company tokens and can reach other servers | From one server pod, try to reach another server pod and the budget counters |
 | Upgrade → all parts | A small change in one part breaks a join without notice | Upgrade one part under traffic, run every test above, roll back |
 
-Defaults are part of the first test. agentgateway's documentation says "By default, all tool access is allowed" until you write a policy ([agentgateway docs](https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/), read 2026-12-17). LiteLLM's key form, as shown on its home page, says "Leave empty to allow access to all models" ([litellm.ai](https://www.litellm.ai/), read 2026-12-17); an empty model list on a virtual key adds no key-level limit, while team allow lists and an agent's own allow list still apply ([Access inheritance](https://docs.litellm.ai/docs/proxy/access_management/inheritance), read 2026-12-17). Both are reasonable choices for a single gateway that you configure yourself. In a stack, the join must say what a new key may reach before anyone writes a rule. In Ambit, a new key or agent reaches nothing until an access rule names it.
+Defaults are part of the first test. agentgateway's documentation says "By default, all tool access is allowed" until you write a policy ([agentgateway docs](https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/), read 2026-12-17). LiteLLM's key form, as shown on its home page, says "Leave empty to allow access to all models" ([litellm.ai](https://www.litellm.ai/), read 2026-12-17). An empty model list on a virtual key adds no key-level limit; team restrictions still apply ([LiteLLM model access](https://docs.litellm.ai/docs/proxy/access_management/llm), read 2026-12-17), and managed-agent permissions apply to managed calls through Agent Identity ([Agent Identity](https://docs.litellm.ai/docs/proxy/agent_identity/overview), read 2026-12-17). Both are reasonable choices for a single gateway that you configure yourself. In a stack, the join must say what a new key may reach before anyone writes a rule. In Ambit, a new key or agent reaches nothing until an access rule names it.
 
 ## Three ways to get the stack
 
@@ -80,17 +80,18 @@ No. Obot is another open-source stack, with a wider scope in some areas ([A part
 
 ## Sources
 
-All pages were read on 2026-12-17, and GitHub licence and creation-date fields with the GitHub API on the same date.
+All pages and URLs were read on 2026-12-17, and GitHub licence and creation-date fields with the GitHub API on 2026-12-17.
 
 - Kubernetes AI Gateway Working Group announcement: https://kubernetes.io/blog/2026/03/09/announcing-ai-gateway-wg/
 - Kubernetes NetworkPolicy documentation: https://kubernetes.io/docs/concepts/services-networking/network-policies/
-- LiteLLM: https://www.litellm.ai/, https://docs.litellm.ai/docs/enterprise, https://docs.litellm.ai/docs/proxy/access_management/inheritance
+- LiteLLM: https://www.litellm.ai/, https://docs.litellm.ai/docs/enterprise, https://docs.litellm.ai/docs/proxy/access_management/llm, https://docs.litellm.ai/docs/proxy/access_management/inheritance, https://docs.litellm.ai/docs/proxy/agent_identity/overview and https://docs.litellm.ai/docs/proxy/agent_identity/best_practices
 - agentgateway: https://agentgateway.dev/, https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/, https://agentgateway.dev/enterprise/
 - ToolHive: https://toolhive.dev/
-- Obot: https://obot.ai/, https://obot.ai/pricing, https://obot.ai/blog/obot-platform-v0-28-0-release
+- Obot: https://obot.ai/, https://obot.ai/pricing, https://obot.ai/blog/obot-platform-v0-28-0-release/, https://docs.obot.ai/configuration/auth-providers/ and https://docs.obot.ai/mcp-gateway/publish/
 - AWS Bedrock AgentCore Gateway: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html
 - Cloudflare AI Gateway: https://developers.cloudflare.com/ai-gateway/
-- Licences and repository dates: the GitHub licence and created_at fields of the repositories named in the table.
+- Ambit releases and documentation: https://github.com/craftsman-apps/ambit/releases and https://ambitproject.dev/docs
+- Licences and repository dates: the GitHub licence and created_at fields of the repositories named in the table, read with the GitHub API at https://api.github.com/repos/agentgateway/agentgateway, https://api.github.com/repos/BerriAI/litellm, https://api.github.com/repos/stacklok/toolhive, https://api.github.com/repos/obot-platform/obot, https://api.github.com/repos/dexidp/dex, https://api.github.com/repos/keycloak/keycloak, https://api.github.com/repos/envoyproxy/ratelimit, https://api.github.com/repos/valkey-io/valkey, https://api.github.com/repos/open-telemetry/opentelemetry-collector-contrib, https://api.github.com/repos/ClickHouse/ClickHouse, https://api.github.com/repos/data-privacy-stack/presidio, https://api.github.com/repos/protectai/llm-guard, https://api.github.com/repos/cilium/cilium and https://api.github.com/repos/kyverno/kyverno.
 
 ## Related docs
 

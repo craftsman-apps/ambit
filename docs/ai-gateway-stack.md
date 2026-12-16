@@ -16,7 +16,7 @@ This page is written by the Ambit project. Ambit is one of the stacks described 
 
 An AI gateway sits between the people and agents of a company and the AI services and tools they call. LiteLLM's FAQ defines it as "a single control point in front of many LLM providers" ([LiteLLM](https://www.litellm.ai/), read 2026-12-17). With AI agents, the gateway also carries **MCP** tool calls (Model Context Protocol) and calls between agents (A2A), so it has to know who the caller is, which tools it may use, and what it did.
 
-Kubernetes has a working group for this: the AI Gateway Working Group, announced on 2026-03-09, which aims to define terms like "AI Gateway" for Kubernetes and the standards needed to manage AI traffic at the Gateway and HTTPRoute level ([Kubernetes blog](https://kubernetes.io/blog/2026/03/09/announcing-ai-gateway-wg/), [charter](https://www.kubernetes.dev/community/community-groups/wg/ai-gateway/charter/), read 2026-12-17). Model-serving inside the cluster (routing to your own GPUs) is a separate project, the [Gateway API Inference Extension](https://github.com/kubernetes-sigs/gateway-api-inference-extension) (Apache-2.0); it is not covered here.
+Kubernetes has a working group for this: the AI Gateway Working Group, announced on 2026-03-09, which aims to define terms like "AI Gateway" for Kubernetes and the standards needed to manage AI traffic at the Gateway and HTTPRoute level ([Kubernetes blog](https://kubernetes.io/blog/2026/03/09/announcing-ai-gateway-wg/), [charter](https://www.kubernetes.dev/community/community-groups/wg/ai-gateway/charter/), read 2026-12-17). Routing to self-hosted inference workloads inside the cluster (your own GPUs or model servers) is a separate project, the [Gateway API Inference Extension](https://github.com/kubernetes-sigs/gateway-api-inference-extension) (Apache-2.0); it is not covered here.
 
 ---
 
@@ -167,7 +167,7 @@ Sources: [Obot](https://obot.ai/), [AgentCore Gateway](https://docs.aws.amazon.c
 
 An AI coding agent can write the Helm values and the glue for these layers in an afternoon. That is the cheap part. Three things are not:
 
-1. **Checking the result.** One 2026 study of GPT-4o and Gemini 2.0 Flash found that only 7% of the infrastructure scripts the models generated were secure, and that a general prompt left more than half of security defects undetected in real repositories ([arXiv 2602.03648](https://arxiv.org/html/2602.03648), read 2026-12-17).
+1. **Checking the result.** One 2026 study of GPT-4o and Gemini 2.0 Flash, on 89 synthetic scenarios built around insecure patterns, found that only 7% of the generated infrastructure scripts were secure, and that a general prompt left more than half of security defects undetected in real GitHub repositories ([arXiv 2602.03648](https://arxiv.org/html/2602.03648), read 2026-12-17).
 2. **Load.** Nobody knows the breaking point of a stack that exists in one company only.
 3. **Every month after.** Each layer's project releases on its own schedule, sometimes with security fixes. Someone has to read each release, upgrade, and run the join tests again.
 
@@ -175,9 +175,9 @@ Whichever path you take, run the tests in "The joins" table after the install an
 
 ---
 
-## Ambit's choices, with the versions its chart pins
+## Ambit's choices, with the versions pinned in the charts of this build
 
-The Ambit Helm chart pins these parts:
+These parts are pinned in the charts of this build:
 
 The versions table is generated from charts/ambit when the site is built.
 
@@ -190,12 +190,13 @@ Install on a laptop: `ambit local up`. On a cluster: `ambit init`, then `ambit i
 All pages were read on 2026-12-17, and GitHub licence and creation-date fields with the GitHub API on the same date.
 
 - Kubernetes AI Gateway Working Group: https://kubernetes.io/blog/2026/03/09/announcing-ai-gateway-wg/ and https://www.kubernetes.dev/community/community-groups/wg/ai-gateway/charter/
-- LiteLLM: https://www.litellm.ai/, https://docs.litellm.ai/docs/enterprise, https://docs.litellm.ai/docs/proxy/access_management/inheritance, https://docs.litellm.ai/docs/proxy/agent_identity/overview and https://docs.litellm.ai/docs/proxy/agent_identity/best_practices
+- LiteLLM: https://www.litellm.ai/, https://docs.litellm.ai/docs/enterprise, https://docs.litellm.ai/docs/proxy/access_management/llm, https://docs.litellm.ai/docs/proxy/access_management/inheritance, https://docs.litellm.ai/docs/proxy/agent_identity/overview and https://docs.litellm.ai/docs/proxy/agent_identity/best_practices
 - agentgateway: https://agentgateway.dev/, https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/ and https://agentgateway.dev/enterprise/
 - ToolHive: https://toolhive.dev/
-- Obot: https://obot.ai/, https://obot.ai/pricing, https://obot.ai/blog/obot-platform-v0-28-0-release and https://docs.obot.ai/mcp-gateway/publish
+- Obot: https://obot.ai/, https://obot.ai/pricing, https://obot.ai/blog/obot-platform-v0-28-0-release/, https://docs.obot.ai/configuration/auth-providers/ and https://docs.obot.ai/mcp-gateway/publish/
 - AWS Bedrock AgentCore Gateway: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html
 - AWS Guidance for Multi-Provider Generative AI Gateway: https://aws.amazon.com/solutions/guidance/multi-provider-generative-ai-gateway-on-aws
 - Cloudflare AI Gateway: https://developers.cloudflare.com/ai-gateway/
 - "Can Developers rely on LLMs for Secure IaC Development?": https://arxiv.org/html/2602.03648
 - Licences and repository dates: the GitHub licence and created_at fields of the repositories named above, read with the GitHub API.
+- Ambit: `charts/ambit/Chart.yaml`, `charts/ambit/values.yaml` and `deploy/crds/` on main (b400ed52); the versions table is generated from the same files of the build commit.

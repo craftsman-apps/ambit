@@ -10,6 +10,7 @@
   --ifm-color-primary: #2563EB; --ifm-color-primary-dark: #1D4ED8; --ifm-color-primary-darker: #1E40AF;
   --ifm-color-primary-darkest: #1E3A8A; --ifm-color-primary-light: #3B82F6; --ifm-color-primary-lighter: #60A5FA;
   --ifm-color-primary-lightest: #93C5FD;
+  --ifm-link-color: #2563EB; --ifm-link-hover-color: #1D4ED8;
   --ifm-font-color-base: #16191D; --ifm-background-color: #F4F6F7; --ifm-background-surface-color: #FFFFFF;
   --ifm-color-emphasis-600: #525B65; --ifm-toc-border-color: #DCE1E5; --ifm-hr-border-color: #DCE1E5;
   --ifm-global-radius: 4px; --ifm-global-shadow-lw: none; --ifm-global-shadow-md: none; --ifm-global-shadow-tl: none;
@@ -27,6 +28,7 @@ code, pre, kbd { font-family: 'Martian Mono', var(--ifm-font-family-monospace); 
   --ifm-color-primary: #5B8DEF; --ifm-color-primary-dark: #4579E6; --ifm-color-primary-darker: #3A6FDE;
   --ifm-color-primary-darkest: #2E5CC0; --ifm-color-primary-light: #74A0F2; --ifm-color-primary-lighter: #8AAFF4;
   --ifm-color-primary-lightest: #A8C3F7;
+  --ifm-link-color: #8AAFF4; --ifm-link-hover-color: #A8C3F7;
   --ifm-font-color-base: #E4E9EE; --ifm-background-color: #141619; --ifm-background-surface-color: #1A1D21;
   --ifm-toc-border-color: #2B3036; --ifm-hr-border-color: #2B3036;
   --ifm-color-emphasis-600: #939CA6; --ifm-code-background: #1A1D21;
@@ -45,7 +47,17 @@ code, pre, kbd { font-family: 'Martian Mono', var(--ifm-font-family-monospace); 
 [data-theme='light'] img[src$='#gh-dark-mode-only'],
 [data-theme='dark'] img[src$='#gh-light-mode-only'] { display: none; }
 
+/* Prose links are underlined (blog, docs and stack page) with a visible keyboard focus. */
+.markdown a { text-decoration: underline; text-underline-offset: 3px; }
+.markdown a:hover { text-decoration-thickness: 2px; }
+.markdown a:focus-visible, .blog-card-title a:focus-visible { outline: 2px solid var(--ifm-color-primary); outline-offset: 3px; border-radius: 2px; }
+/* Wide tables scroll sideways in a focusable, labelled region (site/scripts/scroll-tables.mjs). */
+.table-scroll { max-width: 100%; overflow-x: auto; margin: 1rem 0; }
+.table-scroll:focus-visible { outline: 2px solid var(--ifm-color-primary); outline-offset: 2px; }
+.table-scroll > table { margin: 0; }
+
 /* Blog list cards, byline and tags (site/src/theme/BlogPostItem and Authors). */
+.blog-list-header h1 { margin: 0 0 1.5rem; font-size: clamp(2rem, 3.4vw, 2.6rem); line-height: 1.1; letter-spacing: -.03em; }
 .blog-card { border-bottom: 1px solid var(--ifm-toc-border-color); padding: 0 0 2rem; margin: 0 0 2rem; }
 .blog-card:last-child { border-bottom: 0; }
 .blog-card-header { display: flex; flex-direction: column; gap: .35rem; }

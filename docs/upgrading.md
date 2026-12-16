@@ -48,7 +48,7 @@ Which values stay:
 
 ### Helm: which flag keeps which values
 
-`helm upgrade` with neither flag drops the values you set before and uses the new chart's defaults, plus the `-f` and `--set` of this run. To keep your own settings, use `--reset-then-reuse-values` (Helm 3.14 or later), not `--reuse-values`. What each flag keeps:
+`helm upgrade` with neither flag keeps the values you set before only when the command has no `-f` and no `--set`. With `-f` or `--set` it drops them and uses the new chart's defaults plus that `-f` and `--set`. To keep your own settings, use `--reset-then-reuse-values` (Helm 3.14 or later), not `--reuse-values`. What each flag keeps:
 
 | Flag | What it keeps | What it does not apply |
 |---|---|---|

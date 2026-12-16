@@ -470,7 +470,7 @@ helm upgrade ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version
 helm upgrade ambit oci://ghcr.io/craftsman-apps/charts/ambit --version <new version> -n ambit-system -f values.yaml --wait
 ```
 
-With `-f values.yaml`, Helm applies your file on top of the new chart's defaults. To keep the values stored in the release instead, add `--reset-then-reuse-values` (it keeps only what you set; `--reuse-values` also keeps the old chart's defaults, so the new image tags do not apply). See [Upgrading](upgrading.md#helm-which-flag-keeps-which-values).
+With `-f values.yaml`, Helm applies your file on top of the new chart's defaults and drops the values you set before. To keep those too and put the file on top, add `--reset-then-reuse-values` (it keeps only what you set; `--reuse-values` also keeps the old chart's defaults, so some new image tags, such as ToolHive's, do not apply). See [Upgrading](upgrading.md#helm-which-flag-keeps-which-values).
 
 If you use the check from [Protect the configuration repository](#protect-the-configuration-repository), raise the image tag in `.github/workflows/ambit-validate.yaml` to the new version too: an older `ambit validate` can refuse fields that the new version accepts.
 

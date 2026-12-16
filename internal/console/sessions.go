@@ -16,8 +16,9 @@ type SessionStore struct {
 }
 
 type storedSession struct {
-	email string
-	exp   int64
+	email     string
+	exp       int64
+	bootstrap bool
 	// signedIn is the unix second the session was issued at (the cookie's signedIn); it is compared with the
 	// offboarding void mark, including for sessions of people who are idle.
 	signedIn int64
@@ -34,9 +35,9 @@ func (s *SessionStore) Add(id, email string, exp int64) {
 	s.add(id, storedSession{email: email, exp: exp})
 }
 
-// AddSession stores a session with its sign-in time, for the offboarding check of idle sessions.
+// AddSession stores a session with its sign-in time and bootstrap flag, for the offboarding check of idle sessions.
 func (s *SessionStore) AddSession(sess Session) {
-	s.add(sess.ID, storedSession{email: sess.Email, exp: sess.Exp, signedIn: sess.SignedIn})
+	s.add(sess.ID, storedSession{email: sess.Email, exp: sess.Exp, signedIn: sess.SignedIn, bootstrap: sess.Bootstrap})
 }
 
 func (s *SessionStore) add(id string, v storedSession) {
@@ -119,6 +120,9 @@ func (s *SessionStore) EndWhere(blocked func(email string, signedIn int64) bool)
 	defer s.mu.Unlock()
 	n := 0
 	for k, v := range s.byID {
+		if v.bootstrap {
+			continue // the bootstrap admin is not a person of the identity provider: it is exempt, as at sign-in
+		}
 		if blocked(v.email, v.signedIn) {
 			delete(s.byID, k)
 			n++

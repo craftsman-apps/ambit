@@ -2,7 +2,7 @@
 // Sessions list, and which buttons a row has.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { daysWords, percent, shareWords, isSmall, reasonWords, shareScale, rowSearch, ruleSearch, actions, maxCalls, safeNames } from "../src/lib/tool-health.ts";
+import { daysWords, percent, shareWords, isSmall, reasonWords, shareScale, rowSearch, ruleSearch, actions, maxCalls, safeNames, showName, keyNamePlaceholder } from "../src/lib/tool-health.ts";
 import { refusalText } from "../src/lib/audit-call.ts";
 import { readList } from "../src/lib/sessions.ts";
 
@@ -112,6 +112,15 @@ test("safeNames: one check for names that look like keys, shared by the row link
   assert.equal(safeNames({ server: "linear", tool: key }), false);
   assert.equal(safeNames({ server: "linear", tool: "create_issue", model: key }), false);
   assert.equal(safeNames({ server: "", tool: "", model: key }), false);
+});
+
+test("showName hides a key-shaped name instead of printing it in full", () => {
+  const key = "ambit_abcdefghijklmnopqrstuvwxyz012345";
+  assert.equal(showName("linear"), "linear");
+  assert.equal(showName(undefined), "");
+  assert.equal(showName(key), keyNamePlaceholder);
+  assert.equal(showName(key).includes(key), false);
+  assert.equal(showName(key).includes("ambit_"), false);
 });
 
 test("Add a rule and its search carry no key-shaped server, tool or model name", () => {

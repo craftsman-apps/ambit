@@ -528,8 +528,9 @@ test("the cards show a tool or server name that holds HTML as text, and a name t
   await expect(mrCard(page).getByRole("link", { name })).toBeVisible();
   await expect(page.locator("main img")).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
-  await expect(thCard(page)).toContainText("wiki2 · ambit_abcdefghijklmnopqrstuvwxyz");
+  await expect(thCard(page)).toContainText("wiki2 · (hidden: looks like a key)");
   await expect(thCard(page)).toContainText("(not linked: the name looks like a key)");
+  await expect(thCard(page)).not.toContainText("ambit_abcdefghijklmnopqrstuvwxyz");
   await expect(page.getByRole("link", { name: /ambit_/ })).toHaveCount(0);
   expect(seen.filter((u) => /ambit_[0-9A-Za-z]{10}/.test(u))).toEqual([]);
 });

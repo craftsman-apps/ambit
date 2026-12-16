@@ -1,11 +1,13 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -163,6 +165,8 @@ func TestUnparsableOffboardingListFailsClosedAtOnce(t *testing.T) {
 	}{
 		{"emails is not JSON", offboardedEmailsKey, "not json"},
 		{"sessionsBefore is not a map of seconds", offboardedSessionsBeforeKey, `{"person@example.com":"not a number"}`},
+		{"sessionsBefore has a null value", offboardedSessionsBeforeKey, `{"person@example.com":null}`},
+		{"sessionsBefore is null", offboardedSessionsBeforeKey, `null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := &syncClock{t: t0}
@@ -414,7 +418,7 @@ func TestSetBlockedKeepsConcurrentEditOfEmails(t *testing.T) {
 			return cl.Update(ctx, obj, opts...)
 		},
 	})
-	if err := s.setBlocked(t.Context(), "user02@example.com", true); err != nil {
+	if _, err := s.setBlocked(t.Context(), "user02@example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	var got corev1.ConfigMap
@@ -692,8 +696,145 @@ func TestSessionsBeforeWithUnparsableMarkStillWritesEmailsAndReportsIncomplete(t
 		t.Fatalf("sessionsBefore changed to %q", got)
 	}
 	recs, err := s.Records(t.Context())
-	if err != nil || len(recs) != 1 || recs[0].Email != "user02@example.com" || recs[0].CompleteSuccess || recs[0].GatewayBlocked {
-		t.Fatalf("record %+v, err %v; want incomplete and not gateway-blocked", recs, err)
+	if err != nil || len(recs) != 1 || recs[0].Email != "user02@example.com" || recs[0].CompleteSuccess || !recs[0].GatewayBlocked {
+		t.Fatalf("record %+v, err %v; want gateway-blocked and incomplete", recs, err)
+	}
+}
+
+func TestFailedReactivationKeepsUserInactiveAndEmailBlocked(t *testing.T) {
+	mux, s, _, c := scimFixture(t)
+	s.Now = func() time.Time { return t0 }
+	id := provision(t, mux, "user02@example.com")
+	if r := patchActive(t, mux, id, false); r.Code != http.StatusOK {
+		t.Fatalf("deactivate: %d %s", r.Code, r.Body)
+	}
+	updateOffboardedConfigMap(t, c, func(cm *corev1.ConfigMap) { cm.Data[offboardedSessionsBeforeKey] = "not json" })
+	r := scimDo(t, mux, "PUT", "/scim/v2/Users/"+id, scimToken, map[string]any{"userName": "user02@example.com", "active": true,
+		"emails": []any{map[string]any{"value": "user02@example.com", "primary": true}}})
+	if r.Code != http.StatusServiceUnavailable {
+		t.Fatalf("reactivation with an unparsable mark: %d %s", r.Code, r.Body)
+	}
+	g := scimDo(t, mux, "GET", "/scim/v2/Users/"+id, scimToken, nil)
+	if !strings.Contains(g.Body.String(), `"active":false`) {
+		t.Fatalf("the user was reactivated: %s", g.Body)
+	}
+	if b := blocked(t, c); b != `["user02@example.com"]` {
+		t.Fatalf("the failed reactivation removed the gateway block: %s", b)
+	}
+}
+
+func TestBootstrapSessionSurvivesListWithItsAddress(t *testing.T) {
+	clk := &syncClock{t: t0}
+	base := fake.NewClientBuilder().WithObjects(offboardedConfigMap(`["admin@ambit.local"]`, "")).Build()
+	auth, guard, h := newSessionTest(t, base, clk)
+	guard.logf = func(string, ...any) {}
+	bootCK, boot := sessionCookie(t, auth, BootstrapEmail, t0.Unix(), true)
+	ssoCK, sso := sessionCookie(t, auth, BootstrapEmail, t0.Unix(), false)
+	otherCK, _ := sessionCookie(t, auth, "other@example.com", t0.Unix(), false)
+	if r := do(t, h, "GET", "/api/me", otherCK, nil); r.Code != http.StatusOK {
+		t.Fatalf("other person: %d %s", r.Code, r.Body)
+	}
+	if !auth.Sessions.Valid(boot.ID) {
+		t.Fatal("the bootstrap session was ended by the list")
+	}
+	if auth.Sessions.Valid(sso.ID) {
+		t.Fatal("the SSO session with the bootstrap address was kept")
+	}
+	if r := do(t, h, "GET", "/api/me", bootCK, nil); r.Code != http.StatusOK {
+		t.Fatalf("bootstrap admin: %d %s", r.Code, r.Body)
+	}
+	if r := do(t, h, "GET", "/api/me", ssoCK, nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("SSO session with the bootstrap address: %d", r.Code)
+	}
+}
+
+func TestCurrentRefusesSessionRevokedDuringSlowRefresh(t *testing.T) {
+	clk := &syncClock{t: t0}
+	base := fake.NewClientBuilder().WithObjects(offboardedConfigMap(`[]`, "")).Build()
+	reader := &blockingReader{base: base}
+	auth, _, h := newSessionTest(t, reader, clk)
+	block, started := make(chan struct{}), make(chan struct{}, 1)
+	reader.block, reader.started = block, started
+	ck, s := sessionCookie(t, auth, "person@example.com", t0.Unix(), false)
+	req := httptest.NewRequest("GET", "/api/me", nil)
+	req.AddCookie(ck)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { h.ServeHTTP(rec, req); close(done) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the refresh did not start")
+	}
+	auth.Sessions.Remove(s.ID) // revoked during the GET
+	close(block)
+	<-done
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("a session revoked during the refresh still worked: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestCurrentRefusesSessionExpiredDuringSlowRefresh(t *testing.T) {
+	clk := &syncClock{t: t0}
+	base := fake.NewClientBuilder().WithObjects(offboardedConfigMap(`[]`, "")).Build()
+	reader := &blockingReader{base: base}
+	auth, _, h := newSessionTest(t, reader, clk)
+	block, started := make(chan struct{}), make(chan struct{}, 1)
+	reader.block, reader.started = block, started
+	s := Session{ID: randomString(), Email: "person@example.com", Role: RoleAdmin, Exp: time.Now().Add(time.Second).Unix(), SignedIn: t0.Unix()}
+	auth.Sessions.AddSession(s)
+	ck := &http.Cookie{Name: SessionCookie, Value: auth.codec.Encode(s)}
+	req := httptest.NewRequest("GET", "/api/me", nil)
+	req.AddCookie(ck)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { h.ServeHTTP(rec, req); close(done) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the refresh did not start")
+	}
+	for time.Now().Unix() <= s.Exp {
+		time.Sleep(20 * time.Millisecond)
+	}
+	close(block)
+	<-done
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("a session that expired during the refresh still worked: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestCLIGrantRefusesSessionRevokedDuringSlowRefresh(t *testing.T) {
+	f := newCLIFixture(t)
+	g, ck := f.grant(t, "user09@acme.com")
+	reader := &blockingReader{base: f.k8s}
+	guard := NewOffboardingCache(reader, testNS)
+	guard.Now = f.clk.Now
+	f.auth.offboarding = guard
+	f.auth.bindOffboarding()
+	block, started := make(chan struct{}), make(chan struct{}, 1)
+	reader.block, reader.started = block, started
+	var s Session
+	if err := f.auth.codec.Decode(ck.Value, &s); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(keyBody)
+	req := httptest.NewRequest("POST", "/api/keys", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+g)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { f.h.ServeHTTP(rec, req); close(done) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the refresh did not start")
+	}
+	f.auth.Sessions.Remove(s.ID) // revoked during the GET
+	close(block)
+	<-done
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("a CLI grant of a session revoked during the refresh still made a key: %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -740,7 +881,7 @@ func TestDuplicateSessionsBeforeSpellingsKeepTheLaterMark(t *testing.T) {
 	if err := base.Create(t.Context(), offboardedConfigMap(`["existing@example.com"]`, `{"Person@Example.com":200,"person@example.com":100}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.setBlocked(t.Context(), "user02@example.com", true); err != nil {
+	if _, err := s.setBlocked(t.Context(), "user02@example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	var cm corev1.ConfigMap

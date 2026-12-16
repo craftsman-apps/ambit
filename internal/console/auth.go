@@ -316,7 +316,15 @@ func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 func (a *Auth) Current(r *http.Request) (Session, bool) {
 	var s Session
 	ck, err := r.Cookie(SessionCookie)
-	if err != nil || a.codec.Decode(ck.Value, &s) != nil || time.Now().Unix() > s.Exp || !a.Sessions.Valid(s.ID) || identity.IsService(s.Email) || !a.SessionAllowed(r.Context(), s) {
+	if err != nil || a.codec.Decode(ck.Value, &s) != nil || time.Now().Unix() > s.Exp || !a.Sessions.Valid(s.ID) || identity.IsService(s.Email) {
+		return Session{}, false
+	}
+	if !a.SessionAllowed(r.Context(), s) {
+		return Session{}, false
+	}
+	// The offboarding check may refresh the list (a GET of up to 5 seconds): a session revoked or expired during it
+	// is refused.
+	if time.Now().Unix() > s.Exp || !a.Sessions.Valid(s.ID) {
 		return Session{}, false
 	}
 	return s, true

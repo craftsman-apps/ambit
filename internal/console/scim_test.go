@@ -476,7 +476,7 @@ func TestRetryRecordKeepsTheGrantsRevokedByTheFirstAttempt(t *testing.T) {
 func TestSetBlockedNoChangeDoesNotWrite(t *testing.T) {
 	_, s, _, c := scimFixture(t)
 	ctx := context.Background()
-	if err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
+	if _, err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	writes := 0
@@ -494,10 +494,10 @@ func TestSetBlockedNoChangeDoesNotWrite(t *testing.T) {
 			count(obj)
 			return c.Create(ctx, obj, opts...)
 		}})
-	if err := s.setBlocked(ctx, "user03@example.com", false); err != nil { // absent: nothing to remove
+	if _, err := s.setBlocked(ctx, "user03@example.com", false); err != nil { // absent: nothing to remove
 		t.Fatal(err)
 	}
-	if err := s.setBlocked(ctx, "USER02@example.com", true); err != nil { // already present
+	if _, err := s.setBlocked(ctx, "USER02@example.com", true); err != nil { // already present
 		t.Fatal(err)
 	}
 	if writes != 0 {
@@ -508,7 +508,7 @@ func TestSetBlockedNoChangeDoesNotWrite(t *testing.T) {
 func TestSetBlockedRetriesOnConflict(t *testing.T) {
 	_, s, _, c := scimFixture(t)
 	ctx := context.Background()
-	if err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
+	if _, err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	conflicts := 1
@@ -520,7 +520,7 @@ func TestSetBlockedRetriesOnConflict(t *testing.T) {
 			}
 			return c.Update(ctx, obj, opts...)
 		}})
-	if err := s.setBlocked(ctx, "user01@example.com", true); err != nil {
+	if _, err := s.setBlocked(ctx, "user01@example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	if b := blocked(t, c); b != `["user01@example.com","user02@example.com"]` {
@@ -554,7 +554,7 @@ func TestActivePatchOnActiveUserUnblocks(t *testing.T) {
 	ctx := context.Background()
 	id := provision(t, mux, "user02@example.com")
 	// a deactivation that answered 503 earlier left the person blocked while the stored user stayed active
-	if err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
+	if _, err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Keys.OffboardKeys(ctx, "user02@example.com", "test"); err != nil {

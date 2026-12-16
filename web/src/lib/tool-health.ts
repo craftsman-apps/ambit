@@ -80,6 +80,10 @@ export function rowSearch(address: string, period?: Period): Record<string, stri
 // share this one check.
 export const safeNames = (r: { server?: string; tool?: string; model?: string }) => ![r.server, r.tool, r.model].some(keyShaped);
 
+// A key-shaped name is never shown in full in the console: both cards print this placeholder instead.
+export const keyNamePlaceholder = "(hidden: looks like a key)";
+export const showName = (v?: string) => (keyShaped(v) ? keyNamePlaceholder : v ?? "");
+
 // A call's model is the name the client asked for or the provider's model id; an access rule lists the Model by its own name. A Model whose own
 // name is the called name wins. Otherwise the Models with that provider model id are the matches: one match is the Model, and more than one is
 // not a choice that the page can make (two Models can use the same provider model), so it names none.

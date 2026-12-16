@@ -3,7 +3,7 @@ import { ErrorWithRetry, Empty, Lines } from "@/components/detail";
 import { MiniBar, Vz } from "@/components/viz";
 import { useToolHealth } from "@/lib/sessions-data";
 import { num, type ListState, type Period } from "@/lib/sessions";
-import { daysWords, isSmall, maxCalls, percent, rowSearch, safeNames, shareScale, shareWords, type ToolHealthRow } from "@/lib/tool-health";
+import { daysWords, isSmall, maxCalls, percent, rowSearch, safeNames, shareScale, shareWords, showName, type ToolHealthRow } from "@/lib/tool-health";
 
 // Tool health (0.8.0, P4; design 2.6, idea 1): which tools fail or are slow, from the daily usage summary, so the days are whole UTC days. Every
 // number has a bar and its exact number as text. Refused is pale red and failed is pale amber, and both are also written as words. A row opens the
@@ -46,7 +46,7 @@ function Body({ rows, totals, period }: { rows: ToolHealthRow[]; period: Period;
   );
 }
 
-const name = (r: ToolHealthRow) => [r.server, r.tool].filter(Boolean).join(" · ");
+const name = (r: ToolHealthRow) => [showName(r.server), showName(r.tool)].filter(Boolean).join(" · ");
 
 function Row({ r, maxC, scale, period }: { r: ToolHealthRow; maxC: number; scale: number; period: Period }) {
   const search = safeNames(r) ? rowSearch(r.address, period) : null;

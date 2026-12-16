@@ -46,6 +46,34 @@ func emptyOffboardingList() offboardingList {
 	return offboardingList{emails: map[string]bool{}, before: map[string]int64{}}
 }
 
+// decodeSessionsBefore parses data.sessionsBefore (a JSON map of email to unix seconds). A null entry, a null map
+// or a value that is not a whole number is an error: a malformed mark fails closed instead of becoming 0. Duplicate
+// spellings of one canonical email keep the later mark.
+func decodeSessionsBefore(raw string) (map[string]int64, error) {
+	out := map[string]int64{}
+	if raw == "" {
+		return out, nil
+	}
+	var entries map[string]*int64
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return nil, fmt.Errorf("data.sessionsBefore: %w", err)
+	}
+	if entries == nil {
+		return nil, fmt.Errorf("data.sessionsBefore: null is not a map of times")
+	}
+	for e, p := range entries {
+		if p == nil {
+			return nil, fmt.Errorf("data.sessionsBefore: %s is null", e)
+		}
+		if c, ok := identity.CanonicalEmail(e); ok {
+			if cur, ok := out[c]; !ok || *p > cur {
+				out[c] = *p
+			}
+		}
+	}
+	return out, nil
+}
+
 // parseOffboardingList reads both entries of the offboarding ConfigMap. An entry that is present and not valid JSON,
 // or has the wrong shape, is an error (the list cannot be parsed and the caller fails closed). A missing entry holds
 // nothing.
@@ -63,19 +91,27 @@ func parseOffboardingList(cm *corev1.ConfigMap) (offboardingList, error) {
 		}
 	}
 	if raw := cm.Data[offboardedSessionsBeforeKey]; raw != "" {
-		var before map[string]int64
-		if err := json.Unmarshal([]byte(raw), &before); err != nil {
-			return out, fmt.Errorf("data.sessionsBefore: %w", err)
+		before, err := decodeSessionsBefore(raw)
+		if err != nil {
+			return out, err
 		}
-		for e, at := range before {
-			if c, ok := identity.CanonicalEmail(e); ok {
-				if cur, ok := out.before[c]; !ok || at > cur {
-					out.before[c] = at
-				}
-			}
-		}
+		out.before = before
 	}
 	return out, nil
+}
+
+// readOffboardingList reads and parses the ConfigMap now. Sign-in uses it before issuing a cookie; the session check
+// reads through its cache. A missing ConfigMap blocks nobody.
+func readOffboardingList(ctx context.Context, c client.Reader, namespace string) (offboardingList, error) {
+	var cm corev1.ConfigMap
+	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: OffboardedConfigMap}, &cm)
+	if apierrors.IsNotFound(err) {
+		return emptyOffboardingList(), nil
+	}
+	if err != nil {
+		return offboardingList{}, err
+	}
+	return parseOffboardingList(&cm)
 }
 
 // blocks reports whether this list ends a session signed in at signedIn (unix seconds): the person is on the list, or

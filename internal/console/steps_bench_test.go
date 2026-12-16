@@ -568,6 +568,42 @@ func TestStepsBackfillCost(t *testing.T) {
 	}
 }
 
+// TestStepsSubjectFillCost measures the one-time in-place subject fill (BackfillStepSubjects) on the database that
+// TestSessionsQueryCost seeded (AMBIT_STEPS_BENCH_SEEDED=1): it clears the subject column of every row (the shape of a table
+// from before 0.9.0) and times the fill over the whole table, one day at a time.
+func TestStepsSubjectFillCost(t *testing.T) {
+	if os.Getenv("AMBIT_SAVINGS_BENCH") != "1" || os.Getenv("AMBIT_STEPS_BENCH_SEEDED") != "1" {
+		t.Skip("AMBIT_SAVINGS_BENCH and AMBIT_STEPS_BENCH_SEEDED are not 1")
+	}
+	ctx := context.Background()
+	a := OpenAudit(ClickHouse{Addr: os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR"), User: os.Getenv("AMBIT_TEST_CLICKHOUSE_USER"), Password: os.Getenv("AMBIT_TEST_CLICKHOUSE_PASSWORD"), Database: "steps_bench"})
+	t.Cleanup(func() { a.DB.Close() })
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE subject = '' WHERE 1 SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
+		t.Fatal(err)
+	}
+	var total uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(start)
+	var filled uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(subject != '') FROM "+stepsTable).Scan(&filled); err != nil {
+		t.Fatal(err)
+	}
+	perMillion := time.Duration(float64(took) / float64(max(total, 1)) * 1e6)
+	t.Logf("RESULT subject fill: %d rows (%d with a subject) in %v: %v for 1 million rows; 30 days of 1 million calls: %v", total, filled, took.Round(time.Second), perMillion.Round(time.Second), (30 * perMillion).Round(time.Second))
+}
+
 // TestMostRefusedQueryCost measures the Most refused card (package P4) on the database that TestSessionsQueryCost seeded
 // (AMBIT_STEPS_BENCH_SEEDED=1): its two queries for 7 and 30 days, three runs each (the first is cold), with the memory and the rows
 // read of each query from system.query_log. The card runs on every load of the Sessions page, next to the list. It cuts all the

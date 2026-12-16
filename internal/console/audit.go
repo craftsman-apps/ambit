@@ -43,9 +43,6 @@ type Audit struct {
 	// KeyAgents returns the keys that a stop deleted, by displayed prefix, with the agent and the time of the stop (key history);
 	// nil means none are known. Audit adds the agent to a call made with such a key after the stop (Call.KeyAgent), as a hint.
 	KeyAgents func(ctx context.Context) (map[string][]DeletedKey, error)
-	// CaptureKeys reads the permanent erased marks of capture: the one-time subject copy leaves out the rows of people marked as
-	// erased, so it never copies them back from otel_logs. nil means none are known.
-	CaptureKeys *CaptureKeys
 
 	sumMu sync.Mutex
 	sum   summaryState

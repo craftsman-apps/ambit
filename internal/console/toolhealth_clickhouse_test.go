@@ -350,14 +350,19 @@ func TestCardsCountPeopleByOneRule(t *testing.T) {
 		insertLog(t, a, at, gwMCP("crm", tool, "tools/call", c.email, "502", with(rec{"error": "upstream failed"}, c.extra)))
 		insertLog(t, a, at.Add(time.Second), gwMCP("crm", tool, "tools/call", c.email, "403", with(rec{"ambit.refusal": "no-rule"}, c.extra)))
 	}
-	// the erased person's tool also has a call of a person who stays; then the erased person's rows go from the raw records and both tables
+	// the erased person's tool also has a call of a person who stays and a subject-only call of the erased person (an agent
+	// call with no email); then EraseSteps deletes the erased person's Sessions rows, and the raw records and daily table too
 	at := t0.Add(10 * time.Hour)
 	insertLog(t, a, at, gwMCP("crm", "t-erased", "tools/call", "stays@example.com", "502", rec{"error": "upstream failed"}))
 	insertLog(t, a, at.Add(time.Second), gwMCP("crm", "t-erased", "tools/call", "stays@example.com", "403", rec{"ambit.refusal": "no-rule"}))
+	insertLog(t, a, at.Add(2*time.Second), gwMCP("crm", "t-erased", "tools/call", "", "502", rec{"error": "upstream failed", "ambit.agent": "grok-bot", "jwt.sub": "sub-gone"}))
+	insertLog(t, a, at.Add(3*time.Second), gwMCP("crm", "t-erased", "tools/call", "", "403", rec{"ambit.refusal": "no-rule", "ambit.agent": "grok-bot", "jwt.sub": "sub-gone"}))
+	if n, err := (ClickHouseCaptureStore{DB: a.DB}).EraseSteps(ctx, "gone@example.com"); err != nil || n != 4 {
+		t.Fatalf("EraseSteps: %d rows (%v), want 4 (email and subject-only rows)", n, err)
+	}
 	for _, stmt := range []string{
-		"ALTER TABLE otel_logs DELETE WHERE LogAttributes['jwt.email'] = 'gone@example.com' SETTINGS mutations_sync = 2",
-		"ALTER TABLE " + callsTable + " DELETE WHERE email = 'gone@example.com' SETTINGS mutations_sync = 2",
-		"ALTER TABLE " + stepsTable + " DELETE WHERE email = 'gone@example.com' OR actor = 'gone@example.com' OR subject = 'sub-gone' SETTINGS mutations_sync = 2",
+		"ALTER TABLE otel_logs DELETE WHERE LogAttributes['jwt.email'] = 'gone@example.com' OR LogAttributes['jwt.sub'] = 'sub-gone' SETTINGS mutations_sync = 2",
+		"ALTER TABLE " + callsTable + " DELETE WHERE email = 'gone@example.com' OR subject = 'sub-gone' SETTINGS mutations_sync = 2",
 	} {
 		if _, err := a.DB.ExecContext(ctx, stmt); err != nil {
 			t.Fatal(err)
@@ -384,7 +389,7 @@ func TestCardsCountPeopleByOneRule(t *testing.T) {
 		}
 		want := c.want
 		if c.name == "erased" {
-			want = 1 // only the person who stays: the erased person's two rows are gone from both tables
+			want = 1 // only the person who stays: the erased person's rows (email and subject-only) are gone from both tables
 		}
 		if h[0] != want || r[0] != want {
 			t.Errorf("%s: Tool health counts %d people, Most refused %d, the rule says %d", tool, h[0], r[0], want)

@@ -1,0 +1,49 @@
+# Turns on every optional component that renders an image, for the image list and the rendered-chart
+# scans (.github/scripts/chart-images.sh, .github/workflows/scan.yml). Not for a real install: the hosts,
+# Secret names and identity provider are placeholders.
+console:
+  host: console.example.com
+llm:
+  enabled: true
+  host: llm.example.com
+  jwt:
+    issuer: https://idp.example.com
+    audiences: [ambit]
+    jwksURL: https://idp.example.com/jwks
+mcp:
+  enabled: true
+  host: mcp.example.com
+  jwt:
+    issuer: https://idp.example.com
+    audiences: [ambit]
+    jwksURL: https://idp.example.com/jwks
+evidence:
+  enabled: true
+limits:
+  enabled: true
+protection:
+  enabled: true
+capture:
+  enabled: true
+frontDoor:
+  enabled: true
+  host: mcp-public.example.com
+  authHost: auth.example.com
+  tls:
+    certificateSecret: scan-frontdoor-tls
+oauth:
+  enabled: true
+  database:
+    dsnSecret: { name: scan-hydra-dsn, key: dsn }
+    caSecret: { name: scan-hydra-ca, key: ca.crt }
+  hydra:
+    systemSecret: { name: scan-hydra-system, key: system }
+  cookieSecret: { name: scan-hydra-cookie, key: cookie }
+  signIn:
+    issuer: https://idp.example.com
+    clientID: scan-client
+    clientSecret: { name: scan-idp, key: client-secret }
+  registration:
+    dynamic:
+      enabled: true
+      redirectHosts: [chatgpt.com, claude.ai]

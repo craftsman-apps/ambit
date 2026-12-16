@@ -616,6 +616,9 @@ connections:
 # Passed to the ToolHive operator subchart (installed when mcp.enabled). Its CRDs are in deploy/crds.
 toolhive-operator:
   operator:
+    image: ghcr.io/stacklok/toolhive/operator:v0.80.0@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a
+    toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.80.0@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4
+    vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.80.0@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa
     features:
       # Needs cluster-wide RBAC; Ambit keeps the operator inside its own namespace.
       storageVersionMigrator: false
@@ -623,9 +626,13 @@ toolhive-operator:
       scope: namespace
       # Must be the namespace Ambit is installed in; the chart refuses to render otherwise.
       allowedNamespaces: [ambit-system]
+  registryAPI:
+    image: ghcr.io/stacklok/thv-registry-api:v1.5.4@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9
 
 # Passed to the agentgateway subchart. Set agentgateway.image.registry for a private registry.
 agentgateway:
+  podSecurityContext:
+    seccompProfile: { type: RuntimeDefault }
   rbac:
     # The namespaces where the agentgateway controller may write (Gateways, certificates). The chart refuses an empty or unset list
     # (the controller could then write in every namespace), unless allowAllGatewayNamespaces is true.
@@ -635,11 +642,18 @@ agentgateway:
     # policies that name Ambit's namespaces do not cover the namespaces of its gateways. Read only when gatewayNamespaces is empty.
     allowAllGatewayNamespaces: false
   controller:
+    image:
+      # Pinned by digest. The imageTag helper passes a value starting with a v unchanged.
+      tag: "v1.8.1@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813"
     extraEnv:
       # Require a ReferenceGrant for a cross-namespace backend reference of a policy, as for a route (agentgateway's default asks for it
       # for routes only). Ambit's own policies refer to Services in the release namespace; a webhook in another namespace
       # (llm.promptGuard.webhook.namespace) needs a ReferenceGrant there (docs/concepts.md).
       AGW_BACKEND_REF_GRANT_MODE: route-and-policy
+  proxy:
+    image:
+      # Pinned by digest; the controller passes this tag to the Gateway data plane pods.
+      tag: "v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695"
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 256Mi }

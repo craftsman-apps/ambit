@@ -8,10 +8,10 @@ fails=0
 run() { # run <want rc> <name> [VAR=value...]   (starts from "everything succeeded and is needed")
   local want=$1 name=$2; shift 2
   local rc=0
-  env R_CHANGES=success R_CHANGES_TEST=success R_BUILD=success R_IMAGE=success R_INTEROP=success R_CLI_UNIT=success R_CLI_UNIT_MACOS=success \
+  env R_CHANGES=success R_CHANGES_TEST=success R_BUILD=success R_SCAN=success R_IMAGE=success R_INTEROP=success R_CLI_UNIT=success R_CLI_UNIT_MACOS=success \
     R_CLI_LOCAL=success R_CLI_INSTALL=success R_CLI_GITOPS=success R_CLI_K3S=success R_CLI_PARTIAL=success \
     R_CLI_SNAPSHOT=success R_QUICKSTART=success R_E2E=success \
-    W_BUILD=true W_INTEROP=true W_CLI_KIND=true W_SNAPSHOT=true W_QUICKSTART=true W_E2E=true DRAFT=false \
+    W_BUILD=true W_SCAN=true W_INTEROP=true W_CLI_KIND=true W_SNAPSHOT=true W_QUICKSTART=true W_E2E=true DRAFT=false \
     "$@" ./merge-gate.sh >/dev/null || rc=$?
   if [ "$rc" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: want exit $want, got $rc"; fails=$((fails + 1)); fi
 }
@@ -20,13 +20,17 @@ run 0 "everything passed"
 run 1 "e2e failed" R_E2E=failure
 run 1 "e2e cancelled" R_E2E=cancelled
 run 1 "e2e skipped although changes.sh says it is needed" R_E2E=skipped
+run 1 "scan failed" R_SCAN=failure
+run 1 "scan skipped although changes.sh says it is needed" R_SCAN=skipped
+run 0 "scan skipped on purpose (documentation only)" R_SCAN=skipped W_SCAN=false
 run 1 "quickstart skipped although needed" R_QUICKSTART=skipped
 run 0 "e2e skipped on purpose (documentation only)" R_E2E=skipped W_E2E=false
-run 0 "a documentation-only change skips everything" R_BUILD=skipped W_BUILD=false R_IMAGE=skipped R_INTEROP=skipped W_INTEROP=false \
+run 0 "a documentation-only change skips everything" R_BUILD=skipped W_BUILD=false R_SCAN=skipped W_SCAN=false R_IMAGE=skipped R_INTEROP=skipped W_INTEROP=false \
   R_CLI_LOCAL=skipped R_CLI_INSTALL=skipped R_CLI_GITOPS=skipped R_CLI_K3S=skipped R_CLI_PARTIAL=skipped W_CLI_KIND=false \
   R_CLI_SNAPSHOT=skipped W_SNAPSHOT=false R_QUICKSTART=skipped W_QUICKSTART=false R_E2E=skipped W_E2E=false
 run 0 "draft pull request: quickstart and e2e skipped" DRAFT=true R_QUICKSTART=skipped R_E2E=skipped
 run 1 "draft pull request: build still has to pass" DRAFT=true R_BUILD=failure
+run 1 "draft pull request: scan still has to pass" DRAFT=true R_SCAN=failure
 run 1 "draft pull request: cli-local may not be skipped when needed" DRAFT=true R_CLI_LOCAL=skipped
 run 1 "build skipped although needed" R_BUILD=skipped
 run 1 "image failed" R_IMAGE=failure
@@ -90,6 +94,9 @@ grep -q 'part: ${{ fromJSON(needs.changes.outputs.e2e_parts) }}' ../workflows/ci
 awk '/^  cli-unit-macos:/{f=1} f&&/^    name: cli-unit \(macos-latest\)/{n=1} f&&/^    if: always\(\)/{a=1} END{exit !(n&&a)}' ../workflows/ci.yml && echo "ok   ci.yml: cli-unit-macos is named cli-unit (macos-latest) and always runs" || { echo "FAIL ci.yml cli-unit-macos name or if: always()"; fails=$((fails + 1)); }
 grep -q 'matrix: { os: \[ubuntu-latest, windows-latest\] }' ../workflows/ci.yml && echo "ok   ci.yml: the cli-unit matrix has no macOS leg (cli-unit-macos is that leg)" || { echo "FAIL ci.yml cli-unit matrix"; fails=$((fails + 1)); }
 grep -q 'R_CLI_UNIT_MACOS: ${{ needs.cli-unit-macos.result }}' ../workflows/ci.yml && grep -qE '^    needs: \[.*cli-unit, cli-unit-macos,' ../workflows/ci.yml && echo "ok   ci.yml: the gate needs cli-unit-macos and gets its result" || { echo "FAIL ci.yml gate does not use cli-unit-macos"; fails=$((fails + 1)); }
+# ci.yml: the scan runs as a reusable workflow on pull requests and merge groups, and the gate waits for it
+grep -q 'uses: ./.github/workflows/scan.yml' ../workflows/ci.yml && echo "ok   ci.yml: the scan job calls the reusable scan workflow" || { echo "FAIL ci.yml scan job"; fails=$((fails + 1)); }
+grep -q 'R_SCAN: ${{ needs.scan.result }}' ../workflows/ci.yml && awk '/^  merge-gate:/{f=1} f&&/^    needs: .*scan,/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: the gate needs scan and gets its result" || { echo "FAIL ci.yml gate does not use scan"; fails=$((fails + 1)); }
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

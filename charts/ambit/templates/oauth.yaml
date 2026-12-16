@@ -299,6 +299,18 @@ spec:
                 items: [{ key: {{ $db.caSecret.key | quote }}, path: ca.crt }]
             - name: tmp
               emptyDir: { medium: Memory, sizeLimit: 16Mi }
+---
+# The janitor job serves nothing: no ingress at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ambit-hydra-janitor
+  labels: { app.kubernetes.io/name: ambit-hydra-janitor }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: ambit-hydra-janitor }
+  policyTypes: [Ingress]
+  ingress: []
 {{- end }}
 ---
 # The sign-in host's routes to Hydra (to container hydra-public, which checks token and revoke requests first): three exact paths with their methods. Everything else of Hydra (registration,

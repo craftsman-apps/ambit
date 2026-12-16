@@ -11,7 +11,7 @@ check() {  # check <name> <jobs that run> <file>...
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: want '$want', got '$got'"; fails=$((fails + 1)); fi
 }
 
-ALL="build cli_unit interop snapshot cli_kind quickstart e2e"
+ALL="build scan cli_unit interop snapshot cli_kind quickstart e2e"
 
 # PR #149: site pages, Markdown and .gitignore.
 check "PR 149 (site and docs)" "" .gitignore CHANGELOG.md changelog/unreleased/some-branch.md changelog/unreleased/README.md docs/maintainers/release-checklist.md docs/upgrading.md \
@@ -20,10 +20,24 @@ check "PR 146 (Go and a step script)" "$ALL" CHANGELOG.md internal/controller/ac
   internal/controller/activation_envtest_test.go test/stepkeys.sh
 check "PR 144 (Go test only)" "$ALL" CHANGELOG.md internal/console/leader_test.go
 check "go.mod" "$ALL" go.mod go.sum
-check "web only" "build cli_kind quickstart e2e" web/src/pages/Models.tsx web/package.json
-check "web file a CLI test reads" "build cli_unit cli_kind quickstart e2e" web/src/lib/tool-setup.ts
-check "chart" "build cli_unit cli_kind quickstart e2e" charts/ambit/values.yaml charts/ambit/templates/console.yaml
-check "Dockerfile" "build cli_kind quickstart e2e" Dockerfile
+check "web only" "build scan cli_kind quickstart e2e" web/src/pages/Models.tsx web/package.json
+check "web lockfile only" "build scan cli_kind quickstart e2e" web/package-lock.json
+check "web file a CLI test reads" "build scan cli_unit cli_kind quickstart e2e" web/src/lib/tool-setup.ts
+check "chart" "build scan cli_unit cli_kind quickstart e2e" charts/ambit/values.yaml charts/ambit/templates/console.yaml
+check "Dockerfile" "build scan cli_kind quickstart e2e" Dockerfile
+check "scan values" "scan" test/scan/values-all.yaml
+check "security VEX file" "scan" security/ambit.openvex.json
+check "Kubescape exceptions" "scan" security/kubescape-exceptions.json
+check "Pod Security exceptions" "build scan e2e" security/pod-security-exceptions.json
+check "scan workflow" "scan" .github/workflows/scan.yml
+check "scan gate script" "scan" .github/scripts/vex-gate.py
+check "chart images script" "build scan" .github/scripts/chart-images.sh
+check "scan target loop" "scan" .github/scripts/scan-targets.sh
+check "Kubescape scan loop" "scan" .github/scripts/kubescape-scan.sh
+check "scan target loop test" "scan" .github/scripts/scan-targets_test.sh
+check "image digest test" "" .github/scripts/image-digest_test.py
+check "Pod Security script" "build scan e2e" .github/scripts/pod-security.sh
+check "release workflow test" "" .github/scripts/release-workflow_test.py
 check "e2e step script" "build e2e" test/step5.sh test/keycloak/values-sso.yaml
 check "the agent guard hook, its settings and its test" "" .claude/settings.json hack/agent-guard.sh hack/agent-guard.py test/agent-guard_test.sh
 check "the failure report script and its test" "" .github/scripts/e2e-failures.sh .github/scripts/e2e-failures_test.sh

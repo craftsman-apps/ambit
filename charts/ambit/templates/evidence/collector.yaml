@@ -42,7 +42,8 @@ spec:
       labels: { app.kubernetes.io/name: ambit-otel-collector }
       annotations: { checksum/config: {{ $config | sha256sum | trunc 16 | quote }} }
     spec:
-      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
       initContainers:
         # The CA of the export (evidence.export.otlp.tls.caSecret) is checked here, before the collector starts: a collector that is given a CA
@@ -57,7 +58,7 @@ spec:
           args:
             - --ca-file=/etc/ambit/export-ca-secret/ca.crt
             - --out=/etc/ambit/export-ca/ca.crt
-          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] }, runAsUser: 65532, runAsGroup: 65532 }
           resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
           volumeMounts:
             - { name: export-ca-secret, mountPath: /etc/ambit/export-ca-secret, readOnly: true }

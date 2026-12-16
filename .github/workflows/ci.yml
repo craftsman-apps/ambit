@@ -589,8 +589,8 @@ jobs:
   cli-unit-macos-try2:
     name: cli-unit macos, second try
     needs: [changes, cli-unit-macos-try1]
-    # A first try that ended cancelled never got a runner. When the whole run is cancelled, cancelled() is true and this job is skipped.
-    if: ${{ !cancelled() && needs.changes.outputs.cli_unit == 'true' && needs.cli-unit-macos-try1.result == 'cancelled' }}
+    # A first try that ended cancelled or abandoned never got a runner. When the whole run is cancelled, cancelled() is true and this job is skipped.
+    if: ${{ !cancelled() && needs.changes.outputs.cli_unit == 'true' && (needs.cli-unit-macos-try1.result == 'cancelled' || needs.cli-unit-macos-try1.result == 'abandoned') }}
     runs-on: macos-15-intel
     timeout-minutes: 30
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
@@ -632,7 +632,7 @@ jobs:
         run: |
           echo "first try (macos-latest): $TRY1; second try (macos-15-intel, only after a lost runner): $TRY2"
           [ "$TRY1" = success ] && exit 0
-          if [ "$TRY1" = cancelled ] && [ "$TRY2" = success ]; then
+          if { [ "$TRY1" = cancelled ] || [ "$TRY1" = abandoned ]; } && [ "$TRY2" = success ]; then
             # A job that hit its time limit also ends cancelled. Only a first try that never started a step lost its runner.
             steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
               --jq '.jobs[] | select(.name == "cli-unit macos, first try") | (.steps | length)') || exit 1

@@ -1,0 +1,32 @@
+before_upgrade	state_created	true	Model mock-echo, AccessRules, Budget Ready, Server time with approved tools, Agent with key
+before_upgrade	model_call	true	HTTP 200 mock/echo
+before_upgrade	mcp_tool_call	true	HTTP 200 time_get_current_time
+before_upgrade	audit_records_arrive	true	model=1 mcp=1
+before_upgrade	approved_tools_unchanged	true	2 approved tool pins unchanged; ToolsPinned unchanged
+before_upgrade	budget_ready	true	Budget rollback-budget Ready
+before_upgrade	agent_key_works	true	HTTP 200 time_get_current_time
+before_upgrade	installed_versions	true	ambit and ambit-crds at 0.8.2
+before_upgrade	console_image	true	console image ghcr.io/craftsman-apps/ambit-console:0.8.2
+after_upgrade	upgrade_command	true	ambit upgrade exit 0
+after_upgrade	model_call	skipped	not run: ambit upgrade exited 1
+after_upgrade	mcp_tool_call	skipped	not run: ambit upgrade exited 1
+after_upgrade	audit_records_arrive	skipped	not run: ambit upgrade exited 1
+after_upgrade	approved_tools_unchanged	skipped	not run: ambit upgrade exited 1
+after_upgrade	budget_ready	skipped	not run: ambit upgrade exited 1
+after_upgrade	agent_key_works	skipped	not run: ambit upgrade exited 1
+after_upgrade	installed_versions	skipped	not run: ambit upgrade exited 1
+after_upgrade	console_image	skipped	not run: ambit upgrade exited 1
+after_rollback	rollback_ambit	skipped	not run: ambit upgrade exited 1
+after_rollback	rollback_ambit_crds	skipped	not run: ambit upgrade exited 1
+after_rollback	model_call	skipped	not run: ambit upgrade exited 1
+after_rollback	mcp_tool_call	skipped	not run: ambit upgrade exited 1
+after_rollback	audit_records_arrive	skipped	not run: ambit upgrade exited 1
+after_rollback	audit_records_survive	skipped	not run: ambit upgrade exited 1
+after_rollback	controller_fields_restored	skipped	not run: ambit upgrade exited 1
+after_rollback	dependency_crds_compatible_with_previous	skipped	not run: ambit upgrade exited 1
+after_rollback	audit_store_readable	skipped	not run: ambit upgrade exited 1
+after_rollback	approved_tools_unchanged	skipped	not run: ambit upgrade exited 1
+after_rollback	budget_ready	skipped	not run: ambit upgrade exited 1
+after_rollback	agent_key_works	skipped	not run: ambit upgrade exited 1
+after_rollback	installed_versions	skipped	not run: ambit upgrade exited 1
+after_rollback	console_image	skipped	not run: ambit upgrade exited 1

@@ -2,7 +2,9 @@
 # Script-level tests of the Helm rollback retry flow (helm_rollback_try in test/lib-ap9.sh) with a stub helm and
 # kubectl: plain success, Helm 4 field conflict then a successful --force-conflicts retry, Helm 4 field conflict
 # whose forced retry also fails, Helm 4 controller-policy conflict handled with the documented controller steps
-# (no force), and Helm 3 (no force). No cluster is touched.
+# (no force), Helm 3 (no force), the documented Helm 3 "invalid ownership metadata" error on the controller-written
+# access-log policy (controller steps then plain retry, no force), and failed controller steps (no delete, no retry).
+# No cluster is touched.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$PWD
@@ -27,6 +29,11 @@ HELM
 cat > "$stub/kubectl" <<'KUBECTL'
 #!/bin/sh
 echo "$*" >> "$KUBE_CALLS"
+if [ -n "${STUB_KUBE_FAIL:-}" ]; then
+  case "$*" in
+    *"$STUB_KUBE_FAIL"*) echo "stub kubectl failure on: $*" >&2; exit 1 ;;
+  esac
+fi
 case "$*" in
   *"-o json"*) echo '{"items":[]}' ;;
 esac
@@ -47,7 +54,7 @@ setup() { # scenario mode conflict_log
   RAW="$dir" NS=ambit-system HELM_MAJOR=${HELM_MAJOR:-4} HELM_TIMEOUT=10s
   export RAW NS HELM_MAJOR HELM_TIMEOUT
   export CALLS="$dir/helm.calls" KUBE_CALLS="$dir/kube.calls"
-  export STUB_MODE=$2 CONFLICT_LOG=${3:-$ROOT/test/ap9/helm-conflict-release.log}
+  export STUB_MODE=$2 CONFLICT_LOG=${3:-$ROOT/test/ap9/helm-conflict-release.log} STUB_KUBE_FAIL=${4:-}
   export MARKER="$dir/marker"
   : > "$CALLS"; : > "$KUBE_CALLS"
 }
@@ -115,5 +122,57 @@ helm_rollback_try ambit 1 || true
 check "unhandled: final rc" "$RO_FINAL_RC" 1
 check "unhandled: forced attempted" "$RO_FORCED_ATTEMPTED" false
 check "unhandled: no force used" "$(grep -c -- --force-conflicts "$CALLS")" 0
+
+# 7 · controller steps: a failed scale aborts before wait, delete or retry
+setup ctrl-scale-fail controller-then-ok "$ROOT/test/ap9/helm-conflict-controller.log" "scale deployment/ambit-controller"
+helm_rollback_try ambit 1 || true
+check "ctrl-scale-fail: final rc" "$RO_FINAL_RC" 1
+check "ctrl-scale-fail: steps recorded as attempted" "$RO_CONTROLLER_STEPS" true
+check_contains "ctrl-scale-fail: scale tried" "$(cat "$KUBE_CALLS")" "scale deployment/ambit-controller --replicas=0"
+check "ctrl-scale-fail: wait not called" "$(grep -c 'wait pod' "$KUBE_CALLS")" 0
+check "ctrl-scale-fail: delete not called" "$(grep -c 'delete agentgatewaypolicy' "$KUBE_CALLS")" 0
+check "ctrl-scale-fail: no retry" "$(grep -c '^rollback ' "$CALLS")" 1
+check "ctrl-scale-fail: forced not attempted" "$RO_FORCED_ATTEMPTED" false
+check_contains "ctrl-scale-fail: reason names steps" "$RO_FAIL_REASON" "controller steps failed"
+
+# 8 · controller steps: a failed wait aborts before delete or retry
+setup ctrl-wait-fail controller-then-ok "$ROOT/test/ap9/helm-conflict-controller.log" "wait pod -l"
+helm_rollback_try ambit 1 || true
+check "ctrl-wait-fail: final rc" "$RO_FINAL_RC" 1
+check_contains "ctrl-wait-fail: scale tried" "$(cat "$KUBE_CALLS")" "scale deployment/ambit-controller --replicas=0"
+check_contains "ctrl-wait-fail: wait tried" "$(cat "$KUBE_CALLS")" "wait pod -l"
+check "ctrl-wait-fail: delete not called" "$(grep -c 'delete agentgatewaypolicy' "$KUBE_CALLS")" 0
+check "ctrl-wait-fail: no retry" "$(grep -c '^rollback ' "$CALLS")" 1
+
+# 9 · controller steps: a failed delete aborts before retry
+setup ctrl-delete-fail controller-then-ok "$ROOT/test/ap9/helm-conflict-controller.log" "delete agentgatewaypolicy"
+helm_rollback_try ambit 1 || true
+check "ctrl-delete-fail: final rc" "$RO_FINAL_RC" 1
+check "ctrl-delete-fail: no retry" "$(grep -c '^rollback ' "$CALLS")" 1
+check "ctrl-delete-fail: forced not attempted" "$RO_FORCED_ATTEMPTED" false
+
+# 10 · Helm 3 "invalid ownership metadata" on the controller-written access-log policy: documented controller steps,
+# then plain retry succeeds; no --force-conflicts
+setup helm3-own controller-then-ok "$ROOT/test/ap9/helm-ownership.log"
+HELM_MAJOR=3 helm_rollback_try ambit 1 || true
+check "helm3-own: final rc" "$RO_FINAL_RC" 0
+check "helm3-own: plain rc" "$RO_PLAIN_RC" 1
+check "helm3-own: steps run" "$RO_CONTROLLER_STEPS" true
+check "helm3-own: plain retry rc" "$RO_PLAIN2_RC" 0
+check "helm3-own: forced attempted" "$RO_FORCED_ATTEMPTED" false
+check "helm3-own: no force used" "$(grep -c -- --force-conflicts "$CALLS")" 0
+check_contains "helm3-own: scale controller to 0" "$(cat "$KUBE_CALLS")" "scale deployment/ambit-controller --replicas=0"
+check_contains "helm3-own: wait pod deleted" "$(cat "$KUBE_CALLS")" "wait pod -l app.kubernetes.io/name=ambit-controller --for=delete"
+check_contains "helm3-own: delete access-log policy" "$(cat "$KUBE_CALLS")" "delete agentgatewaypolicy ambit-access-log"
+check "helm3-own: two plain helm calls" "$(grep -c '^rollback ' "$CALLS")" 2
+
+# 11 · Helm 3 ownership error whose controller steps fail: no delete, no retry, no force
+setup helm3-own-fail controller-then-ok "$ROOT/test/ap9/helm-ownership.log" "scale deployment/ambit-controller"
+HELM_MAJOR=3 helm_rollback_try ambit 1 || true
+check "helm3-own-fail: final rc" "$RO_FINAL_RC" 1
+check "helm3-own-fail: steps attempted" "$RO_CONTROLLER_STEPS" true
+check "helm3-own-fail: delete not called" "$(grep -c 'delete agentgatewaypolicy' "$KUBE_CALLS")" 0
+check "helm3-own-fail: no retry" "$(grep -c '^rollback ' "$CALLS")" 1
+check "helm3-own-fail: no force used" "$(grep -c -- --force-conflicts "$CALLS")" 0
 
 if [[ $fails == 0 ]]; then echo "PASS ap9_rollback_flow_test"; else echo "FAIL ap9_rollback_flow_test: $fails checks failed"; exit 1; fi

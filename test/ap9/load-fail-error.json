@@ -8,5 +8,16 @@
   "statuses": {
     "200": 975,
     "500": 25
-  }
+  },
+  "sender": {
+    "planned": 1000,
+    "offered": 1000,
+    "skipped": 0,
+    "dispatched": 1000,
+    "achieved_rate": 50.0,
+    "max_lag_ms": 1.0,
+    "p99_lag_ms": 0.5,
+    "sustained": true
+  },
+  "skipped": 0
 }

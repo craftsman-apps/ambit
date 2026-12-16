@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -272,5 +273,102 @@ func TestMissingURL(t *testing.T) {
 	ee, ok := err.(*exec.ExitError)
 	if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "-url is required") {
 		t.Fatalf("want exit code 2 and a message about -url, got %v: %s", err, out)
+	}
+}
+
+// A delayed dispatch: latency is measured from the scheduled tick (spec.scheduled), not from the moment the
+// request goroutine reaches client.Do, and the reported p99 includes that delay.
+func TestLatencyIncludesSchedulingDelay(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		w.WriteHeader(200)
+		w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+	spec := requestSpec{url: srv.URL, body: []byte(`{}`), scheduled: time.Now().Add(-800 * time.Millisecond)}
+	ok, status, ms, _, cause := doRequest(srv.Client(), spec)
+	if !ok || status != 200 {
+		t.Fatalf("request failed: ok=%v status=%d cause=%q", ok, status, cause)
+	}
+	if ms < 1000 {
+		t.Fatalf("latency %.1f ms does not include the 800 ms dispatch delay and the 300 ms response", ms)
+	}
+	doc := statsOf([]int{1}, []int{1}, []int{0}, [][]float64{{ms}}, map[int]int{200: 1},
+		senderStats{Planned: 1, Offered: 1, Dispatched: 1, Sustained: true})
+	if doc.P99MS < 1000 {
+		t.Fatalf("reported p99 %.1f ms hides the dispatch delay", doc.P99MS)
+	}
+}
+
+// TestChildMain runs main in a child process with the arguments of the test that set LOAD_CHILD_MODE.
+func TestChildMain(t *testing.T) {
+	switch os.Getenv("LOAD_CHILD_MODE") {
+	case "inflight":
+		os.Args = []string{"load", "-url", os.Getenv("LOAD_URL"), "-body-file", os.Getenv("LOAD_BODY"), "-rate", "50",
+			"-duration", "600ms", "-warmup", "0s", "-max-in-flight", "1", "-stats-file", os.Getenv("LOAD_STATS"),
+			"-sessions-file", os.Getenv("LOAD_SESSIONS"), "-session-header", "x-claude-code-session-id", "-session-prefix", "test"}
+		main()
+	default:
+		t.Skip("child helper")
+	}
+}
+
+// With -max-in-flight 1 and a slow response, skipped ticks are reported separately: they are not sent, not counted in
+// offered, not a status 0 or an error, and only dispatched requests appear in the sessions file. A sender that skipped
+// requests is not sustained.
+func TestMaxInFlightSlowResponse(t *testing.T) {
+	var hits int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&hits, 1)
+		time.Sleep(100 * time.Millisecond)
+		w.WriteHeader(200)
+		w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	stats := dir + "/stats.json"
+	sessions := dir + "/sessions.txt"
+	body := dir + "/body.json"
+	if err := os.WriteFile(body, []byte(`{"model":"mock/echo"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestChildMain$")
+	cmd.Env = append(os.Environ(), "LOAD_CHILD_MODE=inflight", "LOAD_URL="+srv.URL, "LOAD_BODY="+body, "LOAD_STATS="+stats, "LOAD_SESSIONS="+sessions)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child main failed: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc statsDoc
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Sender.Skipped == 0 || doc.Skipped != doc.Sender.Skipped {
+		t.Fatalf("skipped ticks must be reported: doc=%+v sender=%+v", doc, doc.Sender)
+	}
+	if doc.Offered != int(hits) || doc.Offered != doc.Sender.Dispatched || doc.Sender.Dispatched != doc.Sender.Offered-doc.Sender.Skipped {
+		t.Fatalf("offered must be the dispatched requests: offered=%d hits=%d sender=%+v", doc.Offered, hits, doc.Sender)
+	}
+	if doc.Errors != 0 || doc.Completed != doc.Offered {
+		t.Fatalf("skipped ticks must not be errors: %+v", doc)
+	}
+	if _, ok := doc.Statuses["0"]; ok {
+		t.Fatalf("a skipped tick got status 0: %+v", doc.Statuses)
+	}
+	if doc.Sender.Sustained {
+		t.Fatalf("a sender that skipped requests is not sustained: %+v", doc.Sender)
+	}
+	lines := strings.Split(strings.TrimSpace(string(mustRead(t, sessions))), "\n")
+	if len(lines) != doc.Offered {
+		t.Fatalf("sessions file has %d lines, want %d dispatched", len(lines), doc.Offered)
+	}
+	seen := map[string]bool{}
+	for _, line := range lines {
+		if len(line) != 16 || seen[line] {
+			t.Fatalf("session hash %q is not a unique 16 hex string", line)
+		}
+		seen[line] = true
 	}
 }

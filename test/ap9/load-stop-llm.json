@@ -9,5 +9,16 @@
     "200": 490,
     "0": 5,
     "502": 5
-  }
+  },
+  "sender": {
+    "planned": 500,
+    "offered": 500,
+    "skipped": 0,
+    "dispatched": 500,
+    "achieved_rate": 25.0,
+    "max_lag_ms": 1.0,
+    "p99_lag_ms": 0.5,
+    "sustained": true
+  },
+  "skipped": 0
 }

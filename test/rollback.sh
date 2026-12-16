@@ -20,10 +20,18 @@
 #      conflicts; the script classifies the conflict: controller access-log policy conflicts follow the documented
 #      controller steps (stop the controller, wait for its pod, delete the policy) and retry plain; only conflicts
 #      with release field managers (helm, ambit, ambit-cli) are retried with --force-conflicts; other conflicts are
-#      not forced. If a rollback cannot work because of a one-way change, a specific incompatibility check (CRD
-#      compatibility or otel_logs readability) fails and one_way_change names it; docs/upgrading.md must describe it.
-# Every check is one row phase/check/pass/detail in $OUT/raw/rollback/checks.tsv (before_upgrade, after_upgrade,
-# after_rollback). Mock model only: OPENROUTER_KEY_FILE=/nonexistent.
+#      not forced. Every controller step is checked: a failed scale, wait or delete aborts before the next step,
+#      delete or retry. On Helm 3 the invalid ownership metadata error on the controller-written access-log policy
+#      runs the same controller steps and retries the plain rollback (never forced). The live CRDs are compared with
+#      the previous-release snapshot and the expected CRDs (dependency CRDs in crds.yaml plus the ambit-crds chart);
+#      a failed or empty snapshot is invalid, never an empty baseline. otel_logs readability is retried up to
+#      CHECK_TIMEOUT: a missing table/column is a confirmed incompatibility, a timeout/connection failure is
+#      inconclusive. Each check has result passed/failed/skipped/inconclusive; only a completed failed check that
+#      finds a specific incompatibility (CRD compatibility or an otel_logs table/column error) sets one_way_change;
+#      skipped and inconclusive checks fail the suite without setting it. docs/upgrading.md must describe a one-way
+#      change. The MCP probe requires curl exit 0 and a complete JSON-RPC 2.0 tool result for id 3 (JSON or SSE).
+# Every check is one row phase/check/result/detail in $OUT/raw/rollback/checks.tsv (result true, false, skipped or
+# inconclusive; before_upgrade, after_upgrade, after_rollback). Mock model only: OPENROUTER_KEY_FILE=/nonexistent.
 # Settings (environment): PREVIOUS (required, also the first argument; e.g. 0.8.2),
 #   CANDIDATE_IMAGE (ambit-console:dev; built and loaded in the kind node), CANDIDATE_VERSION (charts/ambit/Chart.yaml
 #   version), AMBIT_BIN (bin/ambit; built with -tags dev when missing), AMBIT_CHART_DIR (charts; packed dependencies
@@ -33,7 +41,8 @@
 # Results: $OUT/rollback.json (raw in $OUT/raw/rollback/). Common top-level fields: suite, pass, reason, previous
 # {chart_version}, candidate {chart_version,commit,image}, settings, machine {hostname,runner,os,kernel,arch,
 # cpu_model,cpu_cores,memory_bytes,kind_version,kubernetes_version}, started, finished. Suite fields: phases{phase:
-# {passed,failed_checks}}, checks[]{phase,check,passed,detail}, rollback{order,previous_revisions,upgraded_revisions,
+# {passed,failed_checks,skipped_checks,inconclusive_checks}}, checks[]{phase,check,passed,result,detail},
+# rollback{order,previous_revisions,upgraded_revisions,
 # final_revisions,dependency_crds_changed,crd_chart_changed,crd_changed_files,one_way_change,helm{version,major,plain
 # {ambit,ambit-crds}{exit_code,outcome,field_conflicts,managers,objects,fields,conflicts,error,log_file},
 # controller_steps{ambit,ambit-crds}{attempted,log_file},plain_retry{... or null},forced_retry{ambit,ambit-crds:
@@ -48,6 +57,13 @@
 # Run as one locked unit on a quiet, fresh cluster:
 #   lockf /tmp/ambit-kind.lock env BASE=http://console.localtest.me:19082 PREVIOUS=0.8.2 CANDIDATE_IMAGE=ambit-console:ap9 test/rollback.sh
 set -euo pipefail
+cd "$(dirname "$0")/.."
+# Resolve OUT and remove an old verdict before any validation can exit (a failed run never leaves an old report).
+out_early=${OUT:-$PWD/results}
+if ! mkdir -p "$out_early"; then echo "FAIL rollback.sh: cannot create OUT=$out_early" >&2; exit 2; fi
+out_early=$(cd "$out_early" && pwd)
+rm -f "$out_early/rollback.json"
+export OUT=$out_early
 PREVIOUS=${PREVIOUS:-${1:-}}
 if [[ -z "$PREVIOUS" ]]; then
   echo "FAIL rollback.sh: PREVIOUS is required: set PREVIOUS=<previous release version> or pass it as the first argument (for example 0.8.2)" >&2
@@ -62,7 +78,6 @@ if ! kubectl config current-context >/dev/null 2>&1; then
   exit 2
 fi
 NS=${NS:-ambit-system}
-cd "$(dirname "$0")/.."
 # shellcheck disable=SC1091
 source test/lib.sh
 # shellcheck disable=SC1091
@@ -128,6 +143,52 @@ curl -fsSL "https://github.com/craftsman-apps/ambit/releases/download/v$PREVIOUS
   fail "could not download crds.yaml of the previous release v$PREVIOUS"
 helm pull oci://ghcr.io/craftsman-apps/charts/ambit-crds --version "$PREVIOUS" --untar --untardir "$W/prev-crds-chart" >/dev/null ||
   fail "could not pull the ambit-crds chart $PREVIOUS"
+# The expected CRD names of the previous release: the dependency CRDs in crds.yaml plus the CRDs of the ambit-crds
+# chart. Both the previous-release snapshot and the after-rollback snapshot must contain all of them.
+AP9_PREV=$PREVIOUS python3 - "$W/crds-prev.yaml" "$W/prev-crds-chart/ambit-crds" "$RAW/expected-crds.txt" <<'PYEXPECTED'
+import glob, json, os, re, sys
+bundle, chart, out = sys.argv[1:4]
+names = set()
+
+
+def yaml_crd_name(text):
+    if not re.search(r"(?m)^kind:\s*CustomResourceDefinition\s*$", text):
+        return None
+    m = re.search(r"(?m)^metadata:\s*\n(?:[ \t]+.*\n)*?[ \t]+name:\s*([^\s#]+)", text)
+    return m.group(1).strip("'\"") if m else None
+
+
+for doc in re.split(r"(?m)^---\s*$", open(bundle, encoding="utf-8").read()):
+    s = doc.strip()
+    if not s:
+        continue
+    s = "\n".join(line for line in s.splitlines() if not line.strip().startswith("#")).strip()
+    if not s:
+        continue
+    if s.startswith("{"):
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            continue
+        for item in (obj if isinstance(obj, list) else [obj]):
+            if isinstance(item, dict) and item.get("kind") == "CustomResourceDefinition":
+                n = (item.get("metadata") or {}).get("name")
+                if n:
+                    names.add(n)
+    else:
+        n = yaml_crd_name(s)
+        if n:
+            names.add(n)
+for f in glob.glob(os.path.join(chart, "templates", "**", "*.yaml"), recursive=True):
+    n = yaml_crd_name(open(f, encoding="utf-8").read())
+    if n:
+        names.add(n)
+if not names:
+    sys.exit("no expected CRD names found in %s and %s" % (bundle, chart))
+open(out, "w").write("\n".join(sorted(names)) + "\n")
+print("  expected CRDs of v%s: %d" % (os.environ.get("AP9_PREV", ""), len(names)))
+PYEXPECTED
+[[ -s "$RAW/expected-crds.txt" ]] || fail "could not list the expected CRDs of the previous release"
 python3 - "$W/crds-prev.yaml" deploy/crds "$W/prev-crds-chart/ambit-crds" "$AMBIT_CHART_DIR/ambit-crds" "$RAW/crd-compare.json" <<'PY'
 import glob, hashlib, json, os, sys
 prev_bundle, dep_dir, prev_chart, cand_chart, out = sys.argv[1:6]
@@ -244,9 +305,10 @@ record() { # phase check ok detail
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${d:0:300}" >> "$RAW/checks.tsv"
 }
 model_call_once() { # rid
-  local rid=$1 code
+  local rid=$1 code rc
   code=$(command curl -s -o "$W/rb-model" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $MODEL_KEY" -H 'Content-Type: application/json' \
-    -H "x-claude-code-session-id: $rid" -d '{"model":"mock/echo","messages":[{"role":"user","content":"rollback check"}]}' "$MODEL_GW")
+    -H "x-claude-code-session-id: $rid" -d '{"model":"mock/echo","messages":[{"role":"user","content":"rollback check"}]}' "$MODEL_GW" 2>/dev/null); rc=$?
+  if (( rc != 0 )); then echo "curl exit $rc (HTTP ${code:-none})"; return 1; fi
   if [[ "$code" == 200 ]] && grep -q '"choices"' "$W/rb-model"; then echo "HTTP 200 mock/echo"; return 0; fi
   echo "HTTP $code $(head -c 160 "$W/rb-model" | tr '\n\t' '  ')"; return 1
 }
@@ -259,16 +321,18 @@ try_model_call() {
   echo "${msg:-no answer}"; return 1
 }
 mcp_call_once() { # token tool rid outfile
-  local tok=$1 tool=$2 rid=$3 out=$4 code sid hdr="$W/rb-mcp-h"
+  local tok=$1 tool=$2 rid=$3 out=$4 code rc sid hdr="$W/rb-mcp-h"
   code=$(command curl -s -D "$hdr" -o /dev/null -w '%{http_code}' --max-time 30 -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' -H "$ACCEPT" \
-    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"rollback","version":"1"}}}' "$MCP")
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"rollback","version":"1"}}}' "$MCP" 2>/dev/null); rc=$?
+  if (( rc != 0 )); then echo "initialize curl exit $rc (HTTP ${code:-none})"; return 1; fi
   sid=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$hdr" | tr -d '\r')
   if [[ -z "$sid" ]]; then echo "initialize HTTP $code, no Mcp-Session-Id"; return 1; fi
   code=$(command curl -s -o "$out" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $tok" -H "Mcp-Session-Id: $sid" -H 'Content-Type: application/json' -H "$ACCEPT" \
     -H "x-claude-code-session-id: $rid" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":{\"timezone\":\"UTC\"}}}" "$MCP")
+    -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":{\"timezone\":\"UTC\"}}}" "$MCP" 2>/dev/null); rc=$?
+  if (( rc != 0 )); then echo "tools/call curl exit $rc (HTTP ${code:-none})"; return 1; fi
   if [[ "$code" == 200 ]]; then
-    if detail=$(python3 test/ap9_report.py mcp-check --file "$out" 2>&1); then echo "HTTP 200 $tool"; return 0; fi
+    if detail=$(python3 test/ap9_report.py mcp-check --file "$out" --id 3 2>&1); then echo "HTTP 200 $tool"; return 0; fi
     echo "HTTP $code $detail"; return 1
   fi
   echo "HTTP $code $(head -c 160 "$out" | tr '\n\t' '  ')"; return 1
@@ -391,61 +455,103 @@ run_phase_checks() { # phase expected_version expected_image
     HASH_BEFORE_MODEL=$hash_model
   fi
   if [[ "$phase" == after_rollback ]]; then
-    local ctrl_ok=false ctrl_detail="" end_s=$((SECONDS + CHECK_TIMEOUT))
-    if [[ -n "$CTRL_BASELINE" && -s "$CTRL_BASELINE" ]]; then
+    local ctrl_ok=false ctrl_detail="" ctrl_checked=false end_s=$((SECONDS + CHECK_TIMEOUT))
+    if [[ -n "$CTRL_BASELINE" && -s "$CTRL_BASELINE" ]] &&
+      python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if not d.get("missing_required") and not d.get("errors") else 1)' "$CTRL_BASELINE" 2>/dev/null; then
       while (( SECONDS < end_s )); do
         if snapshot_controller_fields "$RAW/controller-fields-after.json" &&
+          [[ -s "$RAW/controller-fields-after.json" ]] &&
           python3 test/ap9_report.py controller-fields-check --before "$CTRL_BASELINE" --after "$RAW/controller-fields-after.json" --out "$RAW/controller-fields-check.json" >/dev/null 2>&1 &&
-          python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["restored"] else 1)' "$RAW/controller-fields-check.json" 2>/dev/null; then
-          ctrl_ok=true
-          break
+          [[ -s "$RAW/controller-fields-check.json" ]]; then
+          ctrl_checked=true
+          ctrl_detail=$(controller_check_detail || true)
+          if python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["restored"] else 1)' "$RAW/controller-fields-check.json" 2>/dev/null; then
+            ctrl_ok=true
+            break
+          fi
         fi
         sleep 2
       done
-      ctrl_detail=$(controller_check_detail || true)
+      if [[ $ctrl_checked == true ]]; then
+        record "$phase" controller_fields_restored "$ctrl_ok" "$ctrl_detail"
+      else
+        record "$phase" controller_fields_restored inconclusive "the controller fields snapshot/check did not complete; $ctrl_detail"
+      fi
     else
-      ctrl_detail="no immutable controller fields snapshot was taken on the previous release"
+      record "$phase" controller_fields_restored inconclusive "no valid immutable controller fields snapshot was taken on the previous release"
     fi
-    record "$phase" controller_fields_restored "$ctrl_ok" "$ctrl_detail"
-    # Compare the live CRDs with the CRD snapshot of the previous release before the upgrade.
+    # Compare the live CRDs with the previous-release snapshot and the expected CRDs (previous dependency CRDs and
+    # ambit-crds chart). A failed snapshot/check is inconclusive, not a confirmed incompatibility.
     python3 test/ap9_report.py crds-snapshot --out "$RAW/crds-after.json" >/dev/null 2>&1 || true
-    if python3 test/ap9_report.py crds-check --before "$RAW/crds-previous.json" --after "$RAW/crds-after.json" --out "$RAW/crds-check.json" >/dev/null 2>&1 &&
-      python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["compatible"] else 1)' "$RAW/crds-check.json" 2>/dev/null; then
-      detail=$(python3 - "$RAW/crds-check.json" <<'PYCRDS'
-import json, sys
-d = json.load(open(sys.argv[1]))
-parts = ["%d CRDs" % d.get("after_count", 0)]
-if d.get("changed"):
-    parts.append("description/text-only changes: " + ",".join(d["changed"]))
-if d.get("extra"):
-    parts.append("extra CRDs: " + ",".join(d["extra"]))
-print("live CRDs are compatible with the previous release (" + "; ".join(parts) + ")")
-PYCRDS
-)
-      record "$phase" dependency_crds_compatible_with_previous true "$detail"
-    else
-      detail=$(python3 - "$RAW/crds-check.json" <<'PYCRDS'
+    crd_check_rc=0
+    python3 test/ap9_report.py crds-check --before "$RAW/crds-previous.json" --after "$RAW/crds-after.json" --expected "$RAW/expected-crds.txt" --out "$RAW/crds-check.json" >/dev/null 2>&1 || crd_check_rc=$?
+    if [[ -s "$RAW/crds-check.json" ]]; then
+      crd_state=$(python3 - "$RAW/crds-check.json" <<'PYCRDS'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
-    print("CRDs are incompatible with the previous release: structural changes=%s missing=%s extra=%s" % (
-        ",".join(d.get("structural_changes", [])) or "-", ",".join(d.get("missing", [])) or "-", ",".join(d.get("extra", [])) or "-"))
 except Exception as e:
-    print("CRD check failed: %s" % e)
+    print("invalid " + str(e))
+    sys.exit(0)
+if not d.get("valid"):
+    print("invalid " + "; ".join((d.get("errors") or [])[:3]))
+elif d.get("compatible"):
+    parts = ["%d CRDs" % d.get("after_count", 0)]
+    if d.get("changed"):
+        parts.append("description/text-only changes: " + ",".join(d["changed"]))
+    if d.get("extra"):
+        parts.append("extra CRDs: " + ",".join(d["extra"]))
+    print("compatible live CRDs are compatible with the previous release (" + "; ".join(parts) + ")")
+else:
+    print("incompatible CRDs are incompatible with the previous release: structural changes=%s missing=%s extra=%s" % (
+        ",".join(d.get("structural_changes", [])) or "-", ",".join(d.get("missing", [])) or "-",
+        ",".join(d.get("extra", [])) or "-"))
 PYCRDS
 )
-      record "$phase" dependency_crds_compatible_with_previous false "$detail"
+      case "$crd_state" in
+        "compatible "*) record "$phase" dependency_crds_compatible_with_previous true "${crd_state#compatible }" ;;
+        "incompatible "*) record "$phase" dependency_crds_compatible_with_previous false "${crd_state#incompatible }" ;;
+        *) record "$phase" dependency_crds_compatible_with_previous inconclusive "CRD check did not complete: ${crd_state#invalid }" ;;
+      esac
+    else
+      record "$phase" dependency_crds_compatible_with_previous inconclusive "CRD check produced no result (exit $crd_check_rc)"
     fi
-    if audit_out=$(ap9_ch "SELECT count() FROM otel.otel_logs" 2>/dev/null) && [[ "$audit_out" =~ ^[0-9]+$ ]]; then
+    # otel_logs readability: retry transient query failures up to CHECK_TIMEOUT; a missing table/column is a confirmed
+    # incompatibility (one-way change), a timeout/connection failure is only inconclusive.
+    local audit_ok=false audit_out="" audit_err="" audit_end=$((SECONDS + CHECK_TIMEOUT)) audit_rc
+    audit_end=$((SECONDS + CHECK_TIMEOUT))
+    while (( SECONDS < audit_end )); do
+      # shellcheck disable=SC2016
+      audit_out=$(kubectl -n "$NS" exec statefulset/ambit-clickhouse -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "SELECT count() FROM otel.otel_logs"' 2>"$W/ch.err" | tr -d '\r'); audit_rc=$?
+      if (( audit_rc == 0 )) && [[ "$audit_out" =~ ^[0-9]+$ ]]; then audit_ok=true; break; fi
+      sleep 2
+    done
+    if [[ $audit_ok == true ]]; then
       record "$phase" audit_store_readable true "otel_logs readable ($audit_out rows)"
     else
-      record "$phase" audit_store_readable false "otel_logs query failed after rollback"
+      audit_err=$(tail -c 300 "$W/ch.err" 2>/dev/null | tr '\n\t' '  ')
+      audit_kind=$(python3 - "$audit_err" <<'PYCH'
+import re, sys
+e = sys.argv[1]
+if re.search(r"(?i)(Code:\s*(16|47|53|60|81)\.|table .* does not exist|unknown table|missing columns|no such column|database .* does not exist)", e):
+    print("incompatible")
+else:
+    print("inconclusive")
+PYCH
+)
+      if [[ "$audit_kind" == incompatible ]]; then
+        record "$phase" audit_store_readable false "otel_logs query failed with a table/column error: ${audit_err:-no error text}"
+      else
+        record "$phase" audit_store_readable inconclusive "otel_logs query failed after ${CHECK_TIMEOUT}s (transient): ${audit_err:-no error text}"
+      fi
     fi
-    old=$(ap9_ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.session.client'] = '$HASH_BEFORE_MODEL' AND LogAttributes['ambit.kind'] = ''" || true)
+    old=$(ap9_ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.session.client'] = '$HASH_BEFORE_MODEL' AND LogAttributes['ambit.kind'] = ''" 2>/dev/null || true)
     if [[ "$old" =~ ^[0-9]+$ ]] && (( old >= 1 )); then
       record "$phase" audit_records_survive true "pre-upgrade record still stored ($old)"
+    elif [[ "$old" =~ ^[0-9]+$ ]]; then
+      record "$phase" audit_records_survive false "pre-upgrade record missing (count $old)"
     else
-      record "$phase" audit_records_survive false "pre-upgrade record missing (count ${old:-0})"
+      record "$phase" audit_records_survive inconclusive "pre-upgrade record query failed after rollback"
     fi
   fi
 }
@@ -495,11 +601,11 @@ if [[ "$up_rc" == 0 || "$up_rc" == 3 ]]; then
 else
   record after_upgrade upgrade_command false "ambit upgrade exit $up_rc: $(tail -c 180 "$RAW/logs/ambit-upgrade.log" | tr '\n\t' '  ')"
   for c in model_call mcp_tool_call audit_records_arrive approved_tools_unchanged budget_ready agent_key_works installed_versions console_image; do
-    record after_upgrade "$c" false "not run: ambit upgrade exited $up_rc"
+    record after_upgrade "$c" skipped "not run: ambit upgrade exited $up_rc"
   done
   echo "=== rollback skipped: ambit upgrade failed"
   for c in rollback_ambit rollback_ambit_crds model_call mcp_tool_call audit_records_arrive audit_records_survive controller_fields_restored dependency_crds_compatible_with_previous audit_store_readable approved_tools_unchanged budget_ready agent_key_works installed_versions console_image; do
-    record after_rollback "$c" false "not run: ambit upgrade exited $up_rc"
+    record after_rollback "$c" skipped "not run: ambit upgrade exited $up_rc"
   done
 fi
 

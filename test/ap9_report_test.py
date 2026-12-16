@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the AP9 JSON writers, parsers and of the stop rule of the stress suite, with recorded inputs in test/ap9/."""
+import copy
+import hashlib
 import json
 import os
 import subprocess
@@ -58,18 +60,27 @@ def test_stop_rule(tmp):
     check(out.startswith("fail:") and "p99 1500.0 ms is over 1000 ms" in out and "error rate" not in out, f"p99 step fails: {out}")
     out = run("stress-verdict", "--stats", f"{FIX}/load-fail-both.json")
     check(out.startswith("fail:") and "error rate 10.00%" in out and "p99 1200.0 ms" in out, f"both rules fail: {out}")
-    # The sender could not sustain the requested rate: a failed step with the sender reason.
+    # The sender could not sustain the requested rate: an invalid measurement (not a breaking point), retried by
+    # the script; a sustained sender with the same thresholds passes.
     stats = load(f"{FIX}/load-pass.json")
-    stats["sender"] = {"planned": 1000, "offered": 600, "achieved_rate": 60.0, "max_lag_ms": 1500.0, "p99_lag_ms": 1200.0, "sustained": False}
+    stats["sender"] = {"planned": 1000, "offered": 1000, "skipped": 400, "dispatched": 600, "achieved_rate": 60.0,
+                       "max_lag_ms": 1500.0, "p99_lag_ms": 1200.0, "sustained": False}
     f = os.path.join(tmp, "load-sender-unsustained.json")
     with open(f, "w", encoding="utf-8") as fh:
         json.dump(stats, fh)
     out = run("stress-verdict", "--stats", f)
-    check(out.startswith("fail:") and "sender could not sustain" in out, f"unsustained sender fails: {out}")
-    stats["sender"] = {"planned": 1000, "offered": 1000, "achieved_rate": 50.0, "max_lag_ms": 10.0, "p99_lag_ms": 5.0, "sustained": True}
+    check(out.startswith("invalid:") and "sender could not sustain" in out and not out.startswith("fail:"),
+          f"unsustained sender is an invalid measurement: {out}")
+    stats["sender"] = {"planned": 1000, "offered": 1000, "skipped": 0, "dispatched": 1000, "achieved_rate": 50.0,
+                       "max_lag_ms": 10.0, "p99_lag_ms": 5.0, "sustained": True}
     with open(f, "w", encoding="utf-8") as fh:
         json.dump(stats, fh)
     check(run("stress-verdict", "--stats", f) == "pass", "sustained sender passes")
+    del stats["sender"]
+    with open(f, "w", encoding="utf-8") as fh:
+        json.dump(stats, fh)
+    out = run("stress-verdict", "--stats", f)
+    check(out.startswith("invalid:") and "sender stats are missing" in out, f"missing sender stats are invalid: {out}")
 
 
 def test_stress_writer(tmp):
@@ -94,23 +105,54 @@ def test_stress_writer(tmp):
     check(llm["steps"][2]["passed"] is False and any("p99" in r for r in llm["steps"][2]["fail_reasons"]), "failing step reason")
     check(d["rule"]["max_error_rate_pct"] == 1.0 and d["rule"]["max_p99_ms"] == 1000.0, "rule recorded")
 
-    # A step whose sender did not sustain the rate fails with the sender reason and the sender stats are kept.
+    # A step whose sender did not sustain the rate is an invalid measurement: it is not passed, has no service
+    # fail_reasons and no limiting pod, leaves the breaking point unknown and makes pass false.
     bad = load(f"{FIX}/load-pass.json")
-    bad["sender"] = {"planned": 1000, "offered": 700, "achieved_rate": 35.0, "max_lag_ms": 1200.0, "p99_lag_ms": 900.0, "sustained": False}
+    bad["offered"] = 700
+    bad["sender"] = {"planned": 1000, "offered": 1000, "skipped": 300, "dispatched": 700, "achieved_rate": 35.0,
+                     "max_lag_ms": 1200.0, "p99_lag_ms": 900.0, "sustained": False}
     badf = os.path.join(tmp, "load-sender-bad.json")
     with open(badf, "w", encoding="utf-8") as fh:
         json.dump(bad, fh)
     manifest = os.path.join(tmp, "stress-sender.tsv")
     with open(manifest, "w", encoding="utf-8") as f:
-        f.write(f"llm-key\t50\t{badf}\t{FIX}/pods-ok.json\t20\n")
+        f.write(f"llm-key\t50\t{badf}\t{FIX}/pods-ok.json\t20\t1\n")
+        f.write(f"mcp-mask\t50\t{FIX}/load-fail-error.json\t{FIX}/pods-ok.json\t20\t1\n")
     out2 = os.path.join(tmp, "stress-sender.json")
     run("stress", "--manifest", manifest, "--meta", f"{FIX}/meta-stress.json", "--out", out2)
     d2 = load(out2)
-    check(d2["paths"]["llm-key"]["steps"][0]["passed"] is False
-          and any("sender could not sustain" in r for r in d2["paths"]["llm-key"]["steps"][0]["fail_reasons"])
-          and d2["paths"]["llm-key"]["steps"][0]["sender"]["sustained"] is False, "unsustained sender step fails")
-    check(d2["paths"]["llm-key"]["last_passed_rate"] is None and d2["paths"]["llm-key"]["first_failed_rate"] == 50,
-          "unsustained sender at first rate gives breaking point at 50")
+    st = d2["paths"]["llm-key"]["steps"][0]
+    check(st["passed"] is False and st["outcome"] == "invalid" and st["valid_measurement"] is False
+          and st["fail_reasons"] == [] and any("sender could not sustain" in r for r in st["invalid_reasons"])
+          and st["limiting_pod"] is None, f"unsustained sender step is invalid: {st}")
+    check(d2["pass"] is False and "llm-key: measurement invalid at rate 50" in d2["reason"],
+          f"invalid sender measurement fails the suite: {d2['reason']}")
+    check(d2["paths"]["llm-key"]["last_passed_rate"] is None and d2["paths"]["llm-key"]["first_failed_rate"] is None
+          and d2["paths"]["llm-key"]["measurement_valid"] is False
+          and d2["paths"]["llm-key"]["breaking_point"]["known"] is False
+          and d2["paths"]["llm-key"]["breaking_point"]["limiting_pod"] is None,
+          "unsustained sender leaves the breaking point unknown")
+    check(d2["paths"]["mcp-mask"]["first_failed_rate"] == 50 and d2["paths"]["mcp-mask"]["measurement_valid"] is True,
+          "the other path still has its valid breaking point")
+
+    # A rate retried after an invalid attempt: the invalid attempt stays in the steps, a later valid pass and fail
+    # give a valid breaking point and the suite can pass when both paths have a valid failed step.
+    manifest = os.path.join(tmp, "stress-retry.tsv")
+    with open(manifest, "w", encoding="utf-8") as f:
+        f.write(f"llm-key\t50\t{badf}\t{FIX}/pods-ok.json\t20\t1\n")
+        f.write(f"llm-key\t50\t{FIX}/load-pass.json\t{FIX}/pods-ok.json\t20\t2\n")
+        f.write(f"llm-key\t100\t{FIX}/load-fail-p99.json\t{FIX}/pods-fail-cpu.json\t20\t1\n")
+        f.write(f"mcp-mask\t50\t{FIX}/load-fail-error.json\t{FIX}/pods-fail-memory.json\t20\t1\n")
+    out2 = os.path.join(tmp, "stress-retry.json")
+    run("stress", "--manifest", manifest, "--meta", f"{FIX}/meta-stress.json", "--out", out2)
+    d2 = load(out2)
+    llm = d2["paths"]["llm-key"]
+    check(d2["pass"] is True and d2["reason"] == "", f"retry then valid failure passes: {d2['pass']} {d2['reason']}")
+    check([x["outcome"] for x in llm["steps"]] == ["invalid", "passed", "failed"]
+          and [x["attempt"] for x in llm["steps"]] == [1, 2, 1], f"attempts and outcomes kept: {llm['steps']}")
+    check(llm["last_passed_rate"] == 50 and llm["first_failed_rate"] == 100 and llm["measurement_valid"] is True
+          and llm["invalid_steps"] == 1 and llm["breaking_point"]["known"] is True,
+          f"retried rate breaking point: {llm['breaking_point']}")
 
     # A sequence where all steps pass: pass is false ("no breaking point") and reason is one line.
     manifest = os.path.join(tmp, "stress-all-pass.tsv")
@@ -180,9 +222,11 @@ def test_restarts_writer(tmp):
     check(d["totals"]["lost_records"] == 1030 and d["totals"]["duplicate_records"] == 20
           and d["totals"]["calls_sent"] == 2000, f"stop totals: {d['totals']}")
     s = d["stops"][0]
-    check(s["calls_sent"] == 2000 and s["records_stored"] == 990 and s["records_distinct"] == 970
-          and s["missing_records"] == 1030 and s["duplicate_records"] == 20 and s["lost_records"] == 1030
-          and s["extra_distinct_records"] == 0 and s["lost_answered_records"] == 1025,
+    check(s["calls_sent"] == 2000 and s["calls_skipped"] == 0 and s["dispatched_session_hashes"] == 2000
+          and s["records_stored"] == 990 and s["records_distinct"] == 970
+          and s["missing_records"] == 1030 and s["duplicate_records"] == 20 and s["duplicate_hashes"] == 20
+          and s["lost_records"] == 1030 and s["extra_distinct_records"] == 0 and s["lost_answered_records"] == 1025
+          and s["unrelated_session_rows"] == 0 and s["exporter_drained"] is True and s["metrics_errors"] == 0,
           f"stop counts: {s}")
     check(s["answered"] == 1995 and s["not_answered"] == 5, f"answered/not answered: {s['answered']} {s['not_answered']}")
     check(s["statuses"] == {"0": 5, "200": 1990, "502": 5}, f"status counts: {s['statuses']}")
@@ -218,7 +262,51 @@ def test_restarts_writer(tmp):
     common(d4, "restarts")
     check(d4["pass"] is False and "quiet: audit record count was not confirmed" in d4["reason"]
           and d4["quiet"]["count_confirmed"] is False and d4["quiet"]["incomplete_count"] is True
-          and d4["quiet"]["query_errors"] == 3, f"unconfirmed count: {d4['quiet']}")
+          and d4["quiet"]["query_errors"] == 3 and d4["quiet"]["metrics_errors"] == 2
+          and d4["quiet"]["exporter_drained"] is False, f"unconfirmed count: {d4['quiet']}")
+
+    # Unrelated session rows in the window are reported separately and never counted as our records; they cannot
+    # hide a missing dispatched record.
+    out4b = os.path.join(tmp, "restarts-unrelated.json")
+    run("restarts", "--manifest", f"{FIX}/restarts-manifest.tsv", "--stats", f"{FIX}/restarts-stats.tsv",
+        "--counts", f"{FIX}/restarts-counts-unrelated.tsv", "--meta", f"{FIX}/meta-restarts.json", "--out", out4b)
+    d4b = load(out4b)
+    common(d4b, "restarts")
+    check(d4b["pass"] is False and "quiet run is missing 1 of 200 audit records" in d4b["reason"]
+          and d4b["quiet"]["unrelated_session_rows"] == 100 and d4b["quiet"]["records_distinct"] == 199
+          and d4b["quiet"]["missing_records"] == 1
+          and d4b["stops"][0]["unrelated_session_rows"] == 7, f"unrelated traffic is ignored, missing stays: {d4b['reason']}")
+
+    # Skipped ticks are reported separately and are not calls_sent or missing audit records: sent is the dispatched
+    # requests whose hashes are in the sessions files.
+    sk = load(f"{FIX}/load-quiet-llm.json")
+    sk["offered"] = 99
+    sk["skipped"] = 1
+    sk["sender"]["skipped"] = 1
+    sk["sender"]["dispatched"] = 99
+    sk_json = os.path.join(tmp, "quiet-llm-skipped.json")
+    open(sk_json, "w", encoding="utf-8").write(json.dumps(sk))
+    lines = open(f"{FIX}/load-quiet-llm.hashes", encoding="utf-8").read().splitlines()[:99]
+    open(os.path.join(tmp, "quiet-llm-skipped.hashes"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    # the mcp stats and its hashes (100 requests)
+    import shutil
+    mcp_json = os.path.join(tmp, "quiet-mcp-ok.json")
+    shutil.copy(f"{FIX}/load-quiet-mcp.json", mcp_json)
+    shutil.copy(f"{FIX}/load-quiet-mcp.hashes", os.path.join(tmp, "quiet-mcp-ok.hashes"))
+    stats_tsv = os.path.join(tmp, "restarts-skipped-stats.tsv")
+    open(stats_tsv, "w", encoding="utf-8").write(
+        f"quiet\tbase\tllm-key\t{sk_json}\nquiet\tbase\tmcp-mask\t{mcp_json}\n")
+    counts_sk = os.path.join(tmp, "restarts-skipped-counts.tsv")
+    open(counts_sk, "w", encoding="utf-8").write("quiet\t199\t199\t199\t0\t0\t0\ttrue\ttrue\t0\t0\n")
+    out_sk = os.path.join(tmp, "restarts-skipped.json")
+    run("restarts", "--manifest", f"{FIX}/restarts-manifest.tsv", "--stats", stats_tsv,
+        "--counts", counts_sk, "--meta", f"{FIX}/meta-restarts.json", "--out", out_sk)
+    dsk = load(out_sk)
+    check(dsk["quiet"]["calls_sent"] == 199 and dsk["quiet"]["calls_skipped"] == 1
+          and dsk["quiet"]["dispatched_session_hashes"] == 199 and dsk["quiet"]["missing_records"] == 0
+          and dsk["quiet"]["count_confirmed"] is True and dsk["quiet"]["passed"] is True,
+          f"skipped ticks are not sent or missing records: {dsk['quiet']}")
+    check(dsk["pass"] is False, f"no confirmed stop count fails the suite: {dsk['reason']}")
 
     # A pod that never became Ready is recorded as a stop error and pass false (not a setup exit).
     out5 = os.path.join(tmp, "restarts-error.json")
@@ -282,6 +370,35 @@ def test_rollback_writer(tmp):
     d5 = load(out5)
     check(d5["pass"] is False and "dependency_crds_compatible_with_previous" in d5["rollback"]["one_way_change"]
           and "structural changes=a.example.dev" in d5["rollback"]["one_way_change"], f"one_way_change from CRD check: {d5['rollback']['one_way_change']}")
+
+    # A skipped rollback (the upgrade failed) and an inconclusive check (a temporary query failure) are recorded
+    # explicitly and are not a one-way change.
+    out5b = os.path.join(tmp, "rollback-skipped.json")
+    run("rollback", "--checks", f"{FIX}/rollback-checks-skipped.tsv", "--meta", f"{FIX}/meta-rollback.json",
+        "--extra", f"{FIX}/rollback-extra.json", "--out", out5b)
+    d5b = load(out5b)
+    common(d5b, "rollback")
+    check(d5b["pass"] is False and "after_upgrade skipped:" in d5b["reason"]
+          and "after_rollback skipped:" in d5b["reason"]
+          and d5b["rollback"]["one_way_change"] is None
+          and d5b["phases"]["after_rollback"]["skipped_checks"]
+          and d5b["phases"]["after_rollback"]["failed_checks"] == [], f"skipped rollback: {d5b['reason']} {d5b['rollback']['one_way_change']}")
+    check(any(c["result"] == "skipped" for c in d5b["checks"]), "skipped result kept on the check")
+    out5c = os.path.join(tmp, "rollback-inconclusive.json")
+    run("rollback", "--checks", f"{FIX}/rollback-checks-inconclusive.tsv", "--meta", f"{FIX}/meta-rollback.json",
+        "--extra", f"{FIX}/rollback-extra.json", "--out", out5c)
+    d5c = load(out5c)
+    check(d5c["pass"] is False and "after_rollback inconclusive: audit_store_readable" in d5c["reason"]
+          and d5c["rollback"]["one_way_change"] is None
+          and d5c["phases"]["after_rollback"]["inconclusive_checks"] == ["audit_store_readable"],
+          f"temporary query failure is inconclusive, not one-way: {d5c['reason']} {d5c['rollback']['one_way_change']}")
+    out5d = os.path.join(tmp, "rollback-table-missing.json")
+    run("rollback", "--checks", f"{FIX}/rollback-checks-table-missing.tsv", "--meta", f"{FIX}/meta-rollback.json",
+        "--extra", f"{FIX}/rollback-extra.json", "--out", out5d)
+    d5d = load(out5d)
+    check(d5d["pass"] is False and "table/column error" in d5d["rollback"]["one_way_change"]
+          and "audit_store_readable" in d5d["rollback"]["one_way_change"],
+          f"confirmed table error is a one-way change: {d5d['rollback']['one_way_change']}")
 
     # Forced retry that failed is recorded as an attempt with outcome failed and force_conflicts_needed false.
     extra = load(f"{FIX}/rollback-extra.json")
@@ -414,6 +531,194 @@ def test_shell_helpers(tmp):
           f"non-kind context refused: rc={p2.returncode} out={p2.stdout!r} err={p2.stderr!r}")
 
 
+def test_mcp_probe_cases(tmp):
+    cases = [
+        ("wrong-id", '{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"ok"}]}}',
+         "does not match request id 3"),
+        ("null-result", '{"jsonrpc":"2.0","id":3,"result":null}', "tool result is null"),
+        ("truncated", '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"', "not JSON or SSE data"),
+        ("empty-content", '{"jsonrpc":"2.0","id":3,"result":{"content":[]}}', "incomplete tool result"),
+        ("wrong-version", '{"jsonrpc":"1.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}}', "JSON-RPC 2.0"),
+    ]
+    for name, body, want in cases:
+        f = os.path.join(tmp, f"mcp-{name}.json")
+        open(f, "w", encoding="utf-8").write(body)
+        p = run_raw("mcp-check", "--file", f, "--id", "3")
+        check(p.returncode == 1 and want in p.stdout, f"mcp-check {name}: rc={p.returncode} out={p.stdout!r}")
+    # The wrong-ID case under SSE data lines does not fall through to another object either.
+    f = os.path.join(tmp, "mcp-sse-wrong-id.txt")
+    open(f, "w", encoding="utf-8").write('event: message\ndata: {"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"ok"}]}}\n\n')
+    p = run_raw("mcp-check", "--file", f, "--id", "3")
+    check(p.returncode == 1 and "does not match request id 3" in p.stdout, f"mcp-check SSE wrong id: {p.stdout!r}")
+
+
+def test_crds_strict(tmp):
+    # A failed or unreadable snapshot is invalid, never an empty baseline that accepts a populated cluster.
+    failed = os.path.join(tmp, "crds-failed.json")
+    open(failed, "w", encoding="utf-8").write(json.dumps({"crds": {}, "error": "kubectl get crd failed"}))
+    d = ap9_report.crds_check(json.load(open(failed)), load(f"{FIX}/crds-after-ok.json"))
+    check(d["valid"] is False and d["compatible"] is False and d["match"] is False
+          and any("snapshot failed" in e or "has no CRDs" in e for e in d["errors"]), f"failed baseline invalid: {d}")
+    out = os.path.join(tmp, "crds-failed-check.json")
+    run("crds-check", "--before", failed, "--after", f"{FIX}/crds-after-ok.json", "--out", out)
+    d = load(out)
+    check(d["valid"] is False and d["compatible"] is False, "crds-check CLI refuses a failed baseline")
+    out = os.path.join(tmp, "crds-unreadable-check.json")
+    run("crds-check", "--before", os.path.join(tmp, "missing.json"), "--after", f"{FIX}/crds-after-ok.json", "--out", out)
+    d = load(out)
+    check(d["valid"] is False and d["compatible"] is False and any("cannot read" in e for e in d["errors"]),
+          f"crds-check CLI refuses an unreadable baseline: {d}")
+    # Expected CRDs: both snapshots must contain them.
+    exp = os.path.join(tmp, "expected-crds.txt")
+    open(exp, "w", encoding="utf-8").write("a.example.dev\nb.example.dev\nmissing.example.dev\n")
+    out = os.path.join(tmp, "crds-expected-check.json")
+    run("crds-check", "--before", f"{FIX}/crds-before.json", "--after", f"{FIX}/crds-after-ok.json",
+        "--expected", exp, "--out", out)
+    d = load(out)
+    check(d["valid"] is False and d["compatible"] is False
+          and any("missing expected CRD missing.example.dev" in e for e in d["errors"]),
+          f"missing expected CRD fails: {d}")
+    # Documentation text changes are compatible; a schema type change under properties.description is not.
+    spec = {"versions": [{"name": "v1", "schema": {"openAPIV3Schema": {
+        "type": "object", "description": "documentation one",
+        "properties": {
+            "description": {"type": "string", "description": "the field description text"},
+            "name": {"type": "string", "description": "name docs"},
+        }}}}]}
+
+    def snap(s):
+        raw = json.dumps(s, sort_keys=True, separators=(",", ":")).encode()
+        struct = json.dumps(ap9_report.strip_crd_docs(s), sort_keys=True, separators=(",", ":")).encode()
+        return {"crds": {"x.example.dev": {"spec_sha256": hashlib.sha256(raw).hexdigest(),
+                                           "structure_sha256": hashlib.sha256(struct).hexdigest()}}}
+
+    docs_only = copy.deepcopy(spec)
+    docs_only["versions"][0]["schema"]["openAPIV3Schema"]["description"] = "documentation two"
+    docs_only["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["description"]["description"] = "new field docs"
+    d = ap9_report.crds_check(snap(spec), snap(docs_only))
+    check(d["valid"] is True and d["compatible"] is True and d["changed"] == ["x.example.dev"]
+          and d["structural_changes"] == [], f"description text changes only are compatible: {d}")
+    type_changed = copy.deepcopy(spec)
+    type_changed["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["description"]["type"] = "integer"
+    d = ap9_report.crds_check(snap(spec), snap(type_changed))
+    check(d["valid"] is True and d["compatible"] is False and d["structural_changes"] == ["x.example.dev"],
+          f"a type change under properties.description is structural: {d}")
+    props = ap9_report.strip_crd_docs(spec)["versions"][0]["schema"]["openAPIV3Schema"]["properties"]
+    check("description" in props and "description" not in props["description"] and props["description"]["type"] == "string",
+          f"properties.description schema kept without its doc text: {props}")
+
+
+def test_restarts_helpers(tmp):
+    sql = ap9_report.restarts_match_sql(["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"],
+                                        "2026-12-16 00:00:00.000000", "2026-12-16 00:00:20.000000")
+    check("'aaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbb'" in sql and "unrelated_rows" in sql
+          and "duplicate_hashes" in sql and "cccccccccccccccc" not in sql and "GROUP BY h" in sql,
+          f"match SQL joins only the dispatched hashes: {sql[:300]}")
+    try:
+        ap9_report.restarts_match_sql(["not-a-hash"], "2026-12-16 00:00:00.000000", "2026-12-16 00:00:20.000000")
+        check(False, "invalid hash accepted in match SQL")
+    except ValueError:
+        check(True, "invalid hash rejected in match SQL")
+    parsed = ap9_report.parse_match_line("3\t2\t1\t1\t4\n")
+    check(parsed == {"matched_rows": 3, "matched_distinct": 2, "duplicate_rows": 1, "duplicate_hashes": 1,
+                     "unrelated_rows": 4}, f"match row parsed: {parsed}")
+    metrics = 'otelcol_exporter_queue_size{exporter="clickhouse"} 0\notelcol_exporter_in_flight_requests{exporter="clickhouse"} 0\n'
+    d = ap9_report.collector_drained(metrics)
+    check(d["available"] is True and d["drained"] is True, f"drained metrics: {d}")
+    d = ap9_report.collector_drained('otelcol_exporter_queue_size{exporter="clickhouse"} 1\notelcol_exporter_in_flight_requests{exporter="clickhouse"} 0\n')
+    check(d["available"] is True and d["drained"] is False, f"queue not empty: {d}")
+    d = ap9_report.collector_drained('otelcol_exporter_queue_size{exporter="otlp"} 0\notelcol_exporter_in_flight_requests{exporter="otlp"} 0\n')
+    check(d["available"] is False and d["drained"] is False, f"other exporter does not drain clickhouse: {d}")
+
+
+def test_cluster_guard(tmp):
+    stub = os.path.join(tmp, "guardstub")
+    os.makedirs(stub)
+    kubectl = os.path.join(stub, "kubectl")
+    open(kubectl, "w", encoding="utf-8").write(
+        "#!/bin/sh\n"
+        "case \"$*\" in\n"
+        "  \"config current-context\"*) echo \"${STUB_CTX:-kind-ambit}\"; exit 0 ;;\n"
+        "  *\"config view\"*)\n"
+        "    case \"$*\" in *ap9-kind-*) kind=1 ;; *) kind=0 ;; esac\n"
+        "    case \"$*\" in\n"
+        "      *\"cluster.server\"*) if [ \"$kind\" = 1 ]; then echo \"$STUB_KIND_SERVER\"; else echo \"$STUB_SEL_SERVER\"; fi ;;\n"
+        "      *\"certificate-authority-data\"*) if [ \"$kind\" = 1 ]; then echo \"$STUB_KIND_CA\"; else echo \"$STUB_SEL_CA\"; fi ;;\n"
+        "      *\"certificate-authority}\") echo ;;\n"
+        "      *) echo \"apiVersion: v1\"; echo \"kind: Config\"; echo \"pinned: ${STUB_PIN:-yes}\" ;;\n"
+        "    esac; exit 0 ;;\n"
+        "esac\n"
+        "exit 0\n")
+    os.chmod(kubectl, 0o755)
+    kind = os.path.join(stub, "kind")
+    open(kind, "w", encoding="utf-8").write(
+        "#!/bin/sh\n"
+        "case \"$*\" in *\"get clusters\"*) echo \"${STUB_CLUSTERS:-ambit}\" ;;"
+        " *\"get kubeconfig\"*) echo \"apiVersion: v1\" ;; esac\nexit 0\n")
+    os.chmod(kind, 0o755)
+    kb = os.path.join(tmp, "selected.kubeconfig")
+    open(kb, "w", encoding="utf-8").write("apiVersion: v1\nkind: Config\n")
+    wdir = os.path.join(tmp, "guardW")
+    os.makedirs(wdir)
+    base_env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"], KUBECONFIG=kb, W=wdir,
+                    STUB_SEL_SERVER="https://127.0.0.1:1111", STUB_KIND_SERVER="https://127.0.0.1:1111",
+                    STUB_SEL_CA="ca-one", STUB_KIND_CA="ca-one", STUB_PIN="pinned-yes")
+    script = ("set -euo pipefail; fail() { echo \"FAIL $*\" >&2; exit 1; }; source test/lib-ap9.sh; "
+              "ap9_require_kind_cluster; echo \"accepted ctx=$AP9_KUBECONTEXT cluster=$AP9_KIND_CLUSTER kubeconfig=$KUBECONFIG\"")
+
+    def run_guard(env_extra):
+        env = dict(base_env, **env_extra)
+        return subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True)
+
+    p = run_guard({})
+    check(p.returncode == 0 and "accepted ctx=kind-ambit cluster=ambit" in p.stdout, f"valid kind kubeconfig accepted: {p.stdout!r} {p.stderr!r}")
+    pinned = [x for x in p.stdout.split() if x.startswith("kubeconfig=")]
+    check(len(pinned) == 1 and "ap9-pinned-" in pinned[0] and os.path.exists(pinned[0].split("=", 1)[1]),
+          f"the validated context is pinned in a private kubeconfig: {p.stdout!r}")
+    if len(pinned) == 1:
+        check("pinned-yes" in open(pinned[0].split("=", 1)[1], encoding="utf-8").read(), "pinned kubeconfig is the validated context")
+    p = run_guard({"STUB_KIND_SERVER": "https://127.0.0.1:2222"})
+    check(p.returncode != 0 and "does not match the kind cluster 'ambit'" in (p.stdout + p.stderr) and "accepted" not in p.stdout,
+          f"context name with another kind endpoint is refused: {p.stdout!r} {p.stderr!r}")
+    p = run_guard({"STUB_KIND_CA": "ca-two"})
+    check(p.returncode != 0 and "CA of context kind-ambit does not match" in (p.stdout + p.stderr) and "accepted" not in p.stdout,
+          f"mismatched CA is refused: {p.stdout!r} {p.stderr!r}")
+    p = run_guard({"STUB_CTX": "production", "STUB_SEL_SERVER": "https://prod.example.com:6443", "STUB_SEL_CA": "ca-prod"})
+    check(p.returncode != 0 and "context must be a kind cluster of this test" in (p.stdout + p.stderr) and "accepted" not in p.stdout,
+          f"a non-kind context is refused after the nonempty file check: {p.stdout!r} {p.stderr!r}")
+
+    # crictl kill: the selected pod's node must belong to the Kubernetes cluster and carry this kind cluster's label.
+    cstub = os.path.join(tmp, "crictlstub")
+    os.makedirs(cstub)
+    open(os.path.join(cstub, "kubectl"), "w", encoding="utf-8").write(
+        "#!/bin/sh\n"
+        "case \"$*\" in\n"
+        "  *\"containerStatuses[0].containerID\"*) echo \"containerd://abc123\" ;;\n"
+        "  *\".spec.nodeName\"*) echo \"ambit-control-plane\" ;;\n"
+        "  *\"get node ambit-control-plane\"*) exit 0 ;;\n"
+        "  *\"get node other-node\"*) exit 1 ;;\n"
+        "esac\nexit 0\n")
+    os.chmod(os.path.join(cstub, "kubectl"), 0o755)
+    docker_log = os.path.join(tmp, "docker.calls")
+    open(os.path.join(cstub, "docker"), "w", encoding="utf-8").write(
+        "#!/bin/sh\n"
+        "echo \"$*\" >> \"$DOCKER_LOG\"\n"
+        "if [ \"$1\" = inspect ] && [ \"$2\" = -f ]; then echo \"${STUB_NODE_LABEL:-ambit}\"; exit 0; fi\n"
+        "exit 0\n")
+    os.chmod(os.path.join(cstub, "docker"), 0o755)
+    cscript = ("set -euo pipefail; fail() { echo \"FAIL $*\" >&2; exit 1; }; source test/lib-ap9.sh; "
+               "NS=ambit-system; AP9_KIND_CLUSTER=ambit; ap9_crictl_kill pod-1")
+    cenv = dict(os.environ, PATH=cstub + os.pathsep + os.environ["PATH"], DOCKER_LOG=docker_log)
+    p = subprocess.run(["bash", "-c", cscript], cwd=ROOT, env=dict(cenv, STUB_NODE_LABEL="other"), capture_output=True, text=True)
+    calls = open(docker_log, encoding="utf-8").read() if os.path.exists(docker_log) else ""
+    check(p.returncode != 0 and "exec " not in calls, f"a node of another cluster is refused before docker exec: rc={p.returncode} calls={calls!r}")
+    os.unlink(docker_log)
+    p = subprocess.run(["bash", "-c", cscript], cwd=ROOT, env=dict(cenv, STUB_NODE_LABEL="ambit"), capture_output=True, text=True)
+    calls = open(docker_log, encoding="utf-8").read() if os.path.exists(docker_log) else ""
+    check(p.returncode == 0 and "exec ambit-control-plane" in calls,
+          f"the node of the pod in this cluster: rc={p.returncode} calls={calls!r}")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_stop_rule(tmp)
@@ -424,6 +729,10 @@ def main():
         test_controller_fields(tmp)
         test_parsers_and_crds(tmp)
         test_shell_helpers(tmp)
+        test_mcp_probe_cases(tmp)
+        test_crds_strict(tmp)
+        test_restarts_helpers(tmp)
+        test_cluster_guard(tmp)
     if fails:
         print(f"FAIL ap9_report_test: {fails} of {checks} checks failed")
         sys.exit(1)

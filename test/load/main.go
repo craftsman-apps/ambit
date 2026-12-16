@@ -4,8 +4,10 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -110,6 +112,7 @@ type senderStats struct {
 	Planned      int     `json:"planned"`
 	Offered      int     `json:"offered"`
 	Skipped      int     `json:"skipped"`
+	Dispatched   int     `json:"dispatched"`
 	AchievedRate float64 `json:"achieved_rate"`
 	MaxLagMS     float64 `json:"max_lag_ms"`
 	P99LagMS     float64 `json:"p99_lag_ms"`
@@ -123,6 +126,7 @@ type senderStats struct {
 // whose body was cut short is counted in statuses as 200 and in errors, not in completed.
 type statsDoc struct {
 	Offered   int            `json:"offered"`
+	Skipped   int            `json:"skipped"`
 	Completed int            `json:"completed"`
 	Errors    int            `json:"errors"`
 	P50MS     float64        `json:"p50_ms"`
@@ -134,7 +138,7 @@ type statsDoc struct {
 
 // statsOf makes the -stats-file document from per-cohort counts, latencies and status counts.
 func statsOf(offered, completed, errs []int, lat [][]float64, statuses map[int]int, sender senderStats) statsDoc {
-	doc := statsDoc{Statuses: map[string]int{}, Sender: sender}
+	doc := statsDoc{Statuses: map[string]int{}, Sender: sender, Skipped: sender.Skipped}
 	var all []float64
 	for c := range offered {
 		doc.Offered += offered[c]
@@ -172,6 +176,9 @@ type requestSpec struct {
 	mcp           bool
 	sessionHeader string
 	sessionID     string
+	// scheduled is the tick time of the schedule; latency is measured from it to the first byte, so a delayed
+	// dispatch (a busy node) shows in the reported percentiles. Zero means now (a direct call in a test).
+	scheduled time.Time
 }
 
 // mcpFailure checks an MCP response (plain JSON or SSE data lines): a JSON-RPC error or a tool result whose isError
@@ -257,7 +264,10 @@ func doRequest(client *http.Client, spec requestSpec) (ok bool, status int, ms f
 	if spec.sessionHeader != "" && spec.sessionID != "" {
 		req.Header.Set(spec.sessionHeader, spec.sessionID)
 	}
-	sent := time.Now()
+	sent := spec.scheduled
+	if sent.IsZero() {
+		sent = time.Now()
+	}
 	resp, err := client.Do(req)
 	if resp != nil {
 		status = resp.StatusCode
@@ -268,6 +278,8 @@ func doRequest(client *http.Client, spec requestSpec) (ok bool, status int, ms f
 			if n == 1 {
 				ms = float64(time.Since(sent).Microseconds()) / 1000
 				body = append(body, first[0])
+			} else if rerr == io.EOF {
+				ms = float64(time.Since(sent).Microseconds()) / 1000
 			}
 			if rerr != nil && !(rerr == io.EOF && n == 1) {
 				err = fmt.Errorf("reading the answer: %w", rerr)
@@ -281,7 +293,14 @@ func doRequest(client *http.Client, spec requestSpec) (ok bool, status int, ms f
 				}
 			}
 		} else {
-			body, _ = io.ReadAll(resp.Body)
+			var first [1]byte
+			n, _ := resp.Body.Read(first[:])
+			if n == 1 {
+				ms = float64(time.Since(sent).Microseconds()) / 1000
+				body = append(body, first[0])
+			}
+			more, _ := io.ReadAll(resp.Body)
+			body = append(body, more...)
 		}
 	}
 	if err != nil {
@@ -331,12 +350,10 @@ func runSchedule(start time.Time, interval, dur, warm time.Duration, stop <-chan
 		measuredSeconds = dur.Seconds()
 	}
 	finish := func() senderStats {
-		st.Offered = len(lags) // one lag recorded for each measured tick sent
-		if len(lags) == 0 && planned > 0 {
-			st.Offered = len(lags)
-		}
+		st.Offered = len(lags) // one lag recorded for each measured tick offered by the schedule
+		st.Dispatched = st.Offered
 		if measuredSeconds > 0 {
-			st.AchievedRate = float64(st.Offered) / measuredSeconds
+			st.AchievedRate = float64(st.Dispatched) / measuredSeconds
 		}
 		st.MaxLagMS = float64(maxLag.Microseconds()) / 1000
 		p := percentiles(lags)
@@ -407,7 +424,8 @@ func main() {
 	mcp := flag.Bool("mcp", false, "the requests are MCP calls: an HTTP 200 whose answer is a JSON-RPC error or a tool result with isError is an error")
 	sessionHeader := flag.String("session-header", "", "if set, send a unique value <session-prefix>-<n> in this header for each measured request (the warm-up sends none)")
 	sessionPrefix := flag.String("session-prefix", "", "prefix for -session-header")
-	maxInFlight := flag.Int("max-in-flight", 0, "maximum requests in flight; a measured request that arrives while the limit is reached is not sent and counts as an error of the sender (0 = no limit)")
+	maxInFlight := flag.Int("max-in-flight", 0, "maximum requests in flight; a measured request that arrives while the limit is reached is skipped and counted in sender.skipped (0 = no limit)")
+	sessionsFile := flag.String("sessions-file", "", "optional: write the 16 hex character session hash (SHA-256 prefix) of each measured request actually dispatched, one per line")
 	var extra headers
 	flag.Var(&extra, "header", "extra request header, Name: value (repeatable)")
 	flag.Parse()
@@ -460,6 +478,17 @@ func main() {
 			return c, err
 		}
 	}
+	var sessions *os.File
+	var sessionsW *bufio.Writer
+	if *sessionsFile != "" {
+		f, err := os.Create(*sessionsFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		sessions = f
+		sessionsW = bufio.NewWriter(f)
+	}
 	client := &http.Client{Transport: transport}
 	if *timeout > 0 {
 		client.Timeout = *timeout
@@ -491,31 +520,30 @@ func main() {
 		cohort := i % len(bodies)
 		body := bodyFor(i, bodies)
 		i++
-		if measured {
-			offered[cohort]++
-		}
-		sessionID := ""
-		if measured && *sessionHeader != "" {
-			sessionID = fmt.Sprintf("%s-%d", *sessionPrefix, sessionSeq)
-			sessionSeq++
-		}
-		spec := requestSpec{url: *url, body: body, tokenFile: *tokenFile, headers: extra, mcp: *mcp,
-			sessionHeader: *sessionHeader, sessionID: sessionID}
 		if sem != nil {
 			select {
 			case sem <- struct{}{}:
 			default:
 				if measured {
 					skipped.Add(1)
-					mu.Lock()
-					statuses[0]++
-					errs[cohort]++
-					causes["sender: max in-flight reached"]++
-					mu.Unlock()
 				}
 				return
 			}
 		}
+		sessionID := ""
+		if measured {
+			offered[cohort]++
+			if *sessionHeader != "" {
+				sessionID = fmt.Sprintf("%s-%d", *sessionPrefix, sessionSeq)
+				sessionSeq++
+				if sessionsW != nil {
+					h := sha256.Sum256([]byte(sessionID))
+					fmt.Fprintf(sessionsW, "%x\n", h[:8])
+				}
+			}
+		}
+		spec := requestSpec{url: *url, body: body, tokenFile: *tokenFile, headers: extra, mcp: *mcp,
+			sessionHeader: *sessionHeader, sessionID: sessionID, scheduled: scheduled}
 		wg.Add(1)
 		go func(sent time.Time, cohort int, measured bool, spec requestSpec) {
 			defer wg.Done()
@@ -545,12 +573,23 @@ func main() {
 	if n := skipped.Load(); n > 0 {
 		sender.Skipped = int(n)
 		sender.Sustained = false
-		measuredSeconds := (*dur - *warm).Seconds()
-		if measuredSeconds <= 0 {
-			measuredSeconds = dur.Seconds()
+	}
+	sender.Dispatched = sender.Offered - sender.Skipped
+	measuredSeconds := (*dur - *warm).Seconds()
+	if measuredSeconds <= 0 {
+		measuredSeconds = dur.Seconds()
+	}
+	if measuredSeconds > 0 {
+		sender.AchievedRate = float64(sender.Dispatched) / measuredSeconds
+	}
+	if sessionsW != nil {
+		if err := sessionsW.Flush(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
 		}
-		if measuredSeconds > 0 {
-			sender.AchievedRate = float64(sender.Offered-sender.Skipped) / measuredSeconds
+		if err := sessions.Close(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
 		}
 	}
 	// stderr, so the one result line per cohort on stdout keeps its format for test/bench.sh

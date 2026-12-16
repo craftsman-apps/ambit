@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# Script-level tests of the restarts audit count and failure path, with stubs (no cluster is touched):
+#   1. ap9_wait_records joins ClickHouse rows to the hashes of dispatched requests (unrelated traffic is ignored),
+#      does not confirm a late record or a late duplicate early, counts unrelated rows separately, and marks a
+#      deadline result incomplete when the collector exporter is not drained.
+#   2. test/restarts.sh itself, run in a temporary root with stubbed kubectl/helm/kind/go: a pod deletion error, a
+#      failure to reopen MCP after readiness and a failed sender finalization all write restarts.json with pass false,
+#      record the stop error, finalize the load and exit 0; an early validation failure removes an old report.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+ROOT=$PWD
+fails=0
+checks=0
+check() { checks=$((checks + 1)); [[ "$2" == "$3" ]] || { echo "FAIL $1: got '$2', want '$3'"; fails=$((fails + 1)); }; }
+check_contains() { checks=$((checks + 1)); [[ "$2" == *"$3"* ]] || { echo "FAIL $1: '$2' lacks '$3'"; fails=$((fails + 1)); }; }
+check_exists() { checks=$((checks + 1)); [[ -e "$2" ]] || { echo "FAIL $1: $2 does not exist"; fails=$((fails + 1)); }; }
+
+# --- part 1: ap9_wait_records (real test/lib-ap9.sh) with stubbed ClickHouse and collector metrics
+fail() { echo "FAIL $*" >&2; exit 1; }
+# shellcheck disable=SC1091
+source test/lib-ap9.sh
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+# shellcheck disable=SC2034
+W=$TMP
+# shellcheck disable=SC2034
+DRAIN_TIMEOUT=30
+# shellcheck disable=SC2034
+DRAIN_STABLE=2
+AP9_WAIT_POLL=1
+export AP9_WAIT_POLL
+HASHES=$TMP/dispatched.hashes
+printf 'aaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbb\n' > "$HASHES"
+SQL_FILE=$TMP/sql.txt
+POLLS_FILE=$TMP/polls
+CH_ROWS=$TMP/ch-rows
+METRICS_FILE=$TMP/metrics
+# ap9_ch stub: prints the next line of CH_ROWS per call (the last line repeats); records the SQL it was given.
+ap9_ch() {
+  printf '%s\n' "$1" > "$SQL_FILE"
+  local n; n=$(cat "$POLLS_FILE" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$POLLS_FILE"
+  local total; total=$(wc -l < "$CH_ROWS" | tr -d ' ')
+  if (( n > total )); then n=$total; fi
+  sed -n "${n}p" "$CH_ROWS"
+}
+ap9_collector_metrics() { cat "$METRICS_FILE"; }
+metrics_drained() {
+  cat > "$METRICS_FILE" <<'METRICS'
+# HELP otelcol_exporter_queue_size Current size of the retry queue
+otelcol_exporter_queue_size{exporter="clickhouse",service_instance_id="collector-1"} 0
+otelcol_exporter_in_flight_requests{exporter="clickhouse",service_instance_id="collector-1"} 0
+METRICS
+}
+metrics_blocked() {
+  cat > "$METRICS_FILE" <<'METRICS'
+otelcol_exporter_queue_size{exporter="clickhouse",service_instance_id="collector-1"} 1
+otelcol_exporter_in_flight_requests{exporter="clickhouse",service_instance_id="collector-1"} 1
+METRICS
+}
+start_counts() { RAW=$TMP/raw-$1; mkdir -p "$RAW"; : > "$RAW/counts.tsv"; : > "$POLLS_FILE"; metrics_drained; }
+
+# Late record: the first poll has one of two dispatched hashes, the next has both. The count must wait DRAIN_STABLE
+# after the final change (not confirm at the first full sighting); another dispatched hash is unrelated traffic
+# (cccc...) and never in the join query.
+start_counts late
+printf '1\t1\t0\t0\t0\n2\t2\t0\t0\t0\n' > "$CH_ROWS"
+ap9_wait_records late "$HASHES" '2026-12-16 00:00:00.000000' '2026-12-16 00:00:20.000000' >/dev/null
+row=$(cat "$RAW/counts.tsv")
+check "late: confirmed row" "$(printf '%s' "$row" | awk -F'\t' '{print $1" "$2" "$3" "$4" "$8" "$9}')" "late 2 2 2 true true"
+check "late: polled until stable after the late record arrived" "$([[ $(cat "$POLLS_FILE") -ge 4 ]] && echo yes || echo no)" yes
+check_contains "late: SQL joins the dispatched hashes" "$(cat "$SQL_FILE")" "'aaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbb'"
+check "late: unrelated hash not in the join" "$(grep -c cccccccccccccccc "$SQL_FILE")" 0
+check_contains "late: SQL counts unrelated rows separately" "$(cat "$SQL_FILE")" "unrelated_rows"
+
+# Late duplicate: counts look complete for two polls, then a duplicate row arrives before the stability window ends;
+# stability resets and the confirmed count reports the duplicate (it cannot be hidden).
+start_counts dup
+printf '2\t2\t0\t0\t0\n2\t2\t0\t0\t0\n2\t2\t0\t0\t0\n3\t2\t1\t1\t0\n' > "$CH_ROWS"
+DRAIN_STABLE=3 ap9_wait_records dup "$HASHES" '2026-12-16 00:00:00.000000' '2026-12-16 00:00:20.000000' >/dev/null
+row=$(cat "$RAW/counts.tsv")
+check "dup: confirmed with the late duplicate" "$(printf '%s' "$row" | awk -F'\t' '{print $2" "$3" "$4" "$5" "$8}')" "2 3 2 1 true"
+check "dup: polled past the late duplicate" "$([[ $(cat "$POLLS_FILE") -ge 6 ]] && echo yes || echo no)" yes
+
+# Unrelated traffic rows in the window are counted separately and never counted as our records.
+start_counts unrelated
+printf '2\t2\t0\t0\t5\n' > "$CH_ROWS"
+DRAIN_STABLE=1 ap9_wait_records unrelated "$HASHES" '2026-12-16 00:00:00.000000' '2026-12-16 00:00:20.000000' >/dev/null
+row=$(cat "$RAW/counts.tsv")
+check "unrelated: matched counts and unrelated count" "$(printf '%s' "$row" | awk -F'\t' '{print $3" "$4" "$5" "$7" "$8}')" "2 2 0 5 true"
+
+# Deadline: the collector exporter never drains, so the count is not confirmed even though all rows are present.
+start_counts deadline
+DRAIN_TIMEOUT=2 DRAIN_STABLE=1 metrics_blocked
+printf '2\t2\t0\t0\t0\n' > "$CH_ROWS"
+ap9_wait_records deadline "$HASHES" '2026-12-16 00:00:00.000000' '2026-12-16 00:00:20.000000' >/dev/null
+row=$(cat "$RAW/counts.tsv")
+check "deadline: incomplete when the exporter is not drained" "$(printf '%s' "$row" | awk -F'\t' '{print $8" "$9}')" "false false"
+
+# --- part 2: test/restarts.sh flow with stubs
+STUB=$(mktemp -d)
+trap 'rm -rf "$TMP" "$STUB"' EXIT
+mkdir -p "$STUB/test" "$STUB/charts/ambit" "$STUB/out" "$STUB/bin" "$STUB/state/fs"
+ln -s "$ROOT/test/restarts.sh" "$STUB/test/restarts.sh"
+ln -s "$ROOT/test/ap9_report.py" "$STUB/test/ap9_report.py"
+echo 'version: 0.0.1' > "$STUB/charts/ambit/Chart.yaml"
+printf 'apiVersion: v1\nkind: Config\n' > "$STUB/kubeconfig"
+cat > "$STUB/test/lib.sh" <<'LIB'
+#!/usr/bin/env bash
+NS=${NS:-ambit-system}
+BASE=${BASE:-http://console.localtest.me:19090}
+HOST_PORT=19090
+W=$(mktemp -d)
+FINISHED=
+fail() { echo "FAIL $*" >&2; exit 1; }
+on_exit() { rc=$1; rm -rf "$W"; exit "$rc"; }
+trap 'on_exit $?' EXIT
+wait_for() { return 0; }
+ensure_llm_setup() { :; }
+sign_in() { :; }
+mkkey() { KEY=stubkey; }
+token() { echo stub-token; }
+LIB
+cat > "$STUB/test/lib-ap9.sh" <<'LIBAP9'
+#!/usr/bin/env bash
+ap9_require_kind_cluster() { :; }
+ap9_chart_version() { echo 0.0.1; }
+ap9_check_chart_deps() { :; }
+ap9_candidate_commit() { echo stubcommit; }
+ap9_candidate_json() { python3 -c 'import json,sys; print(json.dumps({"chart_version": sys.argv[1], "commit": "stubcommit", "image": sys.argv[2]}))' "$1" "$2"; }
+ap9_image_values() { echo "console: {}" > "$1"; }
+ap9_out_init() {
+  OUT=${OUT:-$PWD/results}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd); rm -f "$OUT/$1.json"
+  RAW=$OUT/raw/$1; rm -rf "$RAW"; mkdir -p "$RAW"
+}
+ap9_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+ap9_epoch() { date +%s; }
+ap9_pod_for() { echo "stub-$1-pod"; }
+ap9_pod_uid() { echo old-uid; }
+ap9_restarts() { echo 0; }
+ap9_wait_new_pod() { AP9_READY_POD="stub-$1-pod-new"; return 0; }
+ap9_wait_restarted() { return 0; }
+ap9_crictl_kill() { return 0; }
+ap9_ch() { echo otel_logs; }
+ap9_wait_records() { # wid hashes_file ws we: every started request is stored
+  local wid=$1 hf=$2 n=0
+  [[ -s "$hf" ]] && n=$(wc -l < "$hf" | tr -d ' ')
+  printf '%s\t%s\t%s\t%s\t0\t0\t0\ttrue\ttrue\t0\t0\n' "$wid" "$n" "$n" "$n" >> "$RAW/counts.tsv"
+}
+LIBAP9
+cat > "$STUB/bin/go" <<'GO'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then mkdir -p "$(dirname "$2")"; : > "$2"; exit 0; fi
+  shift
+done
+exit 0
+GO
+cat > "$STUB/bin/helm" <<'HELM'
+#!/bin/sh
+exit 0
+HELM
+cat > "$STUB/bin/sleep" <<'SLEEP'
+#!/bin/sh
+exit 0
+SLEEP
+cat > "$STUB/bin/kind" <<'KIND'
+#!/bin/sh
+echo "kind v0.33.0"
+KIND
+cat > "$STUB/bin/kubectl" <<'KUBECTL'
+#!/bin/sh
+STATE=${STUB_STATE:?}
+mkdir -p "$STATE/fs"
+echo "$*" >> "$STATE/kubectl.calls"
+case "$*" in
+  "config current-context"*) echo kind-ambit; exit 0 ;;
+esac
+case "$*" in
+  *" delete pod "*) case "$*" in *"ap9-restarts-load"*) exit 0 ;; esac
+    if [ "${STUB_DELETE_POD_FAIL:-0}" = 1 ]; then echo "simulated delete pod failure" >&2; exit 1; fi
+    exit 0 ;;
+esac
+case "$*" in
+  *" exec -i "ap9-restarts-load*|*" exec -i "*)
+    case "$*" in
+      *"cat > /tmp/"*)
+        name=$(printf '%s' "$*" | sed -n 's/.*cat > \/tmp\/\([^ ]*\).*/\1/p')
+        cat > "$STATE/fs/$name"; exit 0 ;;
+      *"wc -c < /tmp/"*)
+        name=$(printf '%s' "$*" | sed -n 's/.*wc -c < \/tmp\/\([^ "]*\).*/\1/p')
+        wc -c < "$STATE/fs/$name" 2>/dev/null | tr -d ' '; echo; exit 0 ;;
+      *initialize*)
+        if [ -n "${STUB_INIT_FAIL_FROM:-}" ]; then
+          n=$(cat "$STATE/init.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STATE/init.count"
+          if [ "$n" -ge "$STUB_INIT_FAIL_FROM" ]; then exit 0; fi
+        fi
+        printf 'HTTP/1.1 200 OK\r\nMcp-Session-Id: stub-session-id\r\n\r\n'; exit 0 ;;
+      *mcp.json*) echo '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"<EMAIL>"}]}}'; exit 0 ;;
+      *llm.json*) echo '{"choices":[{"message":{"content":"ok"}}]}'; exit 0 ;;
+      *) exit 0 ;;
+    esac ;;
+  *" exec "ap9-restarts-load*)
+    case "$*" in
+      *"nohup /tmp/load"*)
+        out=""; err=""; stats=""; pidf=""; hashes=""
+        for a in "$@"; do
+          case "$a" in
+            /tmp/out-*) out=$a ;;
+            /tmp/err-*) err=$a ;;
+            /tmp/stats-*.json) stats=$a ;;
+            /tmp/pid-*) pidf=$a ;;
+            /tmp/hashes-*) hashes=$a ;;
+          esac
+        done
+        if [ -n "$stats" ]; then
+          tag=$(basename "$stats" .json); tag=${tag#stats-}
+          printf '{"offered":2,"skipped":0,"completed":2,"errors":0,"p50_ms":5.0,"p95_ms":6.0,"p99_ms":7.0,"statuses":{"200":2},"sender":{"planned":2,"offered":2,"skipped":0,"dispatched":2,"achieved_rate":25,"max_lag_ms":1,"p99_lag_ms":1,"sustained":true}}\n' > "$STATE/fs/${stats#/tmp/}"
+          printf 'p50=5.0ms p95=6.0ms p99=7.0ms offered=2 completed=2 errors=0\n' > "$STATE/fs/${out#/tmp/}"
+          : > "$STATE/fs/${err#/tmp/}"
+          echo 12345 > "$STATE/fs/${pidf#/tmp/}"
+          python3 -c 'import hashlib,sys; t=sys.argv[1].encode(); print("\n".join(hashlib.sha256(t+b"-%d"%i).hexdigest()[:16] for i in range(2)))' "$tag" > "$STATE/fs/${hashes#/tmp/}"
+        fi
+        exit 0 ;;
+      *"test -s "*|*"kill -TERM"*|*"kill -KILL"*) exit 0 ;;
+      *"cat /tmp/"*)
+        name=$(printf '%s' "$*" | sed -n 's/.*cat \/tmp\/\([^ ]*\).*/\1/p')
+        if [ -n "${STUB_STATS_READ_FAIL_MATCH:-}" ]; then
+          case "$name" in *"$STUB_STATS_READ_FAIL_MATCH"*) exit 1 ;; esac
+        fi
+        cat "$STATE/fs/$name" 2>/dev/null || exit 1; exit 0 ;;
+      *curl*) exit 0 ;;
+      *) exit 0 ;;
+    esac ;;
+esac
+case "$*" in
+  *" get nodes "*) echo arm64; exit 0 ;;
+esac
+exit 0
+KUBECTL
+chmod +x "$STUB/bin/go" "$STUB/bin/helm" "$STUB/bin/sleep" "$STUB/bin/kind" "$STUB/bin/kubectl"
+
+run_restarts() { # name env...
+  local name=$1; shift
+  local out="$STUB/out-$name" state="$STUB/state-$name"
+  mkdir -p "$state/fs"
+  printf '{"pass": true, "stale": true}\n' > "$STUB/out-stale.json"
+  (cd "$STUB" && env PATH="$STUB/bin:$PATH" STUB_STATE="$state" OUT="$out" KUBECONFIG="$STUB/kubeconfig" \
+    BASE=http://console.localtest.me:19090 QUIET=0 BEFORE=0 AFTER=0 SETTLE=0 READY_TIMEOUT=1 DRAIN_TIMEOUT=1 \
+    DRAIN_STABLE=0 RATE=10 STOPS=gateway CANDIDATE_IMAGE=ambit-console:ap9 CANDIDATE_VERSION=0.0.1 \
+    OPENROUTER_KEY_FILE=/nonexistent "$@" test/restarts.sh >"$STUB/$name.log" 2>&1)
+}
+json_field() { python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("."):
+    if isinstance(d, dict):
+        d=d.get(k)
+    elif isinstance(d, list) and k.isdigit() and int(k) < len(d):
+        d=d[int(k)]
+    else:
+        d=None
+print("" if d is None else d)' "$1" "$2" 2>/dev/null; }
+
+# Early validation failure: the old restarts.json is removed before the settings validation exits non-zero.
+run_restarts envbad RATE=0 || true
+check_exists "early: OUT directory" "$STUB/out-envbad"
+check "early: old verdict removed" "$([[ -e "$STUB/out-envbad/restarts.json" ]] && echo exists || echo gone)" gone
+
+# Pod deletion failure: the stop is recorded before the delete, the during load is finalized, restarts.json is
+# written with pass false and the script exits 0.
+rc=0
+run_restarts deletefail STUB_DELETE_POD_FAIL=1 || rc=$?
+check "deletefail: exit code 0" "$rc" 0
+check_exists "deletefail: restarts.json written" "$STUB/out-deletefail/restarts.json"
+check "deletefail: pass false" "$(json_field "$STUB/out-deletefail/restarts.json" pass)" False
+check_contains "deletefail: reason names the stop error" "$(json_field "$STUB/out-deletefail/restarts.json" reason)" "stop gateway: deleting pod stub-gateway-pod failed"
+check "deletefail: quiet passed" "$(json_field "$STUB/out-deletefail/restarts.json" quiet.passed)" True
+check_contains "deletefail: stop error recorded" "$(json_field "$STUB/out-deletefail/restarts.json" stops.0.error)" "deleting pod stub-gateway-pod failed: simulated delete pod failure"
+check "deletefail: stop count incomplete" "$(json_field "$STUB/out-deletefail/restarts.json" stops.0.incomplete_count)" True
+check "deletefail: during calls counted" "$(json_field "$STUB/out-deletefail/restarts.json" stops.0.calls_sent)" 4
+[[ -s "$STUB/out-deletefail/restarts.json" ]] || true
+
+# MCP reopen failure after the pod is Ready: recorded as the stop error, loads finalized, JSON pass false, exit 0.
+rc=0
+run_restarts mcpfail STUB_INIT_FAIL_FROM=4 || rc=$?
+check "mcpfail: exit code 0" "$rc" 0
+check "mcpfail: pass false" "$(json_field "$STUB/out-mcpfail/restarts.json" pass)" False
+check_contains "mcpfail: reason names the reopen failure" "$(json_field "$STUB/out-mcpfail/restarts.json" reason)" "no MCP session through the gateway after the pod became Ready"
+check "mcpfail: ready time recorded" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("yes" if d["stops"][0]["ready_after_seconds"] is not None else "no")' "$STUB/out-mcpfail/restarts.json")" yes
+
+# Failed sender finalization during the stop: stats cannot be read; the stop error is recorded, JSON pass false, exit 0.
+rc=0
+run_restarts statsfail STUB_STATS_READ_FAIL_MATCH=gateway-during || rc=$?
+check "statsfail: exit code 0" "$rc" 0
+check "statsfail: pass false" "$(json_field "$STUB/out-statsfail/restarts.json" pass)" False
+check_contains "statsfail: reason names the finalization failure" "$(json_field "$STUB/out-statsfail/restarts.json" reason)" "finalizing the during load failed"
+check_contains "statsfail: load errors recorded" "$(json_field "$STUB/out-statsfail/restarts.json" stops.0.load_errors.0)" "unreadable"
+
+if [[ $fails == 0 ]]; then echo "PASS ap9_restarts_flow_test ($checks checks)"; else echo "FAIL ap9_restarts_flow_test: $fails of $checks checks failed"; exit 1; fi

@@ -193,34 +193,53 @@ def cmd_meta(args):
 # --------------------------------------------------------------------------------------------------------------------
 # Stress: the stop rule, the limiter and the JSON writer.
 
-def stress_step_verdict(stats, max_error_pct=1.0, max_p99_ms=1000.0):
-    """The stop rule of test/stress.sh: a step fails when the error rate is over max_error_pct or p99 is over max_p99_ms."""
+def stress_step_outcome(stats, max_error_pct=1.0, max_p99_ms=1000.0):
+    """The outcome of one stress step: "passed" (valid measurement under both thresholds), "failed" (a valid
+    measurement over the error rate or p99 threshold, a breaking point of Ambit), or "invalid" (the sender could not
+    sustain the requested rate, or no requests were measured: not a breaking point; the rate is retried within a
+    bound). Returns (outcome, reasons)."""
     offered = int(stats.get("offered", 0))
     errors = int(stats.get("errors", 0))
     p99 = float(stats.get("p99_ms", 0.0))
-    reasons = []
+    sender = stats.get("sender")
+    invalid = []
+    fail = []
+    if not isinstance(sender, dict) or sender.get("sustained") is not True:
+        if isinstance(sender, dict):
+            invalid.append("sender could not sustain the requested rate (planned=%s offered=%s skipped=%s max_lag=%.1f ms)" % (
+                sender.get("planned"), sender.get("offered"), sender.get("skipped", 0),
+                float(sender.get("max_lag_ms", 0.0))))
+        else:
+            invalid.append("sender stats are missing")
     if offered <= 0:
-        reasons.append("no requests were measured")
-        rate = 0.0
+        invalid.append("no requests were measured")
     else:
         rate = 100.0 * errors / offered
         if rate > max_error_pct:
-            reasons.append(f"error rate {rate:.2f}% is over {max_error_pct:g}%")
+            fail.append(f"error rate {rate:.2f}% is over {max_error_pct:g}%")
     if p99 > max_p99_ms:
-        reasons.append(f"p99 {p99:.1f} ms is over {max_p99_ms:g} ms")
-    sender = stats.get("sender")
-    if isinstance(sender, dict) and sender.get("sustained") is False:
-        reasons.append("sender could not sustain the requested rate (planned=%s offered=%s max_lag=%.1f ms)" % (
-            sender.get("planned"), sender.get("offered"), float(sender.get("max_lag_ms", 0.0))))
-    return (len(reasons) == 0, reasons)
+        fail.append(f"p99 {p99:.1f} ms is over {max_p99_ms:g} ms")
+    if invalid:
+        return "invalid", invalid + fail
+    if fail:
+        return "failed", fail
+    return "passed", []
+
+
+def stress_step_verdict(stats, max_error_pct=1.0, max_p99_ms=1000.0):
+    """Compatibility helper: True when the step passed with a valid measurement."""
+    outcome, _ = stress_step_outcome(stats, max_error_pct, max_p99_ms)
+    return outcome == "passed"
 
 
 def cmd_stress_verdict(args):
     with open(args.stats, encoding="utf-8") as f:
         stats = json.load(f)
-    ok, reasons = stress_step_verdict(stats, args.max_error_pct, args.max_p99_ms)
-    if ok:
+    outcome, reasons = stress_step_outcome(stats, args.max_error_pct, args.max_p99_ms)
+    if outcome == "passed":
         print("pass")
+    elif outcome == "invalid":
+        print("invalid: " + "; ".join(reasons))
     else:
         print("fail: " + "; ".join(reasons))
 
@@ -516,8 +535,12 @@ def cmd_stress(args):
                 continue
             cols = line.split("\t")
             if len(cols) < 5:
-                raise SystemExit(f"stress manifest: want 5 tab-separated columns, got {line!r}")
+                raise SystemExit(f"stress manifest: want 5 or 6 tab-separated columns, got {line!r}")
             path, rate_s, stats_f, pods_f, dur_s = cols[:5]
+            attempt_s = cols[5] if len(cols) > 5 and cols[5] else "1"
+            if not attempt_s.isdigit() or int(attempt_s) < 1:
+                raise SystemExit(f"stress manifest: attempt must be a positive whole number, got {attempt_s!r}")
+            attempt = int(attempt_s)
             rate = float(rate_s)
             if rate.is_integer():
                 rate = int(rate)
@@ -528,14 +551,21 @@ def cmd_stress(args):
                 with open(resolve_path(pods_f, manifest_dir), encoding="utf-8") as pf:
                     pods_doc = json.load(pf)
             offered = int(stats.get("offered", 0))
+            skipped = int(stats.get("skipped", 0))
+            if skipped == 0 and isinstance(stats.get("sender"), dict):
+                skipped = int(stats["sender"].get("skipped", 0) or 0)
             errors = int(stats.get("errors", 0))
             p99 = float(stats.get("p99_ms", 0.0))
-            ok, why = stress_step_verdict(stats, args.max_error_pct, args.max_p99_ms)
+            outcome, why = stress_step_outcome(stats, args.max_error_pct, args.max_p99_ms)
             step = {
                 "rate": rate,
+                "attempt": attempt,
+                "outcome": outcome,
+                "valid_measurement": outcome != "invalid",
                 "step_seconds": float(dur_s),
                 "sender": stats.get("sender"),
                 "offered": offered,
+                "skipped": skipped,
                 "completed": int(stats.get("completed", 0)),
                 "errors": errors,
                 "error_rate_pct": round(100.0 * errors / offered, 3) if offered else 0.0,
@@ -543,9 +573,10 @@ def cmd_stress(args):
                 "p95_ms": round(float(stats.get("p95_ms", 0.0)), 1),
                 "p99_ms": round(p99, 1),
                 "statuses": stats.get("statuses", {}),
-                "passed": ok,
-                "fail_reasons": why,
-                "limiting_pod": choose_limiter(pods_doc) if pods_doc else None,
+                "passed": outcome == "passed",
+                "fail_reasons": why if outcome == "failed" else [],
+                "invalid_reasons": why if outcome == "invalid" else [],
+                "limiting_pod": choose_limiter(pods_doc) if (pods_doc and outcome == "failed") else None,
                 "pods": (pods_doc or {}).get("components", {}),
             }
             if path not in paths:
@@ -560,13 +591,23 @@ def cmd_stress(args):
         last_passed = None
         first_failed = None
         failed_step = None
+        invalid_steps = 0
+        last_step = steps[-1] if steps else None
         for step in steps:
-            if step["passed"]:
+            if step["outcome"] == "passed":
                 last_passed = step["rate"]
-            else:
-                first_failed = step["rate"]
-                failed_step = step
-                break
+            elif step["outcome"] == "invalid":
+                invalid_steps += 1
+            elif step["outcome"] == "failed":
+                if first_failed is None:
+                    first_failed = step["rate"]
+                    failed_step = step
+        # A sender-limited step is an invalid measurement, not a breaking point: if the last attempt at a rate was
+        # invalid, the breaking point is unknown (the rate is retried within SENDER_ATTEMPTS in test/stress.sh).
+        measurement_valid = bool(last_step and last_step["outcome"] != "invalid")
+        if not measurement_valid:
+            first_failed = None
+            failed_step = None
         limiter = None
         if failed_step and failed_step.get("limiting_pod"):
             limiter = dict(failed_step["limiting_pod"])
@@ -575,15 +616,31 @@ def cmd_stress(args):
             "last_passed_rate": last_passed,
             "first_failed_rate": first_failed,
             "limiting_pod": limiter,
+            "known": bool(measurement_valid and first_failed is not None),
+            "measurement_valid": measurement_valid,
+            "invalid_steps": invalid_steps,
         }
         out_paths[path] = {
             "steps": steps,
             "last_passed_rate": last_passed,
             "first_failed_rate": first_failed,
+            "measurement_valid": measurement_valid,
+            "invalid_steps": invalid_steps,
             "breaking_point": bp,
         }
-        if first_failed is None:
+        if not measurement_valid and last_step is not None:
+            why = "; ".join(last_step.get("invalid_reasons") or [])
+            problems.append(f"{path}: measurement invalid at rate {last_step['rate']} after {last_step['attempt']} attempt(s): {why}")
+        elif first_failed is None:
             problems.append(f"{path} passed every step up to rate {steps[-1]['rate'] if steps else 'none'}")
+    # The release suite needs a valid breaking-point measurement for both release paths.
+    expected_paths = ["llm-key", "mcp-mask"]
+    settings = meta.get("settings") or {}
+    if isinstance(settings.get("paths"), str) and settings["paths"].split():
+        expected_paths = settings["paths"].split()
+    for path in expected_paths:
+        if path not in out_paths:
+            problems.append(f"{path}: no steps were recorded")
     ok = len(problems) == 0 and len(order) > 0
     if not order:
         problems.append("no steps were recorded")
@@ -594,7 +651,7 @@ def cmd_stress(args):
     doc["rule"] = {
         "max_error_rate_pct": args.max_error_pct,
         "max_p99_ms": args.max_p99_ms,
-        "fail_if": f"errors/offered > {args.max_error_pct:g}% or p99 > {args.max_p99_ms:g} ms for a step, or the sender did not sustain the requested rate",
+        "fail_if": f"a valid step fails when errors/offered > {args.max_error_pct:g}% or p99 > {args.max_p99_ms:g} ms; a step whose sender could not sustain the requested rate is an invalid measurement (retried up to SENDER_ATTEMPTS) and leaves the breaking point unknown",
         "limiter_rule": "first an OOMKilled or restarted watched pod, then a pod at 80% or more of a memory or CPU limit, then the highest CPU use, then the highest memory use",
     }
     doc["paths"] = out_paths
@@ -624,6 +681,31 @@ def read_tsv(path):
                 continue
             rows.append(line.split("\t"))
     return rows
+
+
+def parse_counts_row(cols):
+    """A counts row: window, dispatched hashes, matched rows, matched distinct, duplicate rows, duplicate hashes,
+    unrelated rows, confirmed, exporter_drained, query_errors, metrics_errors."""
+    if len(cols) != 11:
+        raise SystemExit(f"restarts counts: want 11 columns (window, dispatched, matched_rows, matched_distinct, "
+                         f"duplicate_rows, duplicate_hashes, unrelated_rows, confirmed, exporter_drained, "
+                         f"query_errors, metrics_errors), got {cols!r}")
+
+    def num(v):
+        return int(v) if v.isdigit() else None
+
+    return {
+        "dispatched": num(cols[1]),
+        "matched_rows": num(cols[2]),
+        "matched_distinct": num(cols[3]),
+        "duplicate_rows": num(cols[4]),
+        "duplicate_hashes": num(cols[5]),
+        "unrelated_rows": num(cols[6]),
+        "confirmed": cols[7] == "true",
+        "exporter_drained": cols[8] == "true",
+        "query_errors": num(cols[9]) or 0,
+        "metrics_errors": num(cols[10]) or 0,
+    }
 
 
 def cmd_restarts(args):
@@ -656,10 +738,15 @@ def cmd_restarts(args):
                 "ready_after_seconds": round(float(ready_after), 2) if ready_after not in ("", None) else None,
                 "phases": {},
                 "calls_sent": 0,
+                "calls_skipped": 0,
                 "completed": 0,
                 "errors": 0,
                 "statuses": {},
                 "by_path": {},
+                "dispatched_hashes": set(),
+                "hash_lines": 0,
+                "hash_errors": [],
+                "load_errors": [],
             }
             order.append(wid)
     for cols in read_tsv(args.stats):
@@ -668,36 +755,63 @@ def cmd_restarts(args):
         wid, phase, path, stats_f = cols[:4]
         if wid not in windows:
             raise SystemExit(f"restarts stats for unknown window {wid!r}")
-        with open(resolve_path(stats_f, manifest_dir), encoding="utf-8") as f:
-            st = json.load(f)
         w = windows[wid]
-        w["phases"].setdefault(phase, {"calls_sent": 0, "statuses": {}})
+        w["phases"].setdefault(phase, {"calls_sent": 0, "calls_skipped": 0, "statuses": {}, "load_errors": []})
+        bp = w["by_path"].setdefault(path, {"calls_sent": 0, "calls_skipped": 0, "completed": 0, "errors": 0, "statuses": {}})
+        stats_path = resolve_path(stats_f, manifest_dir)
+        try:
+            with open(stats_path, encoding="utf-8") as f:
+                st = json.load(f)
+        except Exception as e:
+            msg = f"{phase} {path}: load stats {stats_f} unreadable: {e}"
+            w["load_errors"].append(msg)
+            w["phases"][phase]["load_errors"].append(msg)
+            continue
         offered = int(st.get("offered", 0))
+        skipped = int(st.get("skipped", 0) or 0)
+        if skipped == 0 and isinstance(st.get("sender"), dict):
+            skipped = int(st["sender"].get("skipped", 0) or 0)
         w["calls_sent"] += offered
+        w["calls_skipped"] += skipped
         w["completed"] += int(st.get("completed", 0))
         w["errors"] += int(st.get("errors", 0))
         for k, v in (st.get("statuses") or {}).items():
             w["statuses"][str(k)] = w["statuses"].get(str(k), 0) + int(v)
         w["phases"][phase]["calls_sent"] += offered
+        w["phases"][phase]["calls_skipped"] += skipped
         for k, v in (st.get("statuses") or {}).items():
             w["phases"][phase]["statuses"][str(k)] = w["phases"][phase]["statuses"].get(str(k), 0) + int(v)
-        bp = w["by_path"].setdefault(path, {"calls_sent": 0, "completed": 0, "errors": 0, "statuses": {}})
         bp["calls_sent"] += offered
+        bp["calls_skipped"] += skipped
         bp["completed"] += int(st.get("completed", 0))
         bp["errors"] += int(st.get("errors", 0))
         for k, v in (st.get("statuses") or {}).items():
             bp["statuses"][str(k)] = bp["statuses"].get(str(k), 0) + int(v)
+        # The hashes of the measured requests actually dispatched (written by the load tool, one 16 hex hash per line).
+        hash_path = re.sub(r"\.json$", ".hashes", stats_path) if stats_path.endswith(".json") else stats_path + ".hashes"
+        try:
+            with open(hash_path, encoding="utf-8") as hf:
+                lines = [x.strip() for x in hf if x.strip()]
+        except Exception as e:
+            msg = f"{phase} {path}: session hashes file missing: {e}"
+            w["hash_errors"].append(msg)
+            continue
+        for h in lines:
+            if not re.fullmatch(r"[0-9a-f]{16}", h):
+                w["hash_errors"].append(f"{phase} {path}: invalid session hash {h!r}")
+                continue
+            w["hash_lines"] += 1
+            if h in w["dispatched_hashes"]:
+                w["hash_errors"].append(f"{phase} {path}: session hash {h} appears more than once")
+                continue
+            w["dispatched_hashes"].add(h)
     counts = {}
     for cols in read_tsv(args.counts):
-        if len(cols) < 5:
-            raise SystemExit(f"restarts counts: want 5 columns (window, rows, distinct, confirmed, query_errors), got {cols!r}")
-        rows_s, distinct_s, conf_s, err_s = cols[1], cols[2], cols[3], cols[4]
-        counts[cols[0]] = {
-            "rows": int(rows_s) if rows_s.isdigit() else None,
-            "distinct": int(distinct_s) if distinct_s.isdigit() else None,
-            "confirmed": conf_s == "true",
-            "query_errors": int(err_s) if err_s.isdigit() else 0,
-        }
+        if len(cols) < 11:
+            raise SystemExit(f"restarts counts: want 11 columns (window, dispatched, matched_rows, matched_distinct, "
+                             f"duplicate_rows, duplicate_hashes, unrelated_rows, confirmed, exporter_drained, "
+                             f"query_errors, metrics_errors), got {cols!r}")
+        counts[cols[0]] = parse_counts_row(cols)
     hashes = {}
     if args.hashes and os.path.exists(args.hashes):
         for cols in read_tsv(args.hashes):
@@ -705,24 +819,40 @@ def cmd_restarts(args):
                 hashes[cols[0]] = cols[1]
 
     out_windows = []
-    totals = {"calls_sent": 0, "completed": 0, "errors": 0, "statuses": {}, "records_stored": 0,
-              "records_distinct": 0, "missing_records": 0, "duplicate_records": 0, "lost_records": 0,
-              "extra_records": 0, "unconfirmed_windows": []}
+    totals = {"calls_sent": 0, "calls_skipped": 0, "completed": 0, "errors": 0, "statuses": {},
+              "records_stored": 0, "records_distinct": 0, "missing_records": 0, "duplicate_records": 0,
+              "duplicate_hashes": 0, "lost_records": 0, "extra_records": 0,
+              "unrelated_session_rows": 0, "unconfirmed_windows": []}
     quiet = None
     problems = []
     for wid in order:
         w = windows[wid]
-        c = counts.get(wid, {"rows": None, "distinct": None, "confirmed": False, "query_errors": 0})
-        rows, distinct = c["rows"], c["distinct"]
-        confirmed = c["confirmed"]
-        answered = sum(v for k, v in w["statuses"].items() if k != "0")
-        not_answered = int(w["statuses"].get("0", 0))
+        c = counts.get(wid)
+        if c is None:
+            c = {"dispatched": None, "matched_rows": None, "matched_distinct": None, "duplicate_rows": None,
+                 "duplicate_hashes": None, "unrelated_rows": None, "confirmed": False, "exporter_drained": False,
+                 "query_errors": 0, "metrics_errors": 0}
+        dispatched_hashes = len(w["dispatched_hashes"])
+        count_error = None
+        if c["confirmed"] and c["dispatched"] is not None and c["dispatched"] != dispatched_hashes:
+            count_error = (f"count query joined {c['dispatched']} dispatched hashes but the window has "
+                           f"{dispatched_hashes} dispatched requests")
+        if dispatched_hashes != w["calls_sent"]:
+            msg = (f"session hash count {dispatched_hashes} does not match dispatched requests {w['calls_sent']}")
+            if msg not in w["hash_errors"]:
+                w["hash_errors"].append(msg)
+        confirmed = bool(c["confirmed"] and not count_error and not w["hash_errors"] and not w["load_errors"])
+        rows, distinct = c["matched_rows"], c["matched_distinct"]
         if confirmed and rows is not None and distinct is not None:
-            duplicate = max(0, rows - distinct)
-            missing = max(0, w["calls_sent"] - distinct)
-            extra_distinct = max(0, distinct - w["calls_sent"])
+            duplicate = rows - distinct
+            missing = dispatched_hashes - distinct
+            extra_distinct = 0
+            unanswered = sum(v for k, v in w["statuses"].items() if k == "0")
+            answered = sum(v for k, v in w["statuses"].items() if k != "0")
             lost_ans = max(0, answered - distinct)
         else:
+            answered = sum(v for k, v in w["statuses"].items() if k != "0")
+            unanswered = int(w["statuses"].get("0", 0))
             duplicate = missing = extra_distinct = lost_ans = None
         out = {
             "id": w["id"],
@@ -738,27 +868,43 @@ def cmd_restarts(args):
             "stop_started": w["stop_started"],
             "ready_after_seconds": w["ready_after_seconds"],
             "calls_sent": w["calls_sent"],
+            "calls_skipped": w["calls_skipped"],
             "completed": w["completed"],
             "errors": w["errors"],
             "answered": answered,
-            "not_answered": not_answered,
+            "not_answered": unanswered,
             "statuses": dict(sorted(w["statuses"].items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)),
+            "dispatched_session_hashes": dispatched_hashes,
             "records_stored": rows,
             "records_distinct": distinct,
             "duplicate_records": duplicate,
+            "duplicate_hashes": c["duplicate_hashes"],
             "missing_records": missing,
             "extra_distinct_records": extra_distinct,
             "lost_records": missing,
             "extra_records": extra_distinct,
             "lost_answered_records": lost_ans,
+            "unrelated_session_rows": c["unrelated_rows"],
             "count_confirmed": confirmed,
+            "exporter_drained": c["exporter_drained"],
+            "count_error": count_error,
             "query_errors": c["query_errors"],
+            "metrics_errors": c["metrics_errors"],
             "incomplete_count": not confirmed,
+            "load_errors": w["load_errors"],
+            "hash_errors": w["hash_errors"],
             "by_path": w["by_path"],
             "phases": w["phases"],
         }
+        if w["id"] == "quiet" and w["error"]:
+            problems.append(f"quiet run: {w['error']}")
+        if w["load_errors"] or w["hash_errors"]:
+            problems.append(f"{w['id']}: " + "; ".join((w["load_errors"] + w["hash_errors"])[:2]))
         if not confirmed:
-            problems.append(f"{w['id']}: audit record count was not confirmed (query_errors={c['query_errors']}, rows={rows}, distinct={distinct})")
+            extra = f", count_error={count_error}" if count_error else ""
+            problems.append(f"{w['id']}: audit record count was not confirmed (query_errors={c['query_errors']}, "
+                            f"metrics_errors={c['metrics_errors']}, exporter_drained={c['exporter_drained']}, "
+                            f"rows={rows}, distinct={distinct}{extra})")
         if w["kind"] == "quiet":
             out["passed"] = (w["calls_sent"] > 0 and confirmed and missing == 0 and duplicate == 0 and extra_distinct == 0)
             quiet = out
@@ -778,6 +924,7 @@ def cmd_restarts(args):
             elif w["ready_after_seconds"] is None:
                 problems.append(f"stop {w['id']} did not record when the pod became ready")
             totals["calls_sent"] += w["calls_sent"]
+            totals["calls_skipped"] += w["calls_skipped"]
             totals["completed"] += w["completed"]
             totals["errors"] += w["errors"]
             for k, v in w["statuses"].items():
@@ -787,8 +934,10 @@ def cmd_restarts(args):
                 totals["records_distinct"] += distinct
                 totals["missing_records"] += missing
                 totals["duplicate_records"] += duplicate
+                totals["duplicate_hashes"] += int(c["duplicate_hashes"] or 0)
                 totals["lost_records"] += missing
                 totals["extra_records"] += extra_distinct
+                totals["unrelated_session_rows"] += int(c["unrelated_rows"] or 0)
             else:
                 totals["unconfirmed_windows"].append(w["id"])
     if quiet is None:
@@ -802,7 +951,12 @@ def cmd_restarts(args):
     doc["stops"] = out_windows
     doc["totals"] = totals
     doc["console_audit_loss_measured"] = False
-    doc["match"] = "records in the window time range with a non-empty ambit.session.client hash; distinct hashes are calls recorded once, rows minus distinct are duplicates"
+    doc["match"] = ("only call records (no ambit.kind) in the window time range whose ambit.session.client hash is one of "
+                    "the hashes of the requests this suite dispatched (session headers written by the load tool) are "
+                    "counted; rows with any other hash are counted as unrelated_session_rows and ignored; missing hashes "
+                    "are dispatched requests without a row, duplicate rows are rows of a dispatched hash above one per "
+                    "hash; a count is confirmed only after the collector exporter queue and in-flight requests are zero "
+                    "and the matched counts stay unchanged for DRAIN_STABLE")
     doc["explanations"] = {"console_shutdown_issue_394": CONSOLE_SHUTDOWN_NOTE}
     write_json(args.out, doc)
 
@@ -836,13 +990,27 @@ def cmd_rollback(args):
         if len(cols) < 4:
             raise SystemExit(f"rollback checks: want 4 columns, got {cols!r}")
         phase, check, ok_s, detail = cols[0], cols[1], cols[2], "\t".join(cols[3:])
-        ok = ok_s == "true"
-        checks.append({"phase": phase, "check": check, "passed": ok, "detail": detail})
+        if ok_s == "true":
+            result = "passed"
+        elif ok_s == "false":
+            result = "failed"
+        elif ok_s in ("skipped", "inconclusive"):
+            result = ok_s
+        else:
+            raise SystemExit(f"rollback checks: result must be true, false, skipped or inconclusive, got {ok_s!r}")
+        ok = result == "passed"
+        checks.append({"phase": phase, "check": check, "passed": ok, "result": result, "detail": detail})
         seen.setdefault(phase, set()).add(check)
-        phases.setdefault(phase, {"passed": True, "failed_checks": []})
+        phases.setdefault(phase, {"passed": True, "failed_checks": [], "skipped_checks": [],
+                                  "inconclusive_checks": []})
         if not ok:
             phases[phase]["passed"] = False
-            phases[phase]["failed_checks"].append(check)
+            if result == "failed":
+                phases[phase]["failed_checks"].append(check)
+            elif result == "skipped":
+                phases[phase]["skipped_checks"].append(check)
+            else:
+                phases[phase]["inconclusive_checks"].append(check)
     problems = []
     for phase in ROLLBACK_REQUIRED_CHECKS:
         if phase not in phases:
@@ -852,8 +1020,12 @@ def cmd_rollback(args):
         if missing:
             problems.append(f"{phase}: missing check(s) " + ", ".join(missing))
     for phase, p in phases.items():
-        if not p["passed"]:
+        if p["failed_checks"]:
             problems.append(f"{phase}: " + ", ".join(p["failed_checks"]))
+        if p["skipped_checks"]:
+            problems.append(f"{phase} skipped: " + ", ".join(p["skipped_checks"]))
+        if p["inconclusive_checks"]:
+            problems.append(f"{phase} inconclusive: " + ", ".join(p["inconclusive_checks"]))
     ok = len(problems) == 0
     doc = dict(meta)
     doc["suite"] = "rollback"
@@ -865,7 +1037,9 @@ def cmd_rollback(args):
         with open(args.extra, encoding="utf-8") as f:
             extra = json.load(f)
         doc.update(extra)
-    specific = [c for c in checks if not c["passed"] and c["check"] in ONE_WAY_CHECKS]
+    # Only a completed check that found a specific incompatibility is a one-way change; a skipped rollback or an
+    # inconclusive check (for example a temporary query failure) is not.
+    specific = [c for c in checks if c["passed"] is False and c["result"] == "failed" and c["check"] in ONE_WAY_CHECKS]
     one_way = None
     if specific:
         one_way = "; ".join(f"{c['phase']} {c['check']}: {c['detail']}" for c in specific)
@@ -1023,9 +1197,10 @@ def cmd_controller_fields_check(args):
 # --------------------------------------------------------------------------------------------------------------------
 # Parsing of MCP responses and Helm rollback conflict logs.
 
-def mcp_response_ok(text):
-    """True when text (plain JSON or SSE data lines) is a JSON-RPC response with a result and no error, and a tool
-    result whose isError is not true. Returns (ok, detail)."""
+def mcp_response_ok(text, expected_id=None):
+    """True when text (plain JSON or SSE data lines) is a complete JSON-RPC 2.0 response for expected_id with a tool
+    result object whose content is a non-empty list and whose isError is not true, and no JSON-RPC error. Returns
+    (ok, detail). A wrong ID, a null result or a truncated body does not pass."""
     candidates = []
     t = (text or "").strip()
     if not t:
@@ -1046,22 +1221,42 @@ def mcp_response_ok(text):
     if not candidates:
         return False, "not JSON or SSE data"
     last_reason = "no JSON-RPC result"
+    seen_ids = []
     for obj in candidates:
         if not isinstance(obj, dict):
             continue
-        if "error" in obj:
+        if obj.get("jsonrpc") != "2.0":
+            last_reason = "not a JSON-RPC 2.0 response"
+            continue
+        if expected_id is not None and obj.get("id") != expected_id:
+            seen_ids.append(obj.get("id"))
+            last_reason = "response id %r does not match request id %r" % (obj.get("id"), expected_id)
+            continue
+        if "error" in obj and obj.get("error") is not None:
             e = obj["error"]
             msg = e.get("message") if isinstance(e, dict) else e
             return False, "JSON-RPC error: %s" % str(msg)[:200]
         if "result" in obj:
             r = obj["result"]
-            if isinstance(r, dict) and r.get("isError") is True:
-                content = r.get("content") or []
+            if r is None:
+                last_reason = "tool result is null"
+                continue
+            if not isinstance(r, dict):
+                last_reason = "tool result is not an object"
+                continue
+            content = r.get("content")
+            if not isinstance(content, list) or not content or not all(
+                    isinstance(item, dict) and isinstance(item.get("type"), str) for item in content):
+                last_reason = "incomplete tool result: content is not a non-empty list of typed items"
+                continue
+            if r.get("isError") is True:
                 txt = ""
                 if content and isinstance(content[0], dict):
                     txt = str(content[0].get("text", ""))
                 return False, "tool result isError: %s" % txt[:200]
             return True, "result"
+    if seen_ids and expected_id is not None and all(i != expected_id for i in seen_ids):
+        return False, "response id %r does not match request id %r" % (seen_ids[0], expected_id)
     return False, last_reason
 
 
@@ -1071,7 +1266,7 @@ def cmd_mcp_check(args):
     except OSError as e:
         print("cannot read %s: %s" % (args.file, e))
         sys.exit(1)
-    ok, detail = mcp_response_ok(text)
+    ok, detail = mcp_response_ok(text, args.id)
     print(detail)
     sys.exit(0 if ok else 1)
 
@@ -1157,13 +1352,39 @@ def cmd_helm_conflicts(args):
 # --------------------------------------------------------------------------------------------------------------------
 # CRD snapshots (compare the live CRDs after rollback with the previous release's snapshot).
 
-def strip_descriptions(v):
-    """Copy of a CRD spec without description texts (the 0.9.0 ToolHive CRD change is descriptions only)."""
-    if isinstance(v, dict):
-        return {k: strip_descriptions(x) for k, x in v.items() if k != "description"}
-    if isinstance(v, list):
-        return [strip_descriptions(x) for x in v]
-    return v
+def strip_schema_docs(node):
+    """Copy of an OpenAPI schema node without the documentation text fields (description). Only a schema node's own
+    `description` is dropped: the map under `properties` keeps a property named `description` (its schema is
+    stripped only of that schema's own documentation text), so a type change under properties.description stays."""
+    if not isinstance(node, dict):
+        return node
+    out = {}
+    for k, v in node.items():
+        if k == "description":
+            continue
+        if k == "properties" and isinstance(v, dict):
+            out[k] = {name: strip_schema_docs(sub) if isinstance(sub, dict) else sub for name, sub in v.items()}
+        elif k in ("items", "additionalProperties", "not") and isinstance(v, dict):
+            out[k] = strip_schema_docs(v)
+        elif k in ("allOf", "anyOf", "oneOf") and isinstance(v, list):
+            out[k] = [strip_schema_docs(sub) if isinstance(sub, dict) else sub for sub in v]
+        else:
+            out[k] = v
+    return out
+
+
+def strip_crd_docs(spec):
+    """Copy of a CRD spec with documentation texts removed only from its schema nodes (the 0.9.0 ToolHive CRD change
+    is descriptions only; property names and types are kept, including a property named description)."""
+    out = json.loads(json.dumps(spec))
+    for version in out.get("versions") or []:
+        schema = version.get("schema") if isinstance(version, dict) else None
+        if isinstance(schema, dict) and isinstance(schema.get("openAPIV3Schema"), dict):
+            schema["openAPIV3Schema"] = strip_schema_docs(schema["openAPIV3Schema"])
+    validation = out.get("validation")
+    if isinstance(validation, dict) and isinstance(validation.get("openAPIV3Schema"), dict):
+        validation["openAPIV3Schema"] = strip_schema_docs(validation["openAPIV3Schema"])
+    return out
 
 
 def crds_snapshot():
@@ -1174,9 +1395,11 @@ def crds_snapshot():
     crds = {}
     for item in doc.get("items", []):
         name = (item.get("metadata") or {}).get("name", "")
+        if not name:
+            continue
         spec = item.get("spec") or {}
         raw = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
-        struct = json.dumps(strip_descriptions(spec), sort_keys=True, separators=(",", ":")).encode()
+        struct = json.dumps(strip_crd_docs(spec), sort_keys=True, separators=(",", ":")).encode()
         crds[name] = {"spec_sha256": hashlib.sha256(raw).hexdigest(),
                       "structure_sha256": hashlib.sha256(struct).hexdigest()}
     return {"crds": crds}
@@ -1188,17 +1411,51 @@ def crd_entry(v):
     return v, v  # old fixture format: one hash for both
 
 
-def crds_check(before, after):
-    b = before.get("crds", {})
-    a = after.get("crds", {})
+def crds_check(before, after, expected=None):
+    """Compare two CRD snapshots. Both must be valid, non-empty snapshots (a failed or missing snapshot is never an
+    empty baseline that accepts a populated cluster). BOTH snapshots must contain the expected CRDs (when given:
+    the CRD names of the previous release's dependency CRDs and ambit-crds chart). A CRD is compatible when it is
+    present and its structure (without schema documentation texts) is unchanged."""
+    errors = []
+
+    def validate(doc, label):
+        if not isinstance(doc, dict):
+            errors.append(f"{label} snapshot is not a JSON object")
+            return {}
+        if doc.get("error"):
+            errors.append(f"{label} snapshot failed: {doc['error']}")
+        crds = doc.get("crds")
+        if not isinstance(crds, dict) or not crds:
+            errors.append(f"{label} snapshot has no CRDs")
+            return {}
+        for name, v in crds.items():
+            if isinstance(v, dict):
+                if not (isinstance(v.get("spec_sha256"), str) and v.get("spec_sha256") and
+                        isinstance(v.get("structure_sha256"), str) and v.get("structure_sha256")):
+                    errors.append(f"{label} snapshot CRD {name} has no hashes")
+            elif not (isinstance(v, str) and v):
+                errors.append(f"{label} snapshot CRD {name} has an invalid entry")
+        return crds
+
+    b = validate(before, "previous")
+    a = validate(after, "after")
+    expected = list(expected or [])
+    for name in expected:
+        if b and name not in b:
+            errors.append(f"previous snapshot is missing expected CRD {name}")
+        if a and name not in a:
+            errors.append(f"after snapshot is missing expected CRD {name}")
     missing = sorted(k for k in b if k not in a)
     extra = sorted(k for k in a if k not in b)
     changed = sorted(k for k in b if k in a and crd_entry(b[k])[0] != crd_entry(a[k])[0])
     structural = sorted(k for k in b if k in a and crd_entry(b[k])[1] != crd_entry(a[k])[1])
-    compatible = not missing and not structural
-    return {"match": compatible, "compatible": compatible, "exact_match": not missing and not extra and not changed,
+    valid = not errors
+    compatible = valid and not missing and not structural
+    return {"valid": valid, "match": compatible, "compatible": compatible,
+            "exact_match": valid and not missing and not extra and not changed,
             "missing": missing, "extra": extra, "changed": changed, "structural_changes": structural,
-            "before_count": len(b), "after_count": len(a)}
+            "errors": errors, "error": "; ".join(errors),
+            "expected_count": len(expected), "before_count": len(b), "after_count": len(a)}
 
 
 def cmd_crds_snapshot(args):
@@ -1210,15 +1467,133 @@ def cmd_crds_snapshot(args):
 
 
 def cmd_crds_check(args):
+    errors = []
     try:
-        before = json.load(open(args.before, encoding="utf-8"))
-    except Exception:
-        before = {}
+        with open(args.before, encoding="utf-8") as f:
+            before = json.load(f)
+    except Exception as e:
+        before = {"crds": {}, "error": f"cannot read {args.before}: {e}"}
+        errors.append(before["error"])
     try:
-        after = json.load(open(args.after, encoding="utf-8"))
-    except Exception:
-        after = {}
-    write_json(args.out, crds_check(before, after))
+        with open(args.after, encoding="utf-8") as f:
+            after = json.load(f)
+    except Exception as e:
+        after = {"crds": {}, "error": f"cannot read {args.after}: {e}"}
+        errors.append(after["error"])
+    expected = []
+    if args.expected:
+        try:
+            expected = [line.strip() for line in open(args.expected, encoding="utf-8") if line.strip()]
+        except Exception as e:
+            errors.append(f"cannot read expected CRDs {args.expected}: {e}")
+    res = crds_check(before, after, expected)
+    if errors:
+        res["errors"] = errors + [x for x in res.get("errors", []) if x not in errors]
+        res["error"] = "; ".join(res["errors"])
+        res["valid"] = False
+        res["compatible"] = False
+        res["match"] = False
+    write_json(args.out, res)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Restarts matching and collector drain helpers (used by test/restarts.sh and its tests).
+
+
+def restarts_match_sql(dispatched, ws, we):
+    """ClickHouse query for a window: join rows in the time range to the hashes of the requests actually dispatched.
+    Rows of any other session hash are counted as unrelated_rows and never counted as our records; per-hash counts
+    give matched rows/distinct, duplicate rows/hashes, and missing hashes (dispatched - matched distinct). The hash
+    list appears only twice (IN and NOT IN), so the query stays under ClickHouse's max_query_size for a window."""
+    hashes = []
+    for h in dispatched:
+        if not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{16}", h):
+            raise ValueError(f"invalid session hash {h!r}")
+        hashes.append(h)
+    hashes = sorted(set(hashes))
+    if not hashes:
+        raise ValueError("no dispatched session hashes to match")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+", ws):
+        raise ValueError(f"invalid window start {ws!r}")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+", we):
+        raise ValueError(f"invalid window end {we!r}")
+    in_list = ",".join("'" + h + "'" for h in hashes)
+    where = ("Timestamp >= toDateTime64('" + ws + "', 9, 'UTC') AND Timestamp <= toDateTime64('" + we + "', 9, 'UTC') "
+             "AND LogAttributes['ambit.kind'] = '' AND mapContains(LogAttributes, 'ambit.session.client') "
+             "AND LogAttributes['ambit.session.client'] != ''")
+    matched = ("SELECT sum(c) AS matched_rows, count() AS matched_distinct, sum(c - 1) AS duplicate_rows, "
+               "countIf(c > 1) AS duplicate_hashes, 0 AS unrelated_rows FROM ("
+               "SELECT LogAttributes['ambit.session.client'] AS h, count() AS c FROM otel.otel_logs "
+               "WHERE " + where + " AND LogAttributes['ambit.session.client'] IN (" + in_list + ") GROUP BY h)")
+    unrelated = ("SELECT 0 AS matched_rows, 0 AS matched_distinct, 0 AS duplicate_rows, 0 AS duplicate_hashes, "
+                 "count() AS unrelated_rows FROM otel.otel_logs WHERE " + where +
+                 " AND LogAttributes['ambit.session.client'] NOT IN (" + in_list + ")")
+    return ("SELECT sum(matched_rows) AS matched_rows, sum(matched_distinct) AS matched_distinct, "
+            "sum(duplicate_rows) AS duplicate_rows, sum(duplicate_hashes) AS duplicate_hashes, "
+            "sum(unrelated_rows) AS unrelated_rows FROM (" + matched + " UNION ALL " + unrelated + ")")
+
+def parse_match_line(text):
+    parts = (text or "").strip().split("\t")
+    if len(parts) < 5 or not all(p.strip().isdigit() for p in parts[:5]):
+        raise ValueError(f"unexpected ClickHouse match row: {text!r}")
+    keys = ("matched_rows", "matched_distinct", "duplicate_rows", "duplicate_hashes", "unrelated_rows")
+    return {k: int(parts[i]) for i, k in enumerate(keys)}
+
+
+def collector_drained(metrics_text):
+    """Read the collector's internal Prometheus metrics: the clickhouse exporter is drained when its retry/sending
+    queue and its in-flight export requests (including retry backoff) are both 0. Returns a dict with available,
+    drained, queue_size, in_flight_requests."""
+    queue = None
+    inflight = None
+    for line in (metrics_text or "").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        if not (line.startswith("otelcol_exporter_queue_size") or line.startswith("otelcol_exporter_in_flight_requests")):
+            continue
+        if 'exporter="clickhouse"' not in line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            value = float(parts[-1])
+        except ValueError:
+            continue
+        if parts[0].startswith("otelcol_exporter_queue_size"):
+            queue = value
+        elif parts[0].startswith("otelcol_exporter_in_flight_requests"):
+            inflight = value
+    available = queue is not None and inflight is not None
+    drained = available and queue <= 0 and inflight <= 0
+    return {"available": available, "drained": drained, "queue_size": queue,
+            "in_flight_requests": inflight}
+
+
+def cmd_restarts_match_sql(args):
+    try:
+        dispatched = [line.strip() for line in open(args.dispatched, encoding="utf-8") if line.strip()]
+        print(restarts_match_sql(dispatched, args.start, args.end))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_restarts_match_parse(args):
+    try:
+        print(json.dumps(parse_match_line(open(args.file, encoding="utf-8").read())))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_collector_drain(args):
+    try:
+        text = open(args.file, encoding="utf-8", errors="replace").read()
+    except OSError:
+        text = ""
+    print(json.dumps(collector_drained(text)))
+
 
 def main():
     ap = argparse.ArgumentParser(description="AP9 report writers and helpers")
@@ -1284,8 +1659,9 @@ def main():
     pcc.add_argument("--out", required=True)
     pcc.set_defaults(func=cmd_controller_fields_check)
 
-    pmc = sub.add_parser("mcp-check", help="check a JSON or SSE MCP response (result, no JSON-RPC error, no isError)")
+    pmc = sub.add_parser("mcp-check", help="check a JSON or SSE MCP response (result for the request id, no JSON-RPC error, no isError)")
     pmc.add_argument("--file", required=True)
+    pmc.add_argument("--id", type=int, default=3, help="JSON-RPC request id of the tools/call response (default 3)")
     pmc.set_defaults(func=cmd_mcp_check)
 
     phc = sub.add_parser("helm-conflicts", help="classify field conflicts in a Helm rollback log")
@@ -1300,8 +1676,23 @@ def main():
     pck = sub.add_parser("crds-check", help="compare two CRD snapshots")
     pck.add_argument("--before", required=True)
     pck.add_argument("--after", required=True)
+    pck.add_argument("--expected", default="", help="file with CRD names that both snapshots must contain")
     pck.add_argument("--out", required=True)
     pck.set_defaults(func=cmd_crds_check)
+
+    prm = sub.add_parser("restarts-match-sql", help="print the ClickHouse join query for the dispatched session hashes")
+    prm.add_argument("--dispatched", required=True)
+    prm.add_argument("--start", required=True)
+    prm.add_argument("--end", required=True)
+    prm.set_defaults(func=cmd_restarts_match_sql)
+
+    prp = sub.add_parser("restarts-match-parse", help="parse the ClickHouse match result row")
+    prp.add_argument("--file", required=True)
+    prp.set_defaults(func=cmd_restarts_match_parse)
+
+    pcd = sub.add_parser("collector-drain", help="read collector exporter queue and in-flight metrics")
+    pcd.add_argument("--file", required=True)
+    pcd.set_defaults(func=cmd_collector_drain)
 
     args = ap.parse_args()
     args.func(args)

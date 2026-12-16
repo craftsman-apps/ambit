@@ -104,7 +104,7 @@ def valkey_sources() -> FixtureSources:
 TODAY = datetime.date(2026, 12, 16)
 
 
-def detected_values_image_lines() -> set[int]:
+def detected_values_image_lines(root: Path = FIXED_ROOT) -> set[int]:
     """Independent scan of values.yaml: every pinned image line, both forms."""
     lines = (FIXED_ROOT / "charts/ambit/values.yaml").read_text().splitlines()
     found: set[int] = set()
@@ -385,6 +385,9 @@ class LiveRepositoryTests(unittest.TestCase):
         ids = {p.id for p in parts}
         for crd in ("crds:gateway-api", "crds:agentgateway", "crds:toolhive"):
             self.assertIn(crd, ids)
+        # No pinned image line of the live values.yaml is dropped.
+        live = v.value_images((ROOT / "charts/ambit/values.yaml").read_text(), "charts/ambit/values.yaml", "0.0.1")
+        self.assertEqual({int(p.source.rsplit(":", 1)[1]) for p in live}, detected_values_image_lines(ROOT))
         # Every part that points to a line of a repository file points to a line that holds its pinned value.
         checked = 0
         for p in parts:

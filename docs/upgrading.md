@@ -95,8 +95,10 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 This release updates ToolHive (the operator and the proxy runner images) from 0.79.1 to 0.80.0. The chart templates and the roles are the same; the CRDs change only in descriptions. If you apply the CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first. `ambit upgrade` does it.
 
-- **The proxy of every MCP server restarts once.** An open MCP session to a ToolHive-hosted server ends; the client has to start a new one.
+- **The proxy of every image MCP server restarts once.** An open MCP session to a ToolHive-hosted server ends; the client has to start a new one.
 - **A request with ambiguous member names is refused.** The proxy answers HTTP 400 with the JSON-RPC error `-32600` when a JSON object holds a member name that ToolHive would read in two ways: a name that ToolHive reads as another name once letter case, `_` and `-` are ignored, a name with U+0000, or two names in one object that differ only in the letters `İ`, `ı` and `i`. Normal requests are not affected.
+
+With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the ToolHive image tags of the old release, so the operator and the proxies would stay on 0.79.1.
 
 `helm rollback` to the previous release works.
 

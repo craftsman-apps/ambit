@@ -64,7 +64,7 @@ pass "1b Message, MESSAGE, a second key, and rm with two spaces or a tab are ref
 
 # Ambiguous member names are refused (a name next to the same name followed by U+0000).
 amb=$(call everything_echo '{"message":"hello","message\u0000":"secret"}' 2>&1 || true)
-[[ "$amb" != ok* ]] || fail "1c a call with message and message followed by U+0000 was not refused: $amb"
+[[ "$amb" == "error Invalid Request"* ]] || fail "1c a call with message and message followed by U+0000 was not refused with Invalid Request (-32600): $amb"
 pass "1c ambiguous member names are refused: ${amb:-no answer body}"
 
 sum=$(call everything_get-sum '{"a":5,"b":1}')

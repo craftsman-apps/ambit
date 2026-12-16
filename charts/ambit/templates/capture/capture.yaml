@@ -18,10 +18,11 @@ rules:
   - apiGroups: [ambitproject.dev]
     resources: [capturewindows, models]
     verbs: [get, list, watch]
-  # The public keys, by name. No right on Secrets: the private keys are in Secrets that only the console reads.
+  # The public keys, and the controller's list of the windows that capture (a window that is not in it takes no call), by name. No right on Secrets:
+  # the private keys are in Secrets that only the console reads.
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [ambit-capture-pubkeys]
+    resourceNames: [ambit-capture-pubkeys, ambit-capture-state]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

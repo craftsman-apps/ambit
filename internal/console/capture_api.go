@@ -217,7 +217,7 @@ func (cc *CaptureConsole) markCapturing(v *WindowView, w *v1.CaptureWindow, st *
 		why = "The gateway has not confirmed this window yet."
 	}
 	v.Capturing, v.NotCapturingWhy = &no, why
-	v.StateWhy = "Not capturing: " + why + " No content is stored until the window is in the gateway's filter."
+	v.StateWhy = "Not capturing: " + why + " This window stores no content until it is in the gateway's filter."
 }
 
 func (cc *CaptureConsole) erasedByHash(ctx context.Context) (map[string]ErasedPerson, []ErasedPerson) {

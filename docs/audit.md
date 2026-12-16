@@ -1,14 +1,14 @@
 ---
-title: "Audit: what Ambit records for each call (off by default)"
+title: "Audit: what Ambit records for each call (on by default)"
 sidebar_label: Audit
-description: The Audit page lists model requests and MCP tool calls, refused ones too, with who made them. Audit is off by default, and delivery of records is best effort.
+description: The Audit page lists model requests and MCP tool calls, refused ones too, with who made them. Audit is on by default, and delivery of records is best effort.
 ---
 
 # Audit
 
 The **Audit** page (**Evidence → Audit**, admins only) lists the calls that went through the gateway: model requests and MCP tool calls, the refused ones too. It reads the audit trail in ClickHouse (`evidence.enabled: true`). Without it the page says that the audit store did not answer.
 
-**What Audit records, and what it does not.** With audit on, every request that reaches a gateway as an HTTP request is a record, refused ones too, with who made it (when the credential was valid), what it asked for, the status and the reason the gateway or the guard gave. With audit off (the default install) no request is recorded durably. Two kinds of refusal never reach Audit: a connection that is refused before any HTTP request (no PROXY protocol header, a wrong TLS name; see [the public front door](front-door.md#load-balancers-and-the-client-address)), and a request that never reaches the gateway. **Delivery is best effort:** records travel from the gateway to ClickHouse through a collector that drops records under memory pressure or when its queue is full (the alert `AmbitAuditLogsDropped` fires, see [Alerts](alerts.md)), so a missing record does not prove that nothing happened. The guard's own records (compression, injection, masking and withheld results) are best effort in the same way.
+**What Audit records, and what it does not.** With audit on, every request that reaches a gateway as an HTTP request is a record, refused ones too, with who made it (when the credential was valid), what it asked for, the status and the reason the gateway or the guard gave. With audit off (`evidence.enabled: false`) no request is recorded durably. Two kinds of refusal never reach Audit: a connection that is refused before any HTTP request (no PROXY protocol header, a wrong TLS name; see [the public front door](front-door.md#load-balancers-and-the-client-address)), and a request that never reaches the gateway. **Delivery is best effort:** records travel from the gateway to ClickHouse through a collector that drops records under memory pressure or when its queue is full (the alert `AmbitAuditLogsDropped` fires, see [Alerts](alerts.md)), so a missing record does not prove that nothing happened. The guard's own records (compression, injection, masking and withheld results) are best effort in the same way.
 
 ## Search
 

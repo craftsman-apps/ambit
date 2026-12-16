@@ -76,6 +76,20 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with the audit trail on by default (0.9.0)
+
+**The audit trail turns on with this upgrade unless you set it off.** From 0.9.0 the chart's default is `evidence.enabled: true`. An install that set `evidence.enabled: false` stays off. An install that never set it (every install made with the chart's defaults before 0.9.0) gets the audit trail at the upgrade: the chart starts ClickHouse and the OpenTelemetry Collector, and the gateway's access log goes to them.
+
+- **Memory.** ClickHouse has a memory limit of 2048Mi (before 0.9.0: 1536Mi, when you turned the audit trail on). Plan about 2 GiB more memory on the nodes (the collector adds a limit of 256Mi).
+- **Storage.** ClickHouse keeps its data on a volume of 10Gi (`evidence.clickhouse.storage`) made from the **default StorageClass** of the cluster. Without a default StorageClass the volume stays pending and ClickHouse does not start. `ambit upgrade` warns about it before it asks, and the preflight check R4 refuses the upgrade. 10Gi is a start: the sizing table in [Install](install.md#clickhouse-disk-size) shows what a year of records needs.
+- **`ambit upgrade` says it first.** When your stored values do not set `evidence.enabled` (and with `-f`, when your files do not set it), it prints a warning before the question, with the memory, the volume and the line to keep the audit trail off. A run with `--yes` prints the warning and goes on.
+- **To keep it off,** set `evidence.enabled` to `false`: add `evidence: {enabled: false}` to your values file, or write only that line into a new file and run `ambit upgrade --reuse-values -f <that file>` (with Helm: `helm upgrade ambit <chart> -n ambit-system --reuse-values --set evidence.enabled=false`). The setting is then stored in the release and stays at every later upgrade.
+- **An install that has the audit trail on already** and does not set `evidence.clickhouse.resources` gets the new memory limit (2048Mi, it was 1536Mi): the ClickHouse pod restarts once at the upgrade. Delivery of records is best effort, so a record made during the restart can be lost ([Audit](audit.md)). Set your own limit to keep it.
+- **An existing ClickHouse.** If your values set `evidence.clickhouse.external.host`, the upgrade turns the audit trail on against your ClickHouse: no memory or volume of the chart is used, and the database user needs the rights listed in `values.yaml`.
+- **After the upgrade,** the console's Audit page and `ambit check` (H6, P4) show the audit trail. The first records appear within a minute of the first call. To turn it off later, set `evidence.enabled: false` the same way; the ClickHouse volume stays until you delete it (`kubectl -n ambit-system delete pvc data-ambit-clickhouse-0`).
+
+`helm rollback` to the previous release works. The volume of ClickHouse is not deleted by a rollback.
+
 ## To the release where the controller writes the collector target of the access log (0.9.0)
 
 This only matters if you changed the ConfigMap `ambit-access-log-base` yourself. The chart writes it; `ambit-controller` writes the access-log policies from it. If you never edited it, nothing changes.

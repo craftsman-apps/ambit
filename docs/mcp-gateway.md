@@ -20,7 +20,7 @@ MCP is the Model Context Protocol, an open protocol with which an AI agent calls
 1. **Identify.** Every call carries a key or a token. The gateway turns it into a person or an agent, with an owner.
 2. **Allow.** Rules say which models, MCP servers and tools each person, group or agent may use. In Ambit, in the default enforcing mode, models and tools are denied until a rule allows them, and a new agent has an empty scope, which means no tool (audit-only mode serves every call and shows what the rules would refuse).
 3. **Guard.** The gateway can check the results that tools return. In Ambit this is off until you turn it on; it can mask personal data, refuse patterns you choose, and hide a tool whose definition changed until an admin approves it again.
-4. **Audit.** The gateway records each call it handles, refusals included, with who made it when the credential is valid. In Ambit, audit is off by default, and delivery of records is best effort: records can be dropped under load.
+4. **Audit.** The gateway records each call it handles, refusals included, with who made it when the credential is valid. In Ambit, audit is on by default, and delivery of records is best effort: records can be dropped under load.
 5. **Budget.** Limits per group and per person, in requests or in estimated dollars, so that cost does not appear first on next month's bill.
 6. **Stop.** A way to stop one agent, and to see when the stop took effect. In Ambit this is experimental: on a test cluster the stop was confirmed on every gateway after 8.3 seconds, and the documentation shows slower cases ([Stopping an agent](agents.md#stopping-an-agent)).
 
@@ -50,7 +50,7 @@ Ambit answers the 10 questions like this. Each answer has its condition, and eac
 | 3 | An admin chooses which tools of each server a group may call. See [Give an agent tools and apps](guides/mcp-apps.md). |
 | 4 | When the guard is on, Ambit keeps each tool's definition when it first sees it; a changed or new tool is hidden until an admin approves it again. For a server with per-person sign-in, an admin first picks a tool reader ([The tool reader](presets.md#the-tool-reader)). |
 | 5 | People connect their own app accounts. See [MCP servers and apps](presets.md). |
-| 6 | Every call that reaches a gateway, refusals included, once audit is on (it is off by default). Delivery is best effort. See [Audit](audit.md). |
+| 6 | Every call that reaches a gateway, refusals included, once audit is on (it is on by default). Delivery is best effort. See [Audit](audit.md). |
 | 7 | When budgets are on (`limits.enabled`), daily budgets per group and per person for model requests, in requests or estimated dollars; a request already in progress can take a dollar limit over its cap. See [Set spending limits](guides/spending-limits.md). |
 | 8 | Stop agent (experimental): Stopped shows only after every gateway confirmed, and a call already on its way can still be accepted until then; the calls accepted after the request are counted when audit is on. See [Agents](agents.md#stopping-an-agent). |
 | 9 | SCIM offboarding ends sessions and keys, revokes app grants where the provider has a revocation address, and the export lists the calls accepted afterwards (from the audit records, so audit must be on). See [Offboard someone who leaves](guides/someone-leaves.md). |

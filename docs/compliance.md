@@ -38,7 +38,7 @@ This page is not legal advice.
 | **Servers** page | Requests to add an MCP server: who asked, who decided, the decision and the image digest. A person cannot approve their own request. An admin can add a server directly, with no approval; that is recorded as `added`. | Console. The flow is described in [Ask for an MCP app and approve it](guides/request-an-app.md). The same steps are also audit records (above), which stay when a `ServerRequest` is deleted. |
 | **Helm values** | The settings that matter to an auditor: token issuers, TLS, `bootstrapAdmin.enabled`, `apiKeys.*`, `serviceAccounts.*`, `evidence.*`, `limits.*`, `protection.enabled`, `protection.compressionAudit.caller`. | `helm get values ambit -n ambit-system`, or your values file in Git. |
 
-The Audit and Usage pages and the ClickHouse records exist only with `evidence.enabled: true`. The default is `false`.
+The Audit and Usage pages and the ClickHouse records exist only with `evidence.enabled: true`. The default is `true` since 0.9.0 (it was `false` before); an install that sets `false` keeps them off.
 
 ### MCP app requests and approvals
 

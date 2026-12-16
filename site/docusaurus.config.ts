@@ -55,7 +55,7 @@ const config: Config = {
   themeConfig: {
     image: 'img/ambit-social.png',
     metadata: [
-      {name: 'description', content: 'Open-source MCP and LLM gateway for Kubernetes. Each agent gets an owner, allowed tools, an audit trail (off by default) and a kill switch (experimental).'},
+      {name: 'description', content: 'Open-source MCP and LLM gateway for Kubernetes. Each agent gets an owner, allowed tools, an audit trail (on by default) and a kill switch (experimental).'},
       {property: 'og:type', content: 'website'},
       {property: 'og:site_name', content: 'Ambit (ambitproject.dev)'},
     ],

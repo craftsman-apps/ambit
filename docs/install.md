@@ -16,6 +16,7 @@ Ambit is installed with two Helm charts. The charts and the console image are pu
 - Helm 3.
 - A public HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address must be reachable from the internet.
 - An identity provider that Dex can connect to (OIDC, SAML, LDAP, GitHub and others), or one that issues OIDC tokens.
+- A default StorageClass, and about 2 GiB of free memory for the audit trail ([The audit trail is on by default](#the-audit-trail-is-on-by-default)). Without them, set `evidence.enabled: false` or use your own ClickHouse.
 
 ## Install with the ambit CLI
 
@@ -153,6 +154,20 @@ Personal API keys work with both choices. They are on by default (`apiKeys.enabl
 ## Models and cloud identity
 
 Create a `Model` for each model, with its credentials in a Secret. For Amazon Bedrock and Google Vertex AI you can leave the credentials out and use the gateway's own cloud identity (IRSA or EKS Pod Identity for AWS, workload identity for Google). Set the role on the gateway's ServiceAccount with `gateway.serviceAccount.annotations`. See [Models and providers](providers.md).
+
+## The audit trail is on by default
+
+From 0.9.0 the chart's default is `evidence.enabled: true`. A new install records every call that reaches a gateway, refused calls included, and the console's Audit, Usage and Savings pages and the evidence exports work at once. This is what it needs:
+
+| What | Default | Notes |
+|---|---|---|
+| ClickHouse memory | limit **2048Mi**, request 512Mi (`evidence.clickhouse.resources`) | The limit of 1536Mi that the chart had before 0.9.0 made ClickHouse stop some queries of the Sessions page and the Audit page (measured: [Performance](performance.md)). Count about 2 GiB more memory on your nodes, with the collector (limit 256Mi). |
+| ClickHouse volume | **10Gi** (`evidence.clickhouse.storage`) of the **default StorageClass** | Without a default StorageClass the volume stays pending and ClickHouse does not start. `ambit install` and `ambit upgrade` check it (R4) and say so before they change anything. 10Gi is the start: [ClickHouse disk size](#clickhouse-disk-size) shows what your calls a day and your retention need. |
+| Retention | `evidence.retention: 8760h` (one year) | Set a shorter time if your rules ask for it. |
+
+**To keep the audit trail off**, set `evidence.enabled: false` in your values. Nothing of the above is installed then: no ClickHouse, no collector, no volume. No request is recorded durably, refused requests included; the Audit page, the Usage page and the evidence exports have nothing to show, and `ambit check` warns (H6) and `ambit check --production` fails (P4). Use your own ClickHouse instead of the chart's with `evidence.clickhouse.external.host` ([Your own ClickHouse and Valkey](#your-own-clickhouse-and-valkey)): then no memory or volume of the chart is used.
+
+`ambit init` writes `evidence.enabled` into your values file, `true` or `false`, from your answer. If you upgrade from a release before 0.9.0 and never set it, the upgrade turns the audit trail on: see [the upgrade note](upgrading.md#to-the-release-with-the-audit-trail-on-by-default-090).
 
 ## Send audit records to your monitoring
 
@@ -549,7 +564,7 @@ Helm refuses `audit` when `evidence.enabled` is `false`. Only a change of this v
 - `gateway.replicas` is 2 or more. With two replicas the chart also adds a PodDisruptionBudget. A rolling update starts one extra pod first, so the nodes need room for one more.
 - `bootstrapAdmin.enabled` is `false` after company sign-in works.
 - `console.url` and all hosts use HTTPS, and `gateway.tls` is set.
-- `evidence.enabled` is `true`, with a `retention` that fits your rules and a ClickHouse volume that fits the retention ([sizing table](#clickhouse-disk-size); `ambit check` H9 warns). Check that audit records reach ClickHouse. **The default is `false`, and then no request is recorded durably, refused requests included**: there is no Audit page, no usage history and no evidence export, and only pod logs remain (lost when a pod restarts). `ambit check` warns about it (H6), and `ambit check --production` fails (P4).
+- `evidence.enabled` is `true` (the default since 0.9.0), with a `retention` that fits your rules and a ClickHouse volume that fits the retention ([sizing table](#clickhouse-disk-size); `ambit check` H9 warns). Check that audit records reach ClickHouse. **With `false`, no request is recorded durably, refused requests included**: there is no Audit page, no usage history and no evidence export, and only pod logs remain (lost when a pod restarts). `ambit check` warns about it (H6), and `ambit check --production` fails (P4).
 - `limits.enabled` is `true`, and you decided `limits.failureMode`: `FailOpen` (the default) lets requests pass uncounted when the budget store is down; `FailClosed` refuses them.
 - Budget counters survive a restart only with an external Valkey that has persistence. The Valkey in the chart has none.
 - `protection.enabled` is `true` if you use MCP servers, for tool pinning and masking of personal data.

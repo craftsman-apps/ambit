@@ -783,6 +783,127 @@ def cmd_rollback(args):
         f.write("\n")
 
 
+
+# --------------------------------------------------------------------------------------------------------------------
+# Controller-owned fields (the access-log policy and the other objects the controller applies server-side).
+
+CONTROLLER_FIELD_MANAGER = "ambit-controller"
+CONTROLLER_SNAPSHOT_KINDS = (
+    "agentgatewaypolicies.agentgateway.dev",
+    "agentgatewaybackends.agentgateway.dev",
+    "agentgatewaymodels.agentgateway.dev",
+    "agentgatewayparameters.agentgateway.dev",
+    "gateways.gateway.networking.k8s.io",
+    "mcpservers.toolhive.stacklok.dev",
+    "networkpolicies",
+    "configmaps",
+)
+
+
+def managed_field_paths(fields, prefix=""):
+    out = []
+    if not isinstance(fields, dict):
+        return out
+    for k, v in fields.items():
+        if k == ".":
+            if isinstance(v, dict) and not v and prefix:
+                out.append(prefix)
+            continue
+        if k.startswith("f:"):
+            name = k[2:]
+            p = prefix + "." + name if prefix else name
+            sub = managed_field_paths(v, p) if isinstance(v, dict) else []
+            if sub:
+                out.extend(sub)
+            else:
+                out.append(p)
+        elif k.startswith("k:"):
+            if isinstance(v, dict):
+                sub = managed_field_paths(v, prefix + "[]")
+                out.extend(sub)
+    return out
+
+
+def controller_fields_snapshot(ns):
+    entries = []
+    for res in CONTROLLER_SNAPSHOT_KINDS:
+        p = subprocess.run(["kubectl", "-n", ns, "get", res, "--show-managed-fields", "-o", "json"], capture_output=True, text=True, timeout=30)
+        if p.returncode != 0 or not p.stdout.strip():
+            continue
+        try:
+            doc = json.loads(p.stdout)
+        except ValueError:
+            continue
+        for item in doc.get("items", []):
+            meta = item.get("metadata") or {}
+            kind = item.get("kind") or ""
+            name = meta.get("name", "")
+            for mf in meta.get("managedFields") or []:
+                manager = mf.get("manager", "")
+                if manager == CONTROLLER_FIELD_MANAGER:
+                    entries.append({
+                        "kind": kind,
+                        "name": name,
+                        "manager": manager,
+                        "subresource": mf.get("subResource") or "",
+                        "fields": sorted(set(managed_field_paths(mf.get("fieldsV1") or {}))),
+                    })
+    entries.sort(key=lambda e: (e["kind"], e["name"], e["manager"], e["subresource"]))
+    return {"snapshot": entries}
+
+
+def controller_fields_check(before, after):
+    def key(e):
+        return (e["kind"], e["name"], e["manager"], e["subresource"])
+
+    after_map = {}
+    for e in after.get("snapshot", []):
+        after_map[key(e)] = set(e.get("fields", []))
+    missing = []
+    objects = set()
+    recorded_fields = 0
+    before_entries = before.get("snapshot", [])
+    for e in before_entries:
+        objects.add((e["kind"], e["name"]))
+        recorded_fields += len(e.get("fields", []))
+        have = after_map.get(key(e))
+        label = "%s/%s" % (e["kind"], e["name"])
+        if e.get("subresource"):
+            label += " (%s)" % e["subresource"]
+        if have is None:
+            missing.append("%s: fields owned by %s are gone" % (label, e["manager"]))
+            continue
+        lost = sorted(set(e.get("fields", [])) - have)
+        if lost:
+            missing.append("%s: %d field path(s) no longer owned by %s: %s" % (label, len(lost), e["manager"], ", ".join(lost[:4])))
+    if not before_entries:
+        missing.append("no fields owned by %s were recorded" % CONTROLLER_FIELD_MANAGER)
+    return {
+        "restored": len(missing) == 0,
+        "recorded_objects": len(objects),
+        "recorded_fields": recorded_fields,
+        "missing": missing,
+    }
+
+
+def cmd_controller_fields(args):
+    snap = controller_fields_snapshot(args.ns)
+    with open(args.out, "w", encoding="utf-8") as f:
+        json.dump(snap, f, indent=2)
+        f.write("\n")
+
+
+def cmd_controller_fields_check(args):
+    with open(args.before, encoding="utf-8") as f:
+        before = json.load(f)
+    with open(args.after, encoding="utf-8") as f:
+        after = json.load(f)
+    res = controller_fields_check(before, after)
+    with open(args.out, "w", encoding="utf-8") as f:
+        json.dump(res, f, indent=2)
+        f.write("\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description="AP9 report writers and helpers")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -835,6 +956,17 @@ def main():
     pb.add_argument("--extra", default="")
     pb.add_argument("--out", required=True)
     pb.set_defaults(func=cmd_rollback)
+
+    pcf = sub.add_parser("controller-fields", help="snapshot the fields owned by the ambit-controller field manager")
+    pcf.add_argument("--ns", required=True)
+    pcf.add_argument("--out", required=True)
+    pcf.set_defaults(func=cmd_controller_fields)
+
+    pcc = sub.add_parser("controller-fields-check", help="check that the controller still owns the recorded fields")
+    pcc.add_argument("--before", required=True)
+    pcc.add_argument("--after", required=True)
+    pcc.add_argument("--out", required=True)
+    pcc.set_defaults(func=cmd_controller_fields_check)
 
     args = ap.parse_args()
     args.func(args)

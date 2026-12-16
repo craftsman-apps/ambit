@@ -189,6 +189,19 @@ def test_rollback_writer(tmp):
           and "phase after_rollback did not run" in d3["reason"], f"missing phases named: {d3['reason']}")
 
 
+def test_controller_fields(tmp):
+    out = os.path.join(tmp, "ctrl-ok.json")
+    run("controller-fields-check", "--before", f"{FIX}/controller-before.json", "--after", f"{FIX}/controller-after-ok.json", "--out", out)
+    d = load(out)
+    check(d["restored"] is True and d["recorded_objects"] == 3 and d["missing"] == [], f"controller fields restored: {d}")
+    out2 = os.path.join(tmp, "ctrl-missing.json")
+    run("controller-fields-check", "--before", f"{FIX}/controller-before.json", "--after", f"{FIX}/controller-after-missing.json", "--out", out2)
+    d2 = load(out2)
+    check(d2["restored"] is False and len(d2["missing"]) == 2
+          and any("ambit-mcp-access" in m for m in d2["missing"])
+          and any("field path" in m for m in d2["missing"]), f"controller fields missing reported: {d2}")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_stop_rule()
@@ -196,6 +209,7 @@ def main():
         test_pods_aggregate(tmp)
         test_restarts_writer(tmp)
         test_rollback_writer(tmp)
+        test_controller_fields(tmp)
     if fails:
         print(f"FAIL ap9_report_test: {fails} of {checks} checks failed")
         sys.exit(1)

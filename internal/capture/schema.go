@@ -86,7 +86,8 @@ func AuditDDL(retentionDays int) string {
   rows_after UInt64,
   downloads UInt32,
   reason String,
-  detail String
+  detail String,
+  erase_id String
 ) ENGINE = MergeTree
 ORDER BY (`+"`window`"+`, time)
 TTL toDateTime(time) + INTERVAL %d DAY`, retentionDays)

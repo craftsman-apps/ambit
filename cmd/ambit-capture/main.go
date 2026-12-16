@@ -71,7 +71,8 @@ func run() error {
 		return err
 	}
 	keys := &capture.ConfigMapKeys{Client: kube, Namespace: ns}
-	windows := capture.KubeWindows{Client: mgr.GetClient(), Namespace: ns}
+	state := &capture.ConfigMapState{Client: kube, Namespace: ns}
+	windows := capture.KubeWindows{Client: mgr.GetClient(), Namespace: ns, State: state}
 
 	var masker guard.Masker = guard.Builtin{}
 	if a := os.Getenv("AMBIT_PRESIDIO_ANALYZER_URL"); a != "" {
@@ -122,6 +123,8 @@ func run() error {
 	}
 	keys.Load(ctx) // before the first span and before the readiness probe answers
 	go keys.Run(ctx, 5*time.Second)
+	state.Load(ctx)
+	go state.Run(ctx, capture.StateEvery)
 	srv.Start(ctx)
 	g := srv.GRPC(creds)
 	go func() { <-ctx.Done(); g.GracefulStop() }()

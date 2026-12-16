@@ -30,7 +30,7 @@ export const STOPPED = win({ name: "cw-4402", state: "Stopped", stateWhy: "Stopp
 // state text it writes.
 export const NOT_APPLIED_WHY = "The window is not in the gateway's filter: 12 windows are active and the filter can hold 10.";
 export const NOT_APPLIED = win({ name: "cw-4420", scope: { models: ["gpt-mini"] }, scopeKind: "models", capturing: false, notCapturingWhy: NOT_APPLIED_WHY,
-  stateWhy: `Not capturing: ${NOT_APPLIED_WHY} No content is stored until the window is in the gateway's filter.`, reason: "Case 4420: model review", calls: 0, bytes: 0, people: 0, views: 0, downloads: 0 });
+  stateWhy: `Not capturing: ${NOT_APPLIED_WHY} This window stores no content until it is in the gateway's filter.`, reason: "Case 4420: model review", calls: 0, bytes: 0, people: 0, views: 0, downloads: 0 });
 export const APPLIED = win({ name: "cw-4411", capturing: true });
 
 export type CaptureMock = {

@@ -443,6 +443,9 @@ func (r *Reconciler) runSteps(ctx context.Context, steps []step, changing bool, 
 		}
 	} else {
 		r.applyOffboarding(ctx) // audit-only mode writes the access log first: its failure must not hold this back
+		// A pass that is not a change of the rules can still change which Models share a wire name (an edited spec.model): the narrower capture filter is
+		// written before the step that writes the Models to the gateway, as urgent() does in a change (#928).
+		r.captureSync(ctx)
 	}
 	for _, s := range steps {
 		var seen nackSeen

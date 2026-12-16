@@ -84,9 +84,9 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 		{"cw-ana", "keys-destroyed", day.Add(3 * time.Hour), uint64(0), uint64(0)},
 	}
 	ch.erasures = [][]driver.Value{
-		{day.Add(4 * time.Hour), "erase-started", "admin@example.com", "00112233445566778899aabbccddeeff", "=CASE-7", uint64(0), uint64(0), ""},
-		{day.Add(5 * time.Hour), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "=CASE-7", uint64(7), uint64(0), ResumedDetail},
-		{day.Add(6 * time.Hour), "erased", "admin@example.com", "00000000000000000000000000000000", "case-8", uint64(0), uint64(0), ""}, // before any capture: no hash
+		{day.Add(4 * time.Hour), "erase-started", "admin@example.com", "00112233445566778899aabbccddeeff", "=CASE-7", uint64(0), uint64(0), "", "e1f2"},
+		{day.Add(5 * time.Hour), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "=CASE-7", uint64(7), uint64(0), ResumedDetail, "e1f2"},
+		{day.Add(6 * time.Hour), "erased", "admin@example.com", "00000000000000000000000000000000", "case-8", uint64(0), uint64(0), "", ""}, // before any capture: no hash, and a record of an older console: no erase ID
 	}
 
 	ch.windowStats = [][]driver.Value{{"cw-ana", uint64(3), uint64(1)}, {"cw-old", uint64(0), uint64(0)}}
@@ -170,6 +170,10 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 	er := files["capture-erasures.csv"]
 	if len(er) != 4 || er[1][1] != "erase-started" || er[2][1] != "erased" || er[2][3] != "00112233445566778899aabbccddeeff" || er[2][5] != "7" || er[2][7] != ResumedDetail || er[1][7] != "" || !strings.HasPrefix(er[2][4], "'=") || er[3][3] != "" {
 		t.Errorf("erasures %v", er)
+	}
+	// The erase ID is the new last column (the older columns keep their place): the erased record names the erase-started record it ends.
+	if len(er[0]) != 9 || er[0][8] != "erase_id" || er[1][8] != "e1f2" || er[2][8] != "e1f2" || er[3][8] != "" {
+		t.Errorf("erase_id column %v", er)
 	}
 	// Never content: no file has a text that a window could have kept, and the erasure has no email (only the hash).
 	if emails := regexp.MustCompile(`[\w.+-]+@[\w.-]+`).FindAllString(string(raw["capture-erasures.csv"]), -1); len(emails) != 3 || slices.ContainsFunc(emails, func(e string) bool { return e != "admin@example.com" }) {
@@ -273,7 +277,7 @@ func TestAuditExportCaptureRowsCountTowardTheLimit(t *testing.T) {
 	ch.count = 998 // calls.csv and the other files
 	e := newEvidenceFixture(t, ch)
 	ch.captureTables = 1
-	ch.erasures = [][]driver.Value{{time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "c-1", uint64(1), uint64(0), ""}}
+	ch.erasures = [][]driver.Value{{time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "c-1", uint64(1), uint64(0), "", ""}}
 	day := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
 	if err := e.kube.Create(t.Context(), captureWindow("cw-a", v1.CaptureScope{People: []string{"a@b.co"}}, day, "case", "admin@example.com", v1.CaptureEnded, 1)); err != nil {
 		t.Fatal(err)
@@ -402,7 +406,7 @@ func TestCaptureProofsSurviveALostOtelLogsCopy(t *testing.T) {
 		ch.proofs = append(ch.proofs, []driver.Value{p.Window, p.Action, p.Time, p.RowsBefore, p.RowsAfter})
 	}
 	for _, p := range es.proofs {
-		ch.erasures = append(ch.erasures, []driver.Value{p.Time, p.Action, p.Actor, p.SubjectHash, p.Reason, p.RowsBefore, p.RowsAfter, p.Detail})
+		ch.erasures = append(ch.erasures, []driver.Value{p.Time, p.Action, p.Actor, p.SubjectHash, p.Reason, p.RowsBefore, p.RowsAfter, p.Detail, p.EraseID})
 	}
 	day := func(d time.Time) string { return d.Format("2006-01-02") }
 	files, _, _ := auditZip(t, e, "from="+day(cwNow.AddDate(0, 0, -10))+"&to="+day(cwNow.AddDate(0, 0, 10)))
@@ -447,5 +451,24 @@ func TestNoConsoleQueryReadsTheCaptureProofCopies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// An audit table of an older release has no erase_id column yet (the console adds it a few seconds after its start): the export is still made, and the
+// erase_id of every row is empty.
+func TestAuditExportReadsAnOlderTableWithoutTheEraseIDColumn(t *testing.T) {
+	ch := goodCH(0)
+	e := newEvidenceFixture(t, ch)
+	ch.captureTables = 1
+	ch.noEraseID = true
+	day := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	ch.erasures = [][]driver.Value{
+		{day, "erase-started", "admin@example.com", "00112233445566778899aabbccddeeff", "c-1", uint64(0), uint64(0), "", "e1f2"},
+		{day.Add(time.Hour), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "c-1", uint64(3), uint64(0), "", "e1f2"},
+	}
+	files, _, _ := auditZip(t, e, "from=2026-10-01&to=2026-10-04")
+	er := files["capture-erasures.csv"]
+	if len(er) != 3 || len(er[0]) != 9 || er[0][8] != "erase_id" || er[1][8] != "" || er[2][8] != "" || er[2][5] != "3" {
+		t.Fatalf("erasures %v", er)
 	}
 }

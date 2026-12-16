@@ -322,6 +322,7 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 	}
 	a.warnServerNames(ctx, p, c, h)
 	a.warnAuditOn(ctx, p, c, h, app, vals)
+	warnGatewayNamespaces(p, ns, vals)
 	if f.dryRun {
 		p.Line("%s (dry run)", target)
 	} else if err := kube.Confirm(p, a.stdin(), a.stdinTTY(), a.g.yes, []string{target}, "Upgrade?"); err != nil {
@@ -442,6 +443,36 @@ func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, 
 			p.Line("  The ClickHouse volume would stay pending: mark a StorageClass as default, or keep the audit trail off.")
 		}
 	}
+}
+
+// warnGatewayNamespaces says, before the question, that the chart of 0.9.0 refuses these values: agentgateway.rbac.gatewayNamespaces
+// is an empty list or null (the agentgateway controller could then write in every namespace), with the agentgateway RBAC and its
+// service account on, and agentgateway.rbac.allowAllGatewayNamespaces is not true. A key that the values do not set is not the
+// case: the new chart's own list ([ambit-system]) applies first, and -n fills it for another namespace. A plain
+// `helm upgrade --reuse-values` is different: it keeps the old computed values, which have no list (docs/upgrading.md).
+// It is the same test as the chart's (ambit.agentgateway.writesEverywhere in _agentgateway.tpl): the subchart reads rbac.create and
+// serviceAccount.create as truth values, so only false, 0 or an empty value turns them off (the text "false" does not); null counts as on.
+func warnGatewayNamespaces(p *out.Printer, ns string, vals map[string]any) {
+	const list = "agentgateway.rbac.gatewayNamespaces"
+	if !hasPath(vals, list) {
+		return
+	}
+	if l, _ := lookup(vals, list).([]any); len(l) > 0 {
+		return
+	}
+	// The subchart's defaults are true; a value that is present is read as a truth value. A null is counted as on here: with
+	// --reuse-values it removes a value that an earlier release stored, and then the subchart's default (true) applies; a warning
+	// that turns out to be too much costs less than an upgrade that fails after the CRDs are applied.
+	on := func(path string) bool { return !hasPath(vals, path) || lookup(vals, path) == nil || checks.Truthy(lookup(vals, path)) }
+	if !on("agentgateway.rbac.create") || !on("agentgateway.serviceAccount.create") {
+		return
+	}
+	if b, _ := lookup(vals, "agentgateway.rbac.allowAllGatewayNamespaces").(bool); b {
+		return
+	}
+	p.Line("%s The chart refuses your values: %s is empty, so the agentgateway controller could write in every namespace.", p.Mark("warn"), list)
+	p.Line("  Set it to the namespaces of your gateways (it must include %s): `agentgateway: {rbac: {gatewayNamespaces: [%s]}}` in your values file,", ns, ns)
+	p.Line("  or, only if every namespace is what you want, `agentgateway: {rbac: {allowAllGatewayNamespaces: true}}`. docs/upgrading.md has the steps.")
 }
 
 // hasPath reports whether the values hold the key at the dotted path, also with a null value.

@@ -115,9 +115,13 @@ spec:
             - { name: SERVE_PUBLIC_HOST, value: "127.0.0.1" }
             - { name: SERVE_PUBLIC_PORT, value: "4443" }
           # Both APIs listen on the pod's loopback address (public 127.0.0.1:4443, admin 127.0.0.1:4446): from outside the pod they are
-          # reached through hydra-public and hydra-admin (below). No probe here: the kubelet reaches the pod's own address only. The
-          # pod's readiness is hydra-public (Hydra's /health/ready, which includes the database) and hydra-keys; a Hydra process that
-          # stops is restarted by the kubelet.
+          # reached through hydra-public and hydra-admin (below). The kubelet reaches the pod's own address only, so the probes use the
+          # front's port 4444, which passes /health/alive to Hydra. The pod's readiness is hydra-public (Hydra's /health/ready, which
+          # includes the database) and hydra-keys. A Hydra process that exits is restarted by the kubelet; one that hangs fails the
+          # liveness probe (6 failed probes, 10 s apart, each with a 3 s timeout) and is restarted too. The startup probe gives a slow
+          # start up to 2 minutes (60 probes, 2 s apart) before the liveness probe begins.
+          startupProbe: { httpGet: { path: /health/alive, port: 4444 }, periodSeconds: 2, timeoutSeconds: 3, failureThreshold: 60 }
+          livenessProbe: { httpGet: { path: /health/alive, port: 4444 }, periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 6 }
           # Removed from the Services at deletion; this wait lets the gateways see that before SIGTERM.
           lifecycle: { preStop: { sleep: { seconds: 5 } } }
           volumeMounts: [{ name: config, mountPath: /etc/hydra, readOnly: true }, { name: ca, mountPath: /ca, readOnly: true }, { name: tmp, mountPath: /tmp }]
@@ -221,7 +225,7 @@ spec:
   ingress:
     - from:
         - podSelector: { matchLabels: { gateway.networking.k8s.io/gateway-name: ambit-public } }
-        - podSelector: { matchLabels: { app.kubernetes.io/name: agentgateway } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: {{ include "ambit.agentgateway.name" . | quote }} } }
         # ambit-auth's authorize front passes /oauth2/auth to Hydra's public port (it checks the request first).
         - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-auth } }
         # The console reads the public key list for the status of the signing keys (public keys only).

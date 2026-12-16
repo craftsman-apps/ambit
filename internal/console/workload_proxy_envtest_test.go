@@ -114,6 +114,7 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		msgSuffix = "may not make Services for a server whose name ends in -proxy or -headless"
 		msgSecret = "may take only the Secret keys that its MCPServer names"
 		msgOwn    = "may not use a Secret that Ambit uses itself"
+		msgPlugin = "may not have a volume of a type that hands a Secret to a node plugin"
 	)
 	refused := func(err error, msg string) bool { return err != nil && strings.Contains(err.Error(), msg) }
 	sts := func(ns, name, account string, volumes ...corev1.Volume) *appsv1.StatefulSet {
@@ -400,8 +401,29 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 			p.Volumes = []corev1.Volume{volume("n", corev1.VolumeSource{NFS: &corev1.NFSVolumeSource{Server: "nfs.example.com", Path: "/"}})}
 		}),
 	} {
-		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgSecret) {
+		want := msgSecret
+		if what == "a CSI volume" { // policy 5 and policy 6 both refuse it; the API server reports the first
+			want = msgPlugin
+		}
+		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, want) {
 			t.Errorf("%s must be refused, got %v", what, err)
+		}
+	}
+	// Volume types that hand a Secret to a node plugin (#918): refused whatever the Secret's name, also without an MCPServer.
+	for what, src := range map[string]corev1.VolumeSource{
+		"csi":        {CSI: &corev1.CSIVolumeSource{Driver: "x.example.com"}},
+		"flexVolume": {FlexVolume: &corev1.FlexVolumeSource{Driver: "x.example.com/flex"}},
+		"cephfs":     {CephFS: &corev1.CephFSVolumeSource{Monitors: []string{"m.example.com"}}},
+		"rbd":        {RBD: &corev1.RBDVolumeSource{CephMonitors: []string{"m.example.com"}, RBDImage: "i"}},
+		"iscsi":      {ISCSI: &corev1.ISCSIVolumeSource{TargetPortal: "t.example.com", IQN: "iqn.2026-12.example.com:t", Lun: 0}},
+		"azureFile":  {AzureFile: &corev1.AzureFileVolumeSource{SecretName: "any", ShareName: "s"}},
+		"cinder":     {Cinder: &corev1.CinderVolumeSource{VolumeID: "v"}},
+		"scaleIO":    {ScaleIO: &corev1.ScaleIOVolumeSource{Gateway: "g.example.com", System: "s", SecretRef: &corev1.LocalObjectReference{Name: "any"}, VolumeName: "v"}},
+		"storageos":  {StorageOS: &corev1.StorageOSVolumeSource{VolumeName: "v", SecretRef: &corev1.LocalObjectReference{Name: "any"}}},
+	} {
+		x := secretCase(func(p *corev1.PodSpec) { p.Volumes = []corev1.Volume{volume("v", src)} })
+		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgPlugin) {
+			t.Errorf("a %s volume must be refused with %q, got %v", what, msgPlugin, err)
 		}
 	}
 	// A Secret that Ambit uses itself: refused by policy 5 also when the MCPServer does not exist yet (policy 6 allows a missing

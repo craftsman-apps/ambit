@@ -404,7 +404,7 @@ evidence:
     maxRows: 5000000  # an export with more rows is refused (413): split the period
     maxDays: 366      # the longest period of one export
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3.36.6@sha256:5b10577fc3382ee6b26c4916a1d915d90543ade66e85fc29e3a78c4ce08daeb3
+    image: clickhouse/clickhouse-server:26.3.77.6@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf
     # One call takes about 256 bytes on disk for `retention` (measured: docs/performance.md). 10Gi fits one year only up to about
     # 75,000 calls a day with 1.5x headroom (1,000,000 calls a day needs about 130Gi). Sizing table: docs/install.md, "ClickHouse disk size";
     # `ambit check` (H9) warns when the volume will fill before the retention ends.
@@ -585,9 +585,9 @@ limits:
   # cost control, so an outage should not stop all LLM traffic); FailClosed refuses them.
   failureMode: FailOpen
   ratelimit:
-    image: envoyproxy/ratelimit:63c7e9cc@sha256:f10186a0c94f339326015a955bf1ad5f694addef220b86d0f84e330fcc0f4939
+    image: envoyproxy/ratelimit:1a27121a@sha256:2eaa3f1e1d01f22352fc058624a6e98637f708e8bd6d53d6ef74a857afe8d6c2
   valkey:
-    image: valkey/valkey:9.1.5@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
+    image: valkey/valkey:9.1.5-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee
     # The memory the bundled Valkey may use (below its container limit of 128Mi, so that it is never stopped for memory) and what it does
     # when it is full. volatile-ttl removes the keys that expire soonest: OAuth sign-in tickets (11 minutes) and minute rate-limit
     # counters go before the day budget counters, and the gateways keep working. noeviction keeps every key and refuses new writes,
@@ -654,7 +654,7 @@ containerDefaults:
 dex:
   image:
     repository: ghcr.io/dexidp/dex
-    tag: v2.45.1
+    tag: v2.46.1-distroless@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002
   # Environment variables for secrets referenced as $NAME in sso.connectors (from Secrets, never literal values).
   envVars: []
   resources:

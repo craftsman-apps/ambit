@@ -60,7 +60,7 @@ Checked on 2026-12-16 with `helm template` (Helm 4.3.0): the chart of v0.8.2 wit
 | Image | `--reuse-values` | `--reset-then-reuse-values` |
 |---|---|---|
 | ToolHive operator, proxy runner and vmcp (the `toolhive-operator` subchart) | stay at 0.79.1 | 0.80.0 |
-| Dex (`dex.image.tag` in Ambit's `values.yaml`) | the tag of the old release (the same tag in v0.8.2 and 0.9.0) | the new chart's tag |
+| Dex (`dex.image.tag` in Ambit's `values.yaml`) | the tag of the old release (`v2.45.1` in v0.8.2; 0.9.0 has `v2.46.1-distroless`) | the new chart's tag |
 | Ambit console (`console.image.tag` is empty, the chart's version is used) | the new chart's version | the new chart's version |
 | agentgateway controller (subchart) | the same, v1.8.1 in both charts: no difference in this upgrade | the same |
 
@@ -95,6 +95,19 @@ Without `--reuse-values`, `-f` replaces all values: your other settings would go
 the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
+
+## To the release with newer Dex, rate limit, ClickHouse and Valkey images (0.9.0)
+
+This release moves four bundled images to their newest builds, each pinned by its digest (`tag@sha256:...`): Dex v2.45.1 → v2.46.1 (the distroless build), the rate limit service (`envoyproxy/ratelimit`) to the build `1a27121a`, ClickHouse 26.3.36.6 → 26.3.77.6 and Valkey 9.1.5 → 9.1.5-alpine. These builds contain upstream security fixes. No value changes; the chart templates and the roles are the same. The pods of the four restart once.
+
+- **Dex v2.46.1.** Sign-in keeps its settings (the local password, and the connectors in `sso.connectors`). At its first start, Dex v2.46 creates two more custom resource definitions, `authsessions.dex.coreos.com` and `useridentities.dex.coreos.com`, with the rights that the chart already gives it. They stay after a `helm rollback`. The distroless image has no shell: `kubectl exec deploy/ambit-dex -- sh` no longer works. Read the logs (`kubectl -n ambit-system logs deploy/ambit-dex`), or attach a debug container (`kubectl debug`). The user (1001) and the start-up are the same.
+- **The rate limit service.** The pod restarts; the budget counts stay in Valkey.
+- **Valkey.** The Alpine build has the same user (999). The bundled Valkey keeps nothing on disk, so the restart loses the budget counts of the current minute and the current day, once, and an OAuth sign-in that is in progress must start again. With your own Valkey (`limits.valkey.external`), nothing changes.
+- **ClickHouse.** A newer patch release of the 26.3 line. The pod restarts once, so a record made during the restart can be lost ([Audit](audit.md)). With your own ClickHouse (`evidence.clickhouse.external.host`), nothing changes.
+
+If you copy the images to your own registry, copy these digests. With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the image values of the old release, so the four images would stay on the old builds.
+
+`helm rollback` to the previous release works. It restarts the same four pods again.
 
 ## To the release with the audit trail on by default (0.9.0)
 

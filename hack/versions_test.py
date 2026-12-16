@@ -21,6 +21,9 @@ sys.path.insert(0, str(HERE))
 import versions as v  # noqa: E402
 
 FIXTURES = HERE / "testdata" / "versions"
+# A fixed copy of the repository files that the script reads (values.yaml, Chart.yaml, Makefile, go.mod, Dockerfile),
+# so no test depends on the live pins or line numbers. LIVE_ROOT_SHAPE_TEST below reads the real ones.
+FIXED_ROOT = FIXTURES / "repo"
 
 
 def load(name: str):
@@ -101,9 +104,9 @@ def valkey_sources() -> FixtureSources:
 TODAY = datetime.date(2026, 12, 16)
 
 
-def detected_values_image_lines() -> set[int]:
+def detected_values_image_lines(root: Path = FIXED_ROOT) -> set[int]:
     """Independent scan of values.yaml: every pinned image line, both forms."""
-    lines = (ROOT / "charts/ambit/values.yaml").read_text().splitlines()
+    lines = (root / "charts/ambit/values.yaml").read_text().splitlines()
     found: set[int] = set()
     image_block_indent: int | None = None
     for i, raw in enumerate(lines, 1):
@@ -130,7 +133,7 @@ def detected_values_image_lines() -> set[int]:
 
 class ParsingTests(unittest.TestCase):
     def test_image_forms_and_every_image_line(self):
-        parts = v.value_images((ROOT / "charts/ambit/values.yaml").read_text(), "charts/ambit/values.yaml", "0.0.1")
+        parts = v.value_images((FIXED_ROOT / "charts/ambit/values.yaml").read_text(), "charts/ambit/values.yaml", "0.0.1")
         self.assertEqual(len(parts), 7)
         by_id = {p.id: p for p in parts}
         self.assertEqual(by_id["image:docker.io/oryd/hydra"].pinned, "v26.2.0")
@@ -139,7 +142,7 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(by_id["image:docker.io/otel/opentelemetry-collector-contrib"].pinned_version.display(), "0.167.0")
         self.assertEqual(by_id["image:docker.io/valkey/valkey"].pinned, "9.1.5")
         self.assertEqual(by_id["image:ghcr.io/dexidp/dex"].pinned, "v2.45.1")
-        self.assertEqual(by_id["image:ghcr.io/dexidp/dex"].source, "charts/ambit/values.yaml:656")
+        self.assertEqual(by_id["image:ghcr.io/dexidp/dex"].source, "charts/ambit/values.yaml:652")
         self.assertEqual(by_id["image:ghcr.io/craftsman-apps/ambit-console"].pinned, "0.0.1")
         self.assertEqual(by_id["image:ghcr.io/craftsman-apps/ambit-console"].source, "charts/ambit/values.yaml:44")
         ratelimit = by_id["image:docker.io/envoyproxy/ratelimit"]
@@ -169,7 +172,7 @@ class ParsingTests(unittest.TestCase):
         })
 
     def test_discover_parts_covers_all_sources(self):
-        parts = v.discover_parts(ROOT, chart_files=CHART_FILES)
+        parts = v.discover_parts(FIXED_ROOT, chart_files=CHART_FILES)
         ids = {p.id: p for p in parts}
         self.assertIn("chart:agentgateway", ids)
         self.assertIn("chart:toolhive-operator", ids)
@@ -233,7 +236,7 @@ class SelectionTests(unittest.TestCase):
 
 class AdvisoryTests(unittest.TestCase):
     def test_fixed_after_pin_has_day0_and_days(self):
-        parts = {p.id: p for p in v.discover_parts(ROOT, chart_files=CHART_FILES)}
+        parts = {p.id: p for p in v.discover_parts(FIXED_ROOT, chart_files=CHART_FILES)}
         part = v.enrich_part(parts["chart:toolhive-operator"], toolhive_sources(), TODAY)
         ids = {a["id"]: a for a in part.advisories}
         self.assertEqual(len(ids), 10)
@@ -272,7 +275,7 @@ class AdvisoryTests(unittest.TestCase):
         self.assertIn("waiting on upstream since 2026-12-08", md)
 
     def test_published_before_pin_is_not_a_fix_since_pin(self):
-        parts = {p.id: p for p in v.discover_parts(ROOT, chart_files=CHART_FILES)}
+        parts = {p.id: p for p in v.discover_parts(FIXED_ROOT, chart_files=CHART_FILES)}
         part = v.enrich_part(parts["image:docker.io/valkey/valkey"], valkey_sources(), TODAY)
         self.assertEqual(part.pinned_date, "2026-12-09")
         # The 2026-12-08 advisories predate the 9.1.5 release and list no fixed version;
@@ -290,7 +293,7 @@ class AdvisoryTests(unittest.TestCase):
             releases={"ory/hydra": load("hydra_releases.json")},
             advisories={"ory/hydra": load("hydra_advisories.json")},
         )
-        parts = {p.id: p for p in v.discover_parts(ROOT, chart_files=CHART_FILES)}
+        parts = {p.id: p for p in v.discover_parts(FIXED_ROOT, chart_files=CHART_FILES)}
         part = v.enrich_part(parts["image:docker.io/oryd/hydra"], sources, TODAY)
         self.assertEqual(part.advisories, [])
         self.assertEqual(part.same_line["version"], "26.2.0")
@@ -331,7 +334,7 @@ class AdvisoryTests(unittest.TestCase):
 
 class OutputTests(unittest.TestCase):
     def test_non_version_tag_and_markdown(self):
-        parts = {p.id: p for p in v.discover_parts(ROOT, chart_files=CHART_FILES)}
+        parts = {p.id: p for p in v.discover_parts(FIXED_ROOT, chart_files=CHART_FILES)}
         sources = FixtureSources(tags={("envoyproxy/ratelimit", "63c7e9cc"): load("ratelimit_tag.json")})
         part = v.enrich_part(parts["image:docker.io/envoyproxy/ratelimit"], sources, TODAY)
         self.assertTrue(part.not_version_tag)
@@ -346,7 +349,7 @@ class OutputTests(unittest.TestCase):
         self.assertNotIn("does not apply", md.lower())
 
     def test_json_fields_are_stable_and_documented(self):
-        parts = {p.id: p for p in v.discover_parts(ROOT, chart_files=CHART_FILES)}
+        parts = {p.id: p for p in v.discover_parts(FIXED_ROOT, chart_files=CHART_FILES)}
         chart = v.enrich_part(parts["chart:toolhive-operator"], toolhive_sources(), TODAY)
         ratelimit = parts["image:docker.io/envoyproxy/ratelimit"]
         v.enrich_part(ratelimit, FixtureSources(tags={("envoyproxy/ratelimit", "63c7e9cc"): load("ratelimit_tag.json")}), TODAY)
@@ -369,6 +372,37 @@ class OutputTests(unittest.TestCase):
         self.assertIn(adv["severity"], ("critical", "high", "medium", "low", "unknown"))
         self.assertTrue(data["parts"][1]["not_version_tag"])
         self.assertEqual(data["parts"][1]["source"], "charts/ambit/values.yaml:588")
+
+
+class LiveRepositoryTests(unittest.TestCase):
+    def test_live_discovery_shape(self):
+        # Reads the real files and checks only the shape: no pinned version or line number is written here.
+        parts = v.discover_parts(ROOT, chart_files=CHART_FILES)
+        kinds = {p.kind for p in parts}
+        self.assertTrue({"image", "chart", "crds", "toolchain", "base-image"} <= kinds, kinds)
+        for dep in ("agentgateway", "toolhive-operator"):
+            self.assertIn(f"chart:{dep}", {p.id for p in parts})
+        ids = {p.id for p in parts}
+        for crd in ("crds:gateway-api", "crds:agentgateway", "crds:toolhive"):
+            self.assertIn(crd, ids)
+        # No pinned image line of the live values.yaml is dropped.
+        live = v.value_images((ROOT / "charts/ambit/values.yaml").read_text(), "charts/ambit/values.yaml", "0.0.1")
+        self.assertEqual({int(p.source.rsplit(":", 1)[1]) for p in live}, detected_values_image_lines(ROOT))
+        # Every part that points to a line of a repository file points to a line that holds its pinned value.
+        checked = 0
+        for p in parts:
+            path, sep, line = p.source.rpartition(":")
+            if not sep or not line.isdigit() or not (ROOT / path).is_file():
+                continue
+            lines = (ROOT / path).read_text().splitlines()
+            self.assertLessEqual(int(line), len(lines), p.source)
+            # The line holds the pinned value, or the name of the part: the console image has no tag in values.yaml
+            # (its tag is the chart's appVersion), and a chart dependency points to its `name:` line.
+            text_at = lines[int(line) - 1]
+            names = [p.pinned, p.repository or "", p.id.split(":")[-1]]
+            self.assertTrue(any(n and n in text_at for n in names), f"{p.id}: {p.source}")
+            checked += 1
+        self.assertGreaterEqual(checked, 10)
 
 
 if __name__ == "__main__":

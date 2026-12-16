@@ -101,6 +101,17 @@ This only matters if you use the OTLP export (`evidence.export.otlp.enabled`). W
 - **The export cuts a string to 256 bytes, and removes a list over 8192 characters.** The values that Ambit sends are shorter, so you should see no change. A number that is not finite (NaN, infinity) is removed from the copy, and counted in `ambit_export_nonfinite_records_total` (port 8889 of the collector; the PodMonitor `ambit-otel-collector` scrapes it with `alerts.enabled`). Before, such a record made the export drop its whole batch without a count.
 - **New alerts** (with `alerts.enabled`): `AmbitAuditCollectorDown` (critical: the collector has no available pod for 2 minutes) and `AmbitAuditExportFailing` (warning: the export could not deliver records; ClickHouse has them). `AmbitAuditLogsDropped` now counts only what is lost for the audit trail (ClickHouse and the receiver of the collector), and it reads the metric names that the collector writes: before, it matched no real series and could never fire. If you had a rule of your own on these names, check it ([Alerts](alerts.md)).
 
+## To the release with ToolHive 0.80.0 (0.9.0)
+
+This release updates ToolHive (the operator and the proxy runner images) from 0.79.1 to 0.80.0. The chart templates and the roles are the same; the CRDs change only in descriptions. If you apply the CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first. `ambit upgrade` does it.
+
+- **The proxy of every image MCP server restarts once.** An open MCP session to a ToolHive-hosted server ends; the client has to start a new one.
+- **A request with ambiguous member names is refused.** The proxy answers HTTP 400 with the JSON-RPC error `-32600` when a JSON object holds a member name that ToolHive would read in two ways: a name that ToolHive reads as another name once letter case, `_` and `-` are ignored, a name with U+0000, or two names in one object that differ only in the letters `İ`, `ı` and `i`. Normal requests are not affected.
+
+With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the ToolHive image tags of the old release, so the operator and the proxies would stay on 0.79.1.
+
+`helm rollback` to the previous release works.
+
 ## To the release where the chart refuses an empty gatewayNamespaces (0.9.0)
 
 Read this if you use `helm upgrade --reuse-values` (plain Helm, not `ambit upgrade`) from a release before 0.8.0, or if your values set `agentgateway.rbac.gatewayNamespaces` to an empty list.

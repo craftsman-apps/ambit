@@ -87,6 +87,8 @@ chart name) to the CLI's version and keeps the values stored in the release: you
 command. It shows the target and asks first. A team can mix ambit upgrade and helm upgrade freely.
 -f replaces all values with the files; -f with --reuse-values puts the files on top of the stored values, so one value
 changes and the rest stays. --local is the cluster that ambit local up made.
+When your values do not set evidence.enabled and the release runs without the audit trail, it says before the question that the
+upgrade turns the audit trail on (the default since 0.9.0), what it needs, and how to keep it off.
 Exit code 3: Ambit is upgraded and healthy, but the production checklist has failures.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error { return a.upgrade(cmd.Context(), f) }),

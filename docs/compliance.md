@@ -309,6 +309,14 @@ Image labels give the source repository, licence (Apache-2.0), version and commi
 
 **Not yet shipped:** the Helm charts are published to the registry without an SBOM or signature. Third-party images that the chart installs (agentgateway, ToolHive, Dex, ClickHouse and others) come from their own projects, with their own release practices.
 
+## How fast we follow upstream security fixes
+
+Ambit publishes a versions table for every part it ships (images, chart dependencies, CRDs, the Go toolchain and base images): the pinned version, the newest upstream release on the same line and the security fixes since the pin. The daily version report is kept in the GitHub issue "Versions table and upstream security fixes".
+
+When upstream publishes a security fix that applies to Ambit, we ship it in a patch release within 7 days for a High or Critical fix and within 30 days for a Medium fix. A Low fix, or one that does not apply to Ambit, goes into the next release; when a fix does not apply, the VEX file records that reviewed decision. Every release moves each part to the newest patch on its line.
+
+Day 0 is the day upstream publishes a release that contains the fix. When upstream has not published a fixed release, the report says "waiting on upstream since <date>" (the date the advisory was published) and no day count starts. Whether a fix applies to Ambit is decided by the maintainers' review of the fix. The release post states "fixed in N days", counted from day 0 to the release. A security-only patch release, which only moves upstream parts for a security fix, that passes every release check is tagged without asking the owner; the owner still approves the release-channels environment and every advisory.
+
 ## OpenSSF Scorecard
 
 The repository runs the [OpenSSF Scorecard](https://scorecard.dev/) from `.github/workflows/scorecard.yml` on every push to `main`, every week, and when the branch protection changes. It publishes the result, and the Scorecard badge in the README links to it: [Ambit's Scorecard result](https://scorecard.dev/viewer/?uri=github.com/craftsman-apps/ambit).

@@ -434,6 +434,7 @@ func (r *Reconciler) captureTLSProblem(ctx context.Context) (why string, attache
 	}
 	sni, _, _ := unstructured.NestedString(p.Object, "spec", "backend", "tls", "sni")
 	cas, _, _ := unstructured.NestedSlice(p.Object, "spec", "backend", "tls", "caCertificateRefs")
+	mtls, _, _ := unstructured.NestedSlice(p.Object, "spec", "backend", "tls", "mtlsCertificateRef")
 	_, skipsVerify, _ := unstructured.NestedFieldNoCopy(p.Object, "spec", "backend", "tls", "insecureSkipVerify")
 	switch {
 	case skipsVerify:
@@ -444,6 +445,8 @@ func (r *Reconciler) captureTLSProblem(ctx context.Context) (why string, attache
 		return "the policy " + capture.TLSPolicy + " does not name the host name of ambit-capture as sni (the certificate would not be checked against it)", false, 0, nil
 	case !onlyCA(cas):
 		return "the policy " + capture.TLSPolicy + " does not name the CA of ambit-capture (the ConfigMap " + capture.CAConfigMap + ") alone", false, 0, nil
+	case !onlyClientCert(mtls):
+		return "the policy " + capture.TLSPolicy + " does not name the client certificate of the gateway (backend.tls.mtlsCertificateRef: the Secret " + capture.ClientSecret + ") alone, so ambit-capture would refuse every connection", false, 0, nil
 	}
 	gen = p.GetGeneration()
 	entries, _, _ := unstructured.NestedSlice(p.Object, "status", "ancestors")
@@ -712,6 +715,15 @@ func onlyCA(refs []any) bool {
 	}
 	m, _ := refs[0].(map[string]any)
 	return (m["kind"] == "ConfigMap" || m["kind"] == nil) && m["name"] == capture.CAConfigMap // kind defaults to ConfigMap
+}
+
+// onlyClientCert says that mtlsCertificateRef is the one Secret of the client certificate (kind defaults to Secret).
+func onlyClientCert(refs []any) bool {
+	if len(refs) != 1 {
+		return false
+	}
+	m, _ := refs[0].(map[string]any)
+	return (m["kind"] == "Secret" || m["kind"] == nil) && m["name"] == capture.ClientSecret
 }
 
 // publishCaptureState writes ambit-capture-state, which says to the console which windows in force are in the gateway's filter and why the

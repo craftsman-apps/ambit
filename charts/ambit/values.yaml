@@ -441,7 +441,7 @@ evidence:
       headers: []
       tls:
         insecure: false  # true sends without TLS (the receiver's address must not be reachable from outside your network)
-        caSecret: ""     # optional Secret with key "ca.crt" (PEM) for a receiver behind a private CA
+        caSecret: ""     # optional Secret with key "ca.crt" (PEM) for a receiver behind a private CA. A Secret or key that is missing, or a ca.crt with no valid PEM certificate, makes the export fail (counted; ClickHouse keeps every record), never use the system CAs: docs/audit.md
       timeout: 10s
       retry: { initialInterval: 5s, maxInterval: 30s, maxElapsedTime: 120s }
       # The export has its own queue in the collector's memory. When it is full, new batches for the export are dropped and

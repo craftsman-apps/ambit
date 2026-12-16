@@ -103,9 +103,17 @@ func ensureCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string,
 		}
 		// The CAs that the certificates in use may still come from: the CA that signed until now, and an older one only while the CA that
 		// replaced it is within its own renewal period (a repeated change must not keep an old CA for ever).
+		// A CA that signed a certificate that is still in a Secret stays too (the console was away and the certificates did not move).
+		var inUse []string
+		for _, name := range []string{CaptureTLSSecret, CaptureClientSecret} {
+			if cur, gerr := secrets.Get(ctx, name, metav1.GetOptions{}); gerr == nil {
+				inUse = append(inUse, string(cur.Data["tls.crt"]))
+			}
+		}
 		var old []*x509.Certificate
 		for i, c := range certs {
-			if now.Before(c.NotAfter) && (i == 0 || now.Before(certs[i-1].NotBefore.Add(captureCABackdate+captureCAOverlap))) {
+			keep := i == 0 || now.Before(certs[i-1].NotBefore.Add(captureCABackdate+captureCAOverlap)) || slices.ContainsFunc(inUse, func(crt string) bool { return signedBy(crt, c) })
+			if now.Before(c.NotAfter) && keep {
 				old = append(old, c)
 			}
 		}
@@ -184,6 +192,16 @@ func ensureLeaf(ctx context.Context, secrets interface {
 		return nil, err
 	}
 	return crt, putSecret(ctx, secrets, name, map[string][]byte{"tls.crt": crt, "tls.key": key})
+}
+
+// signedBy says that the certificate (PEM) is signed by the CA.
+func signedBy(crt string, ca *x509.Certificate) bool {
+	b, _ := pem.Decode([]byte(crt))
+	if b == nil {
+		return false
+	}
+	c, err := x509.ParseCertificate(b.Bytes)
+	return err == nil && c.CheckSignatureFrom(ca) == nil
 }
 
 // movedAndSettled: the certificate is signed by this CA and was made at least captureBundleSettle ago (its NotBefore is captureCABackdate before that).

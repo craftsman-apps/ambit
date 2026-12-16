@@ -9,6 +9,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"google.golang.org/grpc/credentials"
@@ -106,8 +107,8 @@ func (c *readCounter) Read(p []byte) (int, error) {
 func (c refusalCreds) ServerHandshake(conn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	rc := &readCounter{Conn: conn}
 	out, info, err := c.TransportCredentials.ServerHandshake(rc)
-	// A peer that closed before it sent anything (a port check) was not refused.
-	if err != nil && !(errors.Is(err, io.EOF) && rc.n.Load() == 0) {
+	// A peer that closed or reset before it sent anything (a port check) was not refused.
+	if err != nil && !(rc.n.Load() == 0 && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET))) {
 		c.r.refused(conn.RemoteAddr(), err)
 	}
 	return out, info, err

@@ -432,13 +432,15 @@ func TestASecondCAChangeDoesNotKeepAnOldCAForEver(t *testing.T) {
 	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	kube, at := installWithNewCA(t, now) // CAs: B, A
 	ctx := context.Background()
+	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", at.Add(captureBundleSettle+time.Minute)) // the certificates move to B
 	_ = kube.CoreV1().Secrets("ambit-system").Delete(ctx, captureCAKeySecret, metav1.DeleteOptions{})
 	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", at.Add(time.Hour)) // inside the period of B: C, B, A
 	if n := len(bundleOf(t, kube)); n != 3 {
 		t.Fatalf("a change inside the renewal period: %d CAs, want 3", n)
 	}
+	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", at.Add(time.Hour+captureBundleSettle+time.Minute)) // the certificates move to C
 	_ = kube.CoreV1().Secrets("ambit-system").Delete(ctx, captureCAKeySecret, metav1.DeleteOptions{})
-	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", at.Add(2*captureCAOverlap)) // B's period is over: D, C
+	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", at.Add(2*captureCAOverlap)) // B's period is over, and no certificate is of B or A: D, C
 	if n := len(bundleOf(t, kube)); n != 2 {
 		t.Fatalf("after the period of the older CAs: %d CAs, want 2 (the new one and the one before)", n)
 	}
@@ -465,5 +467,17 @@ func TestAFailedBundleWriteIsRepairedByTheNextPass(t *testing.T) {
 	}
 	if n := len(bundleOf(t, kube)); n != 2 || secretCrt(t, kube, CaptureTLSSecret) != server0 {
 		t.Fatalf("after the repair: %d CAs (want 2), certificate changed: %v", n, secretCrt(t, kube, CaptureTLSSecret) != server0)
+	}
+}
+
+// A CA that still signs a certificate in a Secret stays in the bundle at a second change, even when its renewal period is over (the console was away).
+func TestASecondCAChangeKeepsTheCAOfACertificateInUse(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	kube, at := installWithNewCA(t, now) // CAs: B, A; the certificates are of A
+	ctx := context.Background()
+	_ = kube.CoreV1().Secrets("ambit-system").Delete(ctx, captureCAKeySecret, metav1.DeleteOptions{})
+	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", at.Add(3*captureCAOverlap)) // B's period is long over, the certificates are still of A
+	if n := len(bundleOf(t, kube)); n != 3 {
+		t.Fatalf("%d CAs in the bundle, want 3: A still signs the certificates in use", n)
 	}
 }

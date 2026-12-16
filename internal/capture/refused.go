@@ -1,13 +1,14 @@
 package capture
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/credentials"
@@ -23,15 +24,16 @@ const (
 
 // refusalReason sorts the error of a failed server handshake into one of the reasons above.
 func refusalReason(err error) string {
+	var verify *tls.CertificateVerificationError
 	var unknown x509.UnknownAuthorityError
 	var invalid x509.CertificateInvalidError
 	switch {
-	case strings.Contains(err.Error(), "client didn't provide a certificate"): // no error type for it in crypto/tls
-		return RefusedNoCertificate
-	case errors.As(err, &unknown):
+	case errors.As(err, &verify) && errors.As(err, &unknown):
 		return RefusedUnknownCA
-	case errors.As(err, &invalid) && invalid.Reason == x509.Expired: // also "not valid yet"
+	case errors.As(err, &verify) && errors.As(err, &invalid) && invalid.Reason == x509.Expired: // also "not valid yet"
 		return RefusedExpired
+	case err.Error() == "tls: client didn't provide a certificate": // crypto/tls has no error type for it; the whole text, so that a name in a certificate cannot match
+		return RefusedNoCertificate
 	}
 	return RefusedOther
 }
@@ -57,9 +59,6 @@ func newRefusals(m *Metrics, log *slog.Logger, every time.Duration, now func() t
 }
 
 func (r *refusals) refused(peer net.Addr, err error) {
-	if errors.Is(err, io.EOF) { // the peer closed before it sent anything (a port check): nobody was refused
-		return
-	}
 	reason := refusalReason(err)
 	if r.metrics != nil && r.metrics.ConnectionsRefused != nil {
 		r.metrics.ConnectionsRefused.WithLabelValues(reason).Inc()
@@ -92,9 +91,23 @@ type refusalCreds struct {
 	r *refusals
 }
 
+// readCounter counts the bytes the peer sent, to tell a port check (nothing was sent) from a handshake that failed.
+type readCounter struct {
+	net.Conn
+	n atomic.Int64
+}
+
+func (c *readCounter) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
 func (c refusalCreds) ServerHandshake(conn net.Conn) (net.Conn, credentials.AuthInfo, error) {
-	out, info, err := c.TransportCredentials.ServerHandshake(conn)
-	if err != nil {
+	rc := &readCounter{Conn: conn}
+	out, info, err := c.TransportCredentials.ServerHandshake(rc)
+	// A peer that closed before it sent anything (a port check) was not refused.
+	if err != nil && !(errors.Is(err, io.EOF) && rc.n.Load() == 0) {
 		c.r.refused(conn.RemoteAddr(), err)
 	}
 	return out, info, err

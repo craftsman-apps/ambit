@@ -5,11 +5,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 func TestEnsureCaptureTLSMakesACertificateTheGatewayAccepts(t *testing.T) {
@@ -346,5 +349,121 @@ func TestNewCAChangeSurvivesARestartAndIsRepeatedSafely(t *testing.T) {
 	}
 	if changing, err := ensureCaptureTLS(ctx, kube, ns, now.Add(time.Hour+captureCAOverlap+time.Minute)); err != nil || changing {
 		t.Fatalf("changing = %v, err = %v after the renewal period", changing, err)
+	}
+}
+
+// Fixture of the tests below: an install whose CA key is lost at "at", so that a new CA is made while the certificates are good.
+func installWithNewCA(t *testing.T, now time.Time) (kube *fake.Clientset, at time.Time) {
+	t.Helper()
+	kube = fake.NewSimpleClientset()
+	ctx := context.Background()
+	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", now)
+	_ = kube.CoreV1().Secrets("ambit-system").Delete(ctx, captureCAKeySecret, metav1.DeleteOptions{})
+	at = now.Add(time.Hour)
+	if err := EnsureCaptureTLS(ctx, kube, "ambit-system", at); err != nil {
+		t.Fatal(err)
+	}
+	return kube, at
+}
+
+func bundleOf(t *testing.T, kube *fake.Clientset) []*x509.Certificate {
+	t.Helper()
+	cm, err := kube.CoreV1().ConfigMaps("ambit-system").Get(context.Background(), CaptureCAConfigMap, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parseBundle([]byte(cm.Data["ca.crt"]))
+}
+
+func secretCrt(t *testing.T, kube *fake.Clientset, name string) string {
+	t.Helper()
+	s, err := kube.CoreV1().Secrets("ambit-system").Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(s.Data["tls.crt"])
+}
+
+// A certificate that is due for renewal (under 30 days left) stays with the old CA during the settle time: the renewal would use the new CA
+// before both sides have the bundle. After the settle time it is renewed from the new CA.
+func TestARenewalInTheSettleTimeWaitsForTheBundle(t *testing.T) {
+	ctx, now := context.Background(), time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	kube := fake.NewSimpleClientset()
+	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", now)
+	first := secretCrt(t, kube, CaptureTLSSecret)
+	_ = kube.CoreV1().Secrets("ambit-system").Delete(ctx, captureCAKeySecret, metav1.DeleteOptions{})
+	late := now.AddDate(0, 0, 345) // the certificates have 20 days left; the CA key is lost
+	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", late)
+	if secretCrt(t, kube, CaptureTLSSecret) != first {
+		t.Fatal("a certificate with 20 days left was renewed from the new CA in the settle time")
+	}
+	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", late.Add(captureBundleSettle+time.Minute))
+	if secretCrt(t, kube, CaptureTLSSecret) == first {
+		t.Fatal("a certificate with 20 days left was not renewed after the settle time")
+	}
+}
+
+// A console that was away past the renewal period makes the certificates in one pass and removes the old CA in a later one, after the settle time.
+func TestALateConsoleDoesNotMoveTheCertificatesAndRemoveTheOldCAInOnePass(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	kube, at := installWithNewCA(t, now)
+	server0 := secretCrt(t, kube, CaptureTLSSecret)
+	ctx := context.Background()
+	late := at.Add(3 * captureCAOverlap)
+	if err := EnsureCaptureTLS(ctx, kube, "ambit-system", late); err != nil {
+		t.Fatal(err)
+	}
+	if secretCrt(t, kube, CaptureTLSSecret) == server0 {
+		t.Fatal("the certificate did not move to the new CA")
+	}
+	if len(bundleOf(t, kube)) != 2 {
+		t.Fatal("the old CA was removed in the pass that made the certificates")
+	}
+	if err := EnsureCaptureTLS(ctx, kube, "ambit-system", late.Add(captureBundleSettle+time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if len(bundleOf(t, kube)) != 1 {
+		t.Fatal("the old CA stayed after the settle time of the new certificates")
+	}
+}
+
+// A second change of the CA inside the renewal period keeps the CA that signed until then, and drops the one before it when its own period is over.
+func TestASecondCAChangeDoesNotKeepAnOldCAForEver(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	kube, at := installWithNewCA(t, now) // CAs: B, A
+	ctx := context.Background()
+	_ = kube.CoreV1().Secrets("ambit-system").Delete(ctx, captureCAKeySecret, metav1.DeleteOptions{})
+	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", at.Add(time.Hour)) // inside the period of B: C, B, A
+	if n := len(bundleOf(t, kube)); n != 3 {
+		t.Fatalf("a change inside the renewal period: %d CAs, want 3", n)
+	}
+	_ = kube.CoreV1().Secrets("ambit-system").Delete(ctx, captureCAKeySecret, metav1.DeleteOptions{})
+	_ = EnsureCaptureTLS(ctx, kube, "ambit-system", at.Add(2*captureCAOverlap)) // B's period is over: D, C
+	if n := len(bundleOf(t, kube)); n != 2 {
+		t.Fatalf("after the period of the older CAs: %d CAs, want 2 (the new one and the one before)", n)
+	}
+}
+
+// A failure between the key and the bundle (the key was written, the ConfigMap was not) is repaired by the next pass: the leaf certificates were not touched.
+func TestAFailedBundleWriteIsRepairedByTheNextPass(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	kube := fake.NewSimpleClientset()
+	ctx := context.Background()
+	const ns = "ambit-system"
+	_ = EnsureCaptureTLS(ctx, kube, ns, now)
+	server0 := secretCrt(t, kube, CaptureTLSSecret)
+	_ = kube.CoreV1().Secrets(ns).Delete(ctx, captureCAKeySecret, metav1.DeleteOptions{})
+	kube.PrependReactor("update", "configmaps", func(k2 clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("the API server did not answer")
+	})
+	if err := EnsureCaptureTLS(ctx, kube, ns, now.Add(time.Hour)); err == nil {
+		t.Fatal("a failed write of the bundle was not reported")
+	}
+	kube.ReactionChain = kube.ReactionChain[1:]
+	if err := EnsureCaptureTLS(ctx, kube, ns, now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(bundleOf(t, kube)); n != 2 || secretCrt(t, kube, CaptureTLSSecret) != server0 {
+		t.Fatalf("after the repair: %d CAs (want 2), certificate changed: %v", n, secretCrt(t, kube, CaptureTLSSecret) != server0)
 	}
 }

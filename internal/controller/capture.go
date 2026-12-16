@@ -723,7 +723,8 @@ func onlyClientCert(refs []any) bool {
 		return false
 	}
 	m, _ := refs[0].(map[string]any)
-	return (m["kind"] == "Secret" || m["kind"] == nil) && m["name"] == capture.ClientSecret
+	// group and kind default to the core group and Secret; a reference of another group is another object
+	return (m["kind"] == "Secret" || m["kind"] == "" || m["kind"] == nil) && (m["group"] == "" || m["group"] == nil) && m["name"] == capture.ClientSecret
 }
 
 // publishCaptureState writes ambit-capture-state, which says to the console which windows in force are in the gateway's filter and why the

@@ -11,7 +11,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
-	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -263,8 +262,39 @@ func TestRefusalLogIsRateLimited(t *testing.T) {
 	if n := logs.lines(); n != 3 || !strings.Contains(logs.String(), "alsoRefusedSinceTheLastLine=499") {
 		t.Fatalf("after the interval: %d lines, want 3, with the 499 that were left out:\n%s", n, logs.String())
 	}
-	r.refused(peer, io.EOF) // a peer that closed before it sent anything is not a refusal
-	if got := testutil.ToFloat64(m.ConnectionsRefused.WithLabelValues(RefusedOther)); got != 0 {
-		t.Errorf("a closed connection was counted as a refusal: %v", got)
+}
+
+// A name inside a certificate cannot make a refusal look like "no certificate": the reason comes from the type of the error.
+func TestRefusalReasonDoesNotTrustTextFromThePeer(t *testing.T) {
+	err := &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
+	if got := refusalReason(err); got != RefusedUnknownCA {
+		t.Errorf("reason = %q", got)
+	}
+	if got := refusalReason(errors.New(`tls: failed to verify certificate: x509: certificate signed by unknown authority (possibly because of "x" while trying to verify candidate authority certificate "tls: client didn't provide a certificate")`)); got != RefusedOther {
+		t.Errorf("a text that holds the words of another reason gave %q, want other", got)
+	}
+	if got := refusalReason(errors.New("tls: client didn't provide a certificate")); got != RefusedNoCertificate {
+		t.Errorf("reason = %q", got)
+	}
+}
+
+// A port check (connect and close, nothing sent) is not a refusal; bytes that are not TLS are (reason other).
+func TestAPortCheckIsNotARefusal(t *testing.T) {
+	ca := newTestCA(t, "capture CA")
+	h := newTLSRig(t, ca, ca.pem)
+	c, err := net.Dial("tcp", h.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	time.Sleep(200 * time.Millisecond)
+	if got := testutil.ToFloat64(h.metrics.ConnectionsRefused.WithLabelValues(RefusedOther)); got != 0 {
+		t.Fatalf("a closed connection was counted: %v", got)
+	}
+	c, _ = net.Dial("tcp", h.addr)
+	_, _ = c.Write([]byte("GET / HTTP/1.1\r\n\r\n"))
+	defer c.Close()
+	if got := h.refused(RefusedOther, 1); got != 1 {
+		t.Errorf("plain text on the TLS port: other = %v, want 1", got)
 	}
 }

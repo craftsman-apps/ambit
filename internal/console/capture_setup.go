@@ -101,9 +101,11 @@ func ensureCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string,
 		if caKey, caCert, _, keyPEM, err = newCA(now); err != nil {
 			return false, err
 		}
-		var old []*x509.Certificate // the CAs that the certificates in use may still come from
-		for _, c := range certs {
-			if now.Before(c.NotAfter) {
+		// The CAs that the certificates in use may still come from: the CA that signed until now, and an older one only while the CA that
+		// replaced it is within its own renewal period (a repeated change must not keep an old CA for ever).
+		var old []*x509.Certificate
+		for i, c := range certs {
+			if now.Before(c.NotAfter) && (i == 0 || now.Before(certs[i-1].NotBefore.Add(captureCABackdate+captureCAOverlap))) {
 				old = append(old, c)
 			}
 		}
@@ -115,21 +117,27 @@ func ensureCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string,
 			return false, err
 		}
 	}
-	// While both sides may not have the bundle yet, a certificate of any CA of the bundle is good; after that, only one of the new CA is.
-	trusted := []*x509.Certificate{caCert}
+	// While both sides may not have the bundle yet, a certificate of any CA of the bundle is good and stays until it ends (a renewal 30 days
+	// before the end would use the new CA at once); after that, only one of the new CA is good, and one with 30 days left is made again.
+	trusted, margin := []*x509.Certificate{caCert}, captureRenewBefore
 	if len(certs) > 1 && now.Before(caCert.NotBefore.Add(captureCABackdate+captureBundleSettle)) {
-		trusted = certs
+		trusted, margin = certs, 0
 	}
-	if err := ensureLeaf(ctx, secrets, CaptureTLSSecret, func(crt []byte) bool { return leafOK(crt, trusted, ns, now) },
-		func() ([]byte, []byte, error) { return newLeaf(caKey, caCert, ns, now) }); err != nil {
+	server, err := ensureLeaf(ctx, secrets, CaptureTLSSecret, func(crt []byte) bool { return leafOK(crt, trusted, ns, now, margin) },
+		func() ([]byte, []byte, error) { return newLeaf(caKey, caCert, ns, now) })
+	if err != nil {
 		return false, err
 	}
-	if err := ensureLeaf(ctx, secrets, CaptureClientSecret, func(crt []byte) bool { return clientLeafOK(crt, trusted, now) },
-		func() ([]byte, []byte, error) { return newClientLeaf(caKey, caCert, now) }); err != nil {
+	client, err := ensureLeaf(ctx, secrets, CaptureClientSecret, func(crt []byte) bool { return clientLeafOK(crt, trusted, now, margin) },
+		func() ([]byte, []byte, error) { return newClientLeaf(caKey, caCert, now) })
+	if err != nil {
 		return false, err
 	}
-	if len(certs) > 1 && !now.Before(caCert.NotBefore.Add(captureCABackdate+captureCAOverlap)) {
-		certs = certs[:1] // both certificates are of the new CA now (the check above): the old CA is no longer needed
+	// The old CA leaves only when both certificates are of the new CA and have been in their Secrets for the settle time (a console that was
+	// away past the renewal period must not make the certificates and remove the old CA in one pass).
+	if len(certs) > 1 && !now.Before(caCert.NotBefore.Add(captureCABackdate+captureCAOverlap)) &&
+		movedAndSettled(server, caCert, now) && movedAndSettled(client, caCert, now) {
+		certs = certs[:1]
 	}
 	return len(certs) > 1, ensureCAConfigMap(ctx, kube, ns, encodeBundle(certs))
 }
@@ -161,21 +169,31 @@ func ensureLeaf(ctx context.Context, secrets interface {
 	Get(context.Context, string, metav1.GetOptions) (*corev1.Secret, error)
 	Create(context.Context, *corev1.Secret, metav1.CreateOptions) (*corev1.Secret, error)
 	Update(context.Context, *corev1.Secret, metav1.UpdateOptions) (*corev1.Secret, error)
-}, name string, ok func(crt []byte) bool, issue func() (crt, key []byte, err error)) error {
+}, name string, ok func(crt []byte) bool, issue func() (crt, key []byte, err error)) (crt []byte, err error) {
 	cur, err := secrets.Get(ctx, name, metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return err
+		return nil, err
 	}
 	if err == nil && ok(cur.Data["tls.crt"]) {
 		if _, kerr := tls.X509KeyPair(cur.Data["tls.crt"], cur.Data["tls.key"]); kerr == nil {
-			return nil
+			return cur.Data["tls.crt"], nil
 		}
 	}
 	crt, key, err := issue()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return putSecret(ctx, secrets, name, map[string][]byte{"tls.crt": crt, "tls.key": key})
+	return crt, putSecret(ctx, secrets, name, map[string][]byte{"tls.crt": crt, "tls.key": key})
+}
+
+// movedAndSettled: the certificate is signed by this CA and was made at least captureBundleSettle ago (its NotBefore is captureCABackdate before that).
+func movedAndSettled(crt []byte, ca *x509.Certificate, now time.Time) bool {
+	b, _ := pem.Decode(crt)
+	if b == nil {
+		return false
+	}
+	c, err := x509.ParseCertificate(b.Bytes)
+	return err == nil && c.CheckSignatureFrom(ca) == nil && !now.Before(c.NotBefore.Add(captureCABackdate+captureBundleSettle))
 }
 
 func readCA(ctx context.Context, kube kubernetes.Interface, ns string) (keyPEM, certPEM []byte, err error) {
@@ -281,14 +299,14 @@ func newClientLeaf(caKey *ecdsa.PrivateKey, ca *x509.Certificate, now time.Time)
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), nil
 }
 
-// clientLeafOK: the certificate is signed by one of these CAs, is good for a client, and has more than 30 days left.
-func clientLeafOK(crt []byte, cas []*x509.Certificate, now time.Time) bool {
+// clientLeafOK: the certificate is signed by one of these CAs, is good for a client, and has more than margin left.
+func clientLeafOK(crt []byte, cas []*x509.Certificate, now time.Time, margin time.Duration) bool {
 	b, _ := pem.Decode(crt)
 	if b == nil {
 		return false
 	}
 	c, err := x509.ParseCertificate(b.Bytes)
-	if err != nil || c.NotAfter.Sub(now) < captureRenewBefore || now.Before(c.NotBefore) {
+	if err != nil || c.NotAfter.Sub(now) < margin || now.Before(c.NotBefore) {
 		return false
 	}
 	pool := x509.NewCertPool()
@@ -299,14 +317,14 @@ func clientLeafOK(crt []byte, cas []*x509.Certificate, now time.Time) bool {
 	return err == nil
 }
 
-// leafOK: the certificate is signed by one of these CAs, holds the names, and has more than 30 days left.
-func leafOK(crt []byte, cas []*x509.Certificate, ns string, now time.Time) bool {
+// leafOK: the certificate is signed by one of these CAs, holds the names, and has more than margin left.
+func leafOK(crt []byte, cas []*x509.Certificate, ns string, now time.Time, margin time.Duration) bool {
 	b, _ := pem.Decode(crt)
 	if b == nil {
 		return false
 	}
 	c, err := x509.ParseCertificate(b.Bytes)
-	if err != nil || c.NotAfter.Sub(now) < captureRenewBefore || now.Before(c.NotBefore) {
+	if err != nil || c.NotAfter.Sub(now) < margin || now.Before(c.NotBefore) {
 		return false
 	}
 	pool := x509.NewCertPool()

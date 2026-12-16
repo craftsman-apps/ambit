@@ -383,3 +383,18 @@ func TestCallsToAnUnknownMethodTakeNoPlace(t *testing.T) {
 	}
 	r.waitRows(t, 3)
 }
+
+// A span ID that is not 8 bytes is refused: it would stay in every row of the call, and the row budget counts sealed bytes only.
+func TestExportRefusesASpanIDOfTheWrongSize(t *testing.T) {
+	r := newRig(t, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
+	long := span(1, t0.Add(time.Second), str(WindowAttr, "w1"), str(AttrEmail, "user01@acme.com"), str(AttrCompletion, `"hi"`))
+	long.SpanId = make([]byte, 4096)
+	long.SpanId[0] = 1
+	if _, err := r.client.Export(context.Background(), export(long)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if r.dropped(NoSpanID) != 1 || len(r.sink.got()) != 0 {
+		t.Errorf("no span ID = %v, rows = %d, want 1 and 0", r.dropped(NoSpanID), len(r.sink.got()))
+	}
+}

@@ -40,6 +40,13 @@ const (
 	CaptureClientSecret     = "ambit-capture-client"
 	CaptureCAConfigMap      = "ambit-capture-ca"
 	captureRenewBefore      = 30 * 24 * time.Hour
+	// A new CA is added to the bundle in the ConfigMap ambit-capture-ca next to the old one (#906). The certificates of the receiver and of the
+	// gateway move to the new CA after captureBundleSettle (the kubelet has updated the mounted ConfigMap, the receiver has read it, and the
+	// gateway has the bundle); the old CA leaves the bundle after captureCAOverlap, one renewal period (the check runs once a day).
+	captureBundleSettle = 15 * time.Minute
+	captureCAOverlap    = 24 * time.Hour
+	// captureCABackdate is how far before its creation a new CA starts (clock differences); the creation time is NotBefore plus this.
+	captureCABackdate = time.Hour
 )
 
 // EnsureCaptureClickHousePassword creates the receiver's ClickHouse password once.
@@ -66,37 +73,86 @@ func CaptureHosts(ns string) []string {
 
 // EnsureCaptureTLS makes the CA and the certificate of ambit-capture when they are missing, and makes the certificate again when it has
 // less than 30 days left or does not hold the right names. It is safe to call again and again.
+//
+// A new CA does not replace the old one at once: the ConfigMap holds both (the new one first) for captureCAOverlap, and the two certificates
+// (the receiver's and the gateway's) stay with the old CA for captureBundleSettle, so that the gateway and the receiver both have the
+// bundle before a certificate of the new CA is used. The time of the change is in the bundle itself (NotBefore of the first CA), so a
+// restart of the console loses nothing.
 func EnsureCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string, now time.Time) error {
+	_, err := ensureCaptureTLS(ctx, kube, ns, now)
+	return err
+}
+
+// ensureCaptureTLS does the work of EnsureCaptureTLS; changing says that the bundle still holds an old CA (the caller looks again soon).
+func ensureCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string, now time.Time) (changing bool, err error) {
 	secrets := kube.CoreV1().Secrets(ns)
-	caKeyPEM, caCertPEM, err := readCA(ctx, kube, ns)
+	caKeyPEM, bundlePEM, err := readCA(ctx, kube, ns)
 	if err != nil {
-		return err
+		return false, err
 	}
+	certs := parseBundle(bundlePEM)
 	var caKey *ecdsa.PrivateKey
 	var caCert *x509.Certificate
-	if caKeyPEM != nil && caCertPEM != nil {
-		caKey, caCert = parseCA(caKeyPEM, caCertPEM, now)
+	if caKeyPEM != nil && bundlePEM != nil {
+		caKey, caCert = parseCA(caKeyPEM, bundlePEM, now)
 	}
-	if caKey == nil { // missing, damaged or about to expire: a new CA, and with it a new certificate
-		if caKey, caCert, caCertPEM, caKeyPEM, err = newCA(now); err != nil {
-			return err
+	if caKey == nil { // missing, damaged or about to expire: a new CA, and with it new certificates
+		var keyPEM []byte
+		if caKey, caCert, _, keyPEM, err = newCA(now); err != nil {
+			return false, err
 		}
-		if err := putSecret(ctx, secrets, captureCAKeySecret, map[string][]byte{"ca.key": caKeyPEM}); err != nil {
-			return err
+		var old []*x509.Certificate // the CAs that the certificates in use may still come from
+		for _, c := range certs {
+			if now.Before(c.NotAfter) {
+				old = append(old, c)
+			}
 		}
-		if err := putConfigMap(ctx, kube, ns, CaptureCAConfigMap, map[string]string{"ca.crt": string(caCertPEM)}); err != nil {
-			return err
+		certs = append([]*x509.Certificate{caCert}, old...)
+		if err := putSecret(ctx, secrets, captureCAKeySecret, map[string][]byte{"ca.key": keyPEM}); err != nil {
+			return false, err
+		}
+		if err := putConfigMap(ctx, kube, ns, CaptureCAConfigMap, map[string]string{"ca.crt": string(encodeBundle(certs))}); err != nil {
+			return false, err
 		}
 	}
-	if err := ensureLeaf(ctx, secrets, CaptureTLSSecret, func(crt []byte) bool { return leafOK(crt, caCert, ns, now) },
+	// While both sides may not have the bundle yet, a certificate of any CA of the bundle is good; after that, only one of the new CA is.
+	trusted := []*x509.Certificate{caCert}
+	if len(certs) > 1 && now.Before(caCert.NotBefore.Add(captureCABackdate+captureBundleSettle)) {
+		trusted = certs
+	}
+	if err := ensureLeaf(ctx, secrets, CaptureTLSSecret, func(crt []byte) bool { return leafOK(crt, trusted, ns, now) },
 		func() ([]byte, []byte, error) { return newLeaf(caKey, caCert, ns, now) }); err != nil {
-		return err
+		return false, err
 	}
-	if err := ensureLeaf(ctx, secrets, CaptureClientSecret, func(crt []byte) bool { return clientLeafOK(crt, caCert, now) },
+	if err := ensureLeaf(ctx, secrets, CaptureClientSecret, func(crt []byte) bool { return clientLeafOK(crt, trusted, now) },
 		func() ([]byte, []byte, error) { return newClientLeaf(caKey, caCert, now) }); err != nil {
-		return err
+		return false, err
 	}
-	return ensureCAConfigMap(ctx, kube, ns, caCertPEM)
+	if len(certs) > 1 && !now.Before(caCert.NotBefore.Add(captureCABackdate+captureCAOverlap)) {
+		certs = certs[:1] // both certificates are of the new CA now (the check above): the old CA is no longer needed
+	}
+	return len(certs) > 1, ensureCAConfigMap(ctx, kube, ns, encodeBundle(certs))
+}
+
+// parseBundle reads the CA certificates of a PEM bundle (the signing CA first); a block that is not a certificate is skipped.
+func parseBundle(p []byte) (certs []*x509.Certificate) {
+	for {
+		var b *pem.Block
+		if b, p = pem.Decode(p); b == nil {
+			return certs
+		}
+		if c, err := x509.ParseCertificate(b.Bytes); err == nil && b.Type == "CERTIFICATE" {
+			certs = append(certs, c)
+		}
+	}
+}
+
+func encodeBundle(certs []*x509.Certificate) []byte {
+	var out []byte
+	for _, c := range certs {
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	return out
 }
 
 // ensureLeaf makes the certificate in Secret name when it is missing or ok says it is not good any more (the CA changed, it has less than
@@ -165,7 +221,7 @@ func newCA(now time.Time) (*ecdsa.PrivateKey, *x509.Certificate, []byte, []byte,
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	tpl := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: "ambit-capture CA"}, NotBefore: now.Add(-time.Hour),
+	tpl := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: "ambit-capture CA"}, NotBefore: now.Add(-captureCABackdate),
 		NotAfter: now.AddDate(10, 0, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	if err != nil {
@@ -225,8 +281,8 @@ func newClientLeaf(caKey *ecdsa.PrivateKey, ca *x509.Certificate, now time.Time)
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), nil
 }
 
-// clientLeafOK: the certificate is signed by this CA, is good for a client, and has more than 30 days left.
-func clientLeafOK(crt []byte, ca *x509.Certificate, now time.Time) bool {
+// clientLeafOK: the certificate is signed by one of these CAs, is good for a client, and has more than 30 days left.
+func clientLeafOK(crt []byte, cas []*x509.Certificate, now time.Time) bool {
 	b, _ := pem.Decode(crt)
 	if b == nil {
 		return false
@@ -236,13 +292,15 @@ func clientLeafOK(crt []byte, ca *x509.Certificate, now time.Time) bool {
 		return false
 	}
 	pool := x509.NewCertPool()
-	pool.AddCert(ca)
+	for _, ca := range cas {
+		pool.AddCert(ca)
+	}
 	_, err = c.Verify(x509.VerifyOptions{Roots: pool, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
 	return err == nil
 }
 
-// leafOK: the certificate is signed by this CA, holds the names, and has more than 30 days left.
-func leafOK(crt []byte, ca *x509.Certificate, ns string, now time.Time) bool {
+// leafOK: the certificate is signed by one of these CAs, holds the names, and has more than 30 days left.
+func leafOK(crt []byte, cas []*x509.Certificate, ns string, now time.Time) bool {
 	b, _ := pem.Decode(crt)
 	if b == nil {
 		return false
@@ -252,7 +310,9 @@ func leafOK(crt []byte, ca *x509.Certificate, ns string, now time.Time) bool {
 		return false
 	}
 	pool := x509.NewCertPool()
-	pool.AddCert(ca)
+	for _, ca := range cas {
+		pool.AddCert(ca)
+	}
 	if _, err := c.Verify(x509.VerifyOptions{Roots: pool, CurrentTime: now, DNSName: CaptureHosts(ns)[3]}); err != nil {
 		return false
 	}
@@ -326,9 +386,11 @@ func EnsureCaptureTables(ctx context.Context, db execer, auditDays int) error {
 func RunCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string, now func() time.Time) {
 	wait := 15 * time.Second
 	for {
-		if err := EnsureCaptureTLS(ctx, kube, ns, now()); err != nil {
+		if changing, err := ensureCaptureTLS(ctx, kube, ns, now()); err != nil {
 			slog.Warn("capture: the certificate of ambit-capture is not ready", "err", err)
 			wait = 15 * time.Second
+		} else if changing { // a new CA: the certificates move after the settle time, and the old CA leaves after the overlap
+			wait = captureBundleSettle / 3
 		} else {
 			wait = 24 * time.Hour
 		}

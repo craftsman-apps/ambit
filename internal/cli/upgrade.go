@@ -321,6 +321,7 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 	}
 	a.warnServerNames(ctx, p, c, h)
 	a.warnAuditOn(ctx, p, c, h, app, vals)
+	warnGatewayNamespaces(p, ns, vals)
 	if f.dryRun {
 		p.Line("%s (dry run)", target)
 	} else if err := kube.Confirm(p, a.stdin(), a.stdinTTY(), a.g.yes, []string{target}, "Upgrade?"); err != nil {
@@ -441,6 +442,46 @@ func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, 
 			p.Line("  The ClickHouse volume would stay pending: mark a StorageClass as default, or keep the audit trail off.")
 		}
 	}
+}
+
+// warnGatewayNamespaces says, before the question, that the chart of 0.9.0 refuses these values: agentgateway.rbac.gatewayNamespaces
+// is an empty list or null (the agentgateway controller could then write in every namespace), with the agentgateway RBAC and its
+// service account on, and agentgateway.rbac.allowAllGatewayNamespaces is not true. A key that the values do not set is not the
+// case: the new chart's own list ([ambit-system]) applies first, and -n fills it for another namespace. A plain
+// `helm upgrade --reuse-values` is different: it keeps the old computed values, which have no list (docs/upgrading.md).
+// It is the same test as the chart's (ambit.agentgateway.writesEverywhere in _agentgateway.tpl): the subchart reads rbac.create and
+// serviceAccount.create as truth values, so only false (or an empty string) turns them off.
+func warnGatewayNamespaces(p *out.Printer, ns string, vals map[string]any) {
+	const list = "agentgateway.rbac.gatewayNamespaces"
+	if !hasPath(vals, list) {
+		return
+	}
+	if l, _ := lookup(vals, list).([]any); len(l) > 0 {
+		return
+	}
+	off := func(path string) bool { // present and not a truth value
+		if !hasPath(vals, path) {
+			return false
+		}
+		switch v := lookup(vals, path).(type) {
+		case nil:
+			return false // null removes the key: the subchart's default (true) applies
+		case bool:
+			return !v
+		case string:
+			return v == ""
+		}
+		return false
+	}
+	if off("agentgateway.rbac.create") || off("agentgateway.serviceAccount.create") {
+		return
+	}
+	if b, _ := lookup(vals, "agentgateway.rbac.allowAllGatewayNamespaces").(bool); b {
+		return
+	}
+	p.Line("%s The chart refuses your values: %s is empty, so the agentgateway controller could write in every namespace.", p.Mark("warn"), list)
+	p.Line("  Set it to the namespaces of your gateways (it must include %s): `agentgateway: {rbac: {gatewayNamespaces: [%s]}}` in your values file,", ns, ns)
+	p.Line("  or, only if every namespace is what you want, `agentgateway: {rbac: {allowAllGatewayNamespaces: true}}`. docs/upgrading.md has the steps.")
 }
 
 // hasPath reports whether the values hold the key at the dotted path, also with a null value.

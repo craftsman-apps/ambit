@@ -709,3 +709,63 @@ type noLabelOps struct{ local.Ops }
 func (noLabelOps) NodeLabels(context.Context) (map[string]map[string]string, error) {
 	return map[string]map[string]string{"ambit-control-plane": {}}, nil
 }
+
+// 0.9.0 (#934): the chart refuses an empty agentgateway.rbac.gatewayNamespaces. The upgrade says so before the question when the
+// values that it installs set the list to empty or null; an unset key is the new chart's own list.
+func TestUpgradeWarnsThatTheChartRefusesAnEmptyGatewayNamespaces(t *testing.T) {
+	const refused = "The chart refuses your values: agentgateway.rbac.gatewayNamespaces is empty"
+	agw := func(rbac, sa map[string]any) map[string]any {
+		a := map[string]any{}
+		if rbac != nil {
+			a["rbac"] = rbac
+		}
+		if sa != nil {
+			a["serviceAccount"] = sa
+		}
+		return map[string]any{"agentgateway": a}
+	}
+	for _, tc := range []struct {
+		name string
+		user map[string]any
+		file string
+		warn bool
+	}{
+		{name: "an empty list", user: agw(map[string]any{"gatewayNamespaces": []any{}}, nil), warn: true},
+		{name: "null", user: agw(map[string]any{"gatewayNamespaces": nil}, nil), warn: true},
+		{name: "the string false is a truth value for the subchart", user: agw(map[string]any{"gatewayNamespaces": []any{}, "create": "false"}, nil), warn: true},
+		{name: "a list", user: agw(map[string]any{"gatewayNamespaces": []any{"ambit-system", "gw2"}}, nil)},
+		{name: "not set: the new chart's list applies", user: map[string]any{"limits": map[string]any{"enabled": true}}},
+		{name: "RBAC off", user: agw(map[string]any{"gatewayNamespaces": []any{}, "create": false}, nil)},
+		{name: "no service account", user: agw(map[string]any{"gatewayNamespaces": []any{}}, map[string]any{"create": false})},
+		{name: "every namespace on purpose", user: agw(map[string]any{"gatewayNamespaces": []any{}, "allowAllGatewayNamespaces": true}, nil)},
+		{name: "the file sets the empty list", user: map[string]any{}, file: "agentgateway:\n  rbac:\n    gatewayNamespaces: []\n", warn: true},
+		{name: "the file replaces the stored empty list", user: agw(map[string]any{"gatewayNamespaces": []any{}}, nil), file: "agentgateway:\n  rbac:\n    gatewayNamespaces: [ambit-system]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRig(t)
+			r.helm.list, r.helm.values = installed("0.4.0", "deployed", time.Now()), map[string]map[string]any{"ambit/user": tc.user}
+			args := []string{"upgrade", "--yes"}
+			if tc.file != "" {
+				os.WriteFile(r.path("f.yaml"), []byte(tc.file), 0o600)
+				args = append(args, "-f", r.path("f.yaml"), "--reuse-values")
+			}
+			code, s := r.run(args...)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, s)
+			}
+			if got := strings.Contains(s, refused); got != tc.warn {
+				t.Fatalf("warning = %v, want %v\n%s", got, tc.warn, s)
+			}
+			if tc.warn {
+				for _, want := range []string{"gatewayNamespaces: [ambit-system]", "allowAllGatewayNamespaces: true", "docs/upgrading.md"} {
+					if !strings.Contains(s, want) {
+						t.Errorf("missing %q in\n%s", want, s)
+					}
+				}
+				if i, j := strings.Index(s, refused), strings.Index(s, "Upgrade Ambit"); i > j {
+					t.Errorf("the warning comes after the question:\n%s", s)
+				}
+			}
+		})
+	}
+}

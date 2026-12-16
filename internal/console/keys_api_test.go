@@ -36,7 +36,7 @@ func newKeysFixture(t *testing.T) *keysFixture {
 	f := &keysFixture{h: NewServer(auth, testSPA, LoginOptions{}, cat), keys: keys, k8s: keys.Client, auth: auth, cat: cat}
 	f.cookie = func(email, role string) *http.Cookie {
 		s := Session{ID: randomString(), Email: email, Role: role, Exp: time.Now().Add(time.Hour).Unix(), SignedIn: t0.Unix()}
-		auth.Sessions.Add(s.ID, s.Email, s.Exp)
+		auth.Sessions.AddSession(s)
 		return &http.Cookie{Name: SessionCookie, Value: auth.codec.Encode(s)}
 	}
 	return f

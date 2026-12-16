@@ -108,12 +108,12 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 		a.onRefused = func(r *http.Request, ev refusal.Event) { ev.Source = callerAddress(r); catalog.recorder().Refused(ev) }
 		if catalog.Keys != nil {
 			a.offboarded = func(ctx context.Context, email string) (bool, error) {
-				blocked, err := catalog.Keys.blockedEmails(ctx)
+				list, err := readOffboardingList(ctx, catalog.Keys.Client, catalog.Keys.Namespace)
 				if err != nil {
 					return false, err
 				}
 				c, ok := identity.CanonicalEmail(email)
-				return ok && blocked[c], nil
+				return ok && list.emails[c], nil
 			}
 		}
 	}

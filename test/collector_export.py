@@ -92,6 +92,10 @@ class Receiver:
                         out.append((rl, sl, r))
         return out
 
+# ---- the chart's own check of the export CA (the init container export-ca of the collector pod): built here, run on the host
+EXPORT_CA = W / "export-ca-bin"
+sh("go", "build", "-o", str(EXPORT_CA), "./cmd/ambit-controller", cwd=ROOT)
+
 # ---- the chart's config
 def render(*sets):
     a = ["helm", "template", "ambit", str(ROOT / "charts/ambit"), "-n", "ambit-system", "-f", str(ROOT / "charts/ambit/values-kind.yaml"), "--set", "evidence.enabled=true"]
@@ -102,7 +106,7 @@ def render(*sets):
     return cm, dep, docs
 EXPORT = ["evidence.export.otlp.enabled=true", "evidence.export.otlp.protocol=http", "evidence.export.otlp.headers[0].name=Authorization",
           "evidence.export.otlp.headers[0].secret=siem-token", "evidence.export.otlp.headers[0].key=header"]
-def start_sender(name, rport, extra=(), ca=True, memory=None, export=True, header=True, ca_file=None, ready=True):
+def start_sender(name, rport, extra=(), ca=True, memory=None, export=True, header=True, ca_file=None, ready=True, run_init=True):
     sets = (EXPORT + [f"evidence.export.otlp.endpoint=https://{HOST}:{rport}"] if export else []) + list(extra)
     if ca and export: sets.append("evidence.export.otlp.tls.caSecret=siem-ca")
     cm, dep, _ = render(*sets)
@@ -113,20 +117,37 @@ def start_sender(name, rport, extra=(), ca=True, memory=None, export=True, heade
     memory = memory or dep["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"].replace("Mi", "m")  # the limit the chart sets
     d = W / name; d.mkdir(); os.chmod(d, 0o777)
     (d / "config.yaml").write_text(yaml.safe_dump(c)); (d / "ch.jsonl").write_text(""); os.chmod(d / "ch.jsonl", 0o666)
-    p_in, p_m = port(), port()
+    cfg_args = ["--config=/w/config.yaml"]
+    ca_log = ""
+    ca_mount = []
+    if ca and export:
+        # What the pod does: the init container runs its command with the arguments of the chart (the paths are the host's here) and writes
+        # the CA file into the pod's empty directory; the collector mounts that directory at /etc/ambit/export-ca, where the ca_file of the
+        # main config points. The collector's arguments are the chart's, with the config path mapped to /w.
+        pod = dep["spec"]["template"]["spec"]; init = pod["initContainers"][0]
+        assert init["command"] == ["/ambit-controller", "export-ca"] and pod["containers"][0]["args"] == ["--config=/etc/otel/config.yaml"], (init, pod["containers"][0]["args"])
+        assert c["exporters"][[k for k in c["exporters"] if k.endswith("/export")][0]]["tls"]["ca_file"] == "/etc/ambit/export-ca/ca.crt"
+        cad = d / "export-ca"; cad.mkdir(); os.chmod(cad, 0o777)
+        ca_mount = ["-v", f"{cad}:/etc/ambit/export-ca:ro"]
+        if run_init:
+            src = ca_file or W / "ca.crt"
+            iargs = [{"--ca-file": f"--ca-file={src}", "--out": f"--out={cad / 'ca.crt'}"}.get(a.split("=")[0], a) for a in init["args"]]
+            r = subprocess.run([str(EXPORT_CA), "export-ca"] + iargs, capture_output=True, text=True)
+            check(r.returncode == 0, f"{name}: the init container's command exited {r.returncode}: {r.stderr}")
+            os.chmod(cad / "ca.crt", 0o644); ca_log = r.stdout
+    p_in, p_m, p_m2 = port(), port(), port()
     args = ["docker", "run", "-d", "--name", name, "--memory", memory, "--memory-swap", memory, "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}",
-            "-p", f"127.0.0.1:{p_in}:4318", "-p", f"127.0.0.1:{p_m}:8888", "-v", f"{d}:/w"]
+            "-p", f"127.0.0.1:{p_in}:4318", "-p", f"127.0.0.1:{p_m}:8888", "-p", f"127.0.0.1:{p_m2}:8889", "-v", f"{d}:/w"] + ca_mount
     if header: args += ["-e", f"AMBIT_EXPORT_HEADER_0={TOKEN}"]  # without it: a header Secret that does not exist (the chart marks it optional, so the variable is not set)
-    if ca: args += ["-v", f"{ca_file or W/'ca.crt'}:/etc/ambit/export-ca/ca.crt:ro"]
-    sh(*args, dep["spec"]["template"]["spec"]["containers"][0]["image"], "--config=/w/config.yaml"); containers.append(name)
-    if not ready: return types_ns(name=name, inp=p_in, metrics=p_m, ch=d / "ch.jsonl", cm=cm)
+    sh(*args, dep["spec"]["template"]["spec"]["containers"][0]["image"], *cfg_args); containers.append(name)
+    if not ready: return types_ns(name=name, inp=p_in, metrics=p_m, metrics2=p_m2, ch=d / "ch.jsonl", cm=cm, ca_log=ca_log)
     empty = urllib.request.Request(f"http://127.0.0.1:{p_in}/v1/logs", data=b'{"resourceLogs":[]}', headers={"Content-Type": "application/json"})
     for _ in range(80):
         try:
             if urllib.request.urlopen(empty, timeout=5).status == 200: break
         except Exception: time.sleep(0.5)
     else: fail(f"{name}: the collector did not become ready: " + subprocess.run(["docker", "logs", name], capture_output=True, text=True).stderr[-800:])
-    return types_ns(name=name, inp=p_in, metrics=p_m, ch=d / "ch.jsonl", cm=cm)
+    return types_ns(name=name, inp=p_in, metrics=p_m, metrics2=p_m2, ch=d / "ch.jsonl", cm=cm, ca_log=ca_log)
 class types_ns:
     def __init__(self, **k): self.__dict__.update(k)
 
@@ -166,6 +187,10 @@ def metric(s, prefix, label=None):
     for line in t.splitlines():
         if line.startswith(prefix) and (label is None or label in line): tot += float(line.rsplit(" ", 1)[1])
     return tot
+def metric2(s, name):
+    """The count of the export's own metrics (port 8889: ambit_export_nonfinite_records_total); 0 while the series does not exist yet."""
+    t = urllib.request.urlopen(f"http://127.0.0.1:{s.metrics2}/metrics", timeout=10).read().decode()
+    return sum(float(l.rsplit(" ", 1)[1]) for l in t.splitlines() if l.startswith(name))
 def inspect(name, f): return sh("docker", "inspect", "-f", f, name).strip()
 def logs(s): return subprocess.run(["docker", "logs", s.name], capture_output=True, text=True); 
 def attrs(r): return {a["key"]: list(a["value"].values())[0] for a in r.get("attributes", [])}
@@ -288,9 +313,10 @@ def fill(m):
         else: setattr(m, f.name, 7)
     return m
 top = pb.ExportLogsServiceRequest(); rl = top.resource_logs.add(); fill(rl); fill(rl.resource)
-rl.resource.attributes.add(key="service.name").value.string_value = "gw"
-sl = rl.scope_logs.add(); fill(sl); fill(sl.scope); lr = sl.log_records.add(); fill(lr)
-lr.body.string_value = "TOP-BODY"; lr.attributes.add(key="ambit.call_id").value.string_value = "top-1"
+rl.resource.attributes.add(key="service.name", key_strindex=7).value.string_value = "gw"  # key_strindex (the index of the key in a dictionary) is set on every attribute
+sl = rl.scope_logs.add(); fill(sl); fill(sl.scope); sl.scope.attributes.add(key="x.scope", key_strindex=7).value.string_value = "TOP-SCOPE-ATTR"
+lr = sl.log_records.add(); fill(lr)
+lr.body.string_value = "TOP-BODY"; lr.attributes.add(key="ambit.call_id", key_strindex=7).value.string_value = "top-1"
 check(post_pb(s1, top), "ingest refused (top-level fields)")
 check(wait(lambda: any(attrs(x[2]).get("ambit.call_id") == "top-1" for x in r1.records())), "the receiver did not get the top-level fields record")
 trl, tsl, tr = [x for x in r1.records() if attrs(x[2]).get("ambit.call_id") == "top-1"][0]
@@ -303,8 +329,57 @@ check({snake(k) for k in trl["resource"]} == {"attributes"}, f"a field of the re
 check({snake(k) for k in tsl} == {"scope", "log_records"}, f"a field of the scope group arrived: {sorted(tsl)}")
 check(tsl["scope"] == {}, f"a field of the scope arrived: {tsl['scope']}")
 check("TOP-" not in json.dumps(trl), f"text of a top-level field arrived: {trl}")
+check("keyStrindex" not in json.dumps(trl) and "key_strindex" not in json.dumps(trl), f"key_strindex arrived: {trl}")
+check(not {"traceId", "spanId", "flags"} & set(tr), f"the trace ID, the span ID or the flags arrived: {tr}")
 check(wait(lambda: all(t in open(s1.ch).read() for t in ("TOP-severity_text", "TOP-event_name", "TOP-schema_url", "TOP-name", "TOP-version"))), "the ClickHouse copy lost a top-level field that only the export clears")
 print("ok the top-level fields that arrive are the ones docs/audit.md lists:", ", ".join(sorted(top_documented)))
+
+# ---- 1d. A number that is not finite (NaN, infinity) under an exported name (#884): removed from the export copy before the check for a name that is
+# listed twice (which fails on it and used to drop the whole batch); the record is exported without it, and counted (port 8889). ClickHouse keeps the record.
+def nonfinite(cid, **vals):
+    m = pb.ExportLogsServiceRequest(); rl = m.resource_logs.add(); sl = rl.scope_logs.add(); lr = sl.log_records.add()
+    lr.attributes.add(key="ambit.call_id").value.string_value = cid; lr.attributes.add(key="jwt.email").value.string_value = "ana@example.com"
+    lr.attributes.add(key="gen_ai.usage.input_tokens").value.double_value = 1.5  # a finite double stays
+    for k, x in vals.items(): lr.attributes.add(key=k.replace("_", ".")).value.double_value = x
+    return m
+NAN, INF = float("nan"), float("inf")
+before = metric2(s1, "ambit_export_nonfinite_records_total")
+check(post_pb(s1, nonfinite("nf-1", duration=NAN, http_status=INF, mcp_target=-INF)), "ingest refused (non-finite numbers)")
+m2 = nonfinite("nf-2"); m2.resource_logs[0].resource.attributes.add(key="service.name").value.double_value = NAN  # also in the resource
+check(post_pb(s1, m2), "ingest refused (non-finite number in the resource)")
+check(post_pb(s1, nonfinite("nf-3")), "ingest refused (a record with finite numbers only)")
+check(wait(lambda: len([x for x in r1.records() if attrs(x[2]).get("ambit.call_id") in ("nf-1", "nf-2", "nf-3")]) >= 3, 30), f"the receiver did not get the records with numbers that are not finite; collector log: {logs(s1).stderr[-500:]}")
+nf = {attrs(x[2])["ambit.call_id"]: (x[0], typed(x[2])) for x in r1.records() if attrs(x[2]).get("ambit.call_id") in ("nf-1", "nf-2", "nf-3")}
+want = {"gen_ai.usage.input_tokens": 1.5, "jwt.email": "ana@example.com"}
+for cid in nf: check(nf[cid][1] == {"ambit.call_id": cid, **want}, f"a record with a number that is not finite: {nf[cid][1]}")
+check(not nf["nf-2"][0]["resource"].get("attributes"), f"the resource kept a number that is not finite: {nf['nf-2'][0]['resource']}")
+check(wait(lambda: metric2(s1, "ambit_export_nonfinite_records_total") - before >= 2, 30) and metric2(s1, "ambit_export_nonfinite_records_total") - before == 2,
+      f"the records with numbers that are not finite are not counted (once for each record): {metric2(s1, 'ambit_export_nonfinite_records_total') - before} of 2")
+check(wait(lambda: all(f in open(s1.ch).read() for f in ("nf-1", "nf-2", "nf-3"))), "the ClickHouse copy lost a record with a number that is not finite")
+print("ok a number that is not finite (NaN, +infinity, -infinity) is removed from the export copy, the record is exported without it and counted; ClickHouse keeps it")
+
+# ---- 1e. A string value is cut to 256 bytes (never in the middle of a character), a list that is too long is removed (#884); ClickHouse keeps the full text
+mixed = "é" * 100 + "a" + "é" * 100  # 401 bytes: byte 256 is in the middle of a character
+LONGS = {"mcp.target": "t" * 300, "gen_ai.tool.name": mixed, "jwt.email": "e" * 241 + "@x.io", "ambit.agent": "é" * 128, "route": "r" * 256}
+big_list = ["g" * 100] * 100  # about 10,000 characters as text
+m = pb.ExportLogsServiceRequest(); rl = m.resource_logs.add(); rl.resource.attributes.add(key="service.name").value.string_value = "s" * 400
+sl = rl.scope_logs.add(); lr = sl.log_records.add(); lr.attributes.add(key="ambit.call_id").value.string_value = "long-1"
+for k, x in LONGS.items(): lr.attributes.add(key=k).value.string_value = x
+arr = lr.attributes.add(key="jwt.groups").value.array_value
+for g in big_list: arr.values.add().string_value = g
+arr = lr.attributes.add(key="ambit.promptGuard").value.array_value
+for g in ["request:regex:reject"]: arr.values.add().string_value = g
+check(post_pb(s1, m), "ingest refused (long values)")
+check(wait(lambda: any(attrs(x[2]).get("ambit.call_id") == "long-1" for x in r1.records()), 30), f"the receiver did not get the long values record (a cut in the middle of a character makes the text invalid): {logs(s1).stderr[-400:]}")
+lrl, lsl, lrr = [x for x in r1.records() if attrs(x[2]).get("ambit.call_id") == "long-1"][0]
+lt = typed(lrr)
+check(lt["mcp.target"] == "t" * 256, f"a string of 300 bytes is cut to 256: {len(lt['mcp.target'])}")
+check(len(lt["gen_ai.tool.name"].encode()) <= 256 and mixed.startswith(lt["gen_ai.tool.name"]) and len(lt["gen_ai.tool.name"].encode()) >= 254, f"a cut in the middle of a character: {len(lt['gen_ai.tool.name'].encode())} bytes")
+check(lt["jwt.email"] == LONGS["jwt.email"] and lt["route"] == "r" * 256 and lt["ambit.agent"] == "é" * 128, f"a value of up to 256 bytes stays: {lt}")
+check("jwt.groups" not in lt and lt["ambit.promptGuard"] == ["request:regex:reject"], f"a list of over 8192 characters as text is removed, a short one stays: {lt}")
+check(len(lrl["resource"]["attributes"][0]["value"]["stringValue"].encode()) == 256, f"a resource value is cut: {lrl['resource']}")
+check(wait(lambda: "t" * 300 in open(s1.ch).read() and "s" * 400 in open(s1.ch).read()), "the ClickHouse copy lost the full text")
+print("ok a string value is cut to 256 bytes (not inside a character), a list over 8192 characters is removed; ClickHouse keeps the full text")
 
 # ---- 2. TLS: a receiver with a bad certificate gets nothing; ClickHouse is not affected
 rb = Receiver("bad"); s2 = start_sender("ambit-export-2", rb.port, extra=["evidence.export.otlp.timeout=2s", "evidence.export.otlp.retry.initialInterval=1s", "evidence.export.otlp.retry.maxInterval=1s", "evidence.export.otlp.retry.maxElapsedTime=3s"])
@@ -312,6 +387,15 @@ ok, _ = post(s2, batch([("", CALL)])); check(ok, "ingest refused")
 check(wait(lambda: ch_count(s2) >= 1), "ClickHouse stand-in did not get the record")
 check(wait(lambda: metric(s2, "otelcol_exporter_send_failed_log_records", "export") > 0, 30), "the failed send to the bad certificate is not counted")
 check(not rb.records(), "records were sent to a receiver with a bad certificate")
+# The alerts read the names and labels that this collector really writes (#881): the pattern of each alert matches the real name and label.
+scrape = urllib.request.urlopen(f"http://127.0.0.1:{s2.metrics}/metrics", timeout=10).read().decode()
+check("_log_records_total" not in scrape, "the collector writes a counter of log records with the suffix _total: the alerts and docs name the ones without")
+rules = {r["alert"]: r["expr"] for d in render(*EXPORT, f"evidence.export.otlp.endpoint=https://{HOST}:1", "alerts.enabled=true")[2] if d["kind"] == "PrometheusRule" for g in d["spec"]["groups"] for r in g["rules"]}
+for alert, name, lab, val in (("AmbitAuditExportFailing", "otelcol_exporter_send_failed_log_records", "exporter", "otlphttp/export"),
+                              ("AmbitAuditLogsDropped", "otelcol_receiver_refused_log_records", "receiver", "otlp")):
+    check(re.search(rf'^{name}\{{[^}}]*{lab}="{re.escape(val)}"', scrape, re.M), f"the collector does not write {name} with {lab}=\"{val}\"")
+    check(any(re.fullmatch(p, name) for p in re.findall(r'__name__=~"([^"]+)"', rules[alert])), f"{alert} does not match the name {name}: {rules[alert]}")
+    check(any(re.fullmatch(p, val) for p in re.findall(lab + r'=~?"([^"]+)"', rules[alert])), f"{alert} does not match {lab}=\"{val}\": {rules[alert]}")
 rb.stop(); containers.remove("ambit-export-2"); subprocess.run(["docker", "rm", "-f", "ambit-export-2"], capture_output=True)
 print("ok a receiver with a bad certificate gets nothing (insecure: false)")
 
@@ -386,15 +470,57 @@ check(not rh.records(), "the receiver kept records that came without its token")
 check(inspect("ambit-export-5", "{{.State.Status}} {{.RestartCount}}") == "running 0", "the collector stopped or restarted without the header Secret")
 print("ok a missing header Secret: the collector runs, ClickHouse has the records, the refused export is counted (otelcol_exporter_send_failed_log_records)")
 rh.stop(); subprocess.run(["docker", "rm", "-f", "ambit-export-5"], capture_output=True); containers.remove("ambit-export-5")
-# A CA file that is not valid PEM (or a CA Secret that does not exist: no file): the collector cannot start the export, and it does not start
-# at all, so the path to ClickHouse stops too. The collector has no setting that skips one failed exporter. This check documents that limit
-# (docs/audit.md says it); if a later collector starts without the export, it fails, and the docs and the chart check can change.
-(W / "bad-ca.crt").write_text("this is not a PEM file\n"); os.chmod(W / "bad-ca.crt", 0o644)
-start_sender("ambit-export-6", 1, ca_file=W / "bad-ca.crt", ready=False)
-check(wait(lambda: inspect("ambit-export-6", "{{.State.Status}}") == "exited", 40), "the collector with a CA file that is not PEM still runs: update docs/audit.md (the failure mode is gone)")
-check(inspect("ambit-export-6", "{{.State.ExitCode}}") != "0" and "otlphttp/export" in logs(types_ns(name="ambit-export-6")).stderr, "the collector with a bad CA file did not stop with an error about the export")
-print("ok a CA file that is not valid PEM stops the collector at start (the limit that docs/audit.md names)")
-subprocess.run(["docker", "rm", "-f", "ambit-export-6"], capture_output=True); containers.remove("ambit-export-6")
+# ---- 4c. The CA of the export (#883). The chart's init container (export-ca) checks the CA of the Secret before the collector starts, and the
+# collector reads the file that it writes (the ca_file of the main config). Whatever the Secret holds, the collector must start and stay ready, ClickHouse must get every record,
+# and the export must either use the operator's CA or fail closed (a CA that trusts nothing: counted, and never the system roots). The rule that
+# decides is the collector's own (AppendCertsFromPEM), so a text that the collector accepts is passed on as it is.
+good_pem, other_pem, leaf_pem = (W / "ca.crt").read_text(), other_cert.public_bytes(serialization.Encoding.PEM).decode(), (W / "good.crt").read_text()
+BROKEN = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+CA_CASES = [  # (label, file content or None for no file, does the export reach the receiver)
+    ("valid", good_pem, True),
+    ("two-cas", other_pem + good_pem, True),
+    ("valid-and-broken", BROKEN + good_pem, True),
+    ("broken-and-valid", good_pem + BROKEN, True),
+    ("dollar-text", "# ${env:AMBIT_EXPORT_HEADER_0} ${broken $$ $\n" + good_pem, True),  # text around the block is dropped: nothing of it reaches the collector
+    ("control-chars", "# a\x7fb \u0090 \ufffe\n" + good_pem, True),  # DEL, a C1 control and U+FFFE next to a valid CA: the CA is used (the check exits 0)
+    ("not-a-ca", leaf_pem, True),  # the receiver's own certificate as the only trust anchor: the collector accepts a certificate that is not a CA
+    ("other-ca", other_pem, False),  # valid PEM, but not the receiver's CA
+    ("no-file", None, False),  # a Secret that does not exist, or a key ca.crt that is missing
+    ("empty", "", False),
+    ("garbage", "this is not a PEM file\n", False),
+    ("only-broken", BROKEN, False),
+]
+fast = ["evidence.export.otlp.timeout=2s", "evidence.export.otlp.retry.initialInterval=1s", "evidence.export.otlp.retry.maxInterval=1s", "evidence.export.otlp.retry.maxElapsedTime=3s"]
+for label, content, exports in CA_CASES:
+    rc = Receiver("good"); nm = f"ambit-export-ca-{label}"
+    if content is None: cf = W / f"nokey-{label}" / "ca.crt"  # the directory of the Secret volume exists, the key does not
+    else: cf = W / f"ca-{label}.crt"; cf.write_text(content); os.chmod(cf, 0o644)
+    sx = start_sender(nm, rc.port, extra=fast, ca_file=cf)
+    ids = [f"ca-{label}-1", f"ca-{label}-2"]
+    ok, _ = post(sx, batch([("", {**CALL, "ambit.call_id": i}) for i in ids])); check(ok, f"{label}: ingest refused")
+    check(wait(lambda: ch_count(sx) >= 2), f"{label}: ClickHouse stand-in did not get the records")
+    if exports:
+        check(wait(lambda: len([r for r in rc.records() if attrs(r[2]).get("ambit.call_id") in ids]) >= 2, 30), f"{label}: the receiver did not get the records ({sx.ca_log.strip()}; collector log: {logs(sx).stderr[-400:]})")
+        check(metric(sx, "otelcol_exporter_send_failed_log_records", "export") == 0, f"{label}: a send failed")
+        check("using the CA of the Secret" in sx.ca_log, f"{label}: the check did not say that it used the CA: {sx.ca_log!r}")
+    else:
+        check(wait(lambda: metric(sx, "otelcol_exporter_send_failed_log_records", "export") > 0, 30), f"{label}: the failed export is not counted")
+        check(not rc.records(), f"{label}: records reached the receiver")
+        if label != "other-ca": check("trusts nothing" in sx.ca_log and "fails" in sx.ca_log, f"{label}: the check did not say that the export fails: {sx.ca_log!r}")
+    check(inspect(nm, "{{.State.Status}} {{.RestartCount}}") == "running 0", f"{label}: the collector stopped or restarted")
+    check(post(sx, {"resourceLogs": []})[0], f"{label}: the collector does not accept records (not ready)")  # what the readiness probe stands for: the pipelines run
+    check("BEGIN CERTIFICATE" not in sx.ca_log and "this is not a PEM" not in sx.ca_log, f"{label}: the log of the check holds certificate text")
+    print(f"ok CA of the export, {label}: collector runs, ClickHouse has both records, " + ("export reaches the receiver" if exports else "export fails and is counted, nothing reaches the receiver"))
+    rc.stop(); subprocess.run(["docker", "rm", "-f", nm], capture_output=True); containers.remove(nm)
+
+# A collector that starts without the init container (an old pod during an upgrade, or a chart that does not write the file) finds no CA file and
+# stops: that is closed. It never trusts the system roots (the receiver's CA is not among them, but the pin below is the stop itself).
+rc = Receiver("good"); nm = "ambit-export-ca-no-init"
+sx = start_sender(nm, rc.port, extra=fast, ready=False, run_init=False)
+check(wait(lambda: inspect(nm, "{{.State.Status}}") == "exited", 60), "no init container: the collector did not stop")
+check("ca" in logs(sx).stderr.lower() and not rc.records(), "no init container: the stop has no reason in the log, or records reached the receiver")
+print("ok without the init container the collector stops (closed): no CA file, no system roots")
+rc.stop(); subprocess.run(["docker", "rm", "-f", nm], capture_output=True); containers.remove(nm)
 
 # ---- 5. gRPC smoke test: a collector as the receiver
 RC = {"receivers": {"otlp": {"protocols": {"grpc": {"endpoint": "0.0.0.0:4317"}}}}, "exporters": {"file": {"path": "/w/recv.jsonl", "flush_interval": "200ms"}},
@@ -406,7 +532,7 @@ cm, dep, _ = render("evidence.export.otlp.enabled=true", f"evidence.export.otlp.
 c = yaml.safe_load(cm["data"]["config.yaml"]); check("otlp/export" in c["exporters"] and "logs/export" in c["service"]["pipelines"], "grpc export in the render")
 s5 = None
 c["exporters"]["file/ch"] = {"path": "/w/ch.jsonl", "flush_interval": "200ms"}; del c["exporters"]["clickhouse"]
-c["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": "0.0.0.0:4318"}}; c["service"]["pipelines"]["logs"]["exporters"] = ["file/ch", "forward/export"]
+c["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": "0.0.0.0:4318"}}; c["service"]["pipelines"]["logs"]["exporters"] = ["file/ch" if e == "clickhouse" else e for e in c["service"]["pipelines"]["logs"]["exporters"]]
 d = W / "grpc"; d.mkdir(); os.chmod(d, 0o777); (d / "config.yaml").write_text(yaml.safe_dump(c)); (d / "ch.jsonl").write_text(""); os.chmod(d / "ch.jsonl", 0o666)
 pin = port(); sh("docker", "run", "-d", "--name", "ambit-export-grpc", "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}", "-p", f"127.0.0.1:{pin}:4318", "-v", f"{d}:/w", img, "--config=/w/config.yaml"); containers.append("ambit-export-grpc")
 s5 = types_ns(name="ambit-export-grpc", inp=pin, metrics=0, ch=d / "ch.jsonl")

@@ -332,13 +332,15 @@ func run(ctx context.Context) error {
 	}()
 	groupStore := &console.GroupStore{Client: objects, Namespace: ns}
 	approverStore := &console.ApproverStore{Client: objects, Namespace: ns}
+	// Open sessions check the offboarding list and the void marks from one cached snapshot (at most one ConfigMap GET per second).
+	offboarding := console.NewOffboardingCache(objects, ns)
 	var auth *console.Auth
 	if err := retry(ctx, "dex discovery", func() (e error) {
 		auth, e = console.NewAuth(ctx, console.AuthConfig{
 			Issuer: publicURL + "/dex", InternalIssuer: os.Getenv("AMBIT_DEX_URL"), ClientID: console.ClientID, ClientSecret: keys.ClientSecret,
 			PublicURL: publicURL, SessionKey: keys.SessionKey, SessionTTL: time.Duration(hours) * time.Hour,
 			// The identity provider is this install's own Dex, which sends no auth_time (capture_stepup.go).
-			TokenMayLackAuthTime: true,
+			TokenMayLackAuthTime: true, Offboarding: offboarding,
 			OnSignIn: func(c context.Context, sess console.Session) {
 				groupStore.RecordAsync(c, sess.Groups)
 				approverStore.RecordAsync(c, sess)

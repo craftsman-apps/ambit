@@ -451,14 +451,27 @@ assert not any(e["name"].startswith("AMBIT_EXPORT") for e in dep["containers"][0
 ON=(--set evidence.export.otlp.enabled=true --set evidence.export.otlp.endpoint=siem.example.com:4317 --set evidence.export.otlp.headers[0].name=Authorization --set evidence.export.otlp.headers[0].secret=siem-token --set evidence.export.otlp.headers[0].key=header --set evidence.export.otlp.tls.caSecret=siem-ca)
 on=$(ex "${ON[@]}")
 exq 'p=c["service"]["pipelines"]
-assert p["logs"]["exporters"]==["clickhouse","forward/export"] and p["logs"]["processors"]==["memory_limiter","transform/session","batch"], p["logs"]
-assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","groupbyattrs/export","batch/export"],"exporters":["otlp/export"]}, p["logs/export"]
+assert p["logs"]["exporters"]==["clickhouse","forward/export","count/export"] and p["logs"]["processors"]==["memory_limiter","transform/session","batch"], p["logs"]
+assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","batch/export","groupbyattrs/export"],"exporters":["otlp/export"]}, p["logs/export"]
 e=c["exporters"]["otlp/export"]
 assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and e["sending_queue"]["queue_size"]==8388608 and e["sending_queue"]["block_on_overflow"] is False, e
 assert e["headers"]=={"Authorization":"${env:AMBIT_EXPORT_HEADER_0}"}, e
 env=[x for x in dep["containers"][0]["env"] if x["name"]=="AMBIT_EXPORT_HEADER_0"][0]
 assert env["valueFrom"]["secretKeyRef"]=={"name":"siem-token","key":"header","optional":True}, env
-assert {"name":"export-ca","secret":{"secretName":"siem-ca","items":[{"key":"ca.crt","path":"ca.crt"}]}} in dep["volumes"]
+# the CA of the export: an optional Secret volume for the init container, and an empty directory for the CA file it writes (docs/audit.md, #883).
+# The main config alone always names that file as ca_file (the path of 0.8.x): a collector that starts without the init container never uses the system roots
+assert {"name":"export-ca-secret","secret":{"secretName":"siem-ca","optional":True,"items":[{"key":"ca.crt","path":"ca.crt"}]}} in dep["volumes"], dep["volumes"]
+assert {"name":"export-ca","emptyDir":{"sizeLimit":"1Mi"}} in dep["volumes"], dep["volumes"]
+assert dep["containers"][0]["args"]==["--config=/etc/otel/config.yaml"], dep["containers"][0]["args"]
+assert dep["containers"][0]["volumeMounts"].count({"name":"export-ca","mountPath":"/etc/ambit/export-ca","readOnly":True})==1 and all(m["name"]!="export-ca-secret" for m in dep["containers"][0]["volumeMounts"]), dep["containers"][0]["volumeMounts"]
+ic=dep["initContainers"]; assert [x["name"] for x in ic]==["export-ca"], ic
+ic=ic[0]; ct=dep["containers"]
+assert ic["command"]==["/ambit-controller","export-ca"] and ic["args"]==["--ca-file=/etc/ambit/export-ca-secret/ca.crt","--out=/etc/ambit/export-ca/ca.crt"] and ic["args"][1]=="--out="+e["tls"]["ca_file"], ic
+assert ic["securityContext"]=={"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,"capabilities":{"drop":["ALL"]}}, ic["securityContext"]
+assert dep["securityContext"]["runAsNonRoot"] is True and dep["securityContext"]["seccompProfile"]=={"type":"RuntimeDefault"}, dep["securityContext"]
+assert ic["resources"]=={"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"memory":"64Mi"}}, ic["resources"]
+assert ic["image"]==ic["image"].split(":")[0]+":"+ic["image"].split(":")[1] and "ambit-console" in ic["image"], ic["image"]
+assert ic["volumeMounts"]==[{"name":"export-ca-secret","mountPath":"/etc/ambit/export-ca-secret","readOnly":True},{"name":"export-ca","mountPath":"/etc/ambit/export-ca"}], ic["volumeMounts"]
 st=c["processors"]["transform/export"]; assert st["error_mode"]=="propagate", st
 g=st["log_statements"]; assert [x["context"] for x in g]==["resource","scope","log"], g
 assert g[0]["statements"][0].startswith("keep_keys(resource.attributes") and g[1]["statements"][0]=="keep_keys(scope.attributes, [])", g
@@ -505,14 +518,35 @@ for ep in 10.0.0.1:4318 siem.example.com:4318 '[::1]:4318' https://siem:abc http
 done
 # export off: the endpoint is not checked, and the render is the default one
 [ "$(ex --set evidence.export.otlp.endpoint=collector.example.com)" = "$(ex)" ] || { echo "FAIL chart: with the export off, an export endpoint changes the render"; exit 1; }
-# #777: a header Secret that is missing must not stop the pod (the audit path to ClickHouse); the CA Secret cannot be optional (the collector would not start without ca.crt)
+# #777: a header Secret that is missing must not stop the pod (the audit path to ClickHouse); #883: nor must a CA Secret (its volume is optional and the init container makes a CA that trusts nothing)
 exq 'env=[x for x in dep["containers"][0]["env"] if x["name"]=="AMBIT_EXPORT_HEADER_0"][0]
 assert env["valueFrom"]["secretKeyRef"].get("optional") is True, env
-assert [x for x in dep["volumes"] if x["name"]=="export-ca"][0]["secret"].get("optional") is not True, dep["volumes"]
+assert [x for x in dep["volumes"] if x["name"]=="export-ca-secret"][0]["secret"].get("optional") is True, dep["volumes"]
 assert [x for x in dep["containers"][0]["env"] if x["name"]=="CLICKHOUSE_PASSWORD"][0]["valueFrom"]["secretKeyRef"].get("optional") is not True' "$on" "a missing export header Secret does not stop the collector; the ClickHouse password stays required"
-# TLS on, no CA Secret: the CA of the collector image is used (no ca_file, no volume)
+# #881, #883, #884: alerts, ports and the second metrics endpoint. The warning for a failed export exists only with the export on; the alert for a collector with no pod does not depend on it.
+exq 'names=[x["alert"] for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]]
+assert "AmbitAuditCollectorDown" in names and "AmbitAuditLogsDropped" in names and "AmbitAuditExportFailing" not in names, names
+pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; assert pm==[{"port":"metrics"}], pm
+assert [i["ports"] for i in one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133}]]
+assert all(p["name"]!="export-metrics" for p in dep["containers"][0]["ports"]), dep["containers"][0]["ports"]' "$(ex --set alerts.enabled=true)" "without the export: no export alert, one metrics endpoint, no port 8889"
+exq 'names=[x["alert"] for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]]
+assert "AmbitAuditCollectorDown" in names and "AmbitAuditLogsDropped" in names and "AmbitAuditExportFailing" in names, names
+rules={x["alert"]:x for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]}
+assert "exporter=\"clickhouse\"" in rules["AmbitAuditLogsDropped"]["expr"] and "receiver=\"otlp\"" in rules["AmbitAuditLogsDropped"]["expr"], rules["AmbitAuditLogsDropped"]
+assert rules["AmbitAuditExportFailing"]["labels"]["severity"]=="warning" and rules["AmbitAuditCollectorDown"]["labels"]["severity"]=="critical"
+pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; assert pm==[{"port":"metrics"},{"port":"export-metrics"}], pm
+assert [i["ports"] for i in one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133},{"port":8889}]]
+assert {"name":"export-metrics","containerPort":8889} in dep["containers"][0]["ports"], dep["containers"][0]["ports"]
+p=c["service"]["pipelines"]; assert p["metrics/export"]=={"receivers":["count/export"],"processors":["delta_to_cumulative"],"exporters":["prometheus/export"]}, p
+assert c["exporters"]["prometheus/export"]["endpoint"]=="0.0.0.0:8889" and "count/export" in p["logs"]["exporters"], c["exporters"]["prometheus/export"]' "$(ex "${ON[@]}" --set alerts.enabled=true)" "with the export: the export alert, the second metrics endpoint, port 8889 and the count pipeline"
+# TLS on, no CA Secret: the CA of the collector image is used (no init container, no CA volume, one --config)
 exq 'assert c["exporters"]["otlp/export"]["tls"]=={"insecure":False}, c["exporters"]["otlp/export"]
-assert all(v["name"]!="export-ca" for v in dep["volumes"]) and all(m["name"]!="export-ca" for m in dep["containers"][0]["volumeMounts"])' "$(ex "${ON[@]}" --set evidence.export.otlp.tls.caSecret=)" "export with TLS and no CA Secret has no ca_file and no CA volume"
+assert all(not v["name"].startswith("export-ca") for v in dep["volumes"]) and all(not m["name"].startswith("export-ca") for m in dep["containers"][0]["volumeMounts"])
+assert "initContainers" not in dep and dep["containers"][0]["args"]==["--config=/etc/otel/config.yaml"], dep' "$(ex "${ON[@]}" --set evidence.export.otlp.tls.caSecret=)" "export with TLS and no CA Secret has no init container, no CA volume and one --config"
+# The http protocol: the same CA file, named by the main config of the http exporter (never the system roots)
+exq 'e=c["exporters"]["otlphttp/export"]
+assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and dep["initContainers"][0]["args"][1]=="--out="+e["tls"]["ca_file"], e
+assert c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"] and dep["containers"][0]["args"]==["--config=/etc/otel/config.yaml"]' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set evidence.export.otlp.endpoint=https://siem.example.com:4318)" "an http export: the main config alone names the CA file, and the init container writes it"
 # #778 and #779: the export statements clear the top-level fields that can hold text, and keep only scalar values under an allowed name
 exq 'g=c["processors"]["transform/export"]["log_statements"]
 res,sc,lg=[x["statements"] for x in g]
@@ -526,13 +560,29 @@ assert not any("IsMap" in x for x in lg), "IsMap alone is replaced by the scalar
 assert any(x.startswith("delete_matching_keys(log.attributes") and "Len(ParseJSON(" in x for x in lg), "a name listed twice: the attributes of the record are checked"
 assert any(x.startswith("delete_matching_keys(resource.attributes") and "Len(ParseJSON(" in x for x in res), "a name listed twice: the attributes of the resource are checked"
 for k in l["attributes"]:
-    st=[x for x in lg if x.startswith("delete_key(log.attributes, \"%s\") where"%k)]
+    st=[x for x in lg if x.startswith("delete_key(log.attributes, \"%s\") where not ("%k)]
     assert len(st)==1, (k, st)
     for t in ("IsString","IsBool","IsInt","IsDouble"): assert t in st[0], (k, st[0])
     assert ("IsList" in st[0]) == (k in l["lists"]), (k, st[0])
+    assert ("Len(String(" in st[0]) == (k in l["lists"]), (k, st[0])  # a list is limited in length (8192 characters as text)
+    # #884: a number that is not finite is removed before the check for a name that is listed twice, for every name
+    nf=[i for i,x in enumerate(lg) if x.startswith("delete_key(log.attributes, \"%s\") where IsDouble("%k) and "!=" in x]
+    dup=[i for i,x in enumerate(lg) if x.startswith("delete_matching_keys(log.attributes") and "Len(ParseJSON(" in x]
+    assert len(nf)==1 and len(dup)==1 and nf[0]<dup[0], (k, nf, dup)
 for k in ["service.name","service.namespace"]:
-    st=[x for x in res if x.startswith("delete_key(resource.attributes, \"%s\") where"%k)]
-    assert len(st)==1 and all(t in st[0] for t in ("IsString","IsBool","IsInt","IsDouble")), (k, st)' "$on" "the export statements clear the top-level fields that can hold text and keep only scalars (a list of strings for the list fields)"
+    st=[x for x in res if x.startswith("delete_key(resource.attributes, \"%s\") where not ("%k)]
+    assert len(st)==1 and all(t in st[0] for t in ("IsString","IsBool","IsInt","IsDouble")), (k, st)
+    nf=[i for i,x in enumerate(res) if x.startswith("delete_key(resource.attributes, \"%s\") where IsDouble("%k)]
+    dup=[i for i,x in enumerate(res) if x.startswith("delete_matching_keys(resource.attributes") and "Len(ParseJSON(" in x]
+    assert len(nf)==1 and len(dup)==1 and nf[0]<dup[0], (k, nf, dup)
+# #884: the trace ID, the span ID and the flags are cleared; strings are cut; key_strindex is dropped by a copy of the maps
+for want in ("set(log.trace_id, TraceID(0x00000000000000000000000000000000))","set(log.span_id, SpanID(0x0000000000000000))","set(log.flags, 0)","truncate_all(log.attributes, 256)",
+             "merge_maps(log.cache, log.attributes, \"upsert\")","merge_maps(log.attributes, log.cache, \"upsert\")"): assert want in lg, (want, lg)
+for want in ("truncate_all(resource.attributes, 256)","merge_maps(resource.attributes, resource.cache, \"upsert\")"): assert want in res, (want, res)
+# the count connector has one condition for each name that is sent
+cc=c["connectors"]["count/export"]["logs"]["ambit.export.nonfinite_records"]["conditions"]; assert len(cc)==len(l["attributes"])+len(l["resource"]), len(cc)
+# the session processor: the guard for a name that is listed twice comes first
+ss=c["processors"]["transform/session"]["log_statements"][0]["statements"]; assert ss[0].startswith("delete_matching_keys(log.attributes") and "Len(ParseJSON(" in ss[0], ss[0]' "$on" "the export statements clear the top-level fields that can hold text and keep only scalars (a list of strings for the list fields)"
 ! ex --set evidence.export.otlp.enabled=true >/dev/null 2>&1 || { echo "FAIL chart: the export needs an endpoint"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=false "${ON[@]}" >/dev/null 2>&1 || { echo "FAIL chart: the export needs evidence.enabled"; exit 1; }
 # Audit-only mode (#81): one value, refused unless enforce or audit, and audit only with the audit store.
@@ -571,7 +621,9 @@ assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"nam
 check_qs 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector")["data"]["config.yaml"])
 assert c["service"]["pipelines"]["logs"]["processors"]==["memory_limiter","transform/session","batch"], c["service"]["pipelines"]
 t=c["processors"]["transform/session"]; st=t["log_statements"][0]["statements"]
-assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==7, t
+assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==8, t
+# #884: a name that is listed twice: the first statement removes every entry of the four session names (delete_key removes only the first)
+assert st[0].startswith("delete_matching_keys(log.attributes, \"^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$\") where Len(log.attributes) != Len(ParseJSON(String(log.attributes)))"), st[0]
 assert "delete_key(log.attributes, \"agentgateway.session\")" in st, st  # always deleted, never kept as a hash
 for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id"):
     sets=[x for x in st if x.startswith("set(") and f"\"{k}\"" in x]; dels=[x for x in st if x.startswith("delete_key(") and f"\"{k}\"" in x]

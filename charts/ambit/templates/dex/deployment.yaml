@@ -1,6 +1,7 @@
 # Dex, rendered by Ambit instead of the Dex chart so that a config change (console.url, SSO connectors,
 # bootstrap admin) restarts Dex: the Dex chart only adds its config checksum when it creates the config itself.
 # Adapted from the Dex Helm chart (Apache-2.0).
+{{- $img := printf "%s:%s" .Values.console.image.repository (.Values.console.image.tag | default .Chart.AppVersion) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,14 +24,13 @@ spec:
         - name: dex
           image: "{{ .Values.dex.image.repository }}:{{ .Values.dex.image.tag }}"
           imagePullPolicy: IfNotPresent
-          args: [dex, serve, --web-http-addr, "0.0.0.0:5556", --grpc-addr, "0.0.0.0:5557", --telemetry-addr, "0.0.0.0:5558", /etc/dex/config.yaml]
+          args: [dex, serve, --web-http-addr, "0.0.0.0:5556", --grpc-addr, "127.0.0.1:5559", --telemetry-addr, "0.0.0.0:5558", /etc/dex/config.yaml]
           {{- with .Values.dex.envVars }}
           env:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           ports:
             - { name: http, containerPort: 5556 }
-            - { name: grpc, containerPort: 5557 }
             - { name: telemetry, containerPort: 5558 }
           livenessProbe: { httpGet: { path: /healthz/live, port: telemetry } }
           readinessProbe: { httpGet: { path: /healthz/ready, port: telemetry } }
@@ -42,6 +42,24 @@ spec:
             {{- toYaml .Values.dex.resources | nindent 12 }}
           # Dex writes the env-expanded config to /tmp; the root filesystem stays read-only.
           volumeMounts: [{ name: config, mountPath: /etc/dex, readOnly: true }, { name: tmp, mountPath: /tmp }]
+        # Dex's gRPC API listens on this pod's loopback address (127.0.0.1:5559). This container is the only way to it from
+        # outside the pod (Service port 5557): a call passes only with the console's service account token for the audience
+        # ambit-dex-api, which the API server checks (TokenReview). The token is removed before Dex sees the call.
+        - name: dex-api
+          image: {{ $img | quote }}
+          imagePullPolicy: {{ .Values.console.image.pullPolicy }}
+          command: [/ambit-auth, dex-api-proxy, --listen=:5557, --upstream=127.0.0.1:5559]
+          env:
+            - { name: AMBIT_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
+          ports:
+            - { name: grpc, containerPort: 5557 }
+            - { name: dex-api-metrics, containerPort: 5560 }
+          readinessProbe: { tcpSocket: { port: grpc }, periodSeconds: 3 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
       volumes:
         - name: config
           secret: { secretName: ambit-dex-config }

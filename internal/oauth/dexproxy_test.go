@@ -1,0 +1,202 @@
+package oauth
+
+import (
+	"context"
+	"net"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/dexidp/dex/api/v2"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+// dexBehind is Dex's gRPC API behind the proxy: it records the headers of the calls that reach it.
+type dexBehind struct {
+	api.UnimplementedDexServer
+	mu  sync.Mutex
+	md  []metadata.MD
+	hit int
+}
+
+func (d *dexBehind) record(ctx context.Context) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.md = append(d.md, md)
+	d.hit++
+}
+
+func (d *dexBehind) GetClient(ctx context.Context, r *api.GetClientReq) (*api.GetClientResp, error) {
+	d.record(ctx)
+	if r.Id == "known" {
+		return &api.GetClientResp{Client: &api.Client{Id: "known", Name: "Known"}}, nil
+	}
+	// the call's trailers carry the status: it must reach the caller unchanged
+	return nil, status.Error(codes.NotFound, "no such client")
+}
+
+func (d *dexBehind) ListPasswords(ctx context.Context, _ *api.ListPasswordReq) (*api.ListPasswordResp, error) {
+	d.record(ctx)
+	return &api.ListPasswordResp{}, nil
+}
+
+// dexProxyFixture runs a real gRPC server (Dex's API) and the proxy in front of it; the returned address is the proxy's.
+func dexProxyFixture(t *testing.T, rv *fakeReview) (*dexBehind, string) {
+	t.Helper()
+	dex := &dexBehind{}
+	gs := grpc.NewServer()
+	api.RegisterDexServer(gs, dex)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = gs.Serve(ln) }()
+	t.Cleanup(gs.Stop)
+
+	g := ServiceAccountGuard{Review: rv.review, Audience: DexAPIAudience, Subjects: []string{consoleSA}}
+	ps := httptest.NewUnstartedServer(DexAPIProxy(ln.Addr().String(), g))
+	ps.Config = DexAPIServer("", ps.Config.Handler)
+	ps.Start()
+	t.Cleanup(ps.Close)
+	return dex, strings.TrimPrefix(ps.URL, "http://")
+}
+
+func dexClient(t *testing.T, addr, token string) api.DexClient {
+	t.Helper()
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	if token != "" {
+		f := filepath.Join(t.TempDir(), "token")
+		if err := os.WriteFile(f, []byte(token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opts = append(opts, grpc.WithPerRPCCredentials(DexTokenFile(f)))
+	}
+	cc, err := grpc.NewClient(addr, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+	return api.NewDexClient(cc)
+}
+
+func dexReview() *fakeReview {
+	rv := newFakeReview()
+	type tok = struct {
+		user string
+		aud  []string
+	}
+	rv.tokens["dex-console"] = tok{consoleSA, []string{DexAPIAudience}}
+	rv.tokens["dex-auth"] = tok{authSA, []string{DexAPIAudience}}
+	return rv
+}
+
+func TestDexAPIProxy(t *testing.T) {
+	cases := []struct {
+		name  string
+		token string
+		want  codes.Code
+		why   string // the refusal reason that is counted
+	}{
+		{"no token", "", codes.Unauthenticated, "no_token"},
+		{"unknown token", "garbage", codes.Unauthenticated, "bad_token"},
+		{"a token for another audience (the console's Hydra token)", "console-token", codes.Unauthenticated, "bad_token"},
+		{"another service account's token", "dex-auth", codes.PermissionDenied, "other_account"},
+		{"the console's token", "dex-console", codes.OK, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before := testutil.ToFloat64(DexAPIRefused.WithLabelValues(c.why))
+			dex, addr := dexProxyFixture(t, dexReview())
+			_, err := dexClient(t, addr, c.token).ListPasswords(context.Background(), &api.ListPasswordReq{})
+			if got := status.Code(err); got != c.want {
+				t.Fatalf("code = %v (%v), want %v", got, err, c.want)
+			}
+			if c.want != codes.OK {
+				if dex.hit != 0 {
+					t.Fatalf("a refused call reached Dex")
+				}
+				if n := testutil.ToFloat64(DexAPIRefused.WithLabelValues(c.why)) - before; n != 1 {
+					t.Fatalf("refusals counted for %q: %v, want 1", c.why, n)
+				}
+			}
+		})
+	}
+}
+
+func TestDexAPIProxyPassesStatusAndHidesToken(t *testing.T) {
+	dex, addr := dexProxyFixture(t, dexReview())
+	c := dexClient(t, addr, "dex-console")
+
+	r, err := c.GetClient(context.Background(), &api.GetClientReq{Id: "known"})
+	if err != nil || r.Client.GetName() != "Known" {
+		t.Fatalf("known client: %v, %v", r, err)
+	}
+	// an upstream NotFound stays NotFound (the console's bootstrap tells "create" from "update" by it)
+	_, err = c.GetClient(context.Background(), &api.GetClientReq{Id: "other"})
+	if s, _ := status.FromError(err); s.Code() != codes.NotFound || s.Message() != "no such client" {
+		t.Fatalf("upstream NotFound came back as %v", err)
+	}
+	for _, md := range dex.md {
+		if v := md.Get("authorization"); len(v) != 0 {
+			t.Fatalf("the token reached Dex: %v", v)
+		}
+	}
+	if dex.hit != 2 {
+		t.Fatalf("Dex saw %d calls, want 2", dex.hit)
+	}
+}
+
+func TestDexAPIProxyCannotCheck(t *testing.T) {
+	rv := dexReview()
+	rv.err = context.DeadlineExceeded
+	_, addr := dexProxyFixture(t, rv)
+	_, err := dexClient(t, addr, "dex-console").ListPasswords(context.Background(), &api.ListPasswordReq{})
+	if got := status.Code(err); got != codes.Unavailable {
+		t.Fatalf("code = %v, want Unavailable", got)
+	}
+}
+
+func TestDexAPIProxyDexDown(t *testing.T) {
+	// a proxy whose upstream is not there answers Unavailable, not an HTTP error that a gRPC client cannot read
+	g := ServiceAccountGuard{Review: dexReview().review, Audience: DexAPIAudience, Subjects: []string{consoleSA}}
+	ps := httptest.NewUnstartedServer(DexAPIProxy("127.0.0.1:1", g))
+	ps.Config = DexAPIServer("", ps.Config.Handler)
+	ps.Start()
+	defer ps.Close()
+	_, err := dexClient(t, strings.TrimPrefix(ps.URL, "http://"), "dex-console").ListPasswords(context.Background(), &api.ListPasswordReq{})
+	if got := status.Code(err); got != codes.Unavailable {
+		t.Fatalf("code = %v (%v), want Unavailable", got, err)
+	}
+}
+
+func TestDexTokenFileReadsEachCall(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "token")
+	_ = os.WriteFile(f, []byte("one\n"), 0o600)
+	c := DexTokenFile(f)
+	if c.RequireTransportSecurity() {
+		t.Fatal("the hop is plain HTTP/2 inside the cluster")
+	}
+	m, err := c.GetRequestMetadata(context.Background())
+	if err != nil || m["authorization"] != "Bearer one" {
+		t.Fatalf("%v, %v", m, err)
+	}
+	_ = os.WriteFile(f, []byte("two\n"), 0o600) // the kubelet replaces the file
+	if m, _ = c.GetRequestMetadata(context.Background()); m["authorization"] != "Bearer two" {
+		t.Fatalf("token not read again: %v", m)
+	}
+	if err := os.Remove(f); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetRequestMetadata(context.Background()); err == nil {
+		t.Fatal("a missing token file must fail the call")
+	}
+}

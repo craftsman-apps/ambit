@@ -218,8 +218,13 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// ponytail: plaintext gRPC inside the cluster, limited by NetworkPolicy; add mTLS for EKS.
-	conn, err := grpc.NewClient(env("AMBIT_DEX_GRPC", "ambit-dex:5557"), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// Plain gRPC inside the cluster. The proxy in Dex's pod passes a call only with this pod's service account token (audience
+	// ambit-dex-api), which is read from its file at each call; NetworkPolicy is the second layer.
+	dexOpts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	if f := os.Getenv("AMBIT_DEX_TOKEN_FILE"); f != "" {
+		dexOpts = append(dexOpts, grpc.WithPerRPCCredentials(oauth.DexTokenFile(f)))
+	}
+	conn, err := grpc.NewClient(env("AMBIT_DEX_GRPC", "ambit-dex:5557"), dexOpts...)
 	if err != nil {
 		return err
 	}

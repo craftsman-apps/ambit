@@ -183,6 +183,30 @@ got=sorted(tuple(f["podSelector"]["matchLabels"].items())[0] for f in web[0]["fr
 assert got==sorted([("app.kubernetes.io/name","agentgateway"),("app.kubernetes.io/name","ambit-console"),("app.kubernetes.io/name","dex"),("gateway.networking.k8s.io/gateway-name","ambit")]), got
 assert all(set(f)=={"podSelector"} for f in web[0]["from"]), web  # no namespace selector, no IP block: this namespace only
 assert grpc[0]["from"]==[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"ambit-console"}}}], grpc' "Dex's web port is open to the private Gateway, the agentgateway controller, the console and Dex itself only; its gRPC port to the console only"
+# Dex's gRPC API (port 5557): Dex listens on the pod's loopback address, the container dex-api passes the console's calls with its
+# service account token (audience ambit-dex-api, TokenReview), the console sends the token from a projected volume.
+check 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
+assert c["grpc"]=={"addr":"127.0.0.1:5559"}, c["grpc"]
+p=one("Deployment","ambit-dex")["spec"]["template"]["spec"]; cs={c["name"]:c for c in p["containers"]}
+args=cs["dex"]["args"]
+assert args[args.index("--grpc-addr")+1]=="127.0.0.1:5559" and "0.0.0.0:5557" not in args, args
+assert not any(x.get("containerPort") in (5557,5559) for x in cs["dex"]["ports"]), cs["dex"]["ports"]  # the pod port 5557 is the proxy'"'"'s
+a=cs["dex-api"]
+assert a["command"]==["/ambit-auth","dex-api-proxy","--listen=:5557","--upstream=127.0.0.1:5559"], a["command"]
+assert a["image"]==one("Deployment","ambit-console")["spec"]["template"]["spec"]["containers"][0]["image"], a["image"]  # the image that carries ambit-auth
+assert a["ports"][0]=={"name":"grpc","containerPort":5557}, a["ports"]
+assert a["resources"]=={"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"memory":"64Mi"}}, a["resources"]
+assert a["securityContext"]=={"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,"capabilities":{"drop":["ALL"]}}, a["securityContext"]
+assert {"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}} in a["env"], a["env"]
+assert not a.get("volumeMounts"), a  # no secret, no config
+assert p.get("automountServiceAccountToken") is not False, p  # the proxy asks the API server with the pod'"'"'s own token
+assert one("Service","ambit-dex")["spec"]["ports"]==[{"name":"http","port":5556,"targetPort":"http"},{"name":"grpc","port":5557,"targetPort":"grpc"}]
+c=one("Deployment","ambit-console")["spec"]["template"]["spec"]; k=c["containers"][0]
+v=[x for x in c["volumes"] if x["name"]=="dex-api-token"][0]
+assert v["projected"]["sources"]==[{"serviceAccountToken":{"audience":"ambit-dex-api","expirationSeconds":3600,"path":"token"}}], v
+m=[x for x in k["volumeMounts"] if x["name"]=="dex-api-token"][0]
+assert m=={"name":"dex-api-token","mountPath":"/var/run/ambit/dex-api","readOnly":True}, m
+assert {"name":"AMBIT_DEX_TOKEN_FILE","value":m["mountPath"]+"/token"} in k["env"] and {"name":"AMBIT_DEX_GRPC","value":"ambit-dex:5557"} in k["env"], k["env"]' "Dex's gRPC API: loopback address in the args and the config, the proxy container dex-api on pod port 5557 (Service 5557 reaches it), the console's projected token for audience ambit-dex-api and its env"
 check_qs 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
 assert c["oauth2"]["grantTypes"]==["authorization_code","refresh_token","password"] and c["oauth2"]["passwordConnector"]=="local", c["oauth2"]' "jwt.dex with local accounts: the password grant is listed, token exchange and device code are not"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set llm.jwt.issuer=https://idp.example.com >/dev/null 2>&1 || { echo "FAIL chart: jwt.dex with jwt.issuer must be refused"; exit 1; }
@@ -1187,6 +1211,14 @@ n=one("NetworkPolicy","ambit-console-oauth")["spec"]["ingress"]
 assert n==[{"from":[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"ambit-auth"}}}],"ports":[{"port":8085}]}], n
 r=one("ClusterRole","ambit-system-ambit-console-tokenreview")["rules"]
 assert r==[{"apiGroups":["authentication.k8s.io"],"resources":["tokenreviews"],"verbs":["create"]}], r' "the console: an internal API on its own port for ambit-auth only (network policy and a token check), and the right to check tokens and nothing else of the authentication API"
+# Dex may check the console'"'"'s token (TokenReview) with OAuth sign-in on and off: the binding is not the console'"'"'s, which exists only with OAuth.
+DEX_TR='r=one("ClusterRole","ambit-system-ambit-dex-tokenreview")["rules"]
+assert r==[{"apiGroups":["authentication.k8s.io"],"resources":["tokenreviews"],"verbs":["create"]}], r
+b=one("ClusterRoleBinding","ambit-system-ambit-dex-tokenreview")
+assert b["roleRef"]["name"]=="ambit-system-ambit-dex-tokenreview" and b["subjects"]==[{"kind":"ServiceAccount","name":"ambit-dex","namespace":"ambit-system"}], b'
+check_oa "$DEX_TR" "ambit-dex may create TokenReviews with OAuth sign-in on, and nothing more of the authentication API"
+check "$DEX_TR" "ambit-dex may create TokenReviews with OAuth sign-in off (the binding does not depend on it)"
+check_qs "$DEX_TR" "ambit-dex may create TokenReviews on the quick start"
 check_oa 'v=one("ValidatingAdmissionPolicy","ambit-oauth-block-fence")["spec"]
 e=v["validations"][0]["expression"]
 assert all(sa in e for sa in ("ambit-controller","ambit-console","ambit-auth")), e

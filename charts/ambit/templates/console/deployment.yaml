@@ -51,6 +51,8 @@ spec:
             - { name: AMBIT_CAPTURE_MAX_BYTES_PER_WINDOW, value: {{ include "ambit.capture.bytes" ($capture.maxBytesPerWindow | default "2Gi") | quote }} }
             {{- end }}
             - { name: AMBIT_DEX_GRPC, value: "ambit-dex:5557" }
+            # The console's identity toward Dex's gRPC API (audience ambit-dex-api, checked by the proxy in Dex's pod).
+            - { name: AMBIT_DEX_TOKEN_FILE, value: /var/run/ambit/dex-api/token }
             # Dex inside the cluster: console.url may not resolve from a pod (on kind it is 127.0.0.1).
             - { name: AMBIT_DEX_URL, value: "http://ambit-dex:5556/dex" }
             - { name: AMBIT_SESSION_HOURS, value: {{ .Values.console.sessionHours | quote }} }
@@ -203,6 +205,7 @@ spec:
             {{- if .Values.gitops.enabled }}
             - { name: github-app, mountPath: /etc/ambit/github, readOnly: true }
             {{- end }}
+            - { name: dex-api-token, mountPath: /var/run/ambit/dex-api, readOnly: true }
             {{- if (.Values.oauth | default dict).enabled }}
             - { name: hydra-admin-token, mountPath: /var/run/ambit/hydra-admin, readOnly: true }
             {{- end }}
@@ -216,6 +219,10 @@ spec:
             requests: { cpu: 20m, memory: 32Mi }
             limits: { memory: 128Mi }
       volumes:
+        - name: dex-api-token
+          projected:
+            sources:
+              - serviceAccountToken: { audience: ambit-dex-api, expirationSeconds: 3600, path: token }
         {{- if and .Values.evidence.enabled (include "ambit.clickhouse.ca" .) }}
         - { name: clickhouse-ca, secret: { secretName: {{ include "ambit.clickhouse.ca" . | quote }}, items: [{ key: ca.crt, path: ca.crt }] } }
         {{- end }}

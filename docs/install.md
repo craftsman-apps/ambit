@@ -109,6 +109,11 @@ Dex accepts only the grants Ambit uses: the authorization code and refresh grant
 
 Dex's web port (5556) accepts connections from the private Gateway's pods, the agentgateway controller (also with `agentgateway.nameOverride`: the policy selects the controller by the name label that the subchart gives its pods), the console and Dex's own pods only (network policy `ambit-dex`). A pod of your own that must read Dex's signing keys needs a network policy of your own for that. The health check of `ambit status` and the kubelet's probes do not come through the pod network and are not affected.
 
+Dex's management API (port 5557) accepts calls only from the console. The console proves itself with its service account token, which the Kubernetes API server checks, and the network policy also admits only the console to this port. Dex itself listens only on the pod's own address; the container `dex-api` in the same pod passes the console's calls on and refuses every other call. Two settings keep this API small:
+
+- Set `bootstrapAdmin.enabled` to `false` once company sign-in works ([Sign-in for your company](#sign-in-for-your-company)); `ambit check --production` reports it (P2, see [`ambit check`](cli.md#ambit-check)).
+- Use a network plugin that enforces NetworkPolicy, as the other network policies of Ambit also need ([Network of MCP servers](#network-of-mcp-servers)).
+
 The xDS port of the agentgateway controller (9978, where the gateways fetch their configuration) accepts connections from pods with the label `gateway.networking.k8s.io/gateway-name` in the release namespace, from `ambit-controller` and from the console only (network policy `ambit-agentgateway-controller`). For each other namespace in `agentgateway.rbac.gatewayNamespaces` the policy admits gateway pods of that namespace too (an empty list, allowed on purpose with `agentgateway.rbac.allowAllGatewayNamespaces: true`, admits them from every namespace). The metrics and health ports (9092 and 9093) stay open. A pod of your own that must read the gateways' configuration needs a network policy of your own for port 9978.
 
 ### Groups and console roles

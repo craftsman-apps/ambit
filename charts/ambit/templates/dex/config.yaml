@@ -13,8 +13,9 @@ stringData:
         inCluster: true
     web:
       http: 0.0.0.0:5556
+    # Only this pod reaches it; the container dex-api passes the console's calls (service account token, audience ambit-dex-api).
     grpc:
-      addr: 0.0.0.0:5557
+      addr: 127.0.0.1:5559
     oauth2:
       skipApprovalScreen: true
       # Only the grants Ambit uses. Without this list Dex also takes token exchange and the device code grant.

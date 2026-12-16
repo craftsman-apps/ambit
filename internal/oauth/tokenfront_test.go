@@ -173,6 +173,8 @@ func TestTokenFrontRefusesBeforeHydra(t *testing.T) {
 		{"a body of more than the limit", "/oauth2/revoke", formType, big, 413, "body-size"},
 		{"not a form: JSON", "/oauth2/token", "application/json", `{"grant_type":"refresh_token"}`, 400, "content-type"},
 		{"not a form: no type", "/oauth2/token", "", "grant_type=refresh_token", 400, "content-type"},
+		{"form type with a broken parameter", "/oauth2/token", formType + "; charset", "grant_type=refresh_token", 400, "content-type"},
+		{"form type with a second type after it", "/oauth2/token", formType + ", text/plain", "grant_type=refresh_token", 400, "content-type"},
 		{"not a form: multipart", "/oauth2/token", "multipart/form-data; boundary=x", "--x--", 400, "content-type"},
 		{"a form that cannot be read", "/oauth2/token", formType, "grant_type=%zz", 400, "bad-form"},
 		{"a semicolon in the form", "/oauth2/token", formType, "grant_type=refresh_token;client_assertion=x", 400, "bad-form"},

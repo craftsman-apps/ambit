@@ -423,6 +423,32 @@ func EnsureCaptureTables(ctx context.Context, db execer, auditDays int) error {
 	return nil
 }
 
+// EnsureAuditColumn adds erase_id to the capture audit table of an install that has it (an older release made it without that column). With
+// capture turned off the console still writes proofs (expiry, erasure), so it needs the column too. A missing table is not an error: capture
+// was never turned on, and the table is made, with the column, when it is.
+func EnsureAuditColumn(ctx context.Context, db execer) error {
+	if _, err := db.ExecContext(ctx, "ALTER TABLE "+capture.AuditTable+" ADD COLUMN IF NOT EXISTS erase_id String"); err != nil && !unknownTable(err) {
+		return fmt.Errorf("add erase_id to the capture audit table: %w", err)
+	}
+	return nil
+}
+
+// RunAuditColumn calls EnsureAuditColumn until it works once (ClickHouse may not answer at the start). It is for capture turned off.
+func (a *Audit) RunAuditColumn(ctx context.Context, retry time.Duration) {
+	for ctx.Err() == nil {
+		err := EnsureAuditColumn(ctx, a.DB)
+		if err == nil {
+			return
+		}
+		slog.Warn("capture: the audit table could not be brought up to date", "err", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retry):
+		}
+	}
+}
+
 // RunCaptureTLS makes the certificate of ambit-capture, retries every 15 seconds until it works, and checks it once a day (a certificate
 // is made again 30 days before it ends). ambit-capture does not start until the Secret exists.
 func RunCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string, now func() time.Time) {

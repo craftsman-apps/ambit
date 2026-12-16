@@ -660,11 +660,10 @@ func (cc *CaptureConsole) RecordStart(ctx context.Context, w *v1.CaptureWindow) 
 	return nil
 }
 
-// unknownTable says that ClickHouse refused a statement because the audit table, or its last column, is not there yet (error code 60,
-// UNKNOWN_TABLE, or 16, NO_SUCH_COLUMN_IN_TABLE: the console adds erase_id after it makes the table).
+// unknownTable says that ClickHouse refused a statement because a table is not there (error code 60, UNKNOWN_TABLE).
 func unknownTable(err error) bool {
 	var ex *clickhouse.Exception
-	return errors.As(err, &ex) && (ex.Code == 60 || ex.Code == 16)
+	return errors.As(err, &ex) && ex.Code == 60
 }
 
 // recordStopFailed says in the audit table that a window whose start was recorded did not start.

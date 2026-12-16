@@ -235,3 +235,37 @@ func TestRowCostIsOneConstantOf32(t *testing.T) {
 		t.Fatalf("the console counts another cost for a row: %s", q)
 	}
 }
+
+// Review: an erasure of a person does not queue a second DELETE while one of that person's rows is not done; it waits, then deletes.
+func TestEraseSubjectWaitsForARunningDeleteOfThePerson(t *testing.T) {
+	old := mutationPoll
+	mutationPoll = time.Millisecond
+	defer func() { mutationPoll = old }()
+	looks := 0
+	d := &scriptDB{
+		query: func(q string) ([][]driver.Value, error) {
+			if strings.Contains(q, "system.mutations") {
+				looks++
+				if looks < 3 {
+					return [][]driver.Value{{uint64(1)}}, nil // a DELETE of this person is not done
+				}
+				return [][]driver.Value{{uint64(0)}}, nil
+			}
+			return [][]driver.Value{{uint64(4)}}, nil
+		},
+		exec: func(string) error {
+			if looks < 3 {
+				t.Errorf("a DELETE was submitted while another one ran (after %d looks)", looks)
+			}
+			return nil
+		},
+	}
+	db := d.open()
+	defer db.Close()
+	if _, _, err := (ClickHouseCaptureStore{DB: db}).EraseSubject(context.Background(), "0102030405060708090a0b0c0d0e0f10"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(d.statements(), "DELETE WHERE subject_hash") {
+		t.Fatalf("no DELETE was submitted:\n%s", d.statements())
+	}
+}

@@ -208,13 +208,41 @@ const legacyErasingValue = "1"
 // did not finish) is replaced: the note always names the newest erasure, and the console that finishes the earlier one removes the note
 // only when it still names that one (ClearErasing). Safe to repeat.
 func (k *CaptureKeys) MarkErasing(ctx context.Context, subjectHash, eraseID string) error {
+	_, err := k.ReplaceErasing(ctx, subjectHash, eraseID)
+	return err
+}
+
+// ReplaceErasing is MarkErasing that also returns the note it replaced ("" when there was none; "1" is the note of an older console), so that
+// an erasure that does not start can put it back (RestoreErasing): the note of the earlier erasure is the only thing that finishes it.
+func (k *CaptureKeys) ReplaceErasing(ctx context.Context, subjectHash, eraseID string) (prev string, err error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.editPubKeys(ctx, func(d map[string]string) bool {
-		if d["erasing."+subjectHash] == erasingValue(eraseID) {
+	err = k.editPubKeys(ctx, func(d map[string]string) bool {
+		prev = d["erasing."+subjectHash]
+		if prev == erasingValue(eraseID) {
+			prev = ""
 			return false
 		}
 		d["erasing."+subjectHash] = erasingValue(eraseID)
+		return true
+	})
+	return prev, err
+}
+
+// RestoreErasing puts back the note that ReplaceErasing replaced, but only while the note still names this erasure; with no earlier note it
+// removes the note (as ClearErasing does). Safe to repeat.
+func (k *CaptureKeys) RestoreErasing(ctx context.Context, subjectHash, eraseID, prev string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.editPubKeys(ctx, func(d map[string]string) bool {
+		if v, ok := d["erasing."+subjectHash]; !ok || v != erasingValue(eraseID) {
+			return false
+		}
+		if prev == "" {
+			delete(d, "erasing."+subjectHash)
+		} else {
+			d["erasing."+subjectHash] = prev
+		}
 		return true
 	})
 }

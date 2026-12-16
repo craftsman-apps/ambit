@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"strings"
 	"testing"
@@ -146,15 +147,15 @@ func TestTwoRecoveriesOfOneErasureLeaveAFinishedErasure(t *testing.T) {
 	}
 }
 
-// #903: a row that ClickHouse stored after the erasure is deleted by the sweep, with a record that says so; the people whose erasure still runs, and
-// the people without rows, are left alone; a second sweep does nothing.
+// #903: a row that ClickHouse stored after the erasure is deleted by the sweep, with a record that says so; also for a person whose erasure did not
+// finish (a note and the mark: the rows are an erased person's rows); the people without rows are left alone; a second sweep does nothing.
 func TestSweepDeletesRowsThatAreStoredAfterTheErasure(t *testing.T) {
 	ctx := context.Background()
 	e, st, keys, copies := eraseFixture(t)
 	e.Now = steppingClock()
 	hash, _ := keys.SubjectHash(ctx, "dev.042@corp.example")
 	other, _ := keys.SubjectHash(ctx, "other@corp.example")
-	running, _ := keys.SubjectHash(ctx, "running@corp.example")
+	unfinished, _ := keys.SubjectHash(ctx, "unfinished@corp.example")
 	st.bySubject[hash] = 2
 	if _, err := e.Erase(ctx, "admin@corp.example", "dev.042@corp.example", "Case 1"); err != nil {
 		t.Fatal(err)
@@ -162,28 +163,34 @@ func TestSweepDeletesRowsThatAreStoredAfterTheErasure(t *testing.T) {
 	if err := keys.MarkErased(ctx, other); err != nil { // erased before, no late rows
 		t.Fatal(err)
 	}
-	if err := keys.MarkErasing(ctx, running, "e9"); err != nil { // an erasure that is running now
+	if err := keys.MarkErasing(ctx, unfinished, "e9"); err != nil { // an erasure that did not finish: its note stays
 		t.Fatal(err)
 	}
-	if err := keys.MarkErased(ctx, running); err != nil {
+	if err := keys.MarkErased(ctx, unfinished); err != nil {
 		t.Fatal(err)
 	}
 	st.bySubject[hash] = 3 // the late write
-	st.bySubject[running] = 8
+	st.bySubject[unfinished] = 8
 	st.order, *copies = nil, nil
 	n, err := e.SweepErased(ctx)
-	if err != nil || n != 1 || st.bySubject[hash] != 0 || st.bySubject[running] != 8 {
-		t.Fatalf("%d %v rows %d, running person's rows %d", n, err, st.bySubject[hash], st.bySubject[running])
+	if err != nil || n != 2 || st.bySubject[hash] != 0 || st.bySubject[unfinished] != 0 {
+		t.Fatalf("%d %v rows %d, the unfinished person's rows %d", n, err, st.bySubject[hash], st.bySubject[unfinished])
+	}
+	if notes, _ := keys.ErasingNotes(ctx); notes[unfinished] != "e9" {
+		t.Fatalf("the sweep removed a note: %v", notes) // only the erasure's own finish removes it
 	}
 	last := st.proofs[len(st.proofs)-1]
+	if st.proofs[len(st.proofs)-2].SubjectHash == hash {
+		last = st.proofs[len(st.proofs)-2]
+	}
 	if last.Action != ProofErasedLate || last.SubjectHash != hash || last.RowsBefore != 3 || last.RowsAfter != 0 || last.Actor != "ambit-console" || last.Detail != ProofErasedLateDetail {
 		t.Fatalf("%+v", last)
 	}
-	if len(*copies) != 1 {
+	if len(*copies) != 2 {
 		t.Fatalf("copies: %d", len(*copies))
 	}
 	st.order = nil
-	if n, err := e.SweepErased(ctx); err != nil || n != 0 || countProofs(st, ProofErasedLate) != 1 {
+	if n, err := e.SweepErased(ctx); err != nil || n != 0 || countProofs(st, ProofErasedLate) != 2 {
 		t.Fatalf("second sweep: %d %v", n, err)
 	}
 	// An erased-late record is not an erasure: the person is not unfinished and not erased twice.
@@ -256,11 +263,6 @@ func TestStartAnswersStartingWhileTheAuditTableIsNotThereYet(t *testing.T) {
 	if got := f.store.records_("stop"); len(got) != 0 {
 		t.Fatalf("a stop was recorded for a start that was never recorded: %+v", got)
 	}
-	// The table is there but its last column is not yet (the console adds erase_id after it makes the table): the same answer.
-	f.store.insertErr = &clickhouse.Exception{Code: 16, Name: "DB::Exception", Message: "No such column erase_id in table otel.ambit_capture_audit_v1"}
-	if r := f.req("POST", "/api/capture/windows", ck, startBody()); r.Code != http.StatusServiceUnavailable || !strings.Contains(r.Body.String(), `"code":"capture-starting"`) {
-		t.Fatalf("no column: %d %s", r.Code, r.Body)
-	}
 	// Another ClickHouse error stays a failed start.
 	f.store.insertErr = &clickhouse.Exception{Code: 159, Name: "DB::Exception", Message: "Timeout exceeded"}
 	if r := f.req("POST", "/api/capture/windows", ck, startBody()); r.Code != http.StatusInternalServerError || !strings.Contains(r.Body.String(), "start-failed") {
@@ -290,4 +292,56 @@ func TestExpiryWaitsForARunningDelete(t *testing.T) {
 	if got := stateOf(t, k, "cw-a").State; got != v1.CaptureDeleted || countProofs(&eraseStore{memStore: st}, ProofRowsDeleted) != 1 || st.proofs[len(st.proofs)-1].RowsBefore != 4 {
 		t.Fatalf("state %s, proofs %+v", got, st.proofs)
 	}
+}
+
+// Review: an erasure that left a note (its first record was written, its mark was not) and is asked again: when the second erasure cannot write its
+// first record, the note of the first one is put back, so the next start still finishes the first one.
+func TestAnErasureThatDoesNotStartPutsTheEarlierNoteBack(t *testing.T) {
+	ctx := context.Background()
+	e, st, keys, _ := eraseFixture(t)
+	e.Now = steppingClock()
+	hash, _ := keys.SubjectHash(ctx, "dev.042@corp.example")
+	interrupt(t, e, st, keys, hash, 2) // the first erasure (ID e1) stopped after its first record
+	st.failInsert = ProofEraseStarted
+	if _, err := e.Erase(ctx, "sec.lead@corp.example", "dev.042@corp.example", "Case 4411"); err == nil {
+		t.Fatal("the erasure started without its first record")
+	}
+	if notes, _ := keys.ErasingNotes(ctx); notes[hash] != "e1" {
+		t.Fatalf("the note of the first erasure is gone: %v", notes)
+	}
+	// With no earlier note, a failed start leaves none.
+	other, _ := keys.SubjectHash(ctx, "other@corp.example")
+	st.failInsert = ProofEraseStarted
+	if _, err := e.Erase(ctx, "sec.lead@corp.example", "other@corp.example", "Case 4412"); err == nil {
+		t.Fatal("the erasure started without its first record")
+	}
+	if notes, _ := keys.ErasingNotes(ctx); len(notes) != 1 || notes[other] != "" {
+		t.Fatalf("notes: %v", notes)
+	}
+}
+
+// Review: capture is off, and the audit table is one of an older release (no erase_id): the console adds the column; with no table it does nothing and
+// does not fail; another error is an error.
+func TestEnsureAuditColumnAddsErasureIDWithoutCaptureOn(t *testing.T) {
+	var got []string
+	ok := &fakeExec{f: func(q string) error { got = append(got, q); return nil }}
+	if err := EnsureAuditColumn(t.Context(), ok); err != nil || len(got) != 1 || !strings.Contains(got[0], "ADD COLUMN IF NOT EXISTS erase_id") {
+		t.Fatalf("%v %v", err, got)
+	}
+	noTable := &fakeExec{f: func(string) error {
+		return &clickhouse.Exception{Code: 60, Name: "DB::Exception", Message: "Table does not exist"}
+	}}
+	if err := EnsureAuditColumn(t.Context(), noTable); err != nil {
+		t.Fatalf("capture was never on: %v", err)
+	}
+	down := &fakeExec{f: func(string) error { return &clickhouse.Exception{Code: 159, Name: "DB::Exception", Message: "Timeout"} }}
+	if err := EnsureAuditColumn(t.Context(), down); err == nil {
+		t.Fatal("a timeout is not success")
+	}
+}
+
+type fakeExec struct{ f func(string) error }
+
+func (e *fakeExec) ExecContext(_ context.Context, q string, _ ...any) (sql.Result, error) {
+	return nil, e.f(q)
 }

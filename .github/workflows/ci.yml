@@ -554,7 +554,9 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: { contents: read, actions: read }
     env:
+      GH_TOKEN: ${{ github.token }}
       TRY1: ${{ needs.cli-unit-macos-try1.result }}
       TRY2: ${{ needs.cli-unit-macos-try2.result }}
     steps:
@@ -564,6 +566,10 @@ jobs:
           echo "first try (macos-latest): $TRY1; second try (macos-15-intel, only after a lost runner): $TRY2"
           [ "$TRY1" = success ] && exit 0
           if [ "$TRY1" = cancelled ] && [ "$TRY2" = success ]; then
+            # A job that hit its time limit also ends cancelled. Only a first try that never started a step lost its runner.
+            steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
+              --jq '.jobs[] | select(.name == "cli-unit macos, first try") | (.steps | length)') || exit 1
+            [ "$steps" = 0 ] || { echo "::error::the first try started $steps steps and was cancelled (time limit?), not a lost runner"; exit 1; }
             echo "flaky=true" >> "$GITHUB_OUTPUT"
             echo "::warning title=flaky retry::cli-unit (macos-latest): the first try had no runner ($TRY1) and the second one passed"
             echo "- **flaky, passed on its retry:** cli-unit (macos-latest); the first try had no runner (\`$TRY1\`), the second one (macos-15-intel) passed" >> "$GITHUB_STEP_SUMMARY"

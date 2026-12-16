@@ -45,7 +45,7 @@ echo "Merge-queue runs of ci in the last $days days: $total ($(count success) pa
 
 # table <header> <rows file>: rows are tab separated; sort by count (first column), then by the rest
 table() {
-  { printf '%s\n' "$1"; sort -t$'\t' -k1,1nr -k2 "$2"; } | column -t -s$'\t'
+  { printf '%s\n' "$1"; sort -t$'\t' -k1,1nr -k2 "$2"; } | column -t -s$'\t' || exit 1
 }
 rows=$(mktemp) || exit 1; trap 'rm -f "$jobs_all" "$rows"' EXIT
 
@@ -54,16 +54,16 @@ echo; echo "Failed jobs by job and step (merge-gate left out)"
 jq -r 'select(.conclusion == "failure" and .name != "merge-gate") | [.name, ([.steps[]? | select(.conclusion == "failure") | .name] | first // "-"), .run] | @tsv' "$jobs_all" |
   awk -F'\t' '{ k = $1 "\t" $2; n[k]++; if (!((k SUBSEP $3) in seen)) { seen[k, $3] = 1; r[k]++ } if ($3 + 0 > last[k] + 0) last[k] = $3 }
     END { for (k in n) printf "%d\t%d\t%s\t%s\n", n[k], r[k], k, last[k] }' > "$rows" || exit 1
-if [ -s "$rows" ]; then table $'JOBS\tRUNS\tJOB\tSTEP\tLAST_RUN' "$rows"; else echo "none"; fi
+if [ -s "$rows" ]; then table $'JOBS\tRUNS\tJOB\tSTEP\tLAST_RUN' "$rows" || exit 1; else echo "none"; fi
 
 echo; echo "Cancelled jobs by job"
 jq -r 'select(.conclusion == "cancelled") | [.name, (if ([.steps[]? | select(.conclusion != null and .conclusion != "skipped")] | length) == 0 then "no runner" else "while it ran" end), .run] | @tsv' "$jobs_all" |
   awk -F'\t' '{ k = $1 "\t" $2; n[k]++; if (!((k SUBSEP $3) in seen)) { seen[k, $3] = 1; r[k]++ } if ($3 + 0 > last[k] + 0) last[k] = $3 }
     END { for (k in n) printf "%d\t%d\t%s\t%s\n", n[k], r[k], k, last[k] }' > "$rows" || exit 1
-if [ -s "$rows" ]; then table $'JOBS\tRUNS\tJOB\tSTATE\tLAST_RUN' "$rows"; else echo "none"; fi
+if [ -s "$rows" ]; then table $'JOBS\tRUNS\tJOB\tSTATE\tLAST_RUN' "$rows" || exit 1; else echo "none"; fi
 
 echo; echo "Flaky retries (a step failed and passed on its one retry)"
 jq -r 'select([.steps[]? | select((.name | startswith("Flaky retry")) and .conclusion == "success")] | length > 0) | [.name, .run] | @tsv' "$jobs_all" |
   awk -F'\t' '{ k = $1; n[k]++; if (!((k SUBSEP $2) in seen)) { seen[k, $2] = 1; r[k]++ } if ($2 + 0 > last[k] + 0) last[k] = $2 }
     END { for (k in n) printf "%d\t%d\t%s\t%s\n", n[k], r[k], k, last[k] }' > "$rows" || exit 1
-if [ -s "$rows" ]; then table $'JOBS\tRUNS\tJOB\tLAST_RUN' "$rows"; else echo "none"; fi
+if [ -s "$rows" ]; then table $'JOBS\tRUNS\tJOB\tLAST_RUN' "$rows" || exit 1; else echo "none"; fi

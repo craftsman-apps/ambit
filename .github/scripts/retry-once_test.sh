@@ -6,7 +6,7 @@ fails=0
 ok() { # ok <name> <condition result: 0 is good>
   if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi
 }
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d) || exit 1; trap 'rm -rf "$tmp"' EXIT
 export RETRY_PAUSE=0 STATE=$tmp/state SUMMARY=$tmp/summary
 export GITHUB_STEP_SUMMARY=$SUMMARY GITHUB_OUTPUT=$tmp/output
 
@@ -40,6 +40,7 @@ ok "flaky: FLAKY-RETRY line names the label, the check and the first error" \
   "$([[ $out == *'FLAKY-RETRY label=e2e part g1 step oauth1 failed=step=oauth check=12 first-error=FAIL 12 the sign-in checks failed'* ]] && echo 0 || echo 1)"
 ok "flaky: the first run's E2E-FAIL lines are printed as E2E-RETRIED, so e2e-failures.sh does not count them" \
   "$([[ $out == *'E2E-RETRIED step=oauth check=12'* && $out != *'E2E-FAIL'* ]] && echo 0 || echo 1)"
+ok "flaky: the first run's FAIL lines are printed as FAILED-ONCE" "$([[ $out == *'FAILED-ONCE 12 the sign-in checks failed'* && $out != *$'\nFAIL '* ]] && echo 0 || echo 1)"
 ok "flaky: a warning annotation" "$([[ $out == *'::warning title=flaky retry::e2e part g1 step oauth1 failed (step=oauth check=12) and passed on its retry'* ]] && echo 0 || echo 1)"
 ok "flaky: the step output says flaky=true (ci.yml runs its Flaky retry step then)" "$(grep -qx 'flaky=true' "$GITHUB_OUTPUT" && echo 0 || echo 1)"
 ok "flaky: the job summary has the part, the check and the first error" \

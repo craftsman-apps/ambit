@@ -13,7 +13,7 @@
 #   - `flaky=true` in the output of the step ($GITHUB_OUTPUT, when it is set): ci.yml then runs a step named "Flaky retry ...",
 #     which hack/ci-failures.sh counts (the jobs API shows steps, not annotations).
 # "failed" is the first `E2E-FAIL step=<step> check=<check>` line of the step scripts (test/lib.sh), or "-" when the
-# command printed none. The first run prints that line as `E2E-RETRIED` (see run() below). The first error is the first line
+# command printed none. The first run prints that line as `E2E-RETRIED`, and FAIL as FAILED-ONCE (see run() below). The first error is the first line
 # that starts with FAIL or names an error, else the last line.
 # RETRY_PAUSE is the number of seconds between the two runs (default 10).
 set -uo pipefail
@@ -23,11 +23,11 @@ dir=$(mktemp -d) || exit 1
 trap 'rm -rf "$dir"' EXIT
 
 # run <n>: the command, its output also in $dir/<n>.log; the status of the command, not of tee. The first run prints its
-# E2E-FAIL lines as E2E-RETRIED: a failure that the retry cleared must not be counted by e2e-failures.sh, which reads the first
-# E2E-FAIL line of the log of a failed job (the step that failed twice).
+# E2E-FAIL lines as E2E-RETRIED and its FAIL lines as FAILED-ONCE: a failure that the retry cleared must not be counted by
+# e2e-failures.sh, which reads the first E2E-FAIL line (or, in an old log, the first FAIL line) of the log of a failed job.
 run() {
   if [ "$n" = 1 ]; then
-    "$@" 2>&1 | awk '{ sub(/^E2E-FAIL /, "E2E-RETRIED "); print; fflush() }' | tee "$dir/$n.log"
+    "$@" 2>&1 | awk '{ sub(/^E2E-FAIL /, "E2E-RETRIED "); sub(/^FAIL /, "FAILED-ONCE "); print; fflush() }' | tee "$dir/$n.log"
   else
     "$@" 2>&1 | tee "$dir/$n.log"
   fi
@@ -41,9 +41,9 @@ failed_check() {
 }
 first_error() {
   local l
-  l=$(grep -aEm1 '^(FAIL|--- FAIL|ERROR|Error|error:)|^ *[0-9]+\) \[|##\[error\]' "$1" | tr -d '\r')
+  l=$(grep -aEm1 '^(FAIL|FAILED-ONCE|--- FAIL|ERROR|Error|error:)|^ *[0-9]+\) \[|##\[error\]' "$1" | tr -d '\r')
   [ -n "$l" ] || l=$(grep -av '^[[:space:]]*$' "$1" | tail -n 1 | tr -d '\r')
-  printf '%s' "$l" | clean
+  printf '%s' "$l" | sed 's/^FAILED-ONCE /FAIL /' | clean
 }
 summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"; }
 

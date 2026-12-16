@@ -3,7 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 fails=0
-bin=$(mktemp -d); trap 'rm -rf "$bin"' EXIT
+bin=$(mktemp -d) || exit 1; trap 'rm -rf "$bin"' EXIT
 cat >"$bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in

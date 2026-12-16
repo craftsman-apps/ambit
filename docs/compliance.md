@@ -328,10 +328,12 @@ resource and control with a one-line reason. A Pod Security warning fails the ch
 `security/pod-security-exceptions.json` names the pod and rule with a one-line reason. Every
 one of these statements and exceptions is a public security claim and is reviewed before it is
 merged. A statement is `not_affected` (with an OpenVEX justification and an impact statement) or
-`affected` (with the issue that tracks the update) only after that review. A new finding gets an
-`under_investigation` statement while it is reviewed: a pull request passes with a warning, and
-a release fails until the reviewed statement is in place. A statement or exception is removed
-when an updated image or chart change fixes the finding.
+`affected` (with an `action_statement` that names the issue tracking the update) only after that
+review. A new finding gets an `under_investigation` statement while it is reviewed: a pull request
+passes with a warning, and a release fails until the reviewed statement is in place. An `affected`
+finding whose `action_statement` names its tracking issue passes a pull request with a warning
+and always fails a release; an `affected` statement without an issue fails both. A statement or
+exception is removed when an updated image or chart change fixes the finding.
 
 **Results for the release report.** `scan.yml` writes one JSON file per tool and run and a short
 `scan-summary.json` (counts per tool, Kubescape scores per framework, and the list of explained

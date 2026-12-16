@@ -32,14 +32,21 @@ d['statements'][0]['products'][0]['@id']=d['statements'][0]['products'][0]['@id'
 json.dump(d,open(sys.argv[1]+'/other-product.json','w'))
 d=json.load(open('security/testdata/vex-under-investigation.json'))
 d['statements'][0]['status']='affected'
+d['statements'][0]['action_statement']='Fixed by the upstream update tracked in https://github.com/craftsman-apps/ambit/issues/1234.'
+json.dump(d,open(sys.argv[1]+'/affected-issue.json','w'))
+d=json.load(open('security/testdata/vex-under-investigation.json'))
+d['statements'][0]['status']='affected'
 json.dump(d,open(sys.argv[1]+'/affected.json','w'))
 d=json.load(open('security/testdata/vex-under-investigation.json'))
 d['statements'][0]['status']='fixed'
 json.dump(d,open(sys.argv[1]+'/fixed.json','w'))
 PY
 run --vex "$tmp/other-product.json" "$critical"; want "a statement for another product does not cover the finding" 1
-run --vex "$tmp/affected.json" "$critical"; want "an affected statement fails" 1
-run --vex "$tmp/affected.json" --release "$critical"; want "an affected statement fails a release" 1
+run --vex "$tmp/affected.json" "$critical"; want "affected without a tracking issue fails a pull request" 1
+run --vex "$tmp/affected.json" --release "$critical"; want "affected without a tracking issue fails a release" 1
+run --vex "$tmp/affected-issue.json" "$critical"; want "affected with a tracking issue passes a pull request with a warning" 0
+grep -q "tracks an issue" "$tmp/out" || { echo "FAIL the affected warning was not printed"; fails=$((fails + 1)); }
+run --vex "$tmp/affected-issue.json" --release "$critical"; want "affected with a tracking issue fails a release" 1
 run --vex "$tmp/fixed.json" "$filtered"; want "a fixed statement passes" 0
 
 [[ $fails == 0 ]] && echo "PASS vex-gate_test" || exit 1

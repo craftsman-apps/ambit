@@ -31,16 +31,19 @@ The status values and what the gate does with them:
 | `not_affected` | Reviewed: the finding does not affect what Ambit runs. The statement carries a `justification` from the OpenVEX list and an `impact_statement`. | passes | passes |
 | `fixed` | Reviewed: the finding is fixed. | passes | passes |
 | `under_investigation` | The finding is being reviewed; the claim is not decided yet. | passes with a warning | fails |
-| `affected` | Reviewed: Ambit is affected; an issue tracks the update. | fails | fails |
+| `affected` | Reviewed: Ambit is affected; `action_statement` names the tracking issue (an `https://github.com/craftsman-apps/ambit/issues/<n>` URL or `#<n>`). | passes with a warning when `action_statement` names the issue; fails without it | fails |
 
 `under_investigation` passes a pull request so a new finding does not block work before its
-statement is reviewed, and fails a release so an unexplained finding is never shipped.
+statement is reviewed, and fails a release so an unexplained finding is never shipped. An
+`affected` finding whose upstream fix is tracked in an issue does not block unrelated chart pull
+requests; it always fails a release, so no release ships with a known affected Critical or High
+finding.
 
 **Never edit a statement's status to `not_affected` without the security review.** The process is:
 write `under_investigation` statements for the new findings, send the reviewer what Ambit runs from
 each image and the finding list, and apply the reviewer's statements exactly. Only the reviewer
 changes a statement to `not_affected` with its justification and impact statement, or to `affected`
-with the issue that tracks the update.
+with an `action_statement` that names the issue that tracks the update.
 
 Trivy is run with `--vex security/ambit.openvex.json --show-suppressed`; the report keeps the
 filtered findings in `ExperimentalModifiedFindings` and the remaining findings in

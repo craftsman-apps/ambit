@@ -5,8 +5,10 @@ Every Critical or High finding in a Trivy report (remaining findings and finding
 filtered with --vex --show-suppressed) must have a matching VEX statement:
   - no statement: fail in every run
   - not_affected or fixed: pass (the finding is explained)
-  - under_investigation: fail in a release (--release), pass in a pull request
-  - affected: fail (a finding that affects Ambit must be fixed, not merged)
+  - under_investigation: fail in a release (--release), pass in a pull request with a warning
+  - affected: always fails a release; in a pull request passes with a warning only when its
+    action_statement names the tracking issue (an issue URL in craftsman-apps/ambit or #N),
+    otherwise fails
 
 Matching follows Trivy/OpenVEX: the statement's product PURL must match the image PURL
 (or the vulnerable package PURL), with the statement's qualifiers present in the image PURL.
@@ -18,11 +20,19 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import scanlib  # noqa: E402
+
+ISSUE_RE = re.compile(r"github\.com/craftsman-apps/ambit/issues/[0-9]+|(?<![A-Za-z0-9])#[0-9]+")
+
+
+def names_tracking_issue(stmt):
+    action = stmt.get("action_statement")
+    return isinstance(action, str) and bool(ISSUE_RE.search(action))
 
 
 def main(argv=None):
@@ -73,7 +83,16 @@ def main(argv=None):
                 else:
                     warnings.append(f"{label}: statement is under_investigation (a release fails on this)")
             elif status == "affected":
-                errors.append(f"{label}: statement is affected")
+                if args.release:
+                    errors.append(f"{label}: statement is affected in a release")
+                elif names_tracking_issue(stmt):
+                    warnings.append(
+                        f"{label}: statement is affected and tracks an issue (a release fails on this)"
+                    )
+                else:
+                    errors.append(
+                        f"{label}: affected statement does not name its tracking issue in action_statement"
+                    )
             else:
                 errors.append(f"{label}: unknown VEX status {status!r}")
 

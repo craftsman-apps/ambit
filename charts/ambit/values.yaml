@@ -583,7 +583,7 @@ limits:
   # cost control, so an outage should not stop all LLM traffic); FailClosed refuses them.
   failureMode: FailOpen
   ratelimit:
-    image: envoyproxy/ratelimit:63c7e9cc@sha256:f10186a0c94f339326015a955bf1ad5f694addef220b86d0f84e330fcc0f4939
+    image: envoyproxy/ratelimit:1a27121a@sha256:2eaa3f1e1d01f22352fc058624a6e98637f708e8bd6d53d6ef74a857afe8d6c2
   valkey:
     image: valkey/valkey:9.1.5@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
     # The memory the bundled Valkey may use (below its container limit of 128Mi, so that it is never stopped for memory) and what it does
@@ -648,7 +648,7 @@ containerDefaults:
 dex:
   image:
     repository: ghcr.io/dexidp/dex
-    tag: v2.45.1
+    tag: v2.46.1-distroless@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002
   # Environment variables for secrets referenced as $NAME in sso.connectors (from Secrets, never literal values).
   envVars: []
   resources:

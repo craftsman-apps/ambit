@@ -8,6 +8,10 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
+## 0.8.3 (2026-12-16)
+
+Security update. Dex moves to v2.46.1 and the rate limit service to a newer build; both contain upstream security fixes. If you use SAML company sign-in, upgrade soon. No other change; upgrade with `ambit upgrade`.
+
 ## 0.8.2 (2026-12-15)
 
 Ambit 0.8.2 is a patch release. **0.8.1 was tagged but never published: the release workflow stopped at the preset gate.** Upgrade from 0.8.0 to 0.8.2. It updates agentgateway to v1.8.1 (with the Gateway API CRDs v1.7.0), ToolHive to 0.79.1, the

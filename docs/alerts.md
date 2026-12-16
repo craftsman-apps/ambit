@@ -70,6 +70,19 @@ With `capture.enabled`, `ambit-capture` publishes metrics on port 8081. One of t
 |---|---|---|
 | `ambit_capture_connections_refused_total{reason}` | Connections that failed the TLS handshake. `reason` is `no certificate` (the client sent none), `unknown CA` (the client certificate is not signed by the CA in `ambit-capture-ca`), `expired` (the client certificate has ended or is not valid yet) or `other` (any other failed handshake, for example a client that does not trust the receiver). A client that closes the connection before it sends anything is not counted. | `kubectl -n <ns> logs deploy/ambit-capture`: a warning with the address of the peer and the reason, at most one for each reason every 10 seconds. A gateway that is refused all the time means that the policy `ambit-capture-tls` or the Secret `ambit-capture-client` is wrong; see [Content capture](guides/content-capture.md#if-something-goes-wrong). |
 
+What each reason usually means: `no certificate`: the gateway does not send the client certificate (the policy `ambit-capture-tls` has no `backend.tls.mtlsCertificateRef`, or the sender is not the gateway). `unknown CA`: the sender holds a certificate of another CA, or has not read the new CA bundle yet (after a CA change, see [Content capture](guides/content-capture.md#when-the-ca-of-the-hop-is-replaced)). `expired`: the certificate rotation did not reach the sender, so the gateway still presents an old client certificate. `other`: a client that does not trust the receiver (check the CA and the host name in the policy), or a scan.
+
+To be told, add your own rule. This one fires when a sender is refused for one of the first three reasons during 10 minutes:
+
+```yaml
+- alert: AmbitCaptureConnectionsRefused
+  expr: sum by (namespace, pod) (increase(ambit_capture_connections_refused_total{reason=~"no certificate|unknown CA|expired"}[10m])) > 0
+  for: 10m
+  labels: { severity: warning }
+  annotations:
+    summary: "ambit-capture refuses connections at the TLS handshake"
+```
+
 ## Finding what grew
 
 Memory per container: `kubectl -n <ns> top pods --containers`. Known causes:

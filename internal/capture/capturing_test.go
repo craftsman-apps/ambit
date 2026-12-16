@@ -34,7 +34,10 @@ func TestConfigMapStateListsOnlyTheWindowsInTheFilter(t *testing.T) {
 	cl := &clock{t: t0}
 	cs := fake.NewSimpleClientset(stateMap(t, "w-in"))
 	s := &ConfigMapState{Client: cs, Namespace: "ambit-system", Now: cl.now}
-	w := func(name string) *v1.CaptureWindow { x := mwindow(name, v1.CaptureScope{People: []string{"user01@acme.com"}}); return &x }
+	w := func(name string) *v1.CaptureWindow {
+		x := mwindow(name, v1.CaptureScope{People: []string{"user01@acme.com"}})
+		return &x
+	}
 	if s.Captures(w("w-in")) {
 		t.Fatal("a window captures before the first read")
 	}
@@ -90,10 +93,13 @@ func TestConfigMapStateKeepsTheLastGoodStateBriefly(t *testing.T) {
 // the window was in the filter until its end, and not when the window had left the filter before.
 func TestConfigMapStateTakesLateCallsOfAWindowThatCapturedUntilItsEnd(t *testing.T) {
 	cl := &clock{t: t0}
-	cs := fake.NewSimpleClientset(stateMap(t, "w-end", "w-early"))
+	cs := fake.NewSimpleClientset(stateMap(t, "w-end", "w-early", "w-near"))
 	s := &ConfigMapState{Client: cs, Namespace: "ambit-system", Now: cl.now}
 	end := t0.Add(20 * time.Second)
-	win := func(name string) *v1.CaptureWindow { x := mwindow(name, v1.CaptureScope{People: []string{"user01@acme.com"}}); return &x }
+	win := func(name string) *v1.CaptureWindow {
+		x := mwindow(name, v1.CaptureScope{People: []string{"user01@acme.com"}})
+		return &x
+	}
 	cl.t = t0
 	s.Load(context.Background()) // both are in the filter
 	cl.t = t0.Add(5 * time.Second)
@@ -102,10 +108,18 @@ func TestConfigMapStateTakesLateCallsOfAWindowThatCapturedUntilItsEnd(t *testing
 		t.Fatal(err)
 	}
 	s.Load(context.Background())
-	for _, at := range []time.Duration{10 * time.Second, 18 * time.Second} {
+	for _, at := range []time.Duration{10 * time.Second, 16 * time.Second} {
 		cl.t = t0.Add(at)
 		s.Load(context.Background())
 	}
+	// w-near is stopped 3 seconds before the end: a call that starts after the stop must not be stored in it, even when the call ends after the end.
+	cl.t = t0.Add(17 * time.Second)
+	if _, err := cs.CoreV1().ConfigMaps("ambit-system").Update(context.Background(), stateMap(t, "w-end"), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	s.Load(context.Background())
+	cl.t = t0.Add(18 * time.Second)
+	s.Load(context.Background())
 	// The end passes, and the controller takes both windows out of the state.
 	cl.t = end.Add(time.Second)
 	if _, err := cs.CoreV1().ConfigMaps("ambit-system").Update(context.Background(), stateMap(t), metav1.UpdateOptions{}); err != nil {
@@ -119,6 +133,9 @@ func TestConfigMapStateTakesLateCallsOfAWindowThatCapturedUntilItsEnd(t *testing
 	}
 	if s.Captures(win("w-early")) {
 		t.Fatal("a window that left the filter early takes late calls")
+	}
+	if s.Captures(win("w-near")) {
+		t.Fatal("a window that left the filter 3 seconds before its end takes late calls")
 	}
 	// Before its end, a window that is not listed does not capture.
 	early := win("w-end")

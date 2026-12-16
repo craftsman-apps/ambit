@@ -31,10 +31,10 @@ type ConfigMapState struct {
 	Namespace string
 	Now       func() time.Time // nil: time.Now
 
-	mu       sync.Mutex
-	lastOK   *time.Time           // the start of the last successful read
-	listed   map[string]bool      // the windows in Capturing at that read
-	lastSeen map[string]time.Time // for each window, the start of the last read that listed it
+	mu     sync.Mutex
+	lastOK *time.Time           // the start of the last successful read
+	listed map[string]bool      // the windows in Capturing at that read
+	goneAt map[string]time.Time // for each window that was listed and is not now, the start of the first read that did not list it
 }
 
 func (c *ConfigMapState) now() time.Time {
@@ -82,19 +82,25 @@ func (c *ConfigMapState) refresh(ctx context.Context) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.lastSeen == nil {
-		c.lastSeen = map[string]time.Time{}
+	if c.goneAt == nil {
+		c.goneAt = map[string]time.Time{}
+	}
+	for name := range c.listed {
+		if !listed[name] {
+			c.goneAt[name] = started
+		}
 	}
 	for name := range listed {
-		c.lastSeen[name] = started
+		delete(c.goneAt, name)
 	}
 	c.listed, c.lastOK = listed, &started
 }
 
 // Captures: the window is in the filter now; or its end has passed and it was in the filter until the end. The gateway exports a call when it ends, and a
 // call that started before the end of the window can end up to LateCalls after it, when the controller has taken the window out of the filter
-// already. A window that left the filter earlier than a few seconds before its end does not take late calls. The memory of the last read is
-// kept in this process only, so a receiver that restarted loses the late calls of the windows that just ended (nothing is stored wrongly).
+// already. A window that left the filter before its end (a stop, or a Model that made its scope unsafe) never takes late calls, however shortly before
+// the end it left: the first read that did not list it was before the end. The memory of the reads is kept in this process only, so a receiver that
+// restarted loses the late calls of the windows that just ended (nothing is stored wrongly).
 func (c *ConfigMapState) Captures(w *v1.CaptureWindow) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -104,6 +110,6 @@ func (c *ConfigMapState) Captures(w *v1.CaptureWindow) bool {
 	if c.listed[w.Name] {
 		return true
 	}
-	seen, ok := c.lastSeen[w.Name]
-	return ok && !c.now().Before(w.Spec.End.Time) && !seen.Before(w.Spec.End.Add(-2*StateEvery-time.Second))
+	gone, ok := c.goneAt[w.Name]
+	return ok && !gone.Before(w.Spec.End.Time)
 }

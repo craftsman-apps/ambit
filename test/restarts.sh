@@ -21,6 +21,7 @@
 # Settings (environment): RATE (25 per path, total 2*RATE), BEFORE (15 s of load before the stop), AFTER (30 s of load
 #   after the pod is Ready and SETTLE), SETTLE (5 s between Ready and the phase change), QUIET (20 s quiet run),
 #   DRAIN_TIMEOUT (120 s to wait for ClickHouse records to settle), READY_TIMEOUT (300 s for a pod to be Ready),
+#   REQUEST_TIMEOUT (10s, a request that takes longer counts as a transport error),
 #   STOPS ("gateway guard collector clickhouse console controller kill:gateway"), CANDIDATE_IMAGE (ambit-console:dev),
 #   CANDIDATE_VERSION (the chart version in charts/ambit/Chart.yaml), OUT ($PWD/results, created when missing).
 # Results: $OUT/restarts.json (raw in $OUT/raw/restarts/). Common top-level fields: suite, pass, reason, previous
@@ -51,6 +52,7 @@ SETTLE=${SETTLE:-5}
 QUIET=${QUIET:-20}
 DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-120}
 READY_TIMEOUT=${READY_TIMEOUT:-300}
+REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-10s}
 STOPS=${STOPS:-"gateway guard collector clickhouse console controller kill:gateway"}
 CANDIDATE_IMAGE=${CANDIDATE_IMAGE:-ambit-console:dev}
 CANDIDATE_VERSION=${CANDIDATE_VERSION:-$(ap9_chart_version)}
@@ -60,6 +62,7 @@ if [[ ! "$RATE" =~ ^[0-9]+$ ]] || (( RATE <= 0 )); then fail "RATE must be a pos
 for v in BEFORE AFTER SETTLE QUIET DRAIN_TIMEOUT READY_TIMEOUT; do
   [[ "${!v}" =~ ^[0-9]+$ ]] || fail "$v must be a whole number of seconds"
 done
+[[ "$REQUEST_TIMEOUT" =~ ^[0-9]+s$ ]] || fail "REQUEST_TIMEOUT must be seconds such as 10s"
 ap9_out_init restarts
 STARTED=$(ap9_now)
 PREFIX="ap9restarts$(date +%s)$$"
@@ -163,10 +166,10 @@ start_load() { # path tag runid [sid]
   local -a a
   if [[ "$path" == llm ]]; then
     a=(-url "$LLM_GW" -rate "$RATE" -duration 1h -warmup 0s -token-file /tmp/key -body-file /tmp/llm.json
-      -header "x-claude-code-session-id: $runid" -timeout 10s -stats-file "$stats")
+      -header "x-claude-code-session-id: $runid" -timeout "$REQUEST_TIMEOUT" -stats-file "$stats")
   else
     a=(-url "$MCP_GW" -rate "$RATE" -duration 1h -warmup 0s -token-file /tmp/jwt -body-file /tmp/mcp.json
-      -header "$ACCEPT" -header "Mcp-Session-Id: $sid" -header "x-claude-code-session-id: $runid" -timeout 10s -stats-file "$stats")
+      -header "$ACCEPT" -header "Mcp-Session-Id: $sid" -header "x-claude-code-session-id: $runid" -timeout "$REQUEST_TIMEOUT" -stats-file "$stats")
   fi
   # shellcheck disable=SC2016
   exec_pod sh -c 'out=$1; err=$2; stats=$3; pidf=$4; shift 4; rm -f "$out" "$err" "$stats" "$pidf"; nohup /tmp/load "$@" >"$out" 2>"$err" </dev/null & echo $! >"$pidf"' \
@@ -305,6 +308,7 @@ CANDIDATE_JSON=$(ap9_candidate_json "$CANDIDATE_VERSION" "$CANDIDATE_IMAGE")
 python3 test/ap9_report.py meta --suite restarts --started "$STARTED" --finished "$FINISHED_AT" --previous null --candidate "$CANDIDATE_JSON" \
   --set rate_per_path="$RATE" --set before_seconds="$BEFORE" --set after_seconds="$AFTER" --set settle_seconds="$SETTLE" \
   --set quiet_seconds="$QUIET" --set drain_timeout_seconds="$DRAIN_TIMEOUT" --set ready_timeout_seconds="$READY_TIMEOUT" \
+  --set request_timeout="$REQUEST_TIMEOUT" \
   --set stops="$STOPS" --set candidate_image="$CANDIDATE_IMAGE" --set candidate_version="$CANDIDATE_VERSION" \
   --set audit="on (chart default)" --set out="$OUT" --out "$RAW/meta.json"
 python3 test/ap9_report.py restarts --manifest "$RAW/manifest.tsv" --stats "$RAW/stats.tsv" --counts "$RAW/counts.tsv" \

@@ -10,9 +10,10 @@
 # restarted pod of gateway, guard, collector, ClickHouse, console or controller first; otherwise a pod at 80 % or more
 # of its memory or CPU limit; otherwise the pod with the highest CPU peak; otherwise the highest memory peak.
 # Settings (environment): START_RATE (50), MAX_RATE (3200), DURATION (20s, measured part of a step), WARMUP (5s),
-#   ERROR_RATE_PCT (1), P99_LIMIT_MS (1000), SAMPLE_SECONDS (2, kubectl top interval), PATHS ("llm-key mcp-mask"),
-#   CANDIDATE_IMAGE (ambit-console:dev; the image built and loaded in the kind node), CANDIDATE_VERSION (the chart
-#   version in charts/ambit/Chart.yaml), OUT ($PWD/results, created when missing).
+#   REQUEST_TIMEOUT (15s, a request that takes longer counts as an error), ERROR_RATE_PCT (1), P99_LIMIT_MS (1000),
+#   SAMPLE_SECONDS (2, kubectl top interval), PATHS ("llm-key mcp-mask"), CANDIDATE_IMAGE (ambit-console:dev; the
+#   image built and loaded in the kind node), CANDIDATE_VERSION (the chart version in charts/ambit/Chart.yaml),
+#   OUT ($PWD/results, created when missing).
 # Results: $OUT/stress.json (raw measurements in $OUT/raw/stress/). Common top-level fields: suite, pass, reason,
 # previous (null), candidate {chart_version,commit,image}, settings, machine {hostname,runner,os,kernel,arch,
 # cpu_model,cpu_cores,memory_bytes,kind_version,kubernetes_version}, started, finished. Suite fields: rule
@@ -40,6 +41,7 @@ START_RATE=${START_RATE:-50}
 MAX_RATE=${MAX_RATE:-3200}
 DURATION=${DURATION:-20s}
 WARMUP=${WARMUP:-5s}
+REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-15s}
 ERROR_RATE_PCT=${ERROR_RATE_PCT:-1}
 P99_LIMIT_MS=${P99_LIMIT_MS:-1000}
 SAMPLE_SECONDS=${SAMPLE_SECONDS:-2}
@@ -51,6 +53,7 @@ POD=ap9-stress-load
 [[ "$START_RATE" =~ ^[0-9]+$ && "$MAX_RATE" =~ ^[0-9]+$ ]] || fail "START_RATE and MAX_RATE must be whole rates in requests per second"
 (( START_RATE > 0 && MAX_RATE >= START_RATE )) || fail "START_RATE must be positive and not above MAX_RATE"
 [[ "$DURATION" =~ ^[0-9]+s$ && "$WARMUP" =~ ^[0-9]+s$ ]] || fail "DURATION and WARMUP must be seconds such as 20s and 5s"
+[[ "$REQUEST_TIMEOUT" =~ ^[0-9]+s$ ]] || fail "REQUEST_TIMEOUT must be seconds such as 15s"
 DUR_SECS=${DURATION%s}
 ap9_out_init stress
 STARTED=$(ap9_now)
@@ -187,12 +190,12 @@ for path in $PATHS; do
     : > "$W/load.err"
     if [[ "$path" == llm-key ]]; then
       line=$(in_pod /tmp/load -url "$LLM_GW" -rate "$rate" -duration "$DURATION" -warmup "$WARMUP" -token-file /tmp/key \
-        -body-file /tmp/llm.json -stats-file "$stats_in_pod" 2>"$W/load.err") ||
+        -body-file /tmp/llm.json -timeout "$REQUEST_TIMEOUT" -stats-file "$stats_in_pod" 2>"$W/load.err") ||
         fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err")"
     else
       # shellcheck disable=SC2086
       line=$(in_pod /tmp/load -url "$MCP_GW" -rate "$rate" -duration "$DURATION" -warmup "$WARMUP" -token-file /tmp/jwt \
-        -body-file /tmp/mcp.json -header "$ACCEPT" -header "Mcp-Session-Id: $SID" -stats-file "$stats_in_pod" 2>"$W/load.err") ||
+        -body-file /tmp/mcp.json -header "$ACCEPT" -header "Mcp-Session-Id: $SID" -timeout "$REQUEST_TIMEOUT" -stats-file "$stats_in_pod" 2>"$W/load.err") ||
         fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err")"
     fi
     touch "$stopf"; wait "$SPID" 2>/dev/null || true; SPID=""
@@ -224,6 +227,7 @@ CANDIDATE_JSON=$(ap9_candidate_json "$CANDIDATE_VERSION" "$CANDIDATE_IMAGE")
 python3 test/ap9_report.py meta --suite stress --started "$STARTED" --finished "$FINISHED_AT" --previous null --candidate "$CANDIDATE_JSON" \
   --set start_rate="$START_RATE" --set max_rate="$MAX_RATE" --set duration="$DURATION" --set warmup="$WARMUP" \
   --set error_rate_pct="$ERROR_RATE_PCT" --set p99_limit_ms="$P99_LIMIT_MS" --set sample_seconds="$SAMPLE_SECONDS" \
+  --set request_timeout="$REQUEST_TIMEOUT" \
   --set paths="$PATHS" --set candidate_image="$CANDIDATE_IMAGE" --set candidate_version="$CANDIDATE_VERSION" \
   --set audit="on (chart default)" --set out="$OUT" --out "$RAW/meta.json"
 python3 test/ap9_report.py stress --manifest "$RAW/manifest.tsv" --meta "$RAW/meta.json" \

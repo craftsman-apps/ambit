@@ -176,11 +176,11 @@ stop_load() { # tag dest-without-json
   local tag=$1 dest=$2
   local out="/tmp/out-$tag" err="/tmp/err-$tag" stats="/tmp/stats-$tag.json" pidf="/tmp/pid-$tag"
   # shellcheck disable=SC2016
-  exec_pod sh -c 'kill -TERM "$(cat "$1")" 2>/dev/null || true' "$pidf" >/dev/null 2>&1 || true
+  exec_pod sh -c 'kill -TERM "$(cat "$1")" 2>/dev/null || true' sh "$pidf" >/dev/null 2>&1 || true
   local end=$((SECONDS + 60)) finished=0
   while (( SECONDS < end )); do
     # shellcheck disable=SC2016
-    if exec_pod sh -c 'test -s "$1" && grep -q "errors=" "$2"' "$stats" "$out" >/dev/null 2>&1; then finished=1; break; fi
+    if exec_pod sh -c 'test -s "$1" && grep -q "errors=" "$2"' sh "$stats" "$out" >/dev/null 2>&1; then finished=1; break; fi
     sleep 1
   done
   [[ $finished == 1 ]] || fail "load $tag did not stop within 60 s after SIGTERM"
@@ -257,7 +257,10 @@ for spec in $STOPS; do
   hash=$(ap9_sha16 "$runid")
   printf '%s\t%s\n' "$id" "$hash" >> "$RAW/hashes.tsv"
   pod=$(ap9_pod_for "$comp")
-  [[ -n "$pod" ]] || fail "no Running pod found for $comp"
+  if [[ -z "$pod" ]]; then
+    echo "  pods in $NS: $(kubectl -n "$NS" get pods -o name 2>&1 | tr '\n' ' ')" >&2
+    fail "no Running pod found for $comp"
+  fi
   old_uid=$(ap9_pod_uid "$pod")
   old_restarts=0
   [[ "$method" == crictl-kill ]] && old_restarts=$(ap9_restarts "$pod")

@@ -64,10 +64,20 @@ ap9_pod_for() {
   case "$comp" in
     clickhouse) echo ambit-clickhouse-0; return 0 ;;
     gateway) sel=gateway.networking.k8s.io/gateway-name=ambit ;;
-    guard | collector | console | controller) sel="app.kubernetes.io/name=ambit-$comp" ;;
+    guard) sel=app.kubernetes.io/name=ambit-guard ;;
+    collector) sel=app.kubernetes.io/name=ambit-otel-collector ;;
+    console) sel=app.kubernetes.io/name=ambit-console ;;
+    controller) sel=app.kubernetes.io/name=ambit-controller ;;
     *) return 1 ;;
   esac
-  kubectl -n "$NS" get pods -l "$sel" --field-selector=status.phase=Running --sort-by=.metadata.creationTimestamp -o name 2>/dev/null | tail -1 | sed 's|^pod/||'
+  kubectl -n "$NS" get pods -l "$sel" -o json 2>/dev/null | python3 -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+    items = [p for p in d.get("items", []) if (p.get("status") or {}).get("phase") == "Running"]
+    items.sort(key=lambda p: (p.get("metadata") or {}).get("creationTimestamp", ""))
+    print((items[-1]["metadata"]["name"] if items else ""))
+except Exception:
+    print("")'
 }
 
 ap9_pod_uid() { kubectl -n "$NS" get pod "$1" -o jsonpath='{.metadata.uid}' 2>/dev/null || true; }

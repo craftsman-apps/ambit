@@ -98,6 +98,7 @@ mkdir -p "$RAW/logs"
 STARTED=$(ap9_now)
 CTX=$(kubectl config current-context)
 PREFIX="rb$(date +%s)$$"
+ap9_image_values "$W/candidate-image.yaml" "$CANDIDATE_IMAGE"
 
 # --- compare the dependency CRDs and the CRD chart of the previous release with the candidate tree
 echo "=== previous release v$PREVIOUS: charts and CRDs"
@@ -116,7 +117,8 @@ prev = open(prev_bundle, "rb").read()
 
 def files(root):
     d = {}
-    for base, _, names in os.walk(root):
+    tdir = os.path.join(root, "templates")
+    for base, _, names in os.walk(tdir):
         for n in names:
             full = os.path.join(base, n)
             rel = os.path.relpath(full, root)
@@ -277,7 +279,8 @@ for n in ("ambit", "ambit-crds"):
     v = r.get("app_version") or ""
     c = r.get("chart") or ""
     if not v:
-        v = c[len("ambit-"):] if c.startswith("ambit-") else c
+        prefix = n + "-"
+        v = c[len(prefix):] if c.startswith(prefix) else ""
     if v != want:
         sys.exit("%s is version %s (%s), want %s" % (n, v, c, want))
 print("ambit and ambit-crds at %s" % want)
@@ -404,14 +407,14 @@ if [[ "$up_rc" == 0 || "$up_rc" == 3 ]]; then
   echo "=== rollback to previous release v$PREVIOUS: helm rollback ambit $PREV_AMBIT_REV, then ambit-crds $PREV_CRDS_REV"
   RB_START=$(ap9_epoch)
   rb1_rc=0
-  helm rollback ambit "$PREV_AMBIT_REV" -n "$NS" --wait --timeout "$HELM_TIMEOUT" > "$RAW/logs/helm-rollback-ambit.log" 2>&1 || rb1_rc=$?
+  helm rollback ambit "$PREV_AMBIT_REV" -n "$NS" --wait --timeout "$HELM_TIMEOUT" --force-conflicts > "$RAW/logs/helm-rollback-ambit.log" 2>&1 || rb1_rc=$?
   if [[ "$rb1_rc" == 0 ]]; then
     record after_rollback rollback_ambit true "helm rollback ambit $PREV_AMBIT_REV"
   else
     record after_rollback rollback_ambit false "helm rollback ambit $PREV_AMBIT_REV exit $rb1_rc: $(tail -c 180 "$RAW/logs/helm-rollback-ambit.log" | tr '\n\t' '  ')"
   fi
   rb2_rc=0
-  helm rollback ambit-crds "$PREV_CRDS_REV" -n "$NS" --wait --timeout "$HELM_TIMEOUT" > "$RAW/logs/helm-rollback-ambit-crds.log" 2>&1 || rb2_rc=$?
+  helm rollback ambit-crds "$PREV_CRDS_REV" -n "$NS" --wait --timeout "$HELM_TIMEOUT" --force-conflicts > "$RAW/logs/helm-rollback-ambit-crds.log" 2>&1 || rb2_rc=$?
   if [[ "$rb2_rc" == 0 ]]; then
     record after_rollback rollback_ambit_crds true "helm rollback ambit-crds $PREV_CRDS_REV"
   else

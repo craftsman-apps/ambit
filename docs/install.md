@@ -13,7 +13,7 @@ Ambit is installed with two Helm charts. The charts and the console image are pu
 ## Requirements
 
 - Kubernetes 1.30 or later. The chart refuses to install on an older cluster.
-- Helm 3.
+- Helm 3 (3.14 or later to upgrade with `--reset-then-reuse-values`).
 - A public HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address must be reachable from the internet.
 - An identity provider that Dex can connect to (OIDC, SAML, LDAP, GitHub and others), or one that issues OIDC tokens.
 - A default StorageClass, and about 2 GiB of free memory for the audit trail ([The audit trail is on by default](#the-audit-trail-is-on-by-default)). Without them, set `evidence.enabled: false` or use your own ClickHouse.
@@ -469,6 +469,8 @@ kubectl apply --server-side --force-conflicts -f crds.yaml
 helm upgrade ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version <new version> -n ambit-system
 helm upgrade ambit oci://ghcr.io/craftsman-apps/charts/ambit --version <new version> -n ambit-system -f values.yaml --wait
 ```
+
+With `-f values.yaml`, Helm applies your file on top of the new chart's defaults and drops the values you set before. To keep those too and put the file on top, add `--reset-then-reuse-values` (it keeps only what you set; `--reuse-values` also keeps the old chart's defaults, so some new image tags, such as ToolHive's, do not apply). See [Upgrading](upgrading.md#helm-which-flag-keeps-which-values).
 
 If you use the check from [Protect the configuration repository](#protect-the-configuration-repository), raise the image tag in `.github/workflows/ambit-validate.yaml` to the new version too: an older `ambit validate` can refuse fields that the new version accepts.
 

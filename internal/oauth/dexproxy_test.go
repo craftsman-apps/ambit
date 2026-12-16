@@ -3,11 +3,13 @@ package oauth
 import (
 	"context"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,29 +208,26 @@ func TestDexAPIProxyDexDown(t *testing.T) {
 }
 
 func TestDexAPIListenLimitsConnections(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := DexAPIListen("127.0.0.1:0", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &limitListener{Listener: ln, sem: make(chan struct{}, 2)}
-	defer l.Close()
+	defer ln.Close()
 	accepted := make(chan net.Conn, 3)
 	go func() {
 		for {
-			c, err := l.Accept()
+			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
 			accepted <- c
 		}
 	}()
-	var out []net.Conn
 	for range 3 {
 		c, err := net.Dial("tcp", ln.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, c)
 		defer c.Close()
 	}
 	first, second := <-accepted, <-accepted
@@ -246,6 +245,51 @@ func TestDexAPIListenLimitsConnections(t *testing.T) {
 		t.Fatal("the third connection was not accepted after one ended")
 	}
 	_ = second.Close()
+}
+
+// A refused call ends its connection (GOAWAY), so a caller with no valid token cannot keep a place; a call that passes does not.
+func TestDexAPIProxyRefusalEndsConnection(t *testing.T) {
+	dex := &dexBehind{}
+	gs := grpc.NewServer()
+	api.RegisterDexServer(gs, dex)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = gs.Serve(ln) }()
+	t.Cleanup(gs.Stop)
+	var conns atomic.Int32
+	g := ServiceAccountGuard{Review: dexReview().review, Audience: DexAPIAudience, Subjects: []string{consoleSA}}
+	ps := httptest.NewUnstartedServer(DexAPIProxy(ln.Addr().String(), g))
+	ps.Config = DexAPIServer("", ps.Config.Handler)
+	ps.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	ps.Start()
+	t.Cleanup(ps.Close)
+	addr := strings.TrimPrefix(ps.URL, "http://")
+
+	refused := dexClient(t, addr, "")
+	for range 3 {
+		if _, err := refused.ListPasswords(context.Background(), &api.ListPasswordReq{}); status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("%v", err)
+		}
+	}
+	if n := conns.Load(); n != 3 {
+		t.Fatalf("3 refused calls used %d connections, want 3 (each refusal ends its connection)", n)
+	}
+	conns.Store(0)
+	ok := dexClient(t, addr, "dex-console")
+	for range 3 {
+		if _, err := ok.ListPasswords(context.Background(), &api.ListPasswordReq{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := conns.Load(); n != 1 {
+		t.Fatalf("3 calls that passed used %d connections, want 1", n)
+	}
 }
 
 func TestDexTokenFileReadsEachCall(t *testing.T) {

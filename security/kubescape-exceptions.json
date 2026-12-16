@@ -985,6 +985,31 @@
     ]
   },
   {
+    "name": "serviceaccount-ambit-dex-c-0053-ambit-system-ambit-dex-tokenreview-ambit-system-ambit-dex-tokenreview",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The proxy dex-api in Dex's pod uses this ClusterRole to create TokenReviews that validate the console's token.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-dex",
+          "namespace": "ambit-system",
+          "binding": "ambit-system-ambit-dex-tokenreview",
+          "role": "ambit-system-ambit-dex-tokenreview"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0053"
+      }
+    ]
+  },
+  {
     "name": "serviceaccount-ambit-hydra-c-0053-ambit-system-ambit-console-tokenreview-ambit-system-ambit-console-tokenreview",
     "policyType": "postureExceptionPolicy",
     "actions": [

@@ -36,6 +36,9 @@ func grpcRefuse(w http.ResponseWriter, code codes.Code, msg string) {
 	h.Set("Content-Type", "application/grpc")
 	h.Set("Grpc-Status", strconv.Itoa(int(code)))
 	h.Set("Grpc-Message", msg)
+	// End the caller's connection after this answer (HTTP/2: GOAWAY), so a caller with no valid token cannot keep one of the few
+	// connection places by sending one refused call a minute.
+	h.Set("Connection", "close")
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -82,27 +85,30 @@ func DexAPIProxy(upstream string, g ServiceAccountGuard) http.Handler {
 	return g.Wrap(rp)
 }
 
-// DexAPIServer is the proxy's server: HTTP/2 without TLS only (gRPC), with limits for a container of 64Mi: a call that waits for
-// its token check holds at most 64 KiB of its body (the guard limits the body only after the check), and a connection at most 256 KiB.
+// DexAPIServer is the proxy's server: HTTP/2 without TLS only (gRPC), with limits for a container of 64Mi. The console makes one call
+// at a time with a token of 1 to 2 KiB, so a connection may have 4 calls in flight, 8 KiB of headers per call and 10 seconds without
+// a call. A call that waits for its token check holds at most 64 KiB of its body (the guard limits the body only after the check),
+// and a connection at most 64 KiB. With DexAPIMaxConns connections the worst case is about 64 x (64 KiB of body + 4 x 8 KiB of
+// headers + 5 goroutines of 8 KiB) = about 10 MiB, in a container with a limit of 64Mi.
 func DexAPIServer(addr string, h http.Handler) *http.Server {
 	var p http.Protocols
 	p.SetUnencryptedHTTP2(true)
 	return &http.Server{Addr: addr, Handler: h, Protocols: &p, ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
-		HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 32, MaxReadFrameSize: 16 << 10, MaxReceiveBufferPerConnection: 256 << 10, MaxReceiveBufferPerStream: 64 << 10}}
+		IdleTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10,
+		HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 4, MaxReadFrameSize: 16 << 10, MaxReceiveBufferPerConnection: 64 << 10, MaxReceiveBufferPerStream: 64 << 10}}
 }
 
-// dexAPIMaxConns is the most connections that the proxy holds at once (the console uses one): with the limits of DexAPIServer,
-// an unverified caller can hold about 64 x 256 KiB in the 64Mi container.
-const dexAPIMaxConns = 64
+// DexAPIMaxConns is the most connections that the proxy holds at once (the console uses one).
+const DexAPIMaxConns = 64
 
-// DexAPIListen listens on addr for at most dexAPIMaxConns connections at a time; a new one waits until another ends.
-func DexAPIListen(addr string) (net.Listener, error) {
+// DexAPIListen listens on addr for at most max connections at a time; a new one waits until another ends. The Dex API uses
+// DexAPIMaxConns, its metrics server a few.
+func DexAPIListen(addr string, max int) (net.Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	return &limitListener{Listener: ln, sem: make(chan struct{}, dexAPIMaxConns)}, nil
+	return &limitListener{Listener: ln, sem: make(chan struct{}, max)}, nil
 }
 
 type limitListener struct {

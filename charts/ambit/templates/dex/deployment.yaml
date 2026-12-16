@@ -56,7 +56,8 @@ spec:
           ports:
             - { name: grpc, containerPort: 5557 }
             - { name: dex-api-metrics, containerPort: 5560 }
-          readinessProbe: { tcpSocket: { port: grpc }, periodSeconds: 3 }
+          # No probe, as for hydra-admin: a caller that holds the proxy's connection places must not take the Dex pod out of the Service.
+          # The pod's readiness is Dex's own (/healthz/ready); the console retries its start until the proxy answers.
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

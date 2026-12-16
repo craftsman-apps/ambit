@@ -188,14 +188,20 @@ func dexAPIProxy(ctx context.Context, args []string) error {
 	srv := oauth.DexAPIServer(*listen, oauth.DexAPIProxy(*upstream, g))
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.Handler())
-	msrv := &http.Server{Addr: *metrics, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	// A few connections and short waits: a flood of idle connections on this port must not use up the container's memory.
+	msrv := &http.Server{Addr: *metrics, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); _ = srv.Close(); _ = msrv.Close() }()
+	mln, err := oauth.DexAPIListen(*metrics, 4)
+	if err != nil {
+		return err
+	}
 	go func() {
-		if err := msrv.ListenAndServe(); err != nil && ctx.Err() == nil {
+		if err := msrv.Serve(mln); err != nil && ctx.Err() == nil {
 			slog.Error("dex api proxy metrics", "err", err)
 		}
 	}()
-	ln, err := oauth.DexAPIListen(*listen)
+	ln, err := oauth.DexAPIListen(*listen, oauth.DexAPIMaxConns)
 	if err != nil {
 		return err
 	}

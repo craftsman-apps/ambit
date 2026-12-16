@@ -195,6 +195,7 @@ a=cs["dex-api"]
 assert a["command"]==["/ambit-auth","dex-api-proxy","--listen=:5557","--upstream=127.0.0.1:5559"], a["command"]
 assert a["image"]==one("Deployment","ambit-console")["spec"]["template"]["spec"]["containers"][0]["image"], a["image"]  # the image that carries ambit-auth
 assert a["ports"][0]=={"name":"grpc","containerPort":5557}, a["ports"]
+assert not any(k in a for k in ("readinessProbe","livenessProbe","startupProbe")), a  # a blocked proxy port must not make the Dex pod NotReady
 assert a["resources"]=={"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"memory":"64Mi"}}, a["resources"]
 assert a["securityContext"]=={"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,"capabilities":{"drop":["ALL"]}}, a["securityContext"]
 assert {"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}} in a["env"] and {"name":"GOMEMLIMIT","value":"51MiB"} in a["env"], a["env"]

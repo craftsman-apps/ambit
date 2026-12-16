@@ -504,7 +504,7 @@ export default function HomeSections({version, released, stack}: {version: strin
         <span id="install" className="anchor" aria-hidden="true"></span>
         <div className="wrap">
           <p className="mk">Install</p>
-          <h2>Try the whole stack on a laptop. Then put it on your cluster.</h2>
+          <h2>Try a local test install on a laptop. Then put it on your cluster.</h2>
           <div className="inst">
             <article className="ic">
               <h3>On your laptop <span className="ptag today">today</span></h3>

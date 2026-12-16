@@ -450,7 +450,7 @@ func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, 
 // case: the new chart's own list ([ambit-system]) applies first, and -n fills it for another namespace. A plain
 // `helm upgrade --reuse-values` is different: it keeps the old computed values, which have no list (docs/upgrading.md).
 // It is the same test as the chart's (ambit.agentgateway.writesEverywhere in _agentgateway.tpl): the subchart reads rbac.create and
-// serviceAccount.create as truth values, so only false, 0, an empty value or null turns them off (the text "false" does not).
+// serviceAccount.create as truth values, so only false, 0 or an empty value turns them off (the text "false" does not); null counts as on.
 func warnGatewayNamespaces(p *out.Printer, ns string, vals map[string]any) {
 	const list = "agentgateway.rbac.gatewayNamespaces"
 	if !hasPath(vals, list) {
@@ -459,8 +459,10 @@ func warnGatewayNamespaces(p *out.Printer, ns string, vals map[string]any) {
 	if l, _ := lookup(vals, list).([]any); len(l) > 0 {
 		return
 	}
-	// The subchart's defaults are true; a value that is present is read as a truth value (a null removes the default: off).
-	on := func(path string) bool { return !hasPath(vals, path) || checks.Truthy(lookup(vals, path)) }
+	// The subchart's defaults are true; a value that is present is read as a truth value. A null is counted as on here: with
+	// --reuse-values it removes a value that an earlier release stored, and then the subchart's default (true) applies; a warning
+	// that turns out to be too much costs less than an upgrade that fails after the CRDs are applied.
+	on := func(path string) bool { return !hasPath(vals, path) || lookup(vals, path) == nil || checks.Truthy(lookup(vals, path)) }
 	if !on("agentgateway.rbac.create") || !on("agentgateway.serviceAccount.create") {
 		return
 	}

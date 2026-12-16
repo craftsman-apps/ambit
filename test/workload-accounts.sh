@@ -480,7 +480,7 @@ YAML
     'cephfs: { monitors: [m.example.com], secretRef: { name: wa-nomcp-x } }' 'rbd: { monitors: [m.example.com], image: i, secretRef: { name: wa-nomcp-x } }' \
     'iscsi: { targetPortal: t.example.com, iqn: "iqn.2026-12.example.com:wa-test", lun: 0, secretRef: { name: wa-nomcp-x } }' \
     'azureFile: { secretName: wa-nomcp-x, shareName: s }' 'cinder: { volumeID: v, secretRef: { name: wa-nomcp-x } }' \
-    'scaleIO: { gateway: g.example.com, system: s, secretRef: { name: wa-nomcp-x } }' 'storageos: { volumeName: v, secretRef: { name: wa-nomcp-x } }'; do
+    'scaleIO: { gateway: g.example.com, system: s, volumeName: v, secretRef: { name: wa-nomcp-x } }' 'storageos: { volumeName: v, secretRef: { name: wa-nomcp-x } }'; do
     refused "$t: the proxy account without an MCPServer: a ${vol%%:*} volume" "$nv" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa | sed "s|containers:|volumes: [{ name: v, $vol }], containers:|")"
   done
   allowed "$t: the proxy account without an MCPServer: its StatefulSet without such a volume" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa)"

@@ -1358,6 +1358,7 @@ assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:s
 WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-string agentgateway.serviceAccount.create=false) wa "comp=json.loads(var('ambit-component-accounts','components'))
 assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:zz-agentgateway'], var('ambit-component-accounts','gatewayCreators')" "workload accounts: the text false for agentgateway.serviceAccount.create keeps the account"
 WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json agentgateway.serviceAccount.create=null) wa "assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']" "workload accounts: agentgateway.serviceAccount.create=null removes the account"
+WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'toolhive-operator.operator.serviceAccount={"create":null,"name":""}') wa "assert var('ambit-toolhive-workload-secrets','operator')=='\"system:serviceaccount:ambit-system:default\"', var('ambit-toolhive-workload-secrets','operator')" "workload accounts: toolhive-operator.operator.serviceAccount.create=null with no name leaves the operator on the default account"
 # With Capture on, its account is covered too.
 WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set capture.enabled=true --set evidence.enabled=true) wa "comp=set(json.loads(var('ambit-component-accounts','components')))
 sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
@@ -1390,7 +1391,7 @@ def right(r):
   def a(groups,resources,verbs): return bool(g&(groups|{'*'})) and hit(resources) and bool(v&(verbs|{'*'}))
   if a({''},{'users','groups','serviceaccounts'},{'impersonate'}): out.add('impersonate')
   # impersonate on uids and on userextras/<key> (the resource entry userextras/* is a prefix, not a subresource wildcard)
-  if bool(g&{'','authentication.k8s.io','*'}) and bool(v&{'impersonate','*'}) and any(x in ('*','uids') or x.startswith('userextras/') or x=='userextras' for x in res): out.add('impersonate uids or userextras')
+  if bool(g&{'','authentication.k8s.io','*'}) and bool(v&{'impersonate','*'}) and any(x in ('*','uids') or x.startswith('userextras/') or x.startswith('*/') or x=='userextras' for x in res): out.add('impersonate uids or userextras')
   if a({'rbac.authorization.k8s.io'},{'roles','clusterroles'},{'bind','escalate'}): out.add('bind or escalate')
   if a({''},{'nodes/proxy'},{'get','create','update','patch','delete'}): out.add('nodes/proxy')
   if a({'certificates.k8s.io'},{'certificatesigningrequests/approval'},{'update','patch'}): out.add('certificatesigningrequests/approval')
@@ -1441,7 +1442,7 @@ WA_RENDER=$oa wa "$TH_PIN
 $ROLE_GUARD" "workload accounts: only the agentgateway deployer, the ToolHive operator, the Ambit controller (the router, by name) and Dex have write rights on workload, pod, namespace or admission APIs; no role can impersonate, bind, escalate, reach nodes/proxy or approve certificate requests, and only the deployer and the ToolHive operator create service accounts; the ToolHive operator's rules are pinned"
 # One mutation for each right: the guard must refuse the render once a role holds it. A rule in a new Role, and a changed ToolHive rule.
 mutant() { printf '%s\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: { name: zz-mutant }\nrules:\n  - { apiGroups: [%s], resources: [%s], verbs: [%s] }\n' "$oa" "$1" "$2" "$3"; }
-for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impersonate" "''|uids|impersonate" "authentication.k8s.io|uids|impersonate" "''|'userextras/*'|impersonate" "authentication.k8s.io|userextras/scopes|impersonate" \
+for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impersonate" "''|uids|impersonate" "authentication.k8s.io|uids|impersonate" "''|'userextras/*'|impersonate" "authentication.k8s.io|userextras/scopes|impersonate" "authentication.k8s.io|'*/scopes'|impersonate" \
   "''|'*/exec'|create" "''|'*/exec'|get" "''|pods/exec|get" "''|pods/exec|create" "''|persistentvolumes|create" "''|nodes|patch" "rbac.authorization.k8s.io|rolebindings|create" "rbac.authorization.k8s.io|clusterrolebindings|create" \
   "admissionregistration.k8s.io|mutatingadmissionpolicies|create" "admissionregistration.k8s.io|mutatingadmissionpolicybindings|update" "rbac.authorization.k8s.io|roles|bind" "rbac.authorization.k8s.io|clusterroles|escalate" "''|nodes/proxy|get" "''|'*/proxy'|get" "certificates.k8s.io|'*/approval'|update" \
   "certificates.k8s.io|certificatesigningrequests/approval|update" "''|serviceaccounts|create" "'*'|'*'|'*'" "apps|deployments|create"; do

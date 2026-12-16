@@ -30,7 +30,7 @@ kube-system controllers are never refused by these policies. Reads are never ref
 {{- $thChart := $thValues.nameOverride | default "toolhive-operator" }}
 {{- $thFull := $thValues.fullnameOverride | default (ternary .Release.Name (printf "%s-%s" .Release.Name $thChart) (contains $thChart .Release.Name)) | trunc 63 | trimSuffix "-" }}
 {{- $thSA := (($thValues.operator | default dict).serviceAccount | default dict) }}
-{{- $thAccount := ternary ($thSA.name | default $thFull) ($thSA.name | default "default") (ne (toString $thSA.create) "false") }}
+{{- $thAccount := ternary ($thSA.name | default $thFull) ($thSA.name | default "default") (not (not $thSA.create)) }}
 {{- $gatewayAccounts := list "ambit" }}
 {{- if (.Values.frontDoor | default dict).enabled }}{{ $gatewayAccounts = append $gatewayAccounts "ambit-public" }}{{ end }}
 {{- $components := uniq (without (concat (list "ambit-console" "ambit-controller" "ambit-dex" "ambit-router" "ambit-guard" "ambit-hydra" "ambit-auth" "ambit-capture") (list $agwFull $agwAccount $thFull $thAccount) $gatewayAccounts) "default") }}

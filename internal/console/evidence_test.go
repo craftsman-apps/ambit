@@ -63,6 +63,7 @@ type fakeCH struct {
 	captureTables uint64
 	proofs        [][]driver.Value
 	erasures      [][]driver.Value
+	noEraseID     bool // the audit table is one of an older release: no column erase_id
 	// Views and downloads of the capture audit table: the rows of captureViewsSQL and captureDownloadsSQL, and the rows of captureWindowStatsSQL.
 	views, downloads, windowStats [][]driver.Value
 	adminActivity                 [][]driver.Value // rows of captureAdminActivitySQL
@@ -123,6 +124,15 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		return &fakeRows{ctx: ctx, f: f, cols: len(captureDownloadsHeader), n: len(f.downloads), row: func(i int) []driver.Value { return f.downloads[i] }}, nil
 	case q == captureErasuresCountSQL:
 		return one(1, uint64(len(f.erasures))), nil
+	case q == captureEraseIDColumnSQL:
+		if f.noEraseID {
+			return one(1, uint64(0)), nil
+		}
+		return one(1, uint64(1)), nil
+	case q == captureErasuresNoIDSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: len(captureErasuresHeader), n: len(f.erasures), row: func(i int) []driver.Value {
+			return append(append([]driver.Value{}, f.erasures[i][:len(captureErasuresHeader)-1]...), "")
+		}}, nil
 	case q == captureErasuresSQL:
 		return &fakeRows{ctx: ctx, f: f, cols: len(captureErasuresHeader), n: len(f.erasures), row: func(i int) []driver.Value { return f.erasures[i] }}, nil
 	case strings.Contains(q, "system.tables"):

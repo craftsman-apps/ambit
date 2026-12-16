@@ -115,6 +115,17 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 `helm rollback` to the previous release works. The volume of ClickHouse is not deleted by a rollback.
 
+## To the release where a window stores only while the controller lists it as capturing (0.9.0)
+
+Only for installs with `capture.enabled: true`. Nothing to do, and no new Helm value. **What is stored changes, and it is stricter.** Before, `ambit-capture` stored a call in every active window whose scope and time the call fits, also in a window that the controller had left out of the gateway's filter (a model scope that is not safe, a filter that is too long, a TLS policy that is not attached) when another window exported the same call. Now `ambit-capture` reads the ConfigMap `ambit-capture-state` (the chart's Role of the receiver names it) every 2 seconds and stores a call in a window only while the controller lists that window as capturing. A window that says **Active · not capturing** stores nothing, whatever calls arrive.
+
+- **After the window ends,** a call that started before the end is still stored for up to 5 minutes, if the window was in the filter until its end. A receiver that restarts in those 5 minutes does not know that, and stores nothing of those calls.
+- **No state, no storing.** If the receiver cannot read the state for 20 seconds, it stores nothing until it can (the same rule as for the public keys). The controller publishes the state after it has written the gateway's filter, and the receiver reads it within 2 seconds, so the first calls of a window that starts at once can be lost (they are in the audit trail and the loss check shows them as lost).
+- **Upgrade the chart and the image together.** The new image with the old chart cannot read the state ConfigMap (the old Role does not name it), and stores nothing.
+- **The audit table has a new column `erase_id`.** The console adds it at its start (`ADD COLUMN IF NOT EXISTS`). Erasures have an ID now, and a record `erased` ends only the `erase-started` with the same ID. An erasure that an older console left unfinished is finished as before.
+- **Two answers are new.** `POST /api/capture/windows` and `POST /api/capture/erase` answer `503` with `Retry-After: 5` and the code `capture-starting` (before: `500 start-failed` and `409`) while capture is turned on and the audit table is not made yet. A script that retries on `503` needs no change.
+- **`capture-erasures.csv` has a new last column, `erase_id`** (the Audit log export): the ID of the erasure, so that an `erased` record can be matched to its `erase-started` record. The earlier columns keep their place.
+
 ## To the release where a wrong export CA does not stop the collector (0.9.0)
 
 This only matters if you use the OTLP export (`evidence.export.otlp.enabled`). Without the export, nothing changes except the two new alerts below.

@@ -130,12 +130,14 @@ spec:
         # The critical alert counts only what is lost for the audit trail: the exporter clickhouse (a failed send, or a batch that did not fit into its
         # full queue), and the receiver that the senders use (otlp). A failed OTLP export (AmbitAuditExportFailing below) loses nothing: ClickHouse keeps
         # every record. The collector creates a failure counter at the first failure, so the first burst has no earlier value for increase() to
-        # subtract: the second part of the expression takes a series that did not exist 10 minutes ago, with its value.
+        # subtract: the second part of the expression takes a series that did not exist 10 minutes ago, with its value. "Did not exist" means no sample at
+        # all in the 10 minutes before that (last_over_time over a range, not the single value at that moment): after one failed scrape (a staleness marker),
+        # an old counter has no value at that single moment, and would be reported as new again.
         - alert: AmbitAuditLogsDropped
           expr: |
             sum by (namespace, pod) (increase({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"}[10m])) > 0
               or
-            sum by (namespace, pod) ({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"} unless {__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"} offset 10m) > 0
+            sum by (namespace, pod) ({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"} unless ignoring(__name__) last_over_time({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"}[10m] offset 10m)) > 0
               or
             sum by (namespace, pod) (increase({__name__=~"otelcol_receiver_refused_log_records(_total)?", namespace="{{ $ns }}", receiver="otlp"}[10m])) > 0
           labels: { severity: critical }
@@ -143,7 +145,14 @@ spec:
             summary: "Audit records were lost in the last 10 minutes ({{`{{ $value | printf \"%.0f\" }}`}})"
             description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
         - alert: AmbitAuditCollectorDown
-          expr: kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="ambit-otel-collector"} == 0
+          # Second branch: a deleted Deployment has no series at all, so the first branch stays silent. absent() fires then, but only while kube-state-metrics
+          # shows some other Deployment of this namespace (the console, the guard...): without kube-state-metrics every series is missing, and the alert would fire for nothing.
+          expr: |
+            kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="ambit-otel-collector"} == 0
+              or
+            (absent(kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="ambit-otel-collector"})
+              and on ()
+            (count(kube_deployment_status_replicas_available{namespace="{{ $ns }}"}) > 0))
           for: 2m
           labels: { severity: critical }
           annotations:
@@ -154,7 +163,7 @@ spec:
           expr: |
             sum by (namespace, pod) (increase({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"}[10m])) > 0
               or
-            sum by (namespace, pod) ({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"} unless {__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"} offset 10m) > 0
+            sum by (namespace, pod) ({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"} unless ignoring(__name__) last_over_time({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"}[10m] offset 10m)) > 0
           labels: { severity: warning }
           annotations:
             summary: "The OTLP export of audit records did not deliver {{`{{ $value | printf \"%.0f\" }}`}} records in the last 10 minutes"

@@ -38,7 +38,7 @@ This page is not legal advice.
 | **Servers** page | Requests to add an MCP server: who asked, who decided, the decision and the image digest. A person cannot approve their own request. An admin can add a server directly, with no approval; that is recorded as `added`. | Console. The flow is described in [Ask for an MCP app and approve it](guides/request-an-app.md). The same steps are also audit records (above), which stay when a `ServerRequest` is deleted. |
 | **Helm values** | The settings that matter to an auditor: token issuers, TLS, `bootstrapAdmin.enabled`, `apiKeys.*`, `serviceAccounts.*`, `evidence.*`, `limits.*`, `protection.enabled`, `protection.compressionAudit.caller`. | `helm get values ambit -n ambit-system`, or your values file in Git. |
 
-The Audit and Usage pages and the ClickHouse records exist only with `evidence.enabled: true`. The default is `false`.
+The Audit and Usage pages and the ClickHouse records exist only with `evidence.enabled: true`. The default is `true` since 0.9.0 (it was `false` before); an install that sets `false` keeps them off.
 
 ### MCP app requests and approvals
 
@@ -174,7 +174,7 @@ Empty `keys_destroyed_at` and `rows_deleted_at` mean that the window's content h
 
 Dates (`YYYY-MM-DD`) are whole UTC days, both included; RFC 3339 times are exact instants. One export runs at a time. A period is at most `evidence.exports.maxDays` (default 366) and an export at most `evidence.exports.maxRows` rows (default 5,000,000; a larger one is refused: split the period). A failure after the download started (the store stopped, the browser left) leaves a file without a manifest that does not open, never one that looks complete. Each export is recorded in the export history (kept 400 days) with the admin, the period, the rows and the ZIP's SHA-256 (or the reason it failed); the files themselves are not kept. The files hold personal data (emails, groups, JWT subjects, key IDs, and IP addresses on wrong-key rows); store and share them under your company's data rules.
 
-Measured: an audit export of 5,000,000 records over 365 days took 3 minutes and 8 seconds and made a 94 MiB ZIP; the console's memory grew by 20 MiB (ClickHouse 26.3 with the chart's 1536 MiB limit).
+Measured: an audit export of 5,000,000 records over 365 days took 3 minutes and 8 seconds and made a 94 MiB ZIP; the console's memory grew by 20 MiB (ClickHouse 26.3 with the chart's limit of that time, 1536 MiB).
 
 ## Content capture (opt-in)
 

@@ -8,10 +8,10 @@ Do not bring back the old tagline.
 Definition sentence (search and answer engines read this one; it keeps the headline word and adds "MCP gateway" and
 "LLM gateway", and each claim keeps its condition in the same sentence):
 
-> Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (off by default) and a kill switch (experimental).
+> Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (on by default) and a kill switch (experimental).
 
 Homepage title: **Open-source MCP gateway for AI agents on Kubernetes** (the site adds " | Ambit").
-Homepage description: **Open-source MCP and LLM gateway for Kubernetes. Each agent gets an owner, allowed tools, an audit trail (off by default) and a kill switch (experimental).**
+Homepage description: **Open-source MCP and LLM gateway for Kubernetes. Each agent gets an owner, allowed tools, an audit trail (on by default) and a kill switch (experimental).**
 The headline and the sub-line do not change. In structured data and listings the name is "Ambit (ambitproject.dev)".
 
 ## Where it lives

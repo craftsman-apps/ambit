@@ -390,7 +390,9 @@ evidence:
   # Audit trail: the gateway's access logs through an OpenTelemetry Collector into ClickHouse, searchable
   # in the console (Audit, Usage). Every call is kept, denied ones included, for `retention`. The Usage summary table
   # (ambit_calls_daily_v3) also keeps each person's email and key ID for `retention` (docs/usage.md).
-  enabled: false
+  # On by default since 0.9.0: it installs ClickHouse (memory limit 2048Mi, a 10Gi volume of the default StorageClass) and the
+  # collector. Set false to keep it off (docs/install.md, "The audit trail is on by default").
+  enabled: true
   retention: 8760h  # one year; 0 keeps everything (the same in the collector and the console)
   # How long the daily summaries behind the Savings page are kept (counts only: no email, no content; group names are
   # the only identifying text). Rounded up to whole days, at least 24h. A change applies at the next console start.
@@ -407,7 +409,7 @@ evidence:
     # 75,000 calls a day with 1.5x headroom (1,000,000 calls a day needs about 130Gi). Sizing table: docs/install.md, "ClickHouse disk size";
     # `ambit check` (H9) warns when the volume will fill before the retention ends.
     storage: 10Gi
-    resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { memory: 1536Mi } }
+    resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { memory: 2048Mi } }
     # Use an existing ClickHouse (e.g. ClickHouse Cloud) instead of installing one: set host. The collector
     # writes over the native protocol, the console reads over HTTP(S). The user needs CREATE TABLE in the
     # database once (the collector creates otel_logs with the retention above), then INSERT and SELECT. For the

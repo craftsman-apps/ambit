@@ -106,7 +106,7 @@ Clients call `https://<llm host>/v1/chat/completions` (and the other OpenAI-comp
 4. **Router (optional).** If the requested name is a `ModelRouter`, Ambit picks one `Model` the person may use.
 5. **Prompt guard (optional).** With `llm.promptGuard`, the gateway checks the prompt and records, refuses or masks what matches. See [Prompt guard](#prompt-guard).
 6. **Provider.** The gateway adds the provider credentials from the Secret and forwards the request.
-7. **Audit.** With `evidence.enabled: true` the call is recorded, denied calls included (who, what and the reason; see [Audit](audit.md)). `evidence.enabled` is `false` by default: with the default install **no request is recorded durably**, refused ones too; only the pod logs of the gateway and the guard remain, and they are lost when a pod restarts. `ambit check` warns about it (check H6).
+7. **Audit.** With `evidence.enabled: true` the call is recorded, denied calls included (who, what and the reason; see [Audit](audit.md)). `evidence.enabled` is `true` by default since 0.9.0. With `evidence.enabled: false` **no request is recorded durably**, refused ones too; only the pod logs of the gateway and the guard remain, and they are lost when a pod restarts. `ambit check` warns about it (check H6).
 
 ### Request to an MCP server (`/mcp`)
 
@@ -117,7 +117,7 @@ Clients call `https://<mcp host>/mcp`.
 3. **Guard.** With `protection.enabled`, `ambit-guard` refuses a tool whose definition changed (tool pinning), checks the `arguments` limits of the rule, makes the tool result smaller if the `Server` has `resultCompression`, and masks personal data in tool results (for example card numbers and national ID numbers).
 4. **Token broker.** For a `Server` that has a `connection`, Ambit adds the calling person's own app token. The console refreshes the token when it expires.
 5. **MCP server.** The call reaches the remote server, or the server that ToolHive runs in your cluster. Only the gateway (and, for tool lists, the controller and the console) can reach the proxy pod of a server, and a proxy pod reaches only its own server's pod ([Network of MCP servers](install.md#network-of-mcp-servers)).
-6. **Audit.** With `evidence.enabled: true` the call is recorded, denied calls included, and so is a call that the guard refused (with the guard's reason) and a result in which the guard masked personal data (who, which call, how many places; never the data). With the default install (`evidence.enabled: false`) nothing is recorded durably: see the step above for the model path.
+6. **Audit.** With `evidence.enabled: true` the call is recorded, denied calls included, and so is a call that the guard refused (with the guard's reason) and a result in which the guard masked personal data (who, which call, how many places; never the data). With `evidence.enabled: false` nothing is recorded durably: see the step above for the model path.
 
 Budgets belong to the model path. They count LLM requests.
 

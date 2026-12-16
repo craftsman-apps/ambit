@@ -241,6 +241,22 @@ tests:
       - eval_time: 20m
         alertname: AmbitAuditExportFailing
         exp_alerts: []
+  # A scrape that drops the error labels makes send_failed and enqueue_failed differ only by their names. An old send counter (last sample at minute 9,
+  # stale at minute 10) must not hide the first value of an enqueue counter that starts at minute 20: each counter is checked on its own.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse"}'
+        values: '9x9 stale _x20'
+      - series: 'otelcol_exporter_enqueue_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse"}'
+        values: '_x19 30x10'
+    alert_rule_test:
+      - eval_time: 21m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-1 }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (30)"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
   # The audit collector has no available pod: critical after 2 minutes. A collector with a pod, and another Deployment with none, do not fire it.
   - interval: 1m
     input_series:
@@ -263,7 +279,7 @@ tests:
               summary: "The audit collector has no available pod: audit records are lost"
               description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
   # The collector Deployment is deleted: its series disappears (kube-state-metrics stops writing it), so the first branch of the rule has nothing to
-  # compare. The absent() branch fires after 2 minutes, but only when kube-state-metrics shows other Deployments of this namespace (here ambit-console).
+  # compare. The absent() branch fires after 2 minutes, but only when kube-state-metrics shows something else of this namespace (here the Deployment ambit-console).
   - interval: 1m
     input_series:
       - series: 'kube_deployment_status_replicas_available{namespace="ambit-system",deployment="ambit-otel-collector"}'
@@ -285,7 +301,20 @@ tests:
             exp_annotations:
               summary: "The audit collector has no available pod: audit records are lost"
               description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
-  # kube-state-metrics is not installed (no Deployment series of this namespace at all): the alert cannot know, and stays silent.
+  # Every Deployment of the namespace is deleted, and kube-state-metrics still shows a pod of it (or a StatefulSet): the collector is gone, and the alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_info{namespace="ambit-system",pod="ambit-clickhouse-0"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
+            exp_annotations:
+              summary: "The audit collector has no available pod: audit records are lost"
+              description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+  # kube-state-metrics is not installed (no Deployment, StatefulSet or pod series of this namespace at all): the alert cannot know, and stays silent.
   - interval: 1m
     input_series:
       - series: 'up{namespace="ambit-system",pod="ambit-otel-collector-1"}'

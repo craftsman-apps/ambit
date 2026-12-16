@@ -16,7 +16,7 @@ spec:
         - podSelector: { matchLabels: { app.kubernetes.io/name: {{ include "ambit.agentgateway.name" . | quote }} } }
         - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
         # Dex's own pods: a pod's request to a Service that sends it back to the same pod comes from the pod itself (the
-        # acceptance steps check the Service's address from inside a Dex pod, test/lib.sh sso_settled).
+        # acceptance steps check the Service's address from a short-lived pod with Dex's label, test/lib.sh sso_settled).
         - podSelector: { matchLabels: { app.kubernetes.io/name: dex } }
       ports: [{ port: 5556 }]
     - from:

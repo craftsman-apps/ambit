@@ -60,6 +60,14 @@ const captureErasuresWhere = `action IN ('erase-started', 'erased', 'erased-late
 const captureErasuresSQL = "SELECT time, action, actor, lower(hex(subject_hash)), case_ref, rows_before, rows_after, detail, erase_id FROM " + capture.AuditTable +
 	" WHERE " + captureErasuresWhere + " ORDER BY time"
 
+// captureErasuresNoIDSQL is captureErasuresSQL for an audit table of an older release that has no erase_id column yet (the console adds it at its start): the
+// column of the file is empty then.
+const captureErasuresNoIDSQL = "SELECT time, action, actor, lower(hex(subject_hash)), case_ref, rows_before, rows_after, detail, '' FROM " + capture.AuditTable +
+	" WHERE " + captureErasuresWhere + " ORDER BY time"
+
+// captureEraseIDColumnSQL tells whether the audit table has the column erase_id.
+const captureEraseIDColumnSQL = `SELECT count() FROM system.columns WHERE database = currentDatabase() AND table = '` + capture.AuditTable + `' AND name = 'erase_id'`
+
 const captureErasuresCountSQL = "SELECT count() FROM " + capture.AuditTable + " WHERE " + captureErasuresWhere
 
 // captureWindowStatsSQL counts the views and the downloads of every window (all the records that are kept, not only the period).
@@ -243,7 +251,17 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 	}
 
 	ev.queries[captureWindowsFile] = "the CaptureWindow objects (spec and status); for the deletion " + captureProofsSQL + "; for views and downloads " + captureWindowStatsSQL
-	ev.queries[captureErasuresFile] = captureErasuresSQL
+	erasuresSQL := captureErasuresSQL
+	if tables > 0 && !skipErasures {
+		var hasID uint64
+		if err := c.Audit.DB.QueryRowContext(exportContext(ctx, eparams), captureEraseIDColumnSQL).Scan(&hasID); err != nil {
+			return nil, err
+		}
+		if hasID == 0 {
+			erasuresSQL = captureErasuresNoIDSQL // an older table: the export is made, with an empty erase_id
+		}
+	}
+	ev.queries[captureErasuresFile] = erasuresSQL
 	ev.queries[captureViewsFile] = captureViewsSQL
 	ev.queries[captureDownloadsFile] = captureDownloadsSQL
 	ev.files = []exportFile{
@@ -265,7 +283,7 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 			if skipErasures {
 				return nil
 			}
-			rows, err := c.Audit.DB.QueryContext(exportContext(ctx, eparams), captureErasuresSQL)
+			rows, err := c.Audit.DB.QueryContext(exportContext(ctx, eparams), erasuresSQL)
 			if err != nil {
 				return err
 			}

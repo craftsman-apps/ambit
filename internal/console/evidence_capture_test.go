@@ -453,3 +453,22 @@ func TestNoConsoleQueryReadsTheCaptureProofCopies(t *testing.T) {
 		}
 	}
 }
+
+// An audit table of an older release has no erase_id column yet (the console adds it a few seconds after its start): the export is still made, and the
+// erase_id of every row is empty.
+func TestAuditExportReadsAnOlderTableWithoutTheEraseIDColumn(t *testing.T) {
+	ch := goodCH(0)
+	e := newEvidenceFixture(t, ch)
+	ch.captureTables = 1
+	ch.noEraseID = true
+	day := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	ch.erasures = [][]driver.Value{
+		{day, "erase-started", "admin@example.com", "00112233445566778899aabbccddeeff", "c-1", uint64(0), uint64(0), "", "e1f2"},
+		{day.Add(time.Hour), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "c-1", uint64(3), uint64(0), "", "e1f2"},
+	}
+	files, _, _ := auditZip(t, e, "from=2026-10-01&to=2026-10-04")
+	er := files["capture-erasures.csv"]
+	if len(er) != 3 || len(er[0]) != 9 || er[0][8] != "erase_id" || er[1][8] != "" || er[2][8] != "" || er[2][5] != "3" {
+		t.Fatalf("erasures %v", er)
+	}
+}

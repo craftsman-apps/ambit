@@ -67,7 +67,8 @@ func TestTextCostCountsTheDecodedTree(t *testing.T) {
 // exactly the budget is taken, and one byte more is not.
 func TestExportRefusesATextThatTheBudgetCannotHold(t *testing.T) {
 	masked := atomic.Int64{}
-	r := newRigLimits(t, Limits{Texts: callOverhead + 4096, Rows: 1 << 20, MaxMessage: 1 << 20, MaxExports: 4}, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
+	const strs = 16 + 15 + 2 // the span ID, the email and the window of the calls below count in the cost of a call (#904)
+	r := newRigLimits(t, Limits{Texts: callOverhead + strs + 4096, Rows: 1 << 20, MaxMessage: 1 << 20, MaxExports: 4}, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
 	r.srv.Processor.Masker = Both{Personal: masker(func(s string) (string, int, error) { masked.Add(1); return s, 0, nil })}
 	in := t0.Add(time.Second)
 	send := func(id byte, text string) {
@@ -93,6 +94,39 @@ func TestExportRefusesATextThatTheBudgetCannotHold(t *testing.T) {
 	}
 	if r.dropped("overloaded") != 0 {
 		t.Error("a text that is too large is not an overload")
+	}
+}
+
+// The email, agent, server, model and window strings of a call are held while it waits, so they count in its cost (#904).
+func TestCallCostCountsTheIdentityStrings(t *testing.T) {
+	short := Call{SpanID: "0000000000000001", Email: "user01@acme.com", Agent: "a", Server: "s", Model: "m", Window: "w1"}
+	long := short
+	long.Email, long.Agent, long.Server = strings.Repeat("e", 3000)+"@acme.com", strings.Repeat("a", 2000), strings.Repeat("s", 1000)
+	long.Model, long.Window = strings.Repeat("m", 500), strings.Repeat("w", 250)
+	extra := int64(len(long.Email) + len(long.Agent) + len(long.Server) + len(long.Model) + len(long.Window) - len(short.Email) - len(short.Agent) - len(short.Server) - len(short.Model) - len(short.Window))
+	if got := callCost(long) - callCost(short); got < extra {
+		t.Errorf("long strings add %d to the cost, want at least %d (their extra length)", got, extra)
+	}
+}
+
+// A call whose strings alone push it over the budget is refused as too large, before it is masked; the same call with a short email is taken.
+func TestExportRefusesACallWhoseStringsAreOverTheBudget(t *testing.T) {
+	long := strings.Repeat("e", 4096) + "@acme.com"
+	r := newRigLimits(t, Limits{Texts: callOverhead + 2048, Rows: 1 << 20, MaxMessage: 1 << 20, MaxExports: 4},
+		mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com", long}}))
+	in := t0.Add(time.Second)
+	send := func(id byte, email string) {
+		t.Helper()
+		if _, err := r.client.Export(context.Background(), export(span(id, in, str(WindowAttr, "w1"), str(AttrEmail, email), str(AttrCompletion, `"hi"`)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(1, "user01@acme.com")
+	r.waitRows(t, 1)
+	send(2, long) // the text is 4 bytes: only the email is over the budget
+	time.Sleep(100 * time.Millisecond)
+	if r.dropped(TooLarge) != 1 || len(r.sink.got()) != 1 {
+		t.Errorf("too large = %v, rows = %d, want 1 and 1", r.dropped(TooLarge), len(r.sink.got()))
 	}
 }
 
@@ -348,4 +382,19 @@ func TestCallsToAnUnknownMethodTakeNoPlace(t *testing.T) {
 		}
 	}
 	r.waitRows(t, 3)
+}
+
+// A span ID that is not 8 bytes is refused: it would stay in every row of the call, and the row budget counts sealed bytes only.
+func TestExportRefusesASpanIDOfTheWrongSize(t *testing.T) {
+	r := newRig(t, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
+	long := span(1, t0.Add(time.Second), str(WindowAttr, "w1"), str(AttrEmail, "user01@acme.com"), str(AttrCompletion, `"hi"`))
+	long.SpanId = make([]byte, 4096)
+	long.SpanId[0] = 1
+	if _, err := r.client.Export(context.Background(), export(long)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if r.dropped(NoSpanID) != 1 || len(r.sink.got()) != 0 {
+		t.Errorf("no span ID = %v, rows = %d, want 1 and 0", r.dropped(NoSpanID), len(r.sink.got()))
+	}
 }

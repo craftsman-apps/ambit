@@ -53,7 +53,8 @@ type Windows interface {
 // Matching returns the windows a call belongs to: the window the span names must exist as Active (or Ended, for a call that started before
 // the end and finished after it), and the call is kept once for every such window whose scope and time it fits (windows overlap, and the receiver knows both). When none, the reason says why.
 func Matching(ws Windows, c Call) ([]*v1.CaptureWindow, string) {
-	if c.SpanID == "" || strings.Trim(c.SpanID, "0") == "" {
+	// An OTLP span ID is 8 bytes (16 hex characters); a longer one would stay in every row of the call, which the row budget counts by its sealed bytes.
+	if len(c.SpanID) != 16 || strings.Trim(c.SpanID, "0") == "" {
 		return nil, NoSpanID
 	}
 	active, wire := ws.Active()

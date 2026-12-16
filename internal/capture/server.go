@@ -65,8 +65,12 @@ func textCost(s string) int64 {
 // waits in the queue, so it is counted.
 const callOverhead = 1024
 
+// callCost counts every string a waiting call holds. The email, agent, server, model and window strings are counted here and not cut in
+// FromSpan: the email and the agent are the identity of the person (a cut one would give another subject and miss the erasure list), and
+// the window and the server are matched against the windows before the cost is known. Each is held once in the call, so its length is added
+// (the span ID and the call ID too: they are short, but they are strings of the call).
 func callCost(c Call) int64 {
-	n := int64(callOverhead)
+	n := int64(callOverhead) + int64(len(c.SpanID)+len(c.CallID)+len(c.Email)+len(c.Agent)+len(c.Server)+len(c.Model)+len(c.Window))
 	for _, g := range c.Groups {
 		n += int64(len(g)) + 16
 	}
@@ -75,6 +79,9 @@ func callCost(c Call) int64 {
 	}
 	return n
 }
+
+// RefusalLogEvery is the time between two log lines for the same reason of a refused connection.
+const RefusalLogEvery = 10 * time.Second
 
 // InsertTimeout is how long one write to ClickHouse may take. The write starts after the last check of the keys (fence), which accepts keys
 // that are up to KeysMaxAge old: the two together stay under the 45 seconds that the console waits after an erasure.
@@ -96,6 +103,7 @@ type Server struct {
 	Workers int
 	Metrics *Metrics
 	Now     func() time.Time
+	Log     *slog.Logger // for the refused connections; nil: the default logger
 
 	inflight atomic.Int64 // bytes of text that wait to be processed
 	pending  atomic.Int64 // bytes of sealed rows that wait to be written
@@ -119,6 +127,8 @@ type work struct {
 type Metrics struct {
 	Received, Dropped, NotStored, Rows, Bytes, Calls, WriteErrors, Refused *prometheus.CounterVec
 	QueueBytes                                                             prometheus.Gauge
+
+	ConnectionsRefused *prometheus.CounterVec // handshakes that failed, by reason (refused.go)
 }
 
 func NewMetrics(reg prometheus.Registerer) *Metrics {
@@ -139,6 +149,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		QueueBytes:  prometheus.NewGauge(prometheus.GaugeOpts{Name: "ambit_capture_queue_bytes", Help: "Text waiting to be processed or written."}),
 	}
 	reg.MustRegister(m.QueueBytes)
+	m.ConnectionsRefused = c("ambit_capture_connections_refused_total", "Connections refused at the TLS handshake, by reason (no certificate, unknown CA, expired, other).", "reason")
 	return m
 }
 
@@ -151,7 +162,9 @@ func (s *Server) GRPC(creds credentials.TransportCredentials) *grpc.Server {
 		// A connection lives about 10 minutes (jitter and grace: up to 11.5): a new one is checked against the CA as it is then (a client certificate is checked at the handshake only).
 		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionAge: 10 * time.Minute, MaxConnectionAgeGrace: 30 * time.Second})}
 	if creds != nil {
-		opts = append(opts, grpc.Creds(creds))
+		// Each failed handshake is counted and logged (rate limited): the receiver refuses a client without the right certificate, and an
+		// operator must be able to see it (#911).
+		opts = append(opts, grpc.Creds(refusalCreds{creds, newRefusals(s.Metrics, s.Log, RefusalLogEvery, time.Now)}))
 	}
 	g := grpc.NewServer(opts...)
 	collectortrace.RegisterTraceServiceServer(g, s)

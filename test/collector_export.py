@@ -399,6 +399,14 @@ for t in (4102444800 * 10**9, 1000):
     n0 = metric2(s1, "ambit_export_nonfinite_records_total")
     check(post_pb(s1, mt), "ingest refused (a number that is not finite, a record with an unusual time)")
     check(wait(lambda: metric2(s1, "ambit_export_nonfinite_records_total") - n0 == 1, 30), f"a record with the time {t} was not counted: {metric2(s1, 'ambit_export_nonfinite_records_total') - n0} of 1")
+# Two resources that differ in an attribute that is exported, each with a record that held a number that is not finite: both are counted (one series).
+mr = pb.ExportLogsServiceRequest()
+for ns in ("ns-one", "ns-two"):
+    rl = mr.resource_logs.add(); rl.resource.attributes.add(key="service.name").value.string_value = "gw"; rl.resource.attributes.add(key="service.namespace").value.string_value = ns
+    lr = rl.scope_logs.add().log_records.add(); lr.attributes.add(key="ambit.call_id").value.string_value = f"nf9-{ns}"; lr.attributes.add(key="duration").value.double_value = NAN
+n0 = metric2(s1, "ambit_export_nonfinite_records_total")
+check(post_pb(s1, mr), "ingest refused (two resources, a number that is not finite in each)")
+check(wait(lambda: metric2(s1, "ambit_export_nonfinite_records_total") - n0 == 2, 30), f"two resources: {metric2(s1, 'ambit_export_nonfinite_records_total') - n0} of 2 counted")
 check(wait(lambda: all(c in open(s1.ch).read() for c in ("nf6-list", "nf6-list2", "nf6-map", "nf6-ok", "nf7-res", "nf7-res2", "second@example.com", "second-gw"))), "the ClickHouse copy lost a record or a value")
 print("ok a number that is not finite inside a list or a map, or next to a name that is listed twice, drops no batch; the value goes, the record is counted; a name listed twice loses all attributes and is counted")
 

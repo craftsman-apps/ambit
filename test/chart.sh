@@ -648,14 +648,14 @@ assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"nam
 check_qs 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector-*")["data"]["config.yaml"])
 assert c["service"]["pipelines"]["logs"]["processors"]==["memory_limiter","transform/session","batch"], c["service"]["pipelines"]
 t=c["processors"]["transform/session"]; st=t["log_statements"][0]["statements"]
-assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==18, t
-# #884, #1034: a name that is listed twice: the first statements remove every entry of the four session names (delete_key removes only the first); the check merges the
-# attributes into the cache and compares the counts, it does not write them as JSON (a number that is not finite cannot be written)
+assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==14, t
+# #884, #1034: a name that is listed twice: delete_key removes one entry of each of the four session names from a copy that holds only those names; an entry that is left
+# means a name was listed twice, and delete_matching_keys then removes every entry of the four names. The test is on what is left, not on a value (an unset value
+# is nil too); it does not write the attributes as JSON (a number that is not finite cannot be written)
 SN="^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$"
 assert st[:2]==["set(log.cache, log.attributes)","keep_matching_keys(log.cache, \"%s\")"%SN], st[:2]  # a copy that holds only the session names (linear in the number of attributes, no JSON)
-for i,k in enumerate(("ambit.session.client","ambit.session.mcp","mcp.session.id","agentgateway.session")):
-    assert st[2+2*i:4+2*i]==["delete_key(log.cache, \"%s\")"%k,"set(log.cache[\"twice\"], true) where log.cache[\"%s\"] != nil"%k], (k, st[2+2*i:4+2*i])
-assert st[10]=="delete_matching_keys(log.attributes, \"%s\") where log.cache[\"twice\"] != nil"%SN, st[10]
+assert st[2:6]==["delete_key(log.cache, \"%s\")"%k for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id","agentgateway.session")], st[2:6]
+assert st[6]=="delete_matching_keys(log.attributes, \"%s\") where Len(log.cache) > 0"%SN, st[6]
 assert not any("ParseJSON(" in x or "merge_maps(" in x for x in st), st
 assert "delete_key(log.attributes, \"agentgateway.session\")" in st, st  # always deleted, never kept as a hash
 for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id"):

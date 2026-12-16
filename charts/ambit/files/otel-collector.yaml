@@ -103,18 +103,18 @@ processors:
         statements:
           # A name that is listed twice (invalid OTLP, but the collector accepts it) hides the second value from the statements below,
           # which read the first: a raw ID in the second entry would stay. A copy of the attributes keeps only the four session names (every
-          # entry of them, also a name twice); delete_key removes the first entry of a name from that copy, and when an entry of that name is still there,
-          # the name was listed twice: every entry of the four session names is removed from the record (delete_matching_keys removes all of
-          # them; delete_key only the first). The record keeps its other attributes: the path to ClickHouse never drops audit data. This does not
+          # entry of them, also a name twice). delete_key removes one entry (the first) of a name from that copy, once for each of the four names:
+          # when an entry is still in the copy, a name was listed twice, and every entry of the four session names is removed from the record
+          # (delete_matching_keys removes all of them; delete_key only the first). The test is on what is left, not on a value of a name, so it holds
+          # for any value, an empty one included. The record keeps its other attributes: the path to ClickHouse never drops audit data. This does not
           # write the attributes as JSON (a number that is not finite, anywhere in a value, cannot be written, and the statement would fail and leave the
-          # second entry in place), and it takes time in proportion to the number of attributes (the copy holds at most the session names).
+          # second entry in place), and it takes time in proportion to the number of attributes (the copy holds the session names only).
           - 'set(log.cache, log.attributes)'
           - 'keep_matching_keys(log.cache, "^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$")'
           {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" "agentgateway.session" }}
           - 'delete_key(log.cache, "{{ $k }}")'
-          - 'set(log.cache["twice"], true) where log.cache["{{ $k }}"] != nil'
           {{- end }}
-          - 'delete_matching_keys(log.attributes, "^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$") where log.cache["twice"] != nil'
+          - 'delete_matching_keys(log.attributes, "^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$") where Len(log.cache) > 0'
           {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" }}
           - 'set(log.attributes["{{ $k }}"], Substring(SHA256(log.attributes["{{ $k }}"]), 0, 16)) where IsString(log.attributes["{{ $k }}"]) and log.attributes["{{ $k }}"] != "" and not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$")'
           - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $k }}"] != nil and (not IsString(log.attributes["{{ $k }}"]) or not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$"))'
@@ -193,7 +193,9 @@ processors:
   # The pipeline of the count (logs/export-count) works on its own copy: only the records that carry the attribute are kept, and their time is set to
   # now. The count connector gives each metric point the time of the records, and delta_to_cumulative drops a point that is older than the last one of
   # its series: a record with an old time (or with a time far in the future, which a sender chooses) would not be counted, or would stop the count.
-  # The copy that is exported keeps the time of the record.
+  # The resource is emptied too: the count is one series. A resource that keeps its service.namespace, say, would be a series of its own that the Prometheus
+  # exporter, which names a series by its job (from service.name), would merge with the others, and a count would be lost.
+  # The copy that is exported keeps the time and the resource of the record.
   filter/count:
     error_mode: propagate
     logs:
@@ -202,6 +204,9 @@ processors:
   transform/count:
     error_mode: propagate
     log_statements:
+      - context: resource
+        statements:
+          - keep_keys(resource.attributes, [])
       - context: log
         statements:
           - set(log.time, Now())
@@ -279,7 +284,8 @@ processors:
   # makes batches of up to 8,192 records, a few MiB each).
   batch/export: { send_batch_size: 512, send_batch_max_size: 1024, timeout: 2s }
   # The count connector writes deltas; Prometheus needs a running total.
-  delta_to_cumulative: {}
+  # A series is kept as long as the series of the exporter below (metric_expiration); the default of 5 minutes would restart the count of a rare event at 1.
+  delta_to_cumulative: { max_stale: 720h }
 {{- end }}
 service:
   extensions: [health_check]

@@ -106,7 +106,7 @@ TODAY = datetime.date(2026, 12, 16)
 
 def detected_values_image_lines(root: Path = FIXED_ROOT) -> set[int]:
     """Independent scan of values.yaml: every pinned image line, both forms."""
-    lines = (FIXED_ROOT / "charts/ambit/values.yaml").read_text().splitlines()
+    lines = (root / "charts/ambit/values.yaml").read_text().splitlines()
     found: set[int] = set()
     image_block_indent: int | None = None
     for i, raw in enumerate(lines, 1):

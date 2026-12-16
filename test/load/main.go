@@ -200,9 +200,16 @@ func main() {
 		defer f.Close()
 		answers = f
 	}
-	client := http.DefaultClient
+	// A pooled transport with many idle connections per host: the default of 2 closes connections at high rates,
+	// and the closed connections use up the ephemeral ports of the sender pod (TestLoad at 1600 req/s failed with
+	// "cannot assign requested address"). The pool lets a request reuse an idle connection.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 4096
+	transport.MaxIdleConnsPerHost = 1024
+	transport.IdleConnTimeout = 90 * time.Second
+	client := &http.Client{Transport: transport}
 	if *timeout > 0 {
-		client = &http.Client{Timeout: *timeout}
+		client.Timeout = *timeout
 	}
 	var mu sync.Mutex
 	lat := make([][]float64, len(bodies))
@@ -211,7 +218,8 @@ func main() {
 	causes := map[string]int{}
 	var wg sync.WaitGroup
 	start := time.Now()
-	tick := time.NewTicker(time.Duration(float64(time.Second) / *rate))
+	interval := time.Duration(float64(time.Second) / *rate)
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	// SIGTERM or SIGINT ends sending early (a test script whose event is over); requests in flight finish and the
 	// results are written as after the full duration.
@@ -219,68 +227,99 @@ func main() {
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	stop := make(chan struct{})
 	go func() { <-sig; close(stop) }()
+	// The schedule sends one request for each interval up to *dur (the first at start+interval). When the process or
+	// the node is delayed, the ticker drops ticks; so each wakeup sends every tick that is due (catch-up) instead of
+	// losing it. offered therefore records the rate that was asked for, also at the breaking point, and a late request
+	// is timed from when it is actually sent, not from its scheduled time.
 	i := 0
-	dispatch(tick.C, stop, start, *dur, func(now time.Time) {
-		cohort := i % len(bodies)
-		body := bodyFor(i, bodies)
-		i++
-		measured := now.Sub(start) >= *warm
-		if measured {
-			offered[cohort]++
+	next := start.Add(interval)
+	scheduleDone := false
+	for !scheduleDone {
+		select {
+		case <-stop:
+			scheduleDone = true
+		case <-tick.C:
+			now := time.Now()
+			for !now.Before(next) {
+				if next.Sub(start) > *dur {
+					scheduleDone = true
+					break
+				}
+				scheduled := next
+				cohort := i % len(bodies)
+				body := bodyFor(i, bodies)
+				i++
+				measured := scheduled.Sub(start) >= *warm
+				if measured {
+					offered[cohort]++
+				}
+				sentAt := time.Now()
+				wg.Add(1)
+				go func(sent time.Time, cohort int, body []byte, measured bool) {
+					defer wg.Done()
+					req, _ := http.NewRequest("POST", *url, bytes.NewReader(body))
+					tok, _ := os.ReadFile(*tokenFile)
+					req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
+					req.Header.Set("Content-Type", "application/json")
+					for _, h := range extra {
+						req.Header.Set(h[0], h[1])
+					}
+					resp, err := client.Do(req)
+					ok := err == nil && resp.StatusCode == 200
+					var ms float64
+					var rest []byte
+					var readErr error
+					if ok { // time to first token: the first byte of the streamed body
+						one := make([]byte, 1)
+						n, rerr := resp.Body.Read(one)
+						ok = rerr == nil || (rerr == io.EOF && n == 1)
+						if !ok {
+							readErr = rerr // an empty or cut-off answer: say so in the failure cause, not just "status 200"
+						}
+						ms = float64(time.Since(sent).Microseconds()) / 1000
+						rest = one[:n]
+					}
+					status := 0
+					if resp != nil {
+						status = resp.StatusCode
+						more, _ := io.ReadAll(resp.Body)
+						rest = append(rest, more...)
+						resp.Body.Close()
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					if !measured {
+						return
+					}
+					statuses[status]++
+					if answers != nil {
+						fmt.Fprintln(answers, answerLine(status, rest))
+					}
+					if ok {
+						completed[cohort]++
+						lat[cohort] = append(lat[cohort], ms)
+					} else {
+						errs[cohort]++
+						if err == nil && readErr != nil {
+							err = fmt.Errorf("reading the answer: %w", readErr)
+						}
+						causes[failure(err, status, rest)]++
+					}
+				}(sentAt, cohort, body, measured)
+				next = next.Add(interval)
+				if i%64 == 0 {
+					select {
+					case <-stop:
+						scheduleDone = true
+					default:
+					}
+					if scheduleDone {
+						break
+					}
+				}
+			}
 		}
-		wg.Add(1)
-		go func(sent time.Time) {
-			defer wg.Done()
-			req, _ := http.NewRequest("POST", *url, bytes.NewReader(body))
-			tok, _ := os.ReadFile(*tokenFile)
-			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
-			req.Header.Set("Content-Type", "application/json")
-			for _, h := range extra {
-				req.Header.Set(h[0], h[1])
-			}
-			resp, err := client.Do(req)
-			ok := err == nil && resp.StatusCode == 200
-			var ms float64
-			var rest []byte
-			var readErr error
-			if ok { // time to first token: the first byte of the streamed body
-				one := make([]byte, 1)
-				n, rerr := resp.Body.Read(one)
-				ok = rerr == nil || (rerr == io.EOF && n == 1)
-				if !ok {
-					readErr = rerr // an empty or cut-off answer: say so in the failure cause, not just "status 200"
-				}
-				ms = float64(time.Since(sent).Microseconds()) / 1000
-				rest = one[:n]
-			}
-			status := 0
-			if resp != nil {
-				status = resp.StatusCode
-				more, _ := io.ReadAll(resp.Body)
-				rest = append(rest, more...)
-				resp.Body.Close()
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if !measured {
-				return
-			}
-			statuses[status]++
-			if answers != nil {
-				fmt.Fprintln(answers, answerLine(status, rest))
-			}
-			if ok {
-				completed[cohort]++
-				lat[cohort] = append(lat[cohort], ms)
-			} else {
-				errs[cohort]++
-				if err == nil && readErr != nil {
-					err = fmt.Errorf("reading the answer: %w", readErr)
-				}
-				causes[failure(err, status, rest)]++
-			}
-		}(now)
-	})
+	}
 	wg.Wait()
 	// stderr, so the one result line per cohort on stdout keeps its format for test/bench.sh
 	if l := causeSummary(causes, 5); l != "" {

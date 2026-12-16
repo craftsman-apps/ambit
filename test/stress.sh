@@ -55,6 +55,8 @@ POD=ap9-stress-load
 [[ "$DURATION" =~ ^[0-9]+s$ && "$WARMUP" =~ ^[0-9]+s$ ]] || fail "DURATION and WARMUP must be seconds such as 20s and 5s"
 [[ "$REQUEST_TIMEOUT" =~ ^[0-9]+s$ ]] || fail "REQUEST_TIMEOUT must be seconds such as 15s"
 DUR_SECS=${DURATION%s}
+WARM_SECS=${WARMUP%s}
+LOAD_DURATION="$((DUR_SECS + WARM_SECS))s"
 ap9_out_init stress
 STARTED=$(ap9_now)
 ap9_check_chart_deps
@@ -189,12 +191,12 @@ for path in $PATHS; do
     stats_in_pod="/tmp/stats-$id.json"
     : > "$W/load.err"
     if [[ "$path" == llm-key ]]; then
-      line=$(in_pod /tmp/load -url "$LLM_GW" -rate "$rate" -duration "$DURATION" -warmup "$WARMUP" -token-file /tmp/key \
+      line=$(in_pod /tmp/load -url "$LLM_GW" -rate "$rate" -duration "$LOAD_DURATION" -warmup "$WARMUP" -token-file /tmp/key \
         -body-file /tmp/llm.json -timeout "$REQUEST_TIMEOUT" -stats-file "$stats_in_pod" 2>"$W/load.err") ||
         fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err")"
     else
       # shellcheck disable=SC2086
-      line=$(in_pod /tmp/load -url "$MCP_GW" -rate "$rate" -duration "$DURATION" -warmup "$WARMUP" -token-file /tmp/jwt \
+      line=$(in_pod /tmp/load -url "$MCP_GW" -rate "$rate" -duration "$LOAD_DURATION" -warmup "$WARMUP" -token-file /tmp/jwt \
         -body-file /tmp/mcp.json -header "$ACCEPT" -header "Mcp-Session-Id: $SID" -timeout "$REQUEST_TIMEOUT" -stats-file "$stats_in_pod" 2>"$W/load.err") ||
         fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err")"
     fi

@@ -41,7 +41,7 @@ Only admins can see that capture is on in the console. Everyone else sees nothin
 
 ## Roles and group changes
 
-The role of a console session is fixed when the person signs in. If their groups change (for example in your identity provider), the new role applies from their **next sign-in**, at most `console.sessionHours` later (default 1). Until then, the old role stays in force on the other console pages, and an open 15-minute grant keeps working until the session ends. A new start or a first read of content asks for a fresh sign-in, which is refused once the role has changed. To remove the rights at once, offboard the person ([Compliance](../compliance.md)).
+The role of a console session is fixed when the person signs in. If their groups change (for example in your identity provider), the new role applies from their **next sign-in**, at most `console.sessionHours` later (default 1). Ambit does not receive group changes over SCIM: its SCIM endpoint provisions users only. Until then, the old role stays in force on the other console pages, and an open 15-minute grant keeps working until the session ends. A new start or a first read of content asks for a fresh sign-in, which is refused once the role has changed. To remove the rights at once, offboard the person: adding them to the offboarding list, or SCIM deactivation or deletion, ends their open console sessions and CLI device sign-ins within a few seconds ([Offboarding](../offboarding.md), [Compliance](../compliance.md)).
 
 ## Start a window
 

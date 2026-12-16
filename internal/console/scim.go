@@ -400,7 +400,7 @@ func (s *SCIM) activate(ctx context.Context, email string) error {
 	if reserved(email, "activate") {
 		return nil
 	}
-	if err := s.setBlocked(ctx, email, false); err != nil {
+	if _, err := s.setBlocked(ctx, email, false); err != nil {
 		slog.Error("scim: unblock", "email", email, "err", err)
 		return err
 	}
@@ -577,11 +577,13 @@ func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingR
 	if s.Sessions != nil {
 		rec.SessionsEnded = s.Sessions.RevokeUser(email)
 	}
-	if err := s.setBlocked(ctx, email, true); err != nil {
-		slog.Error("offboarding: block gateway tokens", "email", email, "err", err)
-		rec.CompleteSuccess = false
-	} else {
+	emailOK, blockErr := s.setBlocked(ctx, email, true)
+	if emailOK {
 		rec.GatewayBlocked = true
+	}
+	if blockErr != nil {
+		slog.Error("offboarding: block gateway tokens", "email", email, "err", blockErr)
+		rec.CompleteSuccess = false
 	}
 	if s.Keys != nil { // after the block, which alone already stops keys at the gateway
 		n, err := s.Keys.OffboardKeys(ctx, email, trigger)
@@ -615,12 +617,20 @@ func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingR
 }
 
 // setBlocked adds or removes the email in the ConfigMap the controller turns into a gateway Deny rule,
-// so tokens the identity provider already issued stop working now rather than when they expire.
-func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) error {
+// so tokens the identity provider already issued stop working now rather than when they expire. When it
+// blocks the person it also writes data.sessionsBefore (unix seconds, never lowered): open console sessions
+// signed in at or before that time are void, also after a later reactivation. Both entries are changed on
+// the ConfigMap read with its resourceVersion and RetryOnConflict re-reads the list, so a concurrent edit
+// of data.emails is not lost. It returns whether the emails entry is in the requested state and any error
+// after the emails write (a mark that could not be parsed leaves the mark entry as it is).
+func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) (bool, error) {
 	if reserved(email, "block") {
-		return nil
+		return false, nil
 	}
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+	who := scimEmail(email)
+	emailOK := false
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		emailOK = false
 		var cm corev1.ConfigMap
 		err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: OffboardedConfigMap}, &cm)
 		create := apierrors.IsNotFound(err)
@@ -632,34 +642,70 @@ func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) error
 				Labels: map[string]string{"app.kubernetes.io/managed-by": "ambit-console"}}}
 		}
 		var emails []string
-		_ = json.Unmarshal([]byte(cm.Data["emails"]), &emails)
+		if raw := cm.Data[offboardedEmailsKey]; raw != "" {
+			if err := json.Unmarshal([]byte(raw), &emails); err != nil {
+				return fmt.Errorf("%s: data.%s: %w", OffboardedConfigMap, offboardedEmailsKey, err) // never replace an unreadable list
+			}
+		}
 		present := false
 		keep := []string{}
 		for _, e := range emails {
-			if scimEmail(e) == scimEmail(email) {
+			if scimEmail(e) == who {
 				present = true
 			} else {
 				keep = append(keep, e)
 			}
 		}
-		if present == blocked {
-			return nil // nothing would change: do not write the shared list
+		marks := map[string]int64{}
+		var marksErr error
+		if raw := cm.Data[offboardedSessionsBeforeKey]; raw != "" {
+			marks, marksErr = decodeSessionsBefore(raw)
 		}
-		if blocked {
-			keep = append(keep, scimEmail(email))
+		if !blocked && marksErr != nil {
+			return marksErr // validate the mark before removing the email: a failed reactivation keeps the gateway block
 		}
-		sort.Strings(keep)
-		b, _ := json.Marshal(keep)
-		cm.Data = map[string]string{"emails": string(b)}
-		if create {
-			if err := s.Client.Create(ctx, &cm); apierrors.IsAlreadyExists(err) {
-				return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, cm.Name, err) // retry as an update
-			} else {
+		emailChanged := present != blocked
+		markChanged := false
+		if blocked && marksErr == nil {
+			now := s.now().Unix()
+			if at, ok := marks[who]; !ok || (emailChanged && at < now) {
+				marks[who] = now
+				markChanged = true
+			}
+		}
+		if emailChanged || markChanged {
+			if cm.Data == nil {
+				cm.Data = map[string]string{}
+			}
+			if emailChanged {
+				if blocked {
+					keep = append(keep, who)
+				}
+				sort.Strings(keep)
+				b, _ := json.Marshal(keep)
+				cm.Data[offboardedEmailsKey] = string(b)
+			}
+			if markChanged {
+				b, _ := json.Marshal(marks)
+				cm.Data[offboardedSessionsBeforeKey] = string(b)
+			}
+			if create {
+				if err := s.Client.Create(ctx, &cm); apierrors.IsAlreadyExists(err) {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, cm.Name, err) // retry as an update
+				} else if err != nil {
+					return err
+				}
+			} else if err := s.Client.Update(ctx, &cm); err != nil {
 				return err
 			}
 		}
-		return s.Client.Update(ctx, &cm)
+		emailOK = true // the email is in the requested state (written now or already so)
+		if marksErr != nil {
+			return marksErr // emails is written (or already right); the mark entry is left as it is; record incomplete
+		}
+		return nil
 	})
+	return emailOK, err
 }
 
 // carryGrants adds the grants of this person's earlier incomplete attempts (newer than their last complete

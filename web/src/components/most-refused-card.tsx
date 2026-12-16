@@ -8,7 +8,7 @@ import { keyShaped } from "@/lib/usage";
 import { num, type ListState, type Period } from "@/lib/sessions";
 
 const plural = (n: number, one: string, many: string) => `${num(n)} ${n === 1 ? one : many}`;
-import { actions, daysWords, reasonWords, rowSearch, ruleSearch, type MostRefusedRow } from "@/lib/tool-health";
+import { actions, daysWords, reasonWords, rowSearch, ruleSearch, safeNames, showName, type MostRefusedRow } from "@/lib/tool-health";
 
 // Most refused (0.8.0, P4; design 2.6, idea 3): what people asked for that policy refused, so an admin can add a rule or ask for the app. One row for
 // each tool or model and reason. A row opens the sessions behind it (the same number of sessions as the row says); the buttons are for admins.
@@ -47,8 +47,8 @@ export function MostRefusedCard({ st, after }: { st: ListState; after: boolean }
 }
 
 function Row({ r, rows, role, known, period }: { r: MostRefusedRow; rows: MostRefusedRow[]; role: string | undefined; period: Period; known: Parameters<typeof actions>[2] }) {
-  const label = r.target === "model" ? r.model : [r.server, r.tool].filter(Boolean).join(" · ");
-  const search = [r.server, r.tool, r.model].some(keyShaped) ? null : rowSearch(r.address, period);
+  const label = r.target === "model" ? showName(r.model) : [showName(r.server), showName(r.tool)].filter(Boolean).join(" · ");
+  const search = safeNames(r) ? rowSearch(r.address, period) : null;
   const a = actions(role, r, known);
   const max = { refused: Math.max(...rows.map((x) => x.refused)), people: Math.max(...rows.map((x) => x.people)), sessions: Math.max(...rows.map((x) => x.sessions)) };
   const link = "text-accent-text underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text";

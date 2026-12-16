@@ -134,6 +134,8 @@ dex:
   envVars:
     - name: LDAP_BIND_PW
       valueFrom: { secretKeyRef: { name: acme-ldap, key: password } }
+limits:
+  enabled: true
 ```
 
 Start the directory and connect it. The same upgrade also turns on budgets, which the [Spending limits](spending-limits.md) guide needs:
@@ -141,8 +143,7 @@ Start the directory and connect it. The same upgrade also turns on budgets, whic
 ```sh
 kubectl -n ambit-system apply -f acme-ldap.yaml
 kubectl -n ambit-system rollout status deploy/acme-ldap --timeout=180s
-helm upgrade ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.1.0 -n ambit-system \
-  --reuse-values -f sso-values.yaml --set limits.enabled=true --wait --timeout 10m
+ambit upgrade --local --reuse-values -f sso-values.yaml
 ```
 
 Open <http://console.localtest.me:8080>. The sign-in page now offers **Acme directory**. Sign in as `user01@example.com` with the password `user01-pass`. The console home page shows the group `engineering`. The other accounts are `user02@example.com` with `user02-pass` and `user04@example.com` with `user04-pass`.

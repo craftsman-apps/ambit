@@ -279,6 +279,32 @@ A queued batch takes more heap than its size on the wire (the queue counts the s
 
 **Use HTTPS, and a receiver that does not redirect.** With `protocol: http`, the collector follows up to 10 redirects from the receiver and sends the configured headers (and, for a 307 or 308, also the records) again to the new address, whatever its host or scheme. A receiver or a load balancer that redirects to another address would get your token and the records. Use an endpoint that answers directly, or use `grpc`, which does not follow redirects.
 
+## Attributes that are never added to the access log
+
+The access log is not under the controls of the [capture windows](concepts.md#sessions-and-capture): every call has a row, and the rows are kept for the retention time. For this reason the controller leaves the content of a call, and the credentials of a call, out of it. The static part of the access-log policy is the ConfigMap `ambit-access-log-base`. The controller reads each expression in its `frontend.accessLog.attributes.add` as CEL. If the expression reads one of the values below, the controller does not write that attribute into the policy, writes the line `the access-log base was changed by the controller` into its log, and names the attribute and why in the annotation `ambitproject.dev/access-log-base-changes` of the policy. These are refused too:
+
+- an expression that is not valid CEL, and an entry that has no name, or whose name or expression is empty or longer than the policy allows (256 and 16,384 characters);
+- a call of `variables()` (it returns every attribute of the call) or of `unredacted()` (it shows a value that the gateway hides);
+- a whole object that holds one of these values (`llm`, `mcp`, `mcp.tool`, `request`, `response`, `source`, `request.headers`, `response.headers`), used as a value, or a function called on such an object. `has(...)` on such an object is allowed, because it reads nothing of it;
+- an index that is not a fixed name (for example `llm[x]`).
+
+| Value | What it holds |
+|---|---|
+| `request.body`, `request.bodyPrefix`, `response.body`, `response.bodyPrefix` | the body of the HTTP request or response |
+| `llm.prompt`, `llm.completion`, `llm.toolCalls`, `llmRequest` | what was sent to a model, what it answered, the tool calls it made (with their arguments), the raw request |
+| `mcp.tool.arguments`, `mcp.tool.result`, `mcp.tool.error` | the arguments, the result and the error of a tool call |
+| `mcp.toolsList`, `mcp.promptsList`, `mcp.resourcesList`, `mcp.resourceTemplatesList`, `mcp.params`, `mcp.result` | the lists and the payloads of an MCP request or answer |
+| `callout` | the answer of a policy callout |
+| `guardrails`, except `phase`, `guard` and `action` of each element | the text of a prompt-guard webhook |
+| `upstreamCalls`, `source.connectHeaders` | the headers that the gateway sends to a backend after it signed in, and the headers of the connection |
+| the headers `authorization`, `proxy-authorization`, `cookie`, `set-cookie` and `x-api-key`, and `request.headers` or `response.headers` as a whole | credentials of the caller |
+
+The headers `authorization` and `x-api-key` may be tested or cut short, and nothing else: a test that a header is there (`"x-api-key" in request.headers`), `startsWith` with a fixed text, `size()`, `type()`, and `substring(0, n)` with whole numbers and `n` of 10 at most, with a choice by `?:` or `replace("Bearer ", "")` in front (the chart reads the first 10 characters of a key this way, to name the key in the record). Any other use of these two headers is refused. The other headers are read by a fixed name, for example `request.headers["x-ambit-route"]`.
+
+Attributes that say how a call went stay allowed, for example `llm.requestModel`, the token counts, `mcp.tool.name`, `mcp.sessionId`, `request.path` and `response.code`. The list was read from the CEL attributes of agentgateway v1.8.1 and is checked again at each agentgateway update. The collector target and the Gateway are fixed as well: `frontend.accessLog.otlp.backendRef` is always the collector Service of the chart, `frontend.accessLog.otlp.protocol` is `GRPC`, and `targetRefs` of `ambit-access-log` is the Gateway `ambit`.
+
+A record of audit-only mode that has no `ambit.wouldRefuse` field has no verdict (for example right after a restart of the controller while a change of the rules waits); it does not mean that the rules would have allowed the call.
+
 ## Sessions (experimental)
 
 The console shows sessions on the **Sessions** page (**Evidence → Sessions**) and the steps of one session as a replay: see [The Sessions page](console.md#the-sessions-page). The page uses the two endpoints below.

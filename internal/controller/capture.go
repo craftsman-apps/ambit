@@ -157,7 +157,7 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 		r.publishCaptureState(ctx)
 		return
 	}
-	if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
+	if err := r.rewriteAccessLog(ctx); err != nil {
 		log.FromContext(ctx).Error(err, "the capture windows changed and the access-log policy could not be written; the next pass tries again")
 	}
 }

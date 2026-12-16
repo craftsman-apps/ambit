@@ -134,16 +134,19 @@ dex:
   envVars:
     - name: LDAP_BIND_PW
       valueFrom: { secretKeyRef: { name: acme-ldap, key: password } }
+limits:
+  enabled: true
 ```
 
-Start the directory and connect it. The same upgrade also turns on budgets, which the [Spending limits](spending-limits.md) guide needs:
+Start the directory and connect it. The same upgrade also turns on budgets, which the [Spending limits](spending-limits.md) guide needs. The `kubectl` commands use your current kubectl context. Check it with `kubectl config current-context`: for the cluster that `ambit local up` made it is `kind-ambit`. If it is another cluster, add `--context kind-ambit` to each `kubectl` command.
 
 ```sh
 kubectl -n ambit-system apply -f acme-ldap.yaml
 kubectl -n ambit-system rollout status deploy/acme-ldap --timeout=180s
-helm upgrade ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.1.0 -n ambit-system \
-  --reuse-values -f sso-values.yaml --set limits.enabled=true --wait --timeout 10m
+ambit upgrade --local --reuse-values -f sso-values.yaml
 ```
+
+`--local` works only for a cluster that `ambit local up` made. For any other install (a by-hand install or your own cluster), run `ambit upgrade --reuse-values -f sso-values.yaml` in the right context, or with Helm: `helm upgrade ambit oci://ghcr.io/craftsman-apps/charts/ambit --version <installed version> -n ambit-system --reset-then-reuse-values -f sso-values.yaml`. Both keep the values stored in the release and put the file on top.
 
 Open <http://console.localtest.me:8080>. The sign-in page now offers **Acme directory**. Sign in as `user01@example.com` with the password `user01-pass`. The console home page shows the group `engineering`. The other accounts are `user02@example.com` with `user02-pass` and `user04@example.com` with `user04-pass`.
 

@@ -82,7 +82,7 @@ export default function HomeSections({version, released, stack}: {version: strin
             </div>
             <div>
               <figure className="nterm" aria-label="Terminal output of ambit local up, as documented in the Quick start">
-                <div className="bar"><span className="dots"><i></i><i></i><i></i></span><span>one command, the whole stack</span><button className="copy r" type="button" data-copy="ambit local up" aria-label="Copy ambit local up">Copy</button></div>
+                <div className="bar"><span className="dots"><i></i><i></i><i></i></span><span>one command, a local test install</span><button className="copy r" type="button" data-copy="ambit local up" aria-label="Copy ambit local up">Copy</button></div>
 <pre><span className="p">$</span>{" ambit local up\n"}<span className="g">✓</span>{" Preflight "}<span className="m">{"(0.4s)"}</span>{"\n"}<span className="g">✓</span>{" Cluster ambit (created) "}<span className="m">{"(41.2s)"}</span>{"\n"}<span className="g">✓</span>{" CRDs (Gateway API, agentgateway, ToolHive) "}<span className="m">{"(6.8s)"}</span>{"\n"}<span className="g">✓</span>{" Charts ambit-crds and ambit "}<span className="m">{"(3m12s)"}</span>{"\n"}<span className="g">✓</span>{" Model local-test (test model) "}<span className="m">{"(4.1s)"}</span>{"\n"}<span className="g">✓</span>{" Rule everyone-local "}<span className="m">{"(100ms)"}</span>{"\n"}<span className="g">✓</span>{" Test call "}<span className="m">{"(6.3s)"}</span>{"\n  local/echo answered: You said: Say hello in five words.\n\n"}<span className="b">{"Ambit is running."}</span>{"\n  Console:  http://console.localtest.me:8080\n  Sign in:  admin@ambit.local\n  Remove:   ambit local down"}</pre>
               </figure>
               <p className="term-note">Output from the <Link to="/docs/quick-start">Quick start</Link>. Needs Docker with about 6 GB of memory; takes 3 to 20 minutes, because it pulls about 1 GB of images. For testing only.</p>
@@ -91,7 +91,7 @@ export default function HomeSections({version, released, stack}: {version: strin
 
           <div className="flow-h"><h2 id="flow-title">What Ambit does with every call</h2><span>who calls → five controls → where the call goes</span></div>
           <figure className="flow-fig" aria-labelledby="flow-title">
-            <p className="sr">Diagram, read from left to right (top to bottom on a phone). Who calls: people, coding agents, and bots on hosted platforms. Every call goes to Ambit, which runs in your Kubernetes cluster. The five controls: owner (identity for model and MCP calls), allowed tools (models and MCP tools that a rule allows), masked results (MCP tool results only, when the guard is on), audit trail (requests that reach a gateway, refusals too, when audit is on; delivery is best effort), and kill switch (agent keys; experimental). Then the call goes to model providers or to your company's MCP servers and tools. Model calls and MCP calls take different paths, and audit-only mode can allow calls that the rules would refuse. A refused call ends at the control that refused it.</p>
+            <p className="sr">Diagram, read from left to right (top to bottom on a phone). Who calls: people, coding agents, and bots on hosted platforms. Every call goes to Ambit, which runs in your Kubernetes cluster. The five controls: owner (identity for model and MCP calls), allowed tools (in enforcing mode, models and MCP tools that a rule allows; in audit-only mode calls are allowed and recorded as would-be refused, but sign-in, offboarding, budgets and tool approval are still enforced), masked results (MCP tool results only, when the guard is on), audit trail (requests that reach a gateway, refusals too, when audit is on; delivery is best effort), and kill switch (agent keys; experimental). Then the call goes to model providers or to your company's MCP servers and tools. Model calls and MCP calls take different paths. A refused call ends at the control that refused it.</p>
             <div className="flow">
               <div className="end">
                 <p className="end-h">Who calls</p>
@@ -106,7 +106,7 @@ export default function HomeSections({version, released, stack}: {version: strin
                   <div className="core-h"><svg viewBox="0 0 32 32" aria-hidden="true"><use href="#mark" /></svg>Ambit<small>the five controls, and where they apply</small></div>
                   <ol className="gates">
                     <li><span className="k">1 identify</span><i className="lb" aria-hidden="true"></i><b>Owner</b><span className="d">Each key names a person, or an agent and its owner. Model and MCP calls.</span></li>
-                    <li><span className="k">2 allow</span><i className="lb" aria-hidden="true"></i><b>Allowed tools</b><span className="d">Only the models and tools a rule allows. The rest is refused.</span></li>
+                    <li><span className="k">2 allow</span><i className="lb" aria-hidden="true"></i><b>Allowed tools</b><span className="d">In enforcing mode, only models and tools a rule allows; the rest is refused. Audit-only mode still needs sign-in and still enforces offboarding, budgets and tool approval.</span></li>
                     <li><span className="k">3 guard</span><i className="lb" aria-hidden="true"></i><b>Masked results</b><span className="d">MCP tool results only. Personal data in them is masked.</span><span className="ptag off">when you turn it on</span></li>
                     <li><span className="k">4 audit</span><i className="lb" aria-hidden="true"></i><b>Audit trail</b><span className="d">Requests that reach a gateway, refusals too, when audit is on. Best effort.</span><span className="ptag off">on by default</span></li>
                     <li className="stop"><span className="k">5 stop</span><i className="lb" aria-hidden="true"></i><b>Kill switch</b><span className="d">Agent keys: stop an agent. Shown as done when every gateway confirmed it.</span><span className="ptag exp">experimental</span></li>
@@ -121,7 +121,7 @@ export default function HomeSections({version, released, stack}: {version: strin
                 <div className="grp"><span className="ic" aria-hidden="true"><svg><use href="#fi-tool" /></svg></span><b>Your MCP servers and tools</b><span>Each company tool is an MCP server: a remote one, or one that runs in your cluster.</span></div>
               </div>
             </div>
-            <figcaption className="flow-cap">The controls run on the model and MCP paths; the guard acts on MCP tool results when you turn it on, and audit-only mode allows calls while recording what the rules would refuse. Audit delivery is best effort. What is inside Ambit, part by part, is in <a href="#stack">the stack</a> below.</figcaption>
+            <figcaption className="flow-cap">The controls run on the model and MCP paths; the guard acts on MCP tool results when you turn it on. Audit-only mode allows calls while recording what the rules would refuse; it still needs sign-in and still enforces offboarding, budgets and tool approval. Audit delivery is best effort. What is inside Ambit, part by part, is in <a href="#stack">the stack</a> below.</figcaption>
           </figure>
         </div>
       </section>
@@ -167,7 +167,7 @@ export default function HomeSections({version, released, stack}: {version: strin
                 <div className="part"><span className="nm"><a href="https://github.com/dexidp/dex">Dex</a><span className="v">{stack.dex}</span><span className="lic">Apache-2.0</span></span><span className="role">Company sign-in: OIDC, SAML, LDAP, GitHub</span></div>
                 <div className="part"><span className="nm"><a href="https://github.com/ory/hydra">Ory Hydra</a><span className="v">{stack.hydra}</span><span className="lic">Apache-2.0</span><span className="ptag off">off unless you turn it on</span></span><span className="role">OAuth for hosted AI platforms; needs a PostgreSQL that you run</span></div>
               </div>
-              <div className="ad" role="cell">Sign-in becomes <b>personal keys and agent keys</b>. When your identity provider deactivates someone (SCIM), their sessions and keys end, app grants are revoked where the vendor allows it, and their person-mode agents stop; itself-mode agents get 7 days to move to a new owner or stop.<span className="ptag exp">OAuth: experimental</span></div>
+              <div className="ad" role="cell">Sign-in becomes <b>personal keys and agent keys</b>. When your identity provider deactivates someone (SCIM), their sessions and keys end, app grants are revoked where the vendor allows it, and their person-mode agents stop; itself-mode agents get a configurable orphan period (seven days by default) to move to a new owner or stop.<span className="ptag exp">OAuth: experimental</span></div>
             </div>
             <div className="jn" aria-hidden="true"><span>sign-in → keys → budgets</span></div>
 
@@ -211,7 +211,8 @@ export default function HomeSections({version, released, stack}: {version: strin
       </section>
 
       {/* (b) WITHOUT AMBIT / WITH AMBIT */}
-      <section className="s alt" id="by-hand">
+      <section className="s alt" id="why-ambit">
+        <span id="by-hand" className="anchor" aria-hidden="true"></span>
         <div className="wrap">
           <p className="mk">Build it yourself, or install it</p>
           <h2>The parts are free. The joins are the work.</h2>
@@ -376,7 +377,7 @@ export default function HomeSections({version, released, stack}: {version: strin
               <h3>"A person left. Do their keys and agents still work?"</h3>
               <p className="lys"><span>identity provider</span><span>sessions</span><span>keys</span><span>app grants</span><span>agents</span><span>audit</span></p>
               <p className="st bad"><em>today</em>The account is disabled; API keys, app grants and the person's agents keep working.</p>
-              <p className="st good"><em>with Ambit</em>One SCIM deactivation ends sessions and keys, stops their person-mode agents, gives itself-mode agents 7 days to move or stop, and revokes app grants where the vendor allows it. The export lists the calls accepted afterwards: "It should be 0."</p>
+              <p className="st good"><em>with Ambit</em>One SCIM deactivation ends sessions and keys, stops their person-mode agents, gives itself-mode agents a configurable orphan period (7 days by default) to move or stop, and revokes app grants where the vendor allows it. The export counts recorded calls attributed to the person from five seconds after offboarding: "It should be 0."</p>
               <p className="pf">Count comes from the audit trail (on by default). <Link to="/docs/offboarding">Offboarding</Link></p>
             </article>
             <article className="prob">
@@ -406,7 +407,7 @@ export default function HomeSections({version, released, stack}: {version: strin
           <h2>A part, a stack, or a cloud service.</h2>
           <p className="lede">Many good projects solve one layer. Two projects ship the stack. The cloud vendors run a gateway for you. The difference is where it runs and whether you can read and change it.</p>
 
-          <div className="tbox">
+          <div className="tbox" tabIndex={0} role="region" aria-label="Comparison of the parts, stacks and cloud gateways">
             <table>
               <thead>
                 <tr className="grp"><th></th><th colSpan={3}>A part: you join the rest</th><th colSpan={2} className="am gsep">A stack: installed and joined</th><th colSpan={2} className="gsep">A cloud gateway: run for you</th></tr>
@@ -434,11 +435,11 @@ export default function HomeSections({version, released, stack}: {version: strin
                   <td>Model, MCP and agent-to-agent traffic, with its own UI. No user directory or SCIM</td>
                   <td>Runs and manages MCP servers; a registry and a virtual MCP gateway</td>
                   <td className="am gsep">Traffic, MCP servers, company sign-in, budgets, audit and agent control. Fewer model providers: 19 named plus any OpenAI-compatible server</td>
-                  <td>MCP gateway, LLM gateway with budgets, hosted MCP servers, a catalog of 200+ servers, SCIM and audit logs</td>
+                  <td>MCP gateway, LLM gateway with budgets, hosted MCP servers, a catalog of 200+ servers, SCIM (Okta, Entra, OneLogin) and audit logs</td>
                   <td className="gsep">Fully managed AI gateway: MCP tools (MCP servers, Lambda, OpenAPI and Smithy targets), other agents and model routing; sign-in in and out</td>
                   <td>Model traffic: caching, rate limits, retries, logs, guardrails, data-loss prevention and identity-based policies (spend limits are deprecated)</td></tr>
                 <tr><th scope="row">Licence</th>
-                  <td>MIT core. SSO above 5 users, SCIM and audit logs need the Enterprise licence</td>
+                  <td>MIT core. SSO above 5 users, SCIM and admin-change audit logs need the Enterprise licence</td>
                   <td>Apache-2.0. Solo.io offers enterprise distributions and commercial support</td>
                   <td>Apache-2.0. Stacklok's Enterprise Platform includes a hardened distribution and enterprise support</td>
                   <td className="am gsep"><span className="v yes">Apache-2.0, every feature</span>No paid edition, and no paid support. Alpha</td>
@@ -452,40 +453,40 @@ export default function HomeSections({version, released, stack}: {version: strin
 
           <h3 className="tt">Why this stack: the agent controls</h3>
           <p className="tt-sub">Other stacks join parts too. These rows are what we did not find elsewhere, and the rows where others are stronger.</p>
-          <div className="tbox">
+          <div className="tbox" tabIndex={0} role="region" aria-label="Comparison of agent controls in Ambit, LiteLLM, agentgateway and Obot">
             <table>
               <thead><tr><th scope="col"><span className="sr">What is compared</span></th><th scope="col" className="am">{`Ambit ${version}, alpha`}</th><th scope="col">LiteLLM, open source and Enterprise</th><th scope="col">agentgateway alone</th><th scope="col">Obot</th></tr></thead>
               <tbody>
                 <tr><th scope="row">Stop one agent, with proof</th>
                   <td className="am"><span className="v yes">Yes, experimental</span>Confirmed on every gateway; calls after the request counted (audit on by default)</td>
-                  <td><span className="v part">Partly, paid</span>Webhook to the agent's own runtime; the agent stays enabled. With Agent Identity (Enterprise feature), a disabled managed agent (Okta or Entra identity configured in LiteLLM) is refused on its next call. No proof file found</td>
+                  <td><span className="v part">Partly, paid</span>Webhook to the agent's own runtime; the agent stays enabled. With Agent Identity (Enterprise feature), a disabled managed agent (Okta or Entra identity configured in LiteLLM) is refused on its next call; the kill-switch fire is written to the Enterprise audit log. No proof file found</td>
                   <td><span className="v part">By hand</span>Revoke the agent's JWT, or scale the gateway to zero (blog). No owner, no confirmation</td>
                   <td><span className="v no">Not found</span>In the pages read</td></tr>
                 <tr><th scope="row">Offboarding with proof</th>
                   <td className="am"><span className="v yes">Yes</span>Export counts calls accepted afterwards (audit on by default)</td>
                   <td><span className="v part">Partly, paid</span>SCIM blocks the person's keys (Enterprise). No export found</td>
                   <td><span className="v no">No</span>No user directory</td>
-                  <td><span className="v part">Partly</span>SCIM (Okta) deactivates a user and revokes their sessions, API keys and tokens. No proof export found</td></tr>
+                  <td><span className="v part">Partly</span>SCIM (Okta, Entra and OneLogin) deactivates a user and revokes their sessions, API keys and tokens. No proof export found</td></tr>
                 <tr><th scope="row">Sign-in, SCIM, audit log</th>
                   <td className="am"><span className="v yes">Included</span>All Apache-2.0</td>
                   <td><span className="v part">Paid</span>SSO free up to 5 users</td>
                   <td><span className="v no">Not included</span>JWT, OIDC and API keys; logs over OTLP</td>
-                  <td><span className="v yes">Included</span>MIT; an Enterprise licence key exists</td></tr>
+                  <td><span className="v yes">Included</span>MIT; enterprise sign-in providers need free Community registration or a paid edition</td></tr>
                 <tr><th scope="row">New agent or key reaches nothing</th>
                   <td className="am"><span className="v yes">Yes</span>Models and tools denied until a rule allows them</td>
-                  <td><span className="v no">No</span>"Leave empty to allow access to all models"</td>
+                  <td><span className="v no">No</span>Leave a virtual key's models empty to add no key-level limit; team and managed-agent allow lists still apply</td>
                   <td><span className="v no">No</span>"By default, all tool access is allowed"</td>
                   <td><span className="v part">Not verified</span></td></tr>
                 <tr><th scope="row">MCP server approval and tool pinning</th>
                   <td className="am"><span className="v yes">Yes</span>Digest pin, second approver, own network policy, changed tools hidden</td>
                   <td><span className="v part">Partly</span>stdio servers as processes, off by default</td>
                   <td><span className="v part">Partly</span>On Kubernetes you deploy servers yourself</td>
-                  <td><span className="v part">Partly</span>Pins components to catalog snapshots; catalog of 200+ servers</td></tr>
+                  <td><span className="v part">Partly</span>Pins components to catalog snapshots in Obot-managed vMCPs (Git-managed ones refresh on sync); catalog of 200+ servers</td></tr>
                 <tr><th scope="row">Model providers</th>
                   <td className="am"><span className="v part">Weaker</span>19 named plus OpenAI-compatible</td>
                   <td><span className="v yes">Stronger</span>140+ providers</td>
                   <td><span className="v yes">Strong</span>Many; Ambit uses it</td>
-                  <td><span className="v part">Newer</span>LLM gateway since 0.28</td></tr>
+                  <td><span className="v part">Newer</span>Unified LLM gateway added in 0.28</td></tr>
                 <tr><th scope="row">Maturity and support</th>
                   <td className="am"><span className="v part">Weaker</span>Alpha since 2026; no paid support; no SOC 2 report</td>
                   <td><span className="v yes">Stronger</span>Since 2023; Enterprise support; SOC 2 Type II (vendor's claim)</td>
@@ -499,7 +500,8 @@ export default function HomeSections({version, released, stack}: {version: strin
       </section>
 
       {/* (e) INSTALL */}
-      <section className="s alt" id="install">
+      <section className="s alt" id="quick-start">
+        <span id="install" className="anchor" aria-hidden="true"></span>
         <div className="wrap">
           <p className="mk">Install</p>
           <h2>Try the whole stack on a laptop. Then put it on your cluster.</h2>
@@ -663,12 +665,12 @@ export default function HomeSections({version, released, stack}: {version: strin
           <div>
             <p className="mk">03 Evidence</p>
             <h2>Prove it. Records an auditor can read.</h2>
-            <p className="lede">The audit log is on by default, so every call is recorded with the person or agent who made it. Ambit records who called what, when, and the result. It stores no prompt, answer or tool content unless you turn on content capture (off by default), for a scope and a time you choose.</p>
+            <p className="lede">The audit log is on by default: HTTP requests that reach a gateway are recorded, refusals included, with the caller named when the credentials are valid; delivery is best effort. Ambit records who called what, when, and the result. It stores no prompt, answer or tool content unless you turn on content capture (off by default), for a scope and a time you choose.</p>
             <ul className="pts">
-              <li><i className="lamp"></i><span><b>An audit log</b> of every call, refusals included, with the agent, its declared platform and its owner when the key was issued.</span></li>
+              <li><i className="lamp"></i><span><b>An audit log</b> of HTTP requests that reach a gateway, refusals included, with the agent, its declared platform and its owner when the key was issued.</span></li>
               <li><i className="lamp"></i><span><b>Evidence exports:</b> ZIP files for an access review, offboarding records and the audit log of a period.</span></li>
               <li><i className="lamp"></i><span><b>Stop with proof.</b> The console shows Stopped only after every gateway confirmed the stop.</span></li>
-              <li><i className="lamp"></i><span><b>Offboarding.</b> When your identity provider deactivates someone (SCIM), their sessions and keys end, app grants are revoked where the vendor allows it, and their person-mode agents stop (itself-mode agents get a grace period).</span></li>
+              <li><i className="lamp"></i><span><b>Offboarding.</b> When your identity provider deactivates someone (SCIM), their sessions and keys end, app grants are revoked where the vendor allows it, and their person-mode agents stop (itself-mode agents get a configurable orphan period, seven days by default).</span></li>
             </ul>
             <Link to="/docs/compliance" className="more">Compliance mapping</Link>
           </div>
@@ -835,7 +837,7 @@ export default function HomeSections({version, released, stack}: {version: strin
             <div className="ctl"><span className="h"><i className="lamp"></i>Provider keys</span><p>Model provider keys stay inside Ambit. People and agents use their own Ambit keys instead.</p><Link to="/docs/providers">providers</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Own keys</span><p>A key per person and per agent, shown once, with an end date and optional source ranges.</p><Link to="/docs/api-keys">api keys</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Audit</span><p>Every request that reaches a gateway is recorded, refusals included; the audit trail is on by default (set evidence.enabled: false to turn it off) and delivery is best effort. No content is stored unless an admin turns on capture (off by default), for one scope and one time window.</p><Link to="/docs/compliance">compliance</Link></div>
-            <div className="ctl"><span className="h"><i className="lamp"></i>Offboarding</span><p>SCIM deactivation ends sessions, keys and app grants. A revoked key is refused about 350 ms later (median).</p><Link to="/docs/offboarding">offboarding</Link></div>
+            <div className="ctl"><span className="h"><i className="lamp"></i>Offboarding</span><p>SCIM deactivation ends sessions and keys, revokes app grants where the vendor allows it, and stops person-mode agents (itself-mode agents get a configurable orphan period, seven days by default). A revoked key is refused about 350 ms later (median).</p><Link to="/docs/offboarding">offboarding</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Supply chain</span><p>The Ambit console image is signed with cosign (keyless). CLI archives carry build attestations you can verify.</p><Link to="/docs/compliance">verify</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Stop with proof</span><p>A stop is shown as done only after every gateway confirmed it. Limits are measured and published.</p><Link to="/docs/agents#stopping-an-agent">agents</Link></div>
           </div>
@@ -844,7 +846,7 @@ export default function HomeSections({version, released, stack}: {version: strin
 
       <section className="nfinal">
         <div className="wrap">
-          <h2>Run the whole stack on your laptop today.</h2>
+          <h2>Run the local test install on your laptop today.</h2>
           <p>One command starts the gateway, MCP, sign-in and audit, with a model, an access rule and a first call. When you are ready, install the same charts on your cluster.</p>
           <div className="ctas">
             <Link to="/docs/quick-start" className="btn go">Quick start</Link>

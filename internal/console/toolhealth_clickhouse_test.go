@@ -350,6 +350,10 @@ func TestCardsCountPeopleByOneRule(t *testing.T) {
 		insertLog(t, a, at, gwMCP("crm", tool, "tools/call", c.email, "502", with(rec{"error": "upstream failed"}, c.extra)))
 		insertLog(t, a, at.Add(time.Second), gwMCP("crm", tool, "tools/call", c.email, "403", with(rec{"ambit.refusal": "no-rule"}, c.extra)))
 	}
+	// Two calls of ana@example.com with different token subjects on the same tool must count as one person: the rule is the
+	// email first, so a subject-first count gives three people for t-email.
+	insertLog(t, a, t0.Add(8*time.Hour), gwMCP("crm", "t-email", "tools/call", "ana@example.com", "502", rec{"error": "upstream failed", "jwt.sub": "sub-ana-1"}))
+	insertLog(t, a, t0.Add(8*time.Hour+time.Second), gwMCP("crm", "t-email", "tools/call", "ana@example.com", "403", rec{"ambit.refusal": "no-rule", "jwt.sub": "sub-ana-2"}))
 	// the erased person's tool also has a call of a person who stays and a subject-only call of the erased person (an agent
 	// call with no email); then EraseSteps deletes the erased person's Sessions rows, and the raw records and daily table too
 	at := t0.Add(10 * time.Hour)
@@ -357,7 +361,12 @@ func TestCardsCountPeopleByOneRule(t *testing.T) {
 	insertLog(t, a, at.Add(time.Second), gwMCP("crm", "t-erased", "tools/call", "stays@example.com", "403", rec{"ambit.refusal": "no-rule"}))
 	insertLog(t, a, at.Add(2*time.Second), gwMCP("crm", "t-erased", "tools/call", "", "502", rec{"error": "upstream failed", "ambit.agent": "grok-bot", "jwt.sub": "sub-gone"}))
 	insertLog(t, a, at.Add(3*time.Second), gwMCP("crm", "t-erased", "tools/call", "", "403", rec{"ambit.refusal": "no-rule", "ambit.agent": "grok-bot", "jwt.sub": "sub-gone"}))
-	if n, _, err := (ClickHouseCaptureStore{DB: a.DB}).EraseSteps(ctx, "gone@example.com"); err != nil || n != 4 {
+	cs := ClickHouseCaptureStore{DB: a.DB}
+	goneSubjects, err := cs.FindErasedSubjects(ctx, "gone@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := cs.EraseSteps(ctx, "gone@example.com", goneSubjects); err != nil || n != 4 {
 		t.Fatalf("EraseSteps: %d rows (%v), want 4 (email and subject-only rows)", n, err)
 	}
 	for _, stmt := range []string{

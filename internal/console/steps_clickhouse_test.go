@@ -1195,205 +1195,104 @@ func clearStepsSubjects(t *testing.T, a *Audit) {
 	}
 }
 
-// The one-time subject fill updates subject in place from otel_logs over the whole table (all retained days, not only 30);
-// a second run does nothing.
-func TestStepsSubjectBackfill(t *testing.T) {
+// The subject fill sets subject = actor on person rows with no email (actor_kind person), over the whole table and at each
+// start. Agent rows and email rows keep an empty subject (no otel_logs lookup), and issuer stays empty there.
+func TestStepsSubjectFillPersonRowsOnly(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
 	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
 		t.Fatal(err)
 	}
-	clock := stepsClock(ctx, a.DB).UTC()
-	d0 := clock.Truncate(24 * time.Hour)
-	todayAt := clock.Add(-time.Second)
-	if todayAt.Before(d0) {
-		todayAt = clock
-	}
-	mcpStep(t, a, d0.AddDate(0, 0, -2).Add(12*time.Hour), "alice@example.com", "github", "d2-alice", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-a", "ambit.token_issuer": "iss-a"})
-	mcpStep(t, a, d0.AddDate(0, 0, -1).Add(12*time.Hour), "", "github", "d1-bob", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-b"})
-	mcpStep(t, a, todayAt, "carol@example.com", "github", "today-carol", rec{"jwt.sub": "sub-c"})
-	mcpStep(t, a, d0.AddDate(0, 0, -45).Add(12*time.Hour), "old@example.com", "github", "old45", rec{"jwt.sub": "sub-old"})
+	at := stepsClock(ctx, a.DB).UTC().Add(-2 * time.Hour)
+	mcpStep(t, a, at, "alice@example.com", "github", "email-row", rec{"jwt.sub": "sub-email", "ambit.token_issuer": "iss-email"})
+	mcpStep(t, a, at.Add(time.Second), "", "github", "person-row", rec{"jwt.sub": "sub-person", "ambit.token_issuer": "iss-person"})
+	mcpStep(t, a, at.Add(2*time.Second), "", "github", "agent-row", rec{"ambit.agent": "agent-a", "jwt.sub": "sub-agent", "ambit.token_issuer": "iss-agent"})
 	clearStepsSubjects(t, a)
-	var have uint64
-	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(subject != '') FROM "+stepsTable).Scan(&have); err != nil || have != 0 {
-		t.Fatalf("before: %d rows with a subject (%v)", have, err)
-	}
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+	if err := a.BackfillStepSubjects(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"d2-alice": "sub-a", "d1-bob": "sub-b", "today-carol": "sub-c", "old45": "sub-old"}
-	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
+	want := map[string]string{"email-row": "|", "person-row": "sub-person|", "agent-row": "|"}
+	if got := stepsTableSubjectIssuers(t, a); !reflect.DeepEqual(got, want) {
 		t.Errorf("after the subject fill:\n got %v\nwant %v", got, want)
 	}
-	if got := stepsTableSubjectIssuers(t, a); got["d2-alice"] != "sub-a|iss-a" || got["d1-bob"] != "sub-b|" {
-		t.Errorf("subject and issuer after the fill: %v", got)
+	// A second run is a no-op and adds no row.
+	if err := a.BackfillStepSubjects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := stepsTableSubjectIssuers(t, a); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a second run:\n got %v\nwant %v", got, want)
 	}
 	var n int
-	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&n); err != nil || n != 4 {
-		t.Errorf("%d rows (%v), want 4 (no row added or dropped)", n, err)
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&n); err != nil || n != 3 {
+		t.Errorf("%d rows (%v), want 3", n, err)
 	}
-	if through, err := stepsStateGet(ctx, a.DB, stateSubjectThrough); err != nil || through == "" {
-		t.Errorf("through marker %q (%v)", through, err)
-	}
-	// A second run is a no-op: even without the raw records, its rows stay.
-	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE otel_logs DELETE WHERE LogAttributes['gen_ai.tool.name'] = 'd2-alice' SETTINGS mutations_sync = 2"); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
-		t.Fatal(err)
-	}
-	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
-		t.Errorf("after a second run:\n got %v\nwant %v", got, want)
+	var watermarks uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsState+" WHERE key IN ('subject_through', 'subject_day')").Scan(&watermarks); err != nil || watermarks != 0 {
+		t.Errorf("subject fill watermarks in the state table: %d (%v), want 0", watermarks, err)
 	}
 }
 
-// The fill is over the whole table, even with a small retention argument: an older day in the table is filled too.
-func TestStepsSubjectBackfillCoversWholeTable(t *testing.T) {
+// The person-row fill covers the whole table with no retention argument or watermark: an old person row is filled too.
+func TestStepsSubjectFillCoversWholeTable(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
-	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
-		t.Fatal(err)
-	}
 	clock := stepsClock(ctx, a.DB).UTC()
 	d0 := clock.Truncate(24 * time.Hour)
-	mcpStep(t, a, d0.AddDate(0, 0, -120).Add(12*time.Hour), "old@example.com", "github", "d120", rec{"jwt.sub": "sub-old"})
-	mcpStep(t, a, d0.AddDate(0, 0, -1).Add(12*time.Hour), "new@example.com", "github", "d1", rec{"jwt.sub": "sub-new"})
+	mcpStep(t, a, d0.AddDate(0, 0, -120).Add(12*time.Hour), "", "github", "d120", rec{"jwt.sub": "sub-old"})
+	mcpStep(t, a, d0.AddDate(0, 0, -1).Add(12*time.Hour), "", "github", "d1", rec{"jwt.sub": "sub-new"})
 	clearStepsSubjects(t, a)
-	if err := a.BackfillStepSubjects(ctx, 2); err != nil {
+	if err := a.BackfillStepSubjects(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{"d120": "sub-old", "d1": "sub-new"}
-	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
-		t.Errorf("with retention 2 days:\n got %v\nwant %v", got, want)
+	if got := stepsTableSubjectIssuers(t, a); !reflect.DeepEqual(got, map[string]string{"d120": "sub-old|", "d1": "sub-new|"}) {
+		t.Errorf("after the fill:\n got %v\nwant %v", got, want)
 	}
 }
 
-// A run after a stop goes on after the day of the state checkpoint, not from the first day again.
-func TestStepsSubjectBackfillResumesAtCheckpoint(t *testing.T) {
+// A person row that an older console wrote after the last start (empty subject) is filled at the next start; there is no
+// permanent done marker, and issuer stays empty there.
+func TestStepsSubjectFillFillsRowsWrittenLater(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
 	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
 		t.Fatal(err)
 	}
 	clock := stepsClock(ctx, a.DB).UTC()
-	d0 := clock.Truncate(24 * time.Hour)
-	todayAt := clock.Add(-time.Second)
-	if todayAt.Before(d0) {
-		todayAt = clock
-	}
-	mcpStep(t, a, d0.AddDate(0, 0, -2).Add(12*time.Hour), "d2@example.com", "github", "d2", rec{"jwt.sub": "sub-d2"})
-	mcpStep(t, a, d0.AddDate(0, 0, -1).Add(12*time.Hour), "d1@example.com", "github", "d1", rec{"jwt.sub": "sub-d1"})
-	mcpStep(t, a, todayAt, "d0@example.com", "github", "d0", rec{"jwt.sub": "sub-d0"})
+	at := clock.Add(-2 * time.Hour)
+	mcpStep(t, a, at, "", "github", "old", rec{"jwt.sub": "sub-old", "ambit.token_issuer": "iss-old"})
 	clearStepsSubjects(t, a)
-	if err := stepsStatePut(ctx, a.DB, stateSubjectDay, d0.AddDate(0, 0, -2).Format("2006-01-02")+"|all"); err != nil {
+	if err := a.BackfillStepSubjects(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE otel_logs DELETE WHERE LogAttributes['gen_ai.tool.name'] = 'd2' SETTINGS mutations_sync = 2"); err != nil {
+	if got := stepsTableSubjectIssuers(t, a)["old"]; got != "sub-old|" {
+		t.Fatalf("after the first fill: %q", got)
+	}
+	late := clock.Add(-time.Second)
+	mcpStep(t, a, late, "", "github", "late", rec{"jwt.sub": "sub-late", "ambit.token_issuer": "iss-late"})
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE subject = '', issuer = '' WHERE tool = 'late' SETTINGS mutations_sync = 2"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+	if err := a.BackfillStepSubjects(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"d2": "", "d1": "sub-d1", "d0": "sub-d0"}
-	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
-		t.Errorf("after a resume:\n got %v\nwant %v", got, want)
-	}
-}
-
-// An erasure before the fill (without any capture window or erased mark, with the link between email and subject older than
-// 30 days) leaves nothing for the fill to restore: the fill updates in place and never inserts a row. A subject-only agent
-// call is deleted too, and the other rows get their subject.
-func TestStepsSubjectBackfillLeavesOutErasedPerson(t *testing.T) {
-	a := stepsDB(t)
-	ctx := context.Background()
-	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
-		t.Fatal(err)
-	}
-	clock := stepsClock(ctx, a.DB).UTC()
-	d0 := clock.Truncate(24 * time.Hour)
-	old := d0.AddDate(0, 0, -45).Add(12 * time.Hour)
-	recent := d0.AddDate(0, 0, -1).Add(12 * time.Hour)
-	mcpStep(t, a, old, "gone@example.com", "crm", "gone-link", rec{"ambit.agent": "grok-bot", "ambit.key_id": "kkkkkkkkkkkk", "jwt.sub": "sub-gone"})
-	mcpStep(t, a, recent, "", "crm", "gone-agent", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-gone"})
-	mcpStep(t, a, recent.Add(time.Second), "bob@example.com", "crm", "bob-email", rec{"jwt.sub": "sub-bob"})
-	mcpStep(t, a, recent.Add(2*time.Second), "", "crm", "bob-agent", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-bob2"})
-	clearStepsSubjects(t, a)
-	// Capture never opened a window: no salt and no erased mark. The erasure still deletes the Sessions rows.
-	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
-		t.Fatal(err)
-	}
-	keys, _ := newKeys()
-	a.CaptureKeys = keys
-	e := &CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}
-	res, err := e.Erase(ctx, "admin@example.com", "gone@example.com", "Case 4411")
-	if err != nil || res.SessionRows != 2 || res.CaptureRows != 0 {
-		t.Fatalf("Erase: %+v (%v), want 2 Sessions rows and 0 capture rows", res, err)
-	}
-	if got := strings.Join(res.Statements, "\n"); !strings.Contains(got, "LogAttributes['jwt.sub'] IN ('sub-gone')") || !strings.Contains(got, "subject IN ('sub-gone')") {
-		t.Errorf("the erasure statements do not include the subject: %s", got)
-	}
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{"bob-email": "sub-bob", "bob-agent": "sub-bob2"}
-	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
-		t.Errorf("after the subject fill:\n got %v\nwant %v", got, want)
-	}
-}
-
-// An erasure that finishes between two days of the fill is not undone by the next day's update.
-func TestStepsSubjectFillErasureBetweenDays(t *testing.T) {
-	a := stepsDB(t)
-	ctx := context.Background()
-	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
-		t.Fatal(err)
-	}
-	clock := stepsClock(ctx, a.DB).UTC()
-	d0 := clock.Truncate(24 * time.Hour)
-	d1, d2 := d0.AddDate(0, 0, -2), d0.AddDate(0, 0, -1)
-	at1, at2 := d1.Add(12*time.Hour), d2.Add(12*time.Hour)
-	mcpStep(t, a, at1, "gone@example.com", "crm", "d1-gone-email", rec{"jwt.sub": "sub-gone"})
-	mcpStep(t, a, at1.Add(time.Second), "", "crm", "d1-gone-agent", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-gone"})
-	mcpStep(t, a, at1.Add(2*time.Second), "bob@example.com", "crm", "d1-bob", rec{"jwt.sub": "sub-bob"})
-	mcpStep(t, a, at2, "gone@example.com", "crm", "d2-gone-email", rec{"jwt.sub": "sub-gone"})
-	mcpStep(t, a, at2.Add(time.Second), "", "crm", "d2-gone-agent", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-gone"})
-	mcpStep(t, a, at2.Add(2*time.Second), "bob@example.com", "crm", "d2-bob", rec{"jwt.sub": "sub-bob"})
-	clearStepsSubjects(t, a)
-	// Day 1 is filled, then the erasure runs, then day 2 is filled from the checkpoint.
-	if _, err := a.fillSubjectDay(ctx, d1, d2, false); err != nil {
-		t.Fatal(err)
-	}
-	store := ClickHouseCaptureStore{DB: a.DB}
-	if n, _, err := store.EraseSteps(ctx, "gone@example.com"); err != nil || n != 4 {
-		t.Fatalf("EraseSteps: %d rows (%v), want 4", n, err)
-	}
-	if err := stepsStatePut(ctx, a.DB, stateSubjectDay, d1.Format("2006-01-02")+"|all"); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{"d1-bob": "sub-bob", "d2-bob": "sub-bob"}
-	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
-		t.Errorf("after the fill across the erasure:\n got %v\nwant %v", got, want)
+	want := map[string]string{"old": "sub-old|", "late": "sub-late|"}
+	if got := stepsTableSubjectIssuers(t, a); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the second start:\n got %v\nwant %v", got, want)
 	}
 }
 
 // Two passes at the same time write the same subject and add no row.
-func TestStepsSubjectBackfillRunsTwiceAtOnce(t *testing.T) {
+func TestStepsSubjectFillRunsTwiceAtOnce(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
-	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
-		t.Fatal(err)
-	}
-	clock := stepsClock(ctx, a.DB).UTC()
-	d0 := clock.Truncate(24 * time.Hour)
-	mcpStep(t, a, d0.AddDate(0, 0, -1).Add(12*time.Hour), "a@example.com", "github", "once-a", rec{"jwt.sub": "sub-a"})
-	mcpStep(t, a, d0.AddDate(0, 0, -1).Add(13*time.Hour), "", "github", "once-b", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-b"})
+	at := stepsClock(ctx, a.DB).UTC().Add(-2 * time.Hour)
+	mcpStep(t, a, at, "", "github", "once-a", rec{"jwt.sub": "sub-a"})
+	mcpStep(t, a, at.Add(time.Second), "", "github", "once-b", rec{"jwt.sub": "sub-b"})
 	clearStepsSubjects(t, a)
 	errs := make(chan error, 2)
 	for i := 0; i < 2; i++ {
-		go func() { errs <- a.BackfillStepSubjects(ctx, 365) }()
+		go func() { errs <- a.BackfillStepSubjects(ctx) }()
 	}
 	for i := 0; i < 2; i++ {
 		if err := <-errs; err != nil {
@@ -1410,27 +1309,19 @@ func TestStepsSubjectBackfillRunsTwiceAtOnce(t *testing.T) {
 	}
 }
 
-// A late record that the view writes before or after the fill is kept once, with its subject; the fill does not duplicate or
-// drop it.
+// A late record that the view writes before or after the fill is kept once, with its subject; the fill updates only the
+// old person row and does not duplicate or drop the new rows.
 func TestStepsSubjectFillWithLateViewRecord(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
-	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
-		t.Fatal(err)
-	}
-	clock := stepsClock(ctx, a.DB).UTC()
-	d0 := clock.Truncate(24 * time.Hour)
-	day := d0.AddDate(0, 0, -1)
-	at := day.Add(12 * time.Hour)
-	mcpStep(t, a, at, "old@example.com", "github", "old", rec{"jwt.sub": "sub-old"})
+	at := stepsClock(ctx, a.DB).UTC().Add(-2 * time.Hour)
+	mcpStep(t, a, at, "", "github", "old", rec{"jwt.sub": "sub-old"})
 	clearStepsSubjects(t, a)
-	// The view writes a late record of the same day before the fill.
-	mcpStep(t, a, at.Add(time.Second), "late-before@example.com", "github", "late-before", rec{"jwt.sub": "sub-late-before"})
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+	mcpStep(t, a, at.Add(time.Second), "", "github", "late-before", rec{"jwt.sub": "sub-late-before"})
+	if err := a.BackfillStepSubjects(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// The view writes another late record of the same day after the fill.
-	mcpStep(t, a, at.Add(2*time.Second), "late-after@example.com", "github", "late-after", rec{"jwt.sub": "sub-late-after"})
+	mcpStep(t, a, at.Add(2*time.Second), "", "github", "late-after", rec{"jwt.sub": "sub-late-after"})
 	want := map[string]string{"old": "sub-old", "late-before": "sub-late-before", "late-after": "sub-late-after"}
 	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
 		t.Errorf("after late records in both orders:\n got %v\nwant %v", got, want)
@@ -1441,130 +1332,31 @@ func TestStepsSubjectFillWithLateViewRecord(t *testing.T) {
 	}
 }
 
-// An upgraded table with a legacy subject-only agent row older than 30 days (empty subject) is deleted by the row identifier
-// that matches its raw call in otel_logs; the count includes it.
-func TestStepsEraseLegacySubjectOnlyAgentRow(t *testing.T) {
+// A person row with no email already holds its subject in actor: the fill sets subject = actor even when its raw record is
+// gone (no otel_logs read), and leaves issuer empty.
+func TestStepsSubjectFillPersonFromActorWithoutRaw(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
-	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
-		t.Fatal(err)
-	}
-	clock := stepsClock(ctx, a.DB).UTC()
-	d0 := clock.Truncate(24 * time.Hour)
-	at := d0.AddDate(0, 0, -45).Add(12 * time.Hour)
-	mcpStep(t, a, at, "gone@example.com", "crm", "gone-email", rec{"ambit.agent": "grok-bot", "ambit.key_id": "kkkkkkkkkkkk", "jwt.sub": "sub-gone"})
-	mcpStep(t, a, at.Add(time.Second), "", "crm", "gone-agent", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-gone"})
-	mcpStep(t, a, at.Add(2*time.Second), "bob@example.com", "crm", "bob", rec{"jwt.sub": "sub-bob"})
-	// The shape of a table that 0.9.0 upgraded with ALTER: drop the column and its view, then let ensureSteps bring them back.
-	for _, q := range []string{"DROP VIEW " + stepsView, "ALTER TABLE " + stepsTable + " DROP COLUMN subject"} {
-		if _, err := a.DB.ExecContext(ctx, q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil {
-		t.Fatal(err)
-	}
-	var withSubject uint64
-	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(subject != '') FROM "+stepsTable).Scan(&withSubject); err != nil || withSubject != 0 {
-		t.Fatalf("before the erasure: %d old rows with a subject (%v), want 0", withSubject, err)
-	}
-	store := ClickHouseCaptureStore{DB: a.DB}
-	n, _, err := store.EraseSteps(ctx, "gone@example.com")
-	if err != nil || n != 2 {
-		t.Fatalf("EraseSteps: %d rows (%v), want 2", n, err)
-	}
-	if got, want := stepsTableSubjects(t, a), map[string]string{"bob": ""}; !reflect.DeepEqual(got, want) {
-		t.Errorf("after the erasure:\n got %v\nwant %v", got, want)
-	}
-	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := stepsTableSubjects(t, a), map[string]string{"bob": "sub-bob"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("after the subject fill:\n got %v\nwant %v", got, want)
-	}
-}
-
-// The subject match applies only to rows with no email, and matches the token issuer together with the subject when the raw
-// call is there: the same subject string under another issuer (or with another explicit email) stays.
-func TestStepsEraseSubjectMatchOnlyWithoutEmail(t *testing.T) {
-	a := stepsDB(t)
-	ctx := context.Background()
-	at := stepsT0
-	const issuerA, issuerB = "https://issuer-a.example", "https://issuer-b.example"
-	mcpStep(t, a, at, "alice@example.com", "crm", "alice-email", rec{"ambit.agent": "grok-bot", "jwt.sub": "shared", "ambit.token_issuer": issuerA})
-	mcpStep(t, a, at.Add(time.Second), "", "crm", "alice-sub", rec{"ambit.agent": "agent-a", "jwt.sub": "shared", "ambit.token_issuer": issuerA})
-	mcpStep(t, a, at.Add(2*time.Second), "bob@example.com", "crm", "bob-email", rec{"jwt.sub": "shared", "ambit.token_issuer": issuerA})
-	mcpStep(t, a, at.Add(3*time.Second), "", "crm", "other-sub", rec{"ambit.agent": "agent-b", "jwt.sub": "shared", "ambit.token_issuer": issuerB})
-	store := ClickHouseCaptureStore{DB: a.DB}
-	n, _, err := store.EraseSteps(ctx, "alice@example.com")
-	if err != nil || n != 2 {
-		t.Fatalf("EraseSteps: %d rows (%v), want 2", n, err)
-	}
-	want := map[string]string{"bob-email": "shared", "other-sub": "shared"}
-	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
-		t.Errorf("after the erasure:\n got %v\nwant %v", got, want)
-	}
-}
-
-// A row that an older console wrote after the last fill (empty subject and issuer) is filled at the next start; there is no
-// permanent done marker.
-func TestStepsSubjectFillFillsRowsWrittenLater(t *testing.T) {
-	a := stepsDB(t)
-	ctx := context.Background()
-	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
-		t.Fatal(err)
-	}
-	clock := stepsClock(ctx, a.DB).UTC()
-	d0 := clock.Truncate(24 * time.Hour)
-	mcpStep(t, a, d0.AddDate(0, 0, -1).Add(12*time.Hour), "old@example.com", "github", "old", rec{"jwt.sub": "sub-old", "ambit.token_issuer": "iss-old"})
-	clearStepsSubjects(t, a)
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
-		t.Fatal(err)
-	}
-	if got := stepsTableSubjectIssuers(t, a)["old"]; got != "sub-old|iss-old" {
-		t.Fatalf("after the first fill: %q", got)
-	}
-	late := stepsClock(ctx, a.DB).UTC().Add(time.Second)
-	mcpStep(t, a, late, "late@example.com", "github", "late", rec{"jwt.sub": "sub-late", "ambit.token_issuer": "iss-late"})
-	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE subject = '', issuer = '' WHERE tool = 'late' SETTINGS mutations_sync = 2"); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{"old": "sub-old|iss-old", "late": "sub-late|iss-late"}
-	if got := stepsTableSubjectIssuers(t, a); !reflect.DeepEqual(got, want) {
-		t.Errorf("after the second start:\\n got %v\\nwant %v", got, want)
-	}
-}
-
-// A key (the row's identifying columns) with two different jwt.sub values is ambiguous: it is left empty and counted as left
-// empty, never filled with one of them.
-func TestStepsSubjectFillSkipsAmbiguousKey(t *testing.T) {
-	a := stepsDB(t)
-	ctx := context.Background()
-	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
-		t.Fatal(err)
-	}
 	at := stepsClock(ctx, a.DB).UTC().Add(-time.Hour)
-	mcpStep(t, a, at, "", "crm", "ambig", rec{"ambit.agent": "same-agent", "jwt.sub": "sub-1", "ambit.token_issuer": "iss-1"})
-	mcpStep(t, a, at, "", "crm", "ambig", rec{"ambit.agent": "same-agent", "jwt.sub": "sub-2", "ambit.token_issuer": "iss-2"})
-	clearStepsSubjects(t, a)
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+	mcpStep(t, a, at, "", "crm", "person-sub", rec{"jwt.sub": "sub-person", "ambit.token_issuer": "iss-person"})
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE subject = '', issuer = '' WHERE tool = 'person-sub' SETTINGS mutations_sync = 2"); err != nil {
 		t.Fatal(err)
 	}
-	var left uint64
-	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(subject = '') FROM "+stepsTable+" WHERE tool = 'ambig'").Scan(&left); err != nil || left != 2 {
-		t.Errorf("rows left empty: %d (%v), want 2", left, err)
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE otel_logs DELETE WHERE LogAttributes['gen_ai.tool.name'] = 'person-sub' SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BackfillStepSubjects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := stepsTableSubjectIssuers(t, a); got["person-sub"] != "sub-person|" {
+		t.Errorf("the person row from actor: %v, want sub-person|", got)
 	}
 }
 
-// An erasure stores salted tombstones of the subjects it found, and each fill pass ends with a DELETE of the rows with no
-// email whose subject matches a tombstone (a row the fill has just filled for an erased person is removed again). The answer
-// prints the subjects found for the person.
+// An erasure stores salted tombstones of the subjects it found (pairs, every subject and subjects without an issuer) and
+// each fill pass ends with deterministic DELETEs of the rows with no email whose issuer and subject match them. A row with
+// an empty issuer matches by subject; a row with another issuer does not match a pair tombstone; an empty issuer at the
+// erasure is a wildcard over the no-email rows, the same policy as the direct erasure.
 func TestStepsSubjectFillTombstones(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
@@ -1579,35 +1371,327 @@ func TestStepsSubjectFillTombstones(t *testing.T) {
 	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
 		t.Fatal(err)
 	}
-	clock := stepsClock(ctx, a.DB).UTC()
-	d0 := clock.Truncate(24 * time.Hour)
-	at := d0.AddDate(0, 0, -1).Add(12 * time.Hour)
+	at := stepsClock(ctx, a.DB).UTC().Add(-2 * time.Hour)
 	const secretSub, secretIssuer = "sub-tomb", "https://issuer-tomb.example"
 	mcpStep(t, a, at, "alice@example.com", "crm", "alice-email", rec{"ambit.agent": "grok-bot", "jwt.sub": secretSub, "ambit.token_issuer": secretIssuer})
 	mcpStep(t, a, at.Add(time.Second), "bob@example.com", "crm", "bob-email", rec{"jwt.sub": "sub-bob", "ambit.token_issuer": "iss-bob"})
-	res, err := (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", "alice@example.com", "Case 1")
+	res, err := (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", "Alice@Example.com", "Case 1")
 	if err != nil || res.SessionRows != 1 {
 		t.Fatalf("Erase: %+v (%v), want 1 Sessions row", res, err)
 	}
-	if got := strings.Join(res.Statements, "\n"); !strings.Contains(got, "LogAttributes['jwt.sub'] IN ('"+secretSub+"')") || !strings.Contains(got, "subject IN ('"+secretSub+"')") {
-		t.Errorf("the erasure statements do not include the subject: %s", got)
+	joined := strings.Join(res.Statements, "\n")
+	for _, want := range []string{
+		"lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8('alice@example.com')",
+		"LogAttributes['jwt.sub'] = '" + secretSub + "'",
+		"LogAttributes['ambit.token_issuer'] = '" + secretIssuer + "'",
+		"lowerUTF8(email) = lowerUTF8('alice@example.com')",
+		"email = '' AND subject IN ('" + secretSub + "')",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the erasure statements do not include %q: %s", want, joined)
+		}
 	}
-	var tombstones uint64
-	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsState+" WHERE startsWith(key, '"+stateTombstonePair+"') OR startsWith(key, '"+stateTombstoneAny+"')").Scan(&tombstones); err != nil || tombstones == 0 {
-		t.Fatalf("tombstones in the state table: %d (%v)", tombstones, err)
+	var pairTombs, subTombs uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(startsWith(key, '"+stateTombstonePair+"')), countIf(startsWith(key, '"+stateTombstoneSubject+"')) FROM "+stepsState).Scan(&pairTombs, &subTombs); err != nil || pairTombs == 0 || subTombs == 0 {
+		t.Fatalf("tombstones in the state table: pair %d subject %d (%v)", pairTombs, subTombs, err)
 	}
-	// A subject-only call of the erased person appears later (raw record and a row that an older console would write with an
-	// empty subject and issuer); the fill fills it and the tombstone DELETE removes it.
-	insertLog(t, a, at.Add(time.Hour), gwMCP("crm", "late-sub", "tools/call", "", "403", rec{"ambit.refusal": "no-rule", "ambit.agent": "agent-a", "jwt.sub": secretSub, "ambit.token_issuer": secretIssuer}))
-	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE subject = '', issuer = '' WHERE tool = 'late-sub' SETTINGS mutations_sync = 2"); err != nil {
+	// A subject-only call of the erased person appears later: the pair row is deleted, a row with empty issuer (cannot tell)
+	// is deleted by the subject tombstone, a row with another issuer and another subject stay.
+	mcpStep(t, a, at.Add(2*time.Hour), "", "crm", "late-pair", rec{"ambit.agent": "agent-a", "jwt.sub": secretSub, "ambit.token_issuer": secretIssuer})
+	mcpStep(t, a, at.Add(3*time.Hour), "", "crm", "late-other-issuer", rec{"ambit.agent": "agent-b", "jwt.sub": secretSub, "ambit.token_issuer": "https://issuer-other.example"})
+	mcpStep(t, a, at.Add(4*time.Hour), "", "crm", "late-no-issuer", rec{"ambit.agent": "agent-c", "jwt.sub": secretSub})
+	mcpStep(t, a, at.Add(5*time.Hour), "", "crm", "late-other-sub", rec{"ambit.agent": "agent-d", "jwt.sub": "sub-other", "ambit.token_issuer": secretIssuer})
+	if err := a.BackfillStepSubjects(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
-		t.Fatal(err)
+	want := map[string]string{
+		"bob-email":         "sub-bob|iss-bob",
+		"late-other-issuer": secretSub + "|https://issuer-other.example",
+		"late-other-sub":    "sub-other|" + secretIssuer,
 	}
-	want := map[string]string{"bob-email": "sub-bob|iss-bob"}
 	if got := stepsTableSubjectIssuers(t, a); !reflect.DeepEqual(got, want) {
 		t.Errorf("after the fill and tombstone delete:\n got %v\nwant %v", got, want)
+	}
+	// An empty issuer at the erasure is a wildcard: carol's call has no issuer, so a later subject-only row of her subject
+	// under any issuer is deleted too.
+	mcpStep(t, a, at.Add(6*time.Hour), "carol@example.com", "crm", "carol-email", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-wild"})
+	if _, err := (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", "carol@example.com", "Case 2"); err != nil {
+		t.Fatal(err)
+	}
+	mcpStep(t, a, at.Add(7*time.Hour), "", "crm", "late-wild", rec{"ambit.agent": "agent-e", "jwt.sub": "sub-wild", "ambit.token_issuer": "https://issuer-any.example"})
+	if err := a.BackfillStepSubjects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := stepsTableSubjectIssuers(t, a); !reflect.DeepEqual(got, want) {
+		t.Errorf("after an empty issuer tombstone delete:\n got %v\nwant %v", got, want)
+	}
+}
+
+// A missing state table is an error with a clear text: the erasure does not delete the Sessions rows and lose the link to
+// the tombstones.
+func TestStepsTombstonesNeedStateTable(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	at := stepsT0
+	mcpStep(t, a, at, "alice@example.com", "crm", "alice-email", rec{"jwt.sub": "sub-a", "ambit.token_issuer": "https://issuer-a.example"})
+	keys, _ := newKeys()
+	if err := keys.Provision(ctx, "cw-a"); err != nil {
+		t.Fatal(err)
+	}
+	a.CaptureKeys = keys
+	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "DROP TABLE "+stepsState+" SYNC"); err != nil {
+		t.Fatal(err)
+	}
+	err := ClickHouseCaptureStore{DB: a.DB}.AddSubjectTombstones(ctx, []string{"0123456789abcdef0123456789abcdef"}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), stepsState) || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("AddSubjectTombstones without the state table: %v", err)
+	}
+	_, err = (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", "alice@example.com", "Case 1")
+	if err == nil || !strings.Contains(err.Error(), stepsState) || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("Erase without the state table: %v", err)
+	}
+	var left uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE email = 'alice@example.com'").Scan(&left); err != nil || left != 1 {
+		t.Errorf("Sessions rows after the failed erasure: %d (%v), want 1 left", left, err)
+	}
+}
+
+// The identity search reads otel_logs even when the Sessions table does not exist yet, and the printed statements are
+// issuer-aware and lower-case the email the same way as the console's DELETE.
+func TestStepsFindErasedSubjectsWithoutSessionsTable(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	for _, q := range []string{"DROP VIEW " + stepsView, "DROP TABLE " + stepsTable} {
+		if _, err := a.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys, _ := newKeys()
+	if err := keys.Provision(ctx, "cw-a"); err != nil {
+		t.Fatal(err)
+	}
+	a.CaptureKeys = keys
+	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
+		t.Fatal(err)
+	}
+	at := stepsClock(ctx, a.DB).UTC().Add(-2 * time.Hour)
+	const sub, issuer = "sub-raw-only", "https://issuer-raw-only.example"
+	insertLog(t, a, at, gwMCP("crm", "raw-only", "tools/call", "Alice@Example.com", "200", rec{"ambit.agent": "grok-bot", "jwt.sub": sub, "ambit.token_issuer": issuer}))
+	res, err := (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", "Alice@Example.com", "Case 9")
+	if err != nil || res.SessionRows != 0 {
+		t.Fatalf("Erase without a Sessions table: %+v (%v)", res, err)
+	}
+	joined := strings.Join(res.Statements, "\n")
+	for _, want := range []string{
+		"lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8('alice@example.com')",
+		"LogAttributes['ambit.token_issuer'] = '" + issuer + "'",
+		"lowerUTF8(email) = lowerUTF8('alice@example.com')",
+		"subject IN ('" + sub + "')",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the erasure statements do not include %q: %s", want, joined)
+		}
+	}
+	var tombstones uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsState+" WHERE startsWith(key, '"+stateTombstonePair+"') OR startsWith(key, '"+stateTombstoneSubject+"')").Scan(&tombstones); err != nil || tombstones == 0 {
+		t.Fatalf("tombstones stored from otel_logs without a Sessions table: %d (%v)", tombstones, err)
+	}
+}
+
+// A table that 0.9.0 upgraded without the subject column still has the legacy agent row found by the raw call key; the
+// identities are read from otel_logs and the row and the email row are deleted.
+func TestStepsEraseLegacySubjectOnlyAgentRow(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	clock := stepsClock(ctx, a.DB).UTC()
+	d0 := clock.Truncate(24 * time.Hour)
+	at := d0.AddDate(0, 0, -45).Add(12 * time.Hour)
+	mcpStep(t, a, at, "gone@example.com", "crm", "gone-email", rec{"ambit.agent": "grok-bot", "ambit.key_id": "kkkkkkkkkkkk", "jwt.sub": "sub-gone"})
+	mcpStep(t, a, at.Add(time.Second), "", "crm", "gone-agent", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-gone"})
+	mcpStep(t, a, at.Add(2*time.Second), "bob@example.com", "crm", "bob", rec{"jwt.sub": "sub-bob"})
+	// The shape of a table that 0.9.0 upgraded with ALTER: drop the columns and the view, then let ensureSteps bring them back.
+	for _, q := range []string{"DROP VIEW " + stepsView, "ALTER TABLE " + stepsTable + " DROP COLUMN subject, DROP COLUMN issuer"} {
+		if _, err := a.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil {
+		t.Fatal(err)
+	}
+	var withSubject uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(subject != '') FROM "+stepsTable).Scan(&withSubject); err != nil || withSubject != 0 {
+		t.Fatalf("before the erasure: %d old rows with a subject (%v), want 0", withSubject, err)
+	}
+	store := ClickHouseCaptureStore{DB: a.DB}
+	subjects, err := store.FindErasedSubjects(ctx, "gone@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.EraseSteps(ctx, "gone@example.com", subjects)
+	if err != nil || n != 2 {
+		t.Fatalf("EraseSteps: %d rows (%v), want 2", n, err)
+	}
+	if got, want := stepsTableSubjects(t, a), map[string]string{"bob": ""}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after the erasure:\n got %v\nwant %v", got, want)
+	}
+	if err := a.BackfillStepSubjects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var bob uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&bob); err != nil || bob != 1 {
+		t.Errorf("bob rows: %d (%v), want 1", bob, err)
+	}
+}
+
+// The subject match applies only to rows with no email, and matches the token issuer together with the subject: the same
+// subject string under another issuer (or with another explicit email) stays.
+func TestStepsEraseSubjectMatchOnlyWithoutEmail(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	at := stepsT0
+	const issuerA, issuerB = "https://issuer-a.example", "https://issuer-b.example"
+	mcpStep(t, a, at, "alice@example.com", "crm", "alice-email", rec{"ambit.agent": "grok-bot", "jwt.sub": "shared", "ambit.token_issuer": issuerA})
+	mcpStep(t, a, at.Add(time.Second), "", "crm", "alice-sub", rec{"ambit.agent": "agent-a", "jwt.sub": "shared", "ambit.token_issuer": issuerA})
+	mcpStep(t, a, at.Add(2*time.Second), "bob@example.com", "crm", "bob-email", rec{"jwt.sub": "shared", "ambit.token_issuer": issuerA})
+	mcpStep(t, a, at.Add(3*time.Second), "", "crm", "other-sub", rec{"ambit.agent": "agent-b", "jwt.sub": "shared", "ambit.token_issuer": issuerB})
+	store := ClickHouseCaptureStore{DB: a.DB}
+	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.EraseSteps(ctx, "alice@example.com", subjects)
+	if err != nil || n != 2 {
+		t.Fatalf("EraseSteps: %d rows (%v), want 2", n, err)
+	}
+	want := map[string]string{"bob-email": "shared", "other-sub": "shared"}
+	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the erasure:\n got %v\nwant %v", got, want)
+	}
+}
+
+// A row with no email and an empty issuer (cannot tell) matches the subject of the erased pair; a row with another issuer
+// does not.
+func TestStepsEraseRowWithoutIssuerMatched(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	at := stepsT0
+	const issuerA, issuerB = "https://issuer-a.example", "https://issuer-b.example"
+	mcpStep(t, a, at, "alice@example.com", "crm", "alice-email", rec{"ambit.agent": "grok-bot", "jwt.sub": "shared", "ambit.token_issuer": issuerA})
+	mcpStep(t, a, at.Add(time.Second), "", "crm", "no-issuer", rec{"ambit.agent": "agent-a", "jwt.sub": "shared"})
+	mcpStep(t, a, at.Add(2*time.Second), "", "crm", "other-issuer", rec{"ambit.agent": "agent-b", "jwt.sub": "shared", "ambit.token_issuer": issuerB})
+	store := ClickHouseCaptureStore{DB: a.DB}
+	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.EraseSteps(ctx, "alice@example.com", subjects)
+	if err != nil || n != 2 {
+		t.Fatalf("EraseSteps: %d rows (%v), want 2", n, err)
+	}
+	if got, want := stepsTableSubjects(t, a), map[string]string{"other-issuer": "shared"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after the erasure:\n got %v\nwant %v", got, want)
+	}
+}
+
+// The person-actor match (a legacy person row with no email and empty subject) uses the issuer when the row has one: the
+// row under the erased pair's issuer and the row with no issuer are deleted, the same actor under another issuer stays.
+func TestStepsErasePersonActorIssuer(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	at := stepsT0
+	const issuerA, issuerB = "https://issuer-a.example", "https://issuer-b.example"
+	mcpStep(t, a, at, "alice@example.com", "crm", "alice-email", rec{"jwt.sub": "shared", "ambit.token_issuer": issuerA})
+	for i, r := range []struct{ tool, issuer string }{{"actor-a", issuerA}, {"actor-b", issuerB}, {"actor-empty", ""}} {
+		q := "INSERT INTO " + stepsTable + " (ts, actor, actor_kind, email, subject, issuer, kind, outcome, tool) VALUES (?, 'shared', 'person', '', '', ?, 'mcp', 'ok', ?)"
+		if _, err := a.DB.ExecContext(ctx, q, at.Add(time.Duration(i+1)*time.Second), r.issuer, r.tool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := ClickHouseCaptureStore{DB: a.DB}
+	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.EraseSteps(ctx, "alice@example.com", subjects)
+	if err != nil || n != 3 {
+		t.Fatalf("EraseSteps: %d rows (%v), want 3 (email row, actor under issuer A, actor with no issuer)", n, err)
+	}
+	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, map[string]string{"actor-b": ""}) {
+		t.Errorf("after the erasure:\n got %v", got)
+	}
+}
+
+// The raw-call key match uses the row's issuer: a legacy row with the person's raw key but another issuer stays, and the
+// same row with an empty issuer (cannot tell) is deleted.
+func TestStepsEraseLegacyRawKeyIssuer(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	at := stepsT0
+	const issuerA, issuerB = "https://issuer-a.example", "https://issuer-b.example"
+	mcpStep(t, a, at, "alice@example.com", "crm", "alice-email", rec{"ambit.agent": "old-agent", "jwt.sub": "shared", "ambit.token_issuer": issuerA})
+	// The row that an older console wrote has empty email and subject, but its identifying columns are those of the raw call.
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE email = '', subject = '', issuer = ? WHERE tool = 'alice-email' SETTINGS mutations_sync = 2", issuerB); err != nil {
+		t.Fatal(err)
+	}
+	store := ClickHouseCaptureStore{DB: a.DB}
+	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subjects) != 1 || subjects[0] != (ErasedSubject{Subject: "shared", Issuer: issuerA}) {
+		t.Fatalf("subjects from otel_logs: %+v", subjects)
+	}
+	if n, err := store.EraseSteps(ctx, "alice@example.com", subjects); err != nil || n != 0 {
+		t.Fatalf("EraseSteps with another issuer on the row: %d rows (%v), want 0", n, err)
+	}
+	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, map[string]string{"alice-email": ""}) {
+		t.Errorf("the row with another issuer was deleted: %v", got)
+	}
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE issuer = '' WHERE tool = 'alice-email' SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.EraseSteps(ctx, "alice@example.com", subjects); err != nil || n != 1 {
+		t.Fatalf("EraseSteps with an empty issuer on the row: %d rows (%v), want 1", n, err)
+	}
+	if got := stepsTableSubjects(t, a); len(got) != 0 {
+		t.Errorf("rows left: %v", got)
+	}
+}
+
+// A raw-call key that maps to two raw calls is ambiguous and is not used to delete legacy rows; an unambiguous key of the
+// same person deletes its legacy row.
+func TestStepsEraseAmbiguousRawKey(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	at := stepsT0
+	// Two raw calls of alice with the same key columns (same time, agent, server, tool) and different subjects.
+	mcpStep(t, a, at, "alice@example.com", "crm", "ambig-key", rec{"ambit.agent": "old-agent", "jwt.sub": "sub-1", "ambit.token_issuer": "iss-1"})
+	mcpStep(t, a, at, "alice@example.com", "crm", "ambig-key", rec{"ambit.agent": "old-agent", "jwt.sub": "sub-2", "ambit.token_issuer": "iss-2"})
+	mcpStep(t, a, at.Add(time.Second), "alice@example.com", "crm", "unique-key", rec{"ambit.agent": "old-agent", "jwt.sub": "sub-3", "ambit.token_issuer": "iss-3"})
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE email = '', subject = '', issuer = '' WHERE tool IN ('ambig-key', 'unique-key') SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	store := ClickHouseCaptureStore{DB: a.DB}
+	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subjects) != 3 {
+		t.Fatalf("subjects: %+v", subjects)
+	}
+	n, err := store.EraseSteps(ctx, "alice@example.com", subjects)
+	if err != nil || n != 1 {
+		t.Fatalf("EraseSteps: %d rows (%v), want 1 (only the unambiguous key's row)", n, err)
+	}
+	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, map[string]string{"ambig-key": ""}) {
+		t.Errorf("after the erasure:\n got %v", got)
+	}
+	var ambig uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE tool = 'ambig-key'").Scan(&ambig); err != nil || ambig != 2 {
+		t.Errorf("ambiguous legacy rows left: %d (%v), want 2", ambig, err)
 	}
 }
 
@@ -1619,12 +1703,17 @@ func TestStepsEraseUnicodeEmail(t *testing.T) {
 	const email = "Élise@example.com"
 	mcpStep(t, a, at, email, "crm", "elise-email", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-elise", "ambit.token_issuer": "iss-elise"})
 	mcpStep(t, a, at.Add(time.Second), "", "crm", "elise-sub", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-elise", "ambit.token_issuer": "iss-elise"})
-	n, subjects, err := (ClickHouseCaptureStore{DB: a.DB}).EraseSteps(ctx, email)
-	if err != nil || n != 2 {
-		t.Fatalf("EraseSteps: %d rows (%v), want 2", n, err)
+	s := ClickHouseCaptureStore{DB: a.DB}
+	subjects, err := s.FindErasedSubjects(ctx, email)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if len(subjects) != 1 || subjects[0].Subject != "sub-elise" || subjects[0].Issuer != "iss-elise" {
 		t.Errorf("subjects: %+v", subjects)
+	}
+	n, err := s.EraseSteps(ctx, email, subjects)
+	if err != nil || n != 2 {
+		t.Fatalf("EraseSteps: %d rows (%v), want 2", n, err)
 	}
 	if got := stepsTableSubjects(t, a); len(got) != 0 {
 		t.Errorf("rows left: %v", got)
@@ -1645,7 +1734,12 @@ func TestStepsEraseSubjectOnlyPersonActor(t *testing.T) {
 	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE otel_logs DELETE WHERE LogAttributes['gen_ai.tool.name'] = 'refusal-sub' SETTINGS mutations_sync = 2"); err != nil {
 		t.Fatal(err)
 	}
-	n, _, err := (ClickHouseCaptureStore{DB: a.DB}).EraseSteps(ctx, "alice@example.com")
+	store := ClickHouseCaptureStore{DB: a.DB}
+	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.EraseSteps(ctx, "alice@example.com", subjects)
 	if err != nil || n != 2 {
 		t.Fatalf("EraseSteps: %d rows (%v), want 2", n, err)
 	}
@@ -1654,8 +1748,8 @@ func TestStepsEraseSubjectOnlyPersonActor(t *testing.T) {
 	}
 }
 
-// An empty issuer means "cannot tell": the subject matches the rows with no email whatever their issuer; a row with
-// another explicit email stays.
+// An empty issuer means "cannot tell" on the erased side: the subject matches the rows with no email whatever their issuer;
+// a row with another explicit email stays.
 func TestStepsEraseEmptyIssuerMatchesAnyIssuer(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
@@ -1663,7 +1757,12 @@ func TestStepsEraseEmptyIssuerMatchesAnyIssuer(t *testing.T) {
 	mcpStep(t, a, at, "alice@example.com", "crm", "alice-email", rec{"ambit.agent": "grok-bot", "jwt.sub": "shared"})
 	mcpStep(t, a, at.Add(time.Second), "", "crm", "other-sub", rec{"ambit.agent": "agent-b", "jwt.sub": "shared", "ambit.token_issuer": "https://issuer-b.example"})
 	mcpStep(t, a, at.Add(2*time.Second), "bob@example.com", "crm", "bob-email", rec{"ambit.agent": "grok-bot", "jwt.sub": "shared", "ambit.token_issuer": "https://issuer-b.example"})
-	n, _, err := (ClickHouseCaptureStore{DB: a.DB}).EraseSteps(ctx, "alice@example.com")
+	store := ClickHouseCaptureStore{DB: a.DB}
+	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.EraseSteps(ctx, "alice@example.com", subjects)
 	if err != nil || n != 2 {
 		t.Fatalf("EraseSteps: %d rows (%v), want 2", n, err)
 	}
@@ -1673,8 +1772,37 @@ func TestStepsEraseEmptyIssuerMatchesAnyIssuer(t *testing.T) {
 	}
 }
 
-// The salt, erased subjects and issuers do not land in system.query_log (the statements that carry them run with
-// log_queries = 0); the salted hashes are in the state table only.
+// More than 100 subjects and issuers are deleted in bounded batches (at most 100 values per statement) and all the
+// person's rows go.
+func TestStepsEraseManySubjectsInBatches(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	at := stepsT0
+	const n = 150
+	for i := 0; i < n; i++ {
+		mcpStep(t, a, at.Add(time.Duration(i)*time.Second), "alice@example.com", "crm", fmt.Sprintf("batch-%03d", i),
+			rec{"jwt.sub": fmt.Sprintf("sub-%03d", i), "ambit.token_issuer": fmt.Sprintf("https://issuer-%03d.example", i)})
+	}
+	store := ClickHouseCaptureStore{DB: a.DB}
+	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subjects) != n {
+		t.Fatalf("%d subjects found, want %d", len(subjects), n)
+	}
+	deleted, err := store.EraseSteps(ctx, "alice@example.com", subjects)
+	if err != nil || deleted != n {
+		t.Fatalf("EraseSteps: %d rows (%v), want %d", deleted, err, n)
+	}
+	var left uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d rows left (%v), want 0", left, err)
+	}
+}
+
+// The salt, erased subjects, issuers and email do not land in system.query_log (the statements that carry them run with
+// log_queries = 0); the salted hashes are in the state table only, and no Join map or temporary table is used.
 func TestStepsSubjectFillNoSensitiveInQueryLog(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
@@ -1693,76 +1821,100 @@ func TestStepsSubjectFillNoSensitiveInQueryLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const secretSub, secretIssuer = "secret-subject-2b1f", "https://secret-issuer-2b1f.example"
+	const secretSub, secretIssuer, secretEmail = "secret-subject-2b1f", "https://secret-issuer-2b1f.example", "erase-me@example.com"
 	at := stepsClock(ctx, a.DB).UTC().Add(-2 * time.Hour)
-	mcpStep(t, a, at, "erase-me@example.com", "crm", "erase-email", rec{"ambit.agent": "grok-bot", "jwt.sub": secretSub, "ambit.token_issuer": secretIssuer})
+	mcpStep(t, a, at, secretEmail, "crm", "erase-email", rec{"ambit.agent": "grok-bot", "jwt.sub": secretSub, "ambit.token_issuer": secretIssuer})
 	mcpStep(t, a, at.Add(time.Second), "legacy@example.com", "crm", "legacy", rec{"jwt.sub": "legacy-sub", "ambit.token_issuer": "legacy-iss"})
 	clearStepsSubjects(t, a)
 	start := stepsClock(ctx, a.DB).UTC().Add(-time.Second)
-	if _, err := (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", "erase-me@example.com", "Case 1"); err != nil {
+	if _, err := (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", secretEmail, "Case 1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+	if err := a.BackfillStepSubjects(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.DB.ExecContext(ctx, "SYSTEM FLUSH LOGS"); err != nil {
 		t.Skipf("system.query_log is not readable by this user: %v", err)
 	}
 	saltHex := hex.EncodeToString(salt)
-	needles := []string{saltHex, base64.StdEncoding.EncodeToString(salt), secretSub, secretIssuer, subjectTombstonePairHash(salt, secretSub, secretIssuer)}
+	needles := []string{
+		saltHex, base64.StdEncoding.EncodeToString(salt), secretSub, secretIssuer, secretEmail,
+		subjectTombstonePairHash(salt, secretSub, secretIssuer), subjectTombstoneHash(salt, secretSub),
+	}
 	var n uint64
 	for _, needle := range needles {
-		if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.query_log WHERE event_time >= toDateTime(?) AND query NOT LIKE '%system.query_log%' AND position(query, ?) > 0`, start.Truncate(time.Second), needle).Scan(&n); err != nil {
+		if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.query_log WHERE event_time >= toDateTime(?) AND query NOT LIKE '%system.query_log%' AND query NOT LIKE '%SYSTEM FLUSH LOGS%' AND position(query, ?) > 0`, start.Truncate(time.Second), needle).Scan(&n); err != nil {
 			t.Skipf("system.query_log is not readable: %v", err)
 		}
 		if n != 0 {
 			t.Errorf("%d query_log rows contain %q", n, needle)
 		}
 	}
-}
-
-// A person row with no email already holds its subject in actor: the fill sets subject = actor even when its raw record is
-// gone (no otel_logs read).
-func TestStepsSubjectFillPersonFromActorWithoutRaw(t *testing.T) {
-	a := stepsDB(t)
-	ctx := context.Background()
-	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
-		t.Fatal(err)
-	}
-	at := stepsClock(ctx, a.DB).UTC().Add(-time.Hour)
-	mcpStep(t, a, at, "", "crm", "person-sub", rec{"jwt.sub": "sub-person", "ambit.token_issuer": "iss-person"})
-	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE subject = '', issuer = '' WHERE tool = 'person-sub' SETTINGS mutations_sync = 2"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE otel_logs DELETE WHERE LogAttributes['gen_ai.tool.name'] = 'person-sub' SETTINGS mutations_sync = 2"); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
-		t.Fatal(err)
-	}
-	if got := stepsTableSubjectIssuers(t, a); got["person-sub"] != "sub-person|" {
-		t.Errorf("the person row from actor: %v, want sub-person|", got)
+	for _, banned := range []string{"joinGet", "CREATE TEMPORARY TABLE"} {
+		if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.query_log WHERE event_time >= toDateTime(?) AND query NOT LIKE '%system.query_log%' AND query NOT LIKE '%SYSTEM FLUSH LOGS%' AND position(query, ?) > 0`, start.Truncate(time.Second), banned).Scan(&n); err != nil {
+			t.Skipf("system.query_log is not readable: %v", err)
+		}
+		if n != 0 {
+			t.Errorf("%d query_log rows contain %q", n, banned)
+		}
 	}
 }
 
-// On a replicated table the agent/email lookup is skipped: person rows without email get subject = actor, and the other
-// rows stay empty; no joinGet mutation is run.
-func TestStepsSubjectFillReplicatedSkipsLookup(t *testing.T) {
-	a := stepsDB(t)
+// An erasure while a resumed creation copy runs: the person erased before the copy of their day is not brought back by
+// the copy (their email row is removed by the erased mark and their subject-only row by the tombstone after the day).
+func TestStepsBackfillCopyErasedDuringResume(t *testing.T) {
+	a := clickhouseTestDB(t, "steps_test")
 	ctx := context.Background()
-	clock := stepsClock(ctx, a.DB).UTC()
-	d0 := clock.Truncate(24 * time.Hour)
-	day := d0.AddDate(0, 0, -1)
+	old, oldLead := stepsGrace, stepsLead
+	stepsGrace, stepsLead = 2*time.Second, 0
+	t.Cleanup(func() { stepsGrace, stepsLead = old, oldLead })
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "DROP VIEW "+stepsView); err != nil {
+		t.Fatal(err)
+	}
+	cs := stepsNow(ctx, a.DB)
+	if err := ensureStepsAt(ctx, a.DB, 365, cs); err != nil {
+		t.Fatal(err)
+	}
+	cut, csText, err := stepsCutover(ctx, a.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cutDay := cut.Truncate(24 * time.Hour)
+	day := cutDay.AddDate(0, 0, -1)
 	at := day.Add(12 * time.Hour)
-	mcpStep(t, a, at, "email@example.com", "crm", "email-row", rec{"jwt.sub": "sub-email", "ambit.token_issuer": "iss-email"})
-	mcpStep(t, a, at.Add(time.Second), "", "crm", "agent-row", rec{"ambit.agent": "agent-a", "jwt.sub": "sub-agent", "ambit.token_issuer": "iss-agent"})
-	mcpStep(t, a, at.Add(2*time.Second), "", "crm", "person-row", rec{"jwt.sub": "sub-person", "ambit.token_issuer": "iss-person"})
-	clearStepsSubjects(t, a)
-	if _, err := a.fillSubjectDay(ctx, day, day.AddDate(0, 0, 1), true); err != nil {
+	keys, _ := newKeys()
+	if err := keys.Provision(ctx, "cw-a"); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"email-row": "|", "agent-row": "|", "person-row": "sub-person|"}
-	if got := stepsTableSubjectIssuers(t, a); !reflect.DeepEqual(got, want) {
-		t.Errorf("on a replicated table:\n got %v\nwant %v", got, want)
+	a.CaptureKeys = keys
+	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
+		t.Fatal(err)
+	}
+	const secretSub, secretIssuer = "sub-copy", "https://issuer-copy.example"
+	mcpStep(t, a, at, "alice@example.com", "crm", "alice-email", rec{"ambit.agent": "grok-bot", "jwt.sub": secretSub, "ambit.token_issuer": secretIssuer})
+	mcpStep(t, a, at.Add(time.Second), "", "crm", "alice-sub", rec{"ambit.agent": "agent-a", "jwt.sub": secretSub, "ambit.token_issuer": secretIssuer})
+	mcpStep(t, a, at.Add(2*time.Second), "bob@example.com", "crm", "bob-email", rec{"jwt.sub": "sub-bob"})
+	// The copy of the day before yesterday is done; the resume starts at yesterday.
+	if err := stepsStatePut(ctx, a.DB, stateDay, cutDay.AddDate(0, 0, -2).Format("2006-01-02")+"|"+csText+"|2"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- a.BackfillSteps(ctx, 2) }()
+	time.Sleep(100 * time.Millisecond)
+	if _, err := (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", "alice@example.com", "Case 7"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var gone, bob uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(email = 'alice@example.com' OR subject = ?), countIf(email = 'bob@example.com') FROM "+stepsTable, secretSub).Scan(&gone, &bob); err != nil {
+		t.Fatal(err)
+	}
+	if gone != 0 || bob != 1 {
+		t.Errorf("after the resumed copy and the erasure: %d rows of the erased person, %d rows of bob; want 0 and 1", gone, bob)
 	}
 }

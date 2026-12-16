@@ -17,15 +17,16 @@ import (
 // eraseStore adds what an erasure needs to memStore: rows by subject hash and Sessions rows by email.
 type eraseStore struct {
 	*memStore
-	bySubject                    map[string]uint64
-	steps                        map[string]uint64
-	stepsSubjects                map[string][]ErasedSubject
-	tombstonePairs, tombstoneAny []string
-	order                        []string // what happened, in order
-	never                        bool     // capture was never turned on: no audit table
-	noColumn                     bool     // the audit table is there, an older one without the column erase_id
-	failRows                     error    // EraseSubject fails with it
-	onErase                      func()   // called at the start of EraseSubject (a test does what another console does meanwhile)
+	bySubject                                       map[string]uint64
+	steps                                           map[string]uint64
+	stepsSubjects                                   map[string][]ErasedSubject
+	tombstonePairs, tombstoneSubjects, tombstoneAny []string
+	failTombstones                                  error
+	order                                           []string // what happened, in order
+	never                                           bool     // capture was never turned on: no audit table
+	noColumn                                        bool     // the audit table is there, an older one without the column erase_id
+	failRows                                        error    // EraseSubject fails with it
+	onErase                                         func()   // called at the start of EraseSubject (a test does what another console does meanwhile)
 }
 
 func (e *eraseStore) Ready(context.Context) (bool, error)       { return !e.never && !e.noColumn, nil }
@@ -85,15 +86,23 @@ func (e *eraseStore) EraseLate(_ context.Context, hashes []string) ([]LateErasur
 	}
 	return out, nil
 }
-func (e *eraseStore) EraseSteps(_ context.Context, email string) (uint64, []ErasedSubject, error) {
+func (e *eraseStore) FindErasedSubjects(_ context.Context, email string) ([]ErasedSubject, error) {
+	e.order = append(e.order, "subjects")
+	return e.stepsSubjects[email], nil
+}
+func (e *eraseStore) EraseSteps(_ context.Context, email string, subjects []ErasedSubject) (uint64, error) {
 	e.order = append(e.order, "steps")
 	n := e.steps[email]
 	delete(e.steps, email)
-	return n, e.stepsSubjects[email], nil
+	return n, nil
 }
-func (e *eraseStore) AddSubjectTombstones(_ context.Context, pairHashes, anyHashes []string) error {
+func (e *eraseStore) AddSubjectTombstones(_ context.Context, pairHashes, subjectHashes, anyHashes []string) error {
 	e.order = append(e.order, "tombstones")
+	if e.failTombstones != nil {
+		return e.failTombstones
+	}
 	e.tombstonePairs = append(e.tombstonePairs, pairHashes...)
+	e.tombstoneSubjects = append(e.tombstoneSubjects, subjectHashes...)
 	e.tombstoneAny = append(e.tombstoneAny, anyHashes...)
 	return nil
 }
@@ -104,7 +113,7 @@ func eraseFixture(t *testing.T) (*CaptureErase, *eraseStore, *CaptureKeys, *[]*l
 	if err := keys.Provision(context.Background(), "cw-a"); err != nil {
 		t.Fatal(err)
 	}
-	st := &eraseStore{memStore: &memStore{rows: map[string]uint64{}}, bySubject: map[string]uint64{}, steps: map[string]uint64{}}
+	st := &eraseStore{memStore: &memStore{rows: map[string]uint64{}}, bySubject: map[string]uint64{}, steps: map[string]uint64{}, stepsSubjects: map[string][]ErasedSubject{}}
 	var copies []*logspb.LogRecord
 	return &CaptureErase{Keys: keys, Store: st, Emit: func(r *logspb.LogRecord) { copies = append(copies, r) }}, st, keys, &copies
 }
@@ -124,7 +133,7 @@ func TestEraseDeletesThePersonAndWritesTheProof(t *testing.T) {
 		t.Fatalf("%+v others: %d", res, st.bySubject[other])
 	}
 	// Recorded first; the marker before any deletion; the proof last.
-	if strings.Join(st.order, ",") != "proof:erase-started,rows,steps,proof:erased" {
+	if strings.Join(st.order, ",") != "proof:erase-started,rows,subjects,steps,proof:erased" {
 		t.Fatalf("order: %v", st.order)
 	}
 	reader := &capture.ConfigMapKeys{Client: keys.Kube, Namespace: testNS}
@@ -145,7 +154,7 @@ func TestEraseDeletesThePersonAndWritesTheProof(t *testing.T) {
 		t.Fatalf("copies: %d", len(*copies))
 	}
 	joined := strings.Join(res.Statements, "\n")
-	for _, want := range []string{"otel.otel_logs DELETE WHERE LogAttributes['jwt.email'] = 'dev.042@corp.example'", "otel.ambit_calls_daily_v3 DELETE WHERE email = 'dev.042@corp.example'"} {
+	for _, want := range []string{"otel.otel_logs DELETE WHERE lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8('dev.042@corp.example')", "otel.ambit_calls_daily_v3 DELETE WHERE lowerUTF8(email) = lowerUTF8('dev.042@corp.example')"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in\n%s", want, joined)
 		}
@@ -254,7 +263,7 @@ func TestEraseWithoutCaptureStillErasesTheSessions(t *testing.T) {
 	if err != nil || res.SessionRows != 3 || res.CaptureRows != 0 {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if strings.Join(st.order, ",") != "proof:erase-started,rows,steps,proof:erased" {
+	if strings.Join(st.order, ",") != "proof:erase-started,rows,subjects,steps,proof:erased" {
 		t.Fatalf("%v", st.order)
 	}
 	cm, err := kube.CoreV1().ConfigMaps(testNS).Get(context.Background(), capture.PubKeysConfigMap, metav1.GetOptions{})
@@ -541,5 +550,89 @@ func TestEraseStatementsUseTheConfiguredDatabase(t *testing.T) {
 		if db != "" && db != "otel" && strings.Contains(joined, "otel.") {
 			t.Errorf("database %q: the statements still name otel:\n%s", db, joined)
 		}
+	}
+}
+
+// The tombstones of the subjects are stored before the Sessions rows of the person are deleted: a failed tombstone write
+// leaves the Sessions rows for a later try, and the order is subjects, tombstones, steps.
+func TestEraseWritesTombstonesBeforeStepsDelete(t *testing.T) {
+	e, st, _, _ := eraseFixture(t)
+	const email = "dev.042@corp.example"
+	st.steps[email] = 2
+	st.stepsSubjects[email] = []ErasedSubject{{Subject: "sub-a", Issuer: "https://issuer-a.example"}, {Subject: "shared"}}
+	res, err := e.Erase(context.Background(), "admin@corp.example", email, "Case 7")
+	if err != nil || res.SessionRows != 2 {
+		t.Fatalf("Erase: %+v (%v)", res, err)
+	}
+	if got, want := strings.Join(st.order, ","), "proof:erase-started,rows,subjects,tombstones,steps,proof:erased"; got != want {
+		t.Fatalf("order: %s, want %s", got, want)
+	}
+	if len(st.tombstonePairs) != 1 || len(st.tombstoneSubjects) != 2 || len(st.tombstoneAny) != 1 {
+		t.Errorf("tombstones: pairs %v subjects %v any %v", st.tombstonePairs, st.tombstoneSubjects, st.tombstoneAny)
+	}
+}
+
+// When the tombstone write fails, the Sessions DELETE does not run (the link between the email and the subject is not
+// lost), and the erasure says so.
+func TestEraseStopsWhenTombstonesCannotBeStored(t *testing.T) {
+	e, st, _, _ := eraseFixture(t)
+	const email = "dev.042@corp.example"
+	st.steps[email] = 2
+	st.stepsSubjects[email] = []ErasedSubject{{Subject: "sub-a", Issuer: "https://issuer-a.example"}}
+	st.failTombstones = errors.New("state table is missing")
+	_, err := e.Erase(context.Background(), "admin@corp.example", email, "Case 7")
+	if err == nil || !strings.Contains(err.Error(), "tombstone") || !strings.Contains(err.Error(), "state table is missing") {
+		t.Fatalf("Erase: %v", err)
+	}
+	if st.steps[email] != 2 {
+		t.Errorf("the Sessions rows were deleted after a failed tombstone write: %d left", st.steps[email])
+	}
+	if strings.Join(st.order, ",") != "proof:erase-started,rows,subjects,tombstones" {
+		t.Errorf("order: %v", st.order)
+	}
+	if countProofs(st, ProofErased) != 0 {
+		t.Errorf("an erased proof was written: %+v", st.proofs)
+	}
+}
+
+// The statements printed for stores the console does not delete by itself are issuer-aware and lower-case the email with
+// lowerUTF8; a subject found with an empty issuer (cannot tell) is matched without an issuer clause.
+func TestEraseStatementsAreIssuerAwareAndLowerCase(t *testing.T) {
+	stmts := eraseStatements("otel", "alice@example.com", []ErasedSubject{{Subject: "sub-a", Issuer: "https://issuer-a.example"}, {Subject: "shared"}})
+	joined := strings.Join(stmts, "\n")
+	for _, want := range []string{
+		"lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8('alice@example.com')",
+		"(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = 'sub-a' AND LogAttributes['ambit.token_issuer'] = 'https://issuer-a.example')",
+		"(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = 'shared')",
+		"lowerUTF8(email) = lowerUTF8('alice@example.com')",
+		"OR (email = '' AND subject IN ('shared', 'sub-a'))",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "LogAttributes['jwt.email'] = 'alice@example.com'") || strings.Contains(joined, "email = 'alice@example.com'") {
+		t.Errorf("an exact email comparison is printed:\n%s", joined)
+	}
+	if strings.Contains(joined, "LogAttributes['jwt.sub'] = 'shared' AND") {
+		t.Errorf("the subject with an empty issuer is matched with an issuer clause:\n%s", joined)
+	}
+}
+
+// The identifiers of an erasure go in statements with at most 100 values each.
+func TestBoundedChunks(t *testing.T) {
+	var items []int
+	for i := 0; i < 250; i++ {
+		items = append(items, i)
+	}
+	chunks := boundedChunks(items, 100)
+	if len(chunks) != 3 || len(chunks[0]) != 100 || len(chunks[1]) != 100 || len(chunks[2]) != 50 || chunks[2][0] != 200 {
+		t.Fatalf("chunks of 250: %d chunks, sizes %d %d %d", len(chunks), len(chunks[0]), len(chunks[1]), len(chunks[2]))
+	}
+	if got := boundedChunks([]int{1, 2, 3}, 100); len(got) != 1 || len(got[0]) != 3 {
+		t.Fatalf("short list: %v", got)
+	}
+	if got := boundedChunks[int](nil, 100); len(got) != 0 {
+		t.Fatalf("empty list: %v", got)
 	}
 }

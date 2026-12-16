@@ -2,13 +2,13 @@ package console
 
 import (
 	"context"
-	crand "crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -148,8 +148,8 @@ PARTITION BY toYYYYMMDD(ts)
 ORDER BY (actor, ts)
 TTL toDateTime(ts) + INTERVAL ` + fmt.Sprint(days) + ` DAY`,
 		// A table that an earlier console made lacks the columns of 0.8.0 (agent mode, platform, client program) and of 0.9.0 (subject, issuer):
-		// its rows keep subject empty until the one-time subject fill updates them in place, and new rows fill it. Before the view's SELECT is
-		// replaced (ensureStepsView).
+		// its rows keep subject empty (the one-time fill sets it only on person rows with no email, from actor), and new rows fill it. Before
+		// the view's SELECT is replaced (ensureStepsView).
 		`ALTER TABLE ` + stepsTable + ` ADD COLUMN IF NOT EXISTS agent_mode LowCardinality(String), ADD COLUMN IF NOT EXISTS platform LowCardinality(String), ADD COLUMN IF NOT EXISTS client_program LowCardinality(String), ADD COLUMN IF NOT EXISTS subject String, ADD COLUMN IF NOT EXISTS issuer String`,
 		`CREATE TABLE IF NOT EXISTS ` + stepsState + ` (key String, value String, at DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY (key, at)`,
 		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + stepsView + ` TO ` + stepsTable + ` AS
@@ -274,10 +274,9 @@ const (
 	stateDay  = "backfill_day"  // "<last finished day>|<cutover>|<days covered>": the checkpoint
 	stateDone = "backfill_done" // the cutover, when the whole backfill is finished
 
-	stateSubjectThrough = "subject_through"         // the UTC cutoff time of the last finished subject fill
-	stateSubjectDay     = "subject_day"             // "<last finished day>|<through before the pass>": the checkpoint
-	stateTombstonePair  = "subject_tombstone_pair:" // salted hash of (issuer, subject) of an erased call
-	stateTombstoneAny   = "subject_tombstone_any:"  // salted hash of a subject of an erased call without an issuer
+	stateTombstonePair    = "subject_tombstone_pair:"    // salted hash of a (subject, issuer) pair of an erased call with an issuer
+	stateTombstoneSubject = "subject_tombstone_subject:" // salted hash of every subject of an erased call
+	stateTombstoneAny     = "subject_tombstone_any:"     // salted hash of a subject whose erased call had an empty issuer (any issuer)
 )
 
 // StepsHistory says from when ambit_steps_v1 has calls and whether the backfill is still running. ok is false when the table
@@ -359,6 +358,15 @@ func (a *Audit) BackfillSteps(ctx context.Context, retentionDays int) error {
 			mStepsDays.WithLabelValues("failed").Inc()
 			return fmt.Errorf("backfill of %s: %w", day.Format("2006-01-02"), err)
 		}
+		lo, hi := stepsTimeSQL(day.Format(stepsTimeLayout)), stepsTimeSQL(end.Format(stepsTimeLayout))
+		if err := a.deleteErasedMarksInRange(ctx, lo, hi); err != nil {
+			mStepsDays.WithLabelValues("failed").Inc()
+			return fmt.Errorf("erased marks after the copy of %s: %w", day.Format("2006-01-02"), err)
+		}
+		if err := a.deleteTombstonedRows(ctx, "ts >= "+lo+" AND ts < "+hi); err != nil {
+			mStepsDays.WithLabelValues("failed").Inc()
+			return fmt.Errorf("tombstones after the copy of %s: %w", day.Format("2006-01-02"), err)
+		}
 		if err := stepsStatePut(ctx, a.DB, stateDay, day.Format("2006-01-02")+"|"+cs+"|"+strconv.Itoa(n)); err != nil {
 			return err
 		}
@@ -373,64 +381,19 @@ func (a *Audit) BackfillSteps(ctx context.Context, retentionDays int) error {
 
 // stepsKeyCols are the columns that identify one call row for joins to otel_logs: the time of the call and the row's
 // identifying attributes from the record (Sessions has no unique row id; call_id is empty for model calls). subject and issuer
-// are not keys: the row being filled has them empty while the raw record has them.
+// are not keys: a legacy row being matched has them empty while the raw record has them.
 const stepsKeyCols = `ts, actor, kind, server, tool, model, call_id, span_id`
 
-// stepsMapName is a unique name of a temporary Join-engine table of a fill or an erasure (one per run, so two console
-// replicas never share or replace each other's map).
-func stepsMapName(prefix string) (string, error) {
-	b := make([]byte, 6)
-	if _, err := crand.Read(b); err != nil {
-		return "", err
-	}
-	return prefix + hex.EncodeToString(b), nil
-}
-
-// stepsCurrentDatabase is the database of the connection (as an identifier) and a literal for joinGet, which wants the
-// table of the map with its database in a string argument (an unqualified name is looked up in default, not in the current one).
-func stepsCurrentDatabase(ctx context.Context, db querier) (ident, literal string, err error) {
-	rows, err := db.QueryContext(ctx, "SELECT currentDatabase()")
-	if err != nil {
-		return "", "", err
-	}
-	defer rows.Close()
-	var name string
-	if rows.Next() {
-		if err := rows.Scan(&name); err != nil {
-			return "", "", err
-		}
-	} else if err := rows.Err(); err != nil {
-		return "", "", err
-	}
-	ident = chIdentifier(name)
-	literal = strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(ident)
-	return ident, literal, nil
-}
-
-func stepsDropMap(ctx context.Context, db execer, qualified string) {
-	if _, err := db.ExecContext(context.WithoutCancel(ctx), "DROP TABLE IF EXISTS "+qualified+" SYNC"); err != nil {
-		slog.Warn("steps: a temporary map table could not be dropped", "table", qualified, "err", err)
-	}
-}
-
-// stepsTableEngine is the engine of ambit_steps_v1 ("MergeTree", "ReplicatedMergeTree", ...).
-func stepsTableEngine(ctx context.Context, db querier) (string, error) {
-	rows, err := db.QueryContext(ctx, "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = ?", stepsTable)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var engine string
-	if rows.Next() {
-		if err := rows.Scan(&engine); err != nil {
-			return "", err
-		}
-	}
-	return engine, rows.Err()
-}
+// The salted tombstone hashes: Go computes them for the state table; ClickHouse computes the same strings for a DELETE.
+// The salt is the capture install salt in hex ({salt:String} is its hex text, unhex decodes it).
+const (
+	tombstonePairHashSQL    = `lower(substring(hex(SHA256(concat(unhex({salt:String}), unhex('00'), subject, unhex('00'), issuer))), 1, 32))`
+	tombstoneSubjectHashSQL = `lower(substring(hex(SHA256(concat(unhex({salt:String}), unhex('00'), subject))), 1, 32))`
+	emailMarkHashSQL        = `lower(substring(hex(SHA256(concat(unhex({salt:String}), unhex('00'), lowerUTF8(trimBoth(email))))), 1, 32))`
+)
 
 // subjectTombstonePairHash and subjectTombstoneHash are the salted hashes stored in the state table for the subjects found
-// at an erasure (pairs, and subjects without a known issuer). The salt is the capture install salt.
+// at an erasure (pairs, every subject, and subjects without a known issuer).
 func subjectTombstonePairHash(salt []byte, subject, issuer string) string {
 	h := sha256.New()
 	h.Write(salt)
@@ -449,293 +412,59 @@ func subjectTombstoneHash(salt []byte, subject string) string {
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
-// BackfillStepSubjects fills the subject and issuer columns of the rows in ambit_steps_v1 from otel_logs, in place, at each
-// leader term (there is no permanent "done" marker: a console of an earlier release, after a rollback or during a rollout,
-// can write rows with empty subject and issuer; the next start fills the rows written since the last fill). It never deletes
-// or inserts a row (so an erasure before, during or after it stays complete), is safe twice, on two replicas, and while the
-// view writes new calls (those already carry subject and issuer).
-//
-// It updates one UTC day at a time with an ALTER TABLE ... UPDATE fed by a temporary Join-engine table of the hash of the
-// call row's identifying columns (stepsKeyCols) to (subject, issuer), only for keys with one distinct jwt.sub. Rows with no
-// email and actor_kind = 'person' get subject = actor without otel_logs (person rows already hold the subject in actor); key
-// rows have no subject; only agent rows with no email and email rows need the lookup. On a Replicated*MergeTree the agent
-// lookup (joinGet) is skipped and a warning is logged. Each pass ends with a DELETE of any row with no email whose subject
-// or (subject, issuer) pair is a tombstone of an erasure (stored as salted hashes in the state table), so a DELETE created
-// before an UPDATE can never leave a filled erased row behind.
-func (a *Audit) BackfillStepSubjects(ctx context.Context, _ int) error {
-	now := stepsClock(ctx, a.DB).UTC()
-	throughText, err := stepsStateGet(ctx, a.DB, stateSubjectThrough)
+// boundedChunks splits items into batches of at most n (100: the most values one SQL statement carries).
+func boundedChunks[T any](items []T, n int) [][]T {
+	var out [][]T
+	for len(items) > n {
+		out = append(out, items[:n])
+		items = items[n:]
+	}
+	if len(items) > 0 {
+		out = append(out, items)
+	}
+	return out
+}
+
+// stepsTombstones reads the salted tombstone hashes from the state table: pairs (subject, issuer), every subject, and
+// subjects whose erased pair had an empty issuer (any issuer).
+func stepsTombstones(ctx context.Context, db querier) (pairs, subjects, anys []string, err error) {
+	rows, err := db.QueryContext(ctx, "SELECT DISTINCT key FROM "+stepsState+" WHERE startsWith(key, '"+stateTombstonePair+"') OR startsWith(key, '"+stateTombstoneSubject+"') OR startsWith(key, '"+stateTombstoneAny+"')")
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
-	var through time.Time
-	haveThrough := false
-	if throughText != "" {
-		if t, err := time.ParseInLocation(stepsTimeLayout, throughText, time.UTC); err == nil {
-			through, haveThrough = t, true
-		}
-	}
-	suffix := "all"
-	base := "SELECT DISTINCT toString(toDate(ts, 'UTC')) FROM " + stepsTable + " WHERE subject = ''"
-	if haveThrough {
-		suffix = through.Format(stepsTimeLayout)
-		base += " AND ts >= " + stepsTimeSQL(through.UTC().Truncate(24*time.Hour).Format(stepsTimeLayout))
-	}
-	rows, err := a.DB.QueryContext(ctx, base+" ORDER BY 1")
-	if err != nil {
-		return err
-	}
-	var days []time.Time
-	for rows.Next() {
-		var d string
-		if err := rows.Scan(&d); err != nil {
-			rows.Close()
-			return err
-		}
-		t, err := time.Parse("2006-01-02", d)
-		if err != nil {
-			rows.Close()
-			return err
-		}
-		days = append(days, t)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	next := time.Time{}
-	if v, err := stepsStateGet(ctx, a.DB, stateSubjectDay); err != nil {
-		return err
-	} else if day, suf, ok := strings.Cut(v, "|"); ok && suf == suffix && day != "" {
-		if t, err := time.Parse("2006-01-02", day); err == nil {
-			next = t.AddDate(0, 0, 1)
-		}
-	}
-	pending := 0
-	for _, day := range days {
-		if next.IsZero() || !day.Before(next) {
-			pending++
-		}
-	}
-	mStepsPending.Set(float64(pending))
-	if err := a.killStaleFailedFillMutations(ctx); err != nil {
-		return err
-	}
-	engine, err := stepsTableEngine(ctx, a.DB)
-	if err != nil {
-		return err
-	}
-	replicated := strings.HasPrefix(engine, "Replicated")
-	if replicated {
-		slog.Warn("steps subjects backfill: agent rows are not filled on a replicated table", "engine", engine)
-	}
-	for _, day := range days {
-		if !next.IsZero() && day.Before(next) {
-			continue
-		}
-		rows, err := a.fillSubjectDay(ctx, day, day.AddDate(0, 0, 1), replicated)
-		if err != nil {
-			mStepsDays.WithLabelValues("failed").Inc()
-			return fmt.Errorf("subject fill of %s: %w", day.Format("2006-01-02"), err)
-		}
-		if err := stepsStatePut(ctx, a.DB, stateSubjectDay, day.Format("2006-01-02")+"|"+suffix); err != nil {
-			return err
-		}
-		mStepsDays.WithLabelValues("done").Inc()
-		mStepsRows.Add(float64(rows))
-		pending = max(0, pending-1)
-		mStepsPending.Set(float64(pending))
-		slog.Info("steps subjects backfill: day filled", "day", day.Format("2006-01-02"), "rows", rows, "daysLeft", pending)
-	}
-	if err := a.deleteTombstonedSubjects(ctx, replicated); err != nil {
-		mStepsDays.WithLabelValues("failed").Inc()
-		return fmt.Errorf("subject tombstone delete: %w", err)
-	}
-	var left uint64
-	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE subject = ''").Scan(&left); err != nil {
-		return err
-	}
-	if err := stepsStatePut(ctx, a.DB, stateSubjectThrough, now.Format(stepsTimeLayout)); err != nil {
-		return err
-	}
-	mStepsPending.Set(0)
-	slog.Info("steps subjects backfill finished", "days", len(days), "rowsLeftEmpty", left)
-	return nil
-}
-
-// fillSubjectDay updates subject and issuer in place for the rows of [day, end) that lack them, from the records of the
-// same day in otel_logs. A temporary Join-engine table maps the hash of the identifying columns to (subject, issuer) of a
-// record whose key has exactly one distinct jwt.sub; the ALTER UPDATE touches only rows with subject = ” and a mapped key,
-// or person rows without email (subject = actor). The map is dropped only after system.mutations shows the UPDATE done; a
-// failed mutation is killed and its map kept.
-func (a *Audit) fillSubjectDay(ctx context.Context, day, end time.Time, replicated bool) (int64, error) {
-	lo, hi := stepsTimeSQL(day.Format(stepsTimeLayout)), stepsTimeSQL(end.Format(stepsTimeLayout))
-	if replicated {
-		upd := "ALTER TABLE " + stepsTable + " UPDATE subject = actor WHERE subject = '' AND email = '' AND actor_kind = 'person' AND ts >= " + lo + " AND ts < " + hi +
-			" SETTINGS mutations_sync = 2, max_threads = 2"
-		if _, err := a.DB.ExecContext(ctx, upd); err != nil {
-			return 0, err
-		}
-	} else {
-		mapName, err := stepsMapName("ambit_steps_subject_map_")
-		if err != nil {
-			return 0, err
-		}
-		db, dbLit, err := stepsCurrentDatabase(ctx, a.DB)
-		if err != nil {
-			return 0, err
-		}
-		qualified := db + "." + mapName
-		if _, err := a.DB.ExecContext(ctx, "CREATE TABLE "+qualified+" (k FixedString(16), subject String, issuer String) ENGINE = Join(ANY, LEFT, k)"); err != nil {
-			return 0, err
-		}
-		leaveMap := false
-		defer func() {
-			if !leaveMap {
-				stepsDropMap(ctx, a.DB, qualified)
-			}
-		}()
-		joinName := dbLit + "." + mapName
-		q := "INSERT INTO " + qualified + " SELECT k, any(subject) AS subj, any(issuer) AS iss FROM (SELECT sipHash128(" + stepsKeyCols + ") AS k, subject, issuer FROM (" +
-			stepsSelect(" AND Timestamp >= "+lo+" AND Timestamp < "+hi) + ") WHERE subject != '') GROUP BY k HAVING uniqExact(subject) = 1"
-		if _, err := a.DB.ExecContext(ctx, q); err != nil {
-			return 0, err
-		}
-		var mapped uint64
-		if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+qualified).Scan(&mapped); err != nil {
-			return 0, err
-		}
-		if mapped > 0 {
-			key := "sipHash128(" + stepsKeyCols + ")"
-			js := "joinGet('" + joinName + "', 'subject', " + key + ")"
-			ji := "joinGet('" + joinName + "', 'issuer', " + key + ")"
-			upd := "ALTER TABLE " + stepsTable + " UPDATE subject = if(email = '' AND actor_kind = 'person' AND " + js + " = '', actor, " + js + "), issuer = " + ji +
-				" WHERE subject = '' AND ts >= " + lo + " AND ts < " + hi + " AND (" + js + " != '' OR (email = '' AND actor_kind = 'person'))" +
-				" SETTINGS mutations_sync = 2, max_threads = 2"
-			if _, err := a.DB.ExecContext(ctx, upd); err != nil {
-				a.killFailedFillMutation(ctx, mapName)
-				leaveMap = true
-				return 0, err
-			}
-			count, done, fail, id, err := a.fillMutationStatus(ctx, mapName)
-			if err != nil {
-				leaveMap = true
-				return 0, err
-			}
-			if fail != "" {
-				a.killFillMutationID(ctx, id)
-				leaveMap = true
-				return 0, fmt.Errorf("the subject fill mutation failed: %s", fail)
-			}
-			if count == 0 || done == 0 {
-				leaveMap = true
-				return 0, fmt.Errorf("the subject fill mutation is not done (mutations %d, done %d, id %s)", count, done, id)
-			}
-		} else {
-			var need uint64
-			if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE subject = '' AND email = '' AND actor_kind = 'person' AND ts >= "+lo+" AND ts < "+hi).Scan(&need); err != nil {
-				return 0, err
-			}
-			if need > 0 {
-				upd := "ALTER TABLE " + stepsTable + " UPDATE subject = actor WHERE subject = '' AND email = '' AND actor_kind = 'person' AND ts >= " + lo + " AND ts < " + hi +
-					" SETTINGS mutations_sync = 2, max_threads = 2"
-				if _, err := a.DB.ExecContext(ctx, upd); err != nil {
-					return 0, err
-				}
-			}
-		}
-	}
-	var rows uint64
-	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE ts >= "+lo+" AND ts < "+hi+" AND subject != ''").Scan(&rows); err != nil {
-		return 0, err
-	}
-	return int64(rows), nil
-}
-
-// killStaleFailedFillMutations kills the failed fill mutations of an earlier run (a failed mutation blocks every later
-// mutation of the table, including the DELETE of an erasure). Their map tables stay.
-func (a *Audit) killStaleFailedFillMutations(ctx context.Context) error {
-	rows, err := a.DB.QueryContext(ctx, `SELECT mutation_id, latest_fail_reason FROM system.mutations
-WHERE database = currentDatabase() AND table = ? AND NOT is_done AND position(command, ?) > 0 AND latest_fail_reason != ''`, stepsTable, "ambit_steps_subject_map_")
-	if err != nil {
-		return err
-	}
-	var ids []string
-	for rows.Next() {
-		var id, reason string
-		if err := rows.Scan(&id, &reason); err != nil {
-			rows.Close()
-			return err
-		}
-		slog.Warn("steps subjects backfill: killing an earlier failed fill mutation", "mutation", id, "reason", reason)
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, id := range ids {
-		a.killFillMutationID(ctx, id)
-	}
-	return nil
-}
-
-// fillMutationStatus reads system.mutations for the fill UPDATE that names mapName: how many rows, how many done, the latest
-// failure and the mutation id.
-func (a *Audit) fillMutationStatus(ctx context.Context, mapName string) (count uint64, done uint8, fail, id string, err error) {
-	err = a.DB.QueryRowContext(ctx, `SELECT count(), max(toUInt8(is_done)), anyIf(latest_fail_reason, latest_fail_reason != ''), any(mutation_id)
-FROM system.mutations WHERE database = currentDatabase() AND table = ? AND position(command, ?) > 0`, stepsTable, mapName).Scan(&count, &done, &fail, &id)
-	return
-}
-
-// killFailedFillMutation kills the failed fill mutation of mapName, if there is one (its message is logged).
-func (a *Audit) killFailedFillMutation(ctx context.Context, mapName string) {
-	_, _, fail, id, err := a.fillMutationStatus(ctx, mapName)
-	if err != nil || fail == "" {
-		return
-	}
-	a.killFillMutationID(ctx, id)
-}
-
-func (a *Audit) killFillMutationID(ctx context.Context, id string) {
-	if !mutationID.MatchString(id) {
-		return
-	}
-	if _, err := a.DB.ExecContext(ctx, "KILL MUTATION WHERE database = currentDatabase() AND table = '"+stepsTable+"' AND mutation_id = '"+id+"'"); err != nil {
-		slog.Warn("steps subjects backfill: a failed mutation could not be killed", "mutation", id, "err", err)
-	} else {
-		slog.Warn("steps subjects backfill: a failed mutation was killed; its map table is kept", "mutation", id)
-	}
-}
-
-// deleteTombstonedSubjects removes the rows with no email whose subject (or subject and issuer) is a tombstone of an
-// erasure. The tombstone hashes are stored in the state table at the erasure; the salt comes from capture keys; the
-// candidates are compared here in Go, and the delete uses a temporary Join-engine table so no subject or salt is in the
-// mutation command. It is the last step of every fill pass (mutation order: an UPDATE created after a DELETE could fill a
-// row the DELETE missed).
-func (a *Audit) deleteTombstonedSubjects(ctx context.Context, replicated bool) error {
-	rows, err := a.DB.QueryContext(ctx, "SELECT DISTINCT key FROM "+stepsState+" WHERE startsWith(key, '"+stateTombstonePair+"') OR startsWith(key, '"+stateTombstoneAny+"')")
-	if err != nil {
-		return err
-	}
-	pairs, anys := map[string]bool{}, map[string]bool{}
+	defer rows.Close()
 	for rows.Next() {
 		var k string
 		if err := rows.Scan(&k); err != nil {
-			rows.Close()
-			return err
+			return nil, nil, nil, err
 		}
 		if h, ok := strings.CutPrefix(k, stateTombstonePair); ok && h != "" {
-			pairs[h] = true
+			pairs = append(pairs, h)
+		} else if h, ok := strings.CutPrefix(k, stateTombstoneSubject); ok && h != "" {
+			subjects = append(subjects, h)
 		} else if h, ok := strings.CutPrefix(k, stateTombstoneAny); ok && h != "" {
-			anys[h] = true
+			anys = append(anys, h)
 		}
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	sort.Strings(pairs)
+	sort.Strings(subjects)
+	sort.Strings(anys)
+	return pairs, subjects, anys, nil
+}
+
+// deleteTombstonedRows removes the rows with no email whose subject matches a salted tombstone of an erasure (extraWhere is
+// an AND condition on the row, or empty). It is deterministic (no Join map, safe on Replicated tables), in batches of at
+// most 100 hashes per statement, with query logging off. It runs at the end of each subject fill pass and after each day
+// of the creation copy.
+func (a *Audit) deleteTombstonedRows(ctx context.Context, extraWhere string) error {
+	pairs, subjects, anys, err := stepsTombstones(ctx, a.DB)
+	if err != nil {
 		return err
 	}
-	if len(pairs) == 0 && len(anys) == 0 {
+	if len(pairs)+len(subjects)+len(anys) == 0 {
 		return nil
 	}
 	if a.CaptureKeys == nil {
@@ -743,67 +472,90 @@ func (a *Audit) deleteTombstonedSubjects(ctx context.Context, replicated bool) e
 	}
 	salt, err := a.CaptureKeys.Salt(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the capture salt for the subject tombstones: %w", err)
 	}
-	rows, err = a.DB.QueryContext(ctx, "SELECT DISTINCT subject, issuer FROM "+stepsTable+" WHERE email = '' AND subject != ''")
-	if err != nil {
-		return err
+	saltHex := hex.EncodeToString(salt)
+	where := ""
+	if extraWhere != "" {
+		where = extraWhere + " AND "
 	}
-	type pair struct{ subject, issuer string }
-	var matched []pair
-	for rows.Next() {
-		var sub, iss string
-		if err := rows.Scan(&sub, &iss); err != nil {
-			rows.Close()
-			return err
+	cats := []struct {
+		hashes []string
+		cond   string
+	}{
+		{anys, `email = '' AND subject != '' AND has({t:Array(String)}, ` + tombstoneSubjectHashSQL + `)`},
+		{pairs, `email = '' AND subject != '' AND issuer != '' AND has({t:Array(String)}, ` + tombstonePairHashSQL + `)`},
+		{subjects, `email = '' AND subject != '' AND issuer = '' AND has({t:Array(String)}, ` + tombstoneSubjectHashSQL + `)`},
+	}
+	for _, cat := range cats {
+		for _, batch := range boundedChunks(cat.hashes, 100) {
+			qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}),
+				clickhouse.WithParameters(clickhouse.Parameters{"salt": saltHex, "t": arrayLiteral(batch)}))
+			q := "ALTER TABLE " + stepsTable + " DELETE WHERE " + where + cat.cond + " SETTINGS mutations_sync = 2, log_queries = 0"
+			if _, err := a.DB.ExecContext(qctx, q); err != nil {
+				return err
+			}
 		}
-		if anys[subjectTombstoneHash(salt, sub)] || pairs[subjectTombstonePairHash(salt, sub, iss)] {
-			matched = append(matched, pair{sub, iss})
-		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(matched) == 0 {
+	return nil
+}
+
+// deleteErasedMarksInRange removes the rows of [lo, hi) whose email has an erased mark in capture (the salted hash of
+// lowerUTF8(trimBoth(email)) matches a mark), in batches of at most 100 marks per statement, with query logging off. It runs
+// after each day of the creation copy so a person erased while the copy runs does not stay from the copied day.
+func (a *Audit) deleteErasedMarksInRange(ctx context.Context, lo, hi string) error {
+	if a.CaptureKeys == nil {
 		return nil
 	}
-	mapName, err := stepsMapName("ambit_steps_tombstone_map_")
+	salt, err := a.CaptureKeys.Salt(ctx)
+	if errors.Is(err, ErrCaptureNoSalt) {
+		return nil // no capture salt: no erased mark was ever written
+	}
+	if err != nil {
+		return fmt.Errorf("read the capture salt for the erased marks: %w", err)
+	}
+	marks, err := a.CaptureKeys.ErasedMarks(ctx)
 	if err != nil {
 		return err
 	}
-	db, dbLit, err := stepsCurrentDatabase(ctx, a.DB)
-	if err != nil {
-		return err
+	if len(marks) == 0 {
+		return nil
 	}
-	qualified := db + "." + mapName
-	if _, err := a.DB.ExecContext(ctx, "CREATE TABLE "+qualified+" (subject String, issuer String, v UInt8) ENGINE = Join(ANY, LEFT, subject, issuer)"); err != nil {
-		return err
-	}
-	leaveMap := false
-	defer func() {
-		if !leaveMap {
-			stepsDropMap(ctx, a.DB, qualified)
+	saltHex := hex.EncodeToString(salt)
+	for _, batch := range boundedChunks(marks, 100) {
+		qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}),
+			clickhouse.WithParameters(clickhouse.Parameters{"salt": saltHex, "m": arrayLiteral(batch)}))
+		q := "ALTER TABLE " + stepsTable + " DELETE WHERE ts >= " + lo + " AND ts < " + hi + " AND has({m:Array(String)}, " + emailMarkHashSQL + ") SETTINGS mutations_sync = 2, log_queries = 0"
+		if _, err := a.DB.ExecContext(qctx, q); err != nil {
+			return err
 		}
-	}()
-	subs := make([]string, len(matched))
-	issuers := make([]string, len(matched))
-	for i, p := range matched {
-		subs[i], issuers[i] = p.subject, p.issuer
 	}
-	qctx := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"subs": arrayLiteral(subs), "issuers": arrayLiteral(issuers)}))
-	if _, err := a.DB.ExecContext(qctx, "INSERT INTO "+qualified+" (subject, issuer, v) SELECT tupleElement(x, 1), tupleElement(x, 2), toUInt8(1) FROM (SELECT arrayJoin(arrayZip({subs:Array(String)}, {issuers:Array(String)})) AS x) SETTINGS log_queries = 0"); err != nil {
+	return nil
+}
+
+// BackfillStepSubjects runs at each leader start: it fills the person rows without email from actor (they already hold the
+// subject there; no otel_logs lookup, no issuer: an empty issuer means "cannot tell"), over the whole table (the table TTL
+// bounds it), and deletes the rows of tombstoned subjects. It is deterministic, idempotent and safe on Replicated tables.
+// New rows get subject and issuer from the view; older agent rows keep an empty subject.
+func (a *Audit) BackfillStepSubjects(ctx context.Context) error {
+	var need uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE subject = '' AND email = '' AND actor_kind = 'person'").Scan(&need); err != nil {
 		return err
 	}
-	settings := "mutations_sync = 2"
-	if replicated {
-		settings += ", allow_nondeterministic_mutations = 1"
+	if need > 0 {
+		upd := "ALTER TABLE " + stepsTable + " UPDATE subject = actor WHERE subject = '' AND email = '' AND actor_kind = 'person' SETTINGS mutations_sync = 2, max_threads = 2"
+		if _, err := a.DB.ExecContext(ctx, upd); err != nil {
+			return fmt.Errorf("person subject fill: %w", err)
+		}
 	}
-	del := "ALTER TABLE " + stepsTable + " DELETE WHERE email = '' AND joinGet('" + dbLit + "." + mapName + "', 'v', subject, issuer) = 1 SETTINGS " + settings
-	if _, err := a.DB.ExecContext(ctx, del); err != nil {
-		leaveMap = true
+	if err := a.deleteTombstonedRows(ctx, ""); err != nil {
+		return fmt.Errorf("subject tombstone delete: %w", err)
+	}
+	var left uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE subject = ''").Scan(&left); err != nil {
 		return err
 	}
+	slog.Info("steps subjects fill finished", "personRows", need, "rowsLeftEmpty", left)
 	return nil
 }
 
@@ -854,7 +606,7 @@ func (a *Audit) runStepsBackfill(ctx context.Context, retentionDays int, retry t
 	for ctx.Err() == nil {
 		if err := a.BackfillSteps(ctx, retentionDays); err != nil {
 			slog.Warn("steps backfill failed; it resumes at the checkpoint", "err", err, "retry", retry)
-		} else if err := a.BackfillStepSubjects(ctx, retentionDays); err == nil {
+		} else if err := a.BackfillStepSubjects(ctx); err == nil {
 			return
 		} else {
 			slog.Warn("steps subjects backfill failed; it resumes at the checkpoint", "err", err, "retry", retry)

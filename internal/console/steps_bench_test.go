@@ -568,9 +568,10 @@ func TestStepsBackfillCost(t *testing.T) {
 	}
 }
 
-// TestStepsSubjectFillCost measures the one-time in-place subject fill (BackfillStepSubjects) on the database that
+// TestStepsSubjectFillCost measures the person-row subject fill (BackfillStepSubjects) on the database that
 // TestSessionsQueryCost seeded (AMBIT_STEPS_BENCH_SEEDED=1): it clears the subject column of every row (the shape of a table
-// from before 0.9.0) and times the fill over the whole table, one day at a time.
+// from before 0.9.0) and times the fill over the whole table. It fills only person rows with no email (subject = actor),
+// and deletes tombstoned rows; there is no otel_logs lookup.
 func TestStepsSubjectFillCost(t *testing.T) {
 	if os.Getenv("AMBIT_SAVINGS_BENCH") != "1" || os.Getenv("AMBIT_STEPS_BENCH_SEEDED") != "1" {
 		t.Skip("AMBIT_SAVINGS_BENCH and AMBIT_STEPS_BENCH_SEEDED are not 1")
@@ -592,7 +593,7 @@ func TestStepsSubjectFillCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+	if err := a.BackfillStepSubjects(ctx); err != nil {
 		t.Fatal(err)
 	}
 	took := time.Since(start)
@@ -601,7 +602,7 @@ func TestStepsSubjectFillCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	perMillion := time.Duration(float64(took) / float64(max(total, 1)) * 1e6)
-	t.Logf("RESULT subject fill: %d rows (%d with a subject, %d with an issuer) in %v: %v for 1 million rows; 30 days of 1 million calls: %v", total, filled, withIssuer, took.Round(time.Second), perMillion.Round(time.Second), (30 * perMillion).Round(time.Second))
+	t.Logf("RESULT person subject fill: %d rows (%d with a subject, %d with an issuer) in %v: %v for 1 million rows; 30 days of 1 million calls: %v", total, filled, withIssuer, took.Round(time.Second), perMillion.Round(time.Second), (30 * perMillion).Round(time.Second))
 }
 
 // TestMostRefusedQueryCost measures the Most refused card (package P4) on the database that TestSessionsQueryCost seeded

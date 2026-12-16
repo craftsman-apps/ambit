@@ -43,7 +43,7 @@ type Audit struct {
 	// KeyAgents returns the keys that a stop deleted, by displayed prefix, with the agent and the time of the stop (key history);
 	// nil means none are known. Audit adds the agent to a call made with such a key after the stop (Call.KeyAgent), as a hint.
 	KeyAgents func(ctx context.Context) (map[string][]DeletedKey, error)
-	// CaptureKeys gives the install salt for the salted tombstones of erased subjects and the one-time subject fill.
+	// CaptureKeys gives the install salt for the salted tombstones of erased subjects and the deleted rows of the copy.
 	CaptureKeys *CaptureKeys
 
 	sumMu sync.Mutex

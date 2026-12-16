@@ -123,6 +123,8 @@ jobs:
         run: .github/scripts/scan-results_test.sh
       - name: Image digest resolution checks the manifest hash and exact loopback hosts
         run: .github/scripts/image-digest_test.sh
+      - name: Scan collection loops continue after a failed target or render and fail at the end
+        run: .github/scripts/scan-targets_test.sh
       - name: The CRD version check refuses a missing or extra CRD file and a Makefile/Chart.yaml mismatch
         run: .github/scripts/crd-versions_test.sh
       - name: No workflow uses an npm token (npm publishes through trusted publishing, #148)

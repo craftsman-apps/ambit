@@ -153,6 +153,10 @@ spec:
   deployment:
     spec:
       replicas: {{ $fd.replicas }}
+      template:
+        spec:
+          securityContext:
+            seccompProfile: { type: RuntimeDefault }
       strategy:
         type: RollingUpdate
         rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }

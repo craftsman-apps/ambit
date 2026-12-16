@@ -36,7 +36,7 @@ while IFS= read -r f; do
     .github/scripts/e2e-failures.sh | .github/scripts/e2e-failures_test.sh) ;;  # a report for maintainers; tested in changes-test
     .github/scripts/release-workflow_test.py | .github/scripts/release-workflow_test.sh) ;;  # tested in changes-test
     .github/scripts/chart-images.sh | .github/scripts/chart-images_test.sh | .github/scripts/chart-images-parse.py | .github/scripts/image-digest.py) add build scan ;;  # tested in build; scan uses them
-    .github/scripts/scanlib.py | .github/scripts/vex-gate.py | .github/scripts/vex-gate_test.sh | .github/scripts/kubescape-gate.py | .github/scripts/kubescape-gate_test.sh | .github/scripts/govulncheck-gate.py | .github/scripts/govulncheck-gate_test.sh | .github/scripts/scan-summary.py | .github/scripts/scan-summary_test.sh | .github/scripts/scan-results-check.py | .github/scripts/scan-result.py | .github/scripts/scan-results_test.sh) add scan ;;  # gate tests in changes-test; scan workflow uses them
+    .github/scripts/scanlib.py | .github/scripts/vex-gate.py | .github/scripts/vex-gate_test.sh | .github/scripts/kubescape-gate.py | .github/scripts/kubescape-gate_test.sh | .github/scripts/govulncheck-gate.py | .github/scripts/govulncheck-gate_test.sh | .github/scripts/scan-summary.py | .github/scripts/scan-summary_test.sh | .github/scripts/scan-results-check.py | .github/scripts/scan-result.py | .github/scripts/scan-results_test.sh | .github/scripts/scan-targets.sh | .github/scripts/kubescape-scan.sh | .github/scripts/scan-targets_test.sh) add scan ;;  # gate tests in changes-test; scan workflow uses them
     .github/scripts/image-digest_test.py | .github/scripts/image-digest_test.sh) ;;  # tested in changes-test
     .github/scripts/pod-security.sh | .github/scripts/pod-security-parse.py | .github/scripts/pod-security-gate.py | .github/scripts/pod-security-gate_test.sh | .github/scripts/pod-security-parse_test.sh) add build e2e scan ;;  # e2e part a runs the Pod Security check
     .github/workflows/scan.yml) add scan ;;
@@ -47,8 +47,8 @@ while IFS= read -r f; do
     LICENSE | NOTICE | .goreleaser.yaml) add snapshot ;;
     scripts/npm/* | scripts/homebrew/* | scripts/scoop/* | scripts/winget/*) add build snapshot ;;
     # The console embeds web/; internal/cli/connect's test reads tool-setup.ts.
-    web/src/lib/tool-setup.ts) add $IMAGE cli_unit ;;
-    web/*) add $IMAGE ;;
+    web/src/lib/tool-setup.ts) add $IMAGE cli_unit scan ;;
+    web/*) add $IMAGE scan ;;
     # internal/cli/checks tests read the charts; the scan renders the chart and lists its images.
     charts/*) add $IMAGE cli_unit scan ;;
     # The versions script and its recorded answers are tested in build.

@@ -13,6 +13,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: ambit-agentgateway-controller
+  namespace: {{ .Release.Namespace }}
 spec:
   podSelector:
     matchLabels: { agentgateway: agentgateway, app.kubernetes.io/name: {{ $agw.nameOverride | default "agentgateway" | trunc 63 | trimSuffix "-" | quote }} }

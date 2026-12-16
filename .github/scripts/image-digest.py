@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Resolve an image reference to its registry manifest digest, list image platforms, or validate
-a reference.
+"""Resolve an image reference to its registry manifest digest, verify image platforms and their
+child manifests, or validate a reference.
 
 Usage:
   image-digest.py <repo[:tag]|repo@sha256:...>     print sha256:<digest>
-  image-digest.py --platforms <repo@sha256:...|repo[:tag]>   print os/arch per line
-  image-digest.py --validate <repo@sha256:...>     exit 0 when it is one strict OCI reference
+  image-digest.py --platforms [--require-platforms linux/amd64,linux/arm64] <repo[:tag]|repo@sha256:...>
+                                                   print platform<TAB>child-manifest-digest per line
+  image-digest.py --validate <repo[@sha256:...]>   exit 0 when it is one strict OCI reference
 
 Reads the OCI/Docker manifest list or manifest with the registry HTTP API v2 (anonymous token
-flow for public registries) and hashes the manifest body, checking the registry's advertised
-Docker-Content-Digest header against the hash. A reference that already has a digest is
-validated and returned without network access. Plain HTTP is used only when the registry host
-is exactly a loopback host (localhost, 127.0.0.1, [::1]).
+flow for public registries), hashes the manifest body and checks the registry's advertised
+Docker-Content-Digest header. Every manifest the reference names is checked against its
+requested digest, and for an image index each child manifest and its config blob are fetched and
+verified against their digests and advertised platform. Plain HTTP is used only when the
+registry host is exactly a loopback host (localhost, 127.0.0.1, [::1]).
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ REF_RE = re.compile(
     r"(?::[A-Za-z0-9_][A-Za-z0-9._-]*)?@sha256:[0-9a-f]{64}"
 )
 AUTH_RE = re.compile(r'Bearer realm="([^"]+)"(?:,service="([^"]*)")?(?:,scope="([^"]*)")?')
+TARGET_PLATFORMS = ("linux/amd64", "linux/arm64")
 
 
 def validate_reference(ref):
@@ -56,23 +59,26 @@ def is_loopback(registry):
 
 def parse_ref(ref):
     digest = None
-    if "@" in ref:
-        ref, digest = ref.rsplit("@", 1)
+    ref_part = ref
+    if "@" in ref_part:
+        ref_part, digest = ref_part.rsplit("@", 1)
+        if not DIGEST_RE.fullmatch(digest):
+            raise ValueError(f"bad digest in reference: {digest}")
     tag = None
-    if digest is None:
+    last = ref_part.rsplit("/", 1)[-1]
+    if ":" in last:
+        ref_part, tag = ref_part.rsplit(":", 1)
+    if digest is None and not tag:
         tag = "latest"
-        last = ref.rsplit("/", 1)[-1]
-        if ":" in last:
-            ref, tag = ref.rsplit(":", 1)
-    if not ref or (digest is None and not tag):
-        raise ValueError(f"bad image reference: {ref}:{tag}")
-    first = ref.split("/", 1)[0]
-    if "/" in ref and ("." in first or ":" in first or first == "localhost"):
+    if not ref_part or (digest is None and not tag):
+        raise ValueError(f"bad image reference: {ref}")
+    first = ref_part.split("/", 1)[0]
+    if "/" in ref_part and ("." in first or ":" in first or first == "localhost"):
         registry = first
-        repo = ref.split("/", 1)[1]
+        repo = ref_part.split("/", 1)[1]
     else:
         registry = "registry-1.docker.io"
-        repo = ref
+        repo = ref_part
         if "/" not in repo:
             repo = "library/" + repo
     return registry, repo, tag, digest
@@ -116,6 +122,45 @@ def _fetch(registry, repo, path, accept=ACCEPT):
     return body, headers
 
 
+def _sha256(body):
+    return "sha256:" + hashlib.sha256(body).hexdigest()
+
+
+def _check_manifest_digest(registry, repo, digest, body, headers, what):
+    computed = _sha256(body)
+    if computed != digest:
+        raise ValueError(f"{what} {digest} body hashes to {computed}")
+    advertised = headers.get("Docker-Content-Digest")
+    if advertised and advertised.strip().lower() != computed:
+        raise ValueError(f"registry {registry} advertised digest {advertised} for {what} but body hashes to {computed}")
+    return computed
+
+
+def _fetch_manifest_verified(registry, repo, digest):
+    body, headers = _fetch(registry, repo, f"manifests/{urllib.parse.quote(digest, safe='')}")
+    _check_manifest_digest(registry, repo, digest, body, headers, "manifest")
+    try:
+        doc = json.loads(body)
+    except ValueError as err:
+        raise ValueError(f"manifest {digest} is not JSON: {err}") from err
+    if not isinstance(doc, dict):
+        raise ValueError(f"manifest {digest} is not a JSON object")
+    return doc, headers
+
+
+def _fetch_blob_verified(registry, repo, digest):
+    if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
+        raise ValueError(f"invalid config digest {digest!r}")
+    body, _headers = _fetch(registry, repo, f"blobs/{urllib.parse.quote(digest, safe='')}", accept="*/*")
+    computed = _sha256(body)
+    if computed != digest:
+        raise ValueError(f"config blob {digest} body hashes to {computed}")
+    try:
+        return json.loads(body)
+    except ValueError as err:
+        raise ValueError(f"config blob {digest} is not JSON: {err}") from err
+
+
 def digest_of(ref):
     registry, repo, tag, digest = parse_ref(ref)
     if digest is not None:
@@ -123,7 +168,7 @@ def digest_of(ref):
             raise ValueError(f"invalid digest reference: {ref}")
         return digest
     body, headers = _fetch(registry, repo, f"manifests/{urllib.parse.quote(tag, safe='')}")
-    computed = "sha256:" + hashlib.sha256(body).hexdigest()
+    computed = _sha256(body)
     advertised = headers.get("Docker-Content-Digest")
     if advertised and advertised.strip().lower() != computed:
         raise ValueError(
@@ -134,32 +179,68 @@ def digest_of(ref):
     return computed
 
 
-def platforms_of(ref):
-    registry, repo, tag, digest = parse_ref(ref)
+def _verify_child_manifest(registry, repo, platform, child_digest):
+    doc, _headers = _fetch_manifest_verified(registry, repo, child_digest)
+    if not isinstance(doc.get("config"), dict) or not DIGEST_RE.fullmatch(doc["config"].get("digest", "")):
+        raise ValueError(f"manifest {child_digest} has no config digest")
+    config = _fetch_blob_verified(registry, repo, doc["config"]["digest"])
+    os_name = config.get("os") if isinstance(config, dict) else None
+    arch = config.get("architecture") if isinstance(config, dict) else None
+    if os_name and arch and f"{os_name}/{arch}" != platform:
+        raise ValueError(
+            f"manifest {child_digest} config platform is {os_name}/{arch}, index says {platform}"
+        )
+    if not os_name or not arch:
+        raise ValueError(f"manifest {child_digest} config has no os/architecture")
+    return child_digest
+
+
+def resolve_platforms(ref):
+    """Verify the image and return [(platform, child manifest digest)] for linux/amd64 and linux/arm64."""
+    registry, repo, _tag, digest = parse_ref(ref)
     if digest is None:
         digest = digest_of(ref)
-    body, _headers = _fetch(registry, repo, f"manifests/{urllib.parse.quote(digest, safe='')}")
-    doc = json.loads(body)
+    if not DIGEST_RE.fullmatch(digest or ""):
+        raise ValueError(f"invalid manifest digest for {ref}")
+    doc, _headers = _fetch_manifest_verified(registry, repo, digest)
     manifests = doc.get("manifests")
-    platforms = set()
     if isinstance(manifests, list):
+        entries = {}
         for entry in manifests:
+            if not isinstance(entry, dict):
+                continue
             platform = (entry or {}).get("platform") or {}
             os_name, arch = platform.get("os"), platform.get("architecture")
-            if os_name and arch and os_name != "unknown" and arch != "unknown":
-                platforms.add(f"{os_name}/{arch}")
-    if not platforms:
-        config_digest = ((doc.get("config") or {}).get("digest")) or ""
-        if DIGEST_RE.fullmatch(config_digest):
-            cfg_body, _ = _fetch(
-                registry, repo, f"blobs/{urllib.parse.quote(config_digest, safe='')}", accept="*/*"
-            )
-            cfg = json.loads(cfg_body)
-            if cfg.get("os") and cfg.get("architecture"):
-                platforms.add(f"{cfg['os']}/{cfg['architecture']}")
-    if not platforms:
-        raise ValueError(f"{ref}: no platform found in the image manifest")
-    return sorted(platforms)
+            if not os_name or not arch or os_name == "unknown" or arch == "unknown":
+                continue
+            key = f"{os_name}/{arch}"
+            if key in TARGET_PLATFORMS:
+                child = entry.get("digest")
+                if not isinstance(child, str) or not DIGEST_RE.fullmatch(child):
+                    raise ValueError(f"{ref}: {key} entry has no valid child manifest digest")
+                if key not in entries:
+                    entries[key] = child
+        if not entries:
+            raise ValueError(f"{ref}: no linux/amd64 or linux/arm64 platform found in the image index")
+        result = []
+        for platform in sorted(entries):
+            child = _verify_child_manifest(registry, repo, platform, entries[platform])
+            result.append((platform, child))
+        return result
+    # A single image manifest: verify its config and return its platform.
+    config_doc = doc.get("config")
+    if not isinstance(config_doc, dict) or not DIGEST_RE.fullmatch(config_doc.get("digest", "")):
+        raise ValueError(f"{ref}: image manifest has no config digest")
+    config = _fetch_blob_verified(registry, repo, config_doc["digest"])
+    os_name = config.get("os") if isinstance(config, dict) else None
+    arch = config.get("architecture") if isinstance(config, dict) else None
+    if not os_name or not arch:
+        raise ValueError(f"{ref}: image config has no os/architecture")
+    return [(f"{os_name}/{arch}", digest)]
+
+
+def platforms_of(ref):
+    return [platform for platform, _digest in resolve_platforms(ref)]
 
 
 def main(argv):
@@ -168,12 +249,28 @@ def main(argv):
             print(f"image-digest: not a single-line repository@sha256:<64 hex> reference: {argv[2]!r}", file=sys.stderr)
             return 1
         return 0
-    if len(argv) == 3 and argv[1] == "--platforms":
+    if len(argv) >= 3 and argv[1] == "--platforms":
+        args = list(argv[2:])
+        require = set()
+        if "--require-platforms" in args:
+            idx = args.index("--require-platforms")
+            if idx + 1 >= len(args):
+                print("image-digest: --require-platforms needs a comma-separated list", file=sys.stderr)
+                return 2
+            require = {p.strip() for p in args[idx + 1].split(",") if p.strip()}
+            del args[idx : idx + 2]
+        if len(args) != 1:
+            print(__doc__, file=sys.stderr)
+            return 2
         try:
-            for platform in platforms_of(argv[2]):
-                print(platform)
+            platforms = resolve_platforms(args[0])
+            missing = sorted(require - {platform for platform, _digest in platforms})
+            if missing:
+                raise ValueError(f"missing required platform(s): {', '.join(missing)}")
+            for platform, child in platforms:
+                print(f"{platform}\t{child}")
         except Exception as err:  # noqa: BLE001
-            print(f"image-digest: {argv[2]}: {err}", file=sys.stderr)
+            print(f"image-digest: {args[0]}: {err}", file=sys.stderr)
             return 1
         return 0
     if len(argv) != 2:

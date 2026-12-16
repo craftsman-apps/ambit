@@ -26,6 +26,7 @@ spec:
     metadata:
       labels: { app.kubernetes.io/name: ambit-valkey }
     spec:
+      automountServiceAccountToken: false
       securityContext: { runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: valkey
@@ -57,7 +58,8 @@ spec:
     metadata:
       labels: { app.kubernetes.io/name: ambit-ratelimit }
     spec:
-      securityContext: { runAsNonRoot: true, runAsUser: 65534, seccompProfile: { type: RuntimeDefault } }
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: ratelimit
           image: {{ .Values.limits.ratelimit.image | quote }}

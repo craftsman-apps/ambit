@@ -36,18 +36,22 @@ on:
 permissions: { contents: read }
 concurrency:
   group: scan-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    env:
+      # Release mode also applies on a version tag even if a caller did not set release.
+      INPUT_RELEASE: ${{ inputs.release || startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { version: "0.9.26" }
 
       - name: Download the release chart archive
         if: ${{ inputs.chart_version != '' }}
@@ -83,7 +87,6 @@ jobs:
         continue-on-error: true
         env:
           INPUT_CONSOLE_IMAGE: ${{ inputs.console_image }}
-          INPUT_RELEASE: ${{ inputs.release }}
         run: |
           if [ "$INPUT_RELEASE" = "true" ]; then
             [ -n "$INPUT_CONSOLE_IMAGE" ] || { echo "::error::a release workflow_call needs console_image"; exit 1; }
@@ -127,10 +130,12 @@ jobs:
         continue-on-error: true
         run: |
           mkdir -p scan-results/trivy scan-results/grype scan-results/kubescape
-          .github/scripts/chart-images.sh > scan-results/images.txt
+          chart_args=()
+          if [ "$INPUT_RELEASE" = "true" ]; then chart_args+=(--require-digests); fi
+          .github/scripts/chart-images.sh "${chart_args[@]}" > scan-results/images.txt
           cat scan-results/images.txt
 
-      - name: Image and platform targets (linux/amd64 and linux/arm64)
+      - name: Image and platform targets (linux/amd64 and linux/arm64 child manifests)
         id: targets
         if: always()
         continue-on-error: true
@@ -139,12 +144,16 @@ jobs:
           [ -s scan-results/images.txt ] || { echo "::error::no images.txt"; exit 1; }
           while IFS= read -r image; do
             [ -n "$image" ] || continue
-            platforms=$(python3 .github/scripts/image-digest.py --platforms "$image") || exit 1
+            req=()
+            if [ "$INPUT_RELEASE" = "true" ] && [ "$image" = "${CONSOLE_IMAGE:-}" ]; then
+              req=(--require-platforms "linux/amd64,linux/arm64")
+            fi
+            platforms=$(python3 .github/scripts/image-digest.py --platforms "${req[@]}" "$image") || exit 1
             found=0
-            while IFS= read -r platform; do
+            while IFS=$'\t' read -r platform child; do
               case "$platform" in
                 linux/amd64|linux/arm64)
-                  printf '%s\t%s\n' "$image" "$platform" >> scan-results/targets.txt
+                  printf '%s\t%s\t%s\n' "$image" "$platform" "$child" >> scan-results/targets.txt
                   found=1
                   ;;
               esac
@@ -160,29 +169,7 @@ jobs:
         continue-on-error: true
         env:
           TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
-        run: |
-          mkdir -p "$TRIVY_CACHE" scan-results/trivy
-          chmod 0777 "$TRIVY_CACHE" scan-results/trivy
-          [ -s scan-results/targets.txt ] || { echo "::error::no scan targets"; exit 1; }
-          i=0
-          while IFS=$'\t' read -r image platform; do
-            [ -n "$image" ] || continue
-            i=$((i + 1))
-            base=$(printf '%s' "$image" | sed -E 's#^.*/##; s#@sha256:#-#; s#:.*##')
-            plat=$(printf '%s' "$platform" | tr '/' '-')
-            name=$(printf '%02d-%s-%s' "$i" "$base" "$plat")
-            # The local registry of the console image speaks plain HTTP.
-            insecure=()
-            case "$image" in localhost:5000/*) insecure=(--insecure) ;; esac
-            docker run --rm --network host \
-              -v "$PWD/scan-results/trivy:/out" \
-              -v "$PWD/security:/security:ro" \
-              -v "$TRIVY_CACHE:/cache" \
-              aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
-              image "${insecure[@]}" --quiet --no-progress --platform "$platform" --cache-dir /cache \
-              --format json --vex /security/ambit.openvex.json --scanners vuln --show-suppressed \
-              --output "/out/$name.json" "$image"
-          done < scan-results/targets.txt
+        run: .github/scripts/scan-targets.sh trivy scan-results "$TRIVY_CACHE" scan-results/targets.txt
 
       - name: Grype images for each platform (second opinion)
         id: grype
@@ -190,28 +177,7 @@ jobs:
         continue-on-error: true
         env:
           GRYPE_CACHE: ${{ runner.temp }}/grype-cache
-        run: |
-          mkdir -p "$GRYPE_CACHE" scan-results/grype
-          chmod 0777 "$GRYPE_CACHE" scan-results/grype
-          [ -s scan-results/targets.txt ] || { echo "::error::no scan targets"; exit 1; }
-          i=0
-          while IFS=$'\t' read -r image platform; do
-            [ -n "$image" ] || continue
-            i=$((i + 1))
-            base=$(printf '%s' "$image" | sed -E 's#^.*/##; s#@sha256:#-#; s#:.*##')
-            plat=$(printf '%s' "$platform" | tr '/' '-')
-            name=$(printf '%02d-%s-%s' "$i" "$base" "$plat")
-            envs=(-e GRYPE_DB_CACHE_DIR=/cache -e GRYPE_CHECK_FOR_APP_UPDATE=false)
-            case "$image" in
-              localhost:5000/*)
-                envs+=(-e GRYPE_REGISTRY_INSECURE_USE_HTTP=true -e GRYPE_REGISTRY_INSECURE_SKIP_TLS_VERIFY=true) ;;
-            esac
-            docker run --rm --network host "${envs[@]}" \
-              -v "$PWD/scan-results/grype:/out" \
-              -v "$GRYPE_CACHE:/cache" \
-              anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c \
-              -q --platform "$platform" -o json --file "/out/$name.json" "$image"
-          done < scan-results/targets.txt
+        run: .github/scripts/scan-targets.sh grype scan-results "$GRYPE_CACHE" scan-results/targets.txt
 
       - name: Kubescape (NSA and MITRE) on both rendered value sets
         id: kubescape
@@ -219,26 +185,7 @@ jobs:
         continue-on-error: true
         env:
           KS_CACHE: ${{ runner.temp }}/kubescape-cache
-        run: |
-          [ -n "${CHART_PATH:-}" ] && [ -f "$CHART_PATH" ] || { echo "::error::chart archive is missing"; exit 1; }
-          renders="$RUNNER_TEMP/kubescape-renders"
-          mkdir -p "$renders/chart" "$renders/default" "$renders/all" "$KS_CACHE"
-          chmod 0777 "$KS_CACHE" scan-results scan-results/kubescape
-          tar -xzf "$CHART_PATH" -C "$renders/chart"
-          chart_dir="$renders/chart/ambit"
-          helm template ambit "$chart_dir" -n ambit-system > "$renders/default/manifest.yaml"
-          helm template ambit "$chart_dir" -n ambit-system -f test/scan/values-all.yaml > "$renders/all/manifest.yaml"
-          for values in default all; do
-            # Run as the runner user: Kubescape writes its JSON with mode 0600, and the
-            # artifact upload runs as the runner user.
-            docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp \
-              -v "$renders/$values:/scan:ro" \
-              -v "$PWD/scan-results:/out" \
-              -v "$KS_CACHE:/cache" \
-              quay.io/kubescape/kubescape-cli:v4.0.21@sha256:d10c4ead8317bba10834e42cbbb40d1939c55359846eafc95d0bc2cb1ca7fb2e \
-              scan framework nsa,mitre /scan --format json --output "/out/kubescape-$values.json" \
-              --cache-dir /cache
-          done
+        run: .github/scripts/kubescape-scan.sh "$CHART_PATH" scan-results "$KS_CACHE" "$RUNNER_TEMP"
 
       - name: Gate govulncheck findings
         id: govulncheck_gate
@@ -252,13 +199,14 @@ jobs:
         id: vex_gate
         if: always()
         continue-on-error: true
-        env:
-          INPUT_RELEASE: ${{ inputs.release }}
         run: |
           release_flag=()
           if [ "$INPUT_RELEASE" = "true" ]; then release_flag=(--release); fi
           python3 .github/scripts/vex-gate.py \
-            --vex security/ambit.openvex.json "${release_flag[@]}" scan-results/trivy/*.json
+            --vex security/ambit.openvex.json \
+            --release-exceptions security/release-exceptions.json \
+            --targets-file scan-results/targets.txt \
+            "${release_flag[@]}" scan-results/trivy/*.json
 
       - name: Gate Kubescape failed controls against the exceptions file
         id: kubescape_gate
@@ -267,6 +215,7 @@ jobs:
         run: |
           python3 .github/scripts/kubescape-gate.py \
             --exceptions security/kubescape-exceptions.json \
+            --expected-dir scan-results \
             scan-results/kubescape-default.json scan-results/kubescape-all.json
 
       - name: Validate every report against the image and platform targets
@@ -284,7 +233,6 @@ jobs:
         if: always()
         continue-on-error: true
         env:
-          INPUT_RELEASE: ${{ inputs.release }}
           SCAN_OUTCOME_CONSOLE: ${{ steps.console.outcome }}
           SCAN_OUTCOME_CHART: ${{ steps.chart.outcome }}
           SCAN_OUTCOME_GOVULNCHECK: ${{ steps.govulncheck_run.outcome }}
@@ -304,6 +252,8 @@ jobs:
             --results-dir scan-results \
             --vex security/ambit.openvex.json \
             --exceptions security/kubescape-exceptions.json \
+            --release-exceptions security/release-exceptions.json \
+            --targets-file scan-results/targets.txt \
             --out scan-results/scan-summary.json "${release_flag[@]}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

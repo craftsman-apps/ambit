@@ -6,6 +6,7 @@ scripts must run without installing packages (chart-images uses PyYAML separatel
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 import urllib.parse
@@ -18,9 +19,11 @@ JUSTIFICATIONS = {
     "vulnerable_code_not_present",
     "vulnerable_code_not_in_execute_path",
     "vulnerable_code_cannot_be_controlled_by_adversary",
-    "protected_by_mitigating_control",
+    "inline_mitigations_already_exist",
 }
-TRACKING_ISSUE_RE = re.compile(r"github\.com/craftsman-apps/ambit/issues/[0-9]+|(?<![A-Za-z0-9])#[0-9]+")
+ISSUE_URL_RE = re.compile(r"^https://github\.com/craftsman-apps/ambit/issues/[0-9]+$")
+TRACKING_ISSUE_RE = re.compile(r"https://github\.com/craftsman-apps/ambit/issues/[0-9]+(?![0-9])")
+RELEASE_ARCHES = ("amd64", "arm64")
 
 
 def load_json(path):
@@ -87,11 +90,8 @@ def purl_constraint_matches(constraint, target):
     return True
 
 
-def image_purl_from_trivy(doc):
-    """The root product PURL Trivy uses for an image report (pkg/purl parseOCI)."""
-    metadata = doc.get("Metadata") or {}
-    digests = metadata.get("RepoDigests") or []
-    ref = digests[0] if digests else doc.get("ArtifactName", "")
+def image_purl_from_reference(ref, arch=""):
+    """The root product PURL for a repository@sha256:<digest> image reference and architecture."""
     if "@" not in ref:
         return None
     repo, digest = ref.rsplit("@", 1)
@@ -110,10 +110,69 @@ def image_purl_from_trivy(doc):
     name = path.rsplit("/", 1)[-1]
     repo_url = f"{registry}/{path}"
     purl = f"pkg:oci/{name}@{digest}?repository_url={urllib.parse.quote(repo_url, safe='')}"
-    arch = ((metadata.get("ImageConfig") or {}).get("architecture") or "").lower()
+    arch = (arch or "").lower()
     if arch:
         purl += f"&arch={urllib.parse.quote(arch)}"
     return parse_purl(purl)
+
+
+def image_purl_from_trivy(doc):
+    """The root product PURL Trivy uses for an image report (pkg/purl parseOCI)."""
+    metadata = doc.get("Metadata") or {}
+    digests = metadata.get("RepoDigests") or []
+    ref = digests[0] if digests else doc.get("ArtifactName", "")
+    arch = ((metadata.get("ImageConfig") or {}).get("architecture") or "").lower()
+    return image_purl_from_reference(ref, arch)
+
+
+def load_scan_targets(path):
+    """Read targets.txt: one image<TAB>platform<TAB>child manifest digest per line."""
+    targets = []
+    with open(path, encoding="utf-8") as f:
+        for number, raw in enumerate(f, 1):
+            line = raw.rstrip("\n")
+            if not line.strip():
+                continue
+            parts = line.split("\t")
+            if len(parts) != 3:
+                raise ValueError(f"{path}:{number}: expected image<TAB>platform<TAB>child digest")
+            image, platform, child_digest = parts
+            parsed = parse_image_repo_digest(image)
+            if parsed is None:
+                raise ValueError(f"{path}:{number}: invalid image reference {image!r}")
+            if platform not in ("linux/amd64", "linux/arm64"):
+                raise ValueError(f"{path}:{number}: unsupported platform {platform!r}")
+            if not DIGEST_RE.fullmatch(child_digest):
+                raise ValueError(f"{path}:{number}: invalid child manifest digest {child_digest!r}")
+            repo = image.rsplit("@", 1)[0]
+            targets.append(
+                {
+                    "image": image,
+                    "repository": parsed[0],
+                    "digest": parsed[1],
+                    "platform": platform,
+                    "arch": platform.split("/", 1)[1],
+                    "child_digest": child_digest,
+                    "child_ref": f"{repo}@{child_digest}",
+                }
+            )
+    return targets
+
+
+def target_for_report(targets, report_ref, platform):
+    for target in targets or []:
+        if target["child_ref"] == report_ref and target["platform"] == platform:
+            return target
+    return None
+
+
+def release_product_for_target(target):
+    """The exact product (repository, digest, arch) a release exception names."""
+    return {
+        "repository": target["repository"],
+        "digest": target["digest"],
+        "arch": target["arch"],
+    }
 
 
 def normalize_image_ref(ref):
@@ -192,13 +251,58 @@ def statement_matches(stmt, vuln_id, image_purl, pkg_purl):
     return False
 
 
-def match_vex_statements(statements, vuln_id, image_purl, pkg_purl):
-    """Return the last statement for this vulnerability and product (OpenVEX order)."""
-    found = None
+def parse_vex_timestamp(value):
+    """Parse an RFC 3339 OpenVEX timestamp; return an aware UTC datetime or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.astimezone(datetime.timezone.utc)
+
+
+def _statement_signature(stmt):
+    return (
+        stmt.get("status"),
+        stmt.get("justification"),
+        stmt.get("impact_statement"),
+        stmt.get("action_statement"),
+    )
+
+
+def match_vex_statements(statements, vuln_id, image_purl, pkg_purl, document_timestamp=None):
+    """Return the newest matching statement for this vulnerability and product.
+
+    OpenVEX statements are ordered by their timestamp; a statement without one uses the
+    document timestamp. Two matches with the same effective timestamp that disagree are a
+    conflict and raise ValueError.
+    """
+    matched = []
     for stmt in statements:
-        if statement_matches(stmt, vuln_id, image_purl, pkg_purl):
-            found = stmt
-    return found
+        if not statement_matches(stmt, vuln_id, image_purl, pkg_purl):
+            continue
+        raw_timestamp = stmt.get("timestamp") if isinstance(stmt, dict) and stmt.get("timestamp") else document_timestamp
+        timestamp = parse_vex_timestamp(raw_timestamp)
+        if raw_timestamp is not None and timestamp is None:
+            raise ValueError(f"invalid VEX timestamp {raw_timestamp!r}")
+        matched.append((timestamp, stmt))
+    if not matched:
+        return None
+    newest = max((ts for ts, _stmt in matched if ts is not None), default=None)
+    if newest is None:
+        top = [stmt for _ts, stmt in matched]
+    else:
+        top = [stmt for ts, stmt in matched if ts == newest]
+    signatures = {_statement_signature(stmt) for stmt in top}
+    if len(signatures) > 1:
+        raise ValueError("conflicting VEX statements for the same vulnerability and product share the same timestamp")
+    return top[0]
 
 
 def names_tracking_issue(stmt):
@@ -206,7 +310,120 @@ def names_tracking_issue(stmt):
     return isinstance(action, str) and bool(TRACKING_ISSUE_RE.search(action))
 
 
-def classify_vex_statement(stmt, release):
+def parse_image_repo_digest(ref):
+    """Split one repository@sha256:<digest> reference into (lowercase repository, digest)."""
+    if not isinstance(ref, str) or not IMAGE_REF_RE.fullmatch(ref):
+        return None
+    repo, digest = ref.rsplit("@", 1)
+    return repo.lower(), digest
+
+
+def validate_release_exceptions(entries):
+    """Return problems with security/release-exceptions.json; an empty list is valid."""
+    problems = []
+    if not isinstance(entries, list):
+        return ["release exceptions must be a JSON array"]
+    for index, entry in enumerate(entries):
+        where = f"release exception[{index}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: not an object")
+            continue
+        vuln = entry.get("vulnerability")
+        if not isinstance(vuln, str) or not vuln.strip():
+            problems.append(f"{where}: vulnerability is required")
+        product = entry.get("product")
+        if not isinstance(product, dict):
+            problems.append(f"{where}: product must be an object with repository, digest and arch")
+        else:
+            repo = product.get("repository")
+            if not isinstance(repo, str) or not repo.strip() or any(c.isspace() for c in repo) or "@" in repo:
+                problems.append(f"{where}: product.repository must be a repository name")
+            digest = product.get("digest")
+            if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
+                problems.append(f"{where}: product.digest must be sha256:<64 hex>")
+            arch = product.get("arch")
+            if arch not in RELEASE_ARCHES:
+                problems.append(f"{where}: product.arch must be amd64 or arm64")
+        issue = entry.get("issue")
+        if not isinstance(issue, str) or not ISSUE_URL_RE.fullmatch(issue):
+            problems.append(f"{where}: issue must be a https://github.com/craftsman-apps/ambit/issues/<n> URL")
+        reason = entry.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            problems.append(f"{where}: reason is required")
+        elif "\n" in reason or "\r" in reason:
+            problems.append(f"{where}: reason must be one line")
+        dates = {}
+        for key in ("approved", "review_by"):
+            value = entry.get(key)
+            if not isinstance(value, str):
+                problems.append(f"{where}: {key} must be a date (YYYY-MM-DD)")
+                continue
+            try:
+                dates[key] = datetime.date.fromisoformat(value)
+            except ValueError:
+                problems.append(f"{where}: {key} must be a date (YYYY-MM-DD)")
+        if len(dates) == 2 and dates["review_by"] < dates["approved"]:
+            problems.append(f"{where}: review_by must not be before approved")
+    return problems
+
+
+def load_release_exceptions(path):
+    try:
+        entries = load_json(path)
+    except Exception as err:  # noqa: BLE001
+        raise ValueError(f"cannot read {path}: {err}") from err
+    problems = validate_release_exceptions(entries)
+    if problems:
+        raise ValueError(f"{path}: {'; '.join(problems)}")
+    return entries
+
+
+def release_exception_matches(entry, vuln_id, product, today=None):
+    """True when entry names this vulnerability and exact product and is still in date."""
+    if not isinstance(entry, dict) or not isinstance(product, dict):
+        return False
+    if entry.get("vulnerability") != vuln_id:
+        return False
+    entry_product = entry.get("product") or {}
+    if not isinstance(entry_product, dict):
+        return False
+    if str(entry_product.get("repository", "")).lower() != str(product.get("repository", "")).lower():
+        return False
+    if entry_product.get("digest") != product.get("digest"):
+        return False
+    if entry_product.get("arch") != product.get("arch"):
+        return False
+    review_by = entry.get("review_by")
+    try:
+        review_date = datetime.date.fromisoformat(review_by)
+    except (TypeError, ValueError):
+        return False
+    today = today or datetime.datetime.now(datetime.timezone.utc).date()
+    return review_date >= today
+
+
+
+def release_exception_for_statement(entries, stmt, product):
+    """The release exception entry whose vulnerability and product match this affected statement, if any."""
+    if not isinstance(stmt, dict):
+        return None
+    vuln_obj = stmt.get("vulnerability") or {}
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        entry_vuln = entry.get("vulnerability")
+        entry_product = entry.get("product") if isinstance(entry.get("product"), dict) else {}
+        if not isinstance(entry_vuln, str) or not vuln_matches(vuln_obj, entry_vuln):
+            continue
+        if (
+            str(entry_product.get("repository", "")).lower() == str((product or {}).get("repository", "")).lower()
+            and entry_product.get("digest") == (product or {}).get("digest")
+            and entry_product.get("arch") == (product or {}).get("arch")
+        ):
+            return entry
+    return None
+
+def classify_vex_statement(stmt, release, release_exceptions=None, product=None, today=None):
     """Return ('pass'|'warn'|'error', message) for a finding's matching statement."""
     if stmt is None:
         return "error", "no statement"
@@ -229,7 +446,26 @@ def classify_vex_statement(stmt, release):
         return "warn", "statement is under_investigation (a release fails on this)"
     if status == "affected":
         if release:
-            return "error", "statement is affected in a release"
+            vuln_obj = stmt.get("vulnerability") or {}
+            for entry in release_exceptions or []:
+                if not isinstance(entry, dict):
+                    continue
+                entry_vuln = entry.get("vulnerability")
+                entry_product = entry.get("product") if isinstance(entry.get("product"), dict) else {}
+                if not vuln_matches(vuln_obj, entry_vuln):
+                    continue
+                if (
+                    str(entry_product.get("repository", "")).lower() != str((product or {}).get("repository", "")).lower()
+                    or entry_product.get("digest") != (product or {}).get("digest")
+                    or entry_product.get("arch") != (product or {}).get("arch")
+                ):
+                    continue
+                if release_exception_matches(entry, entry_vuln, product, today=today):
+                    return "pass", "affected covered by an approved release exception"
+                return "error", (
+                    f"statement is affected and its release exception expired on {entry.get('review_by')}"
+                )
+            return "error", "statement is affected in a release without a matching approved release exception"
         if names_tracking_issue(stmt):
             return "warn", "statement is affected and tracks an issue (a release fails on this)"
         return "error", "affected statement does not name its tracking issue in action_statement"
@@ -275,6 +511,8 @@ def validate_trivy_report(doc):
             if not isinstance(config.get(key), str) or not config[key]:
                 problems.append(f"Metadata.ImageConfig.{key} is missing")
     results = doc.get("Results")
+    if results is None:
+        results = []
     if not isinstance(results, list):
         problems.append("Results must be a list")
         return problems
@@ -409,7 +647,7 @@ def govulncheck_report(path, main_module=MAIN_MODULE):
         raise ValueError("; ".join(problems))
     findings = [obj["finding"] for obj in objects if isinstance(obj, dict) and "finding" in obj]
     reachable = []
-    module_level = set()
+    all_ids = set()
     package_level = set()
     for finding in findings:
         if not isinstance(finding, dict):
@@ -422,24 +660,31 @@ def govulncheck_report(path, main_module=MAIN_MODULE):
             for frame in frames
         )
         osv = finding.get("osv") or ""
+        all_ids.add(osv)
         if has_symbol and reaches_main:
             reachable.append(finding)
         elif isinstance(first, dict) and (first.get("package") or first.get("function")):
             package_level.add(osv)
-        else:
-            module_level.add(osv)
     reachable_ids = {f.get("osv") for f in reachable}
+    # Strongest evidence wins for an advisory: reachable, then package, then module.
+    package_only = package_level - reachable_ids
+    module_only = all_ids - reachable_ids - package_level
     return {
         "findings": len(findings),
         "reachable": reachable,
         "reachableCount": len(reachable),
-        "moduleOnly": sorted(module_level - reachable_ids),
-        "packageOnly": sorted(package_level - reachable_ids - module_level),
+        "moduleOnly": sorted(module_only),
+        "packageOnly": sorted(package_only),
     }
 
 
 # ---------------------------------------------------------------------------
 # Kubescape exceptions (postureExceptionPolicy format)
+
+RBAC_CONTROL_IDS = {"C-0007", "C-0015", "C-0037", "C-0053"}
+CREDENTIALS_CONTROL_ID = "C-0012"
+_REGEX_META = re.compile(r"[.*+?^${}()|[\]\\]")
+_VALID_CONTROL_STATUSES = {"passed", "failed", "skipped", "excluded"}
 
 
 def _regex_fullmatch(pattern, value):
@@ -447,6 +692,16 @@ def _regex_fullmatch(pattern, value):
         return re.fullmatch(str(pattern), str(value)) is not None
     except re.error:
         return False
+
+
+def _literal(value):
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and not _REGEX_META.search(value)
+        and "\n" not in value
+        and "\r" not in value
+    )
 
 
 def validate_kubescape_exceptions(entries):
@@ -467,21 +722,8 @@ def validate_kubescape_exceptions(entries):
         actions = entry.get("actions")
         if not isinstance(actions, list) or "disable" not in actions:
             problems.append(f"{name}: actions must include disable")
-        resources = entry.get("resources")
-        if not isinstance(resources, list) or not resources:
-            problems.append(f"{name}: resources must be a non-empty list")
-        else:
-            for r in resources:
-                attrs = r.get("attributes") if isinstance(r, dict) else None
-                if not isinstance(attrs, dict) or not attrs:
-                    problems.append(f"{name}: every resource needs an attributes object")
-                    continue
-                for key in ("kind", "name"):
-                    if not isinstance(attrs.get(key), str) or not attrs[key].strip():
-                        problems.append(f"{name}: every resource needs a non-empty {key}")
-                if "namespace" not in attrs or not isinstance(attrs.get("namespace"), str):
-                    problems.append(f"{name}: every resource needs a namespace selector (use \"\" for rendered objects)")
         policies = entry.get("posturePolicies")
+        control_ids = set()
         if not isinstance(policies, list) or not policies:
             problems.append(f"{name}: posturePolicies must be a non-empty list")
         else:
@@ -494,11 +736,46 @@ def validate_kubescape_exceptions(entries):
                 if isinstance(control_id, str) and control_id:
                     if not re.fullmatch(r"[cC]-[0-9]+", control_id):
                         problems.append(f"{name}: controlID must be one specific control such as C-0012")
+                    else:
+                        control_ids.add(control_id.upper())
                 elif isinstance(control_name, str) and control_name:
                     if re.search(r"[.*+?^${}()|[\]\\]", control_name):
                         problems.append(f"{name}: controlName must be one specific control")
                 else:
                     problems.append(f"{name}: every posturePolicy needs controlID or controlName")
+        is_rbac = bool(control_ids & RBAC_CONTROL_IDS)
+        is_credentials = CREDENTIALS_CONTROL_ID in control_ids
+        resources = entry.get("resources")
+        if not isinstance(resources, list) or not resources:
+            problems.append(f"{name}: resources must be a non-empty list")
+        else:
+            for r in resources:
+                attrs = r.get("attributes") if isinstance(r, dict) else None
+                if not isinstance(attrs, dict) or not attrs:
+                    problems.append(f"{name}: every resource needs an attributes object")
+                    continue
+                for key in ("kind", "name"):
+                    if not _literal(attrs.get(key)):
+                        problems.append(f"{name}: every resource needs a literal {key}")
+                if "namespace" not in attrs or not isinstance(attrs.get("namespace"), str):
+                    problems.append(f"{name}: every resource needs a namespace selector (use \"\" for rendered objects)")
+                elif attrs.get("namespace") and not _literal(attrs.get("namespace")):
+                    problems.append(f"{name}: namespace must be a literal value")
+                has_binding = "binding" in attrs
+                has_role = "role" in attrs
+                if is_rbac or has_binding or has_role:
+                    if not _literal(attrs.get("binding")):
+                        problems.append(f"{name}: RBAC exceptions need a literal binding name")
+                    if not _literal(attrs.get("role")):
+                        problems.append(f"{name}: RBAC exceptions need a literal role name")
+                if is_credentials:
+                    paths = attrs.get("paths")
+                    if not isinstance(paths, list) or not paths:
+                        problems.append(f"{name}: C-0012 exceptions need the flagged paths list")
+                    else:
+                        for path in paths:
+                            if not isinstance(path, str) or not re.fullmatch(r"(?:env|data)\[[^\]]+\]", path):
+                                problems.append(f"{name}: flagged path must look like env[NAME] or data[KEY] (got {path!r})")
         reason = entry.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             problems.append(f"{name}: reason is required")
@@ -509,19 +786,29 @@ def validate_kubescape_exceptions(entries):
 
 def _resource_matches(designator, resource):
     attributes = designator.get("attributes") or {}
-    if not attributes:
+    if not isinstance(attributes, dict) or not attributes:
         return False
-    for key, pattern in attributes.items():
-        if key == "kind":
-            actual = resource.get("kind", "")
-        elif key == "name":
-            actual = resource.get("name", "")
-        elif key == "namespace":
-            actual = resource.get("namespace", "")
-        else:
-            actual = (resource.get("labels") or {}).get(key, "")
-        if not _regex_fullmatch(pattern, actual):
+    known = {"kind", "name", "namespace", "binding", "role", "paths"}
+    for key in ("kind", "name", "namespace", "binding", "role"):
+        if key in attributes:
+            if str(attributes[key]) != str(resource.get(key, "")):
+                return False
+    if resource.get("binding") or resource.get("role"):
+        if "binding" not in attributes or "role" not in attributes:
             return False
+    for key, value in attributes.items():
+        if key in known:
+            continue
+        actual = (resource.get("labels") or {}).get(key, "")
+        if str(value) != str(actual):
+            return False
+    failure_paths = resource.get("paths") or []
+    if "paths" in attributes:
+        listed = attributes.get("paths")
+        if not isinstance(listed, list) or not failure_paths or not set(failure_paths) <= set(listed):
+            return False
+    elif failure_paths:
+        return False
     return True
 
 
@@ -529,11 +816,11 @@ def _policy_matches_framework(policy, failure, framework):
     control_id = policy.get("controlID")
     control_name = policy.get("controlName")
     framework_name = policy.get("frameworkName")
-    if control_id and not _regex_fullmatch(control_id, failure.get("controlID", "")):
+    if control_id and str(control_id) != str(failure.get("controlID", "")):
         return False
-    if control_name and not _regex_fullmatch(control_name, failure.get("controlName", "")):
+    if control_name and str(control_name) != str(failure.get("controlName", "")):
         return False
-    if framework_name and not _regex_fullmatch(framework_name, framework):
+    if framework_name and str(framework_name) != str(framework):
         return False
     return True
 
@@ -545,6 +832,9 @@ def kubescape_exception_matches(exception, failure, framework):
         "name": failure.get("name", ""),
         "namespace": failure.get("namespace", ""),
         "labels": failure.get("labels") or {},
+        "binding": failure.get("binding", ""),
+        "role": failure.get("role", ""),
+        "paths": failure.get("paths") or [],
     }
     if not any(isinstance(r, dict) and _resource_matches(r, resource) for r in resources):
         return False
@@ -572,26 +862,111 @@ def kubescape_framework_coverage(exceptions, failure):
     return missing, matched
 
 
+def _resource_info(obj):
+    obj = obj if isinstance(obj, dict) else {}
+    meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
+    kind = obj.get("kind") or meta.get("kind") or ""
+    name = meta.get("name") or obj.get("name") or ""
+    namespace = meta.get("namespace") or obj.get("namespace") or ""
+    labels = meta.get("labels") or obj.get("labels") or {}
+    if not isinstance(labels, dict):
+        labels = {}
+    return {
+        "kind": str(kind),
+        "name": str(name),
+        "namespace": str(namespace),
+        "labels": labels,
+    }
+
+
+def _related_binding_role(obj, resource_id):
+    binding = ""
+    role = ""
+    related = obj.get("relatedObjects") if isinstance(obj, dict) else None
+    if isinstance(related, list):
+        for item in related:
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("kind") or ""
+            meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+            name = meta.get("name") or item.get("name") or ""
+            if kind in ("RoleBinding", "ClusterRoleBinding") and name:
+                binding = str(name)
+            elif kind in ("Role", "ClusterRole") and name:
+                role = str(name)
+    if (not binding or not role) and isinstance(resource_id, str):
+        match = re.search(r"(?:^|/)(ClusterRoleBinding|RoleBinding)/([^/]+)", resource_id)
+        if match and not binding:
+            binding = match.group(2)
+        match = re.search(r"(?:^|/)(ClusterRole|Role)/([^/]+)", resource_id)
+        if match and not role:
+            role = match.group(2)
+    return binding, role
+
+
+def _credential_paths(control, failed_rules):
+    """Flagged env names or data keys of a C-0012 failed control."""
+    evidence = []
+    for source in [control] + list(failed_rules or []) + list(control.get("rules") or []):
+        if isinstance(source, dict) and isinstance(source.get("evidence"), list):
+            evidence.extend(e for e in source["evidence"] if isinstance(e, dict))
+    paths = set()
+    for rule in failed_rules or []:
+        for path_item in rule.get("paths") or []:
+            if not isinstance(path_item, dict):
+                continue
+            delete_path = path_item.get("deletePath") or ""
+            if not isinstance(delete_path, str) or not delete_path:
+                continue
+            if delete_path.endswith(".name") and ".env[" in delete_path:
+                name = None
+                for item in evidence:
+                    if item.get("path") == delete_path and item.get("value"):
+                        name = item["value"]
+                        break
+                    if isinstance(item.get("value"), str) and item.get("path") == delete_path:
+                        name = item.get("value")
+                        break
+                if name:
+                    paths.add(f"env[{name}]")
+                else:
+                    match = re.search(r"\.env\[(\d+)\]\.name$", delete_path)
+                    if match:
+                        paths.add(f"env[{match.group(1)}]")
+            elif delete_path.startswith("data[") and delete_path.endswith("]"):
+                paths.add(delete_path)
+            else:
+                match = re.search(r"data\[([^\]]+)\]", delete_path)
+                if match:
+                    paths.add(f"data[{match.group(1)}]")
+    return sorted(paths)
+
+
+def _control_status(control):
+    status = control.get("status")
+    if isinstance(status, dict):
+        status = status.get("status")
+    return status
+
+
+def _rule_status(rule):
+    status = rule.get("status")
+    if isinstance(status, dict):
+        status = status.get("status")
+    return status
+
+
 def kubescape_report(doc):
     """Return the failed (control, resource) findings of a Kubescape JSON report."""
     resources = {}
     for entry in doc.get("resources") or []:
+        if not isinstance(entry, dict):
+            continue
         obj = entry.get("object") or {}
-        if isinstance(obj.get("metadata"), dict):
-            meta = obj["metadata"]
-            info = {
-                "kind": obj.get("kind") or "",
-                "name": meta.get("name") or "",
-                "namespace": meta.get("namespace") or "",
-                "labels": meta.get("labels") or {},
-            }
-        else:
-            info = {
-                "kind": obj.get("kind") or "",
-                "name": obj.get("name") or "",
-                "namespace": obj.get("namespace") or "",
-                "labels": obj.get("labels") or {},
-            }
+        info = _resource_info(obj)
+        binding, role = _related_binding_role(obj, entry.get("resourceID"))
+        info["binding"] = binding
+        info["role"] = role
         resources[entry.get("resourceID")] = info
     framework_controls = {}
     summary = doc.get("summaryDetails") or {}
@@ -602,37 +977,53 @@ def kubescape_report(doc):
     failures = []
     for result in doc.get("results") or []:
         resource_id = result.get("resourceID") or ""
-        info = resources.get(resource_id) or {"kind": "", "name": "", "namespace": "", "labels": {}}
+        info = resources.get(resource_id) or {
+            "kind": "",
+            "name": "",
+            "namespace": "",
+            "labels": {},
+            "binding": "",
+            "role": "",
+        }
         for control in result.get("controls") or []:
-            status = control.get("status")
-            if isinstance(status, dict):
-                status = status.get("status")
-            if status != "failed":
+            if _control_status(control) != "failed":
                 continue
             control_id = control.get("controlID") or ""
-            rules = [
-                r.get("name") or ""
-                for r in control.get("rules") or []
-                if (r.get("status") if not isinstance(r.get("status"), dict) else r["status"].get("status")) == "failed"
+            failed_rules = [
+                r for r in control.get("rules") or [] if isinstance(r, dict) and _rule_status(r) == "failed"
             ]
+            rules = [r.get("name") or "" for r in failed_rules]
             failures.append(
                 {
                     "controlID": control_id,
                     "controlName": control.get("name") or "",
                     "severity": control.get("severity") or "",
                     "rules": rules,
+                    "paths": _credential_paths(control, failed_rules),
                     "resourceID": resource_id,
                     "kind": info["kind"],
                     "name": info["name"],
                     "namespace": info["namespace"],
                     "labels": info["labels"],
+                    "binding": info.get("binding", ""),
+                    "role": info.get("role", ""),
                     "frameworks": sorted(framework_controls.get(control_id, set())),
                 }
             )
     return failures
 
 
-def validate_kubescape_report(doc):
+def kubescape_report_resource_keys(doc):
+    keys = set()
+    for entry in doc.get("resources") or []:
+        if not isinstance(entry, dict):
+            continue
+        info = _resource_info(entry.get("object") or {})
+        keys.add((info["kind"], info["name"], info["namespace"]))
+    return keys
+
+
+def validate_kubescape_report(doc, expected_resources=None):
     problems = []
     if not isinstance(doc, dict):
         return ["not a JSON object"]
@@ -640,27 +1031,130 @@ def validate_kubescape_report(doc):
     if not isinstance(summary, dict):
         return ["summaryDetails must be an object"]
     frameworks = summary.get("frameworks")
+    framework_controls = {}
     if not isinstance(frameworks, list):
         problems.append("summaryDetails.frameworks must be a list")
     else:
         names = {}
         for fw in frameworks:
             if not isinstance(fw, dict):
+                problems.append("framework entry must be an object")
                 continue
             name = fw.get("name")
-            if isinstance(name, str):
-                names[name] = fw
-                if not isinstance(fw.get("controls"), dict):
-                    problems.append(f"framework {name}: controls must be an object")
-                if "score" not in fw or "complianceScore" not in fw:
-                    problems.append(f"framework {name}: score and complianceScore are required")
+            if not isinstance(name, str) or not name:
+                problems.append("framework name is required")
+                continue
+            if name in names:
+                problems.append(f"framework {name} appears twice")
+            names[name] = fw
+            controls = fw.get("controls")
+            if not isinstance(controls, dict):
+                problems.append(f"framework {name}: controls must be an object")
+            elif not controls:
+                problems.append(f"framework {name}: controls must not be empty")
+            else:
+                framework_controls[name] = set(controls.keys())
+            if "score" not in fw or "complianceScore" not in fw:
+                problems.append(f"framework {name}: score and complianceScore are required")
         for required in ("NSA", "MITRE"):
             if required not in names:
                 problems.append(f"framework {required} is missing")
-    if not isinstance(doc.get("results"), list):
-        problems.append("results must be a list")
-    if not isinstance(doc.get("resources"), list):
+
+    resources = doc.get("resources")
+    resource_ids = set()
+    resource_keys = set()
+    if not isinstance(resources, list):
         problems.append("resources must be a list")
+    elif not resources:
+        problems.append("resources must not be empty")
+    else:
+        for index, entry in enumerate(resources):
+            if not isinstance(entry, dict):
+                problems.append(f"resources[{index}] is not an object")
+                continue
+            rid = entry.get("resourceID")
+            if not isinstance(rid, str) or not rid:
+                problems.append(f"resources[{index}].resourceID is missing")
+                continue
+            if rid in resource_ids:
+                problems.append(f"resources contains duplicate resourceID {rid}")
+            resource_ids.add(rid)
+            obj = entry.get("object")
+            if not isinstance(obj, dict):
+                problems.append(f"resources[{index}].object is not an object")
+                continue
+            info = _resource_info(obj)
+            if not info["kind"] or not info["name"]:
+                problems.append(f"resources[{index}].object needs kind and name")
+            resource_keys.add((info["kind"], info["name"], info["namespace"]))
+
+    results = doc.get("results")
+    if not isinstance(results, list):
+        problems.append("results must be a list")
+    elif not results:
+        problems.append("results must not be empty")
+    else:
+        all_framework_controls = set().union(*framework_controls.values()) if framework_controls else set()
+        for index, result in enumerate(results):
+            if not isinstance(result, dict):
+                problems.append(f"results[{index}] is not an object")
+                continue
+            rid = result.get("resourceID")
+            if not isinstance(rid, str) or rid not in resource_ids:
+                problems.append(f"results[{index}].resourceID is not in resources")
+            controls = result.get("controls")
+            if not isinstance(controls, list) or not controls:
+                problems.append(f"results[{index}].controls must be a non-empty list")
+                continue
+            for control in controls:
+                if not isinstance(control, dict):
+                    problems.append(f"results[{index}] has a control that is not an object")
+                    continue
+                control_id = control.get("controlID")
+                if not isinstance(control_id, str) or not control_id:
+                    problems.append(f"results[{index}] has a control without controlID")
+                    continue
+                status = _control_status(control)
+                if status not in _VALID_CONTROL_STATUSES:
+                    problems.append(f"results[{index}] control {control_id} has malformed status {status!r}")
+                    continue
+                rules = control.get("rules")
+                if not isinstance(rules, list):
+                    problems.append(f"results[{index}] control {control_id}: rules must be a list")
+                    continue
+                for rule in rules:
+                    if not isinstance(rule, dict) or not isinstance(rule.get("name"), str) or not rule.get("name"):
+                        problems.append(f"results[{index}] control {control_id} has a malformed rule")
+                        continue
+                    if _rule_status(rule) not in _VALID_CONTROL_STATUSES:
+                        problems.append(f"results[{index}] control {control_id} has a rule with malformed status")
+                failed_rules = [
+                    r for r in rules if isinstance(r, dict) and _rule_status(r) == "failed"
+                ]
+                if status == "failed":
+                    if not failed_rules:
+                        problems.append(f"results[{index}] control {control_id}: failed control has no failed rule")
+                    if all_framework_controls and control_id not in all_framework_controls:
+                        problems.append(f"results[{index}] control {control_id}: failed control is not in any framework")
+
+    if expected_resources is not None:
+        if not isinstance(expected_resources, list):
+            problems.append("expected resources must be a list")
+        else:
+            expected_keys = set()
+            for index, item in enumerate(expected_resources):
+                if not isinstance(item, dict):
+                    problems.append(f"expected resource[{index}] is not an object")
+                    continue
+                kind = item.get("kind")
+                name = item.get("name")
+                namespace = item.get("namespace", "")
+                if not isinstance(kind, str) or not kind or not isinstance(name, str) or not name:
+                    problems.append(f"expected resource[{index}] needs kind and name")
+                    continue
+                expected_keys.add((kind, name, str(namespace or "")))
+            for key in sorted(expected_keys - resource_keys):
+                problems.append(f"report does not cover rendered resource {key[0]}/{key[1]}/{key[2]}")
     return problems
 
 

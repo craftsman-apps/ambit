@@ -35,6 +35,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 kubectl get pods -A -o json > "$tmp/pods.json" || { echo "FAIL pod-security: cannot list pods" >&2; exit 1; }
+kubectl get namespaces -o json > "$tmp/namespaces.json" || { echo "FAIL pod-security: cannot list namespaces" >&2; exit 1; }
 
 if [ ${#namespaces[@]} -eq 0 ]; then
   python3 "$root/.github/scripts/pod-security-parse.py" discover "$tmp/pods.json" "$tmp/namespaces.txt"
@@ -54,7 +55,7 @@ while IFS= read -r ns; do
 done < "$tmp/namespaces.txt"
 
 python3 "$root/.github/scripts/pod-security-parse.py" parse \
-  "$tmp/pods.json" "$tmp/namespaces.txt" "$tmp" "$tmp/raw.json"
+  "$tmp/pods.json" "$tmp/namespaces.txt" "$tmp" "$tmp/raw.json" "$tmp/namespaces.json"
 
 status=0
 if ! python3 "$root/.github/scripts/pod-security-gate.py" \

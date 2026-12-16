@@ -20,8 +20,9 @@ check "PR 146 (Go and a step script)" "$ALL" CHANGELOG.md internal/controller/ac
   internal/controller/activation_envtest_test.go test/stepkeys.sh
 check "PR 144 (Go test only)" "$ALL" CHANGELOG.md internal/console/leader_test.go
 check "go.mod" "$ALL" go.mod go.sum
-check "web only" "build cli_kind quickstart e2e" web/src/pages/Models.tsx web/package.json
-check "web file a CLI test reads" "build cli_unit cli_kind quickstart e2e" web/src/lib/tool-setup.ts
+check "web only" "build scan cli_kind quickstart e2e" web/src/pages/Models.tsx web/package.json
+check "web lockfile only" "build scan cli_kind quickstart e2e" web/package-lock.json
+check "web file a CLI test reads" "build scan cli_unit cli_kind quickstart e2e" web/src/lib/tool-setup.ts
 check "chart" "build scan cli_unit cli_kind quickstart e2e" charts/ambit/values.yaml charts/ambit/templates/console.yaml
 check "Dockerfile" "build scan cli_kind quickstart e2e" Dockerfile
 check "scan values" "scan" test/scan/values-all.yaml
@@ -31,6 +32,10 @@ check "Pod Security exceptions" "build scan e2e" security/pod-security-exception
 check "scan workflow" "scan" .github/workflows/scan.yml
 check "scan gate script" "scan" .github/scripts/vex-gate.py
 check "chart images script" "build scan" .github/scripts/chart-images.sh
+check "scan target loop" "scan" .github/scripts/scan-targets.sh
+check "Kubescape scan loop" "scan" .github/scripts/kubescape-scan.sh
+check "scan target loop test" "scan" .github/scripts/scan-targets_test.sh
+check "image digest test" "" .github/scripts/image-digest_test.py
 check "Pod Security script" "build scan e2e" .github/scripts/pod-security.sh
 check "release workflow test" "" .github/scripts/release-workflow_test.py
 check "e2e step script" "build e2e" test/step5.sh test/keycloak/values-sso.yaml

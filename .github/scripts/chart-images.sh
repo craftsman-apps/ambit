@@ -22,6 +22,14 @@ root=$PWD
 
 die() { echo "chart-images: $*" >&2; exit 1; }
 
+require_digests=0
+case "${CHART_RELEASE:-}" in true|1|yes) require_digests=1 ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --require-digests) require_digests=1; shift ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
 console_image=${CONSOLE_IMAGE:-}
 [ -n "$console_image" ] || die "CONSOLE_IMAGE is required (repo@sha256:<64 hex>)"
 case "$console_image" in
@@ -40,7 +48,7 @@ console_ref="$console_repo@$console_digest"
 if python3 -c 'import yaml' >/dev/null 2>&1; then
   yaml_python=(python3)
 elif command -v uv >/dev/null 2>&1; then
-  yaml_python=(uv run --no-project --with pyyaml python)
+  yaml_python=(uv run --no-project --with pyyaml==6.0.3 python)
 else
   die "PyYAML is required (python3 with yaml or uv)"
 fi
@@ -102,6 +110,9 @@ normalize_ref() {
     repo=${ref%:*}
     [ "$repo" != "$ref" ] || die "image has no tag or digest: $ref"
     [ -n "${ref##*:}" ] || die "image has an empty tag: $ref"
+    if [ "$require_digests" = 1 ]; then
+      die "release mode requires every chart image to be pinned by digest; found tag-only image: $ref"
+    fi
     digest=$(resolve_digest "$ref")
     printf '%s@%s\n' "$repo" "$digest"
   fi

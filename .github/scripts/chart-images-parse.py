@@ -1,17 +1,33 @@
 #!/usr/bin/env python3
-"""Parse rendered Helm manifests structurally (PyYAML) for chart-images.sh.
+"""Parse rendered Helm manifests structurally (PyYAML) for chart-images.sh and the scan workflow.
 
-  chart-images-parse.py images FILE    every image: value anywhere in the manifests
-  chart-images-parse.py runtime FILE   runtime images from container env (agentgateway, ToolHive)
-  chart-images-parse.py console FILE   the image of the Deployment named ambit-console
+  chart-images-parse.py images FILE      every image: value anywhere in the manifests
+  chart-images-parse.py runtime FILE     runtime images from the controller/operator containers
+  chart-images-parse.py console FILE     the image of the Deployment named ambit-console
+  chart-images-parse.py resources FILE   JSON list of resources Kubescape reports on
 """
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 
 import yaml
+
+# The resource kinds Kubescape includes in its report resources list.
+KUBESCAPE_RESOURCE_KINDS = {
+    "Deployment",
+    "StatefulSet",
+    "DaemonSet",
+    "Job",
+    "CronJob",
+    "Pod",
+    "ServiceAccount",
+    "ConfigMap",
+    "NetworkPolicy",
+    "Namespace",
+}
 
 
 def load_documents(path):
@@ -41,36 +57,118 @@ def collect_images(docs):
     return out
 
 
-def collect_env(docs):
+def _container_env(container):
     env = {}
-
-    def walk(node):
-        if isinstance(node, dict):
-            entries = node.get("env")
-            if isinstance(entries, list):
-                for entry in entries:
-                    if isinstance(entry, dict) and isinstance(entry.get("name"), str) and "value" in entry and isinstance(entry.get("value"), str):
-                        env[entry["name"]] = entry["value"]
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-
-    for doc in docs:
-        walk(doc)
+    entries = container.get("env")
+    if isinstance(entries, list):
+        for entry in entries:
+            if (
+                isinstance(entry, dict)
+                and isinstance(entry.get("name"), str)
+                and "value" in entry
+                and isinstance(entry.get("value"), str)
+            ):
+                env[entry["name"]] = entry["value"]
     return env
 
 
-def repo_tag(ref):
-    repo, _, digest = ref.partition("@")
-    if digest:
-        return repo, None
-    last = repo.rsplit("/", 1)[-1]
+def deployments_with_containers(docs):
+    """Yield {name, labels, containers: {container_name: {image, env}}} for each Deployment."""
+    for doc in docs:
+        if not isinstance(doc, dict) or doc.get("kind") != "Deployment":
+            continue
+        meta = doc.get("metadata") or {}
+        labels = meta.get("labels") or {}
+        if not isinstance(labels, dict):
+            labels = {}
+        spec = doc.get("spec") or {}
+        pod_spec = ((spec.get("template") or {}).get("spec")) or {}
+        containers = {}
+        for container in pod_spec.get("containers") or []:
+            if not isinstance(container, dict) or not isinstance(container.get("name"), str):
+                continue
+            image = container.get("image")
+            containers[container["name"]] = {
+                "image": image.strip() if isinstance(image, str) else "",
+                "env": _container_env(container),
+            }
+        yield {
+            "name": meta.get("name") or "",
+            "labels": labels,
+            "containers": containers,
+        }
+
+
+def _find_container(deployments, label_name, container_name):
+    candidates = []
+    for deployment in deployments:
+        if deployment["labels"].get("app.kubernetes.io/name") == label_name:
+            container = deployment["containers"].get(container_name)
+            if container is not None:
+                candidates.append(container)
+    if len(candidates) != 1:
+        return None
+    return candidates[0]
+
+
+def _ref_parts(ref):
+    """Return (repository without tag, tag or None) for an image reference, digest allowed."""
+    repo_part, _, _digest = ref.partition("@")
+    last = repo_part.rsplit("/", 1)[-1]
     if ":" in last:
-        repo, tag = repo.rsplit(":", 1)
+        repo, tag = repo_part.rsplit(":", 1)
         return repo, tag
-    return repo, None
+    return repo_part, None
+
+
+def _tag_without_digest(tag):
+    if not tag:
+        return ""
+    return tag.split("@", 1)[0]
+
+
+def runtime_refs(docs, images):
+    deployments = list(deployments_with_containers(docs))
+    runtime = []
+
+    controller = _find_container(deployments, "agentgateway", "controller")
+    if controller is not None:
+        env = controller["env"]
+        if env.get("AGW_PROXY_IMAGE_REPOSITORY"):
+            registry = env.get("AGW_PROXY_IMAGE_REGISTRY", "")
+            repository = env["AGW_PROXY_IMAGE_REPOSITORY"]
+            tag = env.get("AGW_PROXY_IMAGE_TAG", "")
+            if not registry:
+                controller_repo, _ = _ref_parts(controller["image"])
+                first = controller_repo.split("/", 1)[0]
+                if "/" in controller_repo and ("." in first or ":" in first):
+                    registry = first
+            if not tag:
+                controller_repo, controller_tag = _ref_parts(controller["image"])
+                if controller_tag:
+                    tag = _tag_without_digest(controller_tag)
+                else:
+                    for ref in images:
+                        repo, ref_tag = _ref_parts(ref)
+                        if repo == controller_repo and ref_tag:
+                            tag = _tag_without_digest(ref_tag)
+                            break
+            if not tag:
+                print("chart-images-parse: cannot determine the agentgateway data plane tag", file=sys.stderr)
+                return None
+            runtime.append((registry + "/" if registry else "") + repository + ":" + tag)
+
+    operator = _find_container(deployments, "toolhive-operator", "manager")
+    env = operator["env"] if operator is not None else {}
+    for key in ("TOOLHIVE_RUNNER_IMAGE", "VMCP_IMAGE", "TOOLHIVE_REGISTRY_API_IMAGE"):
+        if env.get(key):
+            runtime.append(env[key])
+
+    for ref in runtime:
+        if not re.match(r"^\S+$", ref):
+            print(f"chart-images-parse: invalid runtime image reference {ref!r}", file=sys.stderr)
+            return None
+    return runtime
 
 
 def console_image(docs):
@@ -85,8 +183,28 @@ def console_image(docs):
     return None
 
 
+def resources(docs):
+    out = []
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        kind = doc.get("kind")
+        if kind not in KUBESCAPE_RESOURCE_KINDS:
+            continue
+        meta = doc.get("metadata") or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        name = meta.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        namespace = meta.get("namespace") or ""
+        out.append({"kind": kind, "name": name, "namespace": str(namespace)})
+    return sorted(out, key=lambda x: (x["kind"], x["namespace"], x["name"]))
+
+
 def main(argv):
-    if len(argv) != 3 or argv[1] not in ("images", "runtime", "console"):
+    modes = ("images", "runtime", "console", "resources")
+    if len(argv) != 3 or argv[1] not in modes:
         print(__doc__, file=sys.stderr)
         return 2
     mode, path = argv[1], argv[2]
@@ -107,31 +225,13 @@ def main(argv):
             return 1
         print(ref)
         return 0
-
-    env = collect_env(docs)
-    runtime = []
-    if env.get("AGW_PROXY_IMAGE_REPOSITORY"):
-        registry = env.get("AGW_PROXY_IMAGE_REGISTRY", "")
-        repository = env["AGW_PROXY_IMAGE_REPOSITORY"]
-        tag = env.get("AGW_PROXY_IMAGE_TAG", "")
-        controller = next((r for r in images if repo_tag(r)[0].rsplit("/", 1)[-1] == "controller"), "")
-        if not registry:
-            first = controller.split("/", 1)[0]
-            if "/" in controller and ("." in first or ":" in first):
-                registry = first
-        if not tag and controller:
-            tag = repo_tag(controller)[1] or ""
-        if not tag:
-            print("chart-images-parse: cannot determine the agentgateway data plane tag", file=sys.stderr)
-            return 1
-        runtime.append((registry + "/" if registry else "") + repository + ":" + tag)
-    for key in ("TOOLHIVE_RUNNER_IMAGE", "VMCP_IMAGE", "TOOLHIVE_REGISTRY_API_IMAGE"):
-        if env.get(key):
-            runtime.append(env[key])
+    if mode == "resources":
+        print(json.dumps(resources(docs), indent=2, sort_keys=True))
+        return 0
+    runtime = runtime_refs(docs, images)
+    if runtime is None:
+        return 1
     for ref in runtime:
-        if not re.match(r"^\S+$", ref):
-            print(f"chart-images-parse: invalid runtime image reference {ref!r}", file=sys.stderr)
-            return 1
         print(ref)
     return 0
 

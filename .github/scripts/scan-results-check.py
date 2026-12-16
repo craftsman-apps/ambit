@@ -2,8 +2,9 @@
 """Validate that a scan-results directory is complete and every report is usable.
 
 Checks the schema and scan identity of each report, and that there is exactly one Trivy and
-one Grype report for every image and platform target, both Kubescape renders with NSA and
-MITRE, and a valid govulncheck stream. Empty or malformed reports fail.
+one Grype report for every image and platform target (scanned by the verified child manifest
+digest), both Kubescape renders cover every expected rendered resource and have NSA and MITRE,
+and a valid govulncheck stream is present. Empty or malformed reports fail.
 
 Usage: scan-results-check.py --results-dir scan-results --targets-file scan-results/targets.txt \
          --images-file scan-results/images.txt
@@ -43,32 +44,32 @@ def main(argv=None):
         if not images:
             errors.append(f"{args.images_file}: no images")
 
-    targets = set()
+    targets = []
     if not os.path.exists(args.targets_file):
         errors.append(f"{args.targets_file}: missing")
     else:
-        for line in open(args.targets_file, encoding="utf-8"):
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split("\t")
-            if len(parts) != 2:
-                errors.append(f"{args.targets_file}: expected image<TAB>platform, got {line!r}")
-                continue
-            image, platform = parts
-            if not scanlib.IMAGE_REF_RE.fullmatch(image):
-                errors.append(f"{args.targets_file}: invalid image reference {image!r}")
-            if platform not in ("linux/amd64", "linux/arm64"):
-                errors.append(f"{args.targets_file}: unsupported platform {platform!r}")
-            if images and image not in images:
-                errors.append(f"{args.targets_file}: target image not in images.txt: {image}")
-            targets.add((image, platform))
+        try:
+            targets = scanlib.load_scan_targets(args.targets_file)
+        except Exception as err:  # noqa: BLE001
+            errors.append(f"{args.targets_file}: {err}")
         if not targets:
             errors.append(f"{args.targets_file}: no targets")
-    for image in images:
-        if not any(t[0] == image for t in targets) and os.path.exists(args.targets_file):
-            errors.append(f"image has no scan target platform: {image}")
+        for target in targets:
+            if images and target["image"] not in images:
+                errors.append(f"{args.targets_file}: target image not in images.txt: {target['image']}")
+        image_set = set(images)
+        for image in image_set:
+            if not any(t["image"] == image for t in targets) and os.path.exists(args.targets_file):
+                errors.append(f"image has no scan target platform: {image}")
+        target_keys = [(t["child_ref"], t["platform"]) for t in targets]
+        if len(set(target_keys)) != len(target_keys):
+            errors.append(f"{args.targets_file}: duplicate image/platform target")
+        # The same parent image/platform may not appear twice with different child digests.
+        parent_keys = [(t["image"], t["platform"]) for t in targets]
+        if len(set(parent_keys)) != len(parent_keys):
+            errors.append(f"{args.targets_file}: duplicate image/platform target")
 
+    target_keys = {(t["child_ref"], t["platform"]) for t in targets}
     dir_path = args.results_dir
 
     gov = os.path.join(dir_path, "govulncheck.json")
@@ -96,12 +97,15 @@ def main(argv=None):
                 errors.append(f"{path}: invalid {kind} report: {'; '.join(problems)}")
                 continue
             key = identity(doc)
+            if not isinstance(key, tuple) or len(key) != 2 or not all(isinstance(x, str) for x in key):
+                errors.append(f"{path}: cannot determine image/platform identity")
+                continue
             if key in seen:
                 errors.append(f"{path}: duplicate {kind} report for {key} (also {seen[key]})")
             seen[key] = path
-        if targets and set(seen) != targets:
-            missing = sorted(targets - set(seen))
-            extra = sorted(set(seen) - targets)
+        if targets:
+            missing = sorted(target_keys - set(seen))
+            extra = sorted(set(seen) - target_keys)
             if missing:
                 errors.append(f"{subdir}: missing {kind} reports for {missing}")
             if extra:
@@ -110,14 +114,19 @@ def main(argv=None):
     check_reports(
         "trivy",
         scanlib.validate_trivy_report,
-        lambda d: (d["Metadata"]["RepoDigests"][0], f"{d['Metadata']['ImageConfig']['os']}/{d['Metadata']['ImageConfig']['architecture']}"),
+        lambda d: (
+            d["Metadata"]["RepoDigests"][0],
+            f"{d['Metadata']['ImageConfig']['os']}/{d['Metadata']['ImageConfig']['architecture']}",
+        ),
         "Trivy",
     )
     check_reports(
         "grype",
         scanlib.validate_grype_report,
         lambda d: (
-            d["source"]["target"].get("userInput") or d["source"]["target"]["repoDigests"][0],
+            d["source"]["target"].get("userInput")
+            if scanlib.IMAGE_REF_RE.fullmatch(str(d["source"]["target"].get("userInput") or ""))
+            else (d["source"]["target"].get("repoDigests") or [""])[0],
             f"{d['source']['target']['os']}/{d['source']['target']['architecture']}",
         ),
         "Grype",
@@ -125,6 +134,15 @@ def main(argv=None):
 
     for render in ("default", "all"):
         path = os.path.join(dir_path, f"kubescape-{render}.json")
+        expected_path = os.path.join(dir_path, f"kubescape-expected-{render}.json")
+        expected = None
+        if not os.path.exists(expected_path):
+            errors.append(f"{expected_path}: missing")
+        else:
+            try:
+                expected = scanlib.load_json(expected_path)
+            except Exception as err:  # noqa: BLE001
+                errors.append(f"{expected_path}: cannot read JSON: {err}")
         if not os.path.exists(path):
             errors.append(f"{path}: missing")
             continue
@@ -133,7 +151,7 @@ def main(argv=None):
         except Exception as err:  # noqa: BLE001
             errors.append(f"{path}: cannot read JSON: {err}")
             continue
-        problems = scanlib.validate_kubescape_report(doc)
+        problems = scanlib.validate_kubescape_report(doc, expected_resources=expected)
         if problems:
             errors.append(f"{path}: invalid Kubescape report: {'; '.join(problems)}")
 

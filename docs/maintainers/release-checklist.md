@@ -42,10 +42,16 @@ deploys nothing.
    release tag, chart push or GitHub release: govulncheck, Trivy with `security/ambit.openvex.json`
    (Grype as a second opinion) on both platforms, Kubescape with `security/kubescape-exceptions.json`,
    and the released chart's images. A failed scan fails the release and stops `publish`, CLI
-   upload/latest promotion, `cli-channels` and `cli-windows`. Before pushing the tag, check that every
-   Critical or High finding of the images or a failed Kubescape control has a reviewed statement or
-   exception in `security/` (no `under_investigation` statement: it fails a release). The JSON results
-   and `scan-summary.json` are in the run's `scan-results` artifact for the release report. The release
+   upload/latest promotion, `cli-channels` and `cli-windows`. The staged image is pushed under a
+   `scan-<run>-<attempt>` tag that is not a release; only `publish`, after the scan passes, creates the
+   version tag. Before pushing the tag, check that every Critical or High finding of the images or a
+   failed Kubescape control has a reviewed statement or exception in `security/` (no
+   `under_investigation` statement: it fails a release). An `affected` finding with no upstream fix yet
+   needs an owner-approved entry in `security/release-exceptions.json` with the exact repository,
+   digest, architecture, tracking issue, reason, approval date and review-by date; the release PR adds
+   those entries after approval, and the file stays empty on `main` otherwise. The JSON results,
+   `releaseExceptions` and `scan-summary.json` are in the run's `scan-results` artifact for the release
+   report. The release
    run on a kind cluster (package AP8) also runs the Pod Security restricted check
    (`.github/scripts/pod-security.sh`) and its `pod-security.json` goes into `scan-results` before the
    summary is written; until then the summary records Pod Security as "not run".

@@ -1,40 +1,19 @@
 name: scan
 # Scans images and the rendered chart on every change that can alter them and on every release.
 #  - push to main: the main branch scan
-#  - pull_request: path-filtered (chart, image, Go modules, security/scan files, this workflow)
 #  - schedule: weekly
 #  - workflow_call: release.yml passes the released console image digest, chart archive version
 #    and release=true; ci.yml calls it on pull requests and merge groups with release=false (the
-#    scan builds this commit's console image and packages the chart).
+#    scan builds this commit's console image and packages the chart). ci.yml's changes.sh has the
+#    path filter for pull requests (charts, Dockerfile, Go modules, security, test/scan, the scan
+#    scripts and this workflow), so a pull request and the merge queue run the scan once, through
+#    CI, and merge-gate requires its result.
 # Collection runs first and each step continues on error; policy gates run after collection;
 # one final step fails on any failed/skipped collection or gate, missing report or summary error.
 # Results: artifact scan-results (one JSON file per tool and run/image/platform, plus scan-summary.json).
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - charts/**
-      - Dockerfile
-      - go.mod
-      - go.sum
-      - security/**
-      - test/scan/**
-      - .github/workflows/scan.yml
-      - .github/scripts/chart-images.sh
-      - .github/scripts/chart-images_test.sh
-      - .github/scripts/chart-images-parse.py
-      - .github/scripts/image-digest.py
-      - .github/scripts/scanlib.py
-      - .github/scripts/scan-summary.py
-      - .github/scripts/scan-results-check.py
-      - .github/scripts/scan-result.py
-      - .github/scripts/vex-gate.py
-      - .github/scripts/kubescape-gate.py
-      - .github/scripts/govulncheck-gate.py
-      - .github/scripts/pod-security.sh
-      - .github/scripts/pod-security-parse.py
-      - .github/scripts/pod-security-gate.py
   schedule:
     - cron: "17 3 * * 1"
   workflow_call:

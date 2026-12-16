@@ -116,6 +116,17 @@ def image_purl_from_reference(ref, arch=""):
     return parse_purl(purl)
 
 
+def canonical_repository(repository):
+    """Canonical VEX repository_url form for a repository written as images.txt writes it or with its registry."""
+    repo = str(repository or "").strip().lower()
+    if not repo:
+        return ""
+    purl = image_purl_from_reference(f"{repo}@sha256:{'0' * 64}")
+    if purl is not None:
+        return purl["qualifiers"].get("repository_url", repo)
+    return repo
+
+
 def image_purl_from_trivy(doc):
     """The root product PURL Trivy uses for an image report (pkg/purl parseOCI)."""
     metadata = doc.get("Metadata") or {}
@@ -387,7 +398,7 @@ def release_exception_matches(entry, vuln_id, product, today=None):
     entry_product = entry.get("product") or {}
     if not isinstance(entry_product, dict):
         return False
-    if str(entry_product.get("repository", "")).lower() != str(product.get("repository", "")).lower():
+    if canonical_repository(entry_product.get("repository")) != canonical_repository((product or {}).get("repository")):
         return False
     if entry_product.get("digest") != product.get("digest"):
         return False
@@ -416,7 +427,7 @@ def release_exception_for_statement(entries, stmt, product):
         if not isinstance(entry_vuln, str) or not vuln_matches(vuln_obj, entry_vuln):
             continue
         if (
-            str(entry_product.get("repository", "")).lower() == str((product or {}).get("repository", "")).lower()
+            canonical_repository(entry_product.get("repository")) == canonical_repository((product or {}).get("repository"))
             and entry_product.get("digest") == (product or {}).get("digest")
             and entry_product.get("arch") == (product or {}).get("arch")
         ):
@@ -455,7 +466,7 @@ def classify_vex_statement(stmt, release, release_exceptions=None, product=None,
                 if not vuln_matches(vuln_obj, entry_vuln):
                     continue
                 if (
-                    str(entry_product.get("repository", "")).lower() != str((product or {}).get("repository", "")).lower()
+                    canonical_repository(entry_product.get("repository")) != canonical_repository((product or {}).get("repository"))
                     or entry_product.get("digest") != (product or {}).get("digest")
                     or entry_product.get("arch") != (product or {}).get("arch")
                 ):
@@ -763,13 +774,11 @@ def validate_kubescape_exceptions(entries):
                     problems.append(f"{name}: namespace must be a literal value")
                 has_binding = "binding" in attrs
                 has_role = "role" in attrs
-                if is_rbac:
+                if is_rbac or has_binding or has_role:
                     if not _literal(attrs.get("binding")):
-                        problems.append(f"{name}: RBAC exceptions need a literal binding name")
+                        problems.append(f"{name}: exceptions covering a binding need a literal binding name")
                     if not _literal(attrs.get("role")):
-                        problems.append(f"{name}: RBAC exceptions need a literal role name")
-                elif has_binding or has_role:
-                    problems.append(f"{name}: binding and role belong only to the RBAC controls {', '.join(sorted(RBAC_CONTROL_IDS))}")
+                        problems.append(f"{name}: exceptions covering a binding need a literal role name")
                 if is_credentials:
                     paths = attrs.get("paths")
                     if not isinstance(paths, list) or not paths:

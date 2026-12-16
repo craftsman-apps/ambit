@@ -57,6 +57,21 @@ def is_loopback(registry):
     return host in ("localhost", "127.0.0.1", "::1", "[::1]")
 
 
+def valid_token_realm(realm, registry):
+    """Only https token realms, or plain http for a loopback registry host (never file:, ftp:, ...)."""
+    try:
+        parsed = urllib.parse.urlparse(realm)
+    except ValueError:
+        return False
+    if not parsed.scheme or not parsed.netloc:
+        return False
+    if parsed.scheme == "https":
+        return True
+    if parsed.scheme == "http":
+        return (parsed.hostname or "") in ("localhost", "127.0.0.1", "::1")
+    return False
+
+
 def parse_ref(ref):
     digest = None
     ref_part = ref
@@ -108,9 +123,8 @@ def _fetch(registry, repo, path, accept=ACCEPT):
             if not match:
                 raise ValueError(f"registry {registry} asked for credentials: {header}") from err
             realm, service, scope = match.groups()
-            parsed_realm = urllib.parse.urlparse(realm)
-            if parsed_realm.scheme != "https" or not parsed_realm.netloc:
-                raise ValueError(f"registry {registry} token realm must be an https URL: {realm}")
+            if not valid_token_realm(realm, registry):
+                raise ValueError(f"registry {registry} token realm must be an https URL (or http for a loopback registry): {realm}")
             query = {}
             if service:
                 query["service"] = service

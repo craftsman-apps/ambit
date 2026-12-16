@@ -67,8 +67,18 @@ write("wildcard-control.json", lambda d: d[0]["posturePolicies"][0].__setitem__(
 write("empty-namespace-selector.json", lambda d: d[0]["resources"][0]["attributes"].__setitem__("namespace", ""))
 def add_binding(d):
     d[0]["resources"][0]["attributes"]["binding"] = "some-binding"
-    d[0]["resources"][0]["attributes"]["role"] = "some-role"
-write("binding-on-c0270.json", add_binding)
+write("binding-without-role-c0270.json", add_binding)
+# A C-0270 failure whose resource object carries a bound RoleBinding/Role.
+bound = copy.deepcopy(report)
+bound["resources"][0]["object"]["relatedObjects"] = [
+    {"kind": "RoleBinding", "metadata": {"name": "binding-x"}, "roleRef": {"kind": "Role", "name": "role-x"}},
+    {"kind": "Role", "metadata": {"name": "role-x"}},
+]
+json.dump(bound, open(tmp + "/bound-c0270-report.json", "w"))
+bound_exc = copy.deepcopy(base)
+bound_exc[0]["resources"][0]["attributes"]["binding"] = "binding-x"
+bound_exc[0]["resources"][0]["attributes"]["role"] = "role-x"
+json.dump(bound_exc, open(tmp + "/bound-c0270-exception.json", "w"))
 
 
 def nsa_and_mitre_exceptions(d):
@@ -200,7 +210,9 @@ run --exceptions "$tmp/wrong-framework.json" "$report"; want "a framework that d
 run --exceptions "$tmp/regex-resource.json" "$report"; want "a regex resource selector fails validation" 1
 run --exceptions "$tmp/namespace-system.json" "$report"; want "a namespace that does not match the empty rendered namespace fails" 1
 run --exceptions "$tmp/empty-namespace-selector.json" "$report"; want "namespace \"\" explicitly matches a rendered object" 0
-run --exceptions "$tmp/binding-on-c0270.json" "$report"; want "binding/role on a control outside the RBAC IDs fails validation" 1
+run --exceptions "$tmp/binding-without-role-c0270.json" "$report"; want "binding without role fails validation" 1
+run --exceptions "$exc" "$tmp/bound-c0270-report.json"; want "a failure with a binding outside the RBAC controls is not covered without binding and role" 1
+run --exceptions "$tmp/bound-c0270-exception.json" "$tmp/bound-c0270-report.json"; want "an exception naming the binding and role covers that failure" 0
 for bad in no-kind no-name no-namespace wildcard-control; do
   run --exceptions "$tmp/$bad.json" "$report"; want "an exception with $bad fails validation" 1
 done

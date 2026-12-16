@@ -46,6 +46,11 @@ check(mod.is_loopback("localhost:5000"), "localhost:5000 is loopback")
 check(mod.is_loopback("127.0.0.1:5000"), "127.0.0.1:5000 is loopback")
 check(not mod.is_loopback("localhost.evil.example"), "localhost.evil.example is not loopback")
 check(not mod.is_loopback("localhost.evil.example:5000"), "localhost.evil.example:5000 is not loopback")
+check(mod.valid_token_realm("https://auth.example.invalid/token", "ghcr.io"), "an https token realm is accepted")
+check(not mod.valid_token_realm("http://auth.example.invalid/token", "ghcr.io"), "a plain http token realm for a remote registry is rejected")
+check(mod.valid_token_realm("http://127.0.0.1:5000/token", "127.0.0.1:5000"), "plain http token realm is accepted only for a loopback registry")
+check(not mod.valid_token_realm("file:///tmp/token", "127.0.0.1:5000"), "a file: token realm is rejected")
+check(not mod.valid_token_realm("ftp://127.0.0.1/token", "127.0.0.1:5000"), "an ftp: token realm is rejected")
 
 config_amd = json.dumps({"os": "linux", "architecture": "amd64"}).encode()
 config_arm = json.dumps({"os": "linux", "architecture": "arm64"}).encode()
@@ -162,7 +167,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.unquote(self.path.split("?", 1)[0])
         if path == AUTH_BAD:
             self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Bearer realm="http://127.0.0.1/realm",service="test",scope="repository:anonauth:pull"')
+            self.send_header("WWW-Authenticate", 'Bearer realm="http://auth.example.invalid/realm",service="test",scope="repository:anonauth:pull"')
             self.end_headers()
             return
         if path in ROUTES:
@@ -218,7 +223,7 @@ check(out.returncode == 1 and "config platform" in out.stderr, "a child config p
 out = run("--platforms", f"{host}/badchilddigest:index")
 check(out.returncode == 1 and "child manifest digest" in out.stderr, "a child digest that is not a sha256 digest fails")
 out = run(f"{host}/anonauth:ghttp")
-check(out.returncode == 1 and "https URL" in out.stderr, "a token realm that is not https is rejected")
+check(out.returncode == 1 and "https URL" in out.stderr, "a non-loopback http token realm is rejected")
 
 server.shutdown()
 if fails:

@@ -158,6 +158,21 @@ with open(os.path.join(tmp, "targets.txt"), "w") as out:
         "ghcr.io/example/test@sha256:" + "a" * 64 + "\tlinux/arm64\t" + child_digest + "\n"
     )
 
+# Docker Hub repository normalization: images.txt form example/hydra equals VEX repository_url index.docker.io/example/hydra.
+dh = copy.deepcopy(c)
+dh["ArtifactName"] = "example/hydra@sha256:" + "a" * 64
+dh["Metadata"]["RepoDigests"] = ["example/hydra@sha256:" + "a" * 64]
+w("trivy-dockerhub.json", dh)
+dh_vex = copy.deepcopy(not_vex)
+dh_vex["statements"][0]["products"][0]["@id"] = (
+    "pkg:oci/hydra@sha256:" + "a" * 64 + "?repository_url=index.docker.io/example/hydra&arch=amd64"
+)
+w("vex-dockerhub-not-affected.json", dh_vex)
+dh_affected = copy.deepcopy(dh_vex)
+dh_affected["statements"][0]["status"] = "affected"
+dh_affected["statements"][0]["action_statement"] = "https://github.com/craftsman-apps/ambit/issues/1056"
+w("vex-dockerhub-affected.json", dh_affected)
+
 # Release exceptions.
 entry = {
     "vulnerability": "CVE-2026-0001",
@@ -168,6 +183,13 @@ entry = {
     "review_by": "2099-01-01",
 }
 w("release-exceptions-ok.json", [entry])
+dh_entry = copy.deepcopy(entry)
+dh_entry["product"]["repository"] = "example/hydra"
+dh_entry["issue"] = "https://github.com/craftsman-apps/ambit/issues/1056"
+w("release-exceptions-dockerhub-images-form.json", [dh_entry])
+dh_entry_registry = copy.deepcopy(dh_entry)
+dh_entry_registry["product"]["repository"] = "index.docker.io/example/hydra"
+w("release-exceptions-dockerhub-vex-form.json", [dh_entry_registry])
 other_digest = copy.deepcopy(entry)
 other_digest["product"]["digest"] = "sha256:" + "b" * 64
 w("release-exceptions-other-digest.json", [other_digest])
@@ -255,6 +277,10 @@ run --vex "$empty_vex" --release --release-exceptions "$release_exc_ok" "$zero";
 grep -q "stale release exception" "$tmp/out" || { echo "FAIL a stale release exception did not warn"; fails=$((fails + 1)); }
 
 # A report scanned by child digest is bound to its verified parent image and platform.
+run --vex "$tmp/vex-dockerhub-not-affected.json" "$tmp/trivy-dockerhub.json"; want "a Docker Hub image matches its index.docker.io VEX repository_url" 0
+run --vex "$tmp/vex-dockerhub-affected.json" --release --release-exceptions "$tmp/release-exceptions-dockerhub-images-form.json" "$tmp/trivy-dockerhub.json"; want "a Docker Hub release exception in images.txt form matches the VEX repository_url" 0
+run --vex "$tmp/vex-dockerhub-affected.json" --release --release-exceptions "$tmp/release-exceptions-dockerhub-vex-form.json" "$tmp/trivy-dockerhub.json"; want "a Docker Hub release exception in VEX form also matches" 0
+
 run --vex "$tmp/vex-arm64.json" --targets-file "$tmp/targets.txt" "$tmp/trivy-child-arm64.json"; want "a child manifest report maps to its parent index and arm64 statement" 0
 run --vex "$not_affected_vex" --targets-file "$tmp/targets.txt" "$tmp/trivy-child-arm64.json"; want "an amd64 parent statement does not cover the arm64 child report" 1
 run --vex "$tmp/vex-arm64.json" --targets-file "$tmp/targets.txt" "$critical"; want "a report that is not a verified scan target fails" 1

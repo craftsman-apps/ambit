@@ -70,8 +70,9 @@ array, empty on `main` until a release PR adds entries; each entry has:
 ```
 
 The entry must match the statement's vulnerability ID and exact product (repository, sha256
-digest, architecture) and its `review_by` date must not have passed. `product.repository` uses
-the `images.txt` form (for example `oryd/hydra`, not `index.docker.io/oryd/hydra`). An entry that is expired,
+digest, architecture) and its `review_by` date must not have passed. `product.repository` is
+normalized like the VEX `repository_url` (so `oryd/hydra` and `index.docker.io/oryd/hydra` name
+the same Docker Hub image; the `images.txt` form `oryd/hydra` is preferred). An entry that is expired,
 has another digest or architecture, or has no matching affected statement does not pass the
 finding; an entry that matches no statement is reported as a stale warning. Pull request mode
 does not use this file. `scan-summary.json` lists every exception used in `releaseExceptions`

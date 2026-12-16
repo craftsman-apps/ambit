@@ -2,7 +2,7 @@
 // structured data are both made from this list, so they cannot differ (Google asks that markup matches the page).
 // Answers use two marks: [text](address) for a link (an address that starts with / is a page of this site) and `code`.
 // Update at each release: the answers that name "0.8.x" or the experimental features, and "Does Ambit store our prompts?".
-// Rules for the text: each claim keeps its condition in the same sentence (audit is off by default; agents, the kill
+// Rules for the text: each claim keeps its condition in the same sentence (audit is on by default; agents, the kill
 // switch and the front door are experimental; numbers are measured on a test cluster); a claim about another product
 // has a source link and a date; no "compliant" and no "certified".
 // This file holds plain data and functions, with no JSX, so that the tests in site/scripts can load it with Node.
@@ -13,7 +13,7 @@ export type Group = {id: string; title: string; items: Item[]};
 export const GROUPS: Group[] = [
   {id: 'basics', title: 'The basics', items: [
     {id: 'what-is-ambit', q: 'What is Ambit?', a: [
-      'Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (off by default) and a kill switch (experimental). It is alpha software under Apache-2.0.',
+      'Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (on by default) and a kill switch (experimental). It is alpha software under Apache-2.0.',
       'It is built on agentgateway and ToolHive and installs with one Helm chart. [What is an MCP gateway?](/docs/mcp-gateway) explains the idea.']},
     {id: 'free', q: 'Is Ambit free?', a: [
       'Yes. Ambit is open source under Apache-2.0, including every feature. There is no paid edition. You run it on your own infrastructure, so you pay for that infrastructure.']},
@@ -22,6 +22,26 @@ export const GROUPS: Group[] = [
     {id: 'providers', q: 'Which model providers does Ambit support?', a: [
       'Ambit has 19 named providers, among them OpenAI, Anthropic, Gemini, Azure OpenAI, Amazon Bedrock and Vertex AI, and it can use any server that speaks the OpenAI API. Azure OpenAI, Bedrock and Vertex AI are not yet tested with real cloud accounts. See [Model providers](/docs/providers).']},
   ]},
+  {id: 'home', title: 'Common questions', items: [
+    {id: 'vs-why-litellm', q: 'Why not just LiteLLM?', a: [
+      'Use LiteLLM when your need is one API to many models, with spend per team. It is one container and PostgreSQL, supports more providers (140+) and sells support. Use Ambit when you need the whole stack around the gateway: MCP servers in your cluster, company sign-in, budgets, audit, and an owner and a stop for each agent, all under Apache-2.0.',
+      'In LiteLLM, SSO for more than 5 users, SCIM and audit logs need the Enterprise licence ([source](https://docs.litellm.ai/docs/enterprise), read 2026-12-17). You can use both: Ambit can send model calls to a LiteLLM server.']},
+    {id: 'agent-setup', q: "Can't I have an AI agent set this up for me?", a: [
+      'Yes: an AI agent can write a setup for a gateway, an MCP runtime, sign-in and audit in an afternoon. It cannot give you the checks: a security review of the joins, a load test, and a new test each time one of eight projects releases. Ambit does those once for every user and publishes what exists (advisories, measured latency, upgrade tests and, from 0.9.0, the Ambit Proven report of each release).',
+      'You can also have your agent install Ambit: it is three documented commands, and `ambit check` shows whether the install worked.']},
+    {id: 'know-parts', q: 'Do I need to know agentgateway and ToolHive?', a: [
+      'Not to start: `ambit init` asks plain questions and writes the values for every part. When you want to, you can read everything: each part is a normal open-source project in your cluster, `kubectl get pods -n ambit-system` shows them, and the chart\'s values file lists every setting with a comment.']},
+    {id: 'paid-edition', q: 'Is there a paid edition?', a: [
+      'No. Every feature is Apache-2.0. There is also no paid support and no service-level agreement: you run Ambit in your cluster, and your team is responsible for that system. Ambit is alpha.']},
+    {id: 'audit-default', q: 'Is the audit log on by default?', a: [
+      'Yes. Audit is on by default, including in the bare Helm chart (`evidence.enabled: true`); `ambit init` proposes it on, and `ambit local up` turns it on. You can turn it off with `evidence.enabled: false`; `ambit check --production` fails while it is off. Delivery of records is best effort: records can be dropped under load.']},
+    {id: 'vs-obot', q: 'How is Ambit different from Obot?', a: [
+      'Both are open source and self-hosted, with an MCP gateway, an LLM gateway, SCIM and an audit log. Obot is broader: hosted MCP servers, a catalog of 200+ servers and a hosted option. Its Community edition is free for up to 100 users; Cloud and Enterprise are paid. Ambit adds a stop for each agent that is confirmed on every gateway, an offboarding export that counts calls accepted after a person left (audit is on by default), and has no paid edition. Source: [obot.ai](https://obot.ai/), [pricing](https://obot.ai/pricing/), read 2026-12-17.']},
+    {id: 'versions', q: 'Which version of each part is in a release?', a: [
+      'Each release pins every part: the chart names the agentgateway and ToolHive versions, and every other image is pinned by digest. The stack table on the homepage lists the version of each part in the newest release; a version table on each release page, with the newest upstream version next to ours, is planned.']},
+    {id: 'aembit', q: 'Is Ambit the same as Aembit?', a: [
+      'No. Aembit is a separate commercial company for workload and AI agent identity. Ambit is an open-source project at ambitproject.dev.']},
+  ]},
   {id: 'security', title: 'Security and control', items: [
     {id: 'control-tools', q: 'How do I control which MCP tools my AI agents can use?', a: [
       'In its default enforcing mode, Ambit denies models and tools: nothing is reachable until an access rule allows it, and a new agent has an empty scope, which means no tool. An admin chooses which tools of each MCP server a group may call. See [How to control which MCP tools an AI agent can use](/docs/guides/mcp-apps).']},
@@ -29,16 +49,16 @@ export const GROUPS: Group[] = [
       'The owner or an admin chooses Stop agent. Ambit starts to delete the agent\'s keys at once and shows Stopped only after every gateway has confirmed the stop, and a call already on its way can still be accepted until then. This is experimental: on a test cluster the first call was refused after 0.92 seconds (median) and the stop was confirmed after 8.3 seconds, yours will differ, and the documentation shows the slower cases.',
       'See [Agents: how to stop an AI agent and prove it stopped](/docs/agents#stopping-an-agent).']},
     {id: 'leaver', q: 'How do I revoke a leaver\'s AI agent keys?', a: [
-      'When your identity provider deactivates a person over SCIM, Ambit ends their sessions and personal keys, revokes their app grants at each provider that has a revocation address, and stops the agents that act as them. Its export lists the calls accepted afterwards, from the audit records (audit is off by default), and an empty list is the good result. A revoked key is refused about 350 ms later (median, test cluster).',
+      'When your identity provider deactivates a person over SCIM, Ambit ends their sessions and personal keys, revokes their app grants at each provider that has a revocation address, and stops the agents that act as them. Its export lists the calls accepted afterwards, from the audit records (audit is on by default), and an empty list is the good result. A revoked key is refused about 350 ms later (median, test cluster).',
       'See [How to revoke a leaver\'s AI agent keys](/docs/guides/someone-leaves).']},
     {id: 'record', q: 'Does Ambit record every call?', a: [
-      'Only when audit is on, and audit is off by default. With audit on, every request that reaches a gateway is recorded, refusals included, with the person or agent who made it. Delivery is best effort: records can be dropped under load, so a missing record does not prove that nothing happened. See [Audit](/docs/audit).']},
+      'Audit is on by default. With audit on, every request that reaches a gateway is recorded, refusals included, with the person or agent who made it; it can be turned off with `evidence.enabled: false`. Delivery is best effort: records can be dropped under load, so a missing record does not prove that nothing happened. See [Audit](/docs/audit).']},
     {id: 'prompts', q: 'Does Ambit store our prompts?', a: [
       'Not by default. Ambit records metadata and token counts: who called what, when, and the result. An admin can turn on content capture (it is off by default) for a person, group, agent, server or model, for a set time. The text is masked and encrypted, admins can read it, every start, view and download is recorded, and the stored copy is deleted after 7 days unless you set a shorter or longer time (Helm sets the longest allowed). One admin can start capture alone, and the person is not told: see [Content capture](/docs/compliance#content-capture-opt-in) for the risk this accepts.']},
     {id: 'report', q: 'Does Ambit have a SOC 2 report, and how does it map to ISO 27001 and the EU AI Act?', a: [
       'No. Ambit has no SOC 2 report and no ISO certificate. The compliance page maps Ambit\'s features to SOC 2, ISO/IEC 27001 and EU AI Act controls, with your part for each. It is a mapping, not a certificate and not a report, and your own audit covers Ambit because it runs in your cluster. See [Compliance and audits](/docs/compliance).']},
     {id: 'owner', q: 'How do I give each AI agent an owner and an audit trail?', a: [
-      'Create the agent in the console. It gets a named owner, its own key, and a scope of tools. With audit on (it is off by default), each call is recorded with the agent, its declared platform and its owner when the key was issued. Agents are experimental. See [Agents](/docs/agents).']},
+      'Create the agent in the console. It gets a named owner, its own key, and a scope of tools. With audit on (it is on by default), each call is recorded with the agent, its declared platform and its owner when the key was issued. Agents are experimental. See [Agents](/docs/agents).']},
   ]},
   {id: 'install', title: 'Install and connect', items: [
     {id: 'laptop', q: 'How do I try Ambit on a laptop?', a: [
@@ -55,9 +75,9 @@ export const GROUPS: Group[] = [
   {id: 'compare', title: 'How Ambit compares', items: [
     {id: 'vs-agentgateway', q: 'How is it different from agentgateway?', a: [
       'Ambit is built on agentgateway. agentgateway moves the traffic and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, the audit log, and offboarding, in one Helm chart.',
-      'On deny by default: agentgateway\'s tool access page says "By default, all tool access is allowed" and shows how to limit it with CEL rules ([source](https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/), read on 2026-11-30). In the agent documentation we read on the same date we did not find an agent owner or a kill switch ([source](https://agentgateway.dev/docs/kubernetes/latest/documentation/agent/about/)); "not found" means the documentation we read does not show it, not that it cannot be built.']},
+      'On deny by default: agentgateway\'s tool access page says "By default, all tool access is allowed" and shows how to limit it with CEL rules ([source](https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/), read on 2026-12-17). A stop is by hand: revoke the agent\'s JWT, lower its rate limit or scale the gateway to zero ([source](https://agentgateway.dev/blog/2026-02-21-kill-switch/), read on 2026-12-17); in the pages we read there is no agent owner or confirmation. "Not found" means the documentation we read does not show it, not that it cannot be built.']},
     {id: 'vs-litellm', q: 'How is it different from LiteLLM, and is it an open-source alternative?', a: [
-      'LiteLLM is an older and wider AI gateway, and it is open source too, with an Enterprise tier. It lists 100+ model providers ([source](https://github.com/BerriAI/litellm), read on 2026-11-30), and its documentation says that SSO is free for up to 5 users while SCIM and the audit log of admin changes need Enterprise ([source](https://docs.litellm.ai/docs/enterprise), read on 2026-11-30). Ambit is narrower: it is built for Kubernetes, denies models and tools by default, keeps every feature under one open licence, and focuses on MCP tools, agents and evidence for auditors.',
+      'LiteLLM is an older and wider AI gateway, and it is open source too, with an Enterprise tier. It lists 140+ model providers ([source](https://www.litellm.ai/), read on 2026-12-17), and its documentation says that SSO is free for up to 5 users while SCIM and the audit log of admin changes need Enterprise ([source](https://docs.litellm.ai/docs/enterprise), read on 2026-12-17). Ambit is narrower: it is built for Kubernetes, denies models and tools by default, keeps every feature under one open licence, and focuses on MCP tools, agents and evidence for auditors.',
       'The two can work together: Ambit can use a LiteLLM server as an OpenAI-compatible model backend.']},
     {id: 'toolhive', q: 'How does Ambit work with ToolHive?', a: [
       'ToolHive is part of Ambit. When an admin approves an MCP server that someone asked for as a container image pinned by digest, ToolHive runs it as its own container in your cluster, and only Ambit can reach it. The app presets (GitHub, Slack and others) connect to the vendors\' hosted servers instead. See [Ask for an MCP app and approve it](/docs/guides/request-an-app).']},
@@ -73,7 +93,7 @@ export const GROUPS: Group[] = [
 ];
 
 // The questions that the homepage shows, in this order. The FAQ page has all of them.
-export const HOME_IDS = ['free', 'kubernetes', 'vs-agentgateway', 'vs-litellm', 'tools', 'platforms', 'experimental', 'latency', 'prompts'];
+export const HOME_IDS = ['vs-why-litellm', 'agent-setup', 'know-parts', 'paid-edition', 'audit-default', 'vs-obot', 'versions', 'aembit'];
 
 export const ITEMS: Item[] = GROUPS.flatMap((g) => g.items);
 

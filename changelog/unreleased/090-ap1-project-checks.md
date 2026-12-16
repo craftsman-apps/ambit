@@ -1,0 +1,1 @@
+- The repository publishes an OpenSSF Scorecard result, with a badge in the README. See [Compliance and audits](docs/compliance.md#openssf-scorecard).

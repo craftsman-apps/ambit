@@ -177,6 +177,54 @@ func TestConnectStoresEachUsersOwnGrantSealed(t *testing.T) {
 	}
 }
 
+func TestCallbackDeletesTheStateCookieWithTheAttributesOfTheCookieThatSetIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, publicURL string
+		secure          bool
+	}{{"https console", "https://console.example.com", true}, {"http console", "http://console.example.com", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			saas := newFakeSaaS(t)
+			conns, _ := connFixture(t, saas)
+			conns.PublicURL = tc.publicURL
+			mux := http.NewServeMux()
+			a := testAuthOnly()
+			conns.register(mux, a)
+			ck := user(a, "user01@example.com", RoleViewer)
+			req := httptest.NewRequest("GET", "/connections/jira/connect", nil)
+			req.AddCookie(ck)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			set := rec.Result().Cookies()
+			if len(set) != 1 || set[0].Secure != tc.secure || !set[0].HttpOnly || set[0].SameSite != http.SameSiteLaxMode {
+				t.Fatalf("the cookie that sets the state: %+v", set)
+			}
+			loc, _ := url.Parse(rec.Header().Get("Location"))
+			req = httptest.NewRequest("GET", "/connections/callback?code=user01&state="+loc.Query().Get("state"), nil)
+			req.AddCookie(ck)
+			req.AddCookie(set[0])
+			rec = httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			var del string
+			for _, h := range rec.Header().Values("Set-Cookie") {
+				if strings.HasPrefix(h, connCookie+"=") {
+					del = h
+				}
+			}
+			if del == "" {
+				t.Fatalf("the callback did not delete %s: %v", connCookie, rec.Header().Values("Set-Cookie"))
+			}
+			for _, want := range []string{"Max-Age=0", "HttpOnly", "SameSite=Lax", "Path=/connections/"} {
+				if !strings.Contains(del, want) {
+					t.Errorf("deletion header %q lacks %s", del, want)
+				}
+			}
+			if got := strings.Contains(del, "Secure"); got != tc.secure {
+				t.Errorf("deletion header %q: Secure=%v, want %v", del, got, tc.secure)
+			}
+		})
+	}
+}
+
 func TestCallbackRefusesAForeignState(t *testing.T) {
 	saas := newFakeSaaS(t)
 	conns, _ := connFixture(t, saas)

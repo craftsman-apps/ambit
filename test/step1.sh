@@ -114,9 +114,10 @@ kubectl -n "$NS" wait pod/dex-api-probe --for=condition=Ready --timeout=120s >/d
 probe_uid=$(kubectl -n "$NS" get pod dex-api-probe -o jsonpath='{.metadata.uid}')
 console_pod=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-console -o jsonpath='{.items[0].metadata.name}')
 console_uid=$(kubectl -n "$NS" get pod "$console_pod" -o jsonpath='{.metadata.uid}')
-dexapi() { # dexapi ADDRESS [TOKEN]: the gRPC status of ListPasswords from the probe pod ("none": no answer)
+dexapi() { # dexapi ADDRESS [TOKEN]: the gRPC status of ListPasswords from the probe pod ("none": no answer). The token goes in through
+  # the standard input, not the command line, which the API server may record.
   local o
-  o=$(kubectl -n "$NS" exec dex-api-probe -- sh -c 'printf "\0\0\0\0\0" | curl -s --max-time 10 --http2-prior-knowledge -o /dev/null -D - -X POST --data-binary @- -H "content-type: application/grpc" -H "te: trailers" ${2:+-H "authorization: Bearer $2"} "http://$1/api.Dex/ListPasswords"' sh "$1" "${2:-}" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="grpc-status"{print $2}' | tail -1) || true
+  o=$(printf '%s\n' "${2:-}" | kubectl -n "$NS" exec -i dex-api-probe -- sh -c 'IFS= read -r T; printf "\0\0\0\0\0" | curl -s --max-time 10 --http2-prior-knowledge -o /dev/null -D - -X POST --data-binary @- -H "content-type: application/grpc" -H "te: trailers" ${T:+-H "authorization: Bearer $T"} "http://$1/api.Dex/ListPasswords"' sh "$1" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="grpc-status"{print $2}' | tail -1) || true
   echo "${o:-none}"
 }
 tok() { kubectl -n "$NS" create token "$@"; }

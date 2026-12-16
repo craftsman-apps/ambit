@@ -195,8 +195,12 @@ func dexAPIProxy(ctx context.Context, args []string) error {
 			slog.Error("dex api proxy metrics", "err", err)
 		}
 	}()
+	ln, err := oauth.DexAPIListen(*listen)
+	if err != nil {
+		return err
+	}
 	slog.Info("dex api proxy ready", "listen", *listen, "upstream", *upstream)
-	if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {
+	if err := srv.Serve(ln); err != nil && ctx.Err() == nil {
 		return err
 	}
 	return nil

@@ -197,7 +197,7 @@ assert a["image"]==one("Deployment","ambit-console")["spec"]["template"]["spec"]
 assert a["ports"][0]=={"name":"grpc","containerPort":5557}, a["ports"]
 assert a["resources"]=={"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"memory":"64Mi"}}, a["resources"]
 assert a["securityContext"]=={"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,"capabilities":{"drop":["ALL"]}}, a["securityContext"]
-assert {"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}} in a["env"], a["env"]
+assert {"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}} in a["env"] and {"name":"GOMEMLIMIT","value":"51MiB"} in a["env"], a["env"]
 assert not a.get("volumeMounts"), a  # no secret, no config
 assert p.get("automountServiceAccountToken") is not False, p  # the proxy asks the API server with the pod'"'"'s own token
 assert one("Service","ambit-dex")["spec"]["ports"]==[{"name":"http","port":5556,"targetPort":"http"},{"name":"grpc","port":5557,"targetPort":"grpc"}]

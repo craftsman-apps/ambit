@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -87,8 +89,43 @@ func DexAPIServer(addr string, h http.Handler) *http.Server {
 	p.SetUnencryptedHTTP2(true)
 	return &http.Server{Addr: addr, Handler: h, Protocols: &p, ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
-		HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 32, MaxReceiveBufferPerConnection: 256 << 10, MaxReceiveBufferPerStream: 64 << 10}}
+		HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 32, MaxReadFrameSize: 16 << 10, MaxReceiveBufferPerConnection: 256 << 10, MaxReceiveBufferPerStream: 64 << 10}}
 }
+
+// dexAPIMaxConns is the most connections that the proxy holds at once (the console uses one): with the limits of DexAPIServer,
+// an unverified caller can hold about 64 x 256 KiB in the 64Mi container.
+const dexAPIMaxConns = 64
+
+// DexAPIListen listens on addr for at most dexAPIMaxConns connections at a time; a new one waits until another ends.
+func DexAPIListen(addr string) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return &limitListener{Listener: ln, sem: make(chan struct{}, dexAPIMaxConns)}, nil
+}
+
+type limitListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func (l *limitListener) Accept() (net.Conn, error) {
+	l.sem <- struct{}{}
+	c, err := l.Listener.Accept()
+	if err != nil {
+		<-l.sem
+		return nil, err
+	}
+	return &limitConn{Conn: c, release: sync.OnceFunc(func() { <-l.sem })}, nil
+}
+
+type limitConn struct {
+	net.Conn
+	release func()
+}
+
+func (c *limitConn) Close() error { defer c.release(); return c.Conn.Close() }
 
 // DexTokenFile is the console's credential for every call to Dex's gRPC API: the service account token in a file, read at each
 // call (the kubelet replaces the file before the token expires). The hop is plain HTTP/2 inside the cluster, so it does not

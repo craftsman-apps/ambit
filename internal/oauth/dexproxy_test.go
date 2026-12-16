@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dexidp/dex/api/v2"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -202,6 +203,49 @@ func TestDexAPIProxyDexDown(t *testing.T) {
 	if got := status.Code(err); got != codes.Unavailable {
 		t.Fatalf("code = %v (%v), want Unavailable", got, err)
 	}
+}
+
+func TestDexAPIListenLimitsConnections(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &limitListener{Listener: ln, sem: make(chan struct{}, 2)}
+	defer l.Close()
+	accepted := make(chan net.Conn, 3)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- c
+		}
+	}()
+	var out []net.Conn
+	for range 3 {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, c)
+		defer c.Close()
+	}
+	first, second := <-accepted, <-accepted
+	select {
+	case <-accepted:
+		t.Fatal("a third connection was accepted while two were open")
+	case <-time.After(200 * time.Millisecond):
+	}
+	_ = first.Close()
+	_ = first.Close() // closing twice frees one place only
+	select {
+	case c := <-accepted:
+		defer c.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the third connection was not accepted after one ended")
+	}
+	_ = second.Close()
 }
 
 func TestDexTokenFileReadsEachCall(t *testing.T) {

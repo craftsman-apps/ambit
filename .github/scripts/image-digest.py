@@ -97,7 +97,12 @@ def _fetch(registry, repo, path, accept=ACCEPT):
             return urllib.request.urlopen(req, timeout=60)
         except urllib.error.HTTPError as err:
             if err.code != 401:
-                raise
+                detail = ""
+                try:
+                    detail = err.read()[:300].decode("utf-8", "replace")
+                except Exception:  # noqa: BLE001
+                    pass
+                raise ValueError(f"GET {target}: HTTP {err.code} {err.reason}: {detail}") from err
             header = err.headers.get("WWW-Authenticate", "")
             match = AUTH_RE.search(header)
             if not match:
@@ -137,7 +142,7 @@ def _check_manifest_digest(registry, repo, digest, body, headers, what):
 
 
 def _fetch_manifest_verified(registry, repo, digest):
-    body, headers = _fetch(registry, repo, f"manifests/{urllib.parse.quote(digest, safe='')}")
+    body, headers = _fetch(registry, repo, f"manifests/{digest}")
     _check_manifest_digest(registry, repo, digest, body, headers, "manifest")
     try:
         doc = json.loads(body)
@@ -151,7 +156,7 @@ def _fetch_manifest_verified(registry, repo, digest):
 def _fetch_blob_verified(registry, repo, digest):
     if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
         raise ValueError(f"invalid config digest {digest!r}")
-    body, _headers = _fetch(registry, repo, f"blobs/{urllib.parse.quote(digest, safe='')}", accept="*/*")
+    body, _headers = _fetch(registry, repo, f"blobs/{digest}", accept="*/*")
     computed = _sha256(body)
     if computed != digest:
         raise ValueError(f"config blob {digest} body hashes to {computed}")

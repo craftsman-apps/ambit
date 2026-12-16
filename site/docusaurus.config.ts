@@ -14,16 +14,15 @@ function stackVersions() {
   const tag = (repo: string) => values.match(new RegExp(`${escapeRe(repo)}:([^@\\s]+)`))?.[1] ?? '';
   const dex = values.match(/repository: ghcr\.io\/dexidp\/dex\n\s+tag: ([^@\s]+)/)?.[1] ?? '';
   const gatewayApiFile = readdirSync(new URL('../deploy/crds/', import.meta.url)).find((f) => /^gateway-api-standard-v\d/.test(f)) ?? '';
-  const clickhouse = tag('clickhouse/clickhouse-server');
   return {
     agentgateway: dep('agentgateway'),
     toolhive: dep('toolhive-operator'),
-    dex: dex.replace(/-distroless$/, ''),
+    dex,
     hydra: tag('oryd/hydra'),
     ratelimit: tag('envoyproxy/ratelimit'),
-    valkey: tag('valkey/valkey').replace(/-alpine$/, ''),
+    valkey: tag('valkey/valkey'),
     otel: tag('otel/opentelemetry-collector-contrib'),
-    clickhouse: clickhouse.split('.').slice(0, 2).join('.') + ' LTS',
+    clickhouse: tag('clickhouse/clickhouse-server'),
     gatewayApi: gatewayApiFile.replace(/^gateway-api-standard-/, '').replace(/\.yaml$/, ''),
   };
 }

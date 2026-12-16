@@ -9,8 +9,9 @@ import type {CSSProperties, ReactNode} from 'react';
 import Link from '@docusaurus/Link';
 import {HOME_IDS, ITEMS} from '../../data/faq';
 import provenData from '../../data/ambit-proven.json';
-import {reportPath, shownMarks} from '../../data/ambit-proven';
+import {reportPath} from '../../data/ambit-proven';
 import type {ProvenData} from '../../data/ambit-proven';
+import ProvenMarks from './ProvenMarks';
 import Answer from '../Answer';
 
 // site/src/data/ambit-proven.json shape (AP10 generates it from the release report later):
@@ -59,6 +60,7 @@ const growthAdvisories = [
 export default function HomeSections({version, released, stack}: {version: string; released: string; stack: StackVersions}): ReactNode {
   return (
     <>
+      <span className="sr" role="status" aria-live="polite" data-copy-status></span>
       <div className="nw">
       <section className="ah-hero" id="top">
         <div className="wrap">
@@ -87,9 +89,9 @@ export default function HomeSections({version, released, stack}: {version: strin
             </div>
           </div>
 
-          <div className="flow-h"><h2 id="flow-title">What Ambit does with every call</h2><span>who calls → five checks → where the call goes</span></div>
+          <div className="flow-h"><h2 id="flow-title">What Ambit does with every call</h2><span>who calls → five controls → where the call goes</span></div>
           <figure className="flow-fig" aria-labelledby="flow-title">
-            <p className="sr">Diagram, read from left to right (top to bottom on a phone). Who calls: people, coding agents, and bots on hosted platforms. Every call goes to Ambit, which runs in your Kubernetes cluster and checks it in five steps: owner, allowed tools, masked results, audit trail and kill switch. Then the call goes to model providers or to your company's MCP servers and tools. A refused call ends at the check that refused it.</p>
+            <p className="sr">Diagram, read from left to right (top to bottom on a phone). Who calls: people, coding agents, and bots on hosted platforms. Every call goes to Ambit, which runs in your Kubernetes cluster. The five controls: owner (identity for model and MCP calls), allowed tools (models and MCP tools that a rule allows), masked results (MCP tool results only, when the guard is on), audit trail (requests that reach a gateway, refusals too, when audit is on; delivery is best effort), and kill switch (agent keys; experimental). Then the call goes to model providers or to your company's MCP servers and tools. Model calls and MCP calls take different paths, and audit-only mode can allow calls that the rules would refuse. A refused call ends at the control that refused it.</p>
             <div className="flow">
               <div className="end">
                 <p className="end-h">Who calls</p>
@@ -101,15 +103,15 @@ export default function HomeSections({version, released, stack}: {version: strin
               <div className="cl">
                 <span className="cl-h">Your Kubernetes cluster</span>
                 <div className="core">
-                  <div className="core-h"><svg viewBox="0 0 32 32" aria-hidden="true"><use href="#mark" /></svg>Ambit<small>the same five checks on every call</small></div>
+                  <div className="core-h"><svg viewBox="0 0 32 32" aria-hidden="true"><use href="#mark" /></svg>Ambit<small>the five controls, and where they apply</small></div>
                   <ol className="gates">
-                    <li><span className="k">1 identify</span><i className="lb" aria-hidden="true"></i><b>Owner</b><span className="d">Each key names a person, or an agent and its owner.</span></li>
+                    <li><span className="k">1 identify</span><i className="lb" aria-hidden="true"></i><b>Owner</b><span className="d">Each key names a person, or an agent and its owner. Model and MCP calls.</span></li>
                     <li><span className="k">2 allow</span><i className="lb" aria-hidden="true"></i><b>Allowed tools</b><span className="d">Only the models and tools a rule allows. The rest is refused.</span></li>
-                    <li><span className="k">3 guard</span><i className="lb" aria-hidden="true"></i><b>Masked results</b><span className="d">Personal data in tool results is masked.</span><span className="ptag off">when you turn it on</span></li>
-                    <li><span className="k">4 audit</span><i className="lb" aria-hidden="true"></i><b>Audit trail</b><span className="d">Every call, refusals too, with who made it.</span><span className="ptag off">on by default</span></li>
-                    <li className="stop"><span className="k">5 stop</span><i className="lb" aria-hidden="true"></i><b>Kill switch</b><span className="d">Stop an agent. Shown as done when every gateway confirmed it.</span><span className="ptag exp">experimental</span></li>
+                    <li><span className="k">3 guard</span><i className="lb" aria-hidden="true"></i><b>Masked results</b><span className="d">MCP tool results only. Personal data in them is masked.</span><span className="ptag off">when you turn it on</span></li>
+                    <li><span className="k">4 audit</span><i className="lb" aria-hidden="true"></i><b>Audit trail</b><span className="d">Requests that reach a gateway, refusals too, when audit is on. Best effort.</span><span className="ptag off">on by default</span></li>
+                    <li className="stop"><span className="k">5 stop</span><i className="lb" aria-hidden="true"></i><b>Kill switch</b><span className="d">Agent keys: stop an agent. Shown as done when every gateway confirmed it.</span><span className="ptag exp">experimental</span></li>
                   </ol>
-                  <p className="rf"><i aria-hidden="true"></i><span>A refused call ends at the check that refused it. With audit on, it is recorded too.</span></p>
+                  <p className="rf"><i aria-hidden="true"></i><span>A refused call ends at the control that refused it. With audit on, it is recorded too; delivery is best effort.</span></p>
                 </div>
               </div>
               <div className="conn" aria-hidden="true"></div>
@@ -119,7 +121,7 @@ export default function HomeSections({version, released, stack}: {version: strin
                 <div className="grp"><span className="ic" aria-hidden="true"><svg><use href="#fi-tool" /></svg></span><b>Your MCP servers and tools</b><span>Each company tool is an MCP server: a remote one, or one that runs in your cluster.</span></div>
               </div>
             </div>
-            <figcaption className="flow-cap">The checks happen on every call, from a person or an agent. What is inside Ambit, part by part, is in <a href="#stack">the stack</a> below.</figcaption>
+            <figcaption className="flow-cap">The controls run on the model and MCP paths; the guard acts on MCP tool results when you turn it on, and audit-only mode allows calls while recording what the rules would refuse. Audit delivery is best effort. What is inside Ambit, part by part, is in <a href="#stack">the stack</a> below.</figcaption>
           </figure>
         </div>
       </section>
@@ -165,7 +167,7 @@ export default function HomeSections({version, released, stack}: {version: strin
                 <div className="part"><span className="nm"><a href="https://github.com/dexidp/dex">Dex</a><span className="v">{stack.dex}</span><span className="lic">Apache-2.0</span></span><span className="role">Company sign-in: OIDC, SAML, LDAP, GitHub</span></div>
                 <div className="part"><span className="nm"><a href="https://github.com/ory/hydra">Ory Hydra</a><span className="v">{stack.hydra}</span><span className="lic">Apache-2.0</span><span className="ptag off">off unless you turn it on</span></span><span className="role">OAuth for hosted AI platforms; needs a PostgreSQL that you run</span></div>
               </div>
-              <div className="ad" role="cell">Sign-in becomes <b>personal keys and agent keys</b>. When your identity provider deactivates someone (SCIM), their sessions, keys, app grants and agents stop.<span className="ptag exp">OAuth: experimental</span></div>
+              <div className="ad" role="cell">Sign-in becomes <b>personal keys and agent keys</b>. When your identity provider deactivates someone (SCIM), their sessions and keys end, app grants are revoked where the vendor allows it, and their person-mode agents stop; itself-mode agents get 7 days to move to a new owner or stop.<span className="ptag exp">OAuth: experimental</span></div>
             </div>
             <div className="jn" aria-hidden="true"><span>sign-in → keys → budgets</span></div>
 
@@ -185,7 +187,7 @@ export default function HomeSections({version, released, stack}: {version: strin
                 <div className="part"><span className="nm"><a href="https://github.com/open-telemetry/opentelemetry-collector-contrib">OpenTelemetry Collector</a><span className="v">{stack.otel}</span><span className="lic">Apache-2.0</span></span><span className="role">Carries the gateway's access records</span></div>
                 <div className="part"><span className="nm"><a href="https://github.com/ClickHouse/ClickHouse">ClickHouse</a><span className="v">{stack.clickhouse}</span><span className="lic">Apache-2.0</span></span><span className="role">Stores them; you can use your own instead</span></div>
               </div>
-              <div className="ad" role="cell">Every call, <b>refusals included</b>, with the person or agent and the owner. Evidence ZIP files, Sessions and replay. <b>No prompt or answer is stored</b> unless an admin opens a capture window. A copy can go to your SIEM over OTLP.</div>
+              <div className="ad" role="cell">Every request that reaches a gateway, <b>refusals included</b>, with the person or agent (when the credential is valid) and the owner; delivery is best effort. Evidence ZIP files, Sessions and replay. <b>No prompt or answer is stored</b> unless an admin opens a capture window. A copy can go to your SIEM over OTLP.</div>
             </div>
             <div className="jn" aria-hidden="true"><span>offboarding → every part</span></div>
 
@@ -249,11 +251,7 @@ export default function HomeSections({version, released, stack}: {version: strin
 
           <div className="marks" aria-labelledby="marks-h">
             <div className="mh"><span className="pn">Ambit Proven</span><h3 id="marks-h">From 0.9.0, recognised outside checks on every release</h3><span className="ex">measured {PROVEN.checkedAt}</span></div>
-            <ul className="mgrid">
-              {shownMarks(PROVEN).map((mark) => (
-                <li key={mark.id}><a className="mm" href={mark.href}><span className="n">{mark.label}</span><b>{mark.value}</b><span className="lw">{mark.detail}</span></a></li>
-              ))}
-            </ul>
+            <ProvenMarks data={PROVEN} />
             <p className="mf"><span>Checked {PROVEN.checkedAt}.</span><a href={reportPath(PROVEN.version)}>Ambit Proven report: v{PROVEN.version}</a><span>Next: Gateway API conformance. Later: an independent security audit.</span></p>
           </div>
 
@@ -378,7 +376,7 @@ export default function HomeSections({version, released, stack}: {version: strin
               <h3>"A person left. Do their keys and agents still work?"</h3>
               <p className="lys"><span>identity provider</span><span>sessions</span><span>keys</span><span>app grants</span><span>agents</span><span>audit</span></p>
               <p className="st bad"><em>today</em>The account is disabled; API keys, app grants and the person's agents keep working.</p>
-              <p className="st good"><em>with Ambit</em>One SCIM deactivation reaches every part. The export lists the calls accepted afterwards: "It should be 0."</p>
+              <p className="st good"><em>with Ambit</em>One SCIM deactivation ends sessions and keys, stops their person-mode agents, gives itself-mode agents 7 days to move or stop, and revokes app grants where the vendor allows it. The export lists the calls accepted afterwards: "It should be 0."</p>
               <p className="pf">Count comes from the audit trail (on by default). <Link to="/docs/offboarding">Offboarding</Link></p>
             </article>
             <article className="prob">
@@ -394,7 +392,7 @@ export default function HomeSections({version, released, stack}: {version: strin
               <h3>"What did the agent do? And do you store our prompts?"</h3>
               <p className="lys"><span>audit</span><span>sessions</span><span>capture</span><span>your SIEM</span></p>
               <p className="st bad"><em>today</em>Either nothing is recorded, or a tracing tool stores every prompt and answer for everyone.</p>
-              <p className="st good"><em>with Ambit</em>Every call recorded, refusals included. No content unless an admin opens a capture window for one scope and one time: masked, encrypted, deleted after 7 days by default, every view recorded.</p>
+              <p className="st good"><em>with Ambit</em>Every request that reaches a gateway is recorded, refusals included, when audit is on; delivery is best effort. No content unless an admin opens a capture window for one scope and one time: masked, encrypted, deleted after 7 days by default, every view recorded.</p>
               <p className="pf"><Link to="/docs/audit">Audit</Link> · <Link to="/docs/guides/content-capture">Content capture</Link></p>
             </article>
           </div>
@@ -460,7 +458,7 @@ export default function HomeSections({version, released, stack}: {version: strin
               <tbody>
                 <tr><th scope="row">Stop one agent, with proof</th>
                   <td className="am"><span className="v yes">Yes, experimental</span>Confirmed on every gateway; calls after the request counted (audit on by default)</td>
-                  <td><span className="v part">Partly</span>Webhook to the agent's own runtime; the agent stays enabled. With Agent Identity, a disabled agent is refused on its next call. No proof file found</td>
+                  <td><span className="v part">Partly, paid</span>Webhook to the agent's own runtime; the agent stays enabled. With Agent Identity (Enterprise feature), a disabled managed agent (Okta or Entra identity configured in LiteLLM) is refused on its next call. No proof file found</td>
                   <td><span className="v part">By hand</span>Revoke the agent's JWT, or scale the gateway to zero (blog). No owner, no confirmation</td>
                   <td><span className="v no">Not found</span>In the pages read</td></tr>
                 <tr><th scope="row">Offboarding with proof</th>
@@ -670,7 +668,7 @@ export default function HomeSections({version, released, stack}: {version: strin
               <li><i className="lamp"></i><span><b>An audit log</b> of every call, refusals included, with the agent, its declared platform and its owner when the key was issued.</span></li>
               <li><i className="lamp"></i><span><b>Evidence exports:</b> ZIP files for an access review, offboarding records and the audit log of a period.</span></li>
               <li><i className="lamp"></i><span><b>Stop with proof.</b> The console shows Stopped only after every gateway confirmed the stop.</span></li>
-              <li><i className="lamp"></i><span><b>Offboarding.</b> When your identity provider deactivates someone (SCIM), their sessions, keys and app grants end.</span></li>
+              <li><i className="lamp"></i><span><b>Offboarding.</b> When your identity provider deactivates someone (SCIM), their sessions and keys end, app grants are revoked where the vendor allows it, and their person-mode agents stop (itself-mode agents get a grace period).</span></li>
             </ul>
             <Link to="/docs/compliance" className="more">Compliance mapping</Link>
           </div>
@@ -700,7 +698,10 @@ export default function HomeSections({version, released, stack}: {version: strin
               <p className="mk">04 See the console</p>
               <h2>Stop an agent in three steps, and see when it took effect.</h2>
             </div>
-            <Link to="/docs/agents#stop-and-start" className="btn">Read about stop and start</Link>
+            <div className="stopw-actions">
+              <button className="still-btn" type="button" data-still aria-pressed="false">Pause motion</button>
+              <Link to="/docs/agents#stop-and-start" className="btn">Read about stop and start</Link>
+            </div>
           </div>
           <div className="track" role="tablist" aria-label="Stop flow" data-tabs="stop" data-auto="6000">
             <button role="tab" aria-selected="true" aria-controls="s1" id="ts1"><span className="n"></span><i className="bar"></i><b>Ask to stop</b><span className="t">The console says what will happen: keys are deleted, and a call on its way can still be accepted until every gateway confirms.</span></button>
@@ -833,7 +834,7 @@ export default function HomeSections({version, released, stack}: {version: strin
             <div className="ctl"><span className="h"><i className="lamp"></i>Self-hosted</span><p>Runs only in your Kubernetes cluster. There is no hosted service.</p><Link to="/docs/install">install</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Provider keys</span><p>Model provider keys stay inside Ambit. People and agents use their own Ambit keys instead.</p><Link to="/docs/providers">providers</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Own keys</span><p>A key per person and per agent, shown once, with an end date and optional source ranges.</p><Link to="/docs/api-keys">api keys</Link></div>
-            <div className="ctl"><span className="h"><i className="lamp"></i>Audit</span><p>Every call is recorded, refusals included; the audit trail is on by default (set evidence.enabled: false to turn it off). No content is stored unless an admin turns on capture (off by default), for one scope and one time window.</p><Link to="/docs/compliance">compliance</Link></div>
+            <div className="ctl"><span className="h"><i className="lamp"></i>Audit</span><p>Every request that reaches a gateway is recorded, refusals included; the audit trail is on by default (set evidence.enabled: false to turn it off) and delivery is best effort. No content is stored unless an admin turns on capture (off by default), for one scope and one time window.</p><Link to="/docs/compliance">compliance</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Offboarding</span><p>SCIM deactivation ends sessions, keys and app grants. A revoked key is refused about 350 ms later (median).</p><Link to="/docs/offboarding">offboarding</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Supply chain</span><p>The Ambit console image is signed with cosign (keyless). CLI archives carry build attestations you can verify.</p><Link to="/docs/compliance">verify</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Stop with proof</span><p>A stop is shown as done only after every gateway confirmed it. Limits are measured and published.</p><Link to="/docs/agents#stopping-an-agent">agents</Link></div>
@@ -844,7 +845,7 @@ export default function HomeSections({version, released, stack}: {version: strin
       <section className="nfinal">
         <div className="wrap">
           <h2>Run the whole stack on your laptop today.</h2>
-          <p>One command starts every part with a model, an access rule and a first call. When you are ready, install the same charts on your cluster.</p>
+          <p>One command starts the gateway, MCP, sign-in and audit, with a model, an access rule and a first call. When you are ready, install the same charts on your cluster.</p>
           <div className="ctas">
             <Link to="/docs/quick-start" className="btn go">Quick start</Link>
             <a className="btn" href="https://github.com/craftsman-apps/ambit">Read the code</a>

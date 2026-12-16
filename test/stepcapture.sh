@@ -53,14 +53,14 @@ restore_fence() { [[ -s "$W/binding.json" ]] && kubectl apply --server-side --fo
 # fd_off: section 18 turned the front door on; this puts the cluster back (the server time and its rule go, the helm release has no front door)
 fd_off() {
   declare -F stop_forwards >/dev/null && stop_forwards
-  FD_ON=
   kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true
-  helm upgrade ambit charts/ambit -n "$NS" "${VALUES[@]}" --set capture.enabled=true --wait --timeout 8m >/dev/null 2>&1 || true
+  helm upgrade ambit charts/ambit -n "$NS" "${VALUES[@]}" --set capture.enabled=true --wait --timeout 8m >/dev/null 2>&1 || return 1
   kubectl -n "$NS" delete "servers.$G" time "accessrules.$G" capture-fd-time --ignore-not-found >/dev/null 2>&1 || true
+  FD_ON=   # only when the helm upgrade worked: the cleanup tries again otherwise
 }
 cleanup() {
   restore_fence
-  [[ -n "${FD_ON:-}" ]] && fd_off
+  [[ -n "${FD_ON:-}" ]] && { fd_off || true; }
   [[ -n "${SNI_FIX:-}" ]] && kubectl -n "$NS" patch agentgatewaypolicy ambit-capture-tls --type=merge -p "{\"spec\":{\"backend\":{\"tls\":{\"sni\":\"$SNI_FIX\"}}}}" >/dev/null 2>&1 || true
   [[ -n "${REPL:-}" ]] && kubectl -n "$NS" scale deploy/ambit-capture --replicas="$REPL" >/dev/null 2>&1 || true
   [[ -n "${CHREPL:-}" ]] && kubectl -n "$NS" scale statefulset/ambit-clickhouse --replicas="$CHREPL" >/dev/null 2>&1 || true
@@ -549,7 +549,7 @@ YAML
     [[ "$(read_step "$WF" "$step")" == 200 ]] || fail "18 reading the step of the $ing call: $(cat "$W/api")"
     [[ "$(part_text arguments)" == *"$zone"* ]] || fail "18 the stored arguments of the $ing call are wrong (want $zone): $(part_text arguments)"
   done
-  fd_off   # the later sections run with the front door off, as the cluster was before this one
+  fd_off || fail "18 the helm upgrade that turns the front door off again failed"   # the later sections run with it off, as before this one
   pass "18 front door on: ambit-capture-tls is attached to both Gateways, both have the tracing block, and the window stored one call through each (private: Asia/Tokyo, public: Europe/Berlin)"
 fi
 

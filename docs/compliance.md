@@ -309,6 +309,12 @@ Image labels give the source repository, licence (Apache-2.0), version and commi
 
 **Not yet shipped:** the Helm charts are published to the registry without an SBOM or signature. Third-party images that the chart installs (agentgateway, ToolHive, Dex, ClickHouse and others) come from their own projects, with their own release practices.
 
+## OpenSSF Scorecard
+
+The repository runs the [OpenSSF Scorecard](https://scorecard.dev/) from `.github/workflows/scorecard.yml` on every push to `main`, every week, and when the branch protection changes. It publishes the result, and the Scorecard badge in the README links to it: [Ambit's Scorecard result](https://scorecard.dev/viewer/?uri=github.com/craftsman-apps/ambit).
+
+Scorecard checks how the project is built and maintained, not what the software does. Its checks cover, among others: branch protection and code review, pinned dependencies and actions, the permissions of the workflow tokens, dependency update tooling, known vulnerabilities in dependencies, static analysis and fuzzing, signed releases, a security policy, and an OpenSSF Best Practices badge. Each check has its own score, and the result changes as the project does. This page gives no score: read the current result at the link above. Some checks, such as code review by a second person, depend on how many maintainers a project has.
+
 ## Sources
 
 The full texts of the SOC 2 criteria and the ISO controls are not free to read. This page names each control by its published number and describes it in its own words, so confirm the exact wording in the documents below before you quote it to an auditor.

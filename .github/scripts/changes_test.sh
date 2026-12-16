@@ -35,6 +35,7 @@ check "alert rules" "build" test/alerts/tests.yaml
 check "ci.yml" "$ALL" .github/workflows/ci.yml
 check "this script" "$ALL" .github/scripts/changes.sh
 check "release.yml" "" .github/workflows/release.yml
+check "scorecard.yml" "" .github/workflows/scorecard.yml
 check "unknown top-level file" "$ALL" README.md newtool.toml
 check "new top-level directory" "$ALL" tools/gen/main.go
 check ".gitattributes (line endings on checkout)" "$ALL" .gitattributes

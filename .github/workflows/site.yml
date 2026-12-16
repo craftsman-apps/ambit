@@ -1,6 +1,7 @@
 name: site
 on:
-  pull_request: { paths: ["docs/**", "site/**", "README.md", ".github/workflows/site.yml"] }
+  # Any workflow file: site/scripts/workflow.test.mjs checks the token permissions of all of them.
+  pull_request: { paths: ["docs/**", "site/**", "README.md", ".github/workflows/**"] }
   # The live site follows releases, not main: it is built and deployed only from a version tag (v1.2.3) or a
   # homepage tag (site-<anything>). Prerelease tags (v1.2.3-rc.1) build but do not deploy. Merges to main deploy nothing.
   push: { tags: ["v*", "site-*"] }

@@ -109,9 +109,10 @@ pass "2c ambit upgrade --local: stored values stay, -f --reuse-values layers"
 
 # 3 · check --deep --production: one test call per model, and the collector sends that call's record to ClickHouse (P4)
 PW=$("$AMBIT" local password --name "$NAME")
-TOK=$(curl -s "http://console.localtest.me:$PORT/dex/token" -d grant_type=password -d client_id=ambit-cli \
-  -d scope="openid email profile" --data-urlencode username=admin@ambit.local --data-urlencode password="$PW" \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+curl -s "http://console.localtest.me:$PORT/dex/token" -d grant_type=password -d client_id=ambit-cli \
+  -d scope="openid email profile" --data-urlencode username=admin@ambit.local --data-urlencode password="$PW" > "$O/dex-token.json"
+TOK=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["access_token"])' "$O/dex-token.json")
+rm -f "$O/dex-token.json"
 AMBIT_TOKEN=$TOK "$AMBIT" check --context "$CTX" --deep --production --verbose --output json > "$O/deep.json" 2> "$O/deep.err" || true
 python3 - "$O/deep.json" <<'PY' || { cat "$O/deep.err"; fail "3 --deep results"; }
 import json, sys

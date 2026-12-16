@@ -233,7 +233,8 @@ func (c *Connections) callback(w http.ResponseWriter, r *http.Request, s Session
 		http.Error(w, "this connect link expired or did not start here; start again from My connections", http.StatusBadRequest)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: connCookie, Value: "", Path: "/connections/", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: connCookie, Value: "", Path: "/connections/", HttpOnly: true,
+		Secure: strings.HasPrefix(c.PublicURL, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	if e := r.URL.Query().Get("error"); e != "" {
 		http.Redirect(w, r, "/connections?error="+url.QueryEscape(e), http.StatusFound)
 		return

@@ -47,7 +47,8 @@ func createCaptureBase(t *testing.T, ns string) {
 func createCaptureTLS(t *testing.T, ns, sni string, accepted bool) *unstructured.Unstructured {
 	t.Helper()
 	spec := map[string]any{"targetRefs": []any{map[string]any{"group": "", "kind": "Service", "name": "ambit-capture"}},
-		"backend": map[string]any{"tls": map[string]any{"caCertificateRefs": []any{map[string]any{"kind": "ConfigMap", "name": capture.CAConfigMap, "key": "ca.crt"}}}}}
+		"backend": map[string]any{"tls": map[string]any{"caCertificateRefs": []any{map[string]any{"kind": "ConfigMap", "name": capture.CAConfigMap, "key": "ca.crt"}},
+			"mtlsCertificateRef": []any{map[string]any{"name": capture.ClientSecret}}}}}
 	if sni != "" {
 		spec["backend"].(map[string]any)["tls"].(map[string]any)["sni"] = sni
 	}
@@ -460,6 +461,37 @@ func TestCaptureTracingBlockNeedsTheTLSPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	acceptCaptureTLS(t, ns)
+	// A policy without the client certificate (#905): the receiver would refuse every connection, so the window is not "capturing" and the
+	// reason names the Secret. The Secret of another name is no better.
+	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	goodMTLS, _, _ := unstructured.NestedSlice(cur.Object, "spec", "backend", "tls", "mtlsCertificateRef")
+	for name, set := range map[string][]any{"none": nil, "another Secret": {map[string]any{"name": "some-other-client"}}} { // the CRD allows one item
+		cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+		if set == nil {
+			unstructured.RemoveNestedField(cur.Object, "spec", "backend", "tls", "mtlsCertificateRef")
+		} else {
+			_ = unstructured.SetNestedSlice(cur.Object, set, "spec", "backend", "tls", "mtlsCertificateRef")
+		}
+		if err := envClient.Update(ctx, cur); err != nil {
+			t.Fatal(err)
+		}
+		acceptCaptureTLS(t, ns)
+		if hasBlock() || gauge() != 0 {
+			t.Fatalf("a block with a policy whose client certificate is: %s", name)
+		}
+		if why := r.captureReport.NotCapturing["cw-tls-a1"]; !strings.Contains(why, capture.ClientSecret) {
+			t.Errorf("%s: the reason does not name the Secret: %q", name, why)
+		}
+	}
+	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	_ = unstructured.SetNestedSlice(cur.Object, goodMTLS, "spec", "backend", "tls", "mtlsCertificateRef")
+	if err := envClient.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	acceptCaptureTLS(t, ns)
+	if !hasBlock() {
+		t.Fatal("no block after the client certificate was named again")
+	}
 	// A policy without sni would check the certificate against the pod address.
 	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
 	unstructured.RemoveNestedField(cur.Object, "spec", "backend", "tls", "sni")

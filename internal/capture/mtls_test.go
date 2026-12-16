@@ -9,10 +9,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"log/slog"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,5 +171,103 @@ func TestReloadingCAFailsClosedAndKeepsTheLastPool(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	if p, err := r.Pool(); err != nil || p == nil {
 		t.Fatalf("a damaged file after a good read must keep the pool: %v", err)
+	}
+}
+
+// A bundle of two CAs (the old and the new one, #906) is one file: a client certificate of either is good, one of a third CA is not.
+func TestReloadingCATakesABundleOfTwoCertificates(t *testing.T) {
+	oldCA, newCA, third := newTestCA(t, "old CA"), newTestCA(t, "new CA"), newTestCA(t, "third CA")
+	f := filepath.Join(t.TempDir(), "ca.crt")
+	_ = os.WriteFile(f, append(append([]byte{}, newCA.pem...), oldCA.pem...), 0o600)
+	r := &ReloadingCA{File: f}
+	pool, err := r.Pool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifies := func(ca testCA) bool {
+		_, _, pair := ca.leaf(t, x509.ExtKeyUsageClientAuth)
+		c, _ := x509.ParseCertificate(pair.Certificate[0])
+		_, err := c.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+		return err == nil
+	}
+	if !verifies(oldCA) || !verifies(newCA) {
+		t.Error("a certificate of one of the two CAs of the bundle was refused")
+	}
+	if verifies(third) {
+		t.Error("a certificate of a CA that is not in the bundle was accepted")
+	}
+}
+
+// A receiver with a bundle of two CAs takes a client of each CA, and after the old CA leaves the bundle only the new one.
+func TestReceiverTakesClientsOfBothCAsOfABundle(t *testing.T) {
+	oldCA, newCA := newTestCA(t, "old CA"), newTestCA(t, "new CA")
+	h := newTLSRig(t, oldCA, append(append([]byte{}, newCA.pem...), oldCA.pem...))
+	_, _, fromOld := oldCA.leaf(t, x509.ExtKeyUsageClientAuth)
+	_, _, fromNew := newCA.leaf(t, x509.ExtKeyUsageClientAuth)
+	if err := h.try(fromOld); err != nil {
+		t.Fatalf("a client of the old CA was refused while the bundle holds it: %v", err)
+	}
+	if err := h.try(fromNew); err != nil {
+		t.Fatalf("a client of the new CA was refused: %v", err)
+	}
+	_ = os.WriteFile(h.caFile, newCA.pem, 0o600) // the old CA leaves the bundle
+	var err error
+	for i := 0; i < 60; i++ {
+		if err = h.try(fromOld); err != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err == nil {
+		t.Fatal("a client of the old CA was accepted after it left the bundle")
+	}
+	if err := h.try(fromNew); err != nil {
+		t.Fatalf("a client of the new CA was refused after the old CA left the bundle: %v", err)
+	}
+}
+
+// A CA file that cannot be read is logged once, not once for each connection, and again after the file changes (#911).
+func TestReloadingCALogsAFailedReloadOncePerChangeOfTheFile(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "ca.crt")
+	logs := &logBuffer{}
+	r := &ReloadingCA{File: f, Every: time.Millisecond, Log: slog.New(slog.NewTextHandler(logs, nil))}
+	pool := func() {
+		t.Helper()
+		time.Sleep(3 * time.Millisecond)
+		_, _ = r.Pool()
+	}
+	for i := 0; i < 5; i++ { // a missing file: five connections, one line
+		pool()
+	}
+	if n := logs.lines(); n != 1 {
+		t.Fatalf("a missing file logged %d lines for 5 connections, want 1", n)
+	}
+	_ = os.WriteFile(f, []byte("not a certificate"), 0o600)
+	for i := 0; i < 5; i++ {
+		pool()
+	}
+	if n := logs.lines(); n != 2 {
+		t.Fatalf("a file with no certificate: %d lines in all, want 2 (one more)", n)
+	}
+	_ = os.WriteFile(f, []byte("another text"), 0o600) // changed, and still bad
+	pool()
+	pool()
+	if n := logs.lines(); n != 3 {
+		t.Fatalf("a changed file that is still bad: %d lines in all, want 3", n)
+	}
+	ca := newTestCA(t, "capture CA")
+	_ = os.WriteFile(f, ca.pem, 0o600)
+	pool()
+	if n := logs.lines(); n != 3 {
+		t.Fatalf("a good read logged a line: %d", n)
+	}
+	_ = os.WriteFile(f, []byte("damaged"), 0o600) // after a good read the receiver keeps the pool, and says so
+	pool()
+	pool()
+	if n := logs.lines(); n != 4 || !strings.Contains(logs.String(), "keeps the CA it read before") {
+		t.Fatalf("a file that breaks after a good read: %d lines in all, want 4 and the text 'keeps the CA':\n%s", n, logs.String())
+	}
+	if strings.Contains(logs.String(), "damaged") {
+		t.Error("the log holds the content of the file")
 	}
 }

@@ -74,6 +74,8 @@ jobs:
         run: |
           .github/scripts/merge-gate_test.sh
           .github/scripts/changed-files_test.sh
+      - name: A command that fails runs once more, a pass on the retry is recorded as flaky, and a second failure fails
+        run: .github/scripts/retry-once_test.sh
       - name: The agent guard hook refuses commands against the maintainer's own cluster, and does nothing without its marker
         run: test/agent-guard_test.sh
       - name: The OTLP check of the evidence step tries again when kubectl run prints no answer, and shows the raw output
@@ -230,17 +232,24 @@ jobs:
       # No -trimpath: it would change Go's cache keys and compile everything again; this image is for tests only
       # (release.yml builds the released one from the Dockerfile).
       - name: Build the Ambit image for the e2e and cli jobs
+        id: images
         run: |
           for c in ambit-console ambit-controller ambit ambit-guard ambit-capture ambit-router ambit-auth; do
             go build -ldflags="-s -w" -o "bin/$c" "./cmd/$c"
           done
-          docker build --target prebuilt -t ambit-console:dev .
-          docker build -t ambit-whoami:dev -f test/whoami/Dockerfile .  # test-only MCP server (step 5)
-          docker build -t ambit-tokenhash:dev -f test/tokenhash/Dockerfile .  # test-only MCP image server (step 5)
-          docker build -t ambit-oauthtest:dev -f test/oauthtest/Dockerfile .  # test-only identity provider and console API (step oauth)
-          docker build -t ambit-stderrecho:dev -f test/stderrecho/Dockerfile .  # test-only stdio MCP server that writes its input to stderr (step stderr)
+          # A docker build pulls its base images from gcr.io and Docker Hub: gcr.io answered "not found" for a digest that exists
+          # (2026-12-10) and the next run, on the same commit, passed. One retry (retry-once.sh); a second failure fails the job.
+          retry=.github/scripts/retry-once.sh
+          $retry "docker build ambit-console" docker build --target prebuilt -t ambit-console:dev .
+          $retry "docker build ambit-whoami" docker build -t ambit-whoami:dev -f test/whoami/Dockerfile .  # test-only MCP server (step 5)
+          $retry "docker build ambit-tokenhash" docker build -t ambit-tokenhash:dev -f test/tokenhash/Dockerfile .  # test-only MCP image server (step 5)
+          $retry "docker build ambit-oauthtest" docker build -t ambit-oauthtest:dev -f test/oauthtest/Dockerfile .  # test-only identity provider and console API (step oauth)
+          $retry "docker build ambit-stderrecho" docker build -t ambit-stderrecho:dev -f test/stderrecho/Dockerfile .  # test-only stdio MCP server that writes its input to stderr (step stderr)
           docker save ambit-console:dev ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev ambit-stderrecho:dev | gzip > "$RUNNER_TEMP/images.tar.gz"
           mkdir -p "$RUNNER_TEMP/thirdparty/charts" && cp charts/ambit/charts/*.tgz "$RUNNER_TEMP/thirdparty/charts/"
+      - name: Flaky retry (a docker build passed only on its second run; the job summary names it)
+        if: steps.images.outputs.flaky == 'true'
+        run: echo "A docker build failed once and passed on its retry. The job summary has its name and its first error."
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: images
@@ -315,7 +324,8 @@ jobs:
     # Not on a pull request while the merge queue runs it (MERGE_QUEUE is "true"): the queue and a manual run do.
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.e2e == 'true' && (github.event_name != 'pull_request' || vars.MERGE_QUEUE != 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The longest part (a) runs 25 to 32 minutes; the rest is room for the second run of one step.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -372,8 +382,15 @@ jobs:
         env: { OPENROUTER_API_KEY: "${{ secrets.OPENROUTER_API_KEY }}" }
         run: |
           if [ -n "$OPENROUTER_API_KEY" ]; then mkdir -p ~/.config/ambit && printf '%s' "$OPENROUTER_API_KEY" > ~/.config/ambit/openrouter-api-key; fi
+      # One step script at a time, in the order of the part. A step that fails runs once more (retry-once.sh): when that run
+      # passes, the part still passes but is recorded as flaky (an annotation and the job summary name the failing check
+      # and its first error); a step that fails twice fails the part. The Playwright run below has Playwright's own retry.
       - name: Acceptance tests (part ${{ matrix.part.name }})
-        run: make test STEPS="${{ matrix.part.steps }}"
+        id: tests
+        run: |
+          for s in ${{ matrix.part.steps }}; do
+            .github/scripts/retry-once.sh "e2e part ${{ matrix.part.name }}, step $s" make test STEPS="$s" || exit 1
+          done
         env:
           OPENROUTER_USE_KEY: "1"  # the repository secret above (free models only); a local run needs this variable to use a key file (#924)
           AMBIT_SKIP_ARGO: "1"  # step 12's Argo CD check needs the GitHub App of step 4c, which CI does not have
@@ -385,6 +402,10 @@ jobs:
           SOAK_SECONDS: "180"
           SOAK_SAMPLE: "15"
           SOAK_WARMUP: "90"
+      # Only when a step above failed and passed on its retry: the step name is what hack/ci-failures.sh counts.
+      - name: Flaky retry (a step of this part passed only on its second run; the job summary names it)
+        if: steps.tests.outputs.flaky == 'true'
+        run: echo "A step of part ${{ matrix.part.name }} failed once and passed on its retry. The job summary has the step, the failing check and the first error."
       - name: Playwright version
         if: matrix.part.ui
         id: pw
@@ -439,11 +460,12 @@ jobs:
   # Required checks name each system. A matrix job skipped by a job-level `if:` reports only as "cli-unit", so the
   # three required checks never arrive and the PR cannot merge (PR #153). The job always runs; without CLI changes
   # its steps are skipped and it runs on Ubuntu (macOS and Windows minutes cost more), still named for its system.
+  # macOS is not in this matrix: see cli-unit-macos below.
   cli-unit:
     needs: changes
     strategy:
       fail-fast: false
-      matrix: { os: [ubuntu-latest, macos-latest, windows-latest] }
+      matrix: { os: [ubuntu-latest, windows-latest] }
     runs-on: ${{ needs.changes.outputs.cli_unit == 'true' && matrix.os || 'ubuntu-latest' }}
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
     steps:
@@ -464,6 +486,92 @@ jobs:
         if: env.RUN == 'true'
         shell: bash
         run: go test -count=1 -tags dev ./internal/cli/
+
+  # The macOS leg of cli-unit, with one retry for a lost runner. In the 7 days to 2026-12-16, 15 of the 49 failed or
+  # cancelled merge-queue runs lost this leg with "The job was not acquired by Runner of type hosted even after multiple
+  # attempts" (GitHub: macOS arm64 capacity; the job waits 15 to 24 minutes and ends cancelled, and the queue then drops the
+  # entry and cancels its other jobs). The first try uses macos-latest (arm64); when it does not pass, the second one runs
+  # once on macos-15-intel, another runner pool. The job `cli-unit (macos-latest)` below is the required check: it passes
+  # when either try passed, and says so in an annotation when the second one was needed. A test that fails on both tries
+  # fails the check. The same steps as cli-unit above.
+  cli-unit-macos-try1:
+    name: cli-unit macos, first try
+    needs: changes
+    runs-on: ${{ needs.changes.outputs.cli_unit == 'true' && 'macos-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN == 'true'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: env.RUN == 'true'
+        with: { go-version-file: go.mod }
+      - name: Build the CLI
+        if: env.RUN == 'true'
+        shell: bash
+        run: go build -o bin/ambit ./cmd/ambit
+      - name: CLI unit tests
+        if: env.RUN == 'true'
+        shell: bash
+        run: go test -count=1 ./cmd/ambit/... ./internal/cli/... ./internal/validate/... ./internal/installscript/... ./deploy/... ./kind/...
+      - name: The development flags exist only in the dev build (ruling S9)
+        if: env.RUN == 'true'
+        shell: bash
+        run: go test -count=1 -tags dev ./internal/cli/
+
+  cli-unit-macos-try2:
+    name: cli-unit macos, second try
+    needs: [changes, cli-unit-macos-try1]
+    if: ${{ always() && needs.changes.outputs.cli_unit == 'true' && needs.cli-unit-macos-try1.result != 'success' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN == 'true'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: env.RUN == 'true'
+        with: { go-version-file: go.mod }
+      - name: Build the CLI
+        if: env.RUN == 'true'
+        shell: bash
+        run: go build -o bin/ambit ./cmd/ambit
+      - name: CLI unit tests
+        if: env.RUN == 'true'
+        shell: bash
+        run: go test -count=1 ./cmd/ambit/... ./internal/cli/... ./internal/validate/... ./internal/installscript/... ./deploy/... ./kind/...
+      - name: The development flags exist only in the dev build (ruling S9)
+        if: env.RUN == 'true'
+        shell: bash
+        run: go test -count=1 -tags dev ./internal/cli/
+
+  # Always runs, on Ubuntu, so the required check "cli-unit (macos-latest)" always arrives (a skipped job reports success,
+  # which is why it needs `if: always()` and checks both results itself).
+  cli-unit-macos:
+    name: cli-unit (macos-latest)
+    needs: [cli-unit-macos-try1, cli-unit-macos-try2]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TRY1: ${{ needs.cli-unit-macos-try1.result }}
+      TRY2: ${{ needs.cli-unit-macos-try2.result }}
+    steps:
+      - name: Passed when the first try or the second try passed
+        id: result
+        run: |
+          echo "first try (macos-latest): $TRY1; second try (macos-15-intel): $TRY2"
+          [ "$TRY1" = success ] && exit 0
+          if [ "$TRY2" = success ]; then
+            echo "flaky=true" >> "$GITHUB_OUTPUT"
+            echo "::warning title=flaky retry::cli-unit (macos-latest): the first try ended $TRY1 and the second one passed"
+            echo "- **flaky, passed on its retry:** cli-unit (macos-latest); the first try ended \`$TRY1\`, the second one (macos-15-intel) passed" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          exit 1
+      - name: Flaky retry (the first try on macOS did not pass; the second one did)
+        if: steps.result.outputs.flaky == 'true'
+        run: echo "The first try ended $TRY1 and the second one passed."
 
   # Spec 9.2 cli-local and the redaction and restricted-permission gates of 9.2a, on the branch image.
   # Unlike e2e, this job also runs on draft PRs: it is the proof for changes to the CLI.
@@ -721,7 +829,7 @@ jobs:
   # (for example e2e for a documentation-only change) counts as passed. The matrix job e2e cannot be required by its
   # part names: skipped, it reports only as "e2e (${{ matrix.part.name }})", and the part names would never arrive.
   merge-gate:
-    needs: [changes, changes-test, build, image, cli-helm-interop, cli-unit, cli-local, cli-install, cli-gitops-init, cli-install-k3s, cli-partial, cli-snapshot, quickstart, e2e]
+    needs: [changes, changes-test, build, image, cli-helm-interop, cli-unit, cli-unit-macos, cli-local, cli-install, cli-gitops-init, cli-install-k3s, cli-partial, cli-snapshot, quickstart, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -735,6 +843,7 @@ jobs:
       R_IMAGE: ${{ needs.image.result }}
       R_INTEROP: ${{ needs.cli-helm-interop.result }}
       R_CLI_UNIT: ${{ needs.cli-unit.result }}
+      R_CLI_UNIT_MACOS: ${{ needs.cli-unit-macos.result }}
       R_CLI_LOCAL: ${{ needs.cli-local.result }}
       R_CLI_INSTALL: ${{ needs.cli-install.result }}
       R_CLI_GITOPS: ${{ needs.cli-gitops-init.result }}

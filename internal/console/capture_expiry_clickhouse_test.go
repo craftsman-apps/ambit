@@ -211,3 +211,107 @@ func TestCaptureDeleteRowsOverTheDropLimitOnClickHouse(t *testing.T) {
 		t.Fatalf("%d rows left (%v)", n, err)
 	}
 }
+
+// #903, #913 on a real ClickHouse: a row committed after the erasure's deletion is deleted by the sweep (and the record says how many); an erased record
+// ends only the erase-started with its ID; while an unfinished DELETE of a window exists, no second one is submitted.
+func TestCaptureErasureFollowUpsOnClickHouse(t *testing.T) {
+	a := clickhouseTestDB(t, "capture_counters_test")
+	ctx := context.Background()
+	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
+		t.Fatal(err)
+	}
+	for _, tbl := range []string{capture.CaptureTable, capture.AuditTable} {
+		a.DB.ExecContext(ctx, "TRUNCATE TABLE "+tbl)
+	}
+	s := ClickHouseCaptureStore{DB: a.DB}
+	const alice, bob = "0102030405060708090a0b0c0d0e0f10", "ffffffffffffffffffffffffffffffff"
+	ts := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	insert := func(window, subject string) {
+		t.Helper()
+		if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+capture.CaptureTable+" (ts, `window`, subject_hash, step_id, part, sealed, expires_at) VALUES (?, ?, unhex(?), 's', 'answer', 'x', now() + 3600)", ts, window, subject); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// #903: the erasure ran; then ClickHouse commits a write that the receiver had given up on. The sweep removes it, and not Bob's rows.
+	insert("cw-1", alice)
+	if before, after, err := s.EraseSubject(ctx, alice); err != nil || before != 1 || after != 0 {
+		t.Fatalf("%d %d %v", before, after, err)
+	}
+	insert("cw-1", alice) // the late commit
+	insert("cw-2", alice)
+	insert("cw-1", bob)
+	late, err := s.EraseLate(ctx, []string{alice, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"})
+	if err != nil || len(late) != 1 || late[0].SubjectHash != alice || late[0].Before != 2 || late[0].After != 0 {
+		t.Fatalf("%+v %v", late, err)
+	}
+	if n, _ := s.CountRows(ctx, "cw-1"); n != 1 {
+		t.Fatalf("Bob's row: %d rows in cw-1", n)
+	}
+	if late, err = s.EraseLate(ctx, []string{alice}); err != nil || len(late) != 0 {
+		t.Fatalf("a second sweep: %+v %v", late, err)
+	}
+
+	// #913 (1): the erased record of the first erasure (ID e1) does not end the second one (e2), which was started before it was written.
+	rec := func(at time.Duration, action, id, actor string) {
+		t.Helper()
+		if err := s.InsertProof(ctx, CaptureProof{Time: ts.Add(at), Actor: actor, Action: action, SubjectHash: alice, Reason: "case", EraseID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec(time.Hour, ProofEraseStarted, "e1", "first@corp.example")
+	rec(2*time.Hour, ProofEraseStarted, "e2", "second@corp.example")
+	rec(3*time.Hour, ProofErased, "e1", "ambit-console")
+	if got, err := s.EraseRecords(ctx); err != nil || got[alice].EraseID != "e2" || !got[alice].Unfinished || got[alice].Actor != "second@corp.example" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	rec(4*time.Hour, ProofErased, "e2", "second@corp.example")
+	if got, _ := s.EraseRecords(ctx); got[alice].Unfinished {
+		t.Fatalf("%+v", got[alice])
+	}
+	// A record with no ID (an older console) is ended by a later one with no ID.
+	rec(5*time.Hour, ProofEraseStarted, "", "old@corp.example")
+	if got, _ := s.EraseRecords(ctx); !got[alice].Unfinished || got[alice].EraseID != "" {
+		t.Fatalf("%+v", got[alice])
+	}
+	rec(6*time.Hour, ProofErased, "", "old@corp.example")
+	if got, _ := s.EraseRecords(ctx); got[alice].Unfinished {
+		t.Fatalf("%+v", got[alice])
+	}
+
+	// #913 (4): with merges stopped, a DELETE stays unfinished, and mutationRunning finds it by the window name and by the subject hash (the text that
+	// ClickHouse keeps for it); a name that only starts the same is not found. DeleteRows submits nothing while it is found (TestDeleteRowsDoesNotSubmit...).
+	insert("cw-big", bob)
+	if _, err := a.DB.ExecContext(ctx, "SYSTEM STOP MERGES "+capture.CaptureTable); err != nil {
+		t.Fatal(err)
+	}
+	defer a.DB.ExecContext(ctx, "SYSTEM START MERGES "+capture.CaptureTable)
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+capture.CaptureTable+" DELETE WHERE `window` = ? SETTINGS mutations_sync = 0", "cw-big"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+capture.CaptureTable+" DELETE WHERE subject_hash = unhex(?) SETTINGS mutations_sync = 0", bob); err != nil {
+		t.Fatal(err)
+	}
+	for needle, want := range map[string]bool{"'cw-big'": true, "'cw-bi'": false, "'cw-1'": false, bob: true, alice: false} {
+		if got, err := s.mutationRunning(ctx, capture.CaptureTable, needle); err != nil || got != want {
+			t.Fatalf("mutationRunning(%s) = %v %v, want %v", needle, got, err, want)
+		}
+	}
+	if _, err := a.DB.ExecContext(ctx, "SYSTEM START MERGES "+capture.CaptureTable); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		running, err := s.mutationRunning(ctx, capture.CaptureTable, "'cw-big'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the DELETE did not finish")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}

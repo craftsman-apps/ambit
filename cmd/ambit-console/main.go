@@ -481,8 +481,12 @@ func run(ctx context.Context) error {
 		}
 		captureEmit = emit
 		go (&console.CaptureExpiry{Windows: captureWindows, Keys: captureKeys, Store: store, Emit: emit, Margin: 10 * time.Minute}).Run(ctx)
-		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
-		go captureErase.RunResume(ctx) // an erasure that the last run did not finish is finished by its hash
+		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second, Enabled: captureSettings.Enabled, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
+		go func() {
+			captureErase.RunResume(ctx) // an erasure that the last run did not finish is finished by its hash
+			// Then, for as long as the console runs: rows of erased people that ClickHouse stored after the erasure (a write that the receiver gave up on).
+			captureErase.RunSweep(ctx, 10*time.Minute)
+		}()
 	}
 	// Notifications (docs/notifications.md): off unless the chart sets notifications.enabled. The address comes from a Secret
 	// file; no console screen sets it. Nothing starts when it is off.

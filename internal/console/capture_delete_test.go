@@ -91,6 +91,9 @@ func TestDeleteRowsFallsBackToDeleteWhenTheDropIsRefused(t *testing.T) {
 			if strings.Contains(q, "system.parts") {
 				return [][]driver.Value{{"p-big"}, {"p-small"}}, nil
 			}
+			if strings.Contains(q, "system.mutations") {
+				return [][]driver.Value{{uint64(0)}}, nil // no unfinished DELETE
+			}
 			return [][]driver.Value{{left}}, nil // count()
 		},
 		exec: func(q string) error {
@@ -128,6 +131,9 @@ func TestDeleteRowsReportsTheDropAndTheDeleteWhenBothFail(t *testing.T) {
 			if strings.Contains(q, "system.parts") {
 				return [][]driver.Value{{"p-big"}}, nil
 			}
+			if strings.Contains(q, "system.mutations") {
+				return [][]driver.Value{{uint64(0)}}, nil
+			}
 			return [][]driver.Value{{uint64(3)}}, nil
 		},
 		exec: func(q string) error {
@@ -142,6 +148,32 @@ func TestDeleteRowsReportsTheDropAndTheDeleteWhenBothFail(t *testing.T) {
 	err := (ClickHouseCaptureStore{DB: db}).DeleteRows(context.Background(), "cw-1")
 	if err == nil || !strings.Contains(err.Error(), "max_partition_size_to_drop") || !strings.Contains(err.Error(), "the mutation timed out") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// #913: while an unfinished DELETE of the window exists in system.mutations, no second one is submitted, and the expiry treats it as "not yet", not as a
+// failure.
+func TestDeleteRowsDoesNotSubmitASecondDeleteWhileOneRuns(t *testing.T) {
+	d := &scriptDB{
+		query: func(q string) ([][]driver.Value, error) {
+			switch {
+			case strings.Contains(q, "system.parts"):
+				return nil, nil
+			case strings.Contains(q, "system.mutations"):
+				return [][]driver.Value{{uint64(1)}}, nil // an unfinished DELETE of this window
+			}
+			return [][]driver.Value{{uint64(7)}}, nil // rows are still there
+		},
+		exec: func(string) error { return nil },
+	}
+	db := d.open()
+	defer db.Close()
+	err := (ClickHouseCaptureStore{DB: db}).DeleteRows(context.Background(), "cw-1")
+	if !errors.Is(err, ErrDeleteRunning) {
+		t.Fatalf("%v, want ErrDeleteRunning", err)
+	}
+	if strings.Contains(d.statements(), "DELETE WHERE") {
+		t.Fatalf("a second DELETE was submitted:\n%s", d.statements())
 	}
 }
 

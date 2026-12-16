@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/console/notify"
@@ -452,6 +453,9 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": bad.Msg, "code": "input"})
 			return
+		case errors.Is(err, ErrCaptureStarting):
+			writeCaptureStarting(w)
+			return
 		case err != nil:
 			if info.recorded {
 				cc.recordStopFailed(context.WithoutCancel(r.Context()), info, info.window)
@@ -644,6 +648,9 @@ func (cc *CaptureConsole) RecordStart(ctx context.Context, w *v1.CaptureWindow) 
 	rec := CaptureAccess{Time: cc.now().UTC(), Actor: strings.ToLower(info.admin.Email), Roles: roles(info.admin), Action: "start", Window: w.Name, Case: w.Spec.Reason,
 		Subject: kind + ": " + strings.Join(values, ", "), Address: info.address, AuthTime: info.freshAt, Detail: string(detail)}
 	if err := cc.Store.InsertAccess(ctx, rec); err != nil {
+		if unknownTable(err) { // the console makes the audit table a few seconds after capture is turned on (#920)
+			return fmt.Errorf("%w (the audit table is not there yet; no window was started)", ErrCaptureStarting)
+		}
 		return fmt.Errorf("the record of the start could not be written, so no window was started: %w", err)
 	}
 	info.recorded, info.window = true, w.Name
@@ -651,6 +658,12 @@ func (cc *CaptureConsole) RecordStart(ctx context.Context, w *v1.CaptureWindow) 
 		cc.Emit(AccessLogRecord(rec))
 	}
 	return nil
+}
+
+// unknownTable says that ClickHouse refused a statement because a table is not there (error code 60, UNKNOWN_TABLE).
+func unknownTable(err error) bool {
+	var ex *clickhouse.Exception
+	return errors.As(err, &ex) && ex.Code == 60
 }
 
 // recordStopFailed says in the audit table that a window whose start was recorded did not start.

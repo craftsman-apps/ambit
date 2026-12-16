@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,8 @@ const (
 	ProofKeysDestroyed = "keys-destroyed"
 	ProofRowsDeleted   = "rows-deleted"
 	ProofErased        = "erased"
+	// ProofErasedLate says that rows of an erased person were found again and deleted (SweepErased).
+	ProofErasedLate = "erased-late"
 	// CaptureProofKind marks the copies in otel_logs (LogAttributes['ambit.kind']).
 	CaptureProofKind = "capture-proof"
 )
@@ -39,6 +42,9 @@ type CaptureProof struct {
 	Actor string
 	// SubjectHash is the hex subject hash of an erased person (erased only). The email is not kept: a proof of erasure must not hold what it erased.
 	SubjectHash string
+	// EraseID is the ID of the erasure that an erase-started or erased record belongs to (empty in the records of an older console). An erased
+	// record ends only the erase-started with the same ID.
+	EraseID string
 	// Reason is the case number of an erasure.
 	Reason     string
 	RowsBefore uint64
@@ -128,7 +134,9 @@ func (e *CaptureExpiry) Once(ctx context.Context) error {
 		if (w.Status.State != v1.CaptureEnded && w.Status.State != v1.CaptureStopped) || now.Before(expiresAt(w, e.Margin)) {
 			continue
 		}
-		if err := e.expire(ctx, w, now); err != nil {
+		if err := e.expire(ctx, w, now); errors.Is(err, ErrDeleteRunning) {
+			slog.Info("capture expiry: the rows of the window are still being deleted; checked again at the next pass", "window", w.Name)
+		} else if err != nil {
 			errs = append(errs, fmt.Errorf("window %s: %w", w.Name, err))
 		}
 	}
@@ -281,6 +289,10 @@ func (c *CaptureWindows) annotate(ctx context.Context, name, key, value string) 
 	})
 }
 
+// ErrDeleteRunning: an earlier DELETE of the rows of this window is not done yet, so none is submitted. It is not a failure of the expiry: the
+// next pass looks again, and the window stays as it is until the rows are gone.
+var ErrDeleteRunning = errors.New("an earlier deletion of the rows is still running")
+
 // ClickHouseCaptureStore is CaptureStore on the console's own ClickHouse connection.
 type ClickHouseCaptureStore struct{ DB captureDB }
 
@@ -300,17 +312,22 @@ type ErasedPerson struct {
 	SubjectHash string // hex, as in the ConfigMap key erased.<hash>
 	Actor       string // the admin who erased
 	At          time.Time
+	// EraseID is the ID of the newest erase-started record ("" for a record of an older console).
+	EraseID string
 	// Unfinished: in EraseRecords, the newest erase-started record has no erased record after it. In ErasedPeople, the console has a note in the
 	// ConfigMap of an erasure that it started and did not finish (the console stopped in the middle of it).
 	Unfinished bool
 }
 
-// EraseRecords returns the newest erase-started record of each person, by hex subject hash, and whether an erased record came after it. The
-// audit rows expire with evidence.retention; the erased mark in the ConfigMap does not, so ErasedPeople starts from the marks.
+// EraseRecords returns the newest erase-started record of each person, by hex subject hash, and whether it was finished. An erasure has an ID: the
+// newest erase-started record is finished by an erased record with the same ID, and no other. A record of an older console has no ID: it is finished by
+// a later erased record that has none either. The audit rows expire with evidence.retention; the erased mark in the ConfigMap does not, so
+// ErasedPeople starts from the marks.
 func (s ClickHouseCaptureStore) EraseRecords(ctx context.Context) (map[string]ErasedPerson, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMaxIf(actor, time, action = ?), maxIf(time, action = ?) AS started, maxIf(time, action = ?) AS finished "+
+	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMaxIf(actor, time, action = ?), maxIf(time, action = ?) AS started, argMaxIf(erase_id, time, action = ?), "+
+		"maxIf(time, action = ? AND erase_id = '') AS legacy_finished, groupUniqArrayIf(erase_id, action = ? AND erase_id != '') AS finished_ids "+
 		"FROM "+capture.AuditTable+" WHERE action IN (?, ?) GROUP BY subject_hash HAVING countIf(action = ?) > 0",
-		ProofEraseStarted, ProofEraseStarted, ProofErased, ProofEraseStarted, ProofErased, ProofEraseStarted)
+		ProofEraseStarted, ProofEraseStarted, ProofEraseStarted, ProofErased, ProofErased, ProofEraseStarted, ProofErased, ProofEraseStarted)
 	if err != nil {
 		return nil, err
 	}
@@ -318,12 +335,14 @@ func (s ClickHouseCaptureStore) EraseRecords(ctx context.Context) (map[string]Er
 	out := map[string]ErasedPerson{}
 	for rows.Next() {
 		var p ErasedPerson
-		var finished time.Time
-		if err := rows.Scan(&p.SubjectHash, &p.Actor, &p.At, &finished); err != nil {
+		var legacy time.Time
+		var ids []string
+		if err := rows.Scan(&p.SubjectHash, &p.Actor, &p.At, &p.EraseID, &legacy, &ids); err != nil {
 			return nil, err
 		}
 		p.SubjectHash = strings.ToLower(p.SubjectHash)
-		p.Unfinished = p.At.After(finished) && p.SubjectHash != noSubjectHash
+		finished := p.EraseID == "" && legacy.After(p.At) || p.EraseID != "" && slices.Contains(ids, p.EraseID)
+		p.Unfinished = !finished && p.SubjectHash != noSubjectHash
 		out[p.SubjectHash] = p
 	}
 	return out, rows.Err()
@@ -384,9 +403,9 @@ func ErasedPeople(ctx context.Context, keys *CaptureKeys, records eraseRecords) 
 }
 
 func (s ClickHouseCaptureStore) InsertProof(ctx context.Context, p CaptureProof) error {
-	_, err := s.DB.ExecContext(ctx, "INSERT INTO "+capture.AuditTable+" (time, actor, actor_roles, action, `window`, subject_hash, case_ref, rows_before, rows_after, downloads, reason, detail) "+
-		"VALUES (?, ?, ?, ?, ?, unhex(?), ?, ?, ?, ?, ?, ?)", p.Time.UTC(), p.Actor, proofRole(p.Actor), p.Action, p.Window, padHash(p.SubjectHash), p.Reason, p.RowsBefore, p.RowsAfter,
-		uint32(p.Downloads), "", p.Detail)
+	_, err := s.DB.ExecContext(ctx, "INSERT INTO "+capture.AuditTable+" (time, actor, actor_roles, action, `window`, subject_hash, case_ref, rows_before, rows_after, downloads, reason, detail, erase_id) "+
+		"VALUES (?, ?, ?, ?, ?, unhex(?), ?, ?, ?, ?, ?, ?, ?)", p.Time.UTC(), p.Actor, proofRole(p.Actor), p.Action, p.Window, padHash(p.SubjectHash), p.Reason, p.RowsBefore, p.RowsAfter,
+		uint32(p.Downloads), "", p.Detail, p.EraseID)
 	if err != nil {
 		return fmt.Errorf("write the %s record: %w", p.Action, err)
 	}
@@ -450,6 +469,13 @@ func (s ClickHouseCaptureStore) DeleteRows(ctx context.Context, window string) e
 	}
 	if n, err := s.CountRows(ctx, window); err != nil || n == 0 {
 		return err
+	}
+	// A DELETE of a very large window can take longer than the client waits for it, and ClickHouse keeps working on it. Another one would only queue
+	// behind it: the next pass looks again (#913).
+	if running, err := s.mutationRunning(ctx, capture.CaptureTable, "'"+window+"'"); err != nil {
+		return err
+	} else if running {
+		return fmt.Errorf("%w: window %s", ErrDeleteRunning, window)
 	}
 	if _, err := s.DB.ExecContext(ctx, "ALTER TABLE "+capture.CaptureTable+" DELETE WHERE `window` = ? SETTINGS mutations_sync = 2", window); err != nil {
 		return errors.Join(append(dropErrs, fmt.Errorf("delete the rows of window %s: %w", window, err))...)

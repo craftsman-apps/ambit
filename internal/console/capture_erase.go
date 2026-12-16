@@ -2,12 +2,15 @@ package console
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,6 +31,10 @@ var emailForStatements = regexp.MustCompile(`^[^'"\\\x00-\x1f\x7f\s@]{1,100}@[^'
 var ErrCaptureNeverOn = errors.New("Capture was never turned on in this install, so there is nothing to erase and no record of an erasure can be written. " +
 	"Turn capture on (capture.enabled) before you erase a person from it; the other stores are cleaned by the statements in docs/offboarding.md.")
 
+// ErrCaptureStarting: capture is turned on, but the capture audit table is not made yet (the console makes it a few seconds after it starts, or
+// after capture is first turned on). Nothing was written; the same request works a few seconds later. The routes answer 503 with this text.
+var ErrCaptureStarting = errors.New("Capture is starting. Try again in a few seconds.")
+
 // ResumedDetail is the detail of an erased record that the console wrote after a restart: only the capture rows were deleted again.
 const ResumedDetail = "finished by the console after a restart: the rows in the capture table only; the person's Sessions rows are deleted only by a new erasure that names their email address; the admin and the case are in the erase-started record"
 
@@ -40,6 +47,9 @@ type CaptureEraseStore interface {
 	EraseRecords(ctx context.Context) (map[string]ErasedPerson, error)
 	// EraseSubject deletes the rows of one person (subject hash) in every window and returns how many rows there were before and after.
 	EraseSubject(ctx context.Context, subjectHash string) (before, after uint64, err error)
+	// EraseLate deletes again the rows of erased people (hex subject hashes) that ClickHouse stored after their erasure, and says for each person
+	// that had such rows how many there were and how many are left. A person whose rows are being deleted by an unfinished DELETE is left to it.
+	EraseLate(ctx context.Context, hashes []string) ([]LateErasure, error)
 	// EraseSteps deletes the person's rows in the Sessions table (ambit_steps_v1) and returns how many there were.
 	EraseSteps(ctx context.Context, email string) (uint64, error)
 }
@@ -52,9 +62,12 @@ type CaptureErase struct {
 	Emit  func(*logspb.LogRecord)
 	// Settle is how long to wait after the marker: ambit-capture reads the marker every 5 seconds (the last one is kept when a read fails), checks
 	// it again before each write (the keys it uses are at most 20 seconds old, or it stores nothing), and it waits at most 20 seconds for an insert, so after
-	// this wait the receiver writes no row of the person any more. ClickHouse may still commit an insert that the receiver gave up: see the follow-up issue.
+	// this wait the receiver writes no row of the person any more. ClickHouse may still commit an insert that the receiver gave up: SweepErased deletes
+	// such a row later, so the result does not depend on that timing (#903).
 	Settle time.Duration
 	Now    func() time.Time
+	// Enabled is capture.enabled: with it on, a capture audit table that is not there yet means "starting", not "never turned on".
+	Enabled bool
 	// Database is the database of the audit tables, for the statements that the answer prints (default "otel").
 	Database string
 }
@@ -87,6 +100,9 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	if ready, err := e.Store.Ready(ctx); err != nil {
 		return nil, err
 	} else if !ready {
+		if e.Enabled { // the console makes the table a few seconds after capture is turned on (#913, #920)
+			return nil, ErrCaptureStarting
+		}
 		return nil, ErrCaptureNeverOn
 	}
 	hash, err := e.Keys.SubjectHash(ctx, email)
@@ -99,17 +115,22 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 		now = e.Now
 	}
 	admin = strings.ToLower(strings.TrimSpace(admin))
-	// The order of the writes: (1) the key erasing.<hash> in the ConfigMap, (2) the record erase-started, (3) the mark erased.<hash>, (4) the
+	// Each erasure has an ID (in the key, and in both of its records), so that a record that finishes one erasure never ends another one of the
+	// same person. The order of the writes: (1) the key erasing.<hash> in the ConfigMap, (2) the record erase-started, (3) the mark erased.<hash>, (4) the
 	// deletions, (5) the record erased, (6) the key is removed. The console stopped after any of them is finished at its next start from the
 	// key (Resume); nothing is deleted before the record (2) exists, and a failed (2) removes the key again.
+	id, err := newEraseID()
+	if err != nil {
+		return nil, err
+	}
 	if !noCapture {
-		if err := e.Keys.MarkErasing(ctx, hash); err != nil {
+		if err := e.Keys.MarkErasing(ctx, hash, id); err != nil {
 			return nil, fmt.Errorf("note the erasure: %w", err)
 		}
 	}
-	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofEraseStarted, Actor: admin, SubjectHash: hash, Reason: reason}); err != nil {
+	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofEraseStarted, Actor: admin, SubjectHash: hash, Reason: reason, EraseID: id}); err != nil {
 		if !noCapture {
-			if cerr := e.Keys.ClearErasing(context.WithoutCancel(ctx), hash); cerr != nil {
+			if cerr := e.Keys.ClearErasing(context.WithoutCancel(ctx), hash, id); cerr != nil {
 				slog.Warn("capture: the note of an erasure that did not start could not be removed (the next start finishes it)", "err", cerr)
 			}
 		}
@@ -135,11 +156,11 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	if err != nil {
 		return nil, err
 	}
-	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: admin, SubjectHash: hash, Reason: reason, RowsBefore: before, RowsAfter: after}); err != nil {
+	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: admin, SubjectHash: hash, Reason: reason, RowsBefore: before, RowsAfter: after, EraseID: id}); err != nil {
 		return nil, err
 	}
 	if !noCapture {
-		if err := e.Keys.ClearErasing(ctx, hash); err != nil { // the erasure is done: a key that stays is removed at the next start
+		if err := e.Keys.ClearErasing(ctx, hash, id); err != nil { // the erasure is done: a key that stays is removed at the next start
 			slog.Warn("capture: the note of a finished erasure could not be removed", "err", err)
 		}
 	}
@@ -166,16 +187,19 @@ func chIdentifier(db string) string {
 var plainName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Resume finishes the capture part of every erasure that the console started and did not finish (it stopped between the first write and the
-// last one of Erase). Only the console's own note counts: the key erasing.<hash> in the ConfigMap, which only the console writes. A row in the
-// audit table alone is not enough, because more people than the console can write to ClickHouse. For each such person it sets the erased mark
-// again, waits for the receiver, deletes the person's rows by their hash and writes the record erased in the name of the console (it never
-// copies an admin or a case from a row it read). A person whose erased record is there already is only cleaned from the notes, so a second
-// start repeats nothing. It returns how many erasures it finished.
+// last one of Erase). Only the console's own note counts: the key erasing.<hash> in the ConfigMap, which only the console writes, and which
+// names the erasure by its ID. A row in the audit table alone is not enough, because more people than the console can write to ClickHouse. The
+// note is also what makes this work when the audit rows have expired with evidence.retention (the erase-started record may be gone): the
+// recovery never needs it. For each such person it sets the erased mark again, waits for the receiver, deletes the person's rows by their hash and
+// writes the record erased in the name of the console (it never copies an admin or a case from a row it read), with the ID of the erasure it
+// finishes; it removes the note only while the note still names that erasure, so an erasure that an admin started during the wait stays
+// unfinished and is finished by the next start. A person whose erased record is there already is only cleaned from the notes, so a second start
+// repeats nothing. It returns how many erasures it finished.
 //
 // The person's email is not kept, so the Sessions rows and the statements of the answer are left: the erased record says so (ResumedDetail),
 // and an erasure that is asked again does them.
 func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
-	notes, err := e.Keys.ErasingMarks(ctx)
+	notes, err := e.Keys.ErasingNotes(ctx)
 	if err != nil || len(notes) == 0 {
 		return 0, err
 	}
@@ -187,12 +211,17 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	hashes := make([]string, 0, len(notes))
+	for h := range notes {
+		hashes = append(hashes, h)
+	}
+	sort.Strings(hashes)
 	var errs []error
 	var todo []string
-	for _, h := range notes {
-		if p, ok := recs[h]; ok && !p.Unfinished {
+	for _, h := range hashes {
+		if p, ok := recs[h]; ok && !p.Unfinished && p.EraseID == notes[h] {
 			// The erased record is written already (the console stopped before it removed the note).
-			if err := e.Keys.ClearErasing(ctx, h); err != nil {
+			if err := e.Keys.ClearErasing(ctx, h, notes[h]); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -218,15 +247,16 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 	}
 	done := 0
 	for _, h := range todo {
+		id := notes[h]
 		before, after, err := e.Store.EraseSubject(ctx, h)
 		if err == nil && after != 0 {
 			err = fmt.Errorf("%d rows of a person are still in the capture table after the deletion; it is tried again", after)
 		}
 		if err == nil {
-			err = e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: "ambit-console", SubjectHash: h, RowsBefore: before, RowsAfter: after, Detail: ResumedDetail})
+			err = e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: "ambit-console", SubjectHash: h, RowsBefore: before, RowsAfter: after, Detail: ResumedDetail, EraseID: id})
 		}
 		if err == nil {
-			err = e.Keys.ClearErasing(ctx, h)
+			err = e.Keys.ClearErasing(ctx, h, id)
 		}
 		if err != nil {
 			errs = append(errs, err)
@@ -235,6 +265,93 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 		done++
 	}
 	return done, errors.Join(errs...)
+}
+
+// LateErasure is a person (hex subject hash) whose rows were found in the capture table after their erasure, and deleted again.
+type LateErasure struct {
+	SubjectHash   string
+	Before, After uint64
+}
+
+// ProofErasedLateDetail is the detail of an erased-late record.
+const ProofErasedLateDetail = "rows of a person who was erased before were found in the capture table and deleted again: ClickHouse can still store a write that the receiver had given up on (it waits 20 seconds for a write)"
+
+// SweepErased deletes again the rows of the erased people that ClickHouse stored after the erasure ran. The receiver stops writing a person's rows
+// when the erased mark is read, and gives up on a write after 20 seconds, but ClickHouse may still commit a write that it had received: so the
+// result of an erasure must not depend on that timing (#903). The sweep starts from the permanent marks of the ConfigMap, so it also covers a
+// console that restarted between the erasure and the late write. It leaves alone a person whose erasure is still running (a note), and a person whose
+// rows are being deleted by a DELETE that is not done. For each person that had rows it writes one erased-late record (the count, never the rows).
+// It returns how many people had rows.
+//
+// ponytail: one count of the capture table for every erased person on each run (every 10 minutes); to stop sweeping a person after some days, keep the time of the mark.
+func (e *CaptureErase) SweepErased(ctx context.Context) (int, error) {
+	// Read the marks first, then the notes: an erasure that sets its mark after this read has set its note before it, and is seen as running.
+	marks, err := e.Keys.ErasedMarks(ctx)
+	if err != nil || len(marks) == 0 {
+		return 0, err
+	}
+	notes, err := e.Keys.ErasingMarks(ctx)
+	if err != nil {
+		return 0, err
+	}
+	running := map[string]bool{}
+	for _, h := range notes {
+		running[h] = true
+	}
+	var hashes []string
+	for _, h := range marks {
+		if !running[h] && subjectHashHex.MatchString(h) {
+			hashes = append(hashes, h)
+		}
+	}
+	if len(hashes) == 0 {
+		return 0, nil
+	}
+	if ready, err := e.Store.Ready(ctx); err != nil || !ready {
+		return 0, err
+	}
+	late, err := e.Store.EraseLate(ctx, hashes)
+	now := time.Now
+	if e.Now != nil {
+		now = e.Now
+	}
+	var errs []error
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, l := range late { // what was deleted is on record even when a later person failed
+		if rerr := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErasedLate, Actor: "ambit-console", SubjectHash: l.SubjectHash, RowsBefore: l.Before, RowsAfter: l.After, Detail: ProofErasedLateDetail}); rerr != nil {
+			errs = append(errs, rerr)
+		}
+	}
+	return len(late), errors.Join(errs...)
+}
+
+var subjectHashHex = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// RunSweep calls SweepErased every interval until ctx ends. A failed run is logged and tried again at the next one.
+func (e *CaptureErase) RunSweep(ctx context.Context, every time.Duration) {
+	for {
+		if n, err := e.SweepErased(ctx); err != nil {
+			slog.Error("capture: the sweep for rows of erased people failed", "err", err)
+		} else if n > 0 {
+			slog.Warn("capture: rows of erased people were found in the capture table and deleted again", "people", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+// newEraseID is the ID of one erasure: 8 random bytes in hex.
+func newEraseID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 // RunResume calls Resume until it works once (ClickHouse may not answer at the start), with the wait of the window sweep between tries.
@@ -269,6 +386,12 @@ func (e *CaptureErase) record(ctx context.Context, p CaptureProof) error {
 	return nil
 }
 
+// writeCaptureStarting answers a route that needs the capture audit table before ClickHouse has it: 503, so that the caller tries again.
+func writeCaptureStarting(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": ErrCaptureStarting.Error(), "code": "capture-starting"})
+}
+
 // registerCapture adds POST /api/capture/erase (admins only). The route exists when the console can reach the capture store.
 func (c *Catalog) registerCapture(mux *http.ServeMux, allow func(string, func(http.ResponseWriter, *http.Request, Session), ...string) http.HandlerFunc, auth *Auth) {
 	if c.Erase == nil {
@@ -293,6 +416,8 @@ func (c *Catalog) registerCapture(mux *http.ServeMux, allow func(string, func(ht
 			writeErr(w, http.StatusBadRequest, bad.Msg)
 		case errors.Is(err, ErrCaptureNeverOn):
 			writeErr(w, http.StatusConflict, err.Error())
+		case errors.Is(err, ErrCaptureStarting):
+			writeCaptureStarting(w)
 		case errors.Is(err, context.Canceled):
 			// the browser left before the first record was written; nothing happened
 		case err != nil:
@@ -318,6 +443,70 @@ func (s ClickHouseCaptureStore) EraseSubject(ctx context.Context, subjectHash st
 	}
 	err = s.row(ctx, &after, "SELECT count() FROM "+capture.CaptureTable+where, subjectHash)
 	return
+}
+
+// EraseLate counts the rows of the given people (hex subject hashes) in one query, and deletes those of each person who has some, unless an unfinished
+// DELETE for that person exists (a second one would only queue behind it). A person whose deletion failed is left out; the first error is returned
+// after the others were tried.
+func (s ClickHouseCaptureStore) EraseLate(ctx context.Context, hashes []string) ([]LateErasure, error) {
+	var out []LateErasure
+	var errs []error
+	for start := 0; start < len(hashes); start += 200 {
+		chunk := hashes[start:min(start+200, len(hashes))]
+		args := make([]any, len(chunk))
+		for i, h := range chunk {
+			args[i] = h
+		}
+		rows, err := s.DB.QueryContext(ctx, "SELECT lower(hex(subject_hash)), count() FROM "+capture.CaptureTable+" WHERE subject_hash IN ("+
+			strings.TrimSuffix(strings.Repeat("unhex(?),", len(chunk)), ",")+") GROUP BY subject_hash", args...)
+		if err != nil {
+			return out, err
+		}
+		type found struct {
+			hash string
+			n    uint64
+		}
+		var have []found
+		for rows.Next() {
+			var f found
+			if err := rows.Scan(&f.hash, &f.n); err != nil {
+				rows.Close()
+				return out, err
+			}
+			have = append(have, f)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return out, err
+		}
+		for _, f := range have {
+			if running, err := s.mutationRunning(ctx, capture.CaptureTable, f.hash); err != nil {
+				errs = append(errs, err)
+				continue
+			} else if running {
+				continue // its rows are on their way out; the next run looks again
+			}
+			var after uint64
+			if _, err := s.DB.ExecContext(ctx, "ALTER TABLE "+capture.CaptureTable+" DELETE WHERE subject_hash = unhex(?) SETTINGS mutations_sync = 2", f.hash); err != nil {
+				errs = append(errs, fmt.Errorf("delete the rows that an erased person has again: %w", err))
+				continue
+			}
+			if err := s.row(ctx, &after, "SELECT count() FROM "+capture.CaptureTable+" WHERE subject_hash = unhex(?)", f.hash); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			out = append(out, LateErasure{SubjectHash: f.hash, Before: f.n, After: after})
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// mutationRunning says whether an ALTER ... DELETE of the table that is not done yet has needle in its text (a window name in quotes, or a hex subject
+// hash). ClickHouse keeps running a mutation when the client that submitted it stopped waiting.
+func (s ClickHouseCaptureStore) mutationRunning(ctx context.Context, table, needle string) (bool, error) {
+	var n uint64
+	err := s.row(ctx, &n, "SELECT count() FROM system.mutations WHERE database = currentDatabase() AND `table` = ? AND NOT is_done AND position(command, ?) > 0", table, needle)
+	return n > 0, err
 }
 
 func (s ClickHouseCaptureStore) EraseSteps(ctx context.Context, email string) (uint64, error) {

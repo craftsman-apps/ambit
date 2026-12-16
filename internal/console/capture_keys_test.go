@@ -238,7 +238,7 @@ func TestErasedPeopleListsAnUnfinishedErasure(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range []string{alice, carol} {
-		if err := k.MarkErasing(ctx, h); err != nil {
+		if err := k.MarkErasing(ctx, h, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -251,7 +251,7 @@ func TestErasedPeopleListsAnUnfinishedErasure(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].SubjectHash != alice || !got[0].Unfinished || got[1].SubjectHash != carol || !got[1].Unfinished {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if err := k.ClearErasing(ctx, alice); err != nil {
+	if err := k.ClearErasing(ctx, alice, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = ErasedPeople(ctx, k, fakeEraseRecords{}); len(got) != 2 || got[0].Unfinished && got[0].SubjectHash == alice {

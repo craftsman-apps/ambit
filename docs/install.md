@@ -13,7 +13,7 @@ Ambit is installed with two Helm charts. The charts and the console image are pu
 ## Requirements
 
 - Kubernetes 1.30 or later. The chart refuses to install on an older cluster.
-- Helm 3.
+- Helm 3 (3.14 or later to upgrade with `--reset-then-reuse-values`).
 - A public HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address must be reachable from the internet.
 - An identity provider that Dex can connect to (OIDC, SAML, LDAP, GitHub and others), or one that issues OIDC tokens.
 - A default StorageClass, and about 2 GiB of free memory for the audit trail ([The audit trail is on by default](#the-audit-trail-is-on-by-default)). Without them, set `evidence.enabled: false` or use your own ClickHouse.

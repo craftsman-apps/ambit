@@ -48,21 +48,21 @@ Which values stay:
 
 ### Helm: which flag keeps which values
 
-`helm upgrade` without `-f` or a flag for old values uses the new chart's defaults only. With Helm, use `--reset-then-reuse-values` to keep your own settings. Not `--reuse-values`. What each flag keeps:
+`helm upgrade` with neither flag drops the values you set before and uses the new chart's defaults, plus the `-f` and `--set` of this run. To keep your own settings, use `--reset-then-reuse-values` (Helm 3.14 or later), not `--reuse-values`. What each flag keeps:
 
 | Flag | What it keeps | What it does not apply |
 |---|---|---|
-| `--reset-then-reuse-values` (what `ambit upgrade` does) | only the values you set (`helm get values ambit`), on top of the new chart's defaults | nothing: every default of the new chart that you did not set applies |
-| `--reuse-values` | all values of the old release, **the old chart's defaults included** (`helm get values ambit --all`) | a new default for a value that the old chart also had. The new chart's defaults still fill values that the old chart did not have |
+| `--reset-then-reuse-values` (what `ambit upgrade` without `-f` does) | only the values you set (`helm get values ambit`), on top of the new chart's defaults; `-f` and `--set` of this run go on top of both | nothing: every default of the new chart that you did not set applies |
+| `--reuse-values` | all values of the old release, **the old chart's defaults included** (`helm get values ambit --all`) | a new default for a value that the old chart also had. A key that neither the old chart nor its subcharts had gets the new chart's default |
 
 Checked on 2026-12-16 with `helm template` (Helm 4.3.0): the chart of v0.8.2 with a values file, then the 0.9.0 chart with the old release's computed values (what `--reuse-values` passes) and with the values file alone (what `--reset-then-reuse-values` passes). No cluster was used, so the cluster-side merge was not run; it uses the same rule.
 
 | Image | `--reuse-values` | `--reset-then-reuse-values` |
 |---|---|---|
 | ToolHive operator, proxy runner and vmcp (the `toolhive-operator` subchart) | stay at 0.79.1 | 0.80.0 |
-| Dex (`dex.image.tag` in Ambit's `values.yaml`) | the tag of the old release | the new chart's tag |
+| Dex (`dex.image.tag` in Ambit's `values.yaml`) | the tag of the old release (the same tag in v0.8.2 and 0.9.0) | the new chart's tag |
 | Ambit console (`console.image.tag` is empty, the chart's version is used) | the new chart's version | the new chart's version |
-| agentgateway controller (subchart) | the old release's tag, if it was set in the old chart's values (v1.8.1 in both here) | the new chart's tag |
+| agentgateway controller (subchart) | the same, v1.8.1 in both charts: no difference in this upgrade | the same |
 
 The same holds for every other value that the old chart set and the new chart changed: for example `evidence.enabled` (a value that the old chart set to `false`), ClickHouse and collector images and limits, and the agentgateway namespaces. If you must use `--reuse-values`, add `--set` for each value that you want to move.
 

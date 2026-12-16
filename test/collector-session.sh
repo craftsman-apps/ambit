@@ -16,7 +16,7 @@ IMAGE=$(uv run --no-project --with pyyaml python - "$W" "${OTELCOL:+127.0.0.1}" 
 import sys, yaml
 w, local = sys.argv[1], sys.argv[2]
 docs = [d for d in yaml.safe_load_all(open(w + "/render.yaml")) if d]
-cm = [d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "ambit-otel-collector"][0]
+cm = [d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].startswith("ambit-otel-collector-")][0]
 dep = [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "ambit-otel-collector"][0]
 c = yaml.safe_load(cm["data"]["config.yaml"])
 # Only these change: the exporter (a file instead of ClickHouse), an HTTP receiver for the test, and no ports for health and metrics.

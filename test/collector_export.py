@@ -101,7 +101,7 @@ def render(*sets):
     a = ["helm", "template", "ambit", str(ROOT / "charts/ambit"), "-n", "ambit-system", "-f", str(ROOT / "charts/ambit/values-kind.yaml"), "--set", "evidence.enabled=true"]
     for s in sets: a += ["--set", s]
     docs = [d for d in yaml.safe_load_all(sh(*a)) if d]
-    cm = [d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "ambit-otel-collector"][0]
+    cm = [d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].startswith("ambit-otel-collector-")][0]
     dep = [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "ambit-otel-collector"][0]
     return cm, dep, docs
 EXPORT = ["evidence.export.otlp.enabled=true", "evidence.export.otlp.protocol=http", "evidence.export.otlp.headers[0].name=Authorization",

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 out=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml)
 check() { export -n out; uv run --no-project --with pyyaml python -c "import sys,yaml
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
-def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
+def one(kind,name): return [x for x in docs if x['kind']==kind and __import__('fnmatch').fnmatch(x['metadata']['name'],name)][0]
 $1" <<<"$out" || { echo "FAIL chart: $2"; exit 1; }; }
 check 'd=one("Deployment","ambit-router"); s=d["spec"]; t=s["template"]["spec"]
 assert "replicas" not in s
@@ -130,7 +130,7 @@ qs=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml)
 # `qs=... check_qs` exports qs to the function; a value over 128 KB in the environment makes exec of uv fail on Linux, so it is not exported.
 check_qs() { export -n qs; uv run --no-project --with pyyaml python -c "import sys,yaml
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
-def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
+def one(kind,name): return [x for x in docs if x['kind']==kind and __import__('fnmatch').fnmatch(x['metadata']['name'],name)][0]
 $1" <<<"$qs" || { echo "FAIL chart: $2"; exit 1; }; }
 check_qs 'for n in ("ambit-llm-auth","ambit-mcp-auth"):
   p=one("AgentgatewayPolicy",n)["spec"]["traffic"]["jwtAuthentication"]["providers"]
@@ -432,7 +432,7 @@ agwrender --set 'agentgateway.rbac.gatewayNamespaces={other}' --set agentgateway
 # listens. Without a probe, helm --wait passed while it still started, and the first calls' records were lost.
 check_qs 'd=one("Deployment","ambit-otel-collector")["spec"]["template"]["spec"]["containers"][0]
 assert d["readinessProbe"]["httpGet"]["port"]=="health" and {"name":"health","containerPort":13133} in d["ports"], d
-c=yaml.safe_load(one("ConfigMap","ambit-otel-collector")["data"]["config.yaml"])
+c=yaml.safe_load(one("ConfigMap","ambit-otel-collector-*")["data"]["config.yaml"])
 assert c["extensions"]["health_check"]["endpoint"]=="0.0.0.0:13133", c.get("extensions")
 assert "health_check" in c["service"]["extensions"], c["service"]' "collector is ready only when its pipelines run"
 # OTLP export of the audit records (evidence.export.otlp, docs/audit.md): off by default, and then the render has no second exporter,
@@ -440,8 +440,8 @@ assert "health_check" in c["service"]["extensions"], c["service"]' "collector is
 ex() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=true "$@"; }
 exq() { uv run --no-project --with pyyaml python -c "import sys,yaml
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
-def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
-c=yaml.safe_load(one('ConfigMap','ambit-otel-collector')['data']['config.yaml'])
+def one(kind,name): return [x for x in docs if x['kind']==kind and __import__('fnmatch').fnmatch(x['metadata']['name'],name)][0]
+c=yaml.safe_load(one('ConfigMap','ambit-otel-collector-*')['data']['config.yaml'])
 dep=one('Deployment','ambit-otel-collector')['spec']['template']['spec']
 $1" <<<"$2" || { echo "FAIL chart: $3"; exit 1; }; }
 exq 'p=c["service"]["pipelines"]
@@ -544,6 +544,21 @@ assert c["exporters"]["prometheus/export"]["endpoint"]=="0.0.0.0:8889" and "coun
 exq 'assert c["exporters"]["otlp/export"]["tls"]=={"insecure":False}, c["exporters"]["otlp/export"]
 assert all(not v["name"].startswith("export-ca") for v in dep["volumes"]) and all(not m["name"].startswith("export-ca") for m in dep["containers"][0]["volumeMounts"])
 assert "initContainers" not in dep and dep["containers"][0]["args"]==["--config=/etc/otel/config.yaml"], dep' "$(ex "${ON[@]}" --set evidence.export.otlp.tls.caSecret=)" "export with TLS and no CA Secret has no init container, no CA volume and one --config"
+# #1034: the checksum of the config is in the name of its ConfigMap, and the pod reads that ConfigMap: a pod of a new release never starts with the config
+# of the release before (for example one without ca_file). Adding the CA Secret changes the config, so it changes the name; the same values give the same name.
+cmname() { uv run --no-project --with pyyaml python -c "import sys,yaml,hashlib
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+cm=[d for d in docs if d['kind']=='ConfigMap' and d['metadata']['name'].startswith('ambit-otel-collector-')]; assert len(cm)==1, [d['metadata']['name'] for d in cm]
+dep=[d for d in docs if d['kind']=='Deployment' and d['metadata']['name']=='ambit-otel-collector'][0]['spec']['template']
+vol=[v for v in dep['spec']['volumes'] if v['name']=='config'][0]['configMap']['name']
+assert vol==cm[0]['metadata']['name'], (vol, cm[0]['metadata']['name'])
+assert dep['metadata']['annotations']['checksum/config'], dep['metadata']
+print(vol, 'ca_file' in cm[0]['data']['config.yaml'])"; }
+cm_nocaexp=$(cmname <<<"$(ex "${ON[@]}" --set evidence.export.otlp.tls.caSecret=)")
+cm_caexp=$(cmname <<<"$on")
+[[ "$cm_nocaexp" == *" False" && "$cm_caexp" == *" True" && "${cm_nocaexp% *}" != "${cm_caexp% *}" ]] || { echo "FAIL chart: adding tls.caSecret must give the collector a ConfigMap with another name ($cm_nocaexp / $cm_caexp)"; exit 1; }
+[[ "$(cmname <<<"$(ex "${ON[@]}")")" == "$cm_caexp" ]] || { echo "FAIL chart: the same values must give the same ConfigMap name"; exit 1; }
+[[ "$(cmname <<<"$(ex)")" =~ ^ambit-otel-collector-[0-9a-f]{10}\ False$ ]] || { echo "FAIL chart: the collector's ConfigMap name is ambit-otel-collector-<10 hex characters>"; exit 1; }
 # The http protocol: the same CA file, named by the main config of the http exporter (never the system roots)
 exq 'e=c["exporters"]["otlphttp/export"]
 assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and dep["initContainers"][0]["args"][1]=="--out="+e["tls"]["ca_file"], e
@@ -628,7 +643,7 @@ assert all(w in prog for w in ["claude-code","opencode","codex","x-claude-code-s
 assert ex["ambit.session.client"]=="sha256.encode(request.agent.session).substring(0, 16)" and ex["ambit.session.mcp"]=="sha256.encode(mcp.sessionId).substring(0, 16)", ex  # hashed in the gateway: the raw ID is not in its pod log
 assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"name":"ambit-otel-collector","port":4317}}, s' "access-log base ConfigMap, no chart AgentgatewayPolicy ambit-access-log"
 # The collector hashes the session IDs (and the gateway's raw mcp.session.id) before ClickHouse (the raw value is replaced in place, never copied); runtime test: test/collector-session.sh.
-check_qs 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector")["data"]["config.yaml"])
+check_qs 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector-*")["data"]["config.yaml"])
 assert c["service"]["pipelines"]["logs"]["processors"]==["memory_limiter","transform/session","batch"], c["service"]["pipelines"]
 t=c["processors"]["transform/session"]; st=t["log_statements"][0]["statements"]
 assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==10, t
@@ -648,7 +663,7 @@ noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yam
 ! grep -q 'name: ambit-access-log-base' <<<"$noev" || { echo "FAIL chart: no access-log base without evidence"; exit 1; }
 # The audit trail is on by default (0.9.0, RP1): a render with no values has ClickHouse (limit 2048Mi, a 10Gi volume), the collector
 # and the access-log base; evidence.enabled=false removes all of them and the objects that only they use.
-EVR='ambit-clickhouse|ambit-otel-collector|ambit-access-log-base'
+EVR='ambit-clickhouse|ambit-otel-collector|ambit-otel-collector-[0-9a-f]{10}|ambit-access-log-base'
 evnames() { uv run --no-project --with pyyaml python -c "import sys,yaml,re
 for d in yaml.safe_load_all(sys.stdin):
     if d and re.fullmatch('$EVR', d['metadata']['name']): print(d['kind']+'/'+d['metadata']['name'])" | sort; }
@@ -786,7 +801,7 @@ fd=$(fdt) || { echo "FAIL chart: the front door values must render"; exit 1; }
 with_fd() { local fd=$1; shift; "$@"; }
 check_fd() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
-def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
+def one(kind,name): return [x for x in docs if x['kind']==kind and __import__('fnmatch').fnmatch(x['metadata']['name'],name)][0]
 $1" <<<"$fd" || { echo "FAIL chart: $2"; exit 1; }; }
 check_fd 'g=one("Gateway","ambit-public")["spec"]
 l=g["listeners"]
@@ -928,7 +943,7 @@ oa=$(oat) || { echo "FAIL chart: the OAuth values must render"; exit 1; }
 ! grep -q AGW_XDS_AUTH <<<"$oa" || { echo "FAIL chart: AGW_XDS_AUTH must stay unset (OAuth render)"; exit 1; }
 check_oa() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
-def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
+def one(kind,name): return [x for x in docs if x['kind']==kind and __import__('fnmatch').fnmatch(x['metadata']['name'],name)][0]
 $1" <<<"$oa" || { echo "FAIL chart: $2"; exit 1; }; }
 # #907: the policies of Dex and Hydra select the agentgateway controller by the name label of the subchart, also with
 # agentgateway.nameOverride (the controller's pod has another name label then). The pod template of the subchart's Deployment is the truth.
@@ -1265,7 +1280,7 @@ MSG='agents.tokenIssuer' refuse "another agent token issuer than the sign-in hos
 # 128 KB makes exec fail on Linux).
 wa() { local r=${WA_RENDER:-$qs}; unset WA_RENDER; uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
-def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
+def one(kind,name): return [x for x in docs if x['kind']==kind and __import__('fnmatch').fnmatch(x['metadata']['name'],name)][0]
 pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs')}
 bnd={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs')}
 def var(p,n): return [v['expression'] for v in pols[p]['variables'] if v['name']==n][0]

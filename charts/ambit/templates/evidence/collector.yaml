@@ -18,10 +18,12 @@
 {{- end }}{{ end }}
 {{- if .Values.evidence.enabled }}
 {{- $config := tpl (.Files.Get "files/otel-collector.yaml") . }}
+{{- /* The checksum of the config is in the name of the ConfigMap: a new config is a new ConfigMap, which the kubelet cannot hold in an older version, so a new pod never starts with the config of the release before (for example one without ca_file). Helm removes the old ConfigMap. */}}
+{{- $configName := printf "ambit-otel-collector-%s" ($config | sha256sum | trunc 10) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: ambit-otel-collector
+  name: {{ $configName }}
 data:
   config.yaml: |
 {{ $config | indent 4 }}
@@ -96,7 +98,7 @@ spec:
             - { name: export-ca, mountPath: /etc/ambit/export-ca, readOnly: true }
             {{- end }}
       volumes:
-        - { name: config, configMap: { name: ambit-otel-collector } }
+        - { name: config, configMap: { name: {{ $configName }} } }
         {{- with include "ambit.clickhouse.ca" . }}
         - { name: clickhouse-ca, secret: { secretName: {{ . }}, items: [{ key: ca.crt, path: ca.crt }] } }
         {{- end }}

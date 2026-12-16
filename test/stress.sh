@@ -192,12 +192,12 @@ for path in $PATHS; do
     : > "$W/load.err"
     if [[ "$path" == llm-key ]]; then
       line=$(in_pod /tmp/load -url "$LLM_GW" -rate "$rate" -duration "$LOAD_DURATION" -warmup "$WARMUP" -token-file /tmp/key \
-        -body-file /tmp/llm.json -timeout "$REQUEST_TIMEOUT" -stats-file "$stats_in_pod" 2>"$W/load.err") ||
+        -body-file /tmp/llm.json -timeout "$REQUEST_TIMEOUT" -short-close -stats-file "$stats_in_pod" 2>"$W/load.err") ||
         fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err")"
     else
       # shellcheck disable=SC2086
       line=$(in_pod /tmp/load -url "$MCP_GW" -rate "$rate" -duration "$LOAD_DURATION" -warmup "$WARMUP" -token-file /tmp/jwt \
-        -body-file /tmp/mcp.json -header "$ACCEPT" -header "Mcp-Session-Id: $SID" -timeout "$REQUEST_TIMEOUT" -stats-file "$stats_in_pod" 2>"$W/load.err") ||
+        -body-file /tmp/mcp.json -header "$ACCEPT" -header "Mcp-Session-Id: $SID" -timeout "$REQUEST_TIMEOUT" -short-close -stats-file "$stats_in_pod" 2>"$W/load.err") ||
         fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err")"
     fi
     touch "$stopf"; wait "$SPID" 2>/dev/null || true; SPID=""

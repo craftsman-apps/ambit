@@ -4,10 +4,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -171,6 +173,7 @@ func main() {
 	answersFile := flag.String("answers-file", "", "optional: one JSON line per measured request (status, model, content)")
 	statsFile := flag.String("stats-file", "", "optional: write a JSON document of the totals, status counts and percentiles")
 	timeout := flag.Duration("timeout", 0, "per-request timeout; 0 waits without a limit (as before)")
+	shortClose := flag.Bool("short-close", false, "close TCP connections with RST (SO_LINGER 0) so TIME_WAIT sockets do not use up the ephemeral ports when the server closes after each response (the mock model server is HTTP/1.0)")
 	var extra headers
 	flag.Var(&extra, "header", "extra request header, Name: value (repeatable)")
 	flag.Parse()
@@ -207,6 +210,18 @@ func main() {
 	transport.MaxIdleConns = 4096
 	transport.MaxIdleConnsPerHost = 1024
 	transport.IdleConnTimeout = 90 * time.Second
+	if *shortClose {
+		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dialer.DialContext(ctx, network, addr)
+			if err == nil {
+				if tc, ok := c.(*net.TCPConn); ok {
+					_ = tc.SetLinger(0)
+				}
+			}
+			return c, err
+		}
+	}
 	client := &http.Client{Transport: transport}
 	if *timeout > 0 {
 		client.Timeout = *timeout

@@ -70,7 +70,7 @@ func run(t *testing.T, content *string) (caPEM string, code int, log string) {
 	if len(frag.Exporters) != 1 {
 		t.Fatalf("the fragment names %d exporters: %s", len(frag.Exporters), b)
 	}
-	return frag.Exporters["otlphttp/export"].TLS.CAPem, code, logBuf.String()
+	return strings.ReplaceAll(frag.Exporters["otlphttp/export"].TLS.CAPem, "$$", "$"), code, logBuf.String() // the collector reads "$$" as "$"
 }
 
 // parses is the rule of the pinned collector's configtls (it calls AppendCertsFromPEM and refuses the text when that is false).
@@ -93,6 +93,7 @@ func TestFragment(t *testing.T) {
 		{"two valid CAs", ptr(good + certPEM(t, "second", true)), true, ""},
 		{"a certificate that is not a CA", ptr(leaf), true, ""}, // configtls accepts it too: the same rule
 		{"one valid and one broken block", ptr(broken + good), true, ""},
+		{"text with ${...} before the certificate", ptr("# ${env:CLICKHOUSE_PASSWORD} ${broken $$ $\n" + good), true, ""},
 		{"a broken block and then a valid one", ptr(good + broken), true, ""},
 		{"a Secret or a key that does not exist (no file)", nil, false, "no ca.crt"},
 		{"empty text", ptr(""), false, "empty"},
@@ -178,5 +179,33 @@ func TestBadFlags(t *testing.T) {
 	var buf bytes.Buffer
 	if code := Run([]string{"--exporter=otlp/export"}, &buf, &buf); code != 2 {
 		t.Fatalf("exit %d, want 2 for missing flags: %s", code, buf.String())
+	}
+}
+
+// The collector expands ${...} in configuration values: no "$" of the Secret's text may reach it unescaped.
+func TestDollarsAreEscapedInTheFragment(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.yaml")
+	text := "# ${env:CLICKHOUSE_PASSWORD} ${file:/etc/passwd} $$\n" + certPEM(t, "operator ca", true)
+	if err := os.WriteFile(in, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if code := Run([]string{"--ca-file=" + in, "--exporter=otlp/export", "--out=" + out}, &buf, &buf); code != 0 {
+		t.Fatal(code, buf.String())
+	}
+	b, _ := os.ReadFile(out)
+	if bytes.Contains(b, []byte("${")) && !bytes.Contains(b, []byte("$${")) {
+		t.Fatalf("an unescaped ${ is in the fragment:\n%s", b)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		for i := 0; i < len(line); i++ {
+			if line[i] == '$' { // every dollar sign comes in a pair
+				if i+1 >= len(line) || line[i+1] != '$' {
+					t.Fatalf("a single $ in %q", line)
+				}
+				i++
+			}
+		}
 	}
 }

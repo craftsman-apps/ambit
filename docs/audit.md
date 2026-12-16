@@ -131,7 +131,7 @@ evidence:
 
 A receiver that is a collector, as an example (`otlp` receiver with a `debug` or a file exporter): set `endpoint: otel-receiver.monitoring.svc:4317`, `tls.insecure: true` inside your own network, or give it a certificate and set `tls.caSecret`.
 
-**The header Secret and the CA Secret must exist and stay valid.** Create them before you install or restart the collector, and check them when you change them. What a bad setting does:
+**The header Secret and the CA Secret should exist and stay valid.** Create them before you install or restart the collector, and check them when you change them. A wrong one never stops the path to ClickHouse, but your monitoring then gets no records, and the alert `AmbitAuditExportFailing` says so. What a bad setting does:
 
 | Setting | What happens | Does it stop the path to ClickHouse? |
 |---|---|---|

@@ -381,6 +381,15 @@ ok, _ = post(s2, batch([("", CALL)])); check(ok, "ingest refused")
 check(wait(lambda: ch_count(s2) >= 1), "ClickHouse stand-in did not get the record")
 check(wait(lambda: metric(s2, "otelcol_exporter_send_failed_log_records", "export") > 0, 30), "the failed send to the bad certificate is not counted")
 check(not rb.records(), "records were sent to a receiver with a bad certificate")
+# The alerts read the names and labels that this collector really writes (#881): the pattern of each alert matches the real name and label.
+scrape = urllib.request.urlopen(f"http://127.0.0.1:{s2.metrics}/metrics", timeout=10).read().decode()
+check("_log_records_total" not in scrape, "the collector writes a counter of log records with the suffix _total: the alerts and docs name the ones without")
+rules = {r["alert"]: r["expr"] for d in render(*EXPORT, f"evidence.export.otlp.endpoint=https://{HOST}:1", "alerts.enabled=true")[2] if d["kind"] == "PrometheusRule" for g in d["spec"]["groups"] for r in g["rules"]}
+for alert, name, lab, val in (("AmbitAuditExportFailing", "otelcol_exporter_send_failed_log_records", "exporter", "otlphttp/export"),
+                              ("AmbitAuditLogsDropped", "otelcol_receiver_refused_log_records", "receiver", "otlp")):
+    check(re.search(rf'^{name}\{{[^}}]*{lab}="{re.escape(val)}"', scrape, re.M), f"the collector does not write {name} with {lab}=\"{val}\"")
+    check(any(re.fullmatch(p, name) for p in re.findall(r'__name__=~"([^"]+)"', rules[alert])), f"{alert} does not match the name {name}: {rules[alert]}")
+    check(any(re.fullmatch(p, val) for p in re.findall(lab + r'=~?"([^"]+)"', rules[alert])), f"{alert} does not match {lab}=\"{val}\": {rules[alert]}")
 rb.stop(); containers.remove("ambit-export-2"); subprocess.run(["docker", "rm", "-f", "ambit-export-2"], capture_output=True)
 print("ok a receiver with a bad certificate gets nothing (insecure: false)")
 
@@ -466,6 +475,7 @@ CA_CASES = [  # (label, file content or None for no file, does the export reach 
     ("two-cas", other_pem + good_pem, True),
     ("valid-and-broken", BROKEN + good_pem, True),
     ("broken-and-valid", good_pem + BROKEN, True),
+    ("dollar-text", "# ${env:AMBIT_EXPORT_HEADER_0} ${broken $$ $\n" + good_pem, True),  # the collector expands ${...} in its configuration: the check escapes it, so the text is read as it is
     ("not-a-ca", leaf_pem, True),  # the receiver's own certificate as the only trust anchor: the collector accepts a certificate that is not a CA
     ("other-ca", other_pem, False),  # valid PEM, but not the receiver's CA
     ("no-file", None, False),  # a Secret that does not exist, or a key ca.crt that is missing

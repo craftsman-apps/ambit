@@ -94,7 +94,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	caPEM, reason, err := Choose(*caFile)
 	if err == nil {
 		var frag []byte
-		frag, err = yaml.Marshal(map[string]any{"exporters": map[string]any{*exporter: map[string]any{"tls": map[string]any{"ca_pem": caPEM}}}})
+		// The collector expands ${...} in every value of its configuration, and a text that is not a certificate (a comment before the
+		// block, which AppendCertsFromPEM skips) may hold one: "$$" is its way to write a literal "$", so the collector reads the text as it is.
+		frag, err = yaml.Marshal(map[string]any{"exporters": map[string]any{*exporter: map[string]any{"tls": map[string]any{"ca_pem": strings.ReplaceAll(caPEM, "$", "$$")}}}})
 		if err == nil {
 			err = writeFile(*out, frag)
 		}

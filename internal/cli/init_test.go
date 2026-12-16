@@ -290,7 +290,7 @@ func TestInitGitopsArgoCDFiles(t *testing.T) {
 		for file, want := range map[string]struct{ wave, check string }{
 			"argocd/ambit-dependency-crds.yaml": {"-2", "path=platform/ambit/crds ServerSideApply=true"},
 			"argocd/ambit-crds.yaml":            {"-1", "chart=ambit-crds 0.5.0 pod-security.kubernetes.io/enforce=baseline"},
-			"argocd/ambit.yaml":                 {"0", "chart=ambit 0.5.0 $values/platform/ambit/values.yaml ref=values"},
+			"argocd/ambit.yaml":                 {"0", "chart=ambit 0.5.0 $values/platform/ambit/values.yaml ref=values CreateNamespace=true PruneLast=true"},
 			"argocd/ambit-objects.yaml":         {"1", "path=platform/ambit"},
 		} {
 			m := read(file)
@@ -313,7 +313,7 @@ func TestInitGitopsArgoCDFiles(t *testing.T) {
 			flat += " " + yamlString(spec["syncPolicy"].(map[string]any))
 			for _, w := range strings.Fields(want.check) {
 				k, v, ok := strings.Cut(w, "=")
-				if ok && k != "ServerSideApply" && k != "CreateNamespace" {
+				if ok && k != "ServerSideApply" && k != "CreateNamespace" && k != "PruneLast" {
 					w = k + ": " + v
 				}
 				if !strings.Contains(flat, w) {

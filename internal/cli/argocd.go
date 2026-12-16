@@ -61,7 +61,9 @@ func argoFiles(g *gitopsAnswers, ns string) map[string][]byte {
 				"helm": map[string]any{"releaseName": "ambit", "valueFiles": []any{"$values/" + path.Join(g.path, "values.yaml")}}},
 			map[string]any{"repoURL": repo, "targetRevision": g.branch, "ref": "values"},
 		},
-		"syncPolicy": withOptions("CreateNamespace=true"),
+		// PruneLast: the collector's ConfigMap has its content checksum in its name, so each change makes a new one and removes the old one. Argo CD
+		// removes an old object only after it has applied the rest, so a pod that is made again during a failing sync still finds its ConfigMap.
+		"syncPolicy": withOptions("CreateNamespace=true", "PruneLast=true"),
 	})
 	files["argocd/ambit-objects.yaml"] = app("ambit-objects", "1", map[string]any{
 		"source": map[string]any{"repoURL": repo, "targetRevision": g.branch, "path": g.path,

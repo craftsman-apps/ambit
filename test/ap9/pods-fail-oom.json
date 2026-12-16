@@ -1,0 +1,85 @@
+{
+  "started_at": "2026-12-16T00:00:00Z",
+  "ended_at": "2026-12-16T00:00:20Z",
+  "samples": 10,
+  "components": {
+    "gateway": {
+      "pods_replaced": [],
+      "pods": {
+        "ambit-agentgateway-a": {
+          "cpu_millicores_max": 120.0,
+          "memory_bytes_max": 90000000,
+          "memory_limit_bytes": 536870912,
+          "cpu_limit_millicores": null,
+          "restarts_delta": 0,
+          "oom_killed_delta": 0
+        }
+      }
+    },
+    "guard": {
+      "pods_replaced": [],
+      "pods": {
+        "ambit-guard-a": {
+          "cpu_millicores_max": 20.0,
+          "memory_bytes_max": 40000000,
+          "memory_limit_bytes": 268435456,
+          "cpu_limit_millicores": null,
+          "restarts_delta": 0,
+          "oom_killed_delta": 0
+        }
+      }
+    },
+    "collector": {
+      "pods_replaced": [],
+      "pods": {
+        "ambit-otel-collector-a": {
+          "cpu_millicores_max": 30.0,
+          "memory_bytes_max": 50000000,
+          "memory_limit_bytes": 268435456,
+          "cpu_limit_millicores": null,
+          "restarts_delta": 2,
+          "oom_killed_delta": 1
+        }
+      }
+    },
+    "clickhouse": {
+      "pods_replaced": [],
+      "pods": {
+        "ambit-clickhouse-0": {
+          "cpu_millicores_max": 80.0,
+          "memory_bytes_max": 200000000,
+          "memory_limit_bytes": 2147483648,
+          "cpu_limit_millicores": null,
+          "restarts_delta": 0,
+          "oom_killed_delta": 0
+        }
+      }
+    },
+    "console": {
+      "pods_replaced": [],
+      "pods": {
+        "ambit-console-a": {
+          "cpu_millicores_max": 10.0,
+          "memory_bytes_max": 60000000,
+          "memory_limit_bytes": 134217728,
+          "cpu_limit_millicores": null,
+          "restarts_delta": 0,
+          "oom_killed_delta": 0
+        }
+      }
+    },
+    "controller": {
+      "pods_replaced": [],
+      "pods": {
+        "ambit-controller-a": {
+          "cpu_millicores_max": 10.0,
+          "memory_bytes_max": 30000000,
+          "memory_limit_bytes": 134217728,
+          "cpu_limit_millicores": null,
+          "restarts_delta": 0,
+          "oom_killed_delta": 0
+        }
+      }
+    }
+  }
+}

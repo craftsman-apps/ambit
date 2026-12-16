@@ -130,12 +130,25 @@ spec:
         # The critical alert counts only what is lost for the audit trail: the exporter clickhouse (a failed send, or a batch that did not fit into its
         # full queue), and the receiver that the senders use (otlp). A failed OTLP export (AmbitAuditExportFailing below) loses nothing: ClickHouse keeps
         # every record. The collector creates a failure counter at the first failure, so the first burst has no earlier value for increase() to
-        # subtract: the second part of the expression takes a series that did not exist 10 minutes ago, with its value.
+        # subtract: the second part of the expression takes a series that did not exist 10 minutes ago, with its value. "Did not exist" means no sample at
+        # all in the 10 minutes before that (last_over_time over a range, not the single value at that moment): after one failed scrape (a staleness marker),
+        # an old counter has no value at that single moment, and would be reported as new again. The two counters are checked one by one, each with its own
+        # label "counter": with the same labels (a scrape that drops the error labels), they would hide each other, or fail the evaluation (two series with one label set).
+        {{- $sendCH := printf `{__name__=~"otelcol_exporter_send_failed_log_records(_total)?", namespace="%s", exporter="clickhouse"}` $ns }}
+        {{- $enqCH := printf `{__name__=~"otelcol_exporter_enqueue_failed_log_records(_total)?", namespace="%s", exporter="clickhouse"}` $ns }}
         - alert: AmbitAuditLogsDropped
           expr: |
-            sum by (namespace, pod) (increase({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"}[10m])) > 0
+            sum by (namespace, pod) (
+              label_replace(increase({{ $sendCH }}[10m]), "counter", "send", "", "")
+                or
+              label_replace(increase({{ $enqCH }}[10m]), "counter", "enqueue", "", "")
+            ) > 0
               or
-            sum by (namespace, pod) ({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"} unless {__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"} offset 10m) > 0
+            sum by (namespace, pod) (
+              label_replace({{ $sendCH }} unless ignoring(__name__) last_over_time({{ $sendCH }}[10m] offset 10m), "counter", "send", "", "")
+                or
+              label_replace({{ $enqCH }} unless ignoring(__name__) last_over_time({{ $enqCH }}[10m] offset 10m), "counter", "enqueue", "", "")
+            ) > 0
               or
             sum by (namespace, pod) (increase({__name__=~"otelcol_receiver_refused_log_records(_total)?", namespace="{{ $ns }}", receiver="otlp"}[10m])) > 0
           labels: { severity: critical }
@@ -143,18 +156,36 @@ spec:
             summary: "Audit records were lost in the last 10 minutes ({{`{{ $value | printf \"%.0f\" }}`}})"
             description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
         - alert: AmbitAuditCollectorDown
-          expr: kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="ambit-otel-collector"} == 0
+          # Second branch: a deleted Deployment has no series at all, so the first branch stays silent. absent() fires then, but only while kube-state-metrics
+          # shows the Deployments of the cluster (any namespace): without kube-state-metrics every series is missing, and the alert would fire for nothing.
+          # The first branch is summed by namespace and deployment, so both branches give the same labels (the alert keeps its 2 minutes at the change from 0 to deleted).
+          expr: |
+            sum by (namespace, deployment) (kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="ambit-otel-collector"}) == 0
+              or
+            (absent(kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="ambit-otel-collector"})
+              and on ()
+            (count(kube_deployment_status_replicas_available) > 0))
           for: 2m
           labels: { severity: critical }
           annotations:
             summary: "The audit collector has no available pod: audit records are lost"
             description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n {{ $ns }} describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
         {{- if include "ambit.export.enabled" . }}
+        {{- $sendEx := printf `{__name__=~"otelcol_exporter_send_failed_log_records(_total)?", namespace="%s", exporter=~"otlp(http)?/export"}` $ns }}
+        {{- $enqEx := printf `{__name__=~"otelcol_exporter_enqueue_failed_log_records(_total)?", namespace="%s", exporter=~"otlp(http)?/export"}` $ns }}
         - alert: AmbitAuditExportFailing
           expr: |
-            sum by (namespace, pod) (increase({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"}[10m])) > 0
+            sum by (namespace, pod) (
+              label_replace(increase({{ $sendEx }}[10m]), "counter", "send", "", "")
+                or
+              label_replace(increase({{ $enqEx }}[10m]), "counter", "enqueue", "", "")
+            ) > 0
               or
-            sum by (namespace, pod) ({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"} unless {__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"} offset 10m) > 0
+            sum by (namespace, pod) (
+              label_replace({{ $sendEx }} unless ignoring(__name__) last_over_time({{ $sendEx }}[10m] offset 10m), "counter", "send", "", "")
+                or
+              label_replace({{ $enqEx }} unless ignoring(__name__) last_over_time({{ $enqEx }}[10m] offset 10m), "counter", "enqueue", "", "")
+            ) > 0
           labels: { severity: warning }
           annotations:
             summary: "The OTLP export of audit records did not deliver {{`{{ $value | printf \"%.0f\" }}`}} records in the last 10 minutes"

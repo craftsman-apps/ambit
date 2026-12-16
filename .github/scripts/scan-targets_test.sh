@@ -47,8 +47,30 @@ if PATH="$tmp/bin:$PATH" .github/scripts/scan-targets.sh grype "$tmp/results" "$
 else
   echo "FAIL Grype collection failed on valid targets"; cat "$tmp/out"; fails=$((fails + 1))
 fi
-# The Kubescape loop attempts the second render after the first render fails.
-if helm package charts/ambit -d "$tmp/chart-dist" >/dev/null 2>&1; then
+# The Kubescape loop attempts the second render after the first render fails (with a minimal
+# chart archive, so the test does not need the chart's downloaded subcharts).
+mkdir -p "$tmp/mini-chart/ambit/templates"
+cat > "$tmp/mini-chart/ambit/Chart.yaml" <<'EOF'
+apiVersion: v2
+name: ambit
+version: 0.0.1
+appVersion: 0.0.1
+EOF
+cat > "$tmp/mini-chart/ambit/templates/deployment.yaml" <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: demo }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: demo } }
+  template:
+    metadata: { labels: { app: demo } }
+    spec:
+      containers:
+        - name: demo
+          image: example.com/demo:v1
+EOF
+if helm package "$tmp/mini-chart/ambit" -d "$tmp/chart-dist" >/dev/null 2>&1; then
   archive=$(find "$tmp/chart-dist" -maxdepth 1 -name 'ambit-*.tgz' | head -1)
   : > "$DOCKER_LOG"; rm -f "$DOCKER_MARK"
   cat > "$tmp/bin/docker" <<'EOF'
@@ -68,7 +90,7 @@ EOF
     echo "ok   Kubescape collection continues after a failed render and writes both expected resource files"
   fi
 else
-  echo "FAIL helm package charts/ambit failed in scan-targets_test"; fails=$((fails + 1))
+  echo "FAIL helm package of the minimal test chart failed in scan-targets_test"; fails=$((fails + 1))
 fi
 
 [[ $fails == 0 ]] && echo "PASS scan-targets_test" || exit 1

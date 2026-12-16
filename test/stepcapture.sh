@@ -549,6 +549,7 @@ YAML
     [[ "$(read_step "$WF" "$step")" == 200 ]] || fail "18 reading the step of the $ing call: $(cat "$W/api")"
     [[ "$(part_text arguments)" == *"$zone"* ]] || fail "18 the stored arguments of the $ing call are wrong (want $zone): $(part_text arguments)"
   done
+  fd_off   # the later sections run with the front door off, as the cluster was before this one
   pass "18 front door on: ambit-capture-tls is attached to both Gateways, both have the tracing block, and the window stored one call through each (private: Asia/Tokyo, public: Europe/Berlin)"
 fi
 

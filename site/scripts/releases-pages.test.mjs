@@ -76,6 +76,11 @@ test('a link to the release post comes from the release_version in the post fron
   assert.ok(page.content.includes('description: "Short."'));
 });
 
+test('markdown link text escapes a backslash before the brackets in a post title', () => {
+  const posts = [{release_version: '2.0.0', title: 'Release \\ [2.0.0]', permalink: '/blog/ambit-2-0-0'}];
+  assert.equal(postOf('2.0.0', posts), 'Read the release post: [Release \\\\ \\[2.0.0\\]](/blog/ambit-2-0-0)\n\n---\n\n');
+});
+
 test('the description is the first sentences of the "Ambit <version>" paragraph, without marks, up to 155 characters', () => {
   const text = '## Ambit 1.0.0: what changes\n\nAmbit 1.0.0 is a **small** release after 0.9.0. It has `ambit upgrade` and [a guide](docs/upgrading.md). A third sentence that is long enough to pass the limit of one hundred and fifty-five characters in total.\n\nMore.';
   assert.equal(describeRelease(text, '1.0.0', '2026-01-02'), 'Ambit 1.0.0 is a small release after 0.9.0. It has ambit upgrade and a guide.');

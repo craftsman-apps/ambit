@@ -21,6 +21,8 @@ unit tests read them; no test uses the network.
   and `values.yaml` inside the `agentgateway-v1.8.1.tgz` and
   `toolhive-operator-0.79.1.tgz` chart archives from `helm dependency build`.
 
-The tests also read the repository's real `charts/ambit/values.yaml`,
-`Chart.yaml`, `Makefile`, `go.mod` and `Dockerfile`, so a new pinned image line
-that the script does not parse fails the test suite.
+`repo/` is a fixed copy of the repository files that the script reads (`charts/ambit/values.yaml`,
+`charts/ambit/Chart.yaml`, `Makefile`, `go.mod`, `Dockerfile`), so a new pin or a moved line in the real files
+does not break the tests. One test (`test_live_discovery_shape`) reads the real files and checks only the shape:
+every part is found, and every source points to an existing file and line that holds the pinned value. A new pinned
+image form that the script does not parse fails that test; add the form to `repo/` too.

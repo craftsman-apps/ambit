@@ -62,6 +62,11 @@ for args in '{"Message":"my secret plan"}' '{"MESSAGE":"secret"}' '{"message":"h
 done
 pass "1b Message, MESSAGE, a second key, and rm with two spaces or a tab are refused like the exact spelling"
 
+# Ambiguous member names are refused (a name next to the same name followed by U+0000).
+amb=$(call everything_echo '{"message":"hello","message\u0000":"secret"}' 2>&1 || true)
+[[ "$amb" == "error Invalid Request"* ]] || fail "1c a call with message and message followed by U+0000 was not refused with the JSON-RPC message Invalid Request (the text of -32600): $amb"
+pass "1c ambiguous member names are refused: ${amb:-no answer body}"
+
 sum=$(call everything_get-sum '{"a":5,"b":1}')
 [[ "$sum" == ok* ]] || fail "2 get-sum within the limit was refused: $sum"
 big=$(call everything_get-sum '{"a":500,"b":1}')

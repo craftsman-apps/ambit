@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +61,11 @@ func TestAdmissionLimitsMCPServerProxyAccounts(t *testing.T) {
 		{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, Verbs: []string{"*"}},
 		{APIGroups: []string{""}, Resources: []string{"services", "pods", "pods/attach"}, Verbs: []string{"*"}}}}))
 	// The Secrets policy takes the MCPServer as its parameter: the CRD has to exist before the policy.
-	crds, err := os.ReadFile("../../deploy/crds/toolhive-crds-0.79.1.yaml")
+	files, _ := filepath.Glob("../../deploy/crds/toolhive-crds-*.yaml")
+	if len(files) != 1 {
+		t.Fatalf("want one deploy/crds/toolhive-crds-<version>.yaml, got %v", files)
+	}
+	crds, err := os.ReadFile(files[0])
 	must(err)
 	for _, doc := range strings.Split(string(crds), "\n---") {
 		var u unstructured.Unstructured

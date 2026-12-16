@@ -91,6 +91,15 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 `helm rollback` to the previous release works. The volume of ClickHouse is not deleted by a rollback.
 
+## To the release with ToolHive 0.80.0 (0.9.0)
+
+This release updates ToolHive (the operator and the proxy runner images) from 0.79.1 to 0.80.0. The chart templates and the roles are the same; the CRDs change only in descriptions. If you apply the CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first. `ambit upgrade` does it.
+
+- **The proxy of every MCP server restarts once.** An open MCP session to a ToolHive-hosted server ends; the client has to start a new one.
+- **A request with ambiguous member names is refused.** The proxy answers HTTP 400 with the JSON-RPC error `-32600` when a JSON object holds a member name that ToolHive would read in two ways: a name that ToolHive reads as another name once letter case, `_` and `-` are ignored, a name with U+0000, or two names in one object that differ only in the letters `İ`, `ı` and `i`. Normal requests are not affected.
+
+`helm rollback` to the previous release works.
+
 ## To the release where the controller writes the collector target of the access log (0.9.0)
 
 This only matters if you changed the ConfigMap `ambit-access-log-base` yourself. The chart writes it; `ambit-controller` writes the access-log policies from it. If you never edited it, nothing changes.

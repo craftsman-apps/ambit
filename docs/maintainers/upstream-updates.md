@@ -116,7 +116,10 @@ From a flagged fix in the versions tracking issue to a tagged patch release:
    - No fixed upstream release yet: the report says "waiting on upstream since
      <date>". The clock starts on the day upstream publishes the release that
      contains the fix.
-2. **Branch from `main`.** Use a branch for the patch.
+2. **Branch from the right start.** Use a branch for the patch. A patch release that
+   holds only the security update branches from the last release tag (for example
+   `v0.8.2`), because `main` holds unreleased work. Any other update branches from
+   `main`.
 3. **Update the pin and the CRDs.** Move the part to the upstream release that
    contains the fix in `charts/ambit/values.yaml` or `charts/ambit/Chart.yaml`,
    and update the `Makefile` versions when a chart dependency or CRD moves.

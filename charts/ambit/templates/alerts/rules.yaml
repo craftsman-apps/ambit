@@ -125,15 +125,35 @@ spec:
             description: "The channel in notifications.webhook gets no messages, so nobody sees what waits for an admin or what capture does. The events themselves are in the console and the Audit page. Read why: Settings → Dependencies (Notifications: last failure) or kubectl -n {{ $ns }} logs deploy/ambit-console | grep 'notification not delivered'. An answer of 403, 404 or 410 usually means the webhook was removed: check the address in the Secret and that the receiver is reachable from the cluster."
         {{- end }}
         {{- if .Values.evidence.enabled }}
+        # The collector (0.167.0) writes its counters without the suffix _total (otelcol_exporter_send_failed_log_records). The pattern takes both
+        # forms, so a change of the collector's metric settings does not silence the alert. test/collector_export.py reads the names from a running collector.
+        # The critical alert counts only what is lost for the audit trail: the exporter clickhouse, and the receiver that the senders use (otlp).
+        # A failed OTLP export (AmbitAuditExportFailing below) loses nothing: ClickHouse keeps every record.
         - alert: AmbitAuditLogsDropped
           expr: |
-            sum by (namespace, pod) (increase(otelcol_exporter_send_failed_log_records_total{namespace="{{ $ns }}"}[10m])) > 0
+            sum by (namespace, pod) (increase({__name__=~"otelcol_exporter_send_failed_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"}[10m])) > 0
               or
-            sum by (namespace, pod) (increase(otelcol_receiver_refused_log_records_total{namespace="{{ $ns }}"}[10m])) > 0
+            sum by (namespace, pod) (increase({__name__=~"otelcol_receiver_refused_log_records(_total)?", namespace="{{ $ns }}", receiver="otlp"}[10m])) > 0
           labels: { severity: critical }
           annotations:
             summary: "Audit records were lost in the last 10 minutes ({{`{{ $value | printf \"%.0f\" }}`}})"
             description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
+        - alert: AmbitAuditCollectorDown
+          expr: kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="ambit-otel-collector"} == 0
+          for: 2m
+          labels: { severity: critical }
+          annotations:
+            summary: "The audit collector has no available pod: audit records are lost"
+            description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n {{ $ns }} describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
+        {{- if include "ambit.export.enabled" . }}
+        - alert: AmbitAuditExportFailing
+          expr: |
+            sum by (namespace, pod) (increase({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"}[10m])) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "The OTLP export of audit records did not deliver {{`{{ $value | printf \"%.0f\" }}`}} records in the last 10 minutes"
+            description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector (the failed sends), and kubectl -n {{ $ns }} logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+        {{- end }}
         - alert: AmbitConsoleAuditSendFailed
           expr: sum by (namespace, pod) (increase(ambit_console_audit_send_failures_total{namespace="{{ $ns }}"}[30m])) > 0
           labels: { severity: warning }
@@ -332,7 +352,7 @@ metadata:
   {{- end }}
 spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-otel-collector } }
-  podMetricsEndpoints: [{ port: metrics }]
+  podMetricsEndpoints: [{ port: metrics }{{ if include "ambit.export.enabled" . }}, { port: export-metrics }{{ end }}]
 {{- if (.Values.capture | default dict).enabled }}
 ---
 apiVersion: monitoring.coreos.com/v1

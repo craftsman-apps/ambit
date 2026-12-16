@@ -88,6 +88,11 @@ jobs:
         run: test/upgrade-steps_test.sh
       - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
         run: test/lib-key_test.sh
+      - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests
+        run: |
+          python3 test/ap9_report_test.py
+          test/ap9_rollback_flow_test.sh
+          test/ap9_restarts_flow_test.sh
       - name: The e2e matrix of a manual run can be limited to some parts
         run: .github/scripts/e2e-parts_test.sh
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets

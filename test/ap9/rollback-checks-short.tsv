@@ -1,0 +1,20 @@
+before_upgrade	state_created	true	Model mock-echo, AccessRules, Budget Ready, Server time with approved tools, Agent with key
+before_upgrade	model_call	true	HTTP 200 mock/echo
+before_upgrade	mcp_tool_call	true	HTTP 200 time_get_current_time
+before_upgrade	audit_records_arrive	true	model=1 mcp=1
+before_upgrade	approved_tools_unchanged	true	2 approved tool pins unchanged; ToolsPinned unchanged
+before_upgrade	budget_ready	true	Budget rollback-budget Ready
+before_upgrade	agent_key_works	true	HTTP 200 time_get_current_time
+before_upgrade	installed_versions	true	ambit and ambit-crds at 0.8.2
+before_upgrade	console_image	true	console image ghcr.io/craftsman-apps/ambit-console:0.8.2
+after_upgrade	upgrade_command	true	ambit upgrade exit 0
+after_upgrade	model_call	true	HTTP 200 mock/echo
+after_upgrade	mcp_tool_call	true	HTTP 200 time_get_current_time
+after_upgrade	audit_records_arrive	true	model=1 mcp=1
+after_upgrade	approved_tools_unchanged	true	2 approved tool pins unchanged; ToolsPinned unchanged
+after_upgrade	budget_ready	true	Budget rollback-budget Ready
+after_upgrade	agent_key_works	true	HTTP 200 time_get_current_time
+after_upgrade	installed_versions	true	ambit and ambit-crds at 0.0.1
+after_upgrade	console_image	true	console image ambit-console:ap9
+after_rollback	model_call	true	HTTP 200 mock/echo
+after_rollback	mcp_tool_call	true	HTTP 200 time_get_current_time

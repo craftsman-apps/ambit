@@ -1,0 +1,7 @@
+{
+  "crds": {
+    "a.example.dev": "h9",
+    "b.example.dev": "h2",
+    "c.example.dev": "h3"
+  }
+}

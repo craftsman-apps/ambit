@@ -1,0 +1,1702 @@
+#!/usr/bin/env python3
+"""Report writers, stop rules and measurement helpers of the AP9 load and reliability suites.
+
+The shell scripts test/stress.sh, test/restarts.sh and test/rollback.sh collect raw measurements and call this
+module to write the JSON files stress.json, restarts.json and rollback.json into OUT. Every JSON has the same
+top-level fields:
+
+  suite      "stress", "restarts" or "rollback"
+  pass       true or false: the suite's own verdict (see each writer below)
+  reason     one line that explains pass=false; "" when pass is true
+  previous   null, or {"chart_version": "<previous release>"} for the rollback suite
+  candidate  {"chart_version": ..., "commit": ..., "image": ...}
+  settings   the effective values of every setting after the env overrides
+  machine    {"hostname", "runner", "os", "kernel", "arch", "cpu_model", "cpu_cores", "memory_bytes",
+              "kind_version", "kubernetes_version"}
+  started    RFC 3339 UTC start time
+  finished   RFC 3339 UTC end time
+
+The suite-specific fields and the raw inputs of each writer are documented in the header of its script.
+Only the Python standard library is used.
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+
+# Six Ambit components whose pods the stress suite watches.
+COMPONENTS = ("gateway", "guard", "collector", "clickhouse", "console", "controller")
+
+
+def utcnow():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def write_json(path, doc):
+    """Write a JSON document atomically: a temporary file in the same directory is renamed over path, so a reader
+    never sees a half-written file and a failed run leaves no old JSON with the same name."""
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def parse_time(s):
+    if not isinstance(s, str) or not s:
+        return None
+    t = s.strip()
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    try:
+        d = datetime.datetime.fromisoformat(t)
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=datetime.timezone.utc)
+    return d
+
+
+def run_text(cmd, timeout=20):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        if p.returncode != 0:
+            return ""
+        return p.stdout.strip()
+    except Exception:
+        return ""
+
+
+def machine_info():
+    sysname = platform.system()
+    os_name = ""
+    if sysname == "Darwin":
+        name = run_text(["sw_vers", "-productName"])
+        ver = run_text(["sw_vers", "-productVersion"])
+        os_name = (name + " " + ver).strip()
+    elif sysname == "Linux":
+        try:
+            for line in open("/etc/os-release", encoding="utf-8"):
+                if line.startswith("PRETTY_NAME="):
+                    os_name = line.split("=", 1)[1].strip().strip('"')
+                    break
+        except OSError:
+            pass
+    if not os_name:
+        os_name = platform.platform()
+    cpu_model = ""
+    if sysname == "Darwin":
+        cpu_model = run_text(["sysctl", "-n", "machdep.cpu.brand_string"])
+    if not cpu_model and sysname == "Linux":
+        try:
+            for line in open("/proc/cpuinfo", encoding="utf-8"):
+                if line.lower().startswith("model name"):
+                    cpu_model = line.split(":", 1)[1].strip()
+                    break
+        except OSError:
+            pass
+    if not cpu_model:
+        cpu_model = platform.processor() or platform.machine()
+    memory = 0
+    if sysname == "Darwin":
+        v = run_text(["sysctl", "-n", "hw.memsize"])
+        if v.isdigit():
+            memory = int(v)
+    elif sysname == "Linux":
+        try:
+            for line in open("/proc/meminfo", encoding="utf-8"):
+                if line.startswith("MemTotal:"):
+                    memory = int(line.split()[1]) * 1024
+                    break
+        except (OSError, ValueError, IndexError):
+            pass
+    kube = ""
+    v = run_text(["kubectl", "version", "-o", "json"], timeout=30)
+    if v:
+        try:
+            kube = json.loads(v).get("serverVersion", {}).get("gitVersion", "")
+        except (ValueError, AttributeError):
+            pass
+    kind = run_text(["kind", "version"])
+    if not kind:
+        kind = run_text(["kind", "--version"])
+    gh = os.environ.get("GITHUB_ACTIONS") == "true"
+    return {
+        "hostname": platform.node(),
+        "runner": "GitHub-hosted" if gh else "local",
+        "os": os_name,
+        "kernel": platform.release(),
+        "arch": platform.machine(),
+        "cpu_model": cpu_model,
+        "cpu_cores": os.cpu_count() or 0,
+        "memory_bytes": memory,
+        "kind_version": kind,
+        "kubernetes_version": kube,
+    }
+
+
+def parse_setting(v):
+    try:
+        return json.loads(v)
+    except ValueError:
+        return v
+
+
+def cmd_meta(args):
+    settings = {}
+    for item in args.setting:
+        if "=" not in item:
+            raise SystemExit(f"meta: --set wants key=value, got {item!r}")
+        k, v = item.split("=", 1)
+        settings[k] = parse_setting(v)
+    try:
+        previous = json.loads(args.previous)
+    except ValueError as e:
+        raise SystemExit(f"meta: --previous is not JSON: {e}")
+    try:
+        candidate = json.loads(args.candidate)
+    except ValueError as e:
+        raise SystemExit(f"meta: --candidate is not JSON: {e}")
+    meta = {
+        "suite": args.suite,
+        "previous": previous,
+        "candidate": candidate,
+        "settings": settings,
+        "machine": machine_info(),
+        "started": args.started,
+        "finished": args.finished,
+    }
+    if args.out == "-":
+        sys.stdout.write(json.dumps(meta, indent=2) + "\n")
+    else:
+        write_json(args.out, meta)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Stress: the stop rule, the limiter and the JSON writer.
+
+def stress_step_outcome(stats, max_error_pct=1.0, max_p99_ms=1000.0):
+    """The outcome of one stress step: "passed" (valid measurement under both thresholds), "failed" (a valid
+    measurement over the error rate or p99 threshold, a breaking point of Ambit), or "invalid" (the sender could not
+    sustain the requested rate, or no requests were measured: not a breaking point; the rate is retried within a
+    bound). Returns (outcome, reasons)."""
+    offered = int(stats.get("offered", 0))
+    errors = int(stats.get("errors", 0))
+    p99 = float(stats.get("p99_ms", 0.0))
+    sender = stats.get("sender")
+    invalid = []
+    fail = []
+    if not isinstance(sender, dict) or sender.get("sustained") is not True:
+        if isinstance(sender, dict):
+            invalid.append("sender could not sustain the requested rate (planned=%s offered=%s skipped=%s max_lag=%.1f ms)" % (
+                sender.get("planned"), sender.get("offered"), sender.get("skipped", 0),
+                float(sender.get("max_lag_ms", 0.0))))
+        else:
+            invalid.append("sender stats are missing")
+    if offered <= 0:
+        invalid.append("no requests were measured")
+    else:
+        rate = 100.0 * errors / offered
+        if rate > max_error_pct:
+            fail.append(f"error rate {rate:.2f}% is over {max_error_pct:g}%")
+    if p99 > max_p99_ms:
+        fail.append(f"p99 {p99:.1f} ms is over {max_p99_ms:g} ms")
+    if invalid:
+        return "invalid", invalid + fail
+    if fail:
+        return "failed", fail
+    return "passed", []
+
+
+def stress_step_verdict(stats, max_error_pct=1.0, max_p99_ms=1000.0):
+    """Compatibility helper: True when the step passed with a valid measurement."""
+    outcome, _ = stress_step_outcome(stats, max_error_pct, max_p99_ms)
+    return outcome == "passed"
+
+
+def cmd_stress_verdict(args):
+    with open(args.stats, encoding="utf-8") as f:
+        stats = json.load(f)
+    outcome, reasons = stress_step_outcome(stats, args.max_error_pct, args.max_p99_ms)
+    if outcome == "passed":
+        print("pass")
+    elif outcome == "invalid":
+        print("invalid: " + "; ".join(reasons))
+    else:
+        print("fail: " + "; ".join(reasons))
+
+
+def quantity_bytes(s):
+    if s is None:
+        return None
+    s = str(s).strip()
+    m = re.match(r"^([0-9.]+)([eE][+-]?[0-9]+)?([a-zA-Z]*)$", s)
+    if not m:
+        return None
+    num = float(m.group(1) + (m.group(2) or ""))
+    suf = m.group(3)
+    mult = {"": 1, "Ki": 1024, "Mi": 1024 ** 2, "Gi": 1024 ** 3, "Ti": 1024 ** 4,
+            "K": 1000, "M": 1000 ** 2, "G": 1000 ** 3, "T": 1000 ** 4, "k": 1000}.get(suf)
+    if mult is None:
+        return None
+    return int(num * mult)
+
+
+def quantity_millicores(s):
+    if s is None:
+        return None
+    s = str(s).strip()
+    m = re.match(r"^([0-9.]+)([eE][+-]?[0-9]+)?([a-zA-Z]*)$", s)
+    if not m:
+        return None
+    num = float(m.group(1) + (m.group(2) or ""))
+    suf = m.group(3)
+    if suf == "m":
+        return num
+    if suf == "n":
+        return num / 1e6
+    if suf == "":
+        return num * 1000.0
+    return None
+
+
+def parse_top_cpu(s):
+    if s is None:
+        return None
+    s = str(s).strip()
+    try:
+        if s.endswith("m"):
+            return float(s[:-1])
+        if s.endswith("n"):
+            return float(s[:-1]) / 1e6
+        return float(s) * 1000.0
+    except ValueError:
+        return None
+
+
+def parse_top_mem(s):
+    if s is None:
+        return None
+    s = str(s).strip()
+    m = re.match(r"^([0-9.]+)([a-zA-Z]*)$", s)
+    if not m:
+        return None
+    num = float(m.group(1))
+    suf = m.group(2)
+    mult = {"": 1, "Ki": 1024, "Mi": 1024 ** 2, "Gi": 1024 ** 3, "Ti": 1024 ** 4,
+            "K": 1000, "M": 1000 ** 2, "G": 1000 ** 3, "T": 1000 ** 4, "k": 1000}.get(suf)
+    if mult is None:
+        return None
+    return int(num * mult)
+
+
+def component_of(pod):
+    meta = pod.get("metadata", {}) or {}
+    labels = meta.get("labels", {}) or {}
+    name = meta.get("name", "") or ""
+    if labels.get("gateway.networking.k8s.io/gateway-name") == "ambit" or labels.get("gateway.networking.k8s.io/gateway-name"):
+        return "gateway"
+    app = labels.get("app.kubernetes.io/name", "")
+    if app == "ambit-guard":
+        return "guard"
+    if app == "ambit-otel-collector":
+        return "collector"
+    if app == "ambit-clickhouse" or name.startswith("ambit-clickhouse"):
+        return "clickhouse"
+    if app == "ambit-console":
+        return "console"
+    if app == "ambit-controller":
+        return "controller"
+    return "other"
+
+
+def pod_items(doc):
+    if not doc:
+        return {}
+    items = doc.get("items") if isinstance(doc, dict) and "items" in doc else ([doc] if isinstance(doc, dict) else [])
+    out = {}
+    for p in items:
+        name = (p.get("metadata") or {}).get("name")
+        if name:
+            out[name] = p
+    return out
+
+
+def pod_limits(pod):
+    mem, cpu = 0, 0
+    have_mem, have_cpu = True, True
+    containers = (((pod or {}).get("spec") or {}).get("containers")) or []
+    if not containers:
+        return None, None
+    for c in containers:
+        limits = ((c.get("resources") or {}).get("limits")) or {}
+        if "memory" in limits:
+            v = quantity_bytes(limits["memory"])
+            if v is None:
+                have_mem = False
+            else:
+                mem += v
+        else:
+            have_mem = False
+        if "cpu" in limits:
+            v = quantity_millicores(limits["cpu"])
+            if v is None:
+                have_cpu = False
+            else:
+                cpu += v
+        else:
+            have_cpu = False
+    return (mem if have_mem and mem > 0 else None, cpu if have_cpu and cpu > 0 else None)
+
+
+def pod_restarts(pod):
+    arr = ((pod or {}).get("status") or {}).get("containerStatuses") or []
+    return sum(int(c.get("restartCount", 0) or 0) for c in arr)
+
+
+def pod_oom_finished(pod):
+    out = []
+    arr = ((pod or {}).get("status") or {}).get("containerStatuses") or []
+    for c in arr:
+        t = ((c.get("lastState") or {}).get("terminated")) or {}
+        if t.get("reason") == "OOMKilled" and t.get("finishedAt"):
+            out.append(t.get("finishedAt"))
+    return out
+
+
+def cmd_pods_aggregate(args):
+    started = parse_time(args.started_at)
+    with open(args.pods_start, encoding="utf-8") as f:
+        start = pod_items(json.load(f))
+    with open(args.pods_end, encoding="utf-8") as f:
+        end = pod_items(json.load(f))
+    status = {}
+    for name, p in end.items():
+        status[name] = p
+    for name, p in start.items():
+        status.setdefault(name, p)
+
+    samples = {}
+    sample_count = 0
+    if args.top and os.path.exists(args.top):
+        for line in open(args.top, encoding="utf-8"):
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            try:
+                int(parts[0])
+            except ValueError:
+                continue
+            sample_count += 1
+            pod, cpu, mem = parts[1], parse_top_cpu(parts[2]), parse_top_mem(parts[3])
+            s = samples.setdefault(pod, {"cpu": None, "mem": None})
+            if cpu is not None:
+                s["cpu"] = cpu if s["cpu"] is None else max(s["cpu"], cpu)
+            if mem is not None:
+                s["mem"] = mem if s["mem"] is None else max(s["mem"], mem)
+
+    components = {}
+    names = sorted(set(status) | set(samples))
+    for name in names:
+        pod = status.get(name)
+        comp = component_of(pod) if pod else "other"
+        if comp == "other":
+            continue
+        c = components.setdefault(comp, {"pods": {}})
+        s = samples.get(name, {"cpu": None, "mem": None})
+        mem_lim, cpu_lim = pod_limits(pod)
+        r0 = pod_restarts(start.get(name))
+        r1 = pod_restarts(end.get(name))
+        restarts_delta = r1 - r0 if name in start else r1
+        if name not in end:
+            restarts_delta = 0  # the pod was deleted, not restarted
+        oom = 0
+        for fin in pod_oom_finished(end.get(name)):
+            ft = parse_time(fin)
+            if started is None or ft is None or ft >= started:
+                oom += 1
+        c["pods"][name] = {
+            "cpu_millicores_max": s["cpu"],
+            "memory_bytes_max": s["mem"],
+            "memory_limit_bytes": mem_lim,
+            "cpu_limit_millicores": cpu_lim,
+            "restarts_delta": restarts_delta,
+            "oom_killed_delta": oom,
+        }
+    for comp, c in components.items():
+        before = {n for n in start if component_of(start[n]) == comp}
+        after = {n for n in end if component_of(end[n]) == comp}
+        c["pods_replaced"] = sorted((before - after) | (after - before))
+
+    doc = {
+        "started_at": args.started_at,
+        "ended_at": args.ended_at,
+        "samples": sample_count,
+        "components": components,
+    }
+    write_json(args.out, doc)
+
+
+def choose_limiter(pods_doc):
+    """Pick the pod that limited a step: an OOMKilled or restarted pod first, then the highest memory or CPU ratio at
+    or above 80 % of the limit, then the highest CPU use, then the highest memory use."""
+    candidates = []
+    for comp, cdata in (pods_doc or {}).get("components", {}).items():
+        for pod, p in (cdata.get("pods") or {}).items():
+            candidates.append({
+                "component": comp,
+                "pod": pod,
+                "cpu_millicores_max": p.get("cpu_millicores_max"),
+                "memory_bytes_max": p.get("memory_bytes_max"),
+                "memory_limit_bytes": p.get("memory_limit_bytes"),
+                "cpu_limit_millicores": p.get("cpu_limit_millicores"),
+                "restarts_delta": int(p.get("restarts_delta") or 0),
+                "oom_killed_delta": int(p.get("oom_killed_delta") or 0),
+            })
+    if not candidates:
+        return None
+
+    def ratio(p, key, lim):
+        v, l = p.get(key), p.get(lim)
+        if v is None or not l:
+            return None
+        return float(v) / float(l)
+
+    bad = [p for p in candidates if p["restarts_delta"] > 0 or p["oom_killed_delta"] > 0]
+    if bad:
+        p = max(bad, key=lambda x: (x["oom_killed_delta"] > 0, x["restarts_delta"],
+                                    ratio(x, "memory_bytes_max", "memory_limit_bytes") or 0.0))
+        reason = "oom_killed" if p["oom_killed_delta"] > 0 else "restarts"
+        out = dict(p)
+        out["reason"] = reason
+        return out
+    pressure = []
+    for p in candidates:
+        for kind, key, lim in (("memory", "memory_bytes_max", "memory_limit_bytes"),
+                               ("cpu", "cpu_millicores_max", "cpu_limit_millicores")):
+            r = ratio(p, key, lim)
+            if r is not None:
+                pressure.append((r, kind, p))
+    if pressure:
+        r, kind, p = max(pressure, key=lambda x: x[0])
+        if r >= 0.8:
+            out = dict(p)
+            out["reason"] = kind
+            return out
+    cpu = [p for p in candidates if p.get("cpu_millicores_max") is not None]
+    if cpu and max(p["cpu_millicores_max"] for p in cpu) > 0:
+        p = max(cpu, key=lambda x: x["cpu_millicores_max"])
+        out = dict(p)
+        out["reason"] = "cpu"
+        return out
+    mem = [p for p in candidates if p.get("memory_bytes_max") is not None]
+    if mem and max(p["memory_bytes_max"] for p in mem) > 0:
+        p = max(mem, key=lambda x: x["memory_bytes_max"])
+        out = dict(p)
+        out["reason"] = "memory"
+        return out
+    out = dict(candidates[0])
+    out["reason"] = "none"
+    return out
+
+
+def resolve_path(path, base):
+    return path if os.path.isabs(path) else os.path.join(base, path)
+
+
+def cmd_stress(args):
+    with open(args.meta, encoding="utf-8") as f:
+        meta = json.load(f)
+    manifest_dir = os.path.dirname(os.path.abspath(args.manifest))
+    paths = {}
+    order = []
+    with open(args.manifest, encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line.strip():
+                continue
+            cols = line.split("\t")
+            if len(cols) < 5:
+                raise SystemExit(f"stress manifest: want 5 or 6 tab-separated columns, got {line!r}")
+            path, rate_s, stats_f, pods_f, dur_s = cols[:5]
+            attempt_s = cols[5] if len(cols) > 5 and cols[5] else "1"
+            if not attempt_s.isdigit() or int(attempt_s) < 1:
+                raise SystemExit(f"stress manifest: attempt must be a positive whole number, got {attempt_s!r}")
+            attempt = int(attempt_s)
+            rate = float(rate_s)
+            if rate.is_integer():
+                rate = int(rate)
+            with open(resolve_path(stats_f, manifest_dir), encoding="utf-8") as sf:
+                stats = json.load(sf)
+            pods_doc = None
+            if pods_f and pods_f != "-" and os.path.exists(resolve_path(pods_f, manifest_dir)):
+                with open(resolve_path(pods_f, manifest_dir), encoding="utf-8") as pf:
+                    pods_doc = json.load(pf)
+            offered = int(stats.get("offered", 0))
+            skipped = int(stats.get("skipped", 0))
+            if skipped == 0 and isinstance(stats.get("sender"), dict):
+                skipped = int(stats["sender"].get("skipped", 0) or 0)
+            errors = int(stats.get("errors", 0))
+            p99 = float(stats.get("p99_ms", 0.0))
+            outcome, why = stress_step_outcome(stats, args.max_error_pct, args.max_p99_ms)
+            step = {
+                "rate": rate,
+                "attempt": attempt,
+                "outcome": outcome,
+                "valid_measurement": outcome != "invalid",
+                "step_seconds": float(dur_s),
+                "sender": stats.get("sender"),
+                "offered": offered,
+                "skipped": skipped,
+                "completed": int(stats.get("completed", 0)),
+                "errors": errors,
+                "error_rate_pct": round(100.0 * errors / offered, 3) if offered else 0.0,
+                "p50_ms": round(float(stats.get("p50_ms", 0.0)), 1),
+                "p95_ms": round(float(stats.get("p95_ms", 0.0)), 1),
+                "p99_ms": round(p99, 1),
+                "statuses": stats.get("statuses", {}),
+                "passed": outcome == "passed",
+                "fail_reasons": why if outcome == "failed" else [],
+                "invalid_reasons": why if outcome == "invalid" else [],
+                "limiting_pod": choose_limiter(pods_doc) if (pods_doc and outcome == "failed") else None,
+                "pods": (pods_doc or {}).get("components", {}),
+            }
+            if path not in paths:
+                paths[path] = []
+                order.append(path)
+            paths[path].append(step)
+
+    out_paths = {}
+    problems = []
+    for path in order:
+        steps = paths[path]
+        last_passed = None
+        first_failed = None
+        failed_step = None
+        invalid_steps = 0
+        last_step = steps[-1] if steps else None
+        for step in steps:
+            if step["outcome"] == "passed":
+                last_passed = step["rate"]
+            elif step["outcome"] == "invalid":
+                invalid_steps += 1
+            elif step["outcome"] == "failed":
+                if first_failed is None:
+                    first_failed = step["rate"]
+                    failed_step = step
+        # A sender-limited step is an invalid measurement, not a breaking point: if the last attempt at a rate was
+        # invalid, the breaking point is unknown (the rate is retried within SENDER_ATTEMPTS in test/stress.sh).
+        measurement_valid = bool(last_step and last_step["outcome"] != "invalid")
+        if not measurement_valid:
+            first_failed = None
+            failed_step = None
+        limiter = None
+        if failed_step and failed_step.get("limiting_pod"):
+            limiter = dict(failed_step["limiting_pod"])
+            limiter["rate"] = failed_step["rate"]
+        bp = {
+            "last_passed_rate": last_passed,
+            "first_failed_rate": first_failed,
+            "limiting_pod": limiter,
+            "known": bool(measurement_valid and first_failed is not None),
+            "measurement_valid": measurement_valid,
+            "invalid_steps": invalid_steps,
+        }
+        out_paths[path] = {
+            "steps": steps,
+            "last_passed_rate": last_passed,
+            "first_failed_rate": first_failed,
+            "measurement_valid": measurement_valid,
+            "invalid_steps": invalid_steps,
+            "breaking_point": bp,
+        }
+        if not measurement_valid and last_step is not None:
+            why = "; ".join(last_step.get("invalid_reasons") or [])
+            problems.append(f"{path}: measurement invalid at rate {last_step['rate']} after {last_step['attempt']} attempt(s): {why}")
+        elif first_failed is None:
+            problems.append(f"{path} passed every step up to rate {steps[-1]['rate'] if steps else 'none'}")
+    # The release suite needs a valid breaking-point measurement for both release paths.
+    expected_paths = ["llm-key", "mcp-mask"]
+    settings = meta.get("settings") or {}
+    if isinstance(settings.get("paths"), str) and settings["paths"].split():
+        expected_paths = settings["paths"].split()
+    for path in expected_paths:
+        if path not in out_paths:
+            problems.append(f"{path}: no steps were recorded")
+    ok = len(problems) == 0 and len(order) > 0
+    if not order:
+        problems.append("no steps were recorded")
+    doc = dict(meta)
+    doc["suite"] = "stress"
+    doc["pass"] = ok
+    doc["reason"] = "" if ok else "; ".join(problems)
+    doc["rule"] = {
+        "max_error_rate_pct": args.max_error_pct,
+        "max_p99_ms": args.max_p99_ms,
+        "fail_if": f"a valid step fails when errors/offered > {args.max_error_pct:g}% or p99 > {args.max_p99_ms:g} ms; a step whose sender could not sustain the requested rate is an invalid measurement (retried up to SENDER_ATTEMPTS) and leaves the breaking point unknown",
+        "limiter_rule": "first an OOMKilled or restarted watched pod, then a pod at 80% or more of a memory or CPU limit, then the highest CPU use, then the highest memory use",
+    }
+    doc["paths"] = out_paths
+    write_json(args.out, doc)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Restarts under load.
+
+CONSOLE_SHUTDOWN_NOTE = (
+    "Console audit record loss during a console stop is NOT MEASURED by this suite: its load sends gateway model "
+    "and MCP calls only, tagged with a run-ID session header. The known behaviour of issue #394 is separate: the "
+    "console writes its own audit records (MCP app request and approval records, console test presses), waits up to "
+    "10 s for running requests when it stops, then closes its recorder, and a record queued after that is dropped, "
+    "counted in ambit_console_audit_send_failures_total{reason=\"closed\"} and alerted by "
+    "AmbitConsoleAuditSendFailed. The console stop's lost records here count gateway call records only; the console "
+    "does not write or hold them."
+)
+
+
+def read_tsv(path):
+    rows = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line.strip():
+                continue
+            rows.append(line.split("\t"))
+    return rows
+
+
+def parse_counts_row(cols):
+    """A counts row: window, dispatched hashes, matched rows, matched distinct, duplicate rows, duplicate hashes,
+    unrelated rows, confirmed, exporter_drained, query_errors, metrics_errors."""
+    if len(cols) != 11:
+        raise SystemExit(f"restarts counts: want 11 columns (window, dispatched, matched_rows, matched_distinct, "
+                         f"duplicate_rows, duplicate_hashes, unrelated_rows, confirmed, exporter_drained, "
+                         f"query_errors, metrics_errors), got {cols!r}")
+
+    def num(v):
+        return int(v) if v.isdigit() else None
+
+    return {
+        "dispatched": num(cols[1]),
+        "matched_rows": num(cols[2]),
+        "matched_distinct": num(cols[3]),
+        "duplicate_rows": num(cols[4]),
+        "duplicate_hashes": num(cols[5]),
+        "unrelated_rows": num(cols[6]),
+        "confirmed": cols[7] == "true",
+        "exporter_drained": cols[8] == "true",
+        "query_errors": num(cols[9]) or 0,
+        "metrics_errors": num(cols[10]) or 0,
+    }
+
+
+def cmd_restarts(args):
+    with open(args.meta, encoding="utf-8") as f:
+        meta = json.load(f)
+    manifest_dir = os.path.dirname(os.path.abspath(args.manifest))
+    windows = {}
+    order = []
+    for cols in read_tsv(args.manifest):
+        if len(cols) < 7:
+            raise SystemExit(f"restarts manifest: want at least 7 columns, got {cols!r}")
+        wid, kind, method, target, run_id, stop_started, ready_after = cols[:7]
+        pod = cols[7] if len(cols) > 7 else ""
+        win_start = cols[8] if len(cols) > 8 else ""
+        win_end = cols[9] if len(cols) > 9 else ""
+        error = cols[10] if len(cols) > 10 else ""
+        if wid not in windows:
+            windows[wid] = {
+                "id": wid,
+                "kind": kind,
+                "method": method,
+                "target": target,
+                "pod": pod,
+                "run_id": run_id,
+                "run_id_hash": None,
+                "window_started": win_start or None,
+                "window_ended": win_end or None,
+                "error": error or None,
+                "stop_started": stop_started or None,
+                "ready_after_seconds": round(float(ready_after), 2) if ready_after not in ("", None) else None,
+                "phases": {},
+                "calls_sent": 0,
+                "calls_skipped": 0,
+                "completed": 0,
+                "errors": 0,
+                "statuses": {},
+                "by_path": {},
+                "dispatched_hashes": set(),
+                "hash_lines": 0,
+                "hash_errors": [],
+                "load_errors": [],
+            }
+            order.append(wid)
+    for cols in read_tsv(args.stats):
+        if len(cols) < 4:
+            raise SystemExit(f"restarts stats: want at least 4 columns, got {cols!r}")
+        wid, phase, path, stats_f = cols[:4]
+        if wid not in windows:
+            raise SystemExit(f"restarts stats for unknown window {wid!r}")
+        w = windows[wid]
+        w["phases"].setdefault(phase, {"calls_sent": 0, "calls_skipped": 0, "statuses": {}, "load_errors": []})
+        bp = w["by_path"].setdefault(path, {"calls_sent": 0, "calls_skipped": 0, "completed": 0, "errors": 0, "statuses": {}})
+        stats_path = resolve_path(stats_f, manifest_dir)
+        try:
+            with open(stats_path, encoding="utf-8") as f:
+                st = json.load(f)
+        except Exception as e:
+            msg = f"{phase} {path}: load stats {stats_f} unreadable: {e}"
+            w["load_errors"].append(msg)
+            w["phases"][phase]["load_errors"].append(msg)
+            continue
+        offered = int(st.get("offered", 0))
+        skipped = int(st.get("skipped", 0) or 0)
+        if skipped == 0 and isinstance(st.get("sender"), dict):
+            skipped = int(st["sender"].get("skipped", 0) or 0)
+        w["calls_sent"] += offered
+        w["calls_skipped"] += skipped
+        w["completed"] += int(st.get("completed", 0))
+        w["errors"] += int(st.get("errors", 0))
+        for k, v in (st.get("statuses") or {}).items():
+            w["statuses"][str(k)] = w["statuses"].get(str(k), 0) + int(v)
+        w["phases"][phase]["calls_sent"] += offered
+        w["phases"][phase]["calls_skipped"] += skipped
+        for k, v in (st.get("statuses") or {}).items():
+            w["phases"][phase]["statuses"][str(k)] = w["phases"][phase]["statuses"].get(str(k), 0) + int(v)
+        bp["calls_sent"] += offered
+        bp["calls_skipped"] += skipped
+        bp["completed"] += int(st.get("completed", 0))
+        bp["errors"] += int(st.get("errors", 0))
+        for k, v in (st.get("statuses") or {}).items():
+            bp["statuses"][str(k)] = bp["statuses"].get(str(k), 0) + int(v)
+        # The hashes of the measured requests actually dispatched (written by the load tool, one 16 hex hash per line).
+        hash_path = re.sub(r"\.json$", ".hashes", stats_path) if stats_path.endswith(".json") else stats_path + ".hashes"
+        try:
+            with open(hash_path, encoding="utf-8") as hf:
+                lines = [x.strip() for x in hf if x.strip()]
+        except Exception as e:
+            msg = f"{phase} {path}: session hashes file missing: {e}"
+            w["hash_errors"].append(msg)
+            continue
+        for h in lines:
+            if not re.fullmatch(r"[0-9a-f]{16}", h):
+                w["hash_errors"].append(f"{phase} {path}: invalid session hash {h!r}")
+                continue
+            w["hash_lines"] += 1
+            if h in w["dispatched_hashes"]:
+                w["hash_errors"].append(f"{phase} {path}: session hash {h} appears more than once")
+                continue
+            w["dispatched_hashes"].add(h)
+    counts = {}
+    for cols in read_tsv(args.counts):
+        if len(cols) < 11:
+            raise SystemExit(f"restarts counts: want 11 columns (window, dispatched, matched_rows, matched_distinct, "
+                             f"duplicate_rows, duplicate_hashes, unrelated_rows, confirmed, exporter_drained, "
+                             f"query_errors, metrics_errors), got {cols!r}")
+        counts[cols[0]] = parse_counts_row(cols)
+    hashes = {}
+    if args.hashes and os.path.exists(args.hashes):
+        for cols in read_tsv(args.hashes):
+            if len(cols) >= 2:
+                hashes[cols[0]] = cols[1]
+
+    out_windows = []
+    totals = {"calls_sent": 0, "calls_skipped": 0, "completed": 0, "errors": 0, "statuses": {},
+              "records_stored": 0, "records_distinct": 0, "missing_records": 0, "duplicate_records": 0,
+              "duplicate_hashes": 0, "lost_records": 0, "extra_records": 0,
+              "unrelated_session_rows": 0, "unconfirmed_windows": []}
+    quiet = None
+    problems = []
+    for wid in order:
+        w = windows[wid]
+        c = counts.get(wid)
+        if c is None:
+            c = {"dispatched": None, "matched_rows": None, "matched_distinct": None, "duplicate_rows": None,
+                 "duplicate_hashes": None, "unrelated_rows": None, "confirmed": False, "exporter_drained": False,
+                 "query_errors": 0, "metrics_errors": 0}
+        dispatched_hashes = len(w["dispatched_hashes"])
+        count_error = None
+        if c["confirmed"] and c["dispatched"] is not None and c["dispatched"] != dispatched_hashes:
+            count_error = (f"count query joined {c['dispatched']} dispatched hashes but the window has "
+                           f"{dispatched_hashes} dispatched requests")
+        if dispatched_hashes != w["calls_sent"]:
+            msg = (f"session hash count {dispatched_hashes} does not match dispatched requests {w['calls_sent']}")
+            if msg not in w["hash_errors"]:
+                w["hash_errors"].append(msg)
+        confirmed = bool(c["confirmed"] and not count_error and not w["hash_errors"] and not w["load_errors"])
+        rows, distinct = c["matched_rows"], c["matched_distinct"]
+        if confirmed and rows is not None and distinct is not None:
+            duplicate = rows - distinct
+            missing = dispatched_hashes - distinct
+            extra_distinct = 0
+            unanswered = sum(v for k, v in w["statuses"].items() if k == "0")
+            answered = sum(v for k, v in w["statuses"].items() if k != "0")
+            lost_ans = max(0, answered - distinct)
+        else:
+            answered = sum(v for k, v in w["statuses"].items() if k != "0")
+            unanswered = int(w["statuses"].get("0", 0))
+            duplicate = missing = extra_distinct = lost_ans = None
+        out = {
+            "id": w["id"],
+            "kind": w["kind"],
+            "method": w["method"],
+            "target": w["target"],
+            "pod": w.get("pod", ""),
+            "run_id": w["run_id"],
+            "run_id_hash": hashes.get(wid),
+            "window_started": w["window_started"],
+            "window_ended": w["window_ended"],
+            "error": w["error"],
+            "stop_started": w["stop_started"],
+            "ready_after_seconds": w["ready_after_seconds"],
+            "calls_sent": w["calls_sent"],
+            "calls_skipped": w["calls_skipped"],
+            "completed": w["completed"],
+            "errors": w["errors"],
+            "answered": answered,
+            "not_answered": unanswered,
+            "statuses": dict(sorted(w["statuses"].items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)),
+            "dispatched_session_hashes": dispatched_hashes,
+            "records_stored": rows,
+            "records_distinct": distinct,
+            "duplicate_records": duplicate,
+            "duplicate_hashes": c["duplicate_hashes"],
+            "missing_records": missing,
+            "extra_distinct_records": extra_distinct,
+            "lost_records": missing,
+            "extra_records": extra_distinct,
+            "lost_answered_records": lost_ans,
+            "unrelated_session_rows": c["unrelated_rows"],
+            "count_confirmed": confirmed,
+            "exporter_drained": c["exporter_drained"],
+            "count_error": count_error,
+            "query_errors": c["query_errors"],
+            "metrics_errors": c["metrics_errors"],
+            "incomplete_count": not confirmed,
+            "load_errors": w["load_errors"],
+            "hash_errors": w["hash_errors"],
+            "by_path": w["by_path"],
+            "phases": w["phases"],
+        }
+        if w["id"] == "quiet" and w["error"]:
+            problems.append(f"quiet run: {w['error']}")
+        if w["load_errors"] or w["hash_errors"]:
+            problems.append(f"{w['id']}: " + "; ".join((w["load_errors"] + w["hash_errors"])[:2]))
+        if not confirmed:
+            extra = f", count_error={count_error}" if count_error else ""
+            problems.append(f"{w['id']}: audit record count was not confirmed (query_errors={c['query_errors']}, "
+                            f"metrics_errors={c['metrics_errors']}, exporter_drained={c['exporter_drained']}, "
+                            f"rows={rows}, distinct={distinct}{extra})")
+        if w["kind"] == "quiet":
+            out["passed"] = (w["calls_sent"] > 0 and confirmed and missing == 0 and duplicate == 0 and extra_distinct == 0)
+            quiet = out
+            if w["calls_sent"] <= 0:
+                problems.append("quiet run sent no requests")
+            elif confirmed:
+                if missing:
+                    problems.append(f"quiet run is missing {missing} of {w['calls_sent']} audit records")
+                if duplicate:
+                    problems.append(f"quiet run has {duplicate} duplicate audit records")
+                if extra_distinct:
+                    problems.append(f"quiet run has {extra_distinct} more distinct records than calls sent")
+        else:
+            out_windows.append(out)
+            if w["error"]:
+                problems.append(f"stop {w['id']}: {w['error']}")
+            elif w["ready_after_seconds"] is None:
+                problems.append(f"stop {w['id']} did not record when the pod became ready")
+            totals["calls_sent"] += w["calls_sent"]
+            totals["calls_skipped"] += w["calls_skipped"]
+            totals["completed"] += w["completed"]
+            totals["errors"] += w["errors"]
+            for k, v in w["statuses"].items():
+                totals["statuses"][k] = totals["statuses"].get(k, 0) + v
+            if confirmed and rows is not None and distinct is not None:
+                totals["records_stored"] += rows
+                totals["records_distinct"] += distinct
+                totals["missing_records"] += missing
+                totals["duplicate_records"] += duplicate
+                totals["duplicate_hashes"] += int(c["duplicate_hashes"] or 0)
+                totals["lost_records"] += missing
+                totals["extra_records"] += extra_distinct
+                totals["unrelated_session_rows"] += int(c["unrelated_rows"] or 0)
+            else:
+                totals["unconfirmed_windows"].append(w["id"])
+    if quiet is None:
+        problems.append("no quiet run was recorded")
+    ok = len(problems) == 0
+    doc = dict(meta)
+    doc["suite"] = "restarts"
+    doc["pass"] = ok
+    doc["reason"] = "" if ok else "; ".join(problems)
+    doc["quiet"] = quiet
+    doc["stops"] = out_windows
+    doc["totals"] = totals
+    doc["console_audit_loss_measured"] = False
+    doc["match"] = ("only call records (no ambit.kind) in the window time range whose ambit.session.client hash is one of "
+                    "the hashes of the requests this suite dispatched (session headers written by the load tool) are "
+                    "counted; rows with any other hash are counted as unrelated_session_rows and ignored; missing hashes "
+                    "are dispatched requests without a row, duplicate rows are rows of a dispatched hash above one per "
+                    "hash; a count is confirmed only after the collector exporter queue and in-flight requests are zero "
+                    "and the matched counts stay unchanged for DRAIN_STABLE")
+    doc["explanations"] = {"console_shutdown_issue_394": CONSOLE_SHUTDOWN_NOTE}
+    write_json(args.out, doc)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Rollback to the previous release.
+
+ROLLBACK_REQUIRED_CHECKS = {
+    "before_upgrade": ("state_created", "model_call", "mcp_tool_call", "audit_records_arrive",
+                       "approved_tools_unchanged", "budget_ready", "agent_key_works", "installed_versions",
+                       "console_image"),
+    "after_upgrade": ("upgrade_command", "model_call", "mcp_tool_call", "audit_records_arrive",
+                      "approved_tools_unchanged", "budget_ready", "agent_key_works", "installed_versions",
+                      "console_image"),
+    "after_rollback": ("rollback_ambit", "rollback_ambit_crds", "model_call", "mcp_tool_call", "audit_records_arrive",
+                       "audit_records_survive", "controller_fields_restored",
+                       "dependency_crds_compatible_with_previous", "audit_store_readable",
+                       "approved_tools_unchanged", "budget_ready", "agent_key_works", "installed_versions",
+                       "console_image"),
+}
+ONE_WAY_CHECKS = {"dependency_crds_compatible_with_previous", "audit_store_readable"}
+
+
+def cmd_rollback(args):
+    with open(args.meta, encoding="utf-8") as f:
+        meta = json.load(f)
+    checks = []
+    phases = {}
+    seen = {}
+    for cols in read_tsv(args.checks):
+        if len(cols) < 4:
+            raise SystemExit(f"rollback checks: want 4 columns, got {cols!r}")
+        phase, check, ok_s, detail = cols[0], cols[1], cols[2], "\t".join(cols[3:])
+        if ok_s == "true":
+            result = "passed"
+        elif ok_s == "false":
+            result = "failed"
+        elif ok_s in ("skipped", "inconclusive"):
+            result = ok_s
+        else:
+            raise SystemExit(f"rollback checks: result must be true, false, skipped or inconclusive, got {ok_s!r}")
+        ok = result == "passed"
+        checks.append({"phase": phase, "check": check, "passed": ok, "result": result, "detail": detail})
+        seen.setdefault(phase, set()).add(check)
+        phases.setdefault(phase, {"passed": True, "failed_checks": [], "skipped_checks": [],
+                                  "inconclusive_checks": []})
+        if not ok:
+            phases[phase]["passed"] = False
+            if result == "failed":
+                phases[phase]["failed_checks"].append(check)
+            elif result == "skipped":
+                phases[phase]["skipped_checks"].append(check)
+            else:
+                phases[phase]["inconclusive_checks"].append(check)
+    problems = []
+    for phase in ROLLBACK_REQUIRED_CHECKS:
+        if phase not in phases:
+            problems.append(f"phase {phase} did not run")
+            continue
+        missing = [c for c in ROLLBACK_REQUIRED_CHECKS[phase] if c not in seen.get(phase, set())]
+        if missing:
+            problems.append(f"{phase}: missing check(s) " + ", ".join(missing))
+    for phase, p in phases.items():
+        if p["failed_checks"]:
+            problems.append(f"{phase}: " + ", ".join(p["failed_checks"]))
+        if p["skipped_checks"]:
+            problems.append(f"{phase} skipped: " + ", ".join(p["skipped_checks"]))
+        if p["inconclusive_checks"]:
+            problems.append(f"{phase} inconclusive: " + ", ".join(p["inconclusive_checks"]))
+    ok = len(problems) == 0
+    doc = dict(meta)
+    doc["suite"] = "rollback"
+    doc["pass"] = ok
+    doc["reason"] = "" if ok else "; ".join(problems)
+    doc["phases"] = phases
+    doc["checks"] = checks
+    if args.extra:
+        with open(args.extra, encoding="utf-8") as f:
+            extra = json.load(f)
+        doc.update(extra)
+    # Only a completed check that found a specific incompatibility is a one-way change; a skipped rollback or an
+    # inconclusive check (for example a temporary query failure) is not.
+    specific = [c for c in checks if c["passed"] is False and c["result"] == "failed" and c["check"] in ONE_WAY_CHECKS]
+    one_way = None
+    if specific:
+        one_way = "; ".join(f"{c['phase']} {c['check']}: {c['detail']}" for c in specific)
+    if isinstance(doc.get("rollback"), dict):
+        doc["rollback"]["one_way_change"] = one_way
+    write_json(args.out, doc)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Controller-owned fields (the access-log policy and the other objects the controller applies server-side).
+
+CONTROLLER_FIELD_MANAGER = "ambit-controller"
+CONTROLLER_SNAPSHOT_KINDS = (
+    "agentgatewaypolicies.agentgateway.dev",
+    "agentgatewaybackends.agentgateway.dev",
+    "agentgatewaymodels.agentgateway.dev",
+    "agentgatewayparameters.agentgateway.dev",
+    "gateways.gateway.networking.k8s.io",
+    "mcpservers.toolhive.stacklok.dev",
+    "networkpolicies",
+    "configmaps",
+)
+
+
+def managed_field_paths(fields, prefix=""):
+    out = []
+    if not isinstance(fields, dict):
+        return out
+    for k, v in fields.items():
+        if k == ".":
+            if isinstance(v, dict) and not v and prefix:
+                out.append(prefix)
+            continue
+        if k.startswith("f:"):
+            name = k[2:]
+            p = prefix + "." + name if prefix else name
+            sub = managed_field_paths(v, p) if isinstance(v, dict) else []
+            if sub:
+                out.extend(sub)
+            else:
+                out.append(p)
+        elif k.startswith("k:"):
+            # A keyed list entry (for example one rule or one selector): keep its key in the path, so two entries
+            # with different selectors or keys never collapse into one path.
+            p = prefix + "[" + k[2:] + "]"
+            sub = managed_field_paths(v, p) if isinstance(v, dict) else []
+            if sub:
+                out.extend(sub)
+            else:
+                out.append(p)
+    return out
+
+
+CONTROLLER_REQUIRED_OBJECTS = ("AgentgatewayPolicy/ambit-access-log",)
+
+
+def controller_fields_snapshot(ns):
+    entries = []
+    errors = []
+    for res in CONTROLLER_SNAPSHOT_KINDS:
+        p = subprocess.run(["kubectl", "-n", ns, "get", res, "--show-managed-fields", "-o", "json"], capture_output=True, text=True, timeout=30)
+        if p.returncode != 0:
+            err = (p.stderr or "").strip().splitlines()[-1] if (p.stderr or "").strip() else "kubectl get %s failed" % res
+            # Optional kinds that this cluster does not have are not capture errors; other errors are.
+            if "doesn't have a resource type" not in err and "not found" not in err.lower():
+                errors.append("%s: %s" % (res, err[:200]))
+            continue
+        if not p.stdout.strip():
+            continue
+        try:
+            doc = json.loads(p.stdout)
+        except ValueError as e:
+            errors.append("%s: invalid JSON: %s" % (res, e))
+            continue
+        for item in doc.get("items", []):
+            meta = item.get("metadata") or {}
+            kind = item.get("kind") or ""
+            name = meta.get("name", "")
+            for mf in meta.get("managedFields") or []:
+                manager = mf.get("manager", "")
+                if manager == CONTROLLER_FIELD_MANAGER:
+                    entries.append({
+                        "kind": kind,
+                        "name": name,
+                        "manager": manager,
+                        "subresource": mf.get("subResource") or "",
+                        "fields": sorted(set(managed_field_paths(mf.get("fieldsV1") or {}))),
+                    })
+    entries.sort(key=lambda e: (e["kind"], e["name"], e["manager"], e["subresource"]))
+    present = {"%s/%s" % (e["kind"], e["name"]) for e in entries}
+    missing_required = [r for r in CONTROLLER_REQUIRED_OBJECTS if r not in present]
+    return {"snapshot": entries, "errors": errors, "missing_required": missing_required}
+
+
+def controller_fields_check(before, after):
+    def key(e):
+        return (e["kind"], e["name"], e["manager"], e["subresource"])
+
+    after_map = {}
+    for e in after.get("snapshot", []):
+        after_map[key(e)] = set(e.get("fields", []))
+    missing = []
+    objects = set()
+    recorded_fields = 0
+    before_entries = before.get("snapshot", [])
+    before_objects = {"%s/%s" % (e["kind"], e["name"]) for e in before_entries}
+    after_objects = {"%s/%s" % (e["kind"], e["name"]) for e in after.get("snapshot", [])}
+    for req in CONTROLLER_REQUIRED_OBJECTS:
+        if req not in before_objects:
+            missing.append("required object %s was not recorded in the reference snapshot" % req)
+        if req not in after_objects:
+            missing.append("required object %s is missing after rollback" % req)
+    for label, doc in (("reference", before), ("after", after)):
+        for err in doc.get("errors") or []:
+            missing.append("%s snapshot error: %s" % (label, err))
+    for e in before_entries:
+        objects.add((e["kind"], e["name"]))
+        recorded_fields += len(e.get("fields", []))
+        have = after_map.get(key(e))
+        label = "%s/%s" % (e["kind"], e["name"])
+        if e.get("subresource"):
+            label += " (%s)" % e["subresource"]
+        if have is None:
+            missing.append("%s: fields owned by %s are gone" % (label, e["manager"]))
+            continue
+        lost = sorted(set(e.get("fields", [])) - have)
+        if lost:
+            missing.append("%s: %d field path(s) no longer owned by %s: %s" % (label, len(lost), e["manager"], ", ".join(lost[:4])))
+    if not before_entries:
+        missing.append("no fields owned by %s were recorded" % CONTROLLER_FIELD_MANAGER)
+    return {
+        "restored": len(missing) == 0,
+        "recorded_objects": len(objects),
+        "recorded_fields": recorded_fields,
+        "missing": missing,
+    }
+
+
+def cmd_controller_fields(args):
+    snap = controller_fields_snapshot(args.ns)
+    write_json(args.out, snap)
+
+
+def cmd_controller_fields_check(args):
+    with open(args.before, encoding="utf-8") as f:
+        before = json.load(f)
+    with open(args.after, encoding="utf-8") as f:
+        after = json.load(f)
+    res = controller_fields_check(before, after)
+    write_json(args.out, res)
+
+
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Parsing of MCP responses and Helm rollback conflict logs.
+
+def mcp_response_ok(text, expected_id=None):
+    """True when text (plain JSON or SSE data lines) is a complete JSON-RPC 2.0 response for expected_id with a tool
+    result object whose content is a non-empty list and whose isError is not true, and no JSON-RPC error. Returns
+    (ok, detail). A wrong ID, a null result or a truncated body does not pass."""
+    candidates = []
+    t = (text or "").strip()
+    if not t:
+        return False, "empty MCP response"
+    try:
+        candidates.append(json.loads(t))
+    except ValueError:
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("data:"):
+                payload = line[5:].strip()
+                if not payload or payload == "[DONE]":
+                    continue
+                try:
+                    candidates.append(json.loads(payload))
+                except ValueError:
+                    pass
+    if not candidates:
+        return False, "not JSON or SSE data"
+    last_reason = "no JSON-RPC result"
+    seen_ids = []
+    for obj in candidates:
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("jsonrpc") != "2.0":
+            last_reason = "not a JSON-RPC 2.0 response"
+            continue
+        if expected_id is not None and obj.get("id") != expected_id:
+            seen_ids.append(obj.get("id"))
+            last_reason = "response id %r does not match request id %r" % (obj.get("id"), expected_id)
+            continue
+        if "error" in obj and obj.get("error") is not None:
+            e = obj["error"]
+            msg = e.get("message") if isinstance(e, dict) else e
+            return False, "JSON-RPC error: %s" % str(msg)[:200]
+        if "result" in obj:
+            r = obj["result"]
+            if r is None:
+                last_reason = "tool result is null"
+                continue
+            if not isinstance(r, dict):
+                last_reason = "tool result is not an object"
+                continue
+            content = r.get("content")
+            if not isinstance(content, list) or not content or not all(
+                    isinstance(item, dict) and isinstance(item.get("type"), str) for item in content):
+                last_reason = "incomplete tool result: content is not a non-empty list of typed items"
+                continue
+            if r.get("isError") is True:
+                txt = ""
+                if content and isinstance(content[0], dict):
+                    txt = str(content[0].get("text", ""))
+                return False, "tool result isError: %s" % txt[:200]
+            return True, "result"
+    if seen_ids and expected_id is not None and all(i != expected_id for i in seen_ids):
+        return False, "response id %r does not match request id %r" % (seen_ids[0], expected_id)
+    return False, last_reason
+
+
+def cmd_mcp_check(args):
+    try:
+        text = open(args.file, encoding="utf-8", errors="replace").read()
+    except OSError as e:
+        print("cannot read %s: %s" % (args.file, e))
+        sys.exit(1)
+    ok, detail = mcp_response_ok(text, args.id)
+    print(detail)
+    sys.exit(0 if ok else 1)
+
+
+RELEASE_FIELD_MANAGERS = {"helm", "ambit", "ambit-cli"}
+CONTROLLER_POLICY_NAMES = ("ambit-access-log", "ambit-public-access-log")
+
+
+def parse_helm_conflicts(text):
+    """Classify the conflicts in a Helm 4 rollback log: release-owned conflicts (managers helm, ambit, ambit-cli)
+    can be retried with --force-conflicts; conflicts with the controller on the access-log policies follow the
+    documented controller steps (stop the controller, delete the policy); anything else must not be forced."""
+    if "\nError:" in text:
+        body = text.split("\nError:", 1)[1]
+    elif text.startswith("Error:"):
+        body = text.split("Error:", 1)[1]
+    else:
+        body = text
+    body = body.replace("\\n", "\n").replace('\\"', '"')
+    body = body.replace(" && conflict occurred while applying object ", "\nconflict occurred while applying object ")
+    conflicts = []
+    seen = set()
+    for block in body.split("conflict occurred while applying object ")[1:]:
+        m = re.match(r"(\S+)", block)
+        if not m:
+            continue
+        obj = m.group(1)
+        managers = re.findall(r'conflicts? with "([^"]+)" using', block)
+        if not managers:
+            managers = re.findall(r'conflicts? with "([^"]+)"', block)
+        if not managers:
+            managers = ["unknown"]
+        fields = []
+        for line in block.splitlines():
+            if line.startswith("- ."):
+                fields.append(line[2:].strip())
+        for x in re.findall(r"using [^:\n]+: (\.\S.*)$", block, re.M):
+            x = x.split("conflict occurred", 1)[0].strip()
+            if x and x not in fields:
+                fields.append(x)
+        for mgr in sorted(set(managers)):
+            key = (obj, mgr, tuple(sorted(set(fields))))
+            if key in seen:
+                continue
+            seen.add(key)
+            conflicts.append({"object": obj, "manager": mgr, "fields": sorted(set(fields))})
+    release = []
+    controller = []
+    unhandled = []
+    for c in conflicts:
+        base = c["object"].rsplit("/", 1)[-1]
+        if c["manager"] in RELEASE_FIELD_MANAGERS:
+            release.append(c)
+        elif c["manager"] == CONTROLLER_FIELD_MANAGER and base in CONTROLLER_POLICY_NAMES:
+            controller.append(base)
+        else:
+            unhandled.append(c)
+    return {
+        "field_conflicts": bool(conflicts),
+        "conflicts": conflicts,
+        "managers": sorted({c["manager"] for c in conflicts}),
+        "objects": sorted({c["object"] for c in conflicts}),
+        "fields": sorted({f for c in conflicts for f in c["fields"]}),
+        "release_owned": release,
+        "release_owned_only": bool(conflicts) and len(release) == len(conflicts),
+        "controller_policy_objects": sorted(set(controller)),
+        "unhandled": unhandled,
+        "unhandled_managers": sorted({c["manager"] for c in unhandled}),
+    }
+
+
+def cmd_helm_conflicts(args):
+    try:
+        text = open(args.log, encoding="utf-8", errors="replace").read()
+    except OSError as e:
+        write_json(args.out, {"field_conflicts": False, "error": str(e), "conflicts": [], "managers": [], "objects": [],
+                              "fields": [], "release_owned": [], "release_owned_only": False,
+                              "controller_policy_objects": [], "unhandled": [], "unhandled_managers": []})
+        return
+    write_json(args.out, parse_helm_conflicts(text))
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# CRD snapshots (compare the live CRDs after rollback with the previous release's snapshot).
+
+def strip_schema_docs(node):
+    """Copy of an OpenAPI schema node without the documentation text fields (description). Only a schema node's own
+    `description` is dropped: the map under `properties` keeps a property named `description` (its schema is
+    stripped only of that schema's own documentation text), so a type change under properties.description stays."""
+    if not isinstance(node, dict):
+        return node
+    out = {}
+    for k, v in node.items():
+        if k == "description":
+            continue
+        if k == "properties" and isinstance(v, dict):
+            out[k] = {name: strip_schema_docs(sub) if isinstance(sub, dict) else sub for name, sub in v.items()}
+        elif k in ("items", "additionalProperties", "not") and isinstance(v, dict):
+            out[k] = strip_schema_docs(v)
+        elif k in ("allOf", "anyOf", "oneOf") and isinstance(v, list):
+            out[k] = [strip_schema_docs(sub) if isinstance(sub, dict) else sub for sub in v]
+        else:
+            out[k] = v
+    return out
+
+
+def strip_crd_docs(spec):
+    """Copy of a CRD spec with documentation texts removed only from its schema nodes (the 0.9.0 ToolHive CRD change
+    is descriptions only; property names and types are kept, including a property named description)."""
+    out = json.loads(json.dumps(spec))
+    for version in out.get("versions") or []:
+        schema = version.get("schema") if isinstance(version, dict) else None
+        if isinstance(schema, dict) and isinstance(schema.get("openAPIV3Schema"), dict):
+            schema["openAPIV3Schema"] = strip_schema_docs(schema["openAPIV3Schema"])
+    validation = out.get("validation")
+    if isinstance(validation, dict) and isinstance(validation.get("openAPIV3Schema"), dict):
+        validation["openAPIV3Schema"] = strip_schema_docs(validation["openAPIV3Schema"])
+    return out
+
+
+def crds_snapshot():
+    p = subprocess.run(["kubectl", "get", "crd", "-o", "json"], capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or "kubectl get crd failed").strip()[:200])
+    doc = json.loads(p.stdout)
+    crds = {}
+    for item in doc.get("items", []):
+        name = (item.get("metadata") or {}).get("name", "")
+        if not name:
+            continue
+        spec = item.get("spec") or {}
+        raw = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
+        struct = json.dumps(strip_crd_docs(spec), sort_keys=True, separators=(",", ":")).encode()
+        crds[name] = {"spec_sha256": hashlib.sha256(raw).hexdigest(),
+                      "structure_sha256": hashlib.sha256(struct).hexdigest()}
+    return {"crds": crds}
+
+
+def crd_entry(v):
+    if isinstance(v, dict):
+        return v.get("spec_sha256", ""), v.get("structure_sha256", "")
+    return v, v  # old fixture format: one hash for both
+
+
+def crds_check(before, after, expected=None):
+    """Compare two CRD snapshots. Both must be valid, non-empty snapshots (a failed or missing snapshot is never an
+    empty baseline that accepts a populated cluster). BOTH snapshots must contain the expected CRDs (when given:
+    the CRD names of the previous release's dependency CRDs and ambit-crds chart). A CRD is compatible when it is
+    present and its structure (without schema documentation texts) is unchanged."""
+    errors = []
+
+    def validate(doc, label):
+        if not isinstance(doc, dict):
+            errors.append(f"{label} snapshot is not a JSON object")
+            return {}
+        if doc.get("error"):
+            errors.append(f"{label} snapshot failed: {doc['error']}")
+        crds = doc.get("crds")
+        if not isinstance(crds, dict) or not crds:
+            errors.append(f"{label} snapshot has no CRDs")
+            return {}
+        for name, v in crds.items():
+            if isinstance(v, dict):
+                if not (isinstance(v.get("spec_sha256"), str) and v.get("spec_sha256") and
+                        isinstance(v.get("structure_sha256"), str) and v.get("structure_sha256")):
+                    errors.append(f"{label} snapshot CRD {name} has no hashes")
+            elif not (isinstance(v, str) and v):
+                errors.append(f"{label} snapshot CRD {name} has an invalid entry")
+        return crds
+
+    b = validate(before, "previous")
+    a = validate(after, "after")
+    expected = list(expected or [])
+    for name in expected:
+        if b and name not in b:
+            errors.append(f"previous snapshot is missing expected CRD {name}")
+        if a and name not in a:
+            errors.append(f"after snapshot is missing expected CRD {name}")
+    missing = sorted(k for k in b if k not in a)
+    extra = sorted(k for k in a if k not in b)
+    changed = sorted(k for k in b if k in a and crd_entry(b[k])[0] != crd_entry(a[k])[0])
+    structural = sorted(k for k in b if k in a and crd_entry(b[k])[1] != crd_entry(a[k])[1])
+    valid = not errors
+    compatible = valid and not missing and not structural
+    return {"valid": valid, "match": compatible, "compatible": compatible,
+            "exact_match": valid and not missing and not extra and not changed,
+            "missing": missing, "extra": extra, "changed": changed, "structural_changes": structural,
+            "errors": errors, "error": "; ".join(errors),
+            "expected_count": len(expected), "before_count": len(b), "after_count": len(a)}
+
+
+def cmd_crds_snapshot(args):
+    try:
+        snap = crds_snapshot()
+    except Exception as e:
+        snap = {"crds": {}, "error": str(e)}
+    write_json(args.out, snap)
+
+
+def cmd_crds_check(args):
+    errors = []
+    try:
+        with open(args.before, encoding="utf-8") as f:
+            before = json.load(f)
+    except Exception as e:
+        before = {"crds": {}, "error": f"cannot read {args.before}: {e}"}
+        errors.append(before["error"])
+    try:
+        with open(args.after, encoding="utf-8") as f:
+            after = json.load(f)
+    except Exception as e:
+        after = {"crds": {}, "error": f"cannot read {args.after}: {e}"}
+        errors.append(after["error"])
+    expected = []
+    if args.expected:
+        try:
+            expected = [line.strip() for line in open(args.expected, encoding="utf-8") if line.strip()]
+        except Exception as e:
+            errors.append(f"cannot read expected CRDs {args.expected}: {e}")
+    res = crds_check(before, after, expected)
+    if errors:
+        res["errors"] = errors + [x for x in res.get("errors", []) if x not in errors]
+        res["error"] = "; ".join(res["errors"])
+        res["valid"] = False
+        res["compatible"] = False
+        res["match"] = False
+    write_json(args.out, res)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Restarts matching and collector drain helpers (used by test/restarts.sh and its tests).
+
+
+def restarts_match_sql(dispatched, ws, we):
+    """ClickHouse query for a window: join rows in the time range to the hashes of the requests actually dispatched.
+    Rows of any other session hash are counted as unrelated_rows and never counted as our records; per-hash counts
+    give matched rows/distinct, duplicate rows/hashes, and missing hashes (dispatched - matched distinct). The hash
+    list appears only twice (IN and NOT IN), so the query stays under ClickHouse's max_query_size for a window."""
+    hashes = []
+    for h in dispatched:
+        if not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{16}", h):
+            raise ValueError(f"invalid session hash {h!r}")
+        hashes.append(h)
+    hashes = sorted(set(hashes))
+    if not hashes:
+        raise ValueError("no dispatched session hashes to match")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+", ws):
+        raise ValueError(f"invalid window start {ws!r}")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+", we):
+        raise ValueError(f"invalid window end {we!r}")
+    in_list = ",".join("'" + h + "'" for h in hashes)
+    where = ("Timestamp >= toDateTime64('" + ws + "', 9, 'UTC') AND Timestamp <= toDateTime64('" + we + "', 9, 'UTC') "
+             "AND LogAttributes['ambit.kind'] = '' AND mapContains(LogAttributes, 'ambit.session.client') "
+             "AND LogAttributes['ambit.session.client'] != ''")
+    matched = ("SELECT sum(c) AS matched_rows, count() AS matched_distinct, sum(c - 1) AS duplicate_rows, "
+               "countIf(c > 1) AS duplicate_hashes, 0 AS unrelated_rows FROM ("
+               "SELECT LogAttributes['ambit.session.client'] AS h, count() AS c FROM otel.otel_logs "
+               "WHERE " + where + " AND LogAttributes['ambit.session.client'] IN (" + in_list + ") GROUP BY h)")
+    unrelated = ("SELECT 0 AS matched_rows, 0 AS matched_distinct, 0 AS duplicate_rows, 0 AS duplicate_hashes, "
+                 "count() AS unrelated_rows FROM otel.otel_logs WHERE " + where +
+                 " AND LogAttributes['ambit.session.client'] NOT IN (" + in_list + ")")
+    return ("SELECT sum(matched_rows) AS matched_rows, sum(matched_distinct) AS matched_distinct, "
+            "sum(duplicate_rows) AS duplicate_rows, sum(duplicate_hashes) AS duplicate_hashes, "
+            "sum(unrelated_rows) AS unrelated_rows FROM (" + matched + " UNION ALL " + unrelated + ")")
+
+def parse_match_line(text):
+    parts = (text or "").strip().split("\t")
+    if len(parts) < 5 or not all(p.strip().isdigit() for p in parts[:5]):
+        raise ValueError(f"unexpected ClickHouse match row: {text!r}")
+    keys = ("matched_rows", "matched_distinct", "duplicate_rows", "duplicate_hashes", "unrelated_rows")
+    return {k: int(parts[i]) for i, k in enumerate(keys)}
+
+
+def collector_drained(metrics_text):
+    """Read the collector's internal Prometheus metrics: the clickhouse exporter is drained when its retry/sending
+    queue and its in-flight export requests (including retry backoff) are both 0. Returns a dict with available,
+    drained, queue_size, in_flight_requests."""
+    queue = None
+    inflight = None
+    for line in (metrics_text or "").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        if not (line.startswith("otelcol_exporter_queue_size") or line.startswith("otelcol_exporter_in_flight_requests")):
+            continue
+        if 'exporter="clickhouse"' not in line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            value = float(parts[-1])
+        except ValueError:
+            continue
+        if parts[0].startswith("otelcol_exporter_queue_size"):
+            queue = value
+        elif parts[0].startswith("otelcol_exporter_in_flight_requests"):
+            inflight = value
+    available = queue is not None and inflight is not None
+    drained = available and queue <= 0 and inflight <= 0
+    return {"available": available, "drained": drained, "queue_size": queue,
+            "in_flight_requests": inflight}
+
+
+def cmd_restarts_match_sql(args):
+    try:
+        dispatched = [line.strip() for line in open(args.dispatched, encoding="utf-8") if line.strip()]
+        print(restarts_match_sql(dispatched, args.start, args.end))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_restarts_match_parse(args):
+    try:
+        print(json.dumps(parse_match_line(open(args.file, encoding="utf-8").read())))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_collector_drain(args):
+    try:
+        text = open(args.file, encoding="utf-8", errors="replace").read()
+    except OSError:
+        text = ""
+    print(json.dumps(collector_drained(text)))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="AP9 report writers and helpers")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    pm = sub.add_parser("meta", help="write the common top-level metadata (machine, settings, versions, times)")
+    pm.add_argument("--suite", required=True, choices=["stress", "restarts", "rollback"])
+    pm.add_argument("--started", required=True)
+    pm.add_argument("--finished", required=True)
+    pm.add_argument("--previous", default="null", help="JSON value of previous")
+    pm.add_argument("--candidate", default="null", help="JSON value of candidate")
+    pm.add_argument("--set", dest="setting", action="append", default=[], help="setting key=value (repeatable)")
+    pm.add_argument("--out", required=True)
+    pm.set_defaults(func=cmd_meta)
+
+    pv = sub.add_parser("stress-verdict", help="print pass or fail:<reasons> for one recorded step")
+    pv.add_argument("--stats", required=True)
+    pv.add_argument("--max-error-pct", type=float, default=1.0)
+    pv.add_argument("--max-p99-ms", type=float, default=1000.0)
+    pv.set_defaults(func=cmd_stress_verdict)
+
+    pp = sub.add_parser("pods-aggregate", help="aggregate kubectl top samples and pod snapshots of one step")
+    pp.add_argument("--top", default="")
+    pp.add_argument("--pods-start", required=True)
+    pp.add_argument("--pods-end", required=True)
+    pp.add_argument("--started-at", required=True)
+    pp.add_argument("--ended-at", required=True)
+    pp.add_argument("--out", required=True)
+    pp.set_defaults(func=cmd_pods_aggregate)
+
+    ps = sub.add_parser("stress", help="write stress.json from the step manifest")
+    ps.add_argument("--manifest", required=True)
+    ps.add_argument("--meta", required=True)
+    ps.add_argument("--max-error-pct", type=float, default=1.0)
+    ps.add_argument("--max-p99-ms", type=float, default=1000.0)
+    ps.add_argument("--out", required=True)
+    ps.set_defaults(func=cmd_stress)
+
+    pr = sub.add_parser("restarts", help="write restarts.json from the recorded windows")
+    pr.add_argument("--manifest", required=True)
+    pr.add_argument("--stats", required=True)
+    pr.add_argument("--counts", required=True)
+    pr.add_argument("--hashes", default="")
+    pr.add_argument("--meta", required=True)
+    pr.add_argument("--out", required=True)
+    pr.set_defaults(func=cmd_restarts)
+
+    pb = sub.add_parser("rollback", help="write rollback.json from the recorded checks")
+    pb.add_argument("--checks", required=True)
+    pb.add_argument("--meta", required=True)
+    pb.add_argument("--extra", default="")
+    pb.add_argument("--out", required=True)
+    pb.set_defaults(func=cmd_rollback)
+
+    pcf = sub.add_parser("controller-fields", help="snapshot the fields owned by the ambit-controller field manager")
+    pcf.add_argument("--ns", required=True)
+    pcf.add_argument("--out", required=True)
+    pcf.set_defaults(func=cmd_controller_fields)
+
+    pcc = sub.add_parser("controller-fields-check", help="check that the controller still owns the recorded fields")
+    pcc.add_argument("--before", required=True)
+    pcc.add_argument("--after", required=True)
+    pcc.add_argument("--out", required=True)
+    pcc.set_defaults(func=cmd_controller_fields_check)
+
+    pmc = sub.add_parser("mcp-check", help="check a JSON or SSE MCP response (result for the request id, no JSON-RPC error, no isError)")
+    pmc.add_argument("--file", required=True)
+    pmc.add_argument("--id", type=int, default=3, help="JSON-RPC request id of the tools/call response (default 3)")
+    pmc.set_defaults(func=cmd_mcp_check)
+
+    phc = sub.add_parser("helm-conflicts", help="classify field conflicts in a Helm rollback log")
+    phc.add_argument("--log", required=True)
+    phc.add_argument("--out", required=True)
+    phc.set_defaults(func=cmd_helm_conflicts)
+
+    pcs = sub.add_parser("crds-snapshot", help="snapshot the live CRDs as name -> spec sha256")
+    pcs.add_argument("--out", required=True)
+    pcs.set_defaults(func=cmd_crds_snapshot)
+
+    pck = sub.add_parser("crds-check", help="compare two CRD snapshots")
+    pck.add_argument("--before", required=True)
+    pck.add_argument("--after", required=True)
+    pck.add_argument("--expected", default="", help="file with CRD names that both snapshots must contain")
+    pck.add_argument("--out", required=True)
+    pck.set_defaults(func=cmd_crds_check)
+
+    prm = sub.add_parser("restarts-match-sql", help="print the ClickHouse join query for the dispatched session hashes")
+    prm.add_argument("--dispatched", required=True)
+    prm.add_argument("--start", required=True)
+    prm.add_argument("--end", required=True)
+    prm.set_defaults(func=cmd_restarts_match_sql)
+
+    prp = sub.add_parser("restarts-match-parse", help="parse the ClickHouse match result row")
+    prp.add_argument("--file", required=True)
+    prp.set_defaults(func=cmd_restarts_match_parse)
+
+    pcd = sub.add_parser("collector-drain", help="read collector exporter queue and in-flight metrics")
+    pcd.add_argument("--file", required=True)
+    pcd.set_defaults(func=cmd_collector_drain)
+
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -170,12 +170,15 @@ pass "C12 groups claim reaches the console through Dex ($groups)"
 #       other paths are refused (404, charts/ambit/templates/llm.yaml), and a client's X-Ambit-User header never reaches a model.
 ensure_llm_setup "$NS"
 since=$(date -u -v-3S +"%Y-%m-%d %H:%M:%S" 2>/dev/null || date -u -d '3 seconds ago' +"%Y-%m-%d %H:%M:%S")
-code=$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(token user09)" -H 'Content-Type: application/json' \
+# This call carries its own session ID, which the gateway logs as a hash (ambit.session.client, the first 16 characters of SHA-256): the check
+# finds the record of this call, not another call of the same person (issue #1045).
+sess=$(uuidgen | tr 'A-Z' 'a-z'); sess_hash=$(printf %s "$sess" | shasum -a 256 | cut -c1-16)
+code=$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(token user09)" -H 'Content-Type: application/json' -H "x-claude-code-session-id: $sess" \
   -d '{"model":"mock/echo","messages":[{"role":"user","content":"contract"}]}' http://llm.localtest.me:$HOST_PORT/v1/chat/completions)
 [[ "$code" == 200 ]] || fail "C14 mock model call answered $code"
-# The record is in ClickHouse a few seconds after the call (measured: 6 s at most, issue #1045); wait up to 2 minutes.
+# The record is in ClickHouse a few seconds after the call (a few seconds in the measurements of issue #1045); wait up to 2 minutes.
 for _ in $(seq 1 60); do
-  rec=$(ch "SELECT concat(LogAttributes['gen_ai.request.model'], ' ', LogAttributes['gen_ai.usage.input_tokens'], ' ', LogAttributes['gen_ai.usage.output_tokens']) FROM otel.otel_logs WHERE Timestamp >= '$since' AND LogAttributes['protocol'] = 'llm' AND LogAttributes['jwt.email'] = 'user09@example.com' ORDER BY Timestamp DESC LIMIT 1" 2>/dev/null || true)
+  rec=$(ch "SELECT concat(LogAttributes['gen_ai.request.model'], ' ', LogAttributes['gen_ai.usage.input_tokens'], ' ', LogAttributes['gen_ai.usage.output_tokens']) FROM otel.otel_logs WHERE Timestamp >= '$since' AND LogAttributes['protocol'] = 'llm' AND LogAttributes['jwt.email'] = 'user09@example.com' AND LogAttributes['ambit.session.client'] = '$sess_hash' ORDER BY Timestamp DESC LIMIT 1" 2>/dev/null || true)
   [[ -n "$rec" ]] && break; sleep 2
 done
 read -r model tin tout <<<"$rec"

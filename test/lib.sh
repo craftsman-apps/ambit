@@ -274,39 +274,47 @@ mcp_ready() {
   kubectl -n "$1" wait "accessrules.ambitproject.dev" --all --for=condition=Ready --timeout=60s >/dev/null || fail "access rules not Ready"
   kubectl -n "$1" wait agentgatewaybackend/ambit-mcp --for=condition=Accepted --timeout=60s >/dev/null || fail "MCP backend not accepted"
 }
-# toolhive_settled NS [SECS]: ToolHive's operator has finished restarting what it owns for the image MCP servers: every proxy
-# Deployment runs the operator's runner image (TOOLHIVE_RUNNER_IMAGE) and is rolled out, and every server StatefulSet is rolled out.
-# After a `helm upgrade` that moves ToolHive, the operator starts that restart about 20 s after Helm has returned (measured on kind,
-# issue #1045), so `helm --wait` and the rollout of Ambit's own Deployments are over before it begins; a check that runs then meets the
-# restart. Bounded: 1 (and a message on stderr) after SECS seconds, default 300. 0 at once when there is no operator (mcp.enabled false).
+# toolhive_settled NS [SECS]: ToolHive's operator has finished restarting what it owns for the image MCP servers: every Server that has
+# an image has its proxy Deployment, which runs the operator's runner image (TOOLHIVE_RUNNER_IMAGE) and is rolled out, and every server
+# StatefulSet is rolled out. After a `helm upgrade` that moves ToolHive, the operator starts that restart about 20 s after Helm has
+# returned (measured on kind, issue #1045), so `helm --wait` and the rollout of Ambit's own Deployments are over before it begins; a
+# check that runs then meets the restart. Bounded: 1 (and a message on stderr) after SECS seconds, default 300. 0 at once when there is
+# no operator (mcp.enabled false). 1 at once when kubectl cannot be read or the operator does not name its runner image: never a silent pass.
 toolhive_settled() {
-  local ns=$1 secs=${2:-300} end want pending
+  local ns=$1 secs=${2:-300} end op want servers pending
   end=$((SECONDS + secs))
-  want=$(kubectl -n "$ns" get deploy -l app.kubernetes.io/name=toolhive-operator \
-    -o jsonpath='{.items[0].spec.template.spec.containers[0].env[?(@.name=="TOOLHIVE_RUNNER_IMAGE")].value}' 2>/dev/null || true)
-  [[ -n "$want" ]] || return 0
+  op=$(kubectl --request-timeout=20s -n "$ns" get deploy -l app.kubernetes.io/name=toolhive-operator -o jsonpath='{.items[*].metadata.name}') ||
+    { echo "toolhive_settled: kubectl cannot list the ToolHive operator" >&2; return 1; }
+  op=${op%% *}
+  [[ -n "$op" ]] || return 0
+  want=$(kubectl --request-timeout=20s -n "$ns" get deploy "$op" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="TOOLHIVE_RUNNER_IMAGE")].value}') || want=
+  [[ -n "$want" ]] || { echo "toolhive_settled: the operator $op has no env TOOLHIVE_RUNNER_IMAGE" >&2; return 1; }
+  servers=$(kubectl --request-timeout=20s -n "$ns" get servers.ambitproject.dev -o jsonpath='{range .items[?(@.spec.image)]}{.metadata.name}{" "}{end}' 2>/dev/null) || servers=
   while :; do
-    pending=$(kubectl -n "$ns" get deploy,statefulset -o json 2>/dev/null | uv run --no-project python -c '
+    pending=$( (kubectl --request-timeout=20s -n "$ns" get deploy,statefulset -o json 2>/dev/null || echo "") | python3 -c '
 import json, sys
-want = sys.argv[1]
+want, servers = sys.argv[1], sys.argv[2].split()
 try:
     items = json.load(sys.stdin)["items"]
 except Exception:
     print("kubectl-failed"); sys.exit()
-out = []
+out, proxies = [], set()
 for o in items:
     if not any(r.get("kind") == "MCPServer" for r in o["metadata"].get("ownerReferences", [])):
         continue
-    s, sp = o.get("status", {}), o["spec"]
+    s, sp, name = o.get("status", {}), o["spec"], o["metadata"]["name"]
     n = sp.get("replicas", 1)
+    if o["kind"] == "Deployment":
+        proxies.add(name)
     if s.get("observedGeneration") != o["metadata"].get("generation"):
-        out.append(o["metadata"]["name"])
+        out.append(name)
     elif o["kind"] == "Deployment":
         if sp["template"]["spec"]["containers"][0]["image"] != want or not (s.get("updatedReplicas", 0) == s.get("replicas", 0) == s.get("availableReplicas", 0) == n):
-            out.append(o["metadata"]["name"])
+            out.append(name)
     elif s.get("currentRevision") != s.get("updateRevision") or s.get("readyReplicas", 0) != n:
-        out.append(o["metadata"]["name"])
-print(" ".join(out))' "$want")
+        out.append(name)
+out += [x + "(no proxy yet)" for x in servers if x not in proxies]
+print(" ".join(out))' "$want" "$servers") || pending="check-failed"
     [[ -z "$pending" ]] && return 0
     (( SECONDS < end )) || { echo "ToolHive is still restarting these after $secs s: $pending" >&2; return 1; }
     sleep 2

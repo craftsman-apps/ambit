@@ -9,10 +9,17 @@ fails=0
 stub=$(mktemp -d); trap 'rm -rf "$stub"' EXIT
 cat > "$stub/kubectl" <<'EOF'
 #!/bin/sh
-# kubectl -n NS get deploy -l ... -o jsonpath=...  -> the runner image (empty: no operator)
-# kubectl -n NS get deploy,statefulset -o json       -> the next fixture ($FAKE/list.N, the last one when there is no more)
+# What each call of toolhive_settled gets (all calls carry --request-timeout):
+#   get deploy -l ...toolhive-operator -o jsonpath  -> the operator's name ($FAKE/operator; empty: no operator)
+#   get deploy NAME -o jsonpath ...RUNNER_IMAGE     -> the operator's TOOLHIVE_RUNNER_IMAGE ($FAKE/runner)
+#   get servers.ambitproject.dev                    -> the names of the Servers that have an image ($FAKE/servers)
+#   get deploy,statefulset -o json                  -> the next fixture ($FAKE/list.N, the last one when there is no more)
+# $FAKE/fail holds a word: a call whose arguments contain it exits 1 (kubectl cannot reach the API server).
+[ -f "$FAKE/fail" ] && case "$*" in *"$(cat "$FAKE/fail")"*) exit 1 ;; esac
 case "$*" in
-  *jsonpath*) cat "$FAKE/runner" ;;
+  *servers.ambitproject.dev*) cat "$FAKE/servers" ;;
+  *TOOLHIVE_RUNNER_IMAGE*) cat "$FAKE/runner" ;;
+  *toolhive-operator*) cat "$FAKE/operator" ;;
   *"-o json"*)
     n=$(cat "$FAKE/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE/n"
     f="$FAKE/list.$n"; [ -f "$f" ] || f=$(ls "$FAKE"/list.* | sort -t. -k2 -n | tail -1)
@@ -44,12 +51,14 @@ run() {
     toolhive_settled "$NS" "$1" ) >"$stub/out" 2>"$stub/err"
   rc=$?; err=$(cat "$stub/err")
 }
-reset() { rm -rf "$FAKE"; mkdir -p "$FAKE"; printf %s "${1-$NEW}" > "$FAKE/runner"; }
+# reset [RUNNER IMAGE [OPERATOR NAME [SERVERS WITH AN IMAGE]]]: an empty argument is empty
+reset() { rm -rf "$FAKE"; mkdir -p "$FAKE"; printf %s "${1-$NEW}" > "$FAKE/runner"; printf %s "${2-toolhive-operator}" > "$FAKE/operator"; printf %s "${3-}" > "$FAKE/servers"; }
 want_rc() { [[ "$rc" == "$2" ]] || { echo "FAIL $1: exit $rc, want $2 ($err)"; fails=$((fails + 1)); }; }
 want_err() { [[ "$err" == *"$2"* ]] || { echo "FAIL $1: stderr '$err' lacks '$2'"; fails=$((fails + 1)); }; }
 
-# 1 · no ToolHive operator (mcp.enabled false): nothing to wait for
-reset ""; list 1 "$(deploy time "$OLD" 1 1 1 MCPServer)"; run 5; want_rc "no operator" 0
+# 1 · no ToolHive operator (mcp.enabled false): nothing to wait for; an operator that does not name its runner image: never a silent pass
+reset "" ""; list 1 "$(deploy time "$OLD" 1 1 1 MCPServer)"; run 5; want_rc "no operator" 0
+reset ""; list 1 "$(deploy time "$OLD" 1 1 1 MCPServer)"; run 5; want_rc "operator without TOOLHIVE_RUNNER_IMAGE" 1; want_err "operator without TOOLHIVE_RUNNER_IMAGE" "TOOLHIVE_RUNNER_IMAGE"
 
 # 2 · every proxy runs the new image and is rolled out; a StatefulSet that is rolled out; an Ambit Deployment that is still
 #     rolling out (not owned by an MCPServer) does not count
@@ -72,6 +81,15 @@ reset; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer 2 1)"; run 1; want_rc "gener
 # 6 · a server StatefulSet that is replaced (current and update revision differ) or not ready
 reset; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer)" "$(statefulset time-0 r1 r2 1)"; run 1; want_rc "statefulset revisions" 1; want_err "statefulset revisions" "time-0"
 reset; list 1 "$(statefulset time-0 r1 r1 0)"; run 1; want_rc "statefulset not ready" 1; want_err "statefulset not ready" "time-0"
+
+# 6b · a Server with an image whose proxy Deployment does not exist yet is not settled (an empty list must not pass)
+reset "$NEW" toolhive-operator "time everything"; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer)"; run 1; want_rc "proxy missing" 1; want_err "proxy missing" "everything(no proxy yet)"
+reset "$NEW" toolhive-operator "time"; list 1; run 1; want_rc "empty inventory" 1; want_err "empty inventory" "time(no proxy yet)"
+reset "$NEW" toolhive-operator "time everything"; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer)"; list 2 "$(deploy time "$NEW" 1 1 1 MCPServer)" "$(deploy everything "$NEW" 1 1 1 MCPServer)"
+run 20; want_rc "proxy appears" 0
+
+# 6c · kubectl cannot be read: an error at once, never "no operator"
+reset; echo toolhive-operator > "$FAKE/fail"; list 1; run 5; want_rc "operator lookup fails" 1; want_err "operator lookup fails" "cannot list"
 
 # 7 · the bound: a proxy that never gets the new image fails after SECS seconds and names it
 reset; list 1 "$(deploy time "$OLD" 1 1 1 MCPServer)" "$(deploy everything "$NEW" 1 1 1 MCPServer)"

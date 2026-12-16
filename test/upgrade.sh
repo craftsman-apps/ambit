@@ -47,6 +47,7 @@ RESTART_FAILURES_MAX=10
 redact() { sed -E 's/(ambit_[a-z_]+)=[^; "]+/\1=<redacted>/g; s/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/<token>/g'; }
 note() { local l; l=$(redact <<<"$1"); results+=("$l"); echo "$l"; }
 crds() { kubectl apply --server-side --force-conflicts -f "$1" >/dev/null; }
+ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 proxy_image() { kubectl -n "$NS" get deploy -l gateway.networking.k8s.io/gateway-name=ambit -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null || true; }
 printf 'gateway:\n  replicas: 2\n' > "$CAND/replicas.yaml"
 
@@ -210,11 +211,15 @@ pins=$(kubectl -n "$NS" get "servers.$G" -o jsonpath='{range .items[*]}{.metadat
 note "state         recorded: user01's call at $t0, budget count $count, user09's open MCP session, tool pins ($pins)"
 
 # 3 · upgrade in place under steady MCP traffic
+# The body has a length that no other request of the steps has (the gateway logs it as ambit.request_bytes): the audit check below counts
+# the records of this traffic by it.
+traffic_body='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"upgrade-traffic-for-the-audit-check","version":"1"}}}'
+: > "$CAND/bad"  # "<unix time> <HTTP status>" of every failed request; 000: no answer at all
 ( ok=0; bad=0; tok=$(token user09); tt=$SECONDS
   while [[ ! -f "$CAND/stop" ]]; do
     (( SECONDS - tt > 60 )) && { tok=$(token user09); tt=$SECONDS; }
     c=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
-      -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"upgrade","version":"1"}}}' "$MCP")
+      -H 'Accept: application/json, text/event-stream' -d "$traffic_body" "$MCP") || c=000  # a refused connection or a timeout is a failed request, not the end of the traffic
     if [[ "$c" == 200 ]]; then ok=$((ok + 1)); else bad=$((bad + 1)); echo "$(date -u +%s) $c" >> "$CAND/bad"; fi
     sleep 0.3
   done
@@ -222,28 +227,40 @@ note "state         recorded: user01's call at $t0, budget count $count, user09'
 traffic=$!
 sleep 3
 candidate_applied=1
-up0=$(date -u +%s)
 [[ -n "$CAND_CHART" ]] && export AMBIT_CHART="$CAND_CHART"
 export AMBIT_EXTRA_VALUES="$CAND_VALUES"
 [[ -d "$CAND/crds" ]] && crds "$CAND/crds/"
+up_begin=$(date -u +%s)
 helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 8m >/dev/null
+up0=$(date -u +%s)  # Helm has returned: ToolHive's restart of the proxies comes after this
 if [[ "$COMP" == agentgateway ]]; then
   for _ in $(seq 1 80); do [[ $(proxy_image) == *":$VER" ]] && break; sleep 3; done
   [[ $(proxy_image) == *":$VER" ]] || fail "upgrade: the gateway pods never moved to $VER ($(proxy_image))"
 fi
 for d in $(kubectl -n "$NS" get deploy -o name); do kubectl -n "$NS" rollout status "$d" --timeout=300s >/dev/null; done
-gateway_ready
 toolhive_settled "$NS" 300 || fail "upgrade: the ToolHive proxies did not finish restarting"
 up1=$(date -u +%s)
+gateway_ready  # a new session lists the tools five times in a row, after the restart
 sleep 5; touch "$CAND/stop"; wait "$traffic"; traffic=""
 read -r ok bad < "$CAND/traffic"
 # Only a ToolHive move restarts the proxies; for any other component every failed request counts.
+# The window runs from the return of Helm to the end of the restart (checked every 2 s, plus 3 s): a failure before it counts.
 if [[ "$COMP" == toolhive ]]; then read -r in_restart elsewhere < <(upgrade_bad_counts "$CAND/bad" "$up0" "$((up1 + 3))"); else in_restart=0; elsewhere=$bad; fi
-codes=$(cut -d' ' -f2 "$CAND/bad" 2>/dev/null | sort | uniq -c | tr -s ' ' | tr '\n' ' ')
+codes=$(cut -d' ' -f2 "$CAND/bad" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')
 if [[ "$bad" == 0 ]]; then note "upgrade       PASS  $ok requests during the upgrade, 0 failed; the proxies finished restarting $((up1 - up0)) s after the upgrade began"
 elif (( elsewhere == 0 && in_restart <= RESTART_FAILURES_MAX )); then
   note "upgrade       PASS  $ok requests during the upgrade, $in_restart failed while the proxies restarted ($codes; expected, docs/upgrading.md), 0 at other times; the restart ended $((up1 - up0)) s after the upgrade began"
 else failed=$((failed + 1)); note "upgrade       FAIL  $ok requests, $bad failed ($codes): $in_restart while the proxies restarted (at most $RESTART_FAILURES_MAX), $elsewhere at other times"; fi
+
+# 3a · every request of that traffic that reached a gateway has an audit record, also the failed ones: wait up to 2 minutes for them
+reached=$(( ok + $(awk '$2 != "000"' "$CAND/bad" | wc -l) )); recs=0
+for _ in $(seq 1 60); do
+  recs=$(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['jwt.email'] = 'user09@example.com' AND LogAttributes['mcp.method.name'] = 'initialize' AND LogAttributes['ambit.request_bytes'] = '${#traffic_body}' AND Timestamp >= now() - INTERVAL $(( $(date -u +%s) - up_begin + 60 )) SECOND" 2>/dev/null || echo 0)
+  [[ "$recs" =~ ^[0-9]+$ ]] || recs=0
+  (( recs >= reached )) && break; sleep 2
+done
+if (( recs >= reached )); then note "audit         PASS  $recs records for the $reached requests of the traffic that reached a gateway"
+else failed=$((failed + 1)); note "audit         FAIL  $recs records for the $reached requests of the traffic that reached a gateway, after 2 minutes"; fi
 
 # 3b · the state from before the upgrade still works
 state=()
@@ -251,7 +268,7 @@ SID=$sid; TOK=$(token user09)  # a fresh token for the same person; the session 
 # A ToolHive move restarts the proxies, which ends the open MCP sessions (docs/upgrading.md): there the session is reported, not
 # required. Before the script waited for the restart, this check ran before it began (about 30 s after the upgrade started).
 r=$(mcp_send '{"jsonrpc":"2.0","id":7,"method":"tools/list"}' | head -c 200)
-if [[ "$COMP" == toolhive ]]; then session_note="the open MCP session $([[ "$r" == *'"tools"'* ]] && echo "still answers" || echo "ended with the proxy restart (expected)")"
+if [[ "$COMP" == toolhive ]]; then session_note="the open MCP session $([[ "$r" == *'"tools"'* ]] && echo "still answers" || echo "ended with the proxy restart (expected; the answer: ${r:0:60})")"
 else
   session_note="session"
   [[ "$r" == *'"tools"'* ]] || state+=("user09's open MCP session no longer answers: ${r:-no response}")
@@ -266,7 +283,7 @@ next=$(date -u -v+1d +%Y-%m-%d 2>/dev/null || date -u -d tomorrow +%Y-%m-%d)
 # The record can arrive a few seconds after the call (the collector batches for 2 s): wait up to 2 minutes for it.
 kept=0; code=
 for _ in $(seq 1 60); do
-  code=$(api GET "/api/audit?email=user01@example.com&from=$from&to=$next")
+  code=$(api GET "/api/audit?email=user01@example.com&from=$from&to=$next") || code=000
   if [[ "$code" == 200 ]]; then
     # The call recorded above, by its time window, not any earlier call of the same tool.
     kept=$(uv run --no-project python - "$W/api" "$t0" "$t1" <<'PY'

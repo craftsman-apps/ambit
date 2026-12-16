@@ -694,8 +694,8 @@ def test_cluster_guard(tmp):
         "#!/bin/sh\n"
         "case \"$*\" in\n"
         "  *\"containerStatuses[0].containerID\"*) echo \"containerd://abc123\" ;;\n"
-        "  *\".spec.nodeName\"*) echo \"ambit-control-plane\" ;;\n"
-        "  *\"get node ambit-control-plane\"*) exit 0 ;;\n"
+        "  *\".spec.nodeName\"*) echo \"guard-node-1\" ;;\n"
+        "  *\"get node guard-node-1\"*) exit 0 ;;\n"
         "  *\"get node other-node\"*) exit 1 ;;\n"
         "esac\nexit 0\n")
     os.chmod(os.path.join(cstub, "kubectl"), 0o755)
@@ -715,7 +715,7 @@ def test_cluster_guard(tmp):
     os.unlink(docker_log)
     p = subprocess.run(["bash", "-c", cscript], cwd=ROOT, env=dict(cenv, STUB_NODE_LABEL="ambit"), capture_output=True, text=True)
     calls = open(docker_log, encoding="utf-8").read() if os.path.exists(docker_log) else ""
-    check(p.returncode == 0 and "exec ambit-control-plane" in calls,
+    check(p.returncode == 0 and "exec guard-node-1" in calls,
           f"the node of the pod in this cluster: rc={p.returncode} calls={calls!r}")
 
 

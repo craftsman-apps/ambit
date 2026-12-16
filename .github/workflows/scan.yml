@@ -149,7 +149,9 @@ jobs:
           helm template ambit charts/ambit -n ambit-system > "$renders/default/manifest.yaml"
           helm template ambit charts/ambit -n ambit-system -f test/scan/values-all.yaml > "$renders/all/manifest.yaml"
           for values in default all; do
-            docker run --rm --network host \
+            # Run as the runner user: Kubescape writes its JSON with mode 0600, and the
+            # artifact upload runs as the runner user.
+            docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp \
               -v "$renders/$values:/scan:ro" \
               -v "$PWD/scan-results:/out" \
               -v "$KS_CACHE:/cache" \

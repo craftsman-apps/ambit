@@ -97,6 +97,8 @@ jobs:
         run: test/lib-kindnode_test.sh
       - name: test/upgrade.sh refuses the steps that cannot run inside it, before any cluster call
         run: test/upgrade-steps_test.sh
+      - name: The step scripts wait for ToolHive's restart of the MCP proxies, with a bound, and count the failed requests of an upgrade
+        run: test/lib-toolhive_test.sh
       - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
         run: test/lib-key_test.sh
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests

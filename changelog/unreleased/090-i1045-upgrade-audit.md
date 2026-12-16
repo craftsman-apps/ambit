@@ -1,0 +1,1 @@
+- Documented: what you see while ToolHive restarts its MCP proxies after an upgrade (about 20 s after Helm returns, 6 to 12 s long; open sessions end, and a call at that moment can fail with HTTP 500 or 404), and that audit records arrive within seconds and are not lost (docs/upgrading.md). The upgrade test now waits for that restart.

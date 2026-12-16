@@ -274,6 +274,49 @@ mcp_ready() {
   kubectl -n "$1" wait "accessrules.ambitproject.dev" --all --for=condition=Ready --timeout=60s >/dev/null || fail "access rules not Ready"
   kubectl -n "$1" wait agentgatewaybackend/ambit-mcp --for=condition=Accepted --timeout=60s >/dev/null || fail "MCP backend not accepted"
 }
+# toolhive_settled NS [SECS]: ToolHive's operator has finished restarting what it owns for the image MCP servers: every proxy
+# Deployment runs the operator's runner image (TOOLHIVE_RUNNER_IMAGE) and is rolled out, and every server StatefulSet is rolled out.
+# After a `helm upgrade` that moves ToolHive, the operator starts that restart about 20 s after Helm has returned (measured on kind,
+# issue #1045), so `helm --wait` and the rollout of Ambit's own Deployments are over before it begins; a check that runs then meets the
+# restart. Bounded: 1 (and a message on stderr) after SECS seconds, default 300. 0 at once when there is no operator (mcp.enabled false).
+toolhive_settled() {
+  local ns=$1 secs=${2:-300} end want pending
+  end=$((SECONDS + secs))
+  want=$(kubectl -n "$ns" get deploy -l app.kubernetes.io/name=toolhive-operator \
+    -o jsonpath='{.items[0].spec.template.spec.containers[0].env[?(@.name=="TOOLHIVE_RUNNER_IMAGE")].value}' 2>/dev/null || true)
+  [[ -n "$want" ]] || return 0
+  while :; do
+    pending=$(kubectl -n "$ns" get deploy,statefulset -o json 2>/dev/null | uv run --no-project python -c '
+import json, sys
+want = sys.argv[1]
+try:
+    items = json.load(sys.stdin)["items"]
+except Exception:
+    print("kubectl-failed"); sys.exit()
+out = []
+for o in items:
+    if not any(r.get("kind") == "MCPServer" for r in o["metadata"].get("ownerReferences", [])):
+        continue
+    s, sp = o.get("status", {}), o["spec"]
+    n = sp.get("replicas", 1)
+    if s.get("observedGeneration") != o["metadata"].get("generation"):
+        out.append(o["metadata"]["name"])
+    elif o["kind"] == "Deployment":
+        if sp["template"]["spec"]["containers"][0]["image"] != want or not (s.get("updatedReplicas", 0) == s.get("replicas", 0) == s.get("availableReplicas", 0) == n):
+            out.append(o["metadata"]["name"])
+    elif s.get("currentRevision") != s.get("updateRevision") or s.get("readyReplicas", 0) != n:
+        out.append(o["metadata"]["name"])
+print(" ".join(out))' "$want")
+    [[ -z "$pending" ]] && return 0
+    (( SECONDS < end )) || { echo "ToolHive is still restarting these after $secs s: $pending" >&2; return 1; }
+    sleep 2
+  done
+}
+# upgrade_bad_counts FILE FROM TO: FILE has one line "<unix time> <HTTP status>" for every request that failed (test/upgrade.sh).
+# Prints "<failed from FROM to TO> <failed at any other time>".
+upgrade_bad_counts() {
+  awk -v from="$2" -v to="$3" 'NF >= 2 { if ($1 >= from && $1 <= to) i++; else o++ } END { print i + 0, o + 0 }' "$1" 2>/dev/null || echo "0 0"
+}
 tools() {
   mcp_open "$1"
   TOOLS=$(mcp_send '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' |

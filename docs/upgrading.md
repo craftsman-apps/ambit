@@ -70,6 +70,15 @@ Checked on 2026-12-16 with `helm template` (Helm 4.3.0): the chart of v0.8.2 wit
 
 The same holds for every other value that the old chart set and the new chart changed: for example `evidence.enabled` (a value that the old chart set to `false`), ClickHouse and collector images and limits, and the agentgateway namespaces. If you must use `--reuse-values`, add `--set` for each value that you want to move.
 
+## What you see while an upgrade runs
+
+Measured on a kind cluster for the move of ToolHive from 0.79.1 to 0.80.0, in three upgrades with one model call, one MCP `initialize` and one MCP `tools/call` every second through the whole upgrade, the test steps and the rollback (1,926 calls), and in one of them with 8 more `initialize` requests every second (2,146). Other moves are described in their own sections below.
+
+- **Model calls are not affected.** Every model call answered HTTP 200.
+- **The restart of the MCP proxies comes about 20 s after Helm has returned.** `helm upgrade --wait` (and `ambit upgrade`) returns when ToolHive's operator is running, 13 to 14 s after the start. The operator then restarts the proxy of every image MCP server, 18 to 20 s later; all proxies restart together and each takes 6 to 12 s. The same restart happens at a rollback. A script that checks the MCP servers right after the upgrade must wait for it: `kubectl -n ambit-system get deploy,statefulset` shows the proxies (`<server>-<hash>` pods) when it is over.
+- **Which MCP calls can fail during that restart.** An MCP session that was open before it ends, and a `tools/call` in a session that began just before the restart answers HTTP 404 `Session not found` (once in the three upgrades, at 1 call per second); the client starts a new session. A call that reaches the gateway at the moment an old proxy closes its port answers HTTP 500 with the JSON-RPC error `-32603` `failed to send message` (the cause in the gateway's record: `Connection refused`). At 1 request per second this did not happen; at 8 requests per second 1 request failed in the restart of the upgrade and 3 within 2 seconds in the restart of the rollback. Ambit does not repeat such a call for you: a client repeats it, and it works. No call failed at any other time.
+- **Audit records can arrive late, and they are not lost.** The gateway sends a record to the collector, which writes it to ClickHouse in batches. Each of the 1,926 calls has its record, also the 404 and 500 answers; the latest came 5.9 s after its call (the check looked every 3 s, and went on for 5 minutes after the last call). The Audit page and a query of `otel.otel_logs` can miss the newest seconds. A script that checks for a record should wait up to 2 minutes, as the test scripts do.
+
 ## A local install: upgrade, and change one setting
 
 A cluster that `ambit local up` made is upgraded with `--local` (whatever your current kubectl context is):
@@ -156,7 +165,7 @@ This matters mostly if you use the OTLP export (`evidence.export.otlp.enabled`).
 
 This release updates ToolHive (the operator and the proxy runner images) from 0.79.1 to 0.80.0. The chart templates and the roles are the same; the CRDs change only in descriptions. If you apply the CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first. `ambit upgrade` does it.
 
-- **The proxy of every image MCP server restarts once.** An open MCP session to a ToolHive-hosted server ends; the client has to start a new one.
+- **The proxy of every image MCP server restarts once.** An open MCP session to a ToolHive-hosted server ends; the client has to start a new one. The restart starts about 20 s after `helm upgrade` has returned, and one call can fail with HTTP 500 while it runs: see [What you see while an upgrade runs](#what-you-see-while-an-upgrade-runs).
 - **A request with ambiguous member names is refused.** The proxy answers HTTP 400 with the JSON-RPC error `-32600` when a JSON object holds a member name that ToolHive would read in two ways: a name that ToolHive reads as another name once letter case, `_` and `-` are ignored, a name with U+0000, or two names in one object that differ only in the letters `İ`, `ı` and `i`. Normal requests are not affected.
 
 With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the ToolHive image tags of the old release, so the operator and the proxies would stay on 0.79.1.

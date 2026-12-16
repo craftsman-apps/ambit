@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Test of toolhive_settled and upgrade_bad_counts in test/lib.sh (issue #1045). After a ToolHive upgrade the operator restarts the
+# proxy of every image MCP server about 20 s after Helm has returned; toolhive_settled waits for that restart, with a bound.
+# A stub kubectl answers from files: the operator's runner image, then one JSON list of Deployments and StatefulSets per call
+# (the last one repeats). Nothing touches a cluster.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+fails=0
+stub=$(mktemp -d); trap 'rm -rf "$stub"' EXIT
+cat > "$stub/kubectl" <<'EOF'
+#!/bin/sh
+# kubectl -n NS get deploy -l ... -o jsonpath=...  -> the runner image (empty: no operator)
+# kubectl -n NS get deploy,statefulset -o json       -> the next fixture ($FAKE/list.N, the last one when there is no more)
+case "$*" in
+  *jsonpath*) cat "$FAKE/runner" ;;
+  *"-o json"*)
+    n=$(cat "$FAKE/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE/n"
+    f="$FAKE/list.$n"; [ -f "$f" ] || f=$(ls "$FAKE"/list.* | sort -t. -k2 -n | tail -1)
+    cat "$f" ;;
+esac
+EOF
+chmod +x "$stub/kubectl"
+export PATH=$stub:$PATH FAKE=$stub/fake NS=ambit-system KUBECONFIG=$stub/none
+
+NEW=ghcr.io/stacklok/toolhive/proxyrunner:v0.80.0
+OLD=ghcr.io/stacklok/toolhive/proxyrunner:v0.79.1
+# deploy NAME IMAGE REPLICAS UPDATED AVAILABLE OWNER [GENERATION OBSERVED] -> one Deployment as JSON
+deploy() {
+  printf '{"kind":"Deployment","metadata":{"name":"%s","generation":%s,"ownerReferences":[{"kind":"%s"}]},"spec":{"replicas":%s,"template":{"spec":{"containers":[{"image":"%s"}]}}},"status":{"observedGeneration":%s,"replicas":%s,"updatedReplicas":%s,"availableReplicas":%s}}' \
+    "$1" "${7:-1}" "$6" "$3" "$2" "${8:-1}" "$3" "$4" "$5"
+}
+# statefulset NAME CURRENT UPDATE READY -> one StatefulSet (1 replica) owned by an MCPServer
+statefulset() {
+  printf '{"kind":"StatefulSet","metadata":{"name":"%s","generation":1,"ownerReferences":[{"kind":"MCPServer"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"currentRevision":"%s","updateRevision":"%s","readyReplicas":%s}}' "$1" "$2" "$3" "$4"
+}
+list() { # list N ITEM... -> fixture N
+  local n=$1; shift; local IFS=,; printf '{"items":[%s]}' "$*" > "$FAKE/list.$n"
+}
+# run SECS -> rc and stderr of toolhive_settled (sleep shortened: the bound is SECS seconds of the shell's clock)
+run() {
+  rm -f "$FAKE/n"
+  ( export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; source test/lib.sh; FINISHED=1
+    sleep() { command sleep 0.2; }
+    toolhive_settled "$NS" "$1" ) >"$stub/out" 2>"$stub/err"
+  rc=$?; err=$(cat "$stub/err")
+}
+reset() { rm -rf "$FAKE"; mkdir -p "$FAKE"; printf %s "${1-$NEW}" > "$FAKE/runner"; }
+want_rc() { [[ "$rc" == "$2" ]] || { echo "FAIL $1: exit $rc, want $2 ($err)"; fails=$((fails + 1)); }; }
+want_err() { [[ "$err" == *"$2"* ]] || { echo "FAIL $1: stderr '$err' lacks '$2'"; fails=$((fails + 1)); }; }
+
+# 1 · no ToolHive operator (mcp.enabled false): nothing to wait for
+reset ""; list 1 "$(deploy time "$OLD" 1 1 1 MCPServer)"; run 5; want_rc "no operator" 0
+
+# 2 · every proxy runs the new image and is rolled out; a StatefulSet that is rolled out; an Ambit Deployment that is still
+#     rolling out (not owned by an MCPServer) does not count
+reset; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer)" "$(deploy everything "$NEW" 1 1 1 MCPServer)" "$(statefulset time-0 r1 r1 1)" "$(deploy ambit-console "$OLD" 2 1 1 "")"
+run 5; want_rc "settled" 0
+
+# 3 · the operator has not started yet (the proxies still run the old image): wait, then settle on the 3rd look
+reset; list 1 "$(deploy time "$OLD" 1 1 1 MCPServer)"; list 2 "$(deploy time "$OLD" 1 1 1 MCPServer)"; list 3 "$(deploy time "$NEW" 1 1 1 MCPServer)"
+run 20; want_rc "old image, then new" 0
+[[ $(cat "$FAKE/n") == 3 ]] || { echo "FAIL old image, then new: kubectl was asked $(cat "$FAKE/n") times, want 3"; fails=$((fails + 1)); }
+
+# 4 · the new image but the new pod is not available yet: wait, then settle
+reset; list 1 "$(deploy time "$NEW" 1 1 0 MCPServer)"; list 2 "$(deploy time "$NEW" 2 1 1 MCPServer)"; list 3 "$(deploy time "$NEW" 1 1 1 MCPServer)"
+run 20; want_rc "rolling out" 0
+[[ $(cat "$FAKE/n") == 3 ]] || { echo "FAIL rolling out: kubectl was asked $(cat "$FAKE/n") times, want 3"; fails=$((fails + 1)); }
+
+# 5 · the Deployment's controller has not seen its new spec yet (generation 2, observed 1): not settled
+reset; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer 2 1)"; run 1; want_rc "generation not observed" 1; want_err "generation not observed" "time"
+
+# 6 · a server StatefulSet that is replaced (current and update revision differ) or not ready
+reset; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer)" "$(statefulset time-0 r1 r2 1)"; run 1; want_rc "statefulset revisions" 1; want_err "statefulset revisions" "time-0"
+reset; list 1 "$(statefulset time-0 r1 r1 0)"; run 1; want_rc "statefulset not ready" 1; want_err "statefulset not ready" "time-0"
+
+# 7 · the bound: a proxy that never gets the new image fails after SECS seconds and names it
+reset; list 1 "$(deploy time "$OLD" 1 1 1 MCPServer)" "$(deploy everything "$NEW" 1 1 1 MCPServer)"
+start=$SECONDS; run 2; want_rc "bound" 1; want_err "bound" "after 2 s: time"
+(( SECONDS - start <= 6 )) || { echo "FAIL bound: it waited $((SECONDS - start)) s for a bound of 2 s"; fails=$((fails + 1)); }
+
+# 8 · kubectl returns nothing usable: not settled, never a false pass
+reset; echo "not json" > "$FAKE/list.1"; run 1; want_rc "kubectl failed" 1; want_err "kubectl failed" "kubectl-failed"
+
+# 9 · upgrade_bad_counts: failures from FROM to TO, and the others
+printf '100 500\n105 500\n120 404\n99 500\n' > "$stub/bad"
+got=$(export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; source test/lib.sh; FINISHED=1; upgrade_bad_counts "$stub/bad" 100 110)
+[[ "$got" == "2 2" ]] || { echo "FAIL upgrade_bad_counts: '$got', want '2 2'"; fails=$((fails + 1)); }
+got=$(export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; source test/lib.sh; FINISHED=1; upgrade_bad_counts "$stub/missing" 100 110)
+[[ "$got" == "0 0" ]] || { echo "FAIL upgrade_bad_counts without a file: '$got', want '0 0'"; fails=$((fails + 1)); }
+
+[[ $fails == 0 ]] && echo "PASS lib-toolhive_test" || exit 1

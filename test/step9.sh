@@ -31,6 +31,7 @@ kubectl -n "$NS" apply -f test/mcp/objects.yaml >/dev/null
 kubectl -n "$NS" delete -f test/protection/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
 kubectl -n "$NS" apply -f test/protection/objects.yaml >/dev/null
 kubectl -n "$NS" rollout status deploy/crm deploy/ambit-guard --timeout=180s >/dev/null
+toolhive_settled "$NS" 300 || fail "0 the ToolHive proxies are still restarting"  # after a ToolHive upgrade (issue #1045)
 kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned --timeout=120s >/dev/null || fail "0 crm tools not pinned: $(kubectl -n "$NS" get "servers.$G" crm -o yaml)"
 for _ in $(seq 1 30); do tools "$(token user01)"; [[ "$TOOLS" == *crm_get_customer* ]] && break; sleep 2; done
 [[ "$TOOLS" == *crm_get_customer* ]] || fail "0 user01 does not see crm_get_customer: $TOOLS"
@@ -216,7 +217,7 @@ pass "1g audit mode: result unchanged (email masked); 2 records (ignore-previous
 # the Audit page's data: the call carries the finding
 sign_in keycloak user10 user10-test-pass
 day=$(date -u +%Y-%m-%d); next=$(date -u -v+1d +%Y-%m-%d 2>/dev/null || date -u -d tomorrow +%Y-%m-%d)
-for _ in $(seq 1 30); do
+for _ in $(seq 1 60); do
   [[ $(api GET "/api/audit?email=user01@example.com&from=$day&to=$next") == 200 && $(field 'len([c for c in d["calls"] if c["tool"]=="get_injected" and c.get("injection",{}).get("action")=="found"])') -ge 1 ]] && break
   sleep 2
 done

@@ -35,11 +35,25 @@ gitops:
 limits:
   valkey:
     external: { address: valkey.example.com:6379, passwordSecret: x-valkey-password, caSecret: x-valkey-ca }
+# The subcharts take Secrets through env and through extra volumes: a Secret volume, a projected volume with a Secret source, and
+# the volume types that hand a Secret to a node plugin (the Secret's name is nodePublishSecretRef.name, secretRef.name, ...).
 toolhive-operator:
   operator:
     env:
       - { name: X_OPERATOR_SECRET, valueFrom: { secretKeyRef: { name: x-toolhive-operator-env, key: value } } }
+    volumes:
+      - { name: x-vol-secret, secret: { secretName: x-toolhive-operator-volume } }
+      - { name: x-vol-projected, projected: { sources: [{ secret: { name: x-toolhive-operator-projected } }] } }
+      - { name: x-vol-csi, csi: { driver: x.example.com, nodePublishSecretRef: { name: x-toolhive-operator-csi } } }
+      - { name: x-vol-flex, flexVolume: { driver: x.example.com/flex, secretRef: { name: x-toolhive-operator-flex } } }
+      - { name: x-vol-cephfs, cephfs: { monitors: [m.example.com], secretRef: { name: x-toolhive-operator-cephfs } } }
+      - { name: x-vol-rbd, rbd: { monitors: [m.example.com], image: i, secretRef: { name: x-toolhive-operator-rbd } } }
+      - { name: x-vol-iscsi, iscsi: { targetPortal: t.example.com, iqn: q, lun: 0, secretRef: { name: x-toolhive-operator-iscsi } } }
 agentgateway:
   controller:
     extraEnv:
       X_CONTROLLER_SECRET: { valueFrom: { secretKeyRef: { name: x-agentgateway-env, key: value } } }
+    extraVolumes:
+      - { name: x-vol-secret, secret: { secretName: x-agentgateway-volume } }
+      - { name: x-vol-projected, projected: { sources: [{ secret: { name: x-agentgateway-projected } }] } }
+      - { name: x-vol-csi, csi: { driver: x.example.com, nodePublishSecretRef: { name: x-agentgateway-csi } } }

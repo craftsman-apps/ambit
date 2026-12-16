@@ -24,7 +24,7 @@ import (
 // materialized view fills ambit_steps_v1, for 7 days of AMBIT_STEPS_BENCH_PER_DAY calls each (default 1,000,000: 1 million calls in the
 // last 24 hours and 7 million in the last 7 days), then asks the API for the list of each grouping (24 hours and 7 days) and for the
 // replay of a session of 2,000 steps. It fails above the limits below, which are the numbers of design 2.5 (the chart's ClickHouse,
-// 1,536 MiB of memory); the 7-day list for the actor grouping is the one that decides whether a rollup table is needed.
+// 2,048 MiB of memory since 0.9.0, 1,536 MiB before); the 7-day list for the actor grouping is the one that decides whether a rollup table is needed.
 //
 // The seed: 1,500 actors (two thirds people, a eighth agents, the rest keys), each working in up to 3 bursts a day of 45 minutes, so
 // a session has about 200 steps; 55% model calls, 45% tool calls; 70% of model calls and 30% of tool calls carry a session ID;
@@ -37,7 +37,7 @@ const (
 	benchList7dOther  = 8 * time.Second         // not in the design's table: the same limit as the actor grouping
 	benchReplay       = 300 * time.Millisecond  // "under 0.3 s"
 	benchList30d      = 20 * time.Second        // not in the design: the longest period the API allows, for the groupings that are in the sort order or not
-	benchMemoryMax    = 600 << 20               // any list: the chart's ClickHouse stops a query at about 1.2 GiB, of which its caches and code are half
+	benchMemoryMax    = 600 << 20               // any list: the chart's ClickHouse (2,048 MiB) stops a query at about 1.6 GiB, which includes its caches and code
 	benchMemoryOther  = 150 << 20               // "up to about 150 MB of memory" (24 h, not in the sort order); read from system.query_log when the test user may
 )
 

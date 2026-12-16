@@ -174,7 +174,7 @@ Empty `keys_destroyed_at` and `rows_deleted_at` mean that the window's content h
 
 Dates (`YYYY-MM-DD`) are whole UTC days, both included; RFC 3339 times are exact instants. One export runs at a time. A period is at most `evidence.exports.maxDays` (default 366) and an export at most `evidence.exports.maxRows` rows (default 5,000,000; a larger one is refused: split the period). A failure after the download started (the store stopped, the browser left) leaves a file without a manifest that does not open, never one that looks complete. Each export is recorded in the export history (kept 400 days) with the admin, the period, the rows and the ZIP's SHA-256 (or the reason it failed); the files themselves are not kept. The files hold personal data (emails, groups, JWT subjects, key IDs, and IP addresses on wrong-key rows); store and share them under your company's data rules.
 
-Measured: an audit export of 5,000,000 records over 365 days took 3 minutes and 8 seconds and made a 94 MiB ZIP; the console's memory grew by 20 MiB (ClickHouse 26.3 with the chart's 1536 MiB limit).
+Measured: an audit export of 5,000,000 records over 365 days took 3 minutes and 8 seconds and made a 94 MiB ZIP; the console's memory grew by 20 MiB (ClickHouse 26.3 with the chart's limit of that time, 1536 MiB).
 
 ## Content capture (opt-in)
 

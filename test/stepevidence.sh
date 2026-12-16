@@ -14,6 +14,10 @@
 #   6 refused sign-ins and console requests (#566): a request without a session, a viewer's 403, an offboarded person's console
 #     sign-in and a wrong CLI sign-in code each write one refusal record with the person and the reason, and the audit
 #     export has them in refusals.csv; no gateway-call count changes
+#   7 the collector's OTLP port takes records from Ambit's own senders only (the NetworkPolicy)
+#   8 a CA Secret of the OTLP export (evidence.export.otlp.tls.caSecret) that does not exist, has no key ca.crt or holds no PEM certificate
+#     does not stop the collector (#883): it stays ready, ClickHouse gets every call, the failed export is counted and says "unknown
+#     authority"; with the cluster's own CA in the Secret the export reaches the API server's TLS port (the error is then an HTTP one)
 # Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepevidence.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
@@ -39,6 +43,10 @@ cleanup() {
   kubectl -n "$NS" delete "accessrules.$G" evidence-everyone-mock evidence-snapshot --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" exec "$CH_POD" -- rm -f /tmp/console.test /tmp/otel_logs.sql >/dev/null 2>&1 || true
   ch "DROP DATABASE IF EXISTS evidence_test SYNC" >/dev/null 2>&1 || true
+  if [[ -n "${EXPORT8:-}" ]]; then  # step 8: the export off again, and its test Secret gone
+    kubectl -n "$NS" delete secret "$CASEC" --ignore-not-found >/dev/null 2>&1 || true
+    helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 6m >/dev/null 2>&1 || true
+  fi
 }
 trap 'rc=$?; cleanup; on_exit $rc' EXIT
 
@@ -301,4 +309,56 @@ for label in app.kubernetes.io/name=ambit-auth app.kubernetes.io/name=ambit-cons
   [[ "$got" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "7 a pod with the label $label got no HTTP answer from the collector's OTLP port: '$got'"
 done
 pass "7 the collector's OTLP port: a pod without a sender's label times out; a pod with the label of the guard, the console, the controller, ambit-auth or the gateway gets an answer"
+# 8 · a CA Secret of the OTLP export that is not usable does not stop the collector (#883). The export goes to the API server's TLS port
+#     (https://kubernetes.default.svc:443), which every cluster has: it answers 401 or 403 to the records, so the export always fails, and the
+#     reason in the collector's log tells whether the CA was used ("unknown authority": not; an HTTP error: yes).
+CASEC=ambit-export-ca-test
+EXPORT8=1
+helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml \
+  --set evidence.export.otlp.enabled=true --set evidence.export.otlp.protocol=http --set evidence.export.otlp.endpoint=https://kubernetes.default.svc:443 \
+  --set evidence.export.otlp.tls.caSecret="$CASEC" --set evidence.export.otlp.timeout=3s --set evidence.export.otlp.retry.initialInterval=1s \
+  --set evidence.export.otlp.retry.maxInterval=1s --set evidence.export.otlp.retry.maxElapsedTime=3s --wait --timeout 6m >/dev/null \
+  || fail "8 helm upgrade with the export on and a CA Secret that does not exist"
+user_calls() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['jwt.email'] = 'user09@example.com'"; }
+col_pod() { kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}'; }
+col_failed() { # the export's failed records, from the collector's own metrics (through the API server: the image has no shell)
+  kubectl get --raw "/api/v1/namespaces/$NS/pods/$(col_pod):8888/proxy/metrics" | awk '/^otelcol_exporter_send_failed_log_records(_total)?\{/ && /exporter="otlphttp\/export"/ {s += $NF} END {print s + 0}'
+}
+ca_case() { # ca_case LABEL INIT_LOG_PATTERN: a restart of the collector with the Secret as it is now
+  local label=$1 want=$2 before after
+  kubectl -n "$NS" rollout restart deploy/ambit-otel-collector >/dev/null
+  kubectl -n "$NS" rollout status deploy/ambit-otel-collector --timeout=180s >/dev/null || fail "8 $label: the collector is not ready"
+  wait_for 60 '[[ $(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector --no-headers | wc -l) -eq 1 ]]' || fail "8 $label: the old collector pod is still there"  # logs of deploy/ read one pod
+  [[ $(kubectl -n "$NS" get pod "$(col_pod)" -o jsonpath='{.status.initContainerStatuses[?(@.name=="export-ca")].state.terminated.exitCode}') == 0 ]] || fail "8 $label: the init container export-ca did not end with exit code 0"
+  kubectl -n "$NS" logs deploy/ambit-otel-collector -c export-ca | grep -q -- "$want" || fail "8 $label: the log of export-ca lacks '$want': $(kubectl -n "$NS" logs deploy/ambit-otel-collector -c export-ca | head -c 400)"
+  before=$(user_calls); M=$(token user09)
+  for _ in 1 2 3 4 5; do [[ $(mock "$M") == 200 ]] || fail "8 $label: a model call did not answer 200"; done
+  wait_for 90 "[[ \$(user_calls) -ge $((before + 5)) ]]" || fail "8 $label: ClickHouse got $(( $(user_calls) - before )) of 5 calls"
+  sleep 3; after=$(user_calls); [[ $after == $((before + 5)) ]] || fail "8 $label: ClickHouse has $((after - before)) records for 5 calls"
+  wait_for 90 '[[ $(col_failed) -gt 0 ]]' || fail "8 $label: the failed export is not counted"
+  [[ $(kubectl -n "$NS" get deploy ambit-otel-collector -o jsonpath='{.status.availableReplicas}') == 1 ]] || fail "8 $label: the collector is not available"
+}
+unknown() { kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -q "unknown authority"; }
+ca_case "no Secret" "does not exist"
+# #881: the alerts AmbitAuditLogsDropped and AmbitAuditExportFailing read these names and labels. The collector of the chart writes them without
+# the suffix _total (the exporter clickhouse and the receiver otlp are the real ones; the export's own exporter is checked by test/collector-export.sh).
+scrape=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/$(col_pod):8888/proxy/metrics")
+grep -q '^otelcol_exporter_sent_log_records{[^}]*exporter="clickhouse"' <<<"$scrape" || fail "8 the collector does not write otelcol_exporter_sent_log_records for the exporter clickhouse"
+grep -q '^otelcol_receiver_refused_log_records{[^}]*receiver="otlp"' <<<"$scrape" || fail "8 the collector does not write otelcol_receiver_refused_log_records for the receiver otlp"
+grep -q '^otelcol_exporter_send_failed_log_records{[^}]*exporter="otlphttp/export"' <<<"$scrape" || fail "8 the collector does not write otelcol_exporter_send_failed_log_records for the export"
+grep -q '_log_records_total' <<<"$scrape" && fail "8 the collector writes a counter of log records with the suffix _total"
+wait_for 60 unknown || fail "8 no Secret: the export did not fail with an unknown authority (does it use the system CAs?)"
+kubectl -n "$NS" create secret generic "$CASEC" --from-literal=other=x >/dev/null
+ca_case "a Secret without the key ca.crt" "does not exist"
+wait_for 60 unknown || fail "8 no key: the export did not fail with an unknown authority"
+kubectl -n "$NS" create secret generic "$CASEC" --from-literal=ca.crt='this is not a PEM file' --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+ca_case "a ca.crt that is not PEM" "no certificate"
+wait_for 60 unknown || fail "8 not PEM: the export did not fail with an unknown authority"
+# The cluster's CA behind a comment line with a DEL character and a C1 control character: the check writes the certificate only, and exits 0
+{ printf '# note \177 \302\220\n'; kubectl -n "$NS" get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}'; } > "$W/cluster-ca.crt"
+kubectl -n "$NS" create secret generic "$CASEC" --from-file=ca.crt="$W/cluster-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+ca_case "the cluster's CA with control characters before it" "using the CA of the Secret"
+wait_for 60 'kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -q -E "Forbidden|Unauthorized|Not Found|40[134]"' || fail "8 the cluster's CA: the export did not reach the API server: $(kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -i 'export' | tail -2 | cut -c1-400)"
+unknown && fail "8 the cluster's CA: the export still fails with an unknown authority"
+pass "8 an export CA Secret that is missing, has no ca.crt key or has no PEM certificate: the collector stays ready, ClickHouse gets every call, the export fails closed (unknown authority) and is counted; the cluster's own CA is used"
 done_step evidence

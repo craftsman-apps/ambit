@@ -33,3 +33,5 @@ it has a CA file, whatever the endpoint says). */}}
 {{- define "ambit.export.enabled" -}}{{ with (.Values.evidence).export }}{{ with .otlp }}{{ if .enabled }}true{{ end }}{{ end }}{{ end }}{{- end -}}
 {{- /* The OTTL test "this value is a string, a number or a boolean" (a map, bytes, a list and an empty value are not): the argument is the OTTL path. */}}
 {{- define "ambit.export.scalar" -}}IsString({{ . }}) or IsBool({{ . }}) or IsInt({{ . }}) or IsDouble({{ . }}){{- end -}}
+{{- /* The OTTL test "this value is a double that is not finite" (NaN, +infinity or -infinity): the argument is the OTTL path. NaN is the only value that is not equal to itself. */}}
+{{- define "ambit.export.nonfinite" -}}IsDouble({{ . }}) and ({{ . }} != {{ . }} or {{ . }} > 1.7976931348623157e308 or {{ . }} < -1.7976931348623157e308){{- end -}}

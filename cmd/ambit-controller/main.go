@@ -13,6 +13,7 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/controller"
+	"github.com/craftsman-apps/ambit/internal/exportca"
 	"github.com/craftsman-apps/ambit/internal/otlplog"
 	"github.com/craftsman-apps/ambit/internal/xdscert"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -25,6 +26,10 @@ import (
 )
 
 func main() {
+	// An init container of ambit-otel-collector (the CA of the OTLP export, docs/audit.md), not the controller: it never starts it.
+	if len(os.Args) > 1 && os.Args[1] == "export-ca" {
+		os.Exit(exportca.Run(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	ns := os.Getenv("AMBIT_NAMESPACE")
 	requireEmail := flag.Bool("require-email", true, "gateway JWTs must carry a usable email (llm/mcp.jwt.requireEmail)")
 	usersVerified := flag.Bool("users-require-verified-email", true, "an AccessRule's users match a JWT's email only with email_verified: true (accessRules.usersRequireVerifiedEmail)")

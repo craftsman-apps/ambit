@@ -34,7 +34,7 @@ const config: Config = {
         sidebarPath: './sidebars.ts',
         exclude: ['maintainers/**', 'superpowers/**', 'assets/**'],
         remarkPlugins: [remarkStackVersions],   // fills the versions table in docs/ai-gateway-stack.md from charts/ambit
-        rehypePlugins: [rehypeScrollTables],    // wide tables are focusable scroll regions with a label
+        rehypePlugins: [[rehypeScrollTables, {files: ['/docs/ai-gateway-stack.md']}]],   // wide tables on the stack page only
         editUrl: ({docPath}) => `https://github.com/craftsman-apps/ambit/edit/main/docs/${docPath}`,
       },
       blog: {
@@ -46,7 +46,6 @@ const config: Config = {
         blogSidebarCount: 'ALL',
         showReadingTime: false,
         onUntruncatedBlogPosts: 'ignore',   // no truncate marker: the list page shows each version in full
-        rehypePlugins: [rehypeScrollTables],
         feedOptions: {type: ['rss', 'atom'], title: 'Ambit releases', description: 'Ambit release notes'},
       },
       theme: {customCss: './src/css/custom.css'},
@@ -72,7 +71,7 @@ const config: Config = {
         tags: 'tags.yml',                   // the fixed tag set; a tag not in this file fails the build
         onInlineTags: 'throw',
         processBlogPosts: attachBlogFaq,    // adds metadata.faq for posts with a Questions section (FAQPage structured data)
-        rehypePlugins: [rehypeScrollTables],
+        rehypePlugins: [[rehypeScrollTables, {files: ['/site/blog/']}]],   // wide tables on Blog posts only
         feedOptions: {type: ['rss', 'atom'], title: 'Ambit blog', description: 'Posts of the Ambit project', limit: FEED_LIMIT},
       },
     ],

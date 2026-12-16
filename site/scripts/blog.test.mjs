@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {normalizeTags} from '@docusaurus/utils';
 import {getTagsFile} from '@docusaurus/utils-validation';
+import siteConfig from '../docusaurus.config.ts';
 import {FEED_LIMIT, FIXED_TAGS, POSTS_PER_PAGE, parseFrontMatter, readBlogPosts, readReleasePosts, sentenceCount} from './blog-posts.mjs';
 import {extractFaq} from './blog-content.mjs';
 import {releasePages} from './releases-pages.mjs';
@@ -88,14 +89,20 @@ test('the blog plugin, navbar, sitemap and search settings are the ones the task
   for (const pattern of ["'/blog/page/**'", "'/blog/tags/**'", "'/blog/archive'", "'/why'"]) assert.ok(config.includes(pattern), pattern);
 });
 
-test('a fixture post with a tag outside the fixed set fails the Docusaurus tag check', async () => {
+test('a fixture post with a tag outside the fixed set fails the Docusaurus tag check with the real plugin options', async () => {
+  const pluginEntry = (siteConfig.plugins ?? []).find((p) => Array.isArray(p) && p[0] === '@docusaurus/plugin-content-blog');
+  assert.ok(pluginEntry, 'the Blog plugin entry is missing from docusaurus.config.ts');
+  const options = pluginEntry[1];
+  assert.equal(options.onInlineTags, 'throw');
+  assert.equal(options.tags, 'tags.yml');
   const fixture = join(siteDir, 'scripts', 'fixtures', 'blog-unknown-tag.md');
   const {data} = parseFrontMatter(readFileSync(fixture, 'utf8'));
   assert.deepEqual(data.tags, ['quick-tips']);
   assert.ok(!FIXED_TAGS.includes(data.tags[0]));
-  const tagsFile = await getTagsFile({tags: 'tags.yml', contentPaths: {contentPath: blogDir}});
+  const contentPath = join(siteDir, options.path);
+  const tagsFile = await getTagsFile({tags: options.tags, contentPaths: {contentPath}});
   assert.throws(() => normalizeTags({
-    options: {onInlineTags: 'throw', tags: 'tags.yml'},
+    options,
     source: 'fixtures/blog-unknown-tag.md',
     frontMatterTags: data.tags,
     tagsBaseRoutePath: '/blog/tags',

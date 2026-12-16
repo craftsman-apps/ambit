@@ -137,13 +137,20 @@ test('/blog/rss.xml and /blog/atom.xml exist in the build and match the configur
   const expected = ordered.slice(0, FEED_LIMIT).map((p) => `https://ambitproject.dev${p}`);
   assert.equal(expected.length, Math.min(posts.length, FEED_LIMIT));
 
-  const rss = readFileSync(join(buildDir, 'blog', 'rss.xml'), 'utf8');
-  const rssItems = [...rss.matchAll(/<item>([\s\S]*?)<\/item>/g)].map((m) => m[1].match(/<link>([^<]+)<\/link>/)?.[1]);
+  const rss = load(readFileSync(join(buildDir, 'blog', 'rss.xml'), 'utf8'), {xmlMode: true});
+  assert.equal(rss('rss').length, 1, 'RSS root <rss> missing');
+  assert.equal(rss('rss > channel').length, 1, 'RSS <channel> missing under <rss>');
+  assert.equal(rss('rss > item').length, 0, 'RSS items must be inside channel');
+  const rssItems = rss('rss > channel > item').toArray().map((item) => rss(item).children('link').first().text().trim());
   assert.deepEqual(rssItems, expected, 'RSS items differ from the latest posts within the feed limit');
+  assert.equal(rss('rss > channel > item').length, Math.min(posts.length, FEED_LIMIT), 'RSS item count');
 
-  const atom = readFileSync(join(buildDir, 'blog', 'atom.xml'), 'utf8');
-  const atomItems = [...atom.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].map((m) => m[1].match(/<link\s+href="([^"]+)"/)?.[1]);
+  const atom = load(readFileSync(join(buildDir, 'blog', 'atom.xml'), 'utf8'), {xmlMode: true});
+  assert.equal(atom('feed').length, 1, 'Atom root <feed> missing');
+  const atomItems = atom('feed > entry').toArray().map((entry) => atom(entry).children('link').first().attr('href'));
   assert.deepEqual(atomItems, expected, 'Atom entries differ from the latest posts within the feed limit');
+  assert.equal(atom('feed > entry').length, Math.min(posts.length, FEED_LIMIT), 'Atom entry count');
+  assert.equal(atom('entry').length, atom('feed > entry').length, 'Atom entries must be inside feed');
 });
 
 test('every release page in the build links to its Blog release post and keeps the changelog', {skip: !hasBuild && 'run npm run build first'}, () => {
@@ -172,7 +179,7 @@ test('/why is a small page with a link and exactly one canonical to What we beli
   assert.ok(!html.includes('The Ambit project believes that an AI gateway for a company is seven jobs'), '/why repeats the post text');
 });
 
-test('wide tables on E4 and the stack page are focusable labelled scroll regions', {skip: !hasBuild && 'run npm run build first'}, () => {
+test('wide tables on E4 and the stack page are focusable labelled scroll regions, and other docs tables are unchanged', {skip: !hasBuild && 'run npm run build first'}, () => {
   for (const [file, label] of [
     [htmlFile('/blog/a-part-or-a-stack'), 'E4'],
     [join(buildDir, 'docs', 'ai-gateway-stack.html'), 'stack page'],
@@ -190,6 +197,9 @@ test('wide tables on E4 and the stack page are focusable labelled scroll regions
     const wrapped = (html.match(/<div\b[^>]*class="table-scroll"[^>]*>\s*<table\b/g) ?? []).length;
     assert.equal(wrapped, tables, `${label}: a scroll region does not wrap a table`);
   }
+  const other = readFileSync(join(buildDir, 'docs', 'agents.html'), 'utf8');
+  assert.ok((other.match(/<table\b/g) ?? []).length > 0, 'docs/agents.html should still have a table');
+  assert.equal((other.match(/class="table-scroll"/g) ?? []).length, 0, 'the scroll plugin must be scoped to Blog posts and the stack page');
 });
 
 test('docs/ai-gateway-stack is built with exact versions cells taken from the charts of this build, with no release number', {skip: !hasBuild && 'run npm run build first'}, () => {

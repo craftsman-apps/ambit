@@ -167,7 +167,7 @@ Sources: [Obot](https://obot.ai/), [AgentCore Gateway](https://docs.aws.amazon.c
 
 An AI coding agent can write the Helm values and the glue for these layers in an afternoon. That is the cheap part. Three things are not:
 
-1. **Checking the result.** One 2026 study of GPT-4o and Gemini 2.0 Flash, on 89 synthetic scenarios built around insecure patterns, found that only 7% of the generated infrastructure scripts were secure, and that a general prompt left more than half of security defects undetected in real GitHub repositories ([arXiv 2602.03648](https://arxiv.org/html/2602.03648), read 2026-12-17).
+1. **Checking the result.** One 2026 study of GPT-4o and Gemini 2.0 Flash, on 89 synthetic scenarios built around insecure patterns, found that, without an explicit request for secure code, only 7% of the generated infrastructure scripts were secure (with that request, 17% for GPT-4o and 8% for Gemini), and that a general prompt left more than half of security defects undetected in real GitHub repositories ([arXiv 2602.03648](https://arxiv.org/html/2602.03648), read 2026-12-17).
 2. **Load.** Nobody knows the breaking point of a stack that exists in one company only.
 3. **Every month after.** Each layer's project releases on its own schedule, sometimes with security fixes. Someone has to read each release, upgrade, and run the join tests again.
 

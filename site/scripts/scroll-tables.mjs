@@ -1,6 +1,7 @@
-// Rehype plugin for docs and blog posts: wrap every rendered table in a focusable, labelled scroll region
-// (<div class="table-scroll" role="region" tabindex="0" aria-label="Table: ...">), following the homepage table style.
-// A keyboard user can tab to a wide table and scroll it sideways; the label names the closest heading above it.
+// Rehype plugin for the Blog posts and the stack page only: wrap every rendered table in a focusable, labelled scroll
+// region (<div class="table-scroll" role="region" tabindex="0" aria-label="Table: ...">), following the homepage
+// table style. A keyboard user can tab to a wide table and scroll it sideways; the label names the closest heading
+// above it. Options.files lists the file path suffixes (or parts) the plugin applies to; other files are unchanged.
 
 function textOf(node) {
   if (!node) return '';
@@ -9,8 +10,11 @@ function textOf(node) {
   return node.children.map(textOf).join('');
 }
 
-export default function rehypeScrollTables() {
-  return (tree) => {
+export default function rehypeScrollTables(options = {}) {
+  const files = options.files ?? [];
+  return (tree, file) => {
+    const path = String(file?.path ?? '').replace(/\\/g, '/');
+    if (!files.some((part) => path.endsWith(part) || path.includes(part))) return;
     const state = {heading: ''};
     const walk = (node) => {
       if (!node || !Array.isArray(node.children)) return;

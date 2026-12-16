@@ -5,31 +5,58 @@
 // every other docs page is unchanged.
 import {readFileSync, readdirSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import yaml from 'js-yaml';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const missingPin = (label) => new Error(`stack-versions: missing pin for ${label}`);
 
-// Every pin is required: a missing pin throws instead of rendering an empty or wrong cell.
-function matchPin(label, text, re, group = 1) {
-  const value = text.match(re)?.[group];
-  if (!value) throw new Error(`stack-versions: missing pin for ${label}`);
-  return value;
+function loadYaml(label, text) {
+  const doc = yaml.load(text);
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw missingPin(label);
+  return doc;
+}
+
+function imageVersion(label, ref, repo, transform = (tag) => tag) {
+  if (typeof ref !== 'string') throw missingPin(label);
+  const [repoAndTag] = ref.trim().split('@');
+  const prefix = `${repo}:`;
+  if (!repoAndTag.startsWith(prefix)) throw missingPin(label);
+  const tag = repoAndTag.slice(prefix.length);
+  if (!tag) throw missingPin(label);
+  return transform(tag);
 }
 
 export function parseStackVersions({chart, values, crdFiles}) {
-  const dep = (name) => matchPin(`chart dependency ${name}`, chart, new RegExp(`- name: ${escapeRe(name)}\\n\\s+version: (\\S+)`));
-  const dexTag = matchPin('Dex', values, /repository: ghcr\.io\/dexidp\/dex\r?\n\s+tag: ([^@\s]+)/);
+  const chartDoc = loadYaml('Chart.yaml', chart);
+  const valuesDoc = loadYaml('values.yaml', values);
+  const deps = Array.isArray(chartDoc.dependencies) ? chartDoc.dependencies : [];
+  const dep = (name) => {
+    const d = deps.find((x) => x && typeof x === 'object' && x.name === name);
+    if (!d || d.version === undefined || d.version === null || String(d.version).trim() === '') {
+      throw missingPin(`chart dependency ${name}`);
+    }
+    return String(d.version).trim();
+  };
+  const dexRepo = valuesDoc.dex?.image?.repository;
+  const dexTag = valuesDoc.dex?.image?.tag;
+  if (dexRepo !== 'ghcr.io/dexidp/dex' || typeof dexTag !== 'string' || !dexTag.trim()) throw missingPin('Dex');
+  const dex = dexTag.trim().split('@')[0].replace(/-distroless$/, '');
+  if (!dex) throw missingPin('Dex');
   const gatewayApiFile = [...crdFiles].filter((f) => /^gateway-api-standard-v\d.*\.yaml$/.test(f)).sort().at(-1);
-  if (!gatewayApiFile) throw new Error('stack-versions: missing pin for Gateway API CRDs in deploy/crds/');
+  if (!gatewayApiFile) throw missingPin('Gateway API CRDs in deploy/crds/');
   return {
     agentgateway: dep('agentgateway'),
     toolhive: dep('toolhive-operator'),
-    dex: dexTag.replace(/-distroless$/, ''),
-    hydra: matchPin('Ory Hydra', values, /image: oryd\/hydra:([^@\s]+)@/),
-    ratelimit: matchPin('envoyproxy/ratelimit', values, /image: envoyproxy\/ratelimit:([^@\s]+)@/),
-    valkey: matchPin('Valkey', values, /image: valkey\/valkey:([0-9]+(?:\.[0-9]+)+)/),
-    otel: matchPin('OpenTelemetry Collector', values, /image: otel\/opentelemetry-collector-contrib:([^@\s]+)@/),
-    clickhouse: matchPin('ClickHouse', values, /image: clickhouse\/clickhouse-server:([^@\s]+)@/),
+    dex,
+    hydra: imageVersion('Ory Hydra', valuesDoc.oauth?.hydra?.image, 'oryd/hydra'),
+    ratelimit: imageVersion('envoyproxy/ratelimit', valuesDoc.limits?.ratelimit?.image, 'envoyproxy/ratelimit'),
+    valkey: imageVersion('Valkey', valuesDoc.limits?.valkey?.image, 'valkey/valkey', (tag) => {
+      const m = tag.match(/^([0-9]+(?:\.[0-9]+)+)/);
+      if (!m) throw missingPin('Valkey');
+      return m[1];
+    }),
+    otel: imageVersion('OpenTelemetry Collector', valuesDoc.evidence?.collector?.image, 'otel/opentelemetry-collector-contrib'),
+    clickhouse: imageVersion('ClickHouse', valuesDoc.evidence?.clickhouse?.image, 'clickhouse/clickhouse-server'),
     gatewayApi: gatewayApiFile.replace(/^gateway-api-standard-/, '').replace(/\.yaml$/, ''),
   };
 }

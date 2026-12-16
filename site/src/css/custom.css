@@ -54,7 +54,7 @@ code, pre, kbd { font-family: 'Martian Mono', var(--ifm-font-family-monospace); 
 /* Wide tables scroll sideways in a focusable, labelled region (site/scripts/scroll-tables.mjs). */
 .table-scroll { max-width: 100%; overflow-x: auto; margin: 1rem 0; }
 .table-scroll:focus-visible { outline: 2px solid var(--ifm-color-primary); outline-offset: 2px; }
-.table-scroll > table { margin: 0; }
+.table-scroll > table, .markdown .table-scroll > table { display: table; overflow: visible; margin: 0; }
 
 /* Blog list cards, byline and tags (site/src/theme/BlogPostItem and Authors). */
 .blog-list-header h1 { margin: 0 0 1.5rem; font-size: clamp(2rem, 3.4vw, 2.6rem); line-height: 1.1; letter-spacing: -.03em; }

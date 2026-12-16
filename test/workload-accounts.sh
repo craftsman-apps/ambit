@@ -472,6 +472,17 @@ YAML
   refused "$t: the proxy account: a StatefulSet of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-ps-other wa-time-sa)"
   refused "$t: the proxy account: its StatefulSet as another account" "$sp" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time default)"
   refused "$t: the proxy account: its StatefulSet with a PersistentVolumeClaim" "ValidatingAdmissionPolicy 'ambit-" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's/containers:/volumes: [{ name: d, persistentVolumeClaim: { claimName: wa-ps-claim } }], containers:/')"
+  # A volume that hands a Secret to a node plugin (csi, flexVolume, cephfs, rbd, iscsi) is refused for a proxy account also when the MCPServer
+  # does not exist (wa-nomcp has none, so policy 6 does not apply): Ambit-made MCP servers use none of these types.
+  kubectl -n "$NS" create rolebinding wa-px-wide-nomcp --role=wa-px-wide --serviceaccount="$NS:wa-nomcp-proxy-runner" >/dev/null
+  local nv="may not have a csi, flexVolume, cephfs, rbd or iscsi volume" vol
+  for vol in 'csi: { driver: x.example.com, nodePublishSecretRef: { name: wa-nomcp-x } }' 'flexVolume: { driver: x.example.com/flex, secretRef: { name: wa-nomcp-x } }' \
+    'cephfs: { monitors: [m.example.com], secretRef: { name: wa-nomcp-x } }' 'rbd: { monitors: [m.example.com], image: i, secretRef: { name: wa-nomcp-x } }' \
+    'iscsi: { targetPortal: t.example.com, iqn: q, lun: 0, secretRef: { name: wa-nomcp-x } }'; do
+    refused "$t: the proxy account without an MCPServer: a ${vol%%:*} volume" "$nv" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa | sed "s|containers:|volumes: [{ name: v, $vol }], containers:|")"
+  done
+  allowed "$t: the proxy account without an MCPServer: its StatefulSet without such a volume" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa)"
+  kubectl -n "$NS" delete rolebinding wa-px-wide-nomcp --ignore-not-found >/dev/null
   refused "$t: the proxy account: a Service of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, metadata: {name: wa-ps-svc}, spec: {selector: {app: wa-time}, ports: [{port: 8080}]}}"
   # The pods of the server: its own label, ToolHive's labels and annotations only. Its Services: its own pods, no external reach.
   local pl="may carry only the label app=<server>" sv="has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs" at="may attach only to the pods of its own StatefulSet"

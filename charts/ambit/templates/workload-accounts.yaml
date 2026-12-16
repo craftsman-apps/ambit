@@ -374,6 +374,12 @@ spec:
         variables.podSpec.?volumes.orValue([]).all(v, (!has(v.secret) || !{{ $isOwn | replace "@" `v.secret.?secretName.orValue("")` }}) &&
         (!has(v.projected) || v.projected.?sources.orValue([]).all(s, !has(s.secret) || !{{ $isOwn | replace "@" `s.secret.?name.orValue("")` }}))))
       message: "the StatefulSet of an MCP server may not use a Secret that Ambit uses itself"
+    # Volume types that hand a Secret to a node plugin (the Secret is named in a field of the volume). Ambit-made MCP servers use none of
+    # them, and policy 6 refuses them when the MCPServer exists; this one does not wait for the MCPServer.
+    - expression: >-
+        !variables.proxy || request.kind.kind != "StatefulSet" || request.operation == "DELETE" ||
+        !variables.podSpec.?volumes.orValue([]).exists(v, has(v.csi) || has(v.flexVolume) || has(v.cephfs) || has(v.rbd) || has(v.iscsi))
+      message: "the StatefulSet of an MCP server may not have a csi, flexVolume, cephfs, rbd or iscsi volume"
     - expression: >-
         !variables.proxy || request.kind.kind != "Service" || request.operation == "DELETE" ||
         (variables.svcSelector == {"app": variables.server} && !variables.svcExternalIPs &&

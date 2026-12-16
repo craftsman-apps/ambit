@@ -338,7 +338,7 @@ assert xds['ports']==[{'port':pp[0]}] and 'from' not in open_ and open_['ports']
 $AGWWANT" || { echo "FAIL chart: ambit-agentgateway-controller: $AGWMSG"; exit 1; }; }
 AGWWANT="assert xds['from']==[gw,ctl,con], xds['from']" AGWMSG="the default policy" agwnp
 AGWWANT="assert xds['from']==[gw,ns('gw2'),ctl,con], xds['from']" AGWMSG="an extra Gateway namespace has its own entry" agwnp --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}'
-AGWWANT="assert xds['from']==[gw,{'namespaceSelector':{},**gw},ctl,con], xds['from']" AGWMSG="an empty list admits the Gateway pods of every namespace" agwnp --set-json 'agentgateway.rbac.gatewayNamespaces=[]'
+AGWWANT="assert xds['from']==[gw,{'namespaceSelector':{},**gw},ctl,con], xds['from']" AGWMSG="an empty list (allowed on purpose) admits the Gateway pods of every namespace" agwnp --set-json 'agentgateway.rbac.gatewayNamespaces=[]' --set agentgateway.rbac.allowAllGatewayNamespaces=true
 NSX=tenant-a AGWWANT="assert xds['from']==[gw,ns('gw2'),ctl,con] and p['metadata'].get('namespace') in (None,'tenant-a'), xds['from']" AGWMSG="another release namespace" agwnp --set 'agentgateway.rbac.gatewayNamespaces={tenant-a,gw2}' --set 'toolhive-operator.operator.rbac.allowedNamespaces={tenant-a}'
 NAMEX='\"agw\"' AGWWANT="assert xds['from']==[gw,ctl,con]" AGWMSG="the subchart's nameOverride is in the selector" agwnp --set agentgateway.nameOverride=agw
 NAMEX='\"agw\"' AGWWANT="assert xds['from']==[gw,ctl,con]" AGWMSG="the subchart's nameOverride is trimmed of a trailing hyphen as the subchart does" agwnp --set agentgateway.nameOverride=agw-
@@ -396,12 +396,38 @@ warn='JWTs without an email are accepted; offboarding cannot block them before t
 for g in llm mcp; do
   grep -qF "$warn" <<<"$(notes --set $g.jwt.requireEmail=false)" || { echo "FAIL chart: NOTES must warn when $g.jwt.requireEmail=false"; exit 1; }
 done
-# An empty or unset agentgateway.rbac.gatewayNamespaces (helm upgrade --reuse-values from before 0.8.0) is not refused: NOTES warn.
+# #934: with agentgateway RBAC on (agentgateway.rbac.create true or unset) and the subchart's service account, an empty or unset
+# agentgateway.rbac.gatewayNamespaces (helm upgrade --reuse-values from before 0.8.0) is refused, unless agentgateway.rbac.allowAllGatewayNamespaces
+# is true (then NOTES warn). The truth test of agentgateway.rbac.create is the subchart's (ambit.agentgateway.rbacOn, _agentgateway.tpl):
+# false turns it off, the string "false" does not, an unset value is on.
 gwwarn='agentgateway.rbac.gatewayNamespaces is empty or not set'
-! grep -qF "$gwwarn" <<<"$(notes)" || { echo "FAIL chart: no gatewayNamespaces warning by default"; exit 1; }
+allwarn='agentgateway.rbac.allowAllGatewayNamespaces is true'
+! grep -qF "$gwwarn" <<<"$(notes)" && ! grep -qF "$allwarn" <<<"$(notes)" || { echo "FAIL chart: no gatewayNamespaces message by default"; exit 1; }
+agwrender() { helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml "$@" 2>&1; }
 for v in '[]' 'null'; do
-  grep -qF "$gwwarn" <<<"$(notes --set-json "agentgateway.rbac.gatewayNamespaces=$v")" || { echo "FAIL chart: NOTES must warn when agentgateway.rbac.gatewayNamespaces is $v"; exit 1; }
+  r=$(agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v") && { echo "FAIL chart: agentgateway.rbac.gatewayNamespaces=$v with RBAC on must be refused"; exit 1; }
+  grep -qF "$gwwarn" <<<"$r" && grep -qF 'agentgateway.rbac.allowAllGatewayNamespaces=true' <<<"$r" && grep -qF '{ambit-system}' <<<"$r" || { echo "FAIL chart: the refusal for gatewayNamespaces=$v must name the value, the release namespace and the way out: $r"; exit 1; }
+  # on purpose: renders, NOTES warn, and the subchart's binding is the cluster-wide one
+  agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set agentgateway.rbac.allowAllGatewayNamespaces=true >/dev/null || { echo "FAIL chart: allowAllGatewayNamespaces=true with gatewayNamespaces=$v must render"; exit 1; }
+  grep -qF "$allwarn" <<<"$(notes --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set agentgateway.rbac.allowAllGatewayNamespaces=true)" || { echo "FAIL chart: NOTES must warn when every namespace is allowed on purpose ($v)"; exit 1; }
+  # RBAC off (boolean false) or no service account: nothing binds the role, so it renders; the string "false" is a truth value for the subchart: refused
+  agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set agentgateway.rbac.create=false >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.rbac.create=false must render"; exit 1; }
+  agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set agentgateway.serviceAccount.create=false >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.serviceAccount.create=false must render"; exit 1; }
+  ! agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set-string agentgateway.rbac.create=false >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.rbac.create=\"false\" (a string, a truth value for the subchart) must be refused"; exit 1; }
+  # a value set to null removes the subchart's default: the subchart then renders nothing of its RBAC or its account, so nothing needs the list
+  agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set-json agentgateway.rbac.create=null >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.rbac.create=null (the subchart renders no RBAC) must render"; exit 1; }
+  agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set-json agentgateway.serviceAccount.create=null >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.serviceAccount.create=null (the subchart makes no account) must render"; exit 1; }
+  # only the boolean true is an opt-in: the text "false" (or "true") is not
+  ! agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set-string agentgateway.rbac.allowAllGatewayNamespaces=false >/dev/null || { echo "FAIL chart: allowAllGatewayNamespaces as the text \"false\" must not allow every namespace"; exit 1; }
 done
+# the subchart renders no cluster-wide write binding in the cases that render
+agwbind() { agwrender "$@" | uv run --no-project --with pyyaml python -c "import sys,yaml
+print(sum(1 for d in yaml.safe_load_all(sys.stdin) if d and d['kind']=='ClusterRoleBinding' and d['metadata']['name'].endswith('write-role-ambit-system')))"; }
+[ "$(agwbind --set-json 'agentgateway.rbac.gatewayNamespaces=[]' --set agentgateway.rbac.allowAllGatewayNamespaces=true)" = 1 ] && [ "$(agwbind --set-json 'agentgateway.rbac.gatewayNamespaces=[]' --set agentgateway.rbac.create=false)" = 0 ] && [ "$(agwbind --set-json 'agentgateway.rbac.gatewayNamespaces=[]' --set agentgateway.serviceAccount.create=false)" = 0 ] && [ "$(agwbind)" = 0 ] || { echo "FAIL chart: the cluster-wide write binding of the agentgateway subchart exists only for an empty list that is allowed on purpose"; exit 1; }
+# a non-empty list never needs the value; with RBAC off the release namespace is not required either (as before)
+agwrender --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}' >/dev/null || { echo "FAIL chart: a list with the release namespace must render"; exit 1; }
+agwrender --set 'agentgateway.rbac.gatewayNamespaces={other}' --set agentgateway.rbac.create=false >/dev/null || { echo "FAIL chart: gatewayNamespaces without the release namespace and RBAC off must render"; exit 1; }
+! agwrender --set 'agentgateway.rbac.gatewayNamespaces={other}' --set-string agentgateway.rbac.create=false >/dev/null || { echo "FAIL chart: the release namespace check uses the subchart's truth test (the string \"false\" is on)"; exit 1; }
 # The collector is ready only when its pipelines run: the exporter created otel_logs and the OTLP receiver
 # listens. Without a probe, helm --wait passed while it still started, and the first calls' records were lost.
 check_qs 'd=one("Deployment","ambit-otel-collector")["spec"]["template"]["spec"]["containers"][0]
@@ -666,11 +692,14 @@ echo "PASS injection guard: off by default; the value reaches the guard; bad mod
 old=$(mktemp -d); trap 'rm -rf "$old"' EXIT
 cp -R charts/ambit "$old/ambit"
 git show v0.1.0:charts/ambit/values.yaml >"$old/ambit/values.yaml"
-reuse=$(helm template ambit "$old/ambit" -n ambit-system -f deploy/quickstart.yaml 2>&1) || { echo "FAIL chart: render with the values of 0.1.0 only: $reuse"; exit 1; }
+reuse=$(helm template ambit "$old/ambit" -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={ambit-system}' 2>&1) || { echo "FAIL chart: render with the values of 0.1.0 only: $reuse"; exit 1; }
+# The values of 0.1.0 have no agentgateway.rbac.gatewayNamespaces: the chart refuses that (#934), so these renders set it.
+reuse_agw=$(helm template ambit "$old/ambit" -n ambit-system -f deploy/quickstart.yaml 2>&1) && { echo "FAIL chart: the values of 0.1.0 only have no gatewayNamespaces, which must be refused"; exit 1; }
+grep -qF 'agentgateway.rbac.gatewayNamespaces is empty or not set' <<<"$reuse_agw" || { echo "FAIL chart: the refusal for the values of 0.1.0 must name agentgateway.rbac.gatewayNamespaces: $reuse_agw"; exit 1; }
 grep -q -- '--users-require-verified-email=true' <<<"$reuse" || { echo "FAIL chart: values of 0.1.0 only must keep users on verified emails"; exit 1; }
 grep -q -- '--access-mode=enforce' <<<"$reuse" && grep -q -- '--activation-timeout=120s' <<<"$reuse" && grep -q -- '--activation-settle=3s' <<<"$reuse" || { echo "FAIL chart: values of 0.1.0 only must give enforce and the default timings"; exit 1; }
-! grep -q 'access.mode is audit' <<<"$(helm template ambit "$old/ambit" -n ambit-system -f deploy/quickstart.yaml --show-only templates/NOTES.txt 2>&1)" || { echo "FAIL chart: no audit warning with the values of 0.1.0 only"; exit 1; }
-igold=$(helm template ambit "$old/ambit" -n ambit-system -f deploy/quickstart.yaml --set protection.enabled=true --set protection.injectionGuard.enabled=true 2>&1) || { echo "FAIL chart: injectionGuard.enabled=true with the values of 0.1.0 only: $igold"; exit 1; }
+! grep -q 'access.mode is audit' <<<"$(helm template ambit "$old/ambit" -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={ambit-system}' --show-only templates/NOTES.txt 2>&1)" || { echo "FAIL chart: no audit warning with the values of 0.1.0 only"; exit 1; }
+igold=$(helm template ambit "$old/ambit" -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={ambit-system}' --set protection.enabled=true --set protection.injectionGuard.enabled=true 2>&1) || { echo "FAIL chart: injectionGuard.enabled=true with the values of 0.1.0 only: $igold"; exit 1; }
 grep -q 'AMBIT_INJECTION_GUARD' <<<"$igold" && grep -q 'mode.*audit' <<<"$igold" || { echo "FAIL chart: the values of 0.1.0 only plus injectionGuard.enabled must give audit mode with the built-in rules"; exit 1; }
 # The public front door (frontDoor.*): off by default, and when on, HTTPS only, one host, one route, keys only.
 fdv=(-f deploy/quickstart.yaml -f test/frontdoor/values.yaml)
@@ -836,6 +865,23 @@ check_oa() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
 $1" <<<"$oa" || { echo "FAIL chart: $2"; exit 1; }; }
+# #907: the policies of Dex and Hydra select the agentgateway controller by the name label of the subchart, also with
+# agentgateway.nameOverride (the controller's pod has another name label then). The pod template of the subchart's Deployment is the truth.
+for ov in "" "agw" "agw-"; do
+  o=$(oat ${ov:+--set agentgateway.nameOverride=$ov} --set dex.enabled=true) || { echo "FAIL chart: render with nameOverride '$ov'"; exit 1; }
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+pod=[d for d in docs if d['kind']=='Deployment' and d['spec']['template']['metadata']['labels'].get('agentgateway')=='agentgateway']
+assert len(pod)==1, [d['metadata']['name'] for d in pod]
+labels=pod[0]['spec']['template']['metadata']['labels']
+def sel(s): return all(labels.get(k)==v for k,v in s.get('matchLabels',{}).items()) and not s.get('matchExpressions')
+for name,port in (('ambit-dex',5556),('ambit-hydra',4444),('ambit-agentgateway-controller',9978)):
+    p=[d for d in docs if d['kind']=='NetworkPolicy' and d['metadata']['name']==name][0]
+    if name=='ambit-agentgateway-controller': assert sel(p['spec']['podSelector']), (name,labels); continue
+    ok=[i for i in p['spec']['ingress'] if {'port':port} in i['ports'] and any(sel(f['podSelector']) for f in i['from'])]
+    assert ok, (name,'does not admit the agentgateway controller pod',labels)
+" <<<"$o" || { echo "FAIL chart: with agentgateway.nameOverride='$ov' the network policies of Dex and Hydra must admit the controller pod"; exit 1; }
+done
 # Every workload that sends records (AMBIT_OTLP_ENDPOINT) and every Gateway is admitted by the collector's NetworkPolicy: a new sender
 # that is not in its list would have its records dropped on a cluster that enforces NetworkPolicy.
 check_oa 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"][0]["from"]
@@ -908,8 +954,13 @@ c=yaml.safe_load(one("ConfigMap","ambit-hydra")["data"]["hydra.yml"])
 assert c["serve"]["admin"]=={"host":"127.0.0.1","port":4446} and c["serve"]["public"]=={"port":4444}, c["serve"]
 # the public API moves to the loopback address by the pod template (not the ConfigMap, which a pod of the old revision reads too)
 assert {"name":"SERVE_PUBLIC_HOST","value":"127.0.0.1"} in cs["hydra"]["env"] and {"name":"SERVE_PUBLIC_PORT","value":"4443"} in cs["hydra"]["env"], cs["hydra"]["env"]
-# Hydra has no port of the pod and no probe (the kubelet reaches the pod address only); the front is in front of it
-assert "ports" not in cs["hydra"] and "readinessProbe" not in cs["hydra"] and "livenessProbe" not in cs["hydra"], cs["hydra"]
+# Hydra has no port of the pod and no readiness probe (the kubelet reaches the pod address only); the front is in front of it.
+# #900: its liveness goes through the front (port 4444, path /health/alive): a Hydra that hangs is restarted after 6 failed probes
+# 10 s apart (3 s timeout); the startup probe gives a slow start 2 minutes (60 probes, 2 s apart) before the liveness probe begins.
+assert "ports" not in cs["hydra"] and "readinessProbe" not in cs["hydra"], cs["hydra"]
+assert cs["hydra"]["livenessProbe"]=={"httpGet":{"path":"/health/alive","port":4444},"periodSeconds":10,"timeoutSeconds":3,"failureThreshold":6}, cs["hydra"].get("livenessProbe")
+assert cs["hydra"]["startupProbe"]=={"httpGet":{"path":"/health/alive","port":4444},"periodSeconds":2,"timeoutSeconds":3,"failureThreshold":60}, cs["hydra"].get("startupProbe")
+assert all("livenessProbe" not in c for n,c in cs.items() if n=="hydra-public"), "the front has none"
 f=cs["hydra-public"]; assert f["command"]==["/ambit-auth","hydra-public-front","--listen=:4444","--public=http://127.0.0.1:4443"] and f["ports"]==[{"name":"public","containerPort":4444}], f
 assert f["readinessProbe"]["httpGet"]=={"path":"/health/ready","port":"public"} and f["lifecycle"]["preStop"]["sleep"]["seconds"]==5, f
 assert f["securityContext"]["readOnlyRootFilesystem"] is True and not f.get("volumeMounts"), f  # no token, no secret, no CA
@@ -1224,6 +1275,7 @@ assert [v['expression'] for v in x['validations'] if v is not own[0]]==[
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (variables.podSpec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(variables.claimTemplates) == 0 && !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.podMetas.all(m, m.?labels.orValue({}).all(k, k == \"app\" || k == \"toolhive\" || k.startsWith(\"toolhive-\")) && m.?labels.orValue({})[?\"app\"].orValue(\"\") == variables.server) && variables.newMetas.all(m, m.?annotations.orValue({}).all(k, k in [\"kubectl.kubernetes.io/restartedAt\", \"toolhive.stacklok.dev/mcpserver-generation\"]))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.newMetas.all(m, m.?labels.orValue({})[?\"toolhive\"].orValue(\"\") == \"true\")',
+ '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || !variables.podSpec.?volumes.orValue([]).exists(v, has(v.csi) || has(v.flexVolume) || has(v.cephfs) || has(v.rbd) || has(v.iscsi) || has(v.azureFile) || has(v.cinder) || has(v.scaleIO) || has(v.storageos))',
  '!variables.proxy || request.kind.kind != \"Service\" || request.operation == \"DELETE\" || (variables.svcSelector == {\"app\": variables.server} && !variables.svcExternalIPs && variables.svcType in [\"ClusterIP\", \"NodePort\"])',
  '!variables.proxy || request.kind.kind != \"Service\" || ((request.operation == \"CREATE\" || oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)) && (request.operation == \"DELETE\" || object.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)))'], x['validations']
 assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-component-accounts']['matchResources']
@@ -1302,6 +1354,11 @@ assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:s
 WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set agentgateway.serviceAccount.create=false) wa "comp=json.loads(var('ambit-component-accounts','components'))
 assert 'default' not in comp, comp
 assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']" "workload accounts: the agentgateway controller without its own account"
+# ... the subchart reads the value as a truth value, so the text "false" keeps the account (and null removes it)
+WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-string agentgateway.serviceAccount.create=false) wa "comp=json.loads(var('ambit-component-accounts','components'))
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:zz-agentgateway'], var('ambit-component-accounts','gatewayCreators')" "workload accounts: the text false for agentgateway.serviceAccount.create keeps the account"
+WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json agentgateway.serviceAccount.create=null) wa "assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']" "workload accounts: agentgateway.serviceAccount.create=null removes the account"
+WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'toolhive-operator.operator.serviceAccount={"create":null,"name":""}') wa "assert var('ambit-toolhive-workload-secrets','operator')=='\"system:serviceaccount:ambit-system:default\"', var('ambit-toolhive-workload-secrets','operator')" "workload accounts: toolhive-operator.operator.serviceAccount.create=null with no name leaves the operator on the default account"
 # With Capture on, its account is covered too.
 WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set capture.enabled=true --set evidence.enabled=true) wa "comp=set(json.loads(var('ambit-component-accounts','components')))
 sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
@@ -1310,10 +1367,12 @@ assert 'ambit-capture' in sas and sas<=comp, sorted(sas-comp)" "workload account
 # role (or new rights on one of these APIs) must be reviewed against the policies, so this test fails until the list is changed.
 # It also sees the rights that let an account become another account or reach beyond its namespace (issue 804): impersonate on
 # users, groups and serviceaccounts, bind and escalate on roles and clusterroles, nodes/proxy, certificatesigningrequests/approval,
-# and serviceaccounts create (a wildcard counts, in the API group that the right belongs to). The rules of the ToolHive operator's
+# serviceaccounts create, and (#935) impersonate on uids and userextras/*, pods/exec (also the wildcard */exec), persistentvolumes create,
+# nodes patch, and rolebindings or clusterrolebindings create outside the pinned ToolHive rules, and the mutating admission policies and
+# their bindings (a wildcard counts, in the API group that the right belongs to). The rules of the ToolHive operator's
 # role are pinned as a whole: a new ToolHive chart that changes them fails here until a person has read the change.
 ROLE_GUARD="W={'create','update','patch','delete','deletecollection','*'}
-RES={'pods','pods/exec','pods/ephemeralcontainers','pods/attach','serviceaccounts/token','deployments','statefulsets','daemonsets','replicasets','replicationcontrollers','jobs','cronjobs','namespaces','validatingadmissionpolicies','validatingadmissionpolicybindings','validatingwebhookconfigurations','mutatingwebhookconfigurations','*'}
+RES={'pods','pods/exec','pods/ephemeralcontainers','pods/attach','serviceaccounts/token','deployments','statefulsets','daemonsets','replicasets','replicationcontrollers','jobs','cronjobs','namespaces','validatingadmissionpolicies','validatingadmissionpolicybindings','validatingwebhookconfigurations','mutatingwebhookconfigurations','mutatingadmissionpolicies','mutatingadmissionpolicybindings','*'}
 got={}
 for d in docs:
   if d['kind'] in ('Role','ClusterRole'):
@@ -1331,10 +1390,16 @@ def right(r):
   def hit(resources): return any(x=='*' or x in resources or (x.startswith('*/') and any('/' in y and y.split('/',1)[1]==x[2:] for y in resources)) for x in res)
   def a(groups,resources,verbs): return bool(g&(groups|{'*'})) and hit(resources) and bool(v&(verbs|{'*'}))
   if a({''},{'users','groups','serviceaccounts'},{'impersonate'}): out.add('impersonate')
+  # impersonate on uids and on userextras/<key> (the resource entry userextras/* is a prefix, not a subresource wildcard)
+  if bool(g&{'','authentication.k8s.io','*'}) and bool(v&{'impersonate','*'}) and any(x in ('*','uids') or x.startswith('userextras/') or x.startswith('*/') or x=='userextras' for x in res): out.add('impersonate uids or userextras')
   if a({'rbac.authorization.k8s.io'},{'roles','clusterroles'},{'bind','escalate'}): out.add('bind or escalate')
   if a({''},{'nodes/proxy'},{'get','create','update','patch','delete'}): out.add('nodes/proxy')
   if a({'certificates.k8s.io'},{'certificatesigningrequests/approval'},{'update','patch'}): out.add('certificatesigningrequests/approval')
   if a({''},{'serviceaccounts'},{'create'}): out.add('serviceaccounts create')
+  if a({''},{'pods/exec'},{'create','get'}): out.add('pods/exec')  # also the wildcard */exec; a WebSocket exec may need get only
+  if a({''},{'persistentvolumes'},{'create'}): out.add('persistentvolumes create')
+  if a({''},{'nodes'},{'update','patch'}): out.add('nodes patch')
+  if a({'rbac.authorization.k8s.io'},{'rolebindings','clusterrolebindings'},{'create'}): out.add('rolebindings create')
   return out
 rights={}
 for d in docs:
@@ -1342,7 +1407,7 @@ for d in docs:
     for r in d.get('rules',[]):
       for x in right(r): rights.setdefault(d['metadata']['name'],set()).add(x)
 # the agentgateway controller and the ToolHive operator make the accounts of the gateways and MCP servers they start; nothing else here may
-assert rights=={'agentgateway-ambit-system-deployer':{'serviceaccounts create'},'toolhive-operator-manager-role':{'serviceaccounts create'}}, rights
+assert rights=={'agentgateway-ambit-system-deployer':{'serviceaccounts create'},'toolhive-operator-manager-role':{'serviceaccounts create','rolebindings create'}}, rights
 # every binding points at a Role or ClusterRole of this render (not at cluster-admin, admin, edit or system:*), no role is aggregated,
 # and the roles that the ToolHive subchart renders are these two
 roles={(d['kind'],d['metadata']['name']) for d in docs if d['kind'] in ('Role','ClusterRole')}
@@ -1377,7 +1442,9 @@ WA_RENDER=$oa wa "$TH_PIN
 $ROLE_GUARD" "workload accounts: only the agentgateway deployer, the ToolHive operator, the Ambit controller (the router, by name) and Dex have write rights on workload, pod, namespace or admission APIs; no role can impersonate, bind, escalate, reach nodes/proxy or approve certificate requests, and only the deployer and the ToolHive operator create service accounts; the ToolHive operator's rules are pinned"
 # One mutation for each right: the guard must refuse the render once a role holds it. A rule in a new Role, and a changed ToolHive rule.
 mutant() { printf '%s\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: { name: zz-mutant }\nrules:\n  - { apiGroups: [%s], resources: [%s], verbs: [%s] }\n' "$oa" "$1" "$2" "$3"; }
-for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impersonate" "rbac.authorization.k8s.io|roles|bind" "rbac.authorization.k8s.io|clusterroles|escalate" "''|nodes/proxy|get" "''|'*/proxy'|get" "certificates.k8s.io|'*/approval'|update" \
+for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impersonate" "''|uids|impersonate" "authentication.k8s.io|uids|impersonate" "''|'userextras/*'|impersonate" "authentication.k8s.io|userextras/scopes|impersonate" "authentication.k8s.io|'*/scopes'|impersonate" \
+  "''|'*/exec'|create" "''|'*/exec'|get" "''|pods/exec|get" "''|pods/exec|create" "''|persistentvolumes|create" "''|nodes|patch" "rbac.authorization.k8s.io|rolebindings|create" "rbac.authorization.k8s.io|clusterrolebindings|create" \
+  "admissionregistration.k8s.io|mutatingadmissionpolicies|create" "admissionregistration.k8s.io|mutatingadmissionpolicybindings|update" "rbac.authorization.k8s.io|roles|bind" "rbac.authorization.k8s.io|clusterroles|escalate" "''|nodes/proxy|get" "''|'*/proxy'|get" "certificates.k8s.io|'*/approval'|update" \
   "certificates.k8s.io|certificatesigningrequests/approval|update" "''|serviceaccounts|create" "'*'|'*'|'*'" "apps|deployments|create"; do
   IFS='|' read -r g r v <<<"$m"
   if (WA_RENDER=$(mutant "$g" "$r" "$v") wa "$TH_PIN

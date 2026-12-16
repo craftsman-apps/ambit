@@ -472,6 +472,19 @@ YAML
   refused "$t: the proxy account: a StatefulSet of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-ps-other wa-time-sa)"
   refused "$t: the proxy account: its StatefulSet as another account" "$sp" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time default)"
   refused "$t: the proxy account: its StatefulSet with a PersistentVolumeClaim" "ValidatingAdmissionPolicy 'ambit-" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's/containers:/volumes: [{ name: d, persistentVolumeClaim: { claimName: wa-ps-claim } }], containers:/')"
+  # A volume that hands a Secret to a node plugin (csi, flexVolume, cephfs, rbd, iscsi) is refused for a proxy account also when the MCPServer
+  # does not exist (wa-nomcp has none, so policy 6 does not apply): Ambit-made MCP servers use none of these types.
+  kubectl -n "$NS" create rolebinding wa-px-wide-nomcp --role=wa-px-wide --serviceaccount="$NS:wa-nomcp-proxy-runner" >/dev/null
+  local nv="may not have a volume of a type that hands a Secret to a node plugin" vol
+  for vol in 'csi: { driver: x.example.com, nodePublishSecretRef: { name: wa-nomcp-x } }' 'flexVolume: { driver: x.example.com/flex, secretRef: { name: wa-nomcp-x } }' \
+    'cephfs: { monitors: [m.example.com], secretRef: { name: wa-nomcp-x } }' 'rbd: { monitors: [m.example.com], image: i, secretRef: { name: wa-nomcp-x } }' \
+    'iscsi: { targetPortal: t.example.com, iqn: "iqn.2026-12.example.com:wa-test", lun: 0, secretRef: { name: wa-nomcp-x } }' \
+    'azureFile: { secretName: wa-nomcp-x, shareName: s }' 'cinder: { volumeID: v, secretRef: { name: wa-nomcp-x } }' \
+    'scaleIO: { gateway: g.example.com, system: s, volumeName: v, secretRef: { name: wa-nomcp-x } }' 'storageos: { volumeName: v, secretRef: { name: wa-nomcp-x } }'; do
+    refused "$t: the proxy account without an MCPServer: a ${vol%%:*} volume" "$nv" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa | sed "s|containers:|volumes: [{ name: v, $vol }], containers:|")"
+  done
+  allowed "$t: the proxy account without an MCPServer: its StatefulSet without such a volume" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa)"
+  kubectl -n "$NS" delete rolebinding wa-px-wide-nomcp --ignore-not-found >/dev/null
   refused "$t: the proxy account: a Service of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, metadata: {name: wa-ps-svc}, spec: {selector: {app: wa-time}, ports: [{port: 8080}]}}"
   # The pods of the server: its own label, ToolHive's labels and annotations only. Its Services: its own pods, no external reach.
   local pl="may carry only the label app=<server>" sv="has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs" at="may attach only to the pods of its own StatefulSet"
@@ -543,7 +556,8 @@ YAML
   refused "$t: the proxy account of wa-sec: a Secret of Ambit" "denied request" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed "${sts_env//wa-sec-other/ambit-console-keys}")"
   refused "$t: the proxy account of wa-sec: all keys of a Secret" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers: \[{ name: c,|containers: [{ name: c, envFrom: [{ secretRef: { name: wa-sec-token } }],|')"
   refused "$t: the proxy account of wa-sec: a Secret volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, secret: { secretName: wa-sec-token } }], containers:|')"
-  refused "$t: the proxy account of wa-sec: a CSI volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, csi: { driver: secrets-store.csi.k8s.io } }], containers:|')"
+  # Policy 5 (a volume type that hands a Secret to a node plugin) and policy 6 both refuse a CSI volume; the API server reports one of them.
+  refused "$t: the proxy account of wa-sec: a CSI volume" "denied request" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, csi: { driver: secrets-store.csi.k8s.io } }], containers:|')"
   # ToolHive 0.79: the operator makes the StatefulSet (0 replicas) first and the proxy patches the pod template in; the patch is what policy 6 sees.
   refused "$t: the proxy account of wa-sec: patch its real StatefulSet to take a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" patch --dry-run=server statefulset wa-sec --type=strategic -p '{"spec":{"template":{"spec":{"containers":[{"name":"mcp","env":[{"name":"X","valueFrom":{"secretKeyRef":{"name":"wa-sec-other","key":"k"}}}]}]}}}}'
   pass "$t: an MCP server with a Secret key (spec.secrets) starts; its proxy account may take no other Secret key, no envFrom, no Secret, CSI or NFS volume"

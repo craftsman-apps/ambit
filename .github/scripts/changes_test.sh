@@ -27,6 +27,10 @@ check "Dockerfile" "build cli_kind quickstart e2e" Dockerfile
 check "e2e step script" "build e2e" test/step5.sh test/keycloak/values-sso.yaml
 check "the agent guard hook, its settings and its test" "" .claude/settings.json hack/agent-guard.sh hack/agent-guard.py test/agent-guard_test.sh
 check "the failure report script and its test" "" .github/scripts/e2e-failures.sh .github/scripts/e2e-failures_test.sh
+check "the CRD version check" "build" .github/scripts/crd-versions.sh
+check "the CRD version check test" "" .github/scripts/crd-versions_test.sh
+check "the versions workflow" "" .github/workflows/versions.yml
+check "the versions script and its recorded answers" "build" hack/versions.py hack/versions_test.py hack/testdata/versions/toolhive_advisories.json
 check "quickstart script" "build quickstart" test/quickstart.sh
 check "cli-local script" "build cli_kind" test/cli-local.sh
 check "workload-accounts script" "build cli_kind" test/workload-accounts.sh

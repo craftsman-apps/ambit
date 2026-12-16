@@ -92,6 +92,8 @@ jobs:
         run: .github/scripts/release-skip_test.sh
       - name: The release check looks at the image by digest, and fails without one
         run: .github/scripts/check-image_test.sh
+      - name: The CRD version check refuses a missing or extra CRD file and a Makefile/Chart.yaml mismatch
+        run: .github/scripts/crd-versions_test.sh
       - name: No workflow uses an npm token (npm publishes through trusted publishing, #148)
         # The brackets keep this line from matching itself.
         run: |
@@ -177,6 +179,10 @@ jobs:
         run: go run ./cmd/presetcheck lockcheck --base "$(.github/scripts/preset-base.sh)"
       - name: Generated CRDs and deepcopy code are up to date
         run: make generate && git diff --exit-code -- api charts/ambit-crds internal/validate/crds
+      - name: CRD files match the versions in Chart.yaml and the Makefile
+        run: .github/scripts/crd-versions.sh
+      - name: Versions script tests (recorded API answers, no network)
+        run: python3 hack/versions_test.py
       - name: Helm lint and deterministic render
         run: |
           make lint DEPS=

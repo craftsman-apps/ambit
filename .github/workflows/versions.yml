@@ -1,0 +1,45 @@
+name: versions
+# Daily check of every pinned upstream part: newest release on the pinned line,
+# newest release overall, and the security fixes since the pin with their day 0.
+# It keeps one tracking issue up to date (the table is the issue body). It never
+# records whether a fix applies to Ambit: that is the maintainers' review.
+on:
+  schedule: [{ cron: "43 5 * * *" }]
+  workflow_dispatch: {}
+permissions: {}
+concurrency: { group: versions, cancel-in-progress: false }
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: read, issues: write }  # updates the one tracking issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      # The images that the agentgateway and toolhive-operator subcharts install
+      # are pinned in charts/ambit/charts/<chart>-<version>.tgz.
+      - name: Chart dependencies
+        run: helm dependency build charts/ambit
+      - name: Versions table and upstream security fixes
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: python3 hack/versions.py --json "$RUNNER_TEMP/versions.json" --markdown "$RUNNER_TEMP/versions.md"
+      - name: Keep one versions tracking issue up to date
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          python3 - <<'EOF'
+          import json, os, subprocess
+          title = "Versions table and upstream security fixes"
+          body = os.environ["RUNNER_TEMP"] + "/versions.md"
+          found = subprocess.run(
+              ["gh", "issue", "list", "--state", "all", "--limit", "100",
+               "--search", f'in:title "{title}"', "--json", "number,title,state"],
+              capture_output=True, text=True, check=True).stdout
+          issues = [i for i in json.loads(found or "[]") if i["title"] == title]
+          if issues:
+              number = str(issues[0]["number"])
+              subprocess.run(["gh", "issue", "edit", number, "--body-file", body], check=True)
+              if issues[0]["state"] == "CLOSED":
+                  subprocess.run(["gh", "issue", "reopen", number], check=True)
+          else:
+              subprocess.run(["gh", "issue", "create", "--title", title, "--body-file", body], check=True)
+          EOF

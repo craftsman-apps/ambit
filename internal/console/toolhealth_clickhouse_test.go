@@ -362,7 +362,7 @@ func TestCardsCountPeopleByOneRule(t *testing.T) {
 	insertLog(t, a, at.Add(2*time.Second), gwMCP("crm", "t-erased", "tools/call", "", "502", rec{"error": "upstream failed", "ambit.agent": "grok-bot", "jwt.sub": "sub-gone"}))
 	insertLog(t, a, at.Add(3*time.Second), gwMCP("crm", "t-erased", "tools/call", "", "403", rec{"ambit.refusal": "no-rule", "ambit.agent": "grok-bot", "jwt.sub": "sub-gone"}))
 	cs := ClickHouseCaptureStore{DB: a.DB}
-	goneSubjects, err := cs.FindErasedSubjects(ctx, "gone@example.com")
+	goneSubjects, err := cs.FindErasedIdentity(ctx, "gone@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}

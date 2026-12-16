@@ -605,6 +605,47 @@ func TestStepsSubjectFillCost(t *testing.T) {
 	t.Logf("RESULT person subject fill: %d rows (%d with a subject, %d with an issuer) in %v: %v for 1 million rows; 30 days of 1 million calls: %v", total, filled, withIssuer, took.Round(time.Second), perMillion.Round(time.Second), (30 * perMillion).Round(time.Second))
 }
 
+// TestStepsEraseCost measures FindErasedIdentity and EraseSteps for one person on the database that
+// TestSessionsQueryCost seeded (AMBIT_STEPS_BENCH_SEEDED=1). It takes the person with the most calls in the seed.
+func TestStepsEraseCost(t *testing.T) {
+	if os.Getenv("AMBIT_SAVINGS_BENCH") != "1" || os.Getenv("AMBIT_STEPS_BENCH_SEEDED") != "1" {
+		t.Skip("AMBIT_SAVINGS_BENCH and AMBIT_STEPS_BENCH_SEEDED are not 1")
+	}
+	ctx := context.Background()
+	a := OpenAudit(ClickHouse{Addr: os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR"), User: os.Getenv("AMBIT_TEST_CLICKHOUSE_USER"), Password: os.Getenv("AMBIT_TEST_CLICKHOUSE_PASSWORD"), Database: "steps_bench"})
+	t.Cleanup(func() { a.DB.Close() })
+	var rows, total uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	var email string
+	if err := a.DB.QueryRowContext(ctx, "SELECT email FROM "+stepsTable+" WHERE email != '' GROUP BY email ORDER BY count() DESC LIMIT 1").Scan(&email); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE email = ?", email).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	store := ClickHouseCaptureStore{DB: a.DB}
+	start := time.Now()
+	id, err := store.FindErasedIdentity(ctx, email)
+	found := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	deleted, err := store.EraseSteps(ctx, email, id)
+	erased := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != rows {
+		t.Fatalf("EraseSteps deleted %d rows, want %d", deleted, rows)
+	}
+	totalTime := found + erased
+	perMillion := time.Duration(float64(totalTime) / float64(max(total, 1)) * 1e6)
+	t.Logf("RESULT erase: %d rows of %q out of %d in %v (lookup %v, delete %v): %v for 1 million calls; 365 days of 1 million calls: %v", deleted, email, total, totalTime.Round(time.Millisecond), found.Round(time.Millisecond), erased.Round(time.Millisecond), perMillion.Round(time.Millisecond), (365 * perMillion).Round(time.Second))
+}
+
 // TestMostRefusedQueryCost measures the Most refused card (package P4) on the database that TestSessionsQueryCost seeded
 // (AMBIT_STEPS_BENCH_SEEDED=1): its two queries for 7 and 30 days, three runs each (the first is cold), with the memory and the rows
 // read of each query from system.query_log. The card runs on every load of the Sessions page, next to the list. It cuts all the

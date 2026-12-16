@@ -107,10 +107,10 @@ func TestCaptureEraseOnClickHouse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if subjects, err := s.FindErasedSubjects(ctx, "alice@corp.example"); err != nil || len(subjects) != 0 {
+	if subjects, err := s.FindErasedIdentity(ctx, "alice@corp.example"); err != nil || len(subjects.Subjects) != 0 {
 		t.Fatalf("subjects without a Sessions table: %v %v", subjects, err)
 	}
-	if n, err := s.EraseSteps(ctx, "alice@corp.example", nil); err != nil || n != 0 { // no Sessions table yet
+	if n, err := s.EraseSteps(ctx, "alice@corp.example", ErasedIdentity{}); err != nil || n != 0 { // no Sessions table yet
 		t.Fatalf("%d %v", n, err)
 	}
 	before, after, err := s.EraseSubject(ctx, alice)
@@ -165,7 +165,7 @@ func TestCaptureEraseOnClickHouse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	subjects, err := s.FindErasedSubjects(ctx, "alice@corp.example")
+	subjects, err := s.FindErasedIdentity(ctx, "alice@corp.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestCaptureEraseStepsDeletesBySubject(t *testing.T) {
 		}
 	}
 	s := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := s.FindErasedSubjects(ctx, "alice@corp.example")
+	subjects, err := s.FindErasedIdentity(ctx, "alice@corp.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestCaptureEraseStepsDeletesBySubject(t *testing.T) {
 	if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+stepsTable+" (ts, email, actor, call_id) VALUES (?, 'alice@corp.example', 'alice@corp.example', 'c')", ts); err != nil {
 		t.Fatal(err)
 	}
-	oldSubjects, err := s.FindErasedSubjects(ctx, "alice@corp.example")
+	oldSubjects, err := s.FindErasedIdentity(ctx, "alice@corp.example")
 	if err != nil {
 		t.Fatal(err)
 	}

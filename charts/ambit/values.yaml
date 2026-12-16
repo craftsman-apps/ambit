@@ -415,7 +415,10 @@ evidence:
     # database once (the collector creates otel_logs with the retention above), then INSERT and SELECT. For the
     # Savings page the console also creates three summary tables and three materialized views in the same database
     # (names ambit_llm_daily_v1, ambit_compress_daily_v1, ambit_classifier_daily_v1 and their _mv views): the user needs CREATE TABLE,
-    # CREATE VIEW, ALTER MODIFY TTL, INSERT, DROP TABLE (temporary subject-fill and erasure maps) and SELECT on that database, and SELECT on system.tables.
+    # CREATE VIEW, ALTER MODIFY TTL, ALTER DELETE, ALTER UPDATE, INSERT and SELECT on that database, and SELECT on system.tables
+    # (and system.columns, system.processes and system.mutations, as docs/install.md lists). KILL MUTATION is needed for the retention cleanup
+    # (it follows ALTER DELETE). There are no temporary map tables any more, so DROP TABLE is not needed for the subject fill or the Sessions
+    # erasure (only for removing the console's own old tables).
     external:
       host: ""
       tls: true

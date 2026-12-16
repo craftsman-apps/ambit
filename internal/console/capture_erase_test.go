@@ -21,6 +21,7 @@ type eraseStore struct {
 	steps                                           map[string]uint64
 	stepsSubjects                                   map[string][]ErasedSubject
 	tombstonePairs, tombstoneSubjects, tombstoneAny []string
+	tombstoneSaltFingerprint                        string
 	failTombstones                                  error
 	order                                           []string // what happened, in order
 	never                                           bool     // capture was never turned on: no audit table
@@ -86,21 +87,22 @@ func (e *eraseStore) EraseLate(_ context.Context, hashes []string) ([]LateErasur
 	}
 	return out, nil
 }
-func (e *eraseStore) FindErasedSubjects(_ context.Context, email string) ([]ErasedSubject, error) {
+func (e *eraseStore) FindErasedIdentity(_ context.Context, email string) (ErasedIdentity, error) {
 	e.order = append(e.order, "subjects")
-	return e.stepsSubjects[email], nil
+	return ErasedIdentity{Subjects: e.stepsSubjects[email]}, nil
 }
-func (e *eraseStore) EraseSteps(_ context.Context, email string, subjects []ErasedSubject) (uint64, error) {
+func (e *eraseStore) EraseSteps(_ context.Context, email string, identity ErasedIdentity) (uint64, error) {
 	e.order = append(e.order, "steps")
 	n := e.steps[email]
 	delete(e.steps, email)
 	return n, nil
 }
-func (e *eraseStore) AddSubjectTombstones(_ context.Context, pairHashes, subjectHashes, anyHashes []string) error {
+func (e *eraseStore) AddSubjectTombstones(_ context.Context, saltFingerprint string, pairHashes, subjectHashes, anyHashes []string) error {
 	e.order = append(e.order, "tombstones")
 	if e.failTombstones != nil {
 		return e.failTombstones
 	}
+	e.tombstoneSaltFingerprint = saltFingerprint
 	e.tombstonePairs = append(e.tombstonePairs, pairHashes...)
 	e.tombstoneSubjects = append(e.tombstoneSubjects, subjectHashes...)
 	e.tombstoneAny = append(e.tombstoneAny, anyHashes...)
@@ -567,8 +569,8 @@ func TestEraseWritesTombstonesBeforeStepsDelete(t *testing.T) {
 	if got, want := strings.Join(st.order, ","), "proof:erase-started,rows,subjects,tombstones,steps,proof:erased"; got != want {
 		t.Fatalf("order: %s, want %s", got, want)
 	}
-	if len(st.tombstonePairs) != 1 || len(st.tombstoneSubjects) != 2 || len(st.tombstoneAny) != 1 {
-		t.Errorf("tombstones: pairs %v subjects %v any %v", st.tombstonePairs, st.tombstoneSubjects, st.tombstoneAny)
+	if len(st.tombstonePairs) != 1 || len(st.tombstoneSubjects) != 2 || len(st.tombstoneAny) != 1 || len(st.tombstoneSaltFingerprint) != 16 {
+		t.Errorf("tombstones: pairs %v subjects %v any %v fingerprint %q", st.tombstonePairs, st.tombstoneSubjects, st.tombstoneAny, st.tombstoneSaltFingerprint)
 	}
 }
 
@@ -602,7 +604,7 @@ func TestEraseStatementsAreIssuerAwareAndLowerCase(t *testing.T) {
 	joined := strings.Join(stmts, "\n")
 	for _, want := range []string{
 		"lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8('alice@example.com')",
-		"(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = 'sub-a' AND LogAttributes['ambit.token_issuer'] = 'https://issuer-a.example')",
+		"(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = 'sub-a' AND (LogAttributes['ambit.token_issuer'] = 'https://issuer-a.example' OR LogAttributes['ambit.token_issuer'] = ''))",
 		"(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = 'shared')",
 		"lowerUTF8(email) = lowerUTF8('alice@example.com')",
 		"OR (email = '' AND subject IN ('shared', 'sub-a'))",

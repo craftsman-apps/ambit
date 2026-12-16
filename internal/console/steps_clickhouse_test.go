@@ -1,10 +1,12 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -1445,7 +1448,7 @@ func TestStepsTombstonesNeedStateTable(t *testing.T) {
 	if _, err := a.DB.ExecContext(ctx, "DROP TABLE "+stepsState+" SYNC"); err != nil {
 		t.Fatal(err)
 	}
-	err := ClickHouseCaptureStore{DB: a.DB}.AddSubjectTombstones(ctx, []string{"0123456789abcdef0123456789abcdef"}, nil, nil)
+	err := ClickHouseCaptureStore{DB: a.DB}.AddSubjectTombstones(ctx, "0123456789abcdef", []string{"0123456789abcdef0123456789abcdef"}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), stepsState) || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("AddSubjectTombstones without the state table: %v", err)
 	}
@@ -1479,7 +1482,7 @@ func TestStepsFindErasedSubjectsWithoutSessionsTable(t *testing.T) {
 	}
 	at := stepsClock(ctx, a.DB).UTC().Add(-2 * time.Hour)
 	const sub, issuer = "sub-raw-only", "https://issuer-raw-only.example"
-	insertLog(t, a, at, gwMCP("crm", "raw-only", "tools/call", "Alice@Example.com", "200", rec{"ambit.agent": "grok-bot", "jwt.sub": sub, "ambit.token_issuer": issuer}))
+	insertLog(t, a, at, gwMCP("crm", "raw-only", "tools/call", "alice@example.com", "200", rec{"ambit.agent": "grok-bot", "jwt.sub": sub, "ambit.token_issuer": issuer}))
 	res, err := (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", "Alice@Example.com", "Case 9")
 	if err != nil || res.SessionRows != 0 {
 		t.Fatalf("Erase without a Sessions table: %+v (%v)", res, err)
@@ -1526,7 +1529,7 @@ func TestStepsEraseLegacySubjectOnlyAgentRow(t *testing.T) {
 		t.Fatalf("before the erasure: %d old rows with a subject (%v), want 0", withSubject, err)
 	}
 	store := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := store.FindErasedSubjects(ctx, "gone@example.com")
+	subjects, err := store.FindErasedIdentity(ctx, "gone@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1558,7 +1561,7 @@ func TestStepsEraseSubjectMatchOnlyWithoutEmail(t *testing.T) {
 	mcpStep(t, a, at.Add(2*time.Second), "bob@example.com", "crm", "bob-email", rec{"jwt.sub": "shared", "ambit.token_issuer": issuerA})
 	mcpStep(t, a, at.Add(3*time.Second), "", "crm", "other-sub", rec{"ambit.agent": "agent-b", "jwt.sub": "shared", "ambit.token_issuer": issuerB})
 	store := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	subjects, err := store.FindErasedIdentity(ctx, "alice@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1583,7 +1586,7 @@ func TestStepsEraseRowWithoutIssuerMatched(t *testing.T) {
 	mcpStep(t, a, at.Add(time.Second), "", "crm", "no-issuer", rec{"ambit.agent": "agent-a", "jwt.sub": "shared"})
 	mcpStep(t, a, at.Add(2*time.Second), "", "crm", "other-issuer", rec{"ambit.agent": "agent-b", "jwt.sub": "shared", "ambit.token_issuer": issuerB})
 	store := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	subjects, err := store.FindErasedIdentity(ctx, "alice@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1611,7 +1614,7 @@ func TestStepsErasePersonActorIssuer(t *testing.T) {
 		}
 	}
 	store := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	subjects, err := store.FindErasedIdentity(ctx, "alice@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1637,11 +1640,11 @@ func TestStepsEraseLegacyRawKeyIssuer(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	subjects, err := store.FindErasedIdentity(ctx, "alice@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(subjects) != 1 || subjects[0] != (ErasedSubject{Subject: "shared", Issuer: issuerA}) {
+	if len(subjects.Subjects) != 1 || subjects.Subjects[0] != (ErasedSubject{Subject: "shared", Issuer: issuerA}) {
 		t.Fatalf("subjects from otel_logs: %+v", subjects)
 	}
 	if n, err := store.EraseSteps(ctx, "alice@example.com", subjects); err != nil || n != 0 {
@@ -1675,12 +1678,12 @@ func TestStepsEraseAmbiguousRawKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	subjects, err := store.FindErasedIdentity(ctx, "alice@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(subjects) != 3 {
-		t.Fatalf("subjects: %+v", subjects)
+	if len(subjects.Subjects) != 3 {
+		t.Fatalf("subjects: %+v", subjects.Subjects)
 	}
 	n, err := store.EraseSteps(ctx, "alice@example.com", subjects)
 	if err != nil || n != 1 {
@@ -1695,6 +1698,35 @@ func TestStepsEraseAmbiguousRawKey(t *testing.T) {
 	}
 }
 
+// A raw-call key shared by two different people (the same eight identifying columns) is ambiguous for both: the legacy
+// row of the erased person stays even though its key matches one of the person's raw calls.
+func TestStepsEraseAmbiguousKeyTwoPeople(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	at := stepsT0
+	mcpStep(t, a, at, "alice@example.com", "crm", "same-key", rec{"ambit.agent": "old-agent", "jwt.sub": "sub-a", "ambit.token_issuer": "iss-a"})
+	mcpStep(t, a, at, "bob@example.com", "crm", "same-key", rec{"ambit.agent": "old-agent", "jwt.sub": "sub-b", "ambit.token_issuer": "iss-b"})
+	// Alice's Sessions row is a legacy row (no email, no subject) with that key; bob's row stays as it is.
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE email = '', subject = '', issuer = '' WHERE email = 'alice@example.com' SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	store := ClickHouseCaptureStore{DB: a.DB}
+	id, err := store.FindErasedIdentity(ctx, "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(id.LegacyKeys) != 0 {
+		t.Errorf("legacy keys: %+v, want none (the key maps to two raw calls of two people)", id.LegacyKeys)
+	}
+	if n, err := store.EraseSteps(ctx, "alice@example.com", id); err != nil || n != 0 {
+		t.Fatalf("EraseSteps: %d rows (%v), want 0", n, err)
+	}
+	var legacy uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE tool = 'same-key' AND email = '' AND subject = ''").Scan(&legacy); err != nil || legacy != 1 {
+		t.Errorf("legacy row left: %d (%v), want 1", legacy, err)
+	}
+}
+
 // EraseSteps lower-cases the email with Go strings.ToLower and compares with lowerUTF8: Élise@example.com is found.
 func TestStepsEraseUnicodeEmail(t *testing.T) {
 	a := stepsDB(t)
@@ -1704,12 +1736,12 @@ func TestStepsEraseUnicodeEmail(t *testing.T) {
 	mcpStep(t, a, at, email, "crm", "elise-email", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-elise", "ambit.token_issuer": "iss-elise"})
 	mcpStep(t, a, at.Add(time.Second), "", "crm", "elise-sub", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-elise", "ambit.token_issuer": "iss-elise"})
 	s := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := s.FindErasedSubjects(ctx, email)
+	subjects, err := s.FindErasedIdentity(ctx, email)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(subjects) != 1 || subjects[0].Subject != "sub-elise" || subjects[0].Issuer != "iss-elise" {
-		t.Errorf("subjects: %+v", subjects)
+	if len(subjects.Subjects) != 1 || subjects.Subjects[0].Subject != "sub-elise" || subjects.Subjects[0].Issuer != "iss-elise" {
+		t.Errorf("subjects: %+v", subjects.Subjects)
 	}
 	n, err := s.EraseSteps(ctx, email, subjects)
 	if err != nil || n != 2 {
@@ -1735,7 +1767,7 @@ func TestStepsEraseSubjectOnlyPersonActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	subjects, err := store.FindErasedIdentity(ctx, "alice@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1758,7 +1790,7 @@ func TestStepsEraseEmptyIssuerMatchesAnyIssuer(t *testing.T) {
 	mcpStep(t, a, at.Add(time.Second), "", "crm", "other-sub", rec{"ambit.agent": "agent-b", "jwt.sub": "shared", "ambit.token_issuer": "https://issuer-b.example"})
 	mcpStep(t, a, at.Add(2*time.Second), "bob@example.com", "crm", "bob-email", rec{"ambit.agent": "grok-bot", "jwt.sub": "shared", "ambit.token_issuer": "https://issuer-b.example"})
 	store := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
+	subjects, err := store.FindErasedIdentity(ctx, "alice@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1772,37 +1804,77 @@ func TestStepsEraseEmptyIssuerMatchesAnyIssuer(t *testing.T) {
 	}
 }
 
-// More than 100 subjects and issuers are deleted in bounded batches (at most 100 values per statement) and all the
-// person's rows go.
+// More than 100 subjects and issuers are deleted in bounded batches (at most 100 values per statement). All tombstones
+// and their salt fingerprint are written before the first DELETE, each row is counted once, a failure before the second
+// pair batch returns an error, and asking again finishes the remaining rows.
 func TestStepsEraseManySubjectsInBatches(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
+	keys, _ := newKeys()
+	if err := keys.Provision(ctx, "cw-a"); err != nil {
+		t.Fatal(err)
+	}
+	a.CaptureKeys = keys
+	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
+		t.Fatal(err)
+	}
 	at := stepsT0
 	const n = 150
 	for i := 0; i < n; i++ {
+		sub := fmt.Sprintf("sub-%03d", i)
+		iss := fmt.Sprintf("https://issuer-%03d.example", i)
 		mcpStep(t, a, at.Add(time.Duration(i)*time.Second), "alice@example.com", "crm", fmt.Sprintf("batch-%03d", i),
-			rec{"jwt.sub": fmt.Sprintf("sub-%03d", i), "ambit.token_issuer": fmt.Sprintf("https://issuer-%03d.example", i)})
+			rec{"jwt.sub": sub, "ambit.token_issuer": iss})
+		// A no-email, subject-only row of the same person: the subject batches delete these (not the email branch).
+		q := "INSERT INTO " + stepsTable + " (ts, actor, actor_kind, email, subject, issuer, kind, outcome, tool) VALUES (?, 'agent-x', 'agent', '', ?, ?, 'mcp', 'ok', ?)"
+		if _, err := a.DB.ExecContext(ctx, q, at.Add(time.Duration(i)*time.Second), sub, iss, fmt.Sprintf("noemail-%03d", i)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	store := ClickHouseCaptureStore{DB: a.DB}
-	subjects, err := store.FindErasedSubjects(ctx, "alice@example.com")
-	if err != nil {
-		t.Fatal(err)
+	var calls int
+	var tombstonesAtFirst uint64
+	eraseStepsBeforeDelete = func(where string) error {
+		calls++
+		if calls == 1 {
+			if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsState+" WHERE startsWith(key, '"+stateTombstonePair+"') OR startsWith(key, '"+stateTombstoneSubject+"') OR startsWith(key, '"+stateTombstoneAny+"')").Scan(&tombstonesAtFirst); err != nil {
+				return err
+			}
+		}
+		if calls == 3 {
+			return errors.New("stop before the second pair batch")
+		}
+		return nil
 	}
-	if len(subjects) != n {
-		t.Fatalf("%d subjects found, want %d", len(subjects), n)
+	t.Cleanup(func() { eraseStepsBeforeDelete = nil })
+	e := &CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}
+	if _, err := e.Erase(ctx, "admin@example.com", "alice@example.com", "Case 1"); err == nil || !strings.Contains(err.Error(), "stop before the second pair batch") {
+		t.Fatalf("first Erase: %v, want the batch stop", err)
 	}
-	deleted, err := store.EraseSteps(ctx, "alice@example.com", subjects)
-	if err != nil || deleted != n {
-		t.Fatalf("EraseSteps: %d rows (%v), want %d", deleted, err, n)
+	if tombstonesAtFirst < 300 {
+		t.Errorf("tombstones in the state table before the first DELETE: %d, want 300 (150 pairs and 150 subjects)", tombstonesAtFirst)
+	}
+	var fp uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsState+" WHERE key = '"+stateTombstoneSalt+"'").Scan(&fp); err != nil || fp != 1 {
+		t.Errorf("salt fingerprint rows before/after the failed erasure: %d (%v), want 1", fp, err)
 	}
 	var left uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&left); err != nil || left != 50 {
+		t.Fatalf("after the failed pair batch: %d rows left (%v), want 50", left, err)
+	}
+	eraseStepsBeforeDelete = nil
+	res, err := e.Erase(ctx, "admin@example.com", "alice@example.com", "Case 1")
+	if err != nil || res.SessionRows != 50 {
+		t.Fatalf("retry Erase: %+v (%v), want 50 Session rows (the remaining pair batch)", res, err)
+	}
 	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&left); err != nil || left != 0 {
-		t.Errorf("%d rows left (%v), want 0", left, err)
+		t.Errorf("%d rows left after the retry (%v), want 0", left, err)
 	}
 }
 
-// The salt, erased subjects, issuers and email do not land in system.query_log (the statements that carry them run with
-// log_queries = 0); the salted hashes are in the state table only, and no Join map or temporary table is used.
+// The SELECT lookups of an erasure and the fill run with log_queries = 0 (no Select row with the email, subjects, issuers
+// or salted hashes); the deterministic DELETEs keep ClickHouse's normal logging, so the email and token subjects are in
+// system.query_log, system.mutations and system.text_log (when present), as docs/offboarding.md says. No Join map or
+// temporary table is used.
 func TestStepsSubjectFillNoSensitiveInQueryLog(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
@@ -1826,6 +1898,8 @@ func TestStepsSubjectFillNoSensitiveInQueryLog(t *testing.T) {
 	mcpStep(t, a, at, secretEmail, "crm", "erase-email", rec{"ambit.agent": "grok-bot", "jwt.sub": secretSub, "ambit.token_issuer": secretIssuer})
 	mcpStep(t, a, at.Add(time.Second), "legacy@example.com", "crm", "legacy", rec{"jwt.sub": "legacy-sub", "ambit.token_issuer": "legacy-iss"})
 	clearStepsSubjects(t, a)
+	// A subject-only row of the same person: the pair DELETE carries its subject and issuer.
+	mcpStep(t, a, at.Add(2*time.Second), "", "crm", "erase-sub", rec{"ambit.agent": "grok-bot", "jwt.sub": secretSub, "ambit.token_issuer": secretIssuer})
 	start := stepsClock(ctx, a.DB).UTC().Add(-time.Second)
 	if _, err := (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", secretEmail, "Case 1"); err != nil {
 		t.Fatal(err)
@@ -1837,17 +1911,38 @@ func TestStepsSubjectFillNoSensitiveInQueryLog(t *testing.T) {
 		t.Skipf("system.query_log is not readable by this user: %v", err)
 	}
 	saltHex := hex.EncodeToString(salt)
-	needles := []string{
+	selectNeedles := []string{
 		saltHex, base64.StdEncoding.EncodeToString(salt), secretSub, secretIssuer, secretEmail,
 		subjectTombstonePairHash(salt, secretSub, secretIssuer), subjectTombstoneHash(salt, secretSub),
 	}
 	var n uint64
-	for _, needle := range needles {
-		if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.query_log WHERE event_time >= toDateTime(?) AND query NOT LIKE '%system.query_log%' AND query NOT LIKE '%SYSTEM FLUSH LOGS%' AND position(query, ?) > 0`, start.Truncate(time.Second), needle).Scan(&n); err != nil {
+	for _, needle := range selectNeedles {
+		if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.query_log WHERE event_time >= toDateTime(?) AND type = 'QueryFinish' AND query_kind = 'Select' AND query NOT LIKE '%system.query_log%' AND query NOT LIKE '%SYSTEM FLUSH LOGS%' AND position(query, ?) > 0`, start.Truncate(time.Second), needle).Scan(&n); err != nil {
 			t.Skipf("system.query_log is not readable: %v", err)
 		}
 		if n != 0 {
-			t.Errorf("%d query_log rows contain %q", n, needle)
+			t.Errorf("%d Select query_log rows contain %q (log_queries = 0 was lost on a lookup)", n, needle)
+		}
+	}
+	for _, needle := range []string{secretEmail, secretSub} {
+		if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.query_log WHERE event_time >= toDateTime(?) AND query_kind != 'Select' AND query NOT LIKE '%system.query_log%' AND query NOT LIKE '%SYSTEM FLUSH LOGS%' AND position(query, ?) > 0`, start.Truncate(time.Second), needle).Scan(&n); err != nil {
+			t.Skipf("system.query_log is not readable: %v", err)
+		}
+		if n == 0 {
+			t.Errorf("system.query_log has no DELETE row containing %q (documented in docs/offboarding.md)", needle)
+		}
+		if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = ? AND create_time >= toDateTime(?) AND position(command, ?) > 0`, stepsTable, start.Truncate(time.Second), needle).Scan(&n); err != nil {
+			t.Logf("system.mutations is not readable: %v", err)
+		} else if n == 0 {
+			t.Errorf("system.mutations has no mutation containing %q (documented in docs/offboarding.md)", needle)
+		}
+	}
+	var hasTextLog uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM system.tables WHERE database = 'system' AND name = 'text_log'").Scan(&hasTextLog); err == nil && hasTextLog > 0 {
+		if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.text_log WHERE event_time >= toDateTime(?) AND position(message, ?) > 0`, start.Truncate(time.Second), secretSub).Scan(&n); err != nil {
+			t.Logf("system.text_log is not readable: %v", err)
+		} else if n == 0 {
+			t.Errorf("system.text_log has no row containing the test subject %q", secretSub)
 		}
 	}
 	for _, banned := range []string{"joinGet", "CREATE TEMPORARY TABLE"} {
@@ -1857,6 +1952,53 @@ func TestStepsSubjectFillNoSensitiveInQueryLog(t *testing.T) {
 		if n != 0 {
 			t.Errorf("%d query_log rows contain %q", n, banned)
 		}
+	}
+}
+
+// The salt fingerprint is stored with the first tombstone. If the capture ConfigMap is lost and a new salt is made, the
+// fill and the creation copy stop with an error that says the salt changed, and a new erasure with the new salt does too.
+func TestStepsTombstonesSaltChanged(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	keys, kube := newKeys()
+	if err := keys.Provision(ctx, "cw-a"); err != nil {
+		t.Fatal(err)
+	}
+	a.CaptureKeys = keys
+	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
+		t.Fatal(err)
+	}
+	at := stepsT0
+	mcpStep(t, a, at, "alice@example.com", "crm", "alice-email", rec{"jwt.sub": "sub-a", "ambit.token_issuer": "https://issuer-a.example"})
+	if _, err := (&CaptureErase{Keys: keys, Store: ClickHouseCaptureStore{DB: a.DB}}).Erase(ctx, "admin@example.com", "alice@example.com", "Case 1"); err != nil {
+		t.Fatal(err)
+	}
+	oldSalt, err := keys.Salt(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fp string
+	if err := a.DB.QueryRowContext(ctx, "SELECT argMax(value, at) FROM "+stepsState+" WHERE key = '"+stateTombstoneSalt+"'").Scan(&fp); err != nil || fp != captureSaltFingerprint(oldSalt) {
+		t.Fatalf("stored salt fingerprint %q (%v), want %q", fp, err, captureSaltFingerprint(oldSalt))
+	}
+	// The ConfigMap is lost and a new salt is made.
+	cm, err := kube.CoreV1().ConfigMaps(testNS).Get(ctx, "ambit-capture-pubkeys", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSalt := bytes.Repeat([]byte{7}, 32)
+	cm.Data["salt"] = base64.StdEncoding.EncodeToString(newSalt)
+	if _, err := kube.CoreV1().ConfigMaps(testNS).Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BackfillStepSubjects(ctx); err == nil || !strings.Contains(err.Error(), "salt changed") {
+		t.Fatalf("BackfillStepSubjects with a changed salt: %v", err)
+	}
+	if err := a.BackfillSteps(ctx, 365); err == nil || !strings.Contains(err.Error(), "salt changed") {
+		t.Fatalf("BackfillSteps with a changed salt: %v", err)
+	}
+	if err := (ClickHouseCaptureStore{DB: a.DB}).AddSubjectTombstones(ctx, captureSaltFingerprint(newSalt), []string{"0123456789abcdef0123456789abcdef"}, nil, nil); err == nil || !strings.Contains(err.Error(), "salt changed") {
+		t.Fatalf("AddSubjectTombstones with a changed salt: %v", err)
 	}
 }
 
@@ -1901,6 +2043,7 @@ func TestStepsBackfillCopyErasedDuringResume(t *testing.T) {
 	if err := stepsStatePut(ctx, a.DB, stateDay, cutDay.AddDate(0, 0, -2).Format("2006-01-02")+"|"+csText+"|2"); err != nil {
 		t.Fatal(err)
 	}
+	start := stepsClock(ctx, a.DB).UTC().Add(-time.Second)
 	done := make(chan error, 1)
 	go func() { done <- a.BackfillSteps(ctx, 2) }()
 	time.Sleep(100 * time.Millisecond)
@@ -1916,5 +2059,25 @@ func TestStepsBackfillCopyErasedDuringResume(t *testing.T) {
 	}
 	if gone != 0 || bob != 1 {
 		t.Errorf("after the resumed copy and the erasure: %d rows of the erased person, %d rows of bob; want 0 and 1", gone, bob)
+	}
+	// The email rows erased by the copy are deleted with a parameter array of email values; the salt is not in that SQL.
+	if _, err := a.DB.ExecContext(ctx, "SYSTEM FLUSH LOGS"); err == nil {
+		salt, err := keys.Salt(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saltHex := hex.EncodeToString(salt)
+		var withEmail, withSalt uint64
+		q := `SELECT count() FROM system.query_log WHERE event_time >= toDateTime(?) AND query_kind = 'Alter' AND query NOT LIKE '%system.query_log%' AND position(query, 'alice@example.com') > 0`
+		if err := a.DB.QueryRowContext(ctx, q, start.Truncate(time.Second)).Scan(&withEmail); err != nil {
+			t.Logf("system.query_log is not readable: %v", err)
+		} else if withEmail == 0 {
+			t.Errorf("no query_log row deletes the erased email value")
+		}
+		if err := a.DB.QueryRowContext(ctx, q+" AND (position(query, ?) > 0 OR position(query, ?) > 0)", start.Truncate(time.Second), saltHex, base64.StdEncoding.EncodeToString(salt)).Scan(&withSalt); err != nil {
+			t.Logf("system.query_log is not readable: %v", err)
+		} else if withSalt != 0 {
+			t.Errorf("%d query_log rows deleting the erased email contain the salt", withSalt)
+		}
 	}
 }

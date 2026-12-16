@@ -15,6 +15,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/craftsman-apps/ambit/internal/auditsql"
+	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -277,6 +278,7 @@ const (
 	stateTombstonePair    = "subject_tombstone_pair:"    // salted hash of a (subject, issuer) pair of an erased call with an issuer
 	stateTombstoneSubject = "subject_tombstone_subject:" // salted hash of every subject of an erased call
 	stateTombstoneAny     = "subject_tombstone_any:"     // salted hash of a subject whose erased call had an empty issuer (any issuer)
+	stateTombstoneSalt    = "subject_tombstone_salt"     // fingerprint (first 8 bytes of SHA-256, hex) of the salt of the tombstones
 )
 
 // StepsHistory says from when ambit_steps_v1 has calls and whether the backfill is still running. ok is false when the table
@@ -317,6 +319,9 @@ func (a *Audit) BackfillSteps(ctx context.Context, retentionDays int) error {
 	} else if done == cs {
 		mStepsPending.Set(0)
 		return nil
+	}
+	if err := a.checkTombstoneSaltNow(ctx); err != nil {
+		return err
 	}
 	n := min(stepsBackfillDays, retentionDays)
 	cutDay := cut.Truncate(24 * time.Hour)
@@ -389,8 +394,50 @@ const stepsKeyCols = `ts, actor, kind, server, tool, model, call_id, span_id`
 const (
 	tombstonePairHashSQL    = `lower(substring(hex(SHA256(concat(unhex({salt:String}), unhex('00'), subject, unhex('00'), issuer))), 1, 32))`
 	tombstoneSubjectHashSQL = `lower(substring(hex(SHA256(concat(unhex({salt:String}), unhex('00'), subject))), 1, 32))`
-	emailMarkHashSQL        = `lower(substring(hex(SHA256(concat(unhex({salt:String}), unhex('00'), lowerUTF8(trimBoth(email))))), 1, 32))`
 )
+
+// captureSaltFingerprint is the fingerprint of the capture salt stored in the state table with the first tombstone: the
+// first 8 bytes of its SHA-256, in hex. If the ConfigMap of capture is lost and a new salt is made, the fill and the creation
+// copy see that the tombstones were made with another salt and stop with an error.
+func captureSaltFingerprint(salt []byte) string {
+	sum := sha256.Sum256(salt)
+	return hex.EncodeToString(sum[:8])
+}
+
+// checkTombstoneSalt compares the salt's fingerprint with the one stored with the tombstones. Call it only when tombstones exist.
+func checkTombstoneSalt(ctx context.Context, db queryer, salt []byte) error {
+	fp, err := stepsStateGet(ctx, db, stateTombstoneSalt)
+	if err != nil {
+		return err
+	}
+	want := captureSaltFingerprint(salt)
+	if fp == "" {
+		return fmt.Errorf("the capture salt changed or its fingerprint is missing: subject tombstones exist without a stored salt fingerprint")
+	}
+	if fp != want {
+		return fmt.Errorf("the capture salt changed: the subject tombstones were made with salt fingerprint %s, now %s", fp, want)
+	}
+	return nil
+}
+
+// checkTombstoneSaltNow checks the stored salt fingerprint when the state table holds any tombstone.
+func (a *Audit) checkTombstoneSaltNow(ctx context.Context) error {
+	pairs, subjects, anys, err := stepsTombstones(ctx, a.DB)
+	if err != nil {
+		return err
+	}
+	if len(pairs)+len(subjects)+len(anys) == 0 {
+		return nil
+	}
+	if a.CaptureKeys == nil {
+		return errors.New("subject tombstones exist but the capture keys are not set")
+	}
+	salt, err := a.CaptureKeys.Salt(ctx)
+	if err != nil {
+		return fmt.Errorf("read the capture salt for the subject tombstones: %w", err)
+	}
+	return checkTombstoneSalt(ctx, a.DB, salt)
+}
 
 // subjectTombstonePairHash and subjectTombstoneHash are the salted hashes stored in the state table for the subjects found
 // at an erasure (pairs, every subject, and subjects without a known issuer).
@@ -474,6 +521,9 @@ func (a *Audit) deleteTombstonedRows(ctx context.Context, extraWhere string) err
 	if err != nil {
 		return fmt.Errorf("read the capture salt for the subject tombstones: %w", err)
 	}
+	if err := checkTombstoneSalt(ctx, a.DB, salt); err != nil {
+		return err
+	}
 	saltHex := hex.EncodeToString(salt)
 	where := ""
 	if extraWhere != "" {
@@ -489,9 +539,8 @@ func (a *Audit) deleteTombstonedRows(ctx context.Context, extraWhere string) err
 	}
 	for _, cat := range cats {
 		for _, batch := range boundedChunks(cat.hashes, 100) {
-			qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}),
-				clickhouse.WithParameters(clickhouse.Parameters{"salt": saltHex, "t": arrayLiteral(batch)}))
-			q := "ALTER TABLE " + stepsTable + " DELETE WHERE " + where + cat.cond + " SETTINGS mutations_sync = 2, log_queries = 0"
+			qctx := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"salt": saltHex, "t": arrayLiteral(batch)}))
+			q := "ALTER TABLE " + stepsTable + " DELETE WHERE " + where + cat.cond + " SETTINGS mutations_sync = 2"
 			if _, err := a.DB.ExecContext(qctx, q); err != nil {
 				return err
 			}
@@ -500,11 +549,20 @@ func (a *Audit) deleteTombstonedRows(ctx context.Context, extraWhere string) err
 	return nil
 }
 
-// deleteErasedMarksInRange removes the rows of [lo, hi) whose email has an erased mark in capture (the salted hash of
-// lowerUTF8(trimBoth(email)) matches a mark), in batches of at most 100 marks per statement, with query logging off. It runs
-// after each day of the creation copy so a person erased while the copy runs does not stay from the copied day.
+// deleteErasedMarksInRange removes the rows of [lo, hi) whose email has an erased mark in capture. It reads the day's
+// distinct email values, hashes them in Go with the capture salt (lower-case and trimmed, like the erased mark), matches
+// them against the marks, and deletes the matched email values with a parameter array, in batches of at most 100 values per
+// statement; the salt is not in the SQL. It runs after each day of the creation copy so a person erased while the copy runs
+// does not stay from the copied day.
 func (a *Audit) deleteErasedMarksInRange(ctx context.Context, lo, hi string) error {
 	if a.CaptureKeys == nil {
+		return nil
+	}
+	marks, err := a.CaptureKeys.ErasedMarks(ctx)
+	if err != nil {
+		return err
+	}
+	if len(marks) == 0 {
 		return nil
 	}
 	salt, err := a.CaptureKeys.Salt(ctx)
@@ -514,18 +572,39 @@ func (a *Audit) deleteErasedMarksInRange(ctx context.Context, lo, hi string) err
 	if err != nil {
 		return fmt.Errorf("read the capture salt for the erased marks: %w", err)
 	}
-	marks, err := a.CaptureKeys.ErasedMarks(ctx)
+	markSet := make(map[string]bool, len(marks))
+	for _, m := range marks {
+		markSet[strings.ToLower(m)] = true
+	}
+	qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}))
+	rows, err := a.DB.QueryContext(qctx, "SELECT DISTINCT email FROM "+stepsTable+" WHERE ts >= "+lo+" AND ts < "+hi+" AND email != ''")
 	if err != nil {
 		return err
 	}
-	if len(marks) == 0 {
+	var matched []string
+	seen := map[string]bool{}
+	for rows.Next() {
+		var email string
+		if err := rows.Scan(&email); err != nil {
+			rows.Close()
+			return err
+		}
+		if markSet[capture.SubjectHash(salt, strings.ToLower(strings.TrimSpace(email)))] && !seen[email] {
+			seen[email] = true
+			matched = append(matched, email)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(matched) == 0 {
 		return nil
 	}
-	saltHex := hex.EncodeToString(salt)
-	for _, batch := range boundedChunks(marks, 100) {
-		qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}),
-			clickhouse.WithParameters(clickhouse.Parameters{"salt": saltHex, "m": arrayLiteral(batch)}))
-		q := "ALTER TABLE " + stepsTable + " DELETE WHERE ts >= " + lo + " AND ts < " + hi + " AND has({m:Array(String)}, " + emailMarkHashSQL + ") SETTINGS mutations_sync = 2, log_queries = 0"
+	sort.Strings(matched)
+	for _, batch := range boundedChunks(matched, 100) {
+		qctx := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"emails": arrayLiteral(batch)}))
+		q := "ALTER TABLE " + stepsTable + " DELETE WHERE ts >= " + lo + " AND ts < " + hi + " AND has({emails:Array(String)}, email) SETTINGS mutations_sync = 2"
 		if _, err := a.DB.ExecContext(qctx, q); err != nil {
 			return err
 		}

@@ -181,6 +181,10 @@ jobs:
         run: node --test scripts/npm/ scripts/homebrew/ scripts/scoop/ scripts/winget/
       - name: Chart image list (defaults and every component) resolves every image to a digest
         run: .github/scripts/chart-images_test.sh
+      - name: Release mode requires every image of the real chart to be pinned by digest
+        run: |
+          CHART_RELEASE=true CONSOLE_IMAGE="ghcr.io/craftsman-apps/ambit-console@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" \
+            .github/scripts/chart-images.sh >/dev/null
       - name: govulncheck (reachable findings fail; module-only findings are listed)
         run: |
           GOBIN="$RUNNER_TEMP/gobin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0

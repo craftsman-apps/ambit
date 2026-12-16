@@ -174,6 +174,9 @@ w("release-exceptions-other-digest.json", [other_digest])
 other_arch = copy.deepcopy(entry)
 other_arch["product"]["arch"] = "arm64"
 w("release-exceptions-other-arch.json", [other_arch])
+other_vuln_entry = copy.deepcopy(entry)
+other_vuln_entry["vulnerability"] = "CVE-2026-9999"
+w("release-exceptions-other-vuln.json", [other_vuln_entry])
 expired = copy.deepcopy(entry)
 expired["review_by"] = "2020-01-01"
 expired["approved"] = "2019-01-01"
@@ -244,6 +247,8 @@ run --vex "$tmp/timestamps-conflict.json" "$critical"; want "conflicting stateme
 run --vex "$tmp/affected-issue.json" --release --release-exceptions "$release_exc_ok" "$critical"; want "an exact in-date release exception passes an affected release finding" 0
 run --vex "$tmp/affected-issue.json" --release --release-exceptions "$tmp/release-exceptions-other-digest.json" "$critical"; want "a release exception for another digest fails" 1
 run --vex "$tmp/affected-issue.json" --release --release-exceptions "$tmp/release-exceptions-other-arch.json" "$critical"; want "a release exception for another arch fails" 1
+run --vex "$tmp/affected-issue.json" --release --release-exceptions "$tmp/release-exceptions-other-vuln.json" "$critical"; want "a release exception naming another vulnerability fails" 1
+run --vex "$tmp/affected-issue.json" --release --release-exceptions "$tmp/no-such-release-exceptions.json" "$critical"; want "a missing release-exceptions file in a release fails" 1
 run --vex "$tmp/affected-issue.json" --release --release-exceptions "$tmp/release-exceptions-expired.json" "$critical"; want "an expired release exception fails" 1
 run --vex "$tmp/affected-issue.json" --release --release-exceptions "$tmp/release-exceptions-empty.json" "$critical"; want "an empty release exceptions list fails as before" 1
 run --vex "$empty_vex" --release --release-exceptions "$release_exc_ok" "$zero"; want "a stale release exception exits 0" 0

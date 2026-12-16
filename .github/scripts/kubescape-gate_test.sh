@@ -65,6 +65,10 @@ write("no-name.json", lambda d: d[0]["resources"][0]["attributes"].pop("name"))
 write("no-namespace.json", lambda d: d[0]["resources"][0]["attributes"].pop("namespace"))
 write("wildcard-control.json", lambda d: d[0]["posturePolicies"][0].__setitem__("controlID", "C-.*"))
 write("empty-namespace-selector.json", lambda d: d[0]["resources"][0]["attributes"].__setitem__("namespace", ""))
+def add_binding(d):
+    d[0]["resources"][0]["attributes"]["binding"] = "some-binding"
+    d[0]["resources"][0]["attributes"]["role"] = "some-role"
+write("binding-on-c0270.json", add_binding)
 
 
 def nsa_and_mitre_exceptions(d):
@@ -196,6 +200,7 @@ run --exceptions "$tmp/wrong-framework.json" "$report"; want "a framework that d
 run --exceptions "$tmp/regex-resource.json" "$report"; want "a regex resource selector fails validation" 1
 run --exceptions "$tmp/namespace-system.json" "$report"; want "a namespace that does not match the empty rendered namespace fails" 1
 run --exceptions "$tmp/empty-namespace-selector.json" "$report"; want "namespace \"\" explicitly matches a rendered object" 0
+run --exceptions "$tmp/binding-on-c0270.json" "$report"; want "binding/role on a control outside the RBAC IDs fails validation" 1
 for bad in no-kind no-name no-namespace wildcard-control; do
   run --exceptions "$tmp/$bad.json" "$report"; want "an exception with $bad fails validation" 1
 done

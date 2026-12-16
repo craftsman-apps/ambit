@@ -90,6 +90,44 @@ bad_child = json.dumps({
     "config": {"digest": CONFIG_AMD}, "layers": [],
 }).encode()
 
+config_says_amd = json.dumps({"os": "linux", "architecture": "amd64"}).encode()
+CONFIG_SAYS_AMD = digest(config_says_amd)
+bad_child_body = json.dumps({
+    "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+    "config": {"digest": CONFIG_AMD}, "layers": [{"digest": "sha256:" + "9" * 64}],
+}).encode()
+badconfig_child = json.dumps({
+    "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+    "config": {"digest": CONFIG_AMD}, "layers": [],
+}).encode()
+BADCONFIG_CHILD = digest(badconfig_child)
+badconfig_index = json.dumps({
+    "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+    "manifests": [{"digest": BADCONFIG_CHILD, "platform": {"os": "linux", "architecture": "amd64"}}],
+}).encode()
+BADCONFIG_INDEX = digest(badconfig_index)
+badchild_index = json.dumps({
+    "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+    "manifests": [{"digest": CHILD_AMD, "platform": {"os": "linux", "architecture": "amd64"}}],
+}).encode()
+BADCHILD_INDEX = digest(badchild_index)
+badplatform_child = json.dumps({
+    "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+    "config": {"digest": CONFIG_SAYS_AMD}, "layers": [],
+}).encode()
+BADPLATFORM_CHILD = digest(badplatform_child)
+badplatform_index = json.dumps({
+    "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+    "manifests": [{"digest": BADPLATFORM_CHILD, "platform": {"os": "linux", "architecture": "arm64"}}],
+}).encode()
+BADPLATFORM_INDEX = digest(badplatform_index)
+badchilddigest_index = json.dumps({
+    "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+    "manifests": [{"digest": "sha256:../x", "platform": {"os": "linux", "architecture": "amd64"}}],
+}).encode()
+BADCHILDDIGEST_INDEX = digest(badchilddigest_index)
+wrong_config_body = json.dumps({"os": "linux", "architecture": "ppc64le"}).encode()
+
 ROUTES = {
     "/v2/test/manifests/good": (manifest, GOOD),
     f"/v2/test/manifests/{GOOD}": (manifest, GOOD),
@@ -102,12 +140,31 @@ ROUTES = {
     "/v2/test/manifests/bad": (manifest, "sha256:" + "f" * 64),
     f"/v2/test/blobs/{CONFIG_AMD}": (config_amd, CONFIG_AMD),
     f"/v2/test/blobs/{CONFIG_ARM}": (config_arm, CONFIG_ARM),
+    "/v2/badchild/manifests/index": (badchild_index, BADCHILD_INDEX),
+    f"/v2/badchild/manifests/{BADCHILD_INDEX}": (badchild_index, BADCHILD_INDEX),
+    f"/v2/badchild/manifests/{CHILD_AMD}": (bad_child_body, CHILD_AMD),
+    "/v2/badconfig/manifests/index": (badconfig_index, BADCONFIG_INDEX),
+    f"/v2/badconfig/manifests/{BADCONFIG_INDEX}": (badconfig_index, BADCONFIG_INDEX),
+    f"/v2/badconfig/manifests/{BADCONFIG_CHILD}": (badconfig_child, BADCONFIG_CHILD),
+    f"/v2/badconfig/blobs/{CONFIG_AMD}": (wrong_config_body, CONFIG_AMD),
+    "/v2/badplatform/manifests/index": (badplatform_index, BADPLATFORM_INDEX),
+    f"/v2/badplatform/manifests/{BADPLATFORM_INDEX}": (badplatform_index, BADPLATFORM_INDEX),
+    f"/v2/badplatform/manifests/{BADPLATFORM_CHILD}": (badplatform_child, BADPLATFORM_CHILD),
+    f"/v2/badplatform/blobs/{CONFIG_SAYS_AMD}": (config_says_amd, CONFIG_SAYS_AMD),
+    "/v2/badchilddigest/manifests/index": (badchilddigest_index, BADCHILDDIGEST_INDEX),
+    f"/v2/badchilddigest/manifests/{BADCHILDDIGEST_INDEX}": (badchilddigest_index, BADCHILDDIGEST_INDEX),
 }
+AUTH_BAD = "/v2/anonauth/manifests/ghttp"
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.unquote(self.path.split("?", 1)[0])
+        if path == AUTH_BAD:
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Bearer realm="http://127.0.0.1/realm",service="test",scope="repository:anonauth:pull"')
+            self.end_headers()
+            return
         if path in ROUTES:
             body, advertised = ROUTES[path]
             self.send_response(200)
@@ -151,6 +208,17 @@ out = run("--platforms", f"{base}:missing-arm")
 check(out.returncode == 1, "an index that advertises an arm64 child whose manifest is missing fails")
 out = run("--platforms", f"{base}@sha256:{'b' * 64}")
 check(out.returncode == 1, "a digest reference whose manifest body does not match fails")
+host = f"127.0.0.1:{port}"
+out = run("--platforms", f"{host}/badchild:index")
+check(out.returncode == 1 and "body hashes to" in out.stderr, "a child manifest whose body does not match its digest fails")
+out = run("--platforms", f"{host}/badconfig:index")
+check(out.returncode == 1 and "config blob" in out.stderr, "a config blob whose body does not match its digest fails")
+out = run("--platforms", f"{host}/badplatform:index")
+check(out.returncode == 1 and "config platform" in out.stderr, "a child config platform that differs from the index platform fails")
+out = run("--platforms", f"{host}/badchilddigest:index")
+check(out.returncode == 1 and "child manifest digest" in out.stderr, "a child digest that is not a sha256 digest fails")
+out = run(f"{host}/anonauth:ghttp")
+check(out.returncode == 1 and "https URL" in out.stderr, "a token realm that is not https is rejected")
 
 server.shutdown()
 if fails:

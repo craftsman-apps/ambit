@@ -108,6 +108,9 @@ def _fetch(registry, repo, path, accept=ACCEPT):
             if not match:
                 raise ValueError(f"registry {registry} asked for credentials: {header}") from err
             realm, service, scope = match.groups()
+            parsed_realm = urllib.parse.urlparse(realm)
+            if parsed_realm.scheme != "https" or not parsed_realm.netloc:
+                raise ValueError(f"registry {registry} token realm must be an https URL: {realm}")
             query = {}
             if service:
                 query["service"] = service
@@ -142,6 +145,8 @@ def _check_manifest_digest(registry, repo, digest, body, headers, what):
 
 
 def _fetch_manifest_verified(registry, repo, digest):
+    if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
+        raise ValueError(f"invalid manifest digest: {digest!r}")
     body, headers = _fetch(registry, repo, f"manifests/{digest}")
     _check_manifest_digest(registry, repo, digest, body, headers, "manifest")
     try:

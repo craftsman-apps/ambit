@@ -763,11 +763,13 @@ def validate_kubescape_exceptions(entries):
                     problems.append(f"{name}: namespace must be a literal value")
                 has_binding = "binding" in attrs
                 has_role = "role" in attrs
-                if is_rbac or has_binding or has_role:
+                if is_rbac:
                     if not _literal(attrs.get("binding")):
                         problems.append(f"{name}: RBAC exceptions need a literal binding name")
                     if not _literal(attrs.get("role")):
                         problems.append(f"{name}: RBAC exceptions need a literal role name")
+                elif has_binding or has_role:
+                    problems.append(f"{name}: binding and role belong only to the RBAC controls {', '.join(sorted(RBAC_CONTROL_IDS))}")
                 if is_credentials:
                     paths = attrs.get("paths")
                     if not isinstance(paths, list) or not paths:

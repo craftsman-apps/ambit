@@ -1,4 +1,17 @@
 {
   "profile": "restricted",
-  "exceptions": []
+  "exceptions": [
+    {
+      "namespace": "ambit-system",
+      "pod": "ambit-agentgateway-[0-9a-f]+-[a-z0-9]+",
+      "rule": "seccompProfile",
+      "reason": "The upstream agentgateway controller chart sets no seccompProfile; the container is non-root with a read-only filesystem and drops all capabilities."
+    },
+    {
+      "namespace": "ambit-system",
+      "pod": "ambit-[0-9a-f]+-[a-z0-9]+",
+      "rule": "seccompProfile",
+      "reason": "The Gateway data plane pod created by the upstream agentgateway controller sets no seccompProfile; it runs as a non-root user and drops all capabilities."
+    }
+  ]
 }

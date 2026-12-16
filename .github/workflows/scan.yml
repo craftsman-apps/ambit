@@ -153,7 +153,7 @@ jobs:
               -v "$renders/$values:/scan:ro" \
               -v "$PWD/scan-results:/out" \
               -v "$KS_CACHE:/cache" \
-              quay.io/kubescape/kubescape:v4.0.21@sha256:f7961c65df9c51ae7720fed0596b9a5c831103a4efa68aea4c3f372b3b83ed33 \
+              quay.io/kubescape/kubescape-cli:v4.0.21@sha256:d10c4ead8317bba10834e42cbbb40d1939c55359846eafc95d0bc2cb1ca7fb2e \
               scan framework nsa,mitre /scan --format json --output "/out/kubescape-$values.json" \
               --cache-dir /cache
           done

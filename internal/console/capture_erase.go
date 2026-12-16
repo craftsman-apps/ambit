@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/capture"
@@ -70,6 +71,38 @@ type CaptureErase struct {
 	Enabled bool
 	// Database is the database of the audit tables, for the statements that the answer prints (default "otel").
 	Database string
+
+	mu     sync.Mutex
+	active map[string]bool // the people whose erasure or recovery runs in this process: the sweep leaves them to it
+}
+
+// ErrErasureRunning: an erasure of the same person runs in this console now.
+var ErrErasureRunning = errors.New("An erasure of this person is running. Wait until it has finished, then ask again if the answer says it did not.")
+
+// begin marks a person as being erased by this process; it is false when that is the case already.
+func (e *CaptureErase) begin(hash string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active[hash] {
+		return false
+	}
+	if e.active == nil {
+		e.active = map[string]bool{}
+	}
+	e.active[hash] = true
+	return true
+}
+
+func (e *CaptureErase) end(hash string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.active, hash)
+}
+
+func (e *CaptureErase) isActive(hash string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.active[hash]
 }
 
 // EraseResult is what the admin sees after an erasure.
@@ -122,6 +155,12 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	id, err := newEraseID()
 	if err != nil {
 		return nil, err
+	}
+	if !noCapture {
+		if !e.begin(hash) {
+			return nil, ErrErasureRunning
+		}
+		defer e.end(hash)
 	}
 	var prev string // the note of an earlier erasure that did not finish: it stays when this one does not start
 	if !noCapture {
@@ -206,8 +245,11 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	ready, err := e.Store.Ready(ctx)
-	if err != nil || !ready {
-		return 0, err // no audit table: nothing can be proved, and Erase makes the note only after it found the table
+	if err != nil {
+		return 0, err
+	}
+	if !ready { // the notes were made after the table was there: it is being brought up to date (erase_id); RunResume tries again
+		return 0, errors.New("the capture audit table is not ready yet; the unfinished erasures are finished when it is")
 	}
 	recs, err := e.Store.EraseRecords(ctx)
 	if err != nil {
@@ -229,12 +271,21 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 			continue
 		}
 		// One person whose mark cannot be written does not hold back the others; the error is returned at the end, and the next try does them all again.
+		if !e.begin(h) { // an erasure that an admin asked for in this process is on it
+			continue
+		}
 		if err := e.Keys.MarkErased(ctx, h); err != nil {
+			e.end(h)
 			errs = append(errs, fmt.Errorf("mark the person as erased: %w", err))
 			continue
 		}
 		todo = append(todo, h)
 	}
+	defer func() {
+		for _, h := range todo {
+			e.end(h)
+		}
+	}()
 	if len(todo) == 0 {
 		return 0, errors.Join(errs...)
 	}
@@ -250,7 +301,10 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 	done := 0
 	for _, h := range todo {
 		id := notes[h]
-		before, after, err := e.Store.EraseSubject(ctx, h)
+		// A DELETE of the person that does not end must not hold the recovery of the others: the next try does this one again.
+		dctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		before, after, err := e.Store.EraseSubject(dctx, h)
+		cancel()
 		if err == nil && after != 0 {
 			err = fmt.Errorf("%d rows of a person are still in the capture table after the deletion; it is tried again", after)
 		}
@@ -290,12 +344,12 @@ func (e *CaptureErase) SweepErased(ctx context.Context) (int, error) {
 	if err != nil || len(marks) == 0 {
 		return 0, err
 	}
-	// A person whose erasure is still running or did not finish (a note) is swept too: the mark is set before any deletion, so the rows are the
-	// rows of an erased person in every case, and deleting them again changes nothing that the erasure does. An unfinished one that keeps failing
-	// would otherwise keep late rows for as long as it fails.
+	// A person whose erasure did not finish (a note, and no erasure running in this process) is swept too: the mark is set before any deletion, so the
+	// rows are the rows of an erased person, and an unfinished erasure that keeps failing would otherwise keep late rows for as long as it fails. A person
+	// whose erasure runs in this process is left to it, so that its answer counts the rows it deleted.
 	var hashes []string
 	for _, h := range marks {
-		if subjectHashHex.MatchString(h) {
+		if subjectHashHex.MatchString(h) && !e.isActive(h) { // the erasure that runs here counts its own rows
 			hashes = append(hashes, h)
 		}
 	}
@@ -410,6 +464,8 @@ func (c *Catalog) registerCapture(mux *http.ServeMux, allow func(string, func(ht
 		case errors.As(err, &bad):
 			writeErr(w, http.StatusBadRequest, bad.Msg)
 		case errors.Is(err, ErrCaptureNeverOn):
+			writeErr(w, http.StatusConflict, err.Error())
+		case errors.Is(err, ErrErasureRunning):
 			writeErr(w, http.StatusConflict, err.Error())
 		case errors.Is(err, ErrCaptureStarting):
 			writeCaptureStarting(w)

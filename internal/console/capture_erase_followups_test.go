@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -344,4 +345,29 @@ type fakeExec struct{ f func(string) error }
 
 func (e *fakeExec) ExecContext(_ context.Context, q string, _ ...any) (sql.Result, error) {
 	return nil, e.f(q)
+}
+
+// Review: an erasure that runs in this console is not asked for a second time at once, and the sweep leaves it alone (its answer counts its own rows).
+func TestAnErasureThatRunsHereIsNotStartedTwiceAndNotSwept(t *testing.T) {
+	ctx := context.Background()
+	e, st, keys, _ := eraseFixture(t)
+	e.Now = steppingClock()
+	hash, _ := keys.SubjectHash(ctx, "dev.042@corp.example")
+	st.bySubject[hash] = 5
+	if err := keys.MarkErased(ctx, hash); err != nil {
+		t.Fatal(err)
+	}
+	if !e.begin(hash) {
+		t.Fatal("begin")
+	}
+	if _, err := e.Erase(ctx, "admin@corp.example", "dev.042@corp.example", "Case 1"); !errors.Is(err, ErrErasureRunning) {
+		t.Fatalf("%v", err)
+	}
+	if n, err := e.SweepErased(ctx); err != nil || n != 0 || st.bySubject[hash] != 5 {
+		t.Fatalf("the sweep took the rows of a running erasure: %d %v rows %d", n, err, st.bySubject[hash])
+	}
+	e.end(hash)
+	if n, err := e.SweepErased(ctx); err != nil || n != 1 || st.bySubject[hash] != 0 {
+		t.Fatalf("after it ended: %d %v rows %d", n, err, st.bySubject[hash])
+	}
 }

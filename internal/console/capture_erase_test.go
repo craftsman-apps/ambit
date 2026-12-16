@@ -461,8 +461,9 @@ func TestResumeEdges(t *testing.T) {
 	other, _ := keys.SubjectHash(ctx, "other@corp.example")
 	interrupt(t, e, st, keys, other, 2)
 	st.never = true
-	if n, err := e.Resume(ctx); err != nil || n != 0 || len(st.order) != 0 { // capture was never turned on: nothing to prove
-		t.Fatalf("never on: %d %v %v", n, err, st.order)
+	// No audit table (or no erase_id column yet) with a note: nothing is written, and the error makes RunResume try again when the console has made it.
+	if n, err := e.Resume(ctx); err == nil || n != 0 || len(st.order) != 0 {
+		t.Fatalf("not ready: %d %v %v", n, err, st.order)
 	}
 	st.never = false
 	st.failRows = errors.New("clickhouse is down")

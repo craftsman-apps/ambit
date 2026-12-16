@@ -22,17 +22,22 @@ result here (spec of the CLI, section 9.3).
 The website, the Helm charts, the image and the CLI are all released from one tagged commit. Merging to `main`
 deploys nothing.
 
-1. Merge every pull request for the release into `main`, including its docs.
+1. Run `python3 hack/versions.py --json versions.json --markdown versions-table.md` and move every part to the newest
+   patch on its line (the upstream fix rule in [Upstream updates](upstream-updates.md)). Attach
+   `versions-table.md` to the release pull request. A part left off the newest patch on its line needs the reason
+   in the pull request. Check the versions tracking issue for upstream security fixes and follow the security
+   patch release runbook when a fix applies.
+2. Merge every pull request for the release into `main`, including its docs.
    Run `node site/scripts/changelog-assemble.mjs 0.2.0 2026-10-20` (your version and date). It moves the files in `changelog/unreleased/` into a new section of `CHANGELOG.md` and deletes them.
    In the same PR, update the version in `docs/install-by-hand.md` and `docs/install.md`; the site build fails otherwise.
    The homepage shows the date of that heading as the release date: use the day you push the tag, and correct the
    heading if the tag is pushed later. Also check the experimental features that the homepage names
    (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.8.x").
    The site Releases section (one page per version) is generated from `CHANGELOG.md` (without "Unreleased") and appears at the next `v*` or `site-*` tag.
-2. Push the tag on that commit: `git tag v0.2.0 <commit>` then `git push origin v0.2.0`. The `release` workflow
+3. Push the tag on that commit: `git tag v0.2.0 <commit>` then `git push origin v0.2.0`. The `release` workflow
    publishes the image, the charts and the CLI; the `site` workflow deploys ambitproject.dev from the same commit.
    A prerelease tag (`v0.2.0-rc.1`) publishes to GitHub only and does not deploy the site.
-3. Approve the `cli-channels` job (Homebrew, npm, Scoop and winget) after the checksum check passes. Before it
+4. Approve the `cli-channels` job (Homebrew, npm, Scoop and winget) after the checksum check passes. Before it
    writes any channel, the job proves with `gh attestation verify` that `checksums.txt` was made by this repository's
    release workflow. Only the highest stable tag reaches the channels: a re-run of an older tag's workflow is not
    marked latest and skips `cli-channels` (#108 W2).
@@ -40,7 +45,7 @@ deploys nothing.
    `scoop install ambit/ambit` and `winget validate` of the manifests.
    Record here: "winget PR merged (link)". The release does not wait for Microsoft's review.
 
-4. The `supply-chain-check` job runs after the `cli` job and must be green before `cli-channels` can start. It fails when an
+5. The `supply-chain-check` job runs after the `cli` job and must be green before `cli-channels` can start. It fails when an
    SBOM is missing (one per CLI archive, listed in `checksums.txt`, and one per image platform on the release), when a CLI
    file has no build-provenance attestation, or when the image has no SBOM, no provenance or no valid cosign signature in
    the registry. The image is checked by the digest that the `publish` job pushed (`.github/scripts/check-image.sh`), not by

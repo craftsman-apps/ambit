@@ -110,6 +110,9 @@ for _ in $(seq 1 30); do admin && api GET /api/capture >/dev/null && [[ "$(jqf .
 [[ "$(jqf .enabled)" == true ]] || fail "0 the console says capture is off"
 [[ -z "$(kubectl -n "$NS" get agentgatewaypolicy ambit-access-log -o jsonpath='{.spec.frontend.tracing}')" ]] || fail "0 a tracing block exists with no window"
 [[ "$(llm user01 mock/unpriced 'ECHO no window')" == 200 && -z "$(jq -r .x_seen.traceparent "$W/llm")" ]] || fail "0 with no window the model received a traceparent: $(jq -c .x_seen "$W/llm")"
+# The console makes the two capture tables in the background (RunCapture retries until ClickHouse answers; the ALTER that adds `detail`
+# comes last). A window started before that fails with 500 "Table otel.ambit_capture_audit_v1 does not exist" (CI runs 49330410214, 49426652101).
+wait_for 180 '[[ "$(ch "SELECT count() FROM system.columns WHERE database = '"'"'otel'"'"' AND table = '"'"'ambit_capture_audit_v1'"'"' AND name = '"'"'detail'"'"'")" == 1 ]]' || fail "0 the console did not make the capture tables (otel.ambit_capture_audit_v1 with its detail column) in 180 s"
 pass "0 capture on (chart capture.enabled, evidence on), no window, no tracing block, and the model gets no traceparent from the gateway"
 
 # 1 · the first window on a fresh cluster

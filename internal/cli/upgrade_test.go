@@ -111,6 +111,7 @@ func TestUpgradeWarnsThatTheAuditTrailTurnsOn(t *testing.T) {
 		{name: "the release runs it already", values: map[string]map[string]any{"ambit/user": other, "ambit/all": ev(true)}},
 		{name: "-f without the key", values: map[string]map[string]any{"ambit/user": ev(false)}, file: "limits:\n  enabled: true\n", warn: true, stor: true},
 		{name: "-f with false", values: map[string]map[string]any{"ambit/user": other}, file: fileOff},
+		{name: "stored null (Helm drops the default: it stays off)", values: map[string]map[string]any{"ambit/user": {"evidence": map[string]any{"enabled": nil}}}},
 		{name: "-f with true", values: map[string]map[string]any{"ambit/user": other}, file: "evidence:\n  enabled: true\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -143,6 +144,18 @@ func TestUpgradeWarnsThatTheAuditTrailTurnsOn(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A memory limit or a volume that the values set is named in the warning, not the default.
+func TestUpgradeAuditWarningNamesTheSizesOfTheValues(t *testing.T) {
+	r := newInstallRig(t)
+	r.helm.list = installed("0.4.0", "deployed", time.Now())
+	r.helm.values = map[string]map[string]any{"ambit/user": {"evidence": map[string]any{
+		"clickhouse": map[string]any{"storage": "40Gi", "resources": map[string]any{"limits": map[string]any{"memory": "4096Mi"}}}}}}
+	code, s := r.run("upgrade", "--yes")
+	if code != 0 || !strings.Contains(s, "the ClickHouse limit is 4096Mi) and a 40Gi volume") {
+		t.Fatalf("exit %d\n%s", code, s)
 	}
 }
 

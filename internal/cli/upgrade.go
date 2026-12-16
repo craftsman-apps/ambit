@@ -401,18 +401,18 @@ func (a *app) warnServerNames(ctx context.Context, p *out.Printer, c *kube.Clien
 const auditOnVersion = "0.9.0"
 
 // warnAuditOn says, before the question, that this upgrade turns the audit trail on: the values that the upgrade installs
-// (the stored values with the files on top, or the files alone) do not set evidence.enabled, the chart's default is true since 0.9.0, and the
-// release runs without the audit trail today. It also says when the cluster has no default StorageClass (a read-only check: R4).
+// (the stored values with the files on top, or the files alone) do not set evidence.enabled, the chart's default is true since
+// 0.9.0, and the release runs without the audit trail today. A null counts as set: Helm drops the default of a key that the values
+// set to null, so the audit trail stays off. It also says when the cluster has no default StorageClass (a read-only check: R4).
 func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, h helmx.Client, rel *helmx.Release, vals map[string]any) {
-	if lookup(vals, "evidence.enabled") != nil {
+	if hasPath(vals, "evidence.enabled") {
 		return // the person decided: true or false stays as it is
 	}
-	on, known := false, false // does the release run the audit trail today?
+	// Does the release run the audit trail today? The computed values hold the chart's default of that release; a key that is
+	// missing there was set to null. When they cannot be read, the default of the release's version decides.
+	on := !semverLess(rel.ChartVersion, auditOnVersion)
 	if all, err := h.Values(rel.Name, true); err == nil {
-		on, known = lookup(all, "evidence.enabled").(bool)
-	}
-	if !known {
-		on = !semverLess(rel.ChartVersion, auditOnVersion) // the values cannot be read: the chart's own default at that version
+		on, _ = lookup(all, "evidence.enabled").(bool)
 	}
 	if on {
 		return
@@ -421,9 +421,10 @@ func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, 
 	own := host == ""
 	p.Line("%s The audit trail turns on with this upgrade: your values do not set evidence.enabled, and its default is true since %s.", p.Mark("warn"), auditOnVersion)
 	if own {
-		p.Line("  It starts ClickHouse and the collector: about 2 GiB more memory (the ClickHouse limit is 2048Mi) and a 10 GiB volume of the default StorageClass.")
+		mem, vol := sizeOr(vals, "evidence.clickhouse.resources.limits.memory", "2048Mi"), sizeOr(vals, "evidence.clickhouse.storage", "10 GiB")
+		p.Line("  It starts ClickHouse and the collector: about 2 GiB more memory (the ClickHouse limit is %s) and a %s volume of the default StorageClass.", mem, vol)
 	} else {
-		p.Line("  It sends the audit records to your ClickHouse (evidence.clickhouse.external.host).")
+		p.Line("  It sends the audit records to your ClickHouse (evidence.clickhouse.external.host); the collector starts (256Mi memory limit).")
 	}
 	p.Line("  To keep it off, set evidence.enabled to false: add `evidence: {enabled: false}` to your values file, or write only that line into a new file")
 	p.Line("  and run ambit upgrade --reuse-values -f <that file> (helm upgrade: --reuse-values --set evidence.enabled=false).")
@@ -440,6 +441,29 @@ func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, 
 			p.Line("  The ClickHouse volume would stay pending: mark a StorageClass as default, or keep the audit trail off.")
 		}
 	}
+}
+
+// hasPath reports whether the values hold the key at the dotted path, also with a null value.
+func hasPath(m map[string]any, path string) bool {
+	var cur any = m
+	for _, k := range strings.Split(path, ".") {
+		mm, ok := cur.(map[string]any)
+		if !ok {
+			return false
+		}
+		if cur, ok = mm[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// sizeOr is the text of the value at path when the values set one, else the chart's default as it is written in the docs.
+func sizeOr(m map[string]any, path, def string) string {
+	if s, ok := lookup(m, path).(string); ok && s != "" {
+		return s
+	}
+	return def
 }
 
 // upgradeLinks names the sections of docs/upgrading.md for the releases after from, up to to.

@@ -561,7 +561,7 @@ EVR='ambit-clickhouse|ambit-otel-collector|ambit-access-log-base'
 evnames() { uv run --no-project --with pyyaml python -c "import sys,yaml,re
 for d in yaml.safe_load_all(sys.stdin):
     if d and re.fullmatch('$EVR', d['metadata']['name']): print(d['kind']+'/'+d['metadata']['name'])" | sort; }
-evdef=$(helm template ambit charts/ambit -n ambit-system)
+evdef=$(helm template ambit charts/ambit -n ambit-system) || { echo "FAIL chart: a render with no values must work"; exit 1; }
 for want in StatefulSet/ambit-clickhouse Deployment/ambit-otel-collector ConfigMap/ambit-access-log-base Service/ambit-clickhouse Service/ambit-otel-collector; do
   grep -qx "$want" <<<"$(evnames <<<"$evdef")" || { echo "FAIL chart: a render with no values must have $want (audit on by default)"; exit 1; }
 done
@@ -569,7 +569,8 @@ out=$evdef check 'ch=one("StatefulSet","ambit-clickhouse")["spec"]
 c=ch["template"]["spec"]["containers"][0]
 assert c["resources"]["limits"]["memory"]=="2048Mi" and c["resources"]["requests"]["memory"]=="512Mi", c["resources"]
 assert ch["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"]=="10Gi", ch["volumeClaimTemplates"]' "default render: ClickHouse limit 2048Mi, volume 10Gi"
-[ -z "$(evnames <<<"$(helm template ambit charts/ambit -n ambit-system --set evidence.enabled=false)")" ] || { echo "FAIL chart: evidence.enabled=false must remove ClickHouse, the collector and the access-log base"; exit 1; }
+evoff=$(helm template ambit charts/ambit -n ambit-system --set evidence.enabled=false) || { echo "FAIL chart: a render with evidence.enabled=false must work"; exit 1; }
+[ -z "$(evnames <<<"$evoff")" ] || { echo "FAIL chart: evidence.enabled=false must remove ClickHouse, the collector and the access-log base"; exit 1; }
 # Without evidence the gateway's pod log must still not hold the raw MCP session ID: a small policy replaces it by the hash. With
 # evidence, ambit-access-log (the controller's) does it, and agentgateway uses only one access-log policy per Gateway.
 sl() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml "$@"; }

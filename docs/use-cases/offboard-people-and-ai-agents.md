@@ -14,7 +14,7 @@ description: When your identity provider deactivates a person over SCIM, Ambit e
 1. **Connect SCIM.** In the console, open **Settings → Offboarding**. It shows the SCIM address and a token. Add them as a SCIM app in your identity provider and turn on **Deactivate users**.
 2. **Deactivate the person** in your identity provider, as you do today. Deleting the user has the same effect.
 3. **Check that it worked.** The person's keys are gone (**Settings → All keys**), their browser is signed out, and a call with their old key is refused.
-4. **Export the record.** **Settings → Evidence export → Offboarding** makes a ZIP file with one row for each offboarding (the trigger, the sessions ended, the keys deleted and the number of calls the gateway accepted afterwards), a list of the grants revoked, and a list of those calls. An empty list is the good result: the count should be 0, and 0 means that no matching audit record was found. The count and the list need audit turned on (it is off by default); delivery of records is best effort.
+4. **Export the record.** **Settings → Evidence export → Offboarding** makes a ZIP file with one row for each offboarding (the trigger, the sessions ended, the keys deleted and the number of calls the gateway accepted afterwards), a list of the grants revoked, and a list of those calls. An empty list is the good result: the count should be 0, and 0 means that no matching audit record was found. The count and the list need audit on (the default since 0.9.0); delivery of records is best effort.
 
 ![The history of a stop on an agent's page, with the link to the stop evidence.](../assets/console/agents-evidence.png)
 

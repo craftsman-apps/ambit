@@ -124,7 +124,8 @@ func r4StorageClass(ctx context.Context, e *Env) Result {
 		return res(NA, "values", "no values file given (-f values.yaml)")
 	}
 	// A values file that does not set evidence.enabled gets the chart's default, which is on since 0.9.0.
-	if off, _ := get(v, "evidence.enabled"); off == false || str(v, "evidence.clickhouse.external.host") != "" {
+	// An explicit false, or a null (Helm drops the default of a key that the values set to null), is off.
+	if on, set := get(v, "evidence.enabled"); (set && (on == false || on == nil)) || str(v, "evidence.clickhouse.external.host") != "" {
 		return res(NA, "values", "the chart's own ClickHouse is not used")
 	}
 	var list storagev1.StorageClassList

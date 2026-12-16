@@ -604,7 +604,7 @@ func TestEraseStatementsAreIssuerAwareAndLowerCase(t *testing.T) {
 	joined := strings.Join(stmts, "\n")
 	for _, want := range []string{
 		"lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8('alice@example.com')",
-		"(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = 'sub-a' AND (LogAttributes['ambit.token_issuer'] = 'https://issuer-a.example' OR LogAttributes['ambit.token_issuer'] = ''))",
+		"(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = 'sub-a' AND (LogAttributes['ambit.token_issuer'] = '' OR LogAttributes['ambit.token_issuer'] = 'https://issuer-a.example'))",
 		"(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = 'shared')",
 		"lowerUTF8(email) = lowerUTF8('alice@example.com')",
 		"OR (email = '' AND subject IN ('shared', 'sub-a'))",

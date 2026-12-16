@@ -353,7 +353,7 @@ func eraseStatements(db, email string, subjects []ErasedSubject) []string {
 			} else {
 				// A record with an empty issuer (before 0.6.0) means "cannot tell", so it matches by subject alone, like a row
 				// with an empty issuer in the Sessions table.
-				parts = append(parts, "(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = "+sqlQuote(p.Subject)+" AND (LogAttributes['ambit.token_issuer'] = "+sqlQuote(p.Issuer)+" OR LogAttributes['ambit.token_issuer'] = ''))")
+				parts = append(parts, "(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = "+sqlQuote(p.Subject)+" AND (LogAttributes['ambit.token_issuer'] = '' OR LogAttributes['ambit.token_issuer'] = "+sqlQuote(p.Issuer)+"))")
 			}
 		}
 		otel += " OR (" + strings.Join(parts, " OR ") + ")"
@@ -787,7 +787,7 @@ func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFi
 			return err
 		}
 		if fp != "" && fp != saltFingerprint {
-			return fmt.Errorf("the capture salt changed: the subject tombstones were made with salt fingerprint %s, now %s", fp, saltFingerprint)
+			return saltChangedError(fp, saltFingerprint)
 		}
 		if fp == "" {
 			if _, err := s.DB.ExecContext(qctx, "INSERT INTO "+stepsState+" (key, value, at) VALUES (?, ?, now64(3, 'UTC'))", stateTombstoneSalt, saltFingerprint); err != nil {
@@ -952,11 +952,12 @@ func (s ClickHouseCaptureStore) FindErasedIdentity(ctx context.Context, email st
 		}
 	}
 	if legacyExists {
-		wildSet, pairSet := map[string]bool{}, map[ErasedSubject]bool{}
+		wildSet, allSet, pairSet := map[string]bool{}, map[string]bool{}, map[ErasedSubject]bool{}
 		for _, p := range out.Subjects {
 			if p.Subject == "" {
 				continue
 			}
+			allSet[p.Subject] = true
 			if p.Issuer == "" {
 				wildSet[p.Subject] = true
 			} else {
@@ -1039,7 +1040,30 @@ func (s ClickHouseCaptureStore) FindErasedIdentity(ctx context.Context, email st
 				keys = append(keys, k)
 			}
 			sort.Strings(keys)
-			counts := map[string]uint64{}
+			belongs := func(rawEmail, rawSub, rawIss string) bool {
+				if rawEmail != "" {
+					if isASCII(email) {
+						return rawEmail == email
+					}
+					return strings.ToLower(rawEmail) == email
+				}
+				if rawSub == "" {
+					return false
+				}
+				if wildSet[rawSub] {
+					return true
+				}
+				if rawIss == "" {
+					return allSet[rawSub]
+				}
+				return pairSet[ErasedSubject{Subject: rawSub, Issuer: rawIss}]
+			}
+			type keyState struct {
+				total     int
+				allBelong bool
+				issuers   map[string]bool
+			}
+			states := map[string]*keyState{}
 			for _, batch := range boundedChunks(keys, 100) {
 				tSet := map[time.Time]bool{}
 				for _, k := range batch {
@@ -1074,19 +1098,28 @@ func (s ClickHouseCaptureStore) FindErasedIdentity(ctx context.Context, email st
 				filter := " AND Timestamp IN (" + strings.Join(tsLits, ", ") + ") AND toStartOfFiveMinutes(Timestamp) IN (" + strings.Join(bucketLits, ", ") + ") AND toDate(Timestamp) IN (" + strings.Join(dateLits, ", ") + ")"
 				qc := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}),
 					clickhouse.WithParameters(clickhouse.Parameters{"keys": arrayLiteral(batch)}))
-				q := "SELECT k, count() FROM (SELECT lower(hex(sipHash128(" + stepsKeyCols + "))) AS k FROM (" + stepsSelect(filter) + ")) WHERE has({keys:Array(String)}, k) GROUP BY k"
+				q := "SELECT k, email, subject, issuer FROM (SELECT lower(hex(sipHash128(" + stepsKeyCols + "))) AS k, email, subject, issuer FROM (" + stepsSelect(filter) + ")) WHERE has({keys:Array(String)}, k)"
 				rows, err := s.DB.QueryContext(qc, q)
 				if err != nil {
-					return out, fmt.Errorf("count the raw calls with the keys of the person: %w", err)
+					return out, fmt.Errorf("read the raw calls with the keys of the person: %w", err)
 				}
 				for rows.Next() {
-					var k string
-					var n uint64
-					if err := rows.Scan(&k, &n); err != nil {
+					var k, rawEmail, rawSub, rawIss string
+					if err := rows.Scan(&k, &rawEmail, &rawSub, &rawIss); err != nil {
 						rows.Close()
 						return out, err
 					}
-					counts[k] = n
+					st := states[k]
+					if st == nil {
+						st = &keyState{allBelong: true, issuers: map[string]bool{}}
+						states[k] = st
+					}
+					st.total++
+					if belongs(rawEmail, rawSub, rawIss) {
+						st.issuers[rawIss] = true
+					} else {
+						st.allBelong = false
+					}
 				}
 				rows.Close()
 				if err := rows.Err(); err != nil {
@@ -1094,8 +1127,17 @@ func (s ClickHouseCaptureStore) FindErasedIdentity(ctx context.Context, email st
 				}
 			}
 			for _, k := range keys {
-				if counts[k] == 1 {
-					out.LegacyKeys = append(out.LegacyKeys, ErasedKey{Key: k, Issuer: candidates[k].issuer})
+				st := states[k]
+				if st == nil || st.total == 0 || !st.allBelong {
+					continue
+				}
+				issuers := make([]string, 0, len(st.issuers))
+				for iss := range st.issuers {
+					issuers = append(issuers, iss)
+				}
+				sort.Strings(issuers)
+				for _, iss := range issuers {
+					out.LegacyKeys = append(out.LegacyKeys, ErasedKey{Key: k, Issuer: iss})
 				}
 			}
 		}

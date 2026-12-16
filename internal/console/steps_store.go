@@ -63,6 +63,8 @@ var (
 		Help: "Rows the one-time backfill has written to ambit_steps_v1."})
 	mStepsPending = promauto.NewGauge(prometheus.GaugeOpts{Name: "ambit_steps_backfill_pending_days",
 		Help: "Days the one-time backfill of ambit_steps_v1 still has to copy; 0 when it is done."})
+	mStepsSaltChanged = promauto.NewCounter(prometheus.CounterOpts{Name: "ambit_steps_subject_salt_changed_total",
+		Help: "Times the capture salt did not match the fingerprint stored with the subject tombstones."})
 )
 
 // stepsSelect is the SELECT of the view and of the backfill; where narrows the records (a leading AND).
@@ -389,19 +391,23 @@ func (a *Audit) BackfillSteps(ctx context.Context, retentionDays int) error {
 // are not keys: a legacy row being matched has them empty while the raw record has them.
 const stepsKeyCols = `ts, actor, kind, server, tool, model, call_id, span_id`
 
-// The salted tombstone hashes: Go computes them for the state table; ClickHouse computes the same strings for a DELETE.
-// The salt is the capture install salt in hex ({salt:String} is its hex text, unhex decodes it).
-const (
-	tombstonePairHashSQL    = `lower(substring(hex(SHA256(concat(unhex({salt:String}), unhex('00'), subject, unhex('00'), issuer))), 1, 32))`
-	tombstoneSubjectHashSQL = `lower(substring(hex(SHA256(concat(unhex({salt:String}), unhex('00'), subject))), 1, 32))`
-)
-
 // captureSaltFingerprint is the fingerprint of the capture salt stored in the state table with the first tombstone: the
 // first 8 bytes of its SHA-256, in hex. If the ConfigMap of capture is lost and a new salt is made, the fill and the creation
 // copy see that the tombstones were made with another salt and stop with an error.
 func captureSaltFingerprint(salt []byte) string {
 	sum := sha256.Sum256(salt)
 	return hex.EncodeToString(sum[:8])
+}
+
+// saltChangedError logs the mismatch, counts it in ambit_steps_subject_salt_changed_total and returns the error.
+func saltChangedError(stored, current string) error {
+	mStepsSaltChanged.Inc()
+	if stored == "" {
+		slog.Error("steps: subject tombstones exist without a stored capture salt fingerprint", "fingerprint", current)
+		return fmt.Errorf("the capture salt changed or its fingerprint is missing: subject tombstones exist without a stored salt fingerprint")
+	}
+	slog.Error("steps: the capture salt changed; the subject tombstones cannot be matched", "storedFingerprint", stored, "currentFingerprint", current)
+	return fmt.Errorf("the capture salt changed: the subject tombstones were made with salt fingerprint %s, now %s", stored, current)
 }
 
 // checkTombstoneSalt compares the salt's fingerprint with the one stored with the tombstones. Call it only when tombstones exist.
@@ -411,11 +417,8 @@ func checkTombstoneSalt(ctx context.Context, db queryer, salt []byte) error {
 		return err
 	}
 	want := captureSaltFingerprint(salt)
-	if fp == "" {
-		return fmt.Errorf("the capture salt changed or its fingerprint is missing: subject tombstones exist without a stored salt fingerprint")
-	}
 	if fp != want {
-		return fmt.Errorf("the capture salt changed: the subject tombstones were made with salt fingerprint %s, now %s", fp, want)
+		return saltChangedError(fp, want)
 	}
 	return nil
 }
@@ -524,26 +527,79 @@ func (a *Audit) deleteTombstonedRows(ctx context.Context, extraWhere string) err
 	if err := checkTombstoneSalt(ctx, a.DB, salt); err != nil {
 		return err
 	}
-	saltHex := hex.EncodeToString(salt)
+	pairSet := make(map[string]bool, len(pairs))
+	for _, h := range pairs {
+		pairSet[h] = true
+	}
+	subjectSet := make(map[string]bool, len(subjects))
+	for _, h := range subjects {
+		subjectSet[h] = true
+	}
+	anySet := make(map[string]bool, len(anys))
+	for _, h := range anys {
+		anySet[h] = true
+	}
 	where := ""
 	if extraWhere != "" {
 		where = extraWhere + " AND "
 	}
-	cats := []struct {
-		hashes []string
-		cond   string
-	}{
-		{anys, `email = '' AND subject != '' AND has({t:Array(String)}, ` + tombstoneSubjectHashSQL + `)`},
-		{pairs, `email = '' AND subject != '' AND issuer != '' AND has({t:Array(String)}, ` + tombstonePairHashSQL + `)`},
-		{subjects, `email = '' AND subject != '' AND issuer = '' AND has({t:Array(String)}, ` + tombstoneSubjectHashSQL + `)`},
+	// Match in Go: the salt never reaches a SQL statement. The state table holds only salted hashes, so the candidate
+	// subjects and issuers are read (distinct, no email) and hashed here.
+	qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}))
+	rows, err := a.DB.QueryContext(qctx, "SELECT DISTINCT subject, issuer FROM "+stepsTable+" WHERE "+where+"email = '' AND subject != ''")
+	if err != nil {
+		return err
 	}
-	for _, cat := range cats {
-		for _, batch := range boundedChunks(cat.hashes, 100) {
-			qctx := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"salt": saltHex, "t": arrayLiteral(batch)}))
-			q := "ALTER TABLE " + stepsTable + " DELETE WHERE " + where + cat.cond + " SETTINGS mutations_sync = 2"
-			if _, err := a.DB.ExecContext(qctx, q); err != nil {
-				return err
+	var emptyIssuer []string
+	var pairsToDelete []ErasedSubject
+	seenEmpty, seenPair := map[string]bool{}, map[ErasedSubject]bool{}
+	for rows.Next() {
+		var sub, iss string
+		if err := rows.Scan(&sub, &iss); err != nil {
+			rows.Close()
+			return err
+		}
+		if iss == "" {
+			if subjectSet[subjectTombstoneHash(salt, sub)] && !seenEmpty[sub] {
+				seenEmpty[sub] = true
+				emptyIssuer = append(emptyIssuer, sub)
 			}
+		} else {
+			p := ErasedSubject{Subject: sub, Issuer: iss}
+			if (pairSet[subjectTombstonePairHash(salt, sub, iss)] || anySet[subjectTombstoneHash(salt, sub)]) && !seenPair[p] {
+				seenPair[p] = true
+				pairsToDelete = append(pairsToDelete, p)
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	sort.Strings(emptyIssuer)
+	for _, batch := range boundedChunks(emptyIssuer, 100) {
+		qc := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"subs": arrayLiteral(batch)}))
+		q := "ALTER TABLE " + stepsTable + " DELETE WHERE " + where + "email = '' AND issuer = '' AND has({subs:Array(String)}, subject) SETTINGS mutations_sync = 2"
+		if _, err := a.DB.ExecContext(qc, q); err != nil {
+			return err
+		}
+	}
+	sort.Slice(pairsToDelete, func(i, j int) bool {
+		if pairsToDelete[i].Subject != pairsToDelete[j].Subject {
+			return pairsToDelete[i].Subject < pairsToDelete[j].Subject
+		}
+		return pairsToDelete[i].Issuer < pairsToDelete[j].Issuer
+	})
+	for _, batch := range boundedChunks(pairsToDelete, 100) {
+		ps := make([]string, len(batch))
+		pi := make([]string, len(batch))
+		for i, p := range batch {
+			ps[i], pi[i] = p.Subject, p.Issuer
+		}
+		qc := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"ps": arrayLiteral(ps), "pi": arrayLiteral(pi)}))
+		q := "ALTER TABLE " + stepsTable + " DELETE WHERE " + where + "email = '' AND issuer != '' AND arrayExists((ss, ii) -> ss = subject AND ii = issuer, {ps:Array(String)}, {pi:Array(String)}) SETTINGS mutations_sync = 2"
+		if _, err := a.DB.ExecContext(qc, q); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -621,14 +677,20 @@ func (a *Audit) BackfillStepSubjects(ctx context.Context) error {
 	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE subject = '' AND email = '' AND actor_kind = 'person'").Scan(&need); err != nil {
 		return err
 	}
+	var updateErr error
 	if need > 0 {
 		upd := "ALTER TABLE " + stepsTable + " UPDATE subject = actor WHERE subject = '' AND email = '' AND actor_kind = 'person' SETTINGS mutations_sync = 2, max_threads = 2"
 		if _, err := a.DB.ExecContext(ctx, upd); err != nil {
-			return fmt.Errorf("person subject fill: %w", err)
+			updateErr = fmt.Errorf("person subject fill: %w", err)
 		}
 	}
-	if err := a.deleteTombstonedRows(ctx, ""); err != nil {
-		return fmt.Errorf("subject tombstone delete: %w", err)
+	// The tombstone delete runs whatever the result of the person-row UPDATE is.
+	tombErr := a.deleteTombstonedRows(ctx, "")
+	if tombErr != nil {
+		tombErr = fmt.Errorf("subject tombstone delete: %w", tombErr)
+	}
+	if err := errors.Join(updateErr, tombErr); err != nil {
+		return err
 	}
 	var left uint64
 	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE subject = ''").Scan(&left); err != nil {

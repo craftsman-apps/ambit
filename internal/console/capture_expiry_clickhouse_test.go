@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -350,5 +351,52 @@ func TestCaptureErasureFollowUpsOnClickHouse(t *testing.T) {
 			t.Fatal("the DELETE did not finish")
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// EraseSteps deletes the person's rows by email, actor and the subjects found in their rows with that email: calls with no
+// email, only a subject (an agent's or a key's), go too, and the count is the rows before the deletion.
+func TestCaptureEraseStepsDeletesBySubject(t *testing.T) {
+	a := clickhouseTestDB(t, "capture_counters_test")
+	ctx := context.Background()
+	if _, err := a.DB.ExecContext(ctx, stepsDDL(30, "2026-12-01 00:00:00")[0]); err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	for _, r := range []struct{ email, actor, subject string }{
+		{"alice@corp.example", "alice@corp.example", "sub-alice"},
+		{"alice@corp.example", "grok-bot", "sub-alice"},
+		{"", "grok-bot", "sub-alice"},     // agent call with no email, only the subject
+		{"", "kkkkkkkkkkkk", "sub-alice"}, // key call with no email, only the subject
+		{"bob@corp.example", "bob@corp.example", "sub-bob"},
+		{"", "grok-bot", "sub-bob"},
+	} {
+		if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+stepsTable+" (ts, email, actor, subject, call_id) VALUES (?, ?, ?, ?, 'c')", ts, r.email, r.actor, r.subject); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := ClickHouseCaptureStore{DB: a.DB}
+	n, err := s.EraseSteps(ctx, "alice@corp.example")
+	if err != nil || n != 4 {
+		t.Fatalf("EraseSteps: %d rows (%v), want 4", n, err)
+	}
+	rows, err := a.DB.QueryContext(ctx, "SELECT email, actor, subject FROM "+stepsTable+" ORDER BY actor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var left []string
+	for rows.Next() {
+		var email, actor, subject string
+		if err := rows.Scan(&email, &actor, &subject); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, email+"|"+actor+"|"+subject)
+	}
+	slices.Sort(left)
+	wantRows := []string{"|grok-bot|sub-bob", "bob@corp.example|bob@corp.example|sub-bob"}
+	slices.Sort(wantRows)
+	if !slices.Equal(left, wantRows) {
+		t.Errorf("rows left: %q, want %q", left, wantRows)
 	}
 }

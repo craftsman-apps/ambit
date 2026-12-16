@@ -411,6 +411,7 @@ func run(ctx context.Context) error {
 			Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE"), Password: pw, TLS: tlsc})
 		audit.AgentOwners = keySvc.AgentOwners
 		audit.KeyAgents = keySvc.AgentKeyPrefixes
+		audit.CaptureKeys = captureKeys
 		audit.Prices = func(ctx context.Context) map[string]v1.ModelPrice { // by the model name clients send
 			var l v1.ModelList
 			if objects.List(ctx, &l, client.InNamespace(ns)) != nil {

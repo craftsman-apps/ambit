@@ -322,9 +322,10 @@ func TestCardsMostRefusedDayEdges(t *testing.T) {
 	}
 }
 
-// Both cards count a person by one rule (issue 800): the email, else the token subject of a call that has no agent and no key. Six callers each
-// fail one call and are refused one call of their own tool; People of Most refused and People affected of Tool health must be the same number,
-// and the number the rule says. The last case is a person who was erased (their rows deleted from the three tables), next to one who was not.
+// Both cards count a person by one rule (issues 800 and 945): the email, else the token subject, whatever agent or key made the call. Seven
+// callers each fail one call and are refused one call of their own tool; People of Most refused and People affected of Tool health must be the
+// same number, and the number the rule says. The last case is a person who was erased (their rows deleted from the three tables), next to one
+// who was not.
 func TestCardsCountPeopleByOneRule(t *testing.T) {
 	a := cardsDB(t)
 	ctx := context.Background()
@@ -335,8 +336,8 @@ func TestCardsCountPeopleByOneRule(t *testing.T) {
 		extra rec
 		want  uint64
 	}{
-		{"agent", "", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-agent"}, 0},                           // an agent with a token subject and no email
-		{"key", "", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "jwt.sub": "sub-key"}, 0}, // a key with a token subject and no email
+		{"agent", "", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-agent"}, 1},                           // an agent with a token subject and no email
+		{"key", "", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "jwt.sub": "sub-key"}, 1}, // a key with a token subject and no email
 		{"email", "ana@example.com", nil, 1},
 		{"email and agent", "bea@example.com", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-bea"}, 1}, // the email decides, not the agent or the subject
 		{"subject", "", rec{"jwt.sub": "sub-only"}, 1},                                                  // a token subject, no email, no agent, no key
@@ -356,7 +357,7 @@ func TestCardsCountPeopleByOneRule(t *testing.T) {
 	for _, stmt := range []string{
 		"ALTER TABLE otel_logs DELETE WHERE LogAttributes['jwt.email'] = 'gone@example.com' SETTINGS mutations_sync = 2",
 		"ALTER TABLE " + callsTable + " DELETE WHERE email = 'gone@example.com' SETTINGS mutations_sync = 2",
-		"ALTER TABLE " + stepsTable + " DELETE WHERE email = 'gone@example.com' OR actor = 'gone@example.com' SETTINGS mutations_sync = 2",
+		"ALTER TABLE " + stepsTable + " DELETE WHERE email = 'gone@example.com' OR actor = 'gone@example.com' OR subject = 'sub-gone' SETTINGS mutations_sync = 2",
 	} {
 		if _, err := a.DB.ExecContext(ctx, stmt); err != nil {
 			t.Fatal(err)
@@ -383,7 +384,7 @@ func TestCardsCountPeopleByOneRule(t *testing.T) {
 		}
 		want := c.want
 		if c.name == "erased" {
-			want = 1 // only the person who stays
+			want = 1 // only the person who stays: the erased person's two rows are gone from both tables
 		}
 		if h[0] != want || r[0] != want {
 			t.Errorf("%s: Tool health counts %d people, Most refused %d, the rule says %d", tool, h[0], r[0], want)

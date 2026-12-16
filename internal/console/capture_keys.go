@@ -176,6 +176,39 @@ func (k *CaptureKeys) ErasedMarks(ctx context.Context) ([]string, error) {
 	return k.hashesWithPrefix(ctx, "erased.")
 }
 
+// erasedSaltHashes reads the install salt and the subject hashes that have an erased mark or a note of an unfinished erasure, in
+// one read of the ConfigMap, for the one-time subject copy of the Sessions table (steps_store.go). With no marks it returns no
+// hashes (and no salt, even when the capture ConfigMap exists). Marks without a salt are an error: the copy must not go on
+// without leaving erased people out.
+func (k *CaptureKeys) erasedSaltHashes(ctx context.Context) ([]byte, []string, error) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := map[string]bool{}
+	var hashes []string
+	for key := range cm.Data {
+		for _, prefix := range []string{"erased.", "erasing."} {
+			if h, ok := strings.CutPrefix(key, prefix); ok && h != "" && !seen[h] {
+				seen[h] = true
+				hashes = append(hashes, h)
+			}
+		}
+	}
+	if len(hashes) == 0 {
+		return nil, nil, nil
+	}
+	salt, err := base64.StdEncoding.DecodeString(cm.Data["salt"])
+	if err != nil || len(salt) < 16 {
+		return nil, nil, errors.New("the capture ConfigMap has erased marks but no usable salt: the Sessions subject copy waits")
+	}
+	sort.Strings(hashes)
+	return salt, hashes, nil
+}
+
 // ErasingMarks returns the subject hashes (hex) of erasures that the console started and has not finished: the console sets the key before its
 // first record and removes it after its last one (MarkErasing, ClearErasing). The ConfigMap is written only by the console, so this list is what
 // a restart may finish; a row in the audit table alone is not. The receiver ignores these keys.

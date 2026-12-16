@@ -220,7 +220,7 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 		"ALTER TABLE " + db + ".ambit_calls_daily_v3 DELETE WHERE email = '" + email + "';",
 	}, Note: "Run the statements as an admin of the ClickHouse: they remove the person from the audit records and the usage summary, which Ambit does not delete from by itself " +
 		"(docs/offboarding.md). A call that has no email, only the token's subject, is found by LogAttributes['jwt.sub'] and subject. Calls that were in a window stay in the " +
-		"customer's own ClickHouse backups until the backups expire. The Sessions backfill runs once, when the table is made, so it cannot bring erased rows back (unless the Sessions table is dropped and made again: then run the otel_logs statement first)."}, nil
+		"customer's own ClickHouse backups until the backups expire. The Sessions copies (when the table is made and the one-time subject copy) leave out people with an erased mark, so they do not bring erased rows back (unless the Sessions table is dropped and made again: then run the otel_logs statement first)."}, nil
 }
 
 // chIdentifier is a database name for a statement: "otel" when none is set, and in backticks when it is not a plain name.
@@ -601,12 +601,48 @@ func (s ClickHouseCaptureStore) EraseSteps(ctx context.Context, email string) (u
 	if err := s.row(ctx, &exists, "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?", stepsTable); err != nil || exists == 0 {
 		return 0, err // no Sessions table: nothing to delete
 	}
+	// The person's token subjects: the subjects of rows with the person's email in the Sessions table, and in otel_logs (a row
+	// written before the subject copy ran, or a call whose row has no email). A call with no email, only a subject, is then
+	// found by its subject.
+	seen := map[string]bool{}
+	var subjects []string
+	addSubjects := func(q string, qargs ...any) error {
+		rows, err := s.DB.QueryContext(ctx, q, qargs...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sub string
+			if err := rows.Scan(&sub); err != nil {
+				return err
+			}
+			if sub != "" && !seen[sub] {
+				seen[sub] = true
+				subjects = append(subjects, sub)
+			}
+		}
+		return rows.Err()
+	}
+	if err := addSubjects("SELECT DISTINCT subject FROM "+stepsTable+" WHERE (email = ? OR actor = ?) AND subject != ''", email, email); err != nil {
+		return 0, fmt.Errorf("read the subjects of the person in Sessions: %w", err)
+	}
+	if err := addSubjects("SELECT DISTINCT LogAttributes['jwt.sub'] FROM otel_logs WHERE LogAttributes['jwt.email'] = ? AND LogAttributes['jwt.sub'] != ''", email); err != nil {
+		return 0, fmt.Errorf("read the subjects of the person in the audit records: %w", err)
+	}
+	where := " WHERE email = ? OR actor = ?"
+	args := []any{email, email}
+	if len(subjects) > 0 {
+		where += " OR subject IN (" + strings.TrimSuffix(strings.Repeat("?,", len(subjects)), ",") + ")"
+		for _, sub := range subjects {
+			args = append(args, sub)
+		}
+	}
 	var n uint64
-	const where = " WHERE email = ? OR actor = ?"
-	if err := s.row(ctx, &n, "SELECT count() FROM "+stepsTable+where, email, email); err != nil {
+	if err := s.row(ctx, &n, "SELECT count() FROM "+stepsTable+where, args...); err != nil {
 		return 0, err
 	}
-	if _, err := s.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" DELETE"+where+" SETTINGS mutations_sync = 2", email, email); err != nil {
+	if _, err := s.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" DELETE"+where+" SETTINGS mutations_sync = 2", args...); err != nil {
 		return 0, fmt.Errorf("delete the Sessions rows of the person: %w", err)
 	}
 	return n, nil

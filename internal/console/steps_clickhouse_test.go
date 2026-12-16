@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1075,12 +1076,12 @@ func TestStepsCardFieldsOfASessionOfDaysAndItsNeighbours(t *testing.T) {
 	}
 }
 
-// A table that an earlier console made has none of the 0.8.0 columns (agent mode, platform, client program): the console adds them,
-// its old rows keep them empty and the new rows fill them.
+// A table that an earlier console made has none of the columns added since (agent mode, platform, client program, subject): the
+// console adds them with ALTER, the old rows keep them empty and the new rows fill them.
 func TestStepsTableOfAnOlderConsoleGetsTheNewColumns(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
-	for _, q := range []string{"DROP TABLE " + stepsView + " SYNC", "ALTER TABLE " + stepsTable + " DROP COLUMN agent_mode, DROP COLUMN platform, DROP COLUMN client_program",
+	for _, q := range []string{"DROP TABLE " + stepsView + " SYNC", "ALTER TABLE " + stepsTable + " DROP COLUMN agent_mode, DROP COLUMN platform, DROP COLUMN client_program, DROP COLUMN subject",
 		"INSERT INTO " + stepsTable + " (ts, actor, kind, outcome) VALUES ('2026-12-01 09:00:00', 'old', 'mcp', 'ok')"} {
 		if _, err := a.DB.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -1089,21 +1090,250 @@ func TestStepsTableOfAnOlderConsoleGetsTheNewColumns(t *testing.T) {
 	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil {
 		t.Fatal(err)
 	}
-	mcpStep(t, a, stepsT0, "x@x.com", "github", "new", rec{"ambit.platform_declared": "grok", "ambit.agent_mode": "itself", "ambit.session.program": "opencode"})
-	rows, err := a.DB.QueryContext(ctx, "SELECT actor, agent_mode, platform, client_program FROM "+stepsTable+" ORDER BY ts")
+	mcpStep(t, a, stepsT0, "x@x.com", "github", "new", rec{"ambit.platform_declared": "grok", "ambit.agent_mode": "itself", "ambit.session.program": "opencode", "jwt.sub": "sub-new"})
+	rows, err := a.DB.QueryContext(ctx, "SELECT actor, agent_mode, platform, client_program, subject FROM "+stepsTable+" ORDER BY ts")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	var got []string
 	for rows.Next() {
-		var actor, mode, platform, program string
-		if err := rows.Scan(&actor, &mode, &platform, &program); err != nil {
+		var actor, mode, platform, program, subject string
+		if err := rows.Scan(&actor, &mode, &platform, &program, &subject); err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, actor+"|"+mode+"|"+platform+"|"+program)
+		got = append(got, actor+"|"+mode+"|"+platform+"|"+program+"|"+subject)
 	}
-	if want := []string{"old|||", "x@x.com|itself|grok|opencode"}; !slices.Equal(got, want) {
+	if want := []string{"old||||", "x@x.com|itself|grok|opencode|sub-new"}; !slices.Equal(got, want) {
 		t.Errorf("rows: %q, want %q", got, want)
+	}
+}
+
+// A table made by the 0.8.1 DDL (no subject column) gets it by ALTER, keeps its rows, and its view fills subject on new rows.
+func TestStepsTableOfThe081DDLGetsSubject(t *testing.T) {
+	a := clickhouseTestDB(t, "steps_test")
+	ctx := context.Background()
+	oldDDL := strings.Replace(stepsDDL(365, stepsEpoch)[0], ", subject String", "", 1)
+	if oldDDL == stepsDDL(365, stepsEpoch)[0] || !strings.Contains(oldDDL, "client_program") || strings.Contains(oldDDL, "subject") {
+		t.Fatalf("the 0.8.1 DDL check: %s", oldDDL)
+	}
+	if _, err := a.DB.ExecContext(ctx, oldDDL); err != nil {
+		t.Fatalf("old table: %v", err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+stepsTable+" (ts, actor, kind, outcome, email) VALUES ('2026-12-01 09:00:00', 'old@x.com', 'mcp', 'ok', 'old@x.com')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil {
+		t.Fatal(err)
+	}
+	mcpStep(t, a, stepsT0, "new@x.com", "github", "new", rec{"jwt.sub": "sub-new"})
+	var subjects []string
+	rows, err := a.DB.QueryContext(ctx, "SELECT actor, subject FROM "+stepsTable+" ORDER BY ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var actor, sub string
+		if err := rows.Scan(&actor, &sub); err != nil {
+			t.Fatal(err)
+		}
+		subjects = append(subjects, actor+"|"+sub)
+	}
+	if want := []string{"old@x.com|", "new@x.com|sub-new"}; !slices.Equal(subjects, want) {
+		t.Errorf("rows: %q, want %q", subjects, want)
+	}
+}
+
+func stepsTableSubjects(t *testing.T, a *Audit) map[string]string {
+	t.Helper()
+	rows, err := a.DB.QueryContext(context.Background(), "SELECT tool, any(subject) FROM "+stepsTable+" GROUP BY tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var tool, sub string
+		if err := rows.Scan(&tool, &sub); err != nil {
+			t.Fatal(err)
+		}
+		out[tool] = sub
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func clearStepsSubjects(t *testing.T, a *Audit) {
+	t.Helper()
+	if _, err := a.DB.ExecContext(context.Background(), "ALTER TABLE "+stepsTable+" UPDATE subject = '' WHERE 1 SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The one-time subject copy re-derives the last 30 UTC days (or the retention, when shorter) from otel_logs and fills subject;
+// rows older than the window keep it empty. A second run does nothing.
+func TestStepsSubjectBackfill(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	oldGrace := stepsGrace
+	stepsGrace = 0
+	t.Cleanup(func() { stepsGrace = oldGrace })
+	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
+		t.Fatal(err)
+	}
+	clock := stepsClock(ctx, a.DB).UTC()
+	d0 := clock.Truncate(24 * time.Hour)
+	todayAt := clock.Add(-time.Second)
+	if todayAt.Before(d0) {
+		todayAt = clock
+	}
+	mcpStep(t, a, d0.AddDate(0, 0, -2).Add(12*time.Hour), "alice@example.com", "github", "d2-alice", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-a"})
+	mcpStep(t, a, d0.AddDate(0, 0, -1).Add(12*time.Hour), "", "github", "d1-bob", rec{"ambit.key_id": "kkkkkkkkkkkk", "ambit.identity": "key", "jwt.sub": "sub-b"})
+	mcpStep(t, a, todayAt, "carol@example.com", "github", "today-carol", rec{"jwt.sub": "sub-c"})
+	mcpStep(t, a, d0.AddDate(0, 0, -30).Add(12*time.Hour), "old@example.com", "github", "old30", rec{"jwt.sub": "sub-old"})
+	clearStepsSubjects(t, a)
+	var have uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(subject != '') FROM "+stepsTable).Scan(&have); err != nil || have != 0 {
+		t.Fatalf("before: %d rows with a subject (%v)", have, err)
+	}
+	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"d2-alice": "sub-a", "d1-bob": "sub-b", "today-carol": "sub-c", "old30": ""}
+	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the subject copy:\n got %v\nwant %v", got, want)
+	}
+	var n int
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&n); err != nil || n != 4 {
+		t.Errorf("%d rows (%v), want 4", n, err)
+	}
+	if done, err := stepsStateGet(ctx, a.DB, stateSubjectDone); err != nil || done != stepsSubjectDone {
+		t.Errorf("done marker %q (%v)", done, err)
+	}
+	// A second run is a no-op: even without the raw records, its rows stay.
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE otel_logs DELETE WHERE LogAttributes['gen_ai.tool.name'] = 'd2-alice' SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a second run:\n got %v\nwant %v", got, want)
+	}
+}
+
+// With a retention shorter than 30 days, the subject copy re-derives only the retention days.
+func TestStepsSubjectBackfillUsesRetention(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	oldGrace := stepsGrace
+	stepsGrace = 0
+	t.Cleanup(func() { stepsGrace = oldGrace })
+	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
+		t.Fatal(err)
+	}
+	clock := stepsClock(ctx, a.DB).UTC()
+	d0 := clock.Truncate(24 * time.Hour)
+	todayAt := clock.Add(-time.Second)
+	if todayAt.Before(d0) {
+		todayAt = clock
+	}
+	mcpStep(t, a, d0.AddDate(0, 0, -3).Add(12*time.Hour), "old@example.com", "github", "d3-old", rec{"jwt.sub": "sub-old"})
+	mcpStep(t, a, d0.AddDate(0, 0, -1).Add(12*time.Hour), "new@example.com", "github", "d1-new", rec{"jwt.sub": "sub-new"})
+	mcpStep(t, a, todayAt, "today@example.com", "github", "today-new", rec{"jwt.sub": "sub-today"})
+	clearStepsSubjects(t, a)
+	if err := a.BackfillStepSubjects(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"d3-old": "", "d1-new": "sub-new", "today-new": "sub-today"}
+	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
+		t.Errorf("with retention 2 days:\n got %v\nwant %v", got, want)
+	}
+}
+
+// A run after a stop goes on after the day of the state checkpoint, not from the first day again.
+func TestStepsSubjectBackfillResumesAtCheckpoint(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	oldGrace := stepsGrace
+	stepsGrace = 0
+	t.Cleanup(func() { stepsGrace = oldGrace })
+	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
+		t.Fatal(err)
+	}
+	clock := stepsClock(ctx, a.DB).UTC()
+	d0 := clock.Truncate(24 * time.Hour)
+	todayAt := clock.Add(-time.Second)
+	if todayAt.Before(d0) {
+		todayAt = clock
+	}
+	mcpStep(t, a, d0.AddDate(0, 0, -2).Add(12*time.Hour), "d2@example.com", "github", "d2", rec{"jwt.sub": "sub-d2"})
+	mcpStep(t, a, d0.AddDate(0, 0, -1).Add(12*time.Hour), "d1@example.com", "github", "d1", rec{"jwt.sub": "sub-d1"})
+	mcpStep(t, a, todayAt, "d0@example.com", "github", "d0", rec{"jwt.sub": "sub-d0"})
+	clearStepsSubjects(t, a)
+	first := d0.AddDate(0, 0, -(stepsBackfillDays - 1))
+	window := first.Format("2006-01-02") + "|" + d0.Format("2006-01-02") + "|" + clock.Format(stepsTimeLayout) + "|" + fmt.Sprint(stepsBackfillDays)
+	if err := stepsStatePut(ctx, a.DB, stateSubjectFrom, window); err != nil {
+		t.Fatal(err)
+	}
+	if err := stepsStatePut(ctx, a.DB, stateSubjectDay, d0.AddDate(0, 0, -2).Format("2006-01-02")+"|"+window); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE otel_logs DELETE WHERE LogAttributes['gen_ai.tool.name'] = 'd2' SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"d2": "", "d1": "sub-d1", "d0": "sub-d0"}
+	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a resume:\n got %v\nwant %v", got, want)
+	}
+}
+
+// A person erased before the subject copy ran (with the capture erased mark, as the erasure route writes it) does not come back
+// from otel_logs, neither by email nor by a subject-only call; the other rows get their subject.
+func TestStepsSubjectBackfillLeavesOutErasedPerson(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	oldGrace := stepsGrace
+	stepsGrace = 0
+	t.Cleanup(func() { stepsGrace = oldGrace })
+	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
+		t.Fatal(err)
+	}
+	keys, _ := newKeys()
+	if err := keys.Provision(ctx, "cw-a"); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := keys.SubjectHash(ctx, "gone@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.MarkErased(ctx, hash); err != nil {
+		t.Fatal(err)
+	}
+	a.CaptureKeys = keys
+	clock := stepsClock(ctx, a.DB).UTC()
+	d0 := clock.Truncate(24 * time.Hour)
+	at := d0.AddDate(0, 0, -1).Add(12 * time.Hour)
+	mcpStep(t, a, at, "gone@example.com", "crm", "gone-email", rec{"ambit.agent": "grok-bot", "ambit.key_id": "kkkkkkkkkkkk", "jwt.sub": "sub-gone"})
+	mcpStep(t, a, at.Add(time.Second), "", "crm", "gone-sub", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-gone"})
+	mcpStep(t, a, at.Add(2*time.Second), "bob@example.com", "crm", "bob-email", rec{"jwt.sub": "sub-bob"})
+	mcpStep(t, a, at.Add(3*time.Second), "", "crm", "bob-sub", rec{"ambit.key_id": "kkkkkkkkkkkk", "ambit.identity": "key", "jwt.sub": "sub-bob2"})
+	store := ClickHouseCaptureStore{DB: a.DB}
+	if n, err := store.EraseSteps(ctx, "gone@example.com"); err != nil || n != 2 {
+		t.Fatalf("EraseSteps: %d rows (%v), want 2", n, err)
+	}
+	clearStepsSubjects(t, a)
+	if err := a.BackfillStepSubjects(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"bob-email": "sub-bob", "bob-sub": "sub-bob2"}
+	if got := stepsTableSubjects(t, a); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the subject copy:\n got %v\nwant %v", got, want)
 	}
 }

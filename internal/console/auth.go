@@ -85,7 +85,7 @@ func NewAuth(ctx context.Context, c AuthConfig) (*Auth, error) {
 	if store == nil {
 		store = NewSessionStore()
 	}
-	return &Auth{
+	a := &Auth{
 		Sessions: store,
 		oauth: oauth2.Config{
 			ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: p.Endpoint(),
@@ -97,7 +97,19 @@ func NewAuth(ctx context.Context, c AuthConfig) (*Auth, error) {
 		ttl:      c.SessionTTL,
 		secure:   strings.HasPrefix(c.PublicURL, "https://"),
 		onSignIn: c.OnSignIn, authTimeOptional: c.TokenMayLackAuthTime, offboarding: c.Offboarding,
-	}, nil
+	}
+	a.bindOffboarding()
+	return a, nil
+}
+
+// bindOffboarding makes a readable offboarding snapshot end the idle stored sessions of the people it blocks.
+func (a *Auth) bindOffboarding() {
+	if a.offboarding == nil || a.Sessions == nil {
+		return
+	}
+	a.offboarding.onSnapshot = func(list offboardingList) {
+		a.Sessions.EndWhere(func(email string, signedIn int64) bool { return list.blocks(email, signedIn) })
+	}
 }
 
 func provider(ctx context.Context, issuer, internal string) (*oidc.Provider, error) {
@@ -270,7 +282,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	now := a.clock()
 	s := Session{ID: randomString(), Sub: idt.Subject, Email: cl.Email, Name: cl.Name, Groups: cl.Groups, Bootstrap: boot,
 		Role: roleFor(cl.Federated.ConnectorID, cl.Email, cl.Groups), Exp: now.Add(a.ttl).Unix(), SignedIn: now.Unix()}
-	a.Sessions.Add(s.ID, s.Email, s.Exp)
+	a.Sessions.AddSession(s)
 	// The sign-in just made is a fresh sign-in, unless the identity provider says the person authenticated earlier (a silent sign-in).
 	a.Sessions.SetFresh(s.ID, signInTime(now, cl.AuthTime))
 	http.SetCookie(w, a.cookie(SessionCookie, a.codec.Encode(s), int(a.ttl.Seconds()), "/"))
@@ -287,8 +299,13 @@ func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Use POST to sign out.", http.StatusMethodNotAllowed)
 		return
 	}
-	if s, ok := a.Current(r); ok {
-		a.Sessions.Remove(s.ID)
+	// Remove the stored session whenever the cookie's signature is valid, whatever the offboarding check says: a
+	// person must be able to sign out while the list cannot be read.
+	if ck, err := r.Cookie(SessionCookie); err == nil {
+		var s Session
+		if a.codec.Decode(ck.Value, &s) == nil {
+			a.Sessions.Remove(s.ID)
+		}
 	}
 	http.SetCookie(w, a.cookie(SessionCookie, "", -1, "/"))
 	http.Redirect(w, r, "/login", http.StatusSeeOther)

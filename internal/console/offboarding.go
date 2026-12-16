@@ -34,6 +34,7 @@ const (
 	offboardingRefreshEvery     = time.Second
 	offboardingReadGrace        = 60 * time.Second
 	offboardingLogEvery         = time.Minute
+	offboardingReadTimeout      = 5 * time.Second
 )
 
 type offboardingList struct {
@@ -68,11 +69,27 @@ func parseOffboardingList(cm *corev1.ConfigMap) (offboardingList, error) {
 		}
 		for e, at := range before {
 			if c, ok := identity.CanonicalEmail(e); ok {
-				out.before[c] = at
+				if cur, ok := out.before[c]; !ok || at > cur {
+					out.before[c] = at
+				}
 			}
 		}
 	}
 	return out, nil
+}
+
+// blocks reports whether this list ends a session signed in at signedIn (unix seconds): the person is on the list, or
+// the session is at or before their void mark.
+func (l offboardingList) blocks(email string, signedIn int64) bool {
+	canonical, ok := identity.CanonicalEmail(email)
+	if !ok {
+		return false
+	}
+	if l.emails[canonical] {
+		return true
+	}
+	at, ok := l.before[canonical]
+	return ok && signedIn <= at
 }
 
 type sessionVerdict int
@@ -90,6 +107,9 @@ type OffboardingCache struct {
 	Namespace string
 	Now       func() time.Time
 	logf      func(string, ...any) // tests replace it; nil logs with slog.Error
+	// onSnapshot, when set by Auth, ends the idle stored sessions of people on the list or before their void mark as
+	// soon as a readable snapshot is read (an admin may edit the list by hand; nobody has to make a request).
+	onSnapshot func(offboardingList)
 
 	refreshMu sync.Mutex
 	mu        sync.RWMutex
@@ -117,22 +137,15 @@ func (c *OffboardingCache) Check(ctx context.Context, email string, signedIn int
 	if c == nil || bootstrap {
 		return sessionAllowed
 	}
-	now := c.now()
-	c.refresh(ctx, now)
+	c.refresh(ctx, c.now())
+	after := c.now() // the time that counts for the 60-second test, after a read that may have taken a while
 	c.mu.RLock()
 	good, goodAt, snap := c.good, c.goodAt, c.snap
 	c.mu.RUnlock()
-	if !good || goodAt.IsZero() || now.Sub(goodAt) >= offboardingReadGrace {
+	if !good || goodAt.IsZero() || after.Sub(goodAt) >= offboardingReadGrace {
 		return sessionUnavailable
 	}
-	canonical, ok := identity.CanonicalEmail(email)
-	if !ok {
-		return sessionAllowed
-	}
-	if snap.emails[canonical] {
-		return sessionBlocked
-	}
-	if at, ok := snap.before[canonical]; ok && signedIn <= at {
+	if snap.blocks(email, signedIn) {
 		return sessionBlocked
 	}
 	return sessionAllowed
@@ -140,14 +153,24 @@ func (c *OffboardingCache) Check(ctx context.Context, email string, signedIn int
 
 // refresh reads the ConfigMap when the last try is at least one second old. Only one request tries at a time; the
 // lastTry time is set before the read, so parallel requests reuse the snapshot instead of making more API calls.
+// Once a readable snapshot exists, a request that finds another request's read in progress answers from the snapshot
+// instead of waiting for that GET. Only when there is no snapshot yet does it wait for the lock, bounded by the read
+// timeout of the request that holds it. The GET runs on its own context with a timeout, so a canceled request does
+// not cancel the shared read or count as a failed one.
 func (c *OffboardingCache) refresh(ctx context.Context, now time.Time) {
 	c.mu.RLock()
 	tried := c.lastTry
+	hasSnapshot := !c.goodAt.IsZero()
 	c.mu.RUnlock()
 	if !tried.IsZero() && now.Sub(tried) < offboardingRefreshEvery {
 		return
 	}
-	c.refreshMu.Lock()
+	if !c.refreshMu.TryLock() {
+		if hasSnapshot {
+			return
+		}
+		c.refreshMu.Lock()
+	}
 	defer c.refreshMu.Unlock()
 	c.mu.RLock()
 	tried = c.lastTry
@@ -159,8 +182,10 @@ func (c *OffboardingCache) refresh(ctx context.Context, now time.Time) {
 	c.lastTry = now
 	c.mu.Unlock()
 
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), offboardingReadTimeout)
+	defer cancel()
 	var cm corev1.ConfigMap
-	err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: OffboardedConfigMap}, &cm)
+	err := c.Client.Get(rctx, client.ObjectKey{Namespace: c.Namespace, Name: OffboardedConfigMap}, &cm)
 	switch {
 	case apierrors.IsNotFound(err): // a missing list blocks nobody
 		c.store(now, emptyOffboardingList())
@@ -182,7 +207,11 @@ func (c *OffboardingCache) refresh(ctx context.Context, now time.Time) {
 func (c *OffboardingCache) store(now time.Time, list offboardingList) {
 	c.mu.Lock()
 	c.snap, c.goodAt, c.good = list, now, true
+	cb := c.onSnapshot
 	c.mu.Unlock()
+	if cb != nil {
+		cb(list)
+	}
 }
 
 // logFailure logs at most once per minute. A read that keeps failing is one ongoing failure, not one line per

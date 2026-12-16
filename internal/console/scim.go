@@ -652,49 +652,60 @@ func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) error
 			}
 		}
 		marks := map[string]int64{}
+		var marksErr error
 		if raw := cm.Data[offboardedSessionsBeforeKey]; raw != "" {
 			var before map[string]int64
 			if err := json.Unmarshal([]byte(raw), &before); err != nil {
-				return fmt.Errorf("%s: data.%s: %w", OffboardedConfigMap, offboardedSessionsBeforeKey, err)
-			}
-			for e, at := range before {
-				marks[scimEmail(e)] = at
+				// Keep the shared emails write; leave the unreadable mark entry as it is and report the record incomplete.
+				marksErr = fmt.Errorf("%s: data.%s: %w", OffboardedConfigMap, offboardedSessionsBeforeKey, err)
+			} else {
+				for e, at := range before {
+					k := scimEmail(e)
+					if cur, ok := marks[k]; !ok || at > cur {
+						marks[k] = at
+					}
+				}
 			}
 		}
 		emailChanged := present != blocked
 		markChanged := false
-		if blocked {
-			if _, ok := marks[who]; !ok {
-				marks[who] = s.now().Unix()
+		if blocked && marksErr == nil {
+			now := s.now().Unix()
+			if at, ok := marks[who]; !ok || (emailChanged && at < now) {
+				marks[who] = now
 				markChanged = true
 			}
 		}
-		if !emailChanged && !markChanged {
-			return nil // nothing would change: do not write the shared list
-		}
-		if cm.Data == nil {
-			cm.Data = map[string]string{}
-		}
-		if emailChanged {
-			if blocked {
-				keep = append(keep, who)
+		if emailChanged || markChanged {
+			if cm.Data == nil {
+				cm.Data = map[string]string{}
 			}
-			sort.Strings(keep)
-			b, _ := json.Marshal(keep)
-			cm.Data[offboardedEmailsKey] = string(b)
-		}
-		if markChanged {
-			b, _ := json.Marshal(marks)
-			cm.Data[offboardedSessionsBeforeKey] = string(b)
-		}
-		if create {
-			if err := s.Client.Create(ctx, &cm); apierrors.IsAlreadyExists(err) {
-				return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, cm.Name, err) // retry as an update
-			} else {
+			if emailChanged {
+				if blocked {
+					keep = append(keep, who)
+				}
+				sort.Strings(keep)
+				b, _ := json.Marshal(keep)
+				cm.Data[offboardedEmailsKey] = string(b)
+			}
+			if markChanged {
+				b, _ := json.Marshal(marks)
+				cm.Data[offboardedSessionsBeforeKey] = string(b)
+			}
+			if create {
+				if err := s.Client.Create(ctx, &cm); apierrors.IsAlreadyExists(err) {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, cm.Name, err) // retry as an update
+				} else if err != nil {
+					return err
+				}
+			} else if err := s.Client.Update(ctx, &cm); err != nil {
 				return err
 			}
 		}
-		return s.Client.Update(ctx, &cm)
+		if marksErr != nil {
+			return marksErr // the emails entry is written; the record says the offboarding is incomplete
+		}
+		return nil
 	})
 }
 

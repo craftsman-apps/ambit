@@ -86,13 +86,14 @@ func newSessionTest(t *testing.T, reader client.Reader, clk *syncClock) (*Auth, 
 	guard := NewOffboardingCache(reader, testNS)
 	guard.Now = clk.Now
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore(), offboarding: guard}
+	auth.bindOffboarding()
 	return auth, guard, NewServer(auth, testSPA, LoginOptions{}, nil)
 }
 
 func sessionCookie(t *testing.T, a *Auth, email string, signedIn int64, bootstrap bool) (*http.Cookie, Session) {
 	t.Helper()
 	s := Session{ID: randomString(), Email: email, Role: RoleAdmin, Bootstrap: bootstrap, Exp: time.Now().Add(time.Hour).Unix(), SignedIn: signedIn}
-	a.Sessions.Add(s.ID, s.Email, s.Exp)
+	a.Sessions.AddSession(s)
 	return &http.Cookie{Name: SessionCookie, Value: a.codec.Encode(s)}, s
 }
 
@@ -437,6 +438,324 @@ func TestSetBlockedKeepsConcurrentEditOfEmails(t *testing.T) {
 	}
 }
 
+// ctxReader records whether each Get has a deadline and returns the context error when it is canceled.
+type ctxReader struct {
+	base        client.Reader
+	mu          sync.Mutex
+	gets        int
+	sawDeadline bool
+}
+
+func (r *ctxReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	r.mu.Lock()
+	r.gets++
+	_, ok := ctx.Deadline()
+	r.sawDeadline = r.sawDeadline || ok
+	r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return r.base.Get(ctx, key, obj, opts...)
+}
+
+func (r *ctxReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return r.base.List(ctx, list, opts...)
+}
+
+func TestCanceledRequestDoesNotFailTheSharedRead(t *testing.T) {
+	clk := &syncClock{t: t0}
+	base := fake.NewClientBuilder().WithObjects(offboardedConfigMap(`[]`, "")).Build()
+	reader := &ctxReader{base: base}
+	guard := NewOffboardingCache(reader, testNS)
+	guard.Now = clk.Now
+	logs := 0
+	guard.logf = func(string, ...any) { logs++ }
+	if v := guard.Check(t.Context(), "person@example.com", t0.Unix(), false); v != sessionAllowed {
+		t.Fatalf("first check: %v", v)
+	}
+	clk.Set(t0.Add(30 * time.Second))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // the request that triggers the refresh is already gone
+	if v := guard.Check(ctx, "person@example.com", t0.Unix(), false); v != sessionAllowed {
+		t.Fatalf("canceled request refresh: %v", v)
+	}
+	guard.mu.RLock()
+	goodAt := guard.goodAt
+	guard.mu.RUnlock()
+	if !goodAt.Equal(clk.Now()) {
+		t.Fatalf("a canceled request did not refresh the snapshot: goodAt %v, want %v", goodAt, clk.Now())
+	}
+	reader.mu.Lock()
+	gets, sawDeadline := reader.gets, reader.sawDeadline
+	reader.mu.Unlock()
+	if gets != 2 || !sawDeadline || logs != 0 {
+		t.Fatalf("gets %d, deadline %v, logs %d; want 2 GETs with their own deadline and no failure", gets, sawDeadline, logs)
+	}
+}
+
+// blockingReader holds the next Get until block is closed, after signalling started.
+type blockingReader struct {
+	base    client.Reader
+	mu      sync.Mutex
+	gets    int
+	block   chan struct{}
+	started chan struct{}
+}
+
+func (r *blockingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	r.mu.Lock()
+	r.gets++
+	block, started := r.block, r.started
+	r.mu.Unlock()
+	if started != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return r.base.Get(ctx, key, obj, opts...)
+}
+
+func (r *blockingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return r.base.List(ctx, list, opts...)
+}
+
+func TestSlowGetDoesNotBlockAnotherRequestWithASnapshot(t *testing.T) {
+	clk := &syncClock{t: t0}
+	base := fake.NewClientBuilder().WithObjects(offboardedConfigMap(`[]`, "")).Build()
+	reader := &blockingReader{base: base}
+	guard := NewOffboardingCache(reader, testNS)
+	guard.Now = clk.Now
+	if v := guard.Check(t.Context(), "person@example.com", t0.Unix(), false); v != sessionAllowed {
+		t.Fatalf("initial snapshot: %v", v)
+	}
+	block, started := make(chan struct{}), make(chan struct{}, 1)
+	reader.mu.Lock()
+	reader.block, reader.started = block, started
+	reader.mu.Unlock()
+	clk.Set(t0.Add(2 * time.Second))
+	first := make(chan sessionVerdict, 1)
+	go func() { first <- guard.Check(t.Context(), "person@example.com", t0.Unix(), false) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the refresh did not start")
+	}
+	clk.Set(t0.Add(4 * time.Second)) // the last try is now old, and another request would refresh
+	second := make(chan sessionVerdict, 1)
+	go func() { second <- guard.Check(t.Context(), "person@example.com", t0.Unix(), false) }()
+	select {
+	case v := <-second:
+		if v != sessionAllowed {
+			t.Fatalf("second request: %v", v)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("a request waited for another request's slow GET although a snapshot exists")
+	}
+	close(block)
+	select {
+	case v := <-first:
+		if v != sessionAllowed {
+			t.Fatalf("first request after the GET: %v", v)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first request did not finish after the GET was released")
+	}
+	reader.mu.Lock()
+	gets := reader.gets
+	reader.mu.Unlock()
+	if gets != 2 {
+		t.Fatalf("GETs %d, want 2 (the initial read and the one slow read)", gets)
+	}
+}
+
+// tickReader advances the clock during a failing Get, so Check must read the time again after refresh.
+type tickReader struct {
+	base client.Reader
+	clk  *syncClock
+	err  error
+}
+
+func (r *tickReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if r.clk != nil {
+		r.clk.Set(r.clk.Now().Add(61 * time.Second))
+	}
+	if r.err != nil {
+		return r.err
+	}
+	return r.base.Get(ctx, key, obj, opts...)
+}
+
+func (r *tickReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return r.base.List(ctx, list, opts...)
+}
+
+func TestCheckUsesTheTimeAfterTheRefresh(t *testing.T) {
+	clk := &syncClock{t: t0}
+	base := fake.NewClientBuilder().WithObjects(offboardedConfigMap(`[]`, "")).Build()
+	reader := &tickReader{base: base}
+	guard := NewOffboardingCache(reader, testNS)
+	guard.Now = clk.Now
+	guard.logf = func(string, ...any) {}
+	if v := guard.Check(t.Context(), "person@example.com", t0.Unix(), false); v != sessionAllowed {
+		t.Fatalf("initial check: %v", v)
+	}
+	reader.err = errors.New("timeout")
+	reader.clk = clk // during the failing GET below the clock advances by 61 seconds
+	clk.Set(t0.Add(time.Second))
+	// During the failing GET the reader advances the clock to t0+62s: the snapshot at t0 is 62 seconds old by the
+	// time refresh returns, so the check must fail closed, not use the t0+1s from before the read.
+	if v := guard.Check(t.Context(), "person@example.com", t0.Unix(), false); v != sessionUnavailable {
+		t.Fatalf("check after a slow refresh: %v", v)
+	}
+}
+
+func TestLogoutRemovesSessionWhileListUnreadable(t *testing.T) {
+	clk := &syncClock{t: t0}
+	base := fake.NewClientBuilder().WithObjects(offboardedConfigMap("not json", "")).Build()
+	auth, guard, h := newSessionTest(t, base, clk)
+	guard.logf = func(string, ...any) {}
+	ck, s := sessionCookie(t, auth, "person@example.com", t0.Unix(), false)
+	if r := do(t, h, "GET", "/api/me", ck, nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("unreadable list refused: %d", r.Code)
+	}
+	if !auth.Sessions.Valid(s.ID) {
+		t.Fatal("a fail-closed refusal should not end the stored session")
+	}
+	if r := do(t, h, "POST", "/auth/logout", ck, nil); r.Code != http.StatusSeeOther {
+		t.Fatalf("logout: %d %s", r.Code, r.Body)
+	}
+	if auth.Sessions.Valid(s.ID) {
+		t.Fatal("logout left the session in the store while the list is unreadable")
+	}
+}
+
+func TestAddingPersonToListByHandEndsIdleSessions(t *testing.T) {
+	clk := &syncClock{t: t0}
+	base := fake.NewClientBuilder().WithObjects(offboardedConfigMap(`[]`, "")).Build()
+	auth, guard, h := newSessionTest(t, base, clk)
+	guard.logf = func(string, ...any) {}
+	idleCK, idle := sessionCookie(t, auth, "person@example.com", t0.Unix(), false)
+	otherCK, other := sessionCookie(t, auth, "other@example.com", t0.Unix(), false)
+	if r := do(t, h, "GET", "/api/me", otherCK, nil); r.Code != http.StatusOK {
+		t.Fatalf("before the edit: %d", r.Code)
+	}
+	if !auth.Sessions.Valid(idle.ID) {
+		t.Fatal("idle session gone before the edit")
+	}
+	updateOffboardedConfigMap(t, base, func(cm *corev1.ConfigMap) { cm.Data[offboardedEmailsKey] = `["person@example.com"]` })
+	clk.Set(t0.Add(time.Second))
+	if r := do(t, h, "GET", "/api/me", otherCK, nil); r.Code != http.StatusOK {
+		t.Fatalf("another person after the edit: %d", r.Code)
+	}
+	if auth.Sessions.Valid(idle.ID) {
+		t.Fatal("the idle session of the person added to the list is still in the store")
+	}
+	if !auth.Sessions.Valid(other.ID) {
+		t.Fatal("another person's session ended")
+	}
+	if r := do(t, h, "GET", "/api/me", idleCK, nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("the person added to the list: %d", r.Code)
+	}
+}
+
+func TestSessionsBeforeWithUnparsableMarkStillWritesEmailsAndReportsIncomplete(t *testing.T) {
+	mux, s, _, c := scimFixture(t)
+	s.Now = func() time.Time { return t0 }
+	id := provision(t, mux, "user02@example.com")
+	if err := c.Create(t.Context(), offboardedConfigMap(`["existing@example.com"]`, "not json")); err != nil {
+		t.Fatal(err)
+	}
+	if r := patchActive(t, mux, id, false); r.Code != http.StatusOK {
+		t.Fatalf("deactivate: %d %s", r.Code, r.Body)
+	}
+	var cm corev1.ConfigMap
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: OffboardedConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	var emails []string
+	if err := json.Unmarshal([]byte(cm.Data[offboardedEmailsKey]), &emails); err != nil {
+		t.Fatalf("emails %q: %v", cm.Data[offboardedEmailsKey], err)
+	}
+	want := []string{"existing@example.com", "user02@example.com"}
+	if fmt.Sprint(emails) != fmt.Sprint(want) {
+		t.Fatalf("emails %v, want %v", emails, want)
+	}
+	if got := cm.Data[offboardedSessionsBeforeKey]; got != "not json" {
+		t.Fatalf("sessionsBefore changed to %q", got)
+	}
+	recs, err := s.Records(t.Context())
+	if err != nil || len(recs) != 1 || recs[0].Email != "user02@example.com" || recs[0].CompleteSuccess || recs[0].GatewayBlocked {
+		t.Fatalf("record %+v, err %v; want incomplete and not gateway-blocked", recs, err)
+	}
+}
+
+func TestSecondDeactivationRaisesTheVoidMark(t *testing.T) {
+	mux, s, _, c := scimFixture(t)
+	now := t0
+	s.Now = func() time.Time { return now }
+	id := provision(t, mux, "user02@example.com")
+	if r := patchActive(t, mux, id, false); r.Code != http.StatusOK {
+		t.Fatalf("first deactivate: %d %s", r.Code, r.Body)
+	}
+	if r := patchActive(t, mux, id, true); r.Code != http.StatusOK {
+		t.Fatalf("reactivate: %d %s", r.Code, r.Body)
+	}
+	now = t0.Add(time.Minute)
+	if r := patchActive(t, mux, id, false); r.Code != http.StatusOK {
+		t.Fatalf("second deactivate: %d %s", r.Code, r.Body)
+	}
+	var cm corev1.ConfigMap
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: OffboardedConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	marks := map[string]int64{}
+	if err := json.Unmarshal([]byte(cm.Data[offboardedSessionsBeforeKey]), &marks); err != nil {
+		t.Fatalf("sessionsBefore %q: %v", cm.Data[offboardedSessionsBeforeKey], err)
+	}
+	if marks["user02@example.com"] != now.Unix() {
+		t.Fatalf("void mark %d, want the second deactivation %d", marks["user02@example.com"], now.Unix())
+	}
+}
+
+func TestDuplicateSessionsBeforeSpellingsKeepTheLaterMark(t *testing.T) {
+	for _, raw := range []string{`{"Person@Example.com":100,"person@example.com":200}`, `{"person@example.com":200,"Person@Example.com":100}`} {
+		list, err := parseOffboardingList(offboardedConfigMap("", raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := list.before["person@example.com"]; got != 200 {
+			t.Fatalf("parse %s: %d, want 200", raw, got)
+		}
+	}
+	_, s, _, base := scimFixture(t)
+	s.Now = func() time.Time { return t0 }
+	if err := base.Create(t.Context(), offboardedConfigMap(`["existing@example.com"]`, `{"Person@Example.com":200,"person@example.com":100}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setBlocked(t.Context(), "user02@example.com", true); err != nil {
+		t.Fatal(err)
+	}
+	var cm corev1.ConfigMap
+	if err := base.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: OffboardedConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	marks := map[string]int64{}
+	if err := json.Unmarshal([]byte(cm.Data[offboardedSessionsBeforeKey]), &marks); err != nil {
+		t.Fatalf("sessionsBefore %q: %v", cm.Data[offboardedSessionsBeforeKey], err)
+	}
+	if marks["person@example.com"] != 200 || marks["user02@example.com"] != t0.Unix() {
+		t.Fatalf("marks %v", marks)
+	}
+}
+
 func TestCLIGrantEndsOnOffboardingListAndVoidMark(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -455,6 +774,7 @@ func TestCLIGrantEndsOnOffboardingListAndVoidMark(t *testing.T) {
 			guard := NewOffboardingCache(f.k8s, testNS)
 			guard.Now = f.clk.Now
 			f.auth.offboarding = guard
+			f.auth.bindOffboarding()
 			if r := f.createWith(t, g, keyBody); r.Code != http.StatusUnauthorized || !strings.Contains(r.Body.String(), "Sign-in expired") {
 				t.Fatalf("grant of an offboarded person: %d %s", r.Code, r.Body.String())
 			}
@@ -469,6 +789,7 @@ func TestCLIGrantEndsOnOffboardingListAndVoidMark(t *testing.T) {
 	guard := NewOffboardingCache(f.k8s, testNS)
 	guard.Now = f.clk.Now
 	f.auth.offboarding = guard
+	f.auth.bindOffboarding()
 	if r := f.createWith(t, g, keyBody); r.Code != http.StatusCreated {
 		t.Fatalf("grant of another person: %d %s", r.Code, r.Body.String())
 	}

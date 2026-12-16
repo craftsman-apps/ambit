@@ -423,6 +423,42 @@ func TestConsoleSignInRefusalsAreRecorded(t *testing.T) {
 	}
 }
 
+func TestConsoleSignInRefusesMalformedVoidMark(t *testing.T) {
+	f := newFakeIssuer(t)
+	f.connector, f.email = "okta", "stays@acme.com"
+	hooks := 0
+	ts, cl := newTestServerWith(t, f, func(context.Context, Session) { hooks++ })
+	keys, _ := newKeySvc(t)
+	if err := keys.Client.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: keys.Namespace},
+		Data: map[string]string{"emails": `["gone@acme.com"]`, "sessionsBefore": "not json"}}); err != nil {
+		t.Fatal(err)
+	}
+	var got []map[string]string
+	cat := &Catalog{Keys: keys, Refusals: &refusal.Recorder{Send: func(r *logspb.LogRecord) {
+		m := map[string]string{}
+		for _, kv := range r.Attributes {
+			m[kv.Key] = kv.Value.GetStringValue()
+		}
+		got = append(got, m)
+	}}}
+	ts.Config.Handler = NewServer(testAuth, testSPA, LoginOptions{Bootstrap: true}, cat)
+	r := signIn(t, ts, cl, f, false)
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("sign-in with a malformed mark: %d, want 403", r.StatusCode)
+	}
+	for _, ck := range r.Cookies() {
+		if ck.Name == SessionCookie && ck.Value != "" {
+			t.Fatal("a session cookie was set when the mark is malformed")
+		}
+	}
+	if hooks != 0 {
+		t.Fatalf("the sign-in hook ran %d times for a refused sign-in", hooks)
+	}
+	if len(got) != 1 || got[0]["ambit.refusal.area"] != "console-sign-in" || got[0]["ambit.refusal"] != "deny-unreadable" {
+		t.Fatalf("refusal records %v", got)
+	}
+}
+
 // #569: the console sign-in refuses a person on the offboarding list, and records the refusal with the person. Other people
 // sign in as before, an unreadable list lets nobody in (and is recorded), and the bootstrap admin is not on any list.
 func TestConsoleSignInRefusesOffboardedPeople(t *testing.T) {

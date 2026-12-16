@@ -253,8 +253,8 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 	}
 }
 
-// sentLogRecords reads the collector's counter otelcol_exporter_sent_log_records (Prometheus adds _total) for
-// the ClickHouse exporter. A collector that has sent nothing yet has no such line: that counts as 0.
+// sentLogRecords reads the collector's counter otelcol_exporter_sent_log_records for the ClickHouse exporter. The collector in the
+// chart writes it without a suffix (checked against collector 0.167.0 by test/collector_export.py); a collector that is set to add _total is read too. A collector that has sent nothing yet has no such line: that counts as 0.
 func sentLogRecords(ctx context.Context, c *http.Client, url string) (float64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

@@ -34,6 +34,9 @@ type AuthConfig struct {
 	// token without auth_time is accepted for a step-up there (the console measured the time itself, see stepUp); with another provider it is
 	// refused. The chart does not offer it as a setting, and a token that has an auth_time is always checked against it.
 	TokenMayLackAuthTime bool
+	// Offboarding is the cached offboarding list (data.emails and data.sessionsBefore) that every signed-in request
+	// checks; nil leaves open sessions unchecked (tests of other parts). Set by the console server.
+	Offboarding *OffboardingCache
 }
 
 type Auth struct {
@@ -51,6 +54,8 @@ type Auth struct {
 	onRefused func(*http.Request, refusal.Event)
 	// offboarded says whether the person is on the offboarding list (set by the console server). An error means the list cannot be read.
 	offboarded func(ctx context.Context, email string) (bool, error)
+	// offboarding checks open sessions against the offboarding list and the per-person void marks.
+	offboarding *OffboardingCache
 }
 
 // loginTx is kept in a short-lived signed cookie between /auth/login and /auth/callback.
@@ -80,7 +85,7 @@ func NewAuth(ctx context.Context, c AuthConfig) (*Auth, error) {
 	if store == nil {
 		store = NewSessionStore()
 	}
-	return &Auth{
+	a := &Auth{
 		Sessions: store,
 		oauth: oauth2.Config{
 			ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: p.Endpoint(),
@@ -91,8 +96,20 @@ func NewAuth(ctx context.Context, c AuthConfig) (*Auth, error) {
 		codec:    Codec{Key: c.SessionKey},
 		ttl:      c.SessionTTL,
 		secure:   strings.HasPrefix(c.PublicURL, "https://"),
-		onSignIn: c.OnSignIn, authTimeOptional: c.TokenMayLackAuthTime,
-	}, nil
+		onSignIn: c.OnSignIn, authTimeOptional: c.TokenMayLackAuthTime, offboarding: c.Offboarding,
+	}
+	a.bindOffboarding()
+	return a, nil
+}
+
+// bindOffboarding makes a readable offboarding snapshot end the idle stored sessions of the people it blocks.
+func (a *Auth) bindOffboarding() {
+	if a.offboarding == nil || a.Sessions == nil {
+		return
+	}
+	a.offboarding.onSnapshot = func(list offboardingList) {
+		a.Sessions.EndWhere(func(email string, signedIn int64) bool { return list.blocks(email, signedIn) })
+	}
 }
 
 func provider(ctx context.Context, issuer, internal string) (*oidc.Provider, error) {
@@ -265,7 +282,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	now := a.clock()
 	s := Session{ID: randomString(), Sub: idt.Subject, Email: cl.Email, Name: cl.Name, Groups: cl.Groups, Bootstrap: boot,
 		Role: roleFor(cl.Federated.ConnectorID, cl.Email, cl.Groups), Exp: now.Add(a.ttl).Unix(), SignedIn: now.Unix()}
-	a.Sessions.Add(s.ID, s.Email, s.Exp)
+	a.Sessions.AddSession(s)
 	// The sign-in just made is a fresh sign-in, unless the identity provider says the person authenticated earlier (a silent sign-in).
 	a.Sessions.SetFresh(s.ID, signInTime(now, cl.AuthTime))
 	http.SetCookie(w, a.cookie(SessionCookie, a.codec.Encode(s), int(a.ttl.Seconds()), "/"))
@@ -282,19 +299,52 @@ func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Use POST to sign out.", http.StatusMethodNotAllowed)
 		return
 	}
-	if s, ok := a.Current(r); ok {
-		a.Sessions.Remove(s.ID)
+	// Remove the stored session whenever the cookie's signature is valid, whatever the offboarding check says: a
+	// person must be able to sign out while the list cannot be read.
+	if ck, err := r.Cookie(SessionCookie); err == nil {
+		var s Session
+		if a.codec.Decode(ck.Value, &s) == nil {
+			a.Sessions.Remove(s.ID)
+		}
 	}
 	http.SetCookie(w, a.cookie(SessionCookie, "", -1, "/"))
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-// Current returns the signed-in session, or false if there is none or it expired.
+// Current returns the signed-in session, or false if there is none, it expired, or the person was offboarded or
+// their session predates their void mark.
 func (a *Auth) Current(r *http.Request) (Session, bool) {
 	var s Session
 	ck, err := r.Cookie(SessionCookie)
 	if err != nil || a.codec.Decode(ck.Value, &s) != nil || time.Now().Unix() > s.Exp || !a.Sessions.Valid(s.ID) || identity.IsService(s.Email) {
 		return Session{}, false
 	}
+	if !a.SessionAllowed(r.Context(), s) {
+		return Session{}, false
+	}
+	// The offboarding check may refresh the list (a GET of up to 5 seconds): a session revoked or expired during it
+	// is refused.
+	if time.Now().Unix() > s.Exp || !a.Sessions.Valid(s.ID) {
+		return Session{}, false
+	}
 	return s, true
+}
+
+// SessionAllowed reports whether a live session is still allowed by the offboarding list and the void marks. A
+// session refused because the person is on the list or signed in at or before their void mark is removed from the
+// session store, so it must sign in again. A list that is not readable refuses everyone except the bootstrap admin
+// without ending the session in the store.
+func (a *Auth) SessionAllowed(ctx context.Context, s Session) bool {
+	if a.offboarding == nil || s.Bootstrap {
+		return true
+	}
+	switch a.offboarding.Check(ctx, s.Email, s.SignedIn, s.Bootstrap) {
+	case sessionAllowed:
+		return true
+	case sessionBlocked:
+		a.Sessions.Remove(s.ID)
+		return false
+	default:
+		return false
+	}
 }

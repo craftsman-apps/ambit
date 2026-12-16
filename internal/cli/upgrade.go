@@ -65,6 +65,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.8.2", "To the release with a network policy for the agentgateway controller (0.8.2)"},
 	{"0.8.2", "To the release with network policies in every mode (0.8.2)"},
 	{"0.9.0", "To the release with the audit trail on by default (0.9.0)"},
+	{"0.9.0", "To the release with ToolHive 0.80.0 (0.9.0)"},
 }
 
 type upgradeFlags struct {

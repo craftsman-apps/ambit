@@ -2,9 +2,8 @@ import { Link } from "@tanstack/react-router";
 import { ErrorWithRetry, Empty, Lines } from "@/components/detail";
 import { MiniBar, Vz } from "@/components/viz";
 import { useToolHealth } from "@/lib/sessions-data";
-import { keyShaped } from "@/lib/usage";
 import { num, type ListState, type Period } from "@/lib/sessions";
-import { daysWords, isSmall, maxCalls, percent, rowSearch, shareScale, shareWords, type ToolHealthRow } from "@/lib/tool-health";
+import { daysWords, isSmall, maxCalls, percent, rowSearch, safeNames, shareScale, shareWords, showName, type ToolHealthRow } from "@/lib/tool-health";
 
 // Tool health (0.8.0, P4; design 2.6, idea 1): which tools fail or are slow, from the daily usage summary, so the days are whole UTC days. Every
 // number has a bar and its exact number as text. Refused is pale red and failed is pale amber, and both are also written as words. A row opens the
@@ -47,10 +46,10 @@ function Body({ rows, totals, period }: { rows: ToolHealthRow[]; period: Period;
   );
 }
 
-const name = (r: ToolHealthRow) => [r.server, r.tool].filter(Boolean).join(" · ");
+const name = (r: ToolHealthRow) => [showName(r.server), showName(r.tool)].filter(Boolean).join(" · ");
 
 function Row({ r, maxC, scale, period }: { r: ToolHealthRow; maxC: number; scale: number; period: Period }) {
-  const search = keyShaped(r.server) || keyShaped(r.tool) ? null : rowSearch(r.address, period);
+  const search = safeNames(r) ? rowSearch(r.address, period) : null;
   const share = (label: string, count: number, value: number, tone: "warn" | "bad" | "quiet") => (
     <Vz name={label} value={<b className="font-medium text-ink">{shareWords(count, r.calls)}</b>}
       bar={<MiniBar parts={[{ value, tone }]} max={scale} label={`${label}: ${shareWords(count, r.calls)} of the calls, scale ${percent(scale, 1)}`} />} />

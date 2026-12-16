@@ -41,6 +41,26 @@ spec:
       annotations: { checksum/config: {{ $config | sha256sum | trunc 16 | quote }} }
     spec:
       securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
+      initContainers:
+        # The CA of the export (evidence.export.otlp.tls.caSecret) is checked here, before the collector starts: a collector that is given a CA
+        # file it cannot parse exits at start, and the path to ClickHouse stops with it. This container always writes the CA file that the
+        # collector's ca_file names (the certificates of the Secret that the collector accepts, else a throwaway CA that trusts nothing, so the
+        # export fails with "unknown authority" and is counted) and exits 0. The Secret volume is optional: a Secret or a key that does not
+        # exist is the same case. It exits non-zero only when it cannot write into its own empty directory. docs/audit.md.
+        - name: export-ca
+          image: "{{ .Values.console.image.repository }}:{{ .Values.console.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.console.image.pullPolicy }}
+          command: [/ambit-controller, export-ca]
+          args:
+            - --ca-file=/etc/ambit/export-ca-secret/ca.crt
+            - --out=/etc/ambit/export-ca/ca.crt
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+          volumeMounts:
+            - { name: export-ca-secret, mountPath: /etc/ambit/export-ca-secret, readOnly: true }
+            - { name: export-ca, mountPath: /etc/ambit/export-ca }
+      {{- end }}
       containers:
         - name: collector
           image: {{ .Values.evidence.collector.image | quote }}
@@ -59,7 +79,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
-          ports: [{ name: otlp, containerPort: 4317 }, { name: metrics, containerPort: 8888 }, { name: health, containerPort: 13133 }]
+          ports: [{ name: otlp, containerPort: 4317 }, { name: metrics, containerPort: 8888 }, { name: health, containerPort: 13133 }{{ if include "ambit.export.enabled" . }}, { name: export-metrics, containerPort: 8889 }{{ end }}]
           # Not ready until the pipelines run; until then the gateway's records would be lost (helm --wait waits for this).
           readinessProbe: { httpGet: { path: /, port: health }, periodSeconds: 2 }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
@@ -81,7 +101,9 @@ spec:
         - { name: clickhouse-ca, secret: { secretName: {{ . }}, items: [{ key: ca.crt, path: ca.crt }] } }
         {{- end }}
         {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
-        - { name: export-ca, secret: { secretName: {{ .Values.evidence.export.otlp.tls.caSecret | quote }}, items: [{ key: ca.crt, path: ca.crt }] } }
+        # optional: a Secret or a key that does not exist must not keep the pod from starting; the init container then makes a CA that trusts nothing.
+        - { name: export-ca-secret, secret: { secretName: {{ .Values.evidence.export.otlp.tls.caSecret | quote }}, optional: true, items: [{ key: ca.crt, path: ca.crt }] } }
+        - { name: export-ca, emptyDir: { sizeLimit: 1Mi } }
         {{- end }}
 ---
 # The OTLP port takes records from Ambit's own senders only: the gateways' access logs, and the guard, the controller, the console,
@@ -99,7 +121,7 @@ spec:
         - podSelector: { matchExpressions: [{ key: gateway.networking.k8s.io/gateway-name, operator: In, values: [ambit{{ if (.Values.frontDoor | default dict).enabled }}, ambit-public{{ end }}] }] }
         - podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [ambit-guard, ambit-controller, ambit-console, ambit-auth, ambit-hydra] }] }
       ports: [{ port: 4317 }]
-    - ports: [{ port: 8888 }, { port: 13133 }]
+    - ports: [{ port: 8888 }, { port: 13133 }{{ if include "ambit.export.enabled" . }}, { port: 8889 }{{ end }}]
 ---
 apiVersion: v1
 kind: Service

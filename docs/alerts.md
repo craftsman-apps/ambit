@@ -62,6 +62,14 @@ For a managed service, use the metric that the service publishes: the age of its
 connection count against its limit (Amazon CloudWatch, Google Cloud Monitoring and Azure Monitor each have both). The rule fires when the
 expression stays above its limit for 10 minutes. Test it once: set the limit low and see the alert fire.
 
+## Metrics of the capture receiver without an alert
+
+With `capture.enabled`, `ambit-capture` publishes metrics on port 8081. One of them has no alert, so that a port scan does not wake anyone; add your own rule if you want one:
+
+| Metric | What it counts | First step |
+|---|---|---|
+| `ambit_capture_connections_refused_total{reason}` | Connections that failed the TLS handshake. `reason` is `no certificate` (the client sent none), `unknown CA` (the client certificate is not signed by the CA in `ambit-capture-ca`), `expired` (the client certificate has ended or is not valid yet) or `other` (any other failed handshake, for example a client that does not trust the receiver). A client that closes the connection before it sends anything is not counted. | `kubectl -n <ns> logs deploy/ambit-capture`: a warning with the address of the peer and the reason, at most one for each reason every 10 seconds. A gateway that is refused all the time means that the policy `ambit-capture-tls` or the Secret `ambit-capture-client` is wrong; see [Content capture](guides/content-capture.md#if-something-goes-wrong). |
+
 ## Finding what grew
 
 Memory per container: `kubectl -n <ns> top pods --containers`. Known causes:

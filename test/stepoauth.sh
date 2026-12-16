@@ -894,8 +894,13 @@ for h in ambit-hydra-0 ambit-hydra-1; do
 done
 # The agentgateway controller of this chart replaces the pods of the Gateways (they still run the proxy of 0.8.0) some seconds after helm has returned: wait until every
 # pod of ambit-public runs the proxy of this chart and the set of pods stays the same for 20 s, before a port-forward is made to one of them.
-AGWTAG=$(kubectl -n "$NS" get deploy ambit-agentgateway -o jsonpath='{.spec.template.spec.containers[0].image}'); AGWTAG=${AGWTAG##*:}
-wait_for 300 '[[ -n "$(pubpods)" && -z "$(kubectl -n "$NS" get pods -l gateway.networking.k8s.io/gateway-name=ambit-public -o jsonpath="{range .items[*]}{.metadata.deletionTimestamp}|{.spec.containers[0].image}{\"\\n\"}{end}" | grep -vE "^\\|.*:$AGWTAG\$")" ]]' || fail "21 the pods of ambit-public do not run the proxy $AGWTAG after the upgrade"
+# The proxy image is the data plane image the controller starts: take it from the controller's
+# own AGW_PROXY_IMAGE_* env (pinned by tag and digest in this chart), not from the controller image.
+AGWIMG=$(kubectl -n "$NS" get deploy ambit-agentgateway -o json | "${PY[@]}" -c 'import json,sys
+env={e["name"]:e.get("value","") for e in json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0].get("env",[])}
+reg=env.get("AGW_PROXY_IMAGE_REGISTRY","")
+print((reg+"/" if reg else "")+env["AGW_PROXY_IMAGE_REPOSITORY"]+":"+env["AGW_PROXY_IMAGE_TAG"])')
+wait_for 300 '[[ -n "$(pubpods)" && -z "$(kubectl -n "$NS" get pods -l gateway.networking.k8s.io/gateway-name=ambit-public -o jsonpath="{range .items[*]}{.metadata.deletionTimestamp}|{.spec.containers[0].image}{\"\\n\"}{end}" | grep -vFx "|$AGWIMG")" ]]' || fail "21 the pods of ambit-public do not run the proxy $AGWIMG after the upgrade"
 kubectl -n "$NS" rollout status deploy/ambit-public --timeout=300s >/dev/null
 prev=""; same=0
 for _ in $(seq 1 60); do

@@ -66,7 +66,7 @@ case "$(BASE=$B1 HEAD=$(git rev-parse HEAD) jobs)" in *quickstart*) ok "a file m
 git checkout -q -B main "$BASE0"
 
 # Safe by default: no base, an unknown commit, and a push all run every job.
-all="build cli_unit interop snapshot cli_kind quickstart e2e"
+all="build scan cli_unit interop snapshot cli_kind quickstart e2e"
 [ "$(BASE= HEAD= jobs)" = "$all" ] && ok "no base: every job runs" || bad "no base"
 [ "$(BASE=0000000000000000000000000000000000000001 HEAD=$BASE0 jobs)" = "$all" ] && ok "a commit that does not exist: every job runs" || bad "unknown base"
 [ "$(env -u BASE -u HEAD bash -c "$S/changed-files.sh | $S/changes.sh | sed -n 's/=true\$//p' | xargs")" = "$all" ] && ok "a push (no BASE): every job runs" || bad "push"

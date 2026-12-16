@@ -1,0 +1,19 @@
+{
+  "tool": "pod-security",
+  "profile": "restricted",
+  "namespaces": [
+    "ambit-system"
+  ],
+  "findings": [
+    {
+      "namespace": "ambit-system",
+      "pod": "ambit-dex-7d9f8c-abcde",
+      "rule": "seccompProfile"
+    }
+  ],
+  "coverage": {
+    "complete": true,
+    "podsChecked": 1,
+    "problems": []
+  }
+}

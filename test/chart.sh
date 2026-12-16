@@ -469,7 +469,7 @@ assert dep["containers"][0]["volumeMounts"].count({"name":"export-ca","mountPath
 ic=dep["initContainers"]; assert [x["name"] for x in ic]==["export-ca"], ic
 ic=ic[0]; ct=dep["containers"]
 assert ic["command"]==["/ambit-controller","export-ca"] and ic["args"]==["--ca-file=/etc/ambit/export-ca-secret/ca.crt","--out=/etc/ambit/export-ca/ca.crt"] and ic["args"][1]=="--out="+e["tls"]["ca_file"], ic
-assert ic["securityContext"]=={"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,"capabilities":{"drop":["ALL"]}}, ic["securityContext"]
+assert ic["securityContext"]=={"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,"capabilities":{"drop":["ALL"]},"runAsUser":65532,"runAsGroup":65532}, ic["securityContext"]
 assert dep["securityContext"]["runAsNonRoot"] is True and dep["securityContext"]["seccompProfile"]=={"type":"RuntimeDefault"}, dep["securityContext"]
 assert ic["resources"]=={"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"memory":"64Mi"}}, ic["resources"]
 assert ic["image"]==ic["image"].split(":")[0]+":"+ic["image"].split(":")[1] and "ambit-console" in ic["image"], ic["image"]

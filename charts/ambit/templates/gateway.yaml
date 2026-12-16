@@ -6,6 +6,10 @@ spec:
   deployment:
     spec:
       replicas: {{ .Values.gateway.replicas }}
+      template:
+        spec:
+          securityContext:
+            seccompProfile: { type: RuntimeDefault }
       # A rolling update starts a new pod before stopping an old one, so capacity never drops.
       strategy:
         type: RollingUpdate

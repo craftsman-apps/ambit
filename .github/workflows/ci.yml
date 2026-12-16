@@ -37,6 +37,7 @@ jobs:
       cli_kind: ${{ steps.changes.outputs.cli_kind }}
       quickstart: ${{ steps.changes.outputs.quickstart }}
       e2e: ${{ steps.changes.outputs.e2e }}
+      scan: ${{ steps.changes.outputs.scan }}
       e2e_parts: ${{ steps.parts.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +59,16 @@ jobs:
         run: |
           matrix=$(.github/scripts/e2e-parts.sh "$PARTS")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  # The reusable scan workflow on pull requests and merge groups (paths from changes.sh; the scan
+  # workflow publishes its own result in scan.yml for push to main, the weekly schedule and releases).
+  scan:
+    needs: changes
+    if: needs.changes.outputs.scan == 'true'
+    permissions: { contents: read }
+    uses: ./.github/workflows/scan.yml
+    with:
+      release: false
 
   # Its own job: a failure here must not skip the jobs that need `changes` (a skipped required job reports success).
   changes-test:
@@ -99,6 +110,26 @@ jobs:
         run: .github/scripts/release-skip_test.sh
       - name: The release check looks at the image by digest, and fails without one
         run: .github/scripts/check-image_test.sh
+      - name: The govulncheck gate fails on a reachable finding and lists module-only findings
+        run: .github/scripts/govulncheck-gate_test.sh
+      - name: The Trivy/OpenVEX gate fails on an unexplained Critical and passes a reviewed statement
+        run: .github/scripts/vex-gate_test.sh
+      - name: The Kubescape gate fails on a failed control that is not in the exceptions file
+        run: .github/scripts/kubescape-gate_test.sh
+      - name: The Pod Security gate fails on a pod and rule that are not in the exceptions file
+        run: .github/scripts/pod-security-gate_test.sh
+      - name: The Pod Security parser evaluates every Ambit pod and fails on partial API coverage
+        run: .github/scripts/pod-security-parse_test.sh
+      - name: The release workflow stages the image and chart once and depends on a passing scan
+        run: .github/scripts/release-workflow_test.sh
+      - name: The scan summary JSON has each tool's counts, scores and explained findings
+        run: .github/scripts/scan-summary_test.sh
+      - name: The scan results check requires one report per image and platform and the final gate fails on any failed step
+        run: .github/scripts/scan-results_test.sh
+      - name: Image digest resolution checks the manifest hash and exact loopback hosts
+        run: .github/scripts/image-digest_test.sh
+      - name: Scan collection loops continue after a failed target or render and fail at the end
+        run: .github/scripts/scan-targets_test.sh
       - name: The CRD version check refuses a missing or extra CRD file and a Makefile/Chart.yaml mismatch
         run: .github/scripts/crd-versions_test.sh
       - name: No workflow uses an npm token (npm publishes through trusted publishing, #148)
@@ -153,6 +184,25 @@ jobs:
         run: cd web && npm test
       - name: npm packaging and Homebrew formula scripts (node:test)
         run: node --test scripts/npm/ scripts/homebrew/ scripts/scoop/ scripts/winget/
+      - name: Chart image list (defaults and every component) resolves every image to a digest
+        run: .github/scripts/chart-images_test.sh
+      - name: Release mode requires every image of the real chart to be pinned by digest
+        env:
+          CONSOLE_IMAGE: "ghcr.io/craftsman-apps/ambit-console@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        run: .github/scripts/chart-images.sh --require-digests >/dev/null
+      - name: govulncheck (reachable findings fail; module-only findings are listed)
+        run: |
+          GOBIN="$RUNNER_TEMP/gobin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > "$RUNNER_TEMP/govulncheck.json"
+          python3 .github/scripts/govulncheck-gate.py --module github.com/craftsman-apps/ambit "$RUNNER_TEMP/govulncheck.json"
+      - name: govulncheck JSON
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: govulncheck
+          path: ${{ runner.temp }}/govulncheck.json
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Go vet, unit and integration tests (envtest API server)
         run: go vet ./... && KUBEBUILDER_ASSETS="$(make -s envtest-assets)" go test -count=1 ./...
       # Go tests on a real ClickHouse. A test that is skipped (no AMBIT_TEST_CLICKHOUSE_ADDR) passes without testing anything,
@@ -393,6 +443,21 @@ jobs:
         env: { OPENROUTER_API_KEY: "${{ secrets.OPENROUTER_API_KEY }}" }
         run: |
           if [ -n "$OPENROUTER_API_KEY" ]; then mkdir -p ~/.config/ambit && printf '%s' "$OPENROUTER_API_KEY" > ~/.config/ambit/openrouter-api-key; fi
+      # After the install, before the step scripts: the API server's warnings when the namespace
+      # is labeled with the Pod Security "restricted" profile must be in the reviewed exceptions file.
+      - name: Pod Security restricted (part a)
+        if: matrix.part.name == 'a'
+        run: |
+          kubectl -n ambit-system wait deploy -l gateway.networking.k8s.io/gateway-name=ambit --for=condition=Available --timeout=180s
+          .github/scripts/pod-security.sh --output "$RUNNER_TEMP/pod-security.json"
+      - name: Pod Security result JSON (part a)
+        if: always() && matrix.part.name == 'a'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pod-security-a
+          path: ${{ runner.temp }}/pod-security.json
+          retention-days: 30
+          if-no-files-found: ignore
       # One step script at a time, in the order of the part. A step that fails runs once more (retry-once.sh): when that run
       # passes, the part still passes but is recorded as flaky (an annotation and the job summary name the failing check
       # and its first error); a step that fails twice fails the part. The Playwright run below has Playwright's own retry.
@@ -533,8 +598,8 @@ jobs:
   cli-unit-macos-try2:
     name: cli-unit macos, second try
     needs: [changes, cli-unit-macos-try1]
-    # A first try that ended cancelled never got a runner. When the whole run is cancelled, cancelled() is true and this job is skipped.
-    if: ${{ !cancelled() && needs.changes.outputs.cli_unit == 'true' && needs.cli-unit-macos-try1.result == 'cancelled' }}
+    # A first try that ended cancelled or abandoned never got a runner. When the whole run is cancelled, cancelled() is true and this job is skipped.
+    if: ${{ !cancelled() && needs.changes.outputs.cli_unit == 'true' && (needs.cli-unit-macos-try1.result == 'cancelled' || needs.cli-unit-macos-try1.result == 'abandoned') }}
     runs-on: macos-15-intel
     timeout-minutes: 30
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
@@ -576,7 +641,7 @@ jobs:
         run: |
           echo "first try (macos-latest): $TRY1; second try (macos-15-intel, only after a lost runner): $TRY2"
           [ "$TRY1" = success ] && exit 0
-          if [ "$TRY1" = cancelled ] && [ "$TRY2" = success ]; then
+          if { [ "$TRY1" = cancelled ] || [ "$TRY1" = abandoned ]; } && [ "$TRY2" = success ]; then
             # A job that hit its time limit also ends cancelled. Only a first try that never started a step lost its runner.
             steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
               --jq '.jobs[] | select(.name == "cli-unit macos, first try") | (.steps | length)') || exit 1
@@ -847,7 +912,7 @@ jobs:
   # (for example e2e for a documentation-only change) counts as passed. The matrix job e2e cannot be required by its
   # part names: skipped, it reports only as "e2e (${{ matrix.part.name }})", and the part names would never arrive.
   merge-gate:
-    needs: [changes, changes-test, build, image, cli-helm-interop, cli-unit, cli-unit-macos, cli-local, cli-install, cli-gitops-init, cli-install-k3s, cli-partial, cli-snapshot, quickstart, e2e]
+    needs: [changes, scan, changes-test, build, image, cli-helm-interop, cli-unit, cli-unit-macos, cli-local, cli-install, cli-gitops-init, cli-install-k3s, cli-partial, cli-snapshot, quickstart, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -857,6 +922,7 @@ jobs:
       R_CHANGES: ${{ needs.changes.result }}
       E2E_PARTS: ${{ github.event_name == 'workflow_dispatch' && inputs.parts != 'all' && inputs.parts || '' }}
       R_CHANGES_TEST: ${{ needs.changes-test.result }}
+      R_SCAN: ${{ needs.scan.result }}
       R_BUILD: ${{ needs.build.result }}
       R_IMAGE: ${{ needs.image.result }}
       R_INTEROP: ${{ needs.cli-helm-interop.result }}
@@ -871,6 +937,7 @@ jobs:
       R_QUICKSTART: ${{ needs.quickstart.result }}
       R_E2E: ${{ needs.e2e.result }}
       W_BUILD: ${{ needs.changes.outputs.build }}
+      W_SCAN: ${{ needs.changes.outputs.scan }}
       W_INTEROP: ${{ needs.changes.outputs.interop }}
       W_CLI_KIND: ${{ needs.changes.outputs.cli_kind }}
       W_SNAPSHOT: ${{ needs.changes.outputs.snapshot }}

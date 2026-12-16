@@ -69,6 +69,7 @@ check() { # check <job> <result> <wanted>
 check changes "${R_CHANGES:-missing}" always
 check changes-test "${R_CHANGES_TEST:-missing}" always
 check build "${R_BUILD:-missing}" "${W_BUILD:-missing}"
+check scan "${R_SCAN:-missing}" "${W_SCAN:-missing}"
 check image "${R_IMAGE:-missing}" "${W_BUILD:-missing}"
 check cli-helm-interop "${R_INTEROP:-missing}" "${W_INTEROP:-missing}"
 check cli-unit "${R_CLI_UNIT:-missing}" always

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {load} from 'cheerio';
 import {FEED_LIMIT, POSTS_PER_PAGE, readBlogPosts, readReleasePosts} from './blog-posts.mjs';
 import {extractFaq} from './blog-content.mjs';
 import {stackVersions, stackVersionsTable} from './stack-versions.mjs';
@@ -32,17 +33,9 @@ function jsonLd(html) {
     });
 }
 
-function htmlText(html) {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<\/(?:p|li|h[1-6]|tr|td|th|div|section)>|<br\s*\/?>/gi, ' ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&#x27;|&#39;/g, "'").replace(/&nbsp;/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+function paragraphTexts(html) {
+  const $ = load(html);
+  return $('.markdown p').toArray().map((el) => $(el).text().replace(/\s+/g, ' ').trim());
 }
 
 function canonicalLinks(html) {
@@ -88,10 +81,10 @@ test('built pages of Blog posts exist, have BlogPosting with an Organization aut
     if (expected.length) {
       assert.equal(faqs[0].mainEntity.length, expected.length);
       assert.deepEqual(faqs[0].mainEntity.map((x) => x.name), expected.map((x) => x.q));
-      const text = htmlText(html);
+      const paragraphs = paragraphTexts(html);
       for (const [i, item] of expected.entries()) {
         assert.equal(faqs[0].mainEntity[i].acceptedAnswer.text, item.a);
-        assert.ok(text.includes(item.a), `${post.permalink}: FAQ answer "${item.q}" is not in the rendered page`);
+        assert.ok(paragraphs.some((p) => p.includes(item.a)), `${post.permalink}: FAQ answer "${item.q}" is not in the rendered page`);
       }
     }
     assert.ok(html.includes('By the Ambit project'), `${post.permalink}: no "By the Ambit project" byline`);
@@ -206,11 +199,14 @@ test('docs/ai-gateway-stack is built with exact versions cells taken from the ch
   assert.ok(html.includes('The AI gateway stack on Kubernetes, layer by layer'));
   assert.ok(html.includes('pinned in the charts of this build'));
   assert.ok(!html.includes('The versions table is generated from charts/ambit'), 'the versions-table placeholder stayed in the page');
-  const tableHtml = [...html.matchAll(/<table>([\s\S]*?)<\/table>/g)].map((m) => m[1])
-    .find((t) => t.includes('<th>Layer</th>') && t.includes('<th>Part</th>') && t.includes('<th>Version</th>'));
-  assert.ok(tableHtml, 'no versions table in the stack page');
-  const rendered = [...tableHtml.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map((row) => [...row[1].matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/g)]
-    .map((cell) => cell[1].replace(/<[^>]+>/g, '').trim()));
+  const $ = load(html);
+  const table = $('table').toArray().find((t) => {
+    const heads = $(t).find('th').toArray().map((th) => $(th).text().trim());
+    return heads.includes('Layer') && heads.includes('Part') && heads.includes('Version');
+  });
+  assert.ok(table, 'no versions table in the stack page');
+  const rendered = $(table).find('tr').toArray()
+    .map((tr) => $(tr).children('th,td').toArray().map((cell) => $(cell).text().trim()));
   const expected = stackVersionsTable(stackVersions()).children
     .map((row) => row.children.map((cell) => cell.children[0].value));
   assert.deepEqual(rendered, expected);

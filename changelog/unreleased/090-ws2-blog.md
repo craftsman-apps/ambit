@@ -1,0 +1,1 @@
+- The website has a Blog with the project's posts and the release posts.

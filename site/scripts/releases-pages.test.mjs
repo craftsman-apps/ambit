@@ -4,7 +4,7 @@ import {existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync} from 
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {describeRelease, releasePages, writeReleases} from './releases-pages.mjs';
+import {describeRelease, postOf, releasePages, writeReleases} from './releases-pages.mjs';
 
 const real = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8');
 
@@ -52,13 +52,28 @@ test('stale files in the output folder are removed', () => {
   assert.ok(!existsSync(join(dir, 'v9.9.9.md')));
 });
 
-test('the 0.7.0 release post goes above its changelog, after the front matter, and only there', () => {
+test('the 0.7.0 release post is a link above its changelog with the post description, and only there', () => {
   const [p070, p060] = [releasePages(real).find((p) => p.version === '0.7.0'), releasePages(real).find((p) => p.version === '0.6.0')];
   const body = p070.content.split('---\n\n').slice(1).join('---\n\n');
-  assert.ok(body.startsWith('## Ambit 0.7.0: what changes when you upgrade from 0.6.x'));
+  assert.ok(body.startsWith('Read the release post: [Ambit 0.7.0: what changes when you upgrade from 0.6.x](/blog/ambit-0-7-0)\n\n---\n\n'));
   assert.ok(body.indexOf('\n\n---\n\n') < body.indexOf('### What is new\n', body.indexOf('\n\n---\n\n')));
+  assert.ok(!body.includes('\n## '), 'the release page must not repeat the post headings or text');
   assert.ok(!p060.content.includes('what changes when you upgrade from 0.6.x'));
   assert.ok(!p070.content.includes('r28x-38p2-x8cj'));
+  assert.ok(p070.content.includes('description: "Ambit 0.7.0 rebuilds the console'));
+});
+
+test('a link to the release post comes from the release_version in the post front matter; drafts are skipped', () => {
+  const posts = [
+    {release_version: '1.2.3', title: 'Release [1.2.3]', permalink: '/blog/ambit-1-2-3', description: 'Short.'},
+    {release_version: '1.2.4', title: 'Draft release', permalink: '/blog/draft', draft: true},
+  ];
+  assert.equal(postOf('1.2.3', posts), 'Read the release post: [Release \\[1.2.3\\]](/blog/ambit-1-2-3)\n\n---\n\n');
+  assert.equal(postOf('1.2.4', posts), '');
+  assert.equal(postOf('9.9.9', posts), '');
+  const [page] = releasePages('## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is small.\n', posts);
+  assert.ok(page.content.includes('Read the release post: [Release \\[1.2.3\\]](/blog/ambit-1-2-3)'));
+  assert.ok(page.content.includes('description: "Short."'));
 });
 
 test('the description is the first sentences of the "Ambit <version>" paragraph, without marks, up to 155 characters', () => {

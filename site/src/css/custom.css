@@ -44,3 +44,18 @@ code, pre, kbd { font-family: 'Martian Mono', var(--ifm-font-family-monospace); 
 /* GitHub-style themed images in docs pages (same files render correctly on GitHub) */
 [data-theme='light'] img[src$='#gh-dark-mode-only'],
 [data-theme='dark'] img[src$='#gh-light-mode-only'] { display: none; }
+
+/* Blog list cards, byline and tags (site/src/theme/BlogPostItem and Authors). */
+.blog-card { border-bottom: 1px solid var(--ifm-toc-border-color); padding: 0 0 2rem; margin: 0 0 2rem; }
+.blog-card:last-child { border-bottom: 0; }
+.blog-card-header { display: flex; flex-direction: column; gap: .35rem; }
+.blog-card-title { margin: 0; font-size: clamp(1.35rem, 2.4vw, 1.75rem); line-height: 1.2; letter-spacing: -.02em; }
+.blog-card-title a { color: var(--ifm-font-color-base); text-decoration: none; }
+.blog-card-title a:hover { color: var(--ifm-color-primary); text-decoration: underline; text-underline-offset: 4px; }
+.blog-card-date { font-family: var(--ifm-font-family-monospace); font-size: 12px; color: var(--ifm-color-emphasis-600); }
+.blog-card-summary { margin: .75rem 0 0; color: var(--ifm-font-color-base); font-size: 1.02rem; line-height: 1.6; max-width: 68ch; }
+.blog-card-tags { margin-top: .75rem; }
+.blog-byline { display: inline-flex; align-items: center; gap: 8px; margin-top: 0; font-size: .92rem; color: var(--ifm-color-emphasis-600); }
+.blog-byline img { width: 22px; height: 22px; border-radius: 4px; }
+.blog-post-tags { margin: 0 0 .75rem; font-size: .92rem; }
+.blog-card-tags ul, .blog-post-tags ul { margin-bottom: 0; }

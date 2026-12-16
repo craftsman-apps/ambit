@@ -139,7 +139,7 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(by_id["image:docker.io/otel/opentelemetry-collector-contrib"].pinned_version.display(), "0.167.0")
         self.assertEqual(by_id["image:docker.io/valkey/valkey"].pinned, "9.1.5")
         self.assertEqual(by_id["image:ghcr.io/dexidp/dex"].pinned, "v2.45.1")
-        self.assertEqual(by_id["image:ghcr.io/dexidp/dex"].source, "charts/ambit/values.yaml:652")
+        self.assertEqual(by_id["image:ghcr.io/dexidp/dex"].source, "charts/ambit/values.yaml:656")
         self.assertEqual(by_id["image:ghcr.io/craftsman-apps/ambit-console"].pinned, "0.0.1")
         self.assertEqual(by_id["image:ghcr.io/craftsman-apps/ambit-console"].source, "charts/ambit/values.yaml:44")
         ratelimit = by_id["image:docker.io/envoyproxy/ratelimit"]

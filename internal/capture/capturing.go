@@ -85,9 +85,15 @@ func (c *ConfigMapState) refresh(ctx context.Context) {
 	if c.goneAt == nil {
 		c.goneAt = map[string]time.Time{}
 	}
+	// A window that is not listed any more left the state at some time after the previous read. When the reads came in order, that is "now" to within
+	// one read; after a gap (reads that failed), the time is not known, and the previous read is the last time the window was known to be in the filter.
+	left := started
+	if c.lastOK != nil && started.Sub(*c.lastOK) > 2*StateEvery {
+		left = *c.lastOK
+	}
 	for name := range c.listed {
 		if !listed[name] {
-			c.goneAt[name] = started
+			c.goneAt[name] = left
 		}
 	}
 	for name := range listed {

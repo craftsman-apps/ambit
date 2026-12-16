@@ -104,7 +104,7 @@ func TestConfigMapStateTakesLateCallsOfAWindowThatCapturedUntilItsEnd(t *testing
 	s.Load(context.Background()) // both are in the filter
 	cl.t = t0.Add(5 * time.Second)
 	// w-early leaves the filter 15 seconds before the end (a Model with its wire name was added); w-end stays until the end.
-	if _, err := cs.CoreV1().ConfigMaps("ambit-system").Update(context.Background(), stateMap(t, "w-end"), metav1.UpdateOptions{}); err != nil {
+	if _, err := cs.CoreV1().ConfigMaps("ambit-system").Update(context.Background(), stateMap(t, "w-end", "w-near"), metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	s.Load(context.Background())
@@ -182,4 +182,25 @@ func names(ws []*v1.CaptureWindow) []string {
 		out = append(out, w.Name)
 	}
 	return out
+}
+
+// Review: the receiver could not read the state for a while. A window that left the filter well before its end, and is first missing in a read after
+// its end, did not capture until its end: it takes no late calls.
+func TestConfigMapStateAfterAGapOfReadsTakesNoLateCallsOfAWindowThatLeftEarly(t *testing.T) {
+	cl := &clock{t: t0}
+	cs := fake.NewSimpleClientset(stateMap(t, "w-gap"))
+	s := &ConfigMapState{Client: cs, Namespace: "ambit-system", Now: cl.now}
+	s.Load(context.Background())
+	cl.t = t0.Add(5 * time.Second)
+	s.Load(context.Background()) // the last read that lists it
+	if _, err := cs.CoreV1().ConfigMaps("ambit-system").Update(context.Background(), stateMap(t), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cl.t = t0.Add(31 * time.Second) // no read in between
+	s.Load(context.Background())
+	w := mwindow("w-gap", v1.CaptureScope{People: []string{"user01@acme.com"}})
+	w.Spec.End = metav1.NewTime(t0.Add(30 * time.Second))
+	if s.Captures(&w) {
+		t.Fatal("a window that left the filter 25 seconds before its end takes late calls")
+	}
 }

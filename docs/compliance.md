@@ -309,6 +309,37 @@ Image labels give the source repository, licence (Apache-2.0), version and commi
 
 **Not yet shipped:** the Helm charts are published to the registry without an SBOM or signature. Third-party images that the chart installs (agentgateway, ToolHive, Dex, ClickHouse and others) come from their own projects, with their own release practices.
 
+## Scans on every change and release
+
+Every change and every release is scanned with open-source tools. The scans run in CI and their JSON results are kept as workflow artifacts; the files that explain findings and the fields of the summary are described in [`security/README.md`](https://github.com/craftsman-apps/ambit/blob/main/security/README.md).
+
+| Tool | What it checks | When it runs | Where the result is |
+|---|---|---|---|
+| **govulncheck** (pinned `golang.org/x/vuln/cmd/govulncheck`) | Known vulnerabilities in the Go code of Ambit (`./...`), from the Go vulnerability database. A finding with a call trace into Ambit's code fails the job; a finding that is only in a required module or imported package is listed and does not fail (Dependabot updates modules). | The `build` job of `.github/workflows/ci.yml` on every change, and `.github/workflows/scan.yml` (including releases). | `govulncheck.json`: the artifact `govulncheck` of the build job, and inside `scan-results` from `scan.yml`. |
+| **Trivy** (pinned image) | Every image of the chart: the images of the default values and of `test/scan/values-all.yaml` (every optional component), the images the agentgateway controller and the ToolHive operator start at run time, and the console image of the run. Scanned by digest with `security/ambit.openvex.json` as the VEX file. | `scan.yml`: on a push to `main`, on a pull request that changes the chart, Dockerfile, Go modules, `security/**` or the workflow, weekly, and as `workflow_call` from `release.yml`. | `trivy/*.json` inside the `scan-results` artifact. |
+| **Grype** (pinned image) | The same images, as a second opinion, by digest. Its findings are reported in the summary; the VEX gate uses Trivy. | Same as Trivy. | `grype/*.json` inside `scan-results`. |
+| **Kubescape** (pinned image) | What the rendered chart puts in a cluster, against the NSA and MITRE frameworks. The chart is rendered with the default values and with `test/scan/values-all.yaml`; each render is scanned. | Same as Trivy. | `kubescape-default.json` and `kubescape-all.json` inside `scan-results`; each has the score and compliance score per framework in `summaryDetails.frameworks`. |
+| **Kubernetes Pod Security** | Ambit's pods against the `restricted` profile. For each namespace with Ambit pods, a server-side dry run labels the namespace `pod-security.kubernetes.io/enforce=restricted` and the API server's warnings give each pod and rule. | e2e part `a` of `ci.yml` after the install and before the step scripts, and the release run on a kind cluster (package AP8). | `pod-security.json` (`pod-security-a` artifact in e2e; inside `scan-results` in the release run). |
+
+**How a finding is explained.** A Critical or High finding from Trivy fails the scan unless
+`security/ambit.openvex.json` has a statement for that image digest and vulnerability ID. A
+failed Kubescape control fails the scan unless `security/kubescape-exceptions.json` names the
+resource and control with a one-line reason. A Pod Security warning fails the check unless
+`security/pod-security-exceptions.json` names the pod and rule with a one-line reason. Every
+one of these statements and exceptions is a public security claim and is reviewed before it is
+merged. A statement is `not_affected` (with an OpenVEX justification and an impact statement) or
+`affected` (with the issue that tracks the update) only after that review. A new finding gets an
+`under_investigation` statement while it is reviewed: a pull request passes with a warning, and
+a release fails until the reviewed statement is in place. A statement or exception is removed
+when an updated image or chart change fixes the finding.
+
+**Results for the release report.** `scan.yml` writes one JSON file per tool and run and a short
+`scan-summary.json` (counts per tool, Kubescape scores per framework, and the list of explained
+findings) into the `scan-results` artifact. The release workflow calls `scan.yml` on the released
+console image digest and the released chart; a failed scan fails the release and stops the
+channel job. The fields of `scan-summary.json` are listed in
+[`security/README.md`](https://github.com/craftsman-apps/ambit/blob/main/security/README.md).
+
 ## How fast we follow upstream security fixes
 
 Ambit publishes a versions table for every part it ships (images, chart dependencies, CRDs, the Go toolchain and base images): the pinned version, the newest upstream release on the same line and the security fixes since the pin. The daily version report is kept in the GitHub issue "Versions table and upstream security fixes".

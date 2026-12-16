@@ -1,0 +1,1365 @@
+[
+  {
+    "name": "serviceaccount-ambit-agentgateway-c-0007",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The agentgateway controller deletes and recreates Gateway Deployments, Services and Secrets in the release namespace.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-agentgateway",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0007"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-ambit-console-c-0007",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The console deletes the keys, connections, budgets and access rules that admins remove.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-console",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0007"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-toolhive-operator-c-0007",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The ToolHive operator deletes the MCP server Deployments, Services and Secrets it manages.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "toolhive-operator",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0007"
+      }
+    ]
+  },
+  {
+    "name": "configmap-ambit-access-log-base-c-0012",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The access-log expressions name JWT claims and header checks; the ConfigMap holds no credential.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ConfigMap",
+          "name": "ambit-access-log-base"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0012"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-auth-c-0012",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The flagged env vars are secretKeyRef references or paths to mounted token files; no credential value is in the chart.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-auth"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0012"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-console-c-0012",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The flagged env vars are boolean/numeric settings and Secret names; Secret values come from secretKeyRef, not the chart.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-console"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0012"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-controller-c-0012",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "AMBIT_OWN_SECRETS lists Secret names the controller watches; no credential value is in the chart.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-controller"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0012"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-agentgateway-c-0013",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The pod runs as non-root (runAsNonRoot: true) with a non-root image user; the chart sets no numeric runAsGroup.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-agentgateway",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0013"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-auth-c-0013",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The pod runs as non-root (runAsNonRoot: true) with a non-root image user; the chart sets no numeric runAsGroup.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-auth"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0013"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-capture-c-0013",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The pod runs as non-root (runAsNonRoot: true) with a non-root image user; the chart sets no numeric runAsGroup.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-capture"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0013"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-console-c-0013",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The pod runs as non-root (runAsNonRoot: true) with a non-root image user; the chart sets no numeric runAsGroup.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-console"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0013"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-controller-c-0013",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The pod runs as non-root (runAsNonRoot: true) with a non-root image user; the chart sets no numeric runAsGroup.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-controller"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0013"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-guard-c-0013",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The pod runs as non-root (runAsNonRoot: true) with a non-root image user; the chart sets no numeric runAsGroup.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-guard"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0013"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-otel-collector-c-0013",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The pod runs as non-root (runAsNonRoot: true) with a non-root image user; the chart sets no numeric runAsGroup.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-otel-collector"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0013"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-ratelimit-c-0013",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The pod runs as non-root (runAsNonRoot: true) with a non-root image user; the chart sets no numeric runAsGroup.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-ratelimit"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0013"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-router-c-0013",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The pod runs as non-root (runAsNonRoot: true) with a non-root image user; the chart sets no numeric runAsGroup.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-router"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0013"
+      }
+    ]
+  },
+  {
+    "name": "deployment-toolhive-operator-c-0013",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The pod runs as non-root (runAsNonRoot: true) with a non-root image user; the chart sets no numeric runAsGroup.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "toolhive-operator",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0013"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-ambit-agentgateway-c-0015",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The agentgateway controller lists Secrets to resolve TLS certificates, API keys and policy references for Gateways.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-agentgateway",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0015"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-ambit-console-c-0015",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The console lists secret objects in the grants namespace and creates its own key Secrets.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-console",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0015"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-toolhive-operator-c-0015",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The ToolHive operator lists Secrets referenced by the MCP server workloads it manages.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "toolhive-operator",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0015"
+      }
+    ]
+  },
+  {
+    "name": "statefulset-ambit-clickhouse-c-0017",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "ClickHouse needs a writable root filesystem for its configuration, data and log files.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "StatefulSet",
+          "name": "ambit-clickhouse"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0017"
+      }
+    ]
+  },
+  {
+    "name": "cronjob-ambit-hydra-janitor-c-0030",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The janitor CronJob has no NetworkPolicy; it connects to Hydra and the PostgreSQL database.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "CronJob",
+          "name": "ambit-hydra-janitor"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0030"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-agentgateway-c-0030",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The rendered NetworkPolicy has no namespace field while the subchart Deployment sets namespace ambit-system; at install both are in the release namespace.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-agentgateway",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0030"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-controller-c-0030",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The chart defines no NetworkPolicy for ambit-controller; it reaches the Kubernetes API and the Gateway pods.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-controller"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0030"
+      }
+    ]
+  },
+  {
+    "name": "deployment-toolhive-operator-c-0030",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The chart defines no NetworkPolicy for the ToolHive operator; it watches and manages MCP workloads in its namespaces.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "toolhive-operator",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0030"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-agentgateway-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The agentgateway controller uses its service account token to watch Gateway API objects and create Gateway workloads and secrets.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-agentgateway",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-auth-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "ambit-auth uses its service account token to read the offboarding, stop and OAuth rotation ConfigMaps.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-auth"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-capture-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "ambit-capture uses its service account token to read CaptureWindow objects and its public-key ConfigMap.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-capture"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-console-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The console uses its service account token to read and write Ambit objects, keys and status in the cluster.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-console"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-controller-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The controller uses its service account token to watch Ambit objects and write their status, policies and ConfigMaps.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-controller"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-dex-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Dex uses its service account token for its Kubernetes storage CRDs in the release namespace.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-dex"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-guard-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "ambit-guard uses its service account token to read Server and AccessRule objects.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-guard"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-otel-collector-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The collector sends telemetry to ClickHouse and does not call the Kubernetes API; the default token mount is left as it is.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-otel-collector"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-ratelimit-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The ratelimit service reads its config file and talks to Valkey; it does not call the Kubernetes API.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-ratelimit"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-router-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "ambit-router uses its service account token to read its ConfigMap and credentials Secret.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-router"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-valkey-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Valkey stores rate-limit and session data in memory; it does not call the Kubernetes API.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-valkey"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "deployment-toolhive-operator-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The ToolHive operator uses its service account token to watch and manage MCP server workloads in its allowed namespaces.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "toolhive-operator",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "statefulset-ambit-clickhouse-c-0034",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "ClickHouse does not call the Kubernetes API; the pod uses the namespace default service account.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "StatefulSet",
+          "name": "ambit-clickhouse"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0034"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-ambit-agentgateway-c-0037",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The controller updates ConfigMaps only in the release namespace through its namespaced RoleBinding to the deployer ClusterRole.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-agentgateway",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0037"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-toolhive-operator-c-0037",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The operator updates ConfigMaps only in the namespaces it watches (ambit-system) through its RoleBinding.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "toolhive-operator",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0037"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-ambit-agentgateway-c-0053",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The agentgateway controller service account watches cluster objects and creates Gateway workloads in the release namespace.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-agentgateway",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0053"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-ambit-console-c-0053",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The console service account manages Ambit keys and ConfigMaps in the release namespace and in the grants namespace.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-console",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0053"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-ambit-dex-c-0053",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The Dex service account creates and lists CRDs and stores its data in dex.coreos.com objects in the release namespace.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-dex",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0053"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-ambit-hydra-c-0053",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Hydra pods use the shared ClusterRole to create TokenReviews that validate console and ambit-auth tokens.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "ambit-hydra",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0053"
+      }
+    ]
+  },
+  {
+    "name": "serviceaccount-toolhive-operator-c-0053",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The ToolHive operator service account manages MCP server workloads, Secrets, Services and RBAC in its namespaces.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "ServiceAccount",
+          "name": "toolhive-operator",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0053"
+      }
+    ]
+  },
+  {
+    "name": "namespace-ambit-system-grants-c-0054",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The grants namespace holds only Secrets for app connections and runs no pods; NetworkPolicies select pods.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Namespace",
+          "name": "ambit-system-grants"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0054"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-agentgateway-c-0055",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "The upstream agentgateway controller chart sets no seccompProfile; the container is non-root with a read-only filesystem and drops all capabilities.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-agentgateway",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0055"
+      }
+    ]
+  },
+  {
+    "name": "cronjob-ambit-hydra-janitor-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "CronJob",
+          "name": "ambit-hydra-janitor"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-agentgateway-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-agentgateway",
+          "namespace": "ambit-system"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-auth-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-auth"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-capture-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-capture"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-console-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-console"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-controller-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-controller"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-dex-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-dex"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-guard-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-guard"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-otel-collector-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-otel-collector"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-ratelimit-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-ratelimit"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-router-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-router"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "deployment-ambit-valkey-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-valkey"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "statefulset-ambit-clickhouse-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "StatefulSet",
+          "name": "ambit-clickhouse"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  },
+  {
+    "name": "statefulset-ambit-hydra-c-0270",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests but no CPU limits for this workload.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "StatefulSet",
+          "name": "ambit-hydra"
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  }
+]

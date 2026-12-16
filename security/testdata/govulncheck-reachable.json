@@ -1,0 +1,20 @@
+{
+  "config": {"protocol_version": "v1.0.0", "scanner_name": "govulncheck", "scanner_version": "v1.11.0", "scan_level": "symbol", "scan_mode": "source"}
+}
+{
+  "finding": {
+    "osv": "GO-2026-3333",
+    "fixed_version": "v1.2.3",
+    "trace": [{"module": "example.com/dep", "version": "v1.0.0"}]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-3333",
+    "fixed_version": "v1.2.3",
+    "trace": [
+      {"module": "example.com/dep", "version": "v1.0.0", "package": "example.com/dep/pkg", "function": "Bad", "position": {"filename": "bad.go", "line": 10, "column": 2}},
+      {"module": "github.com/craftsman-apps/ambit", "package": "github.com/craftsman-apps/ambit/cmd/ambit", "function": "main", "position": {"filename": "main.go", "line": 5, "column": 1}}
+    ]
+  }
+}

@@ -1,0 +1,193 @@
+name: scan
+# Scans images and the rendered chart on every change that can alter them and on every release.
+#  - push to main: the main branch scan
+#  - pull_request: path-filtered (charts, Dockerfile, Go modules, security files, this workflow)
+#  - schedule: weekly
+#  - workflow_call: release.yml passes the released console image digest (console_image); the
+#    gates run in release mode (a VEX statement under_investigation fails, --release)
+# Results: artifact scan-results (one JSON file per tool and run, plus scan-summary.json).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - charts/**
+      - Dockerfile
+      - go.mod
+      - go.sum
+      - security/**
+      - .github/workflows/scan.yml
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_call:
+    inputs:
+      console_image:
+        description: "Released console image as repository@sha256:<digest>"
+        required: true
+        type: string
+permissions: { contents: read }
+concurrency:
+  group: scan-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: go.mod }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Chart dependencies (third-party subcharts)
+        run: |
+          for n in 1 2 3; do
+            helm dependency build charts/ambit >/dev/null && exit 0
+            [ "$n" = 3 ] && { echo "::error::helm dependency build charts/ambit failed three times"; exit 1; }
+            sleep 15
+          done
+
+      - name: Console image of this run
+        id: console
+        env:
+          INPUT_CONSOLE_IMAGE: ${{ inputs.console_image }}
+        run: |
+          if [ -n "$INPUT_CONSOLE_IMAGE" ]; then
+            [[ $INPUT_CONSOLE_IMAGE =~ ^[^@]+@sha256:[0-9a-f]{64}$ ]] || {
+              echo "::error::workflow_call console_image must be repository@sha256:<64 hex>"; exit 1; }
+            echo "CONSOLE_IMAGE=$INPUT_CONSOLE_IMAGE" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # A local registry on the runner: the console image of this change is built and scanned
+          # by its digest without a registry credential.
+          docker run -d --network host --name scan-registry \
+            registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 >/dev/null
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:5000/v2/ >/dev/null 2>&1; then break; fi
+            [ "$i" = 30 ] && { echo "::error::local registry did not start"; exit 1; }
+            sleep 1
+          done
+          .github/scripts/retry-once.sh "docker build ambit-console (scan)" \
+            docker build --platform linux/amd64 -t localhost:5000/ambit-console:scan .
+          docker push localhost:5000/ambit-console:scan >/dev/null
+          digest=$(python3 .github/scripts/image-digest.py localhost:5000/ambit-console:scan)
+          echo "CONSOLE_IMAGE=localhost:5000/ambit-console@$digest" >> "$GITHUB_ENV"
+
+      - name: govulncheck (reachable findings fail; module-only findings are listed)
+        run: |
+          # The embedded front end is built by the build job of ci.yml; govulncheck only compiles
+          # the packages, so a placeholder keeps web/embed.go satisfied.
+          mkdir -p web/dist && : > web/dist/scan-placeholder
+          GOBIN="$RUNNER_TEMP/gobin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          mkdir -p scan-results
+          # -format json exits 0 even when it finds vulnerabilities; the gate decides.
+          "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > scan-results/govulncheck.json
+          python3 .github/scripts/govulncheck-gate.py --module github.com/craftsman-apps/ambit scan-results/govulncheck.json
+
+      - name: Images of the chart (default values and every optional component)
+        run: |
+          mkdir -p scan-results/trivy scan-results/grype scan-results/kubescape
+          .github/scripts/chart-images.sh | tee scan-results/images.txt
+
+      - name: Trivy images with the OpenVEX file
+        env:
+          TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+        run: |
+          mkdir -p "$TRIVY_CACHE" scan-results/trivy
+          chmod 0777 "$TRIVY_CACHE" scan-results/trivy
+          i=0
+          while IFS= read -r image; do
+            [ -n "$image" ] || continue
+            i=$((i + 1))
+            base=$(printf '%s' "$image" | sed -E 's#^.*/##; s#@sha256:#-#; s#:.*##')
+            name=$(printf '%02d-%s' "$i" "$base")
+            # The local registry of the console image speaks plain HTTP.
+            insecure=()
+            case "$image" in localhost:5000/*) insecure=(--insecure) ;; esac
+            docker run --rm --network host \
+              -v "$PWD/scan-results/trivy:/out" \
+              -v "$PWD/security:/security:ro" \
+              -v "$TRIVY_CACHE:/cache" \
+              aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+              image "${insecure[@]}" --quiet --no-progress --platform linux/amd64 --cache-dir /cache \
+              --format json --vex /security/ambit.openvex.json --scanners vuln --show-suppressed \
+              --output "/out/$name.json" "$image"
+          done < scan-results/images.txt
+
+      - name: Grype images (second opinion)
+        env:
+          GRYPE_CACHE: ${{ runner.temp }}/grype-cache
+        run: |
+          mkdir -p "$GRYPE_CACHE" scan-results/grype
+          chmod 0777 "$GRYPE_CACHE" scan-results/grype
+          i=0
+          while IFS= read -r image; do
+            [ -n "$image" ] || continue
+            i=$((i + 1))
+            base=$(printf '%s' "$image" | sed -E 's#^.*/##; s#@sha256:#-#; s#:.*##')
+            name=$(printf '%02d-%s' "$i" "$base")
+            envs=(-e GRYPE_DB_CACHE_DIR=/cache -e GRYPE_CHECK_FOR_APP_UPDATE=false)
+            case "$image" in
+              localhost:5000/*)
+                envs+=(-e GRYPE_REGISTRY_INSECURE_USE_HTTP=true -e GRYPE_REGISTRY_INSECURE_SKIP_TLS_VERIFY=true) ;;
+            esac
+            docker run --rm --network host "${envs[@]}" \
+              -v "$PWD/scan-results/grype:/out" \
+              -v "$GRYPE_CACHE:/cache" \
+              anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c \
+              -q --platform linux/amd64 -o json --file "/out/$name.json" "$image"
+          done < scan-results/images.txt
+
+      - name: Kubescape (NSA and MITRE) on both rendered value sets
+        env:
+          KS_CACHE: ${{ runner.temp }}/kubescape-cache
+        run: |
+          renders="$RUNNER_TEMP/kubescape-renders"
+          mkdir -p "$renders/default" "$renders/all" "$KS_CACHE"
+          chmod 0777 "$KS_CACHE" scan-results scan-results/kubescape
+          helm template ambit charts/ambit -n ambit-system > "$renders/default/manifest.yaml"
+          helm template ambit charts/ambit -n ambit-system -f test/scan/values-all.yaml > "$renders/all/manifest.yaml"
+          for values in default all; do
+            docker run --rm --network host \
+              -v "$renders/$values:/scan:ro" \
+              -v "$PWD/scan-results:/out" \
+              -v "$KS_CACHE:/cache" \
+              quay.io/kubescape/kubescape:v4.0.21@sha256:f7961c65df9c51ae7720fed0596b9a5c831103a4efa68aea4c3f372b3b83ed33 \
+              scan framework nsa,mitre /scan --format json --output "/out/kubescape-$values.json" \
+              --cache-dir /cache
+          done
+
+      - name: Summary JSON
+        env:
+          INPUT_CONSOLE_IMAGE: ${{ inputs.console_image }}
+        run: |
+          release_flag=()
+          if [ -n "$INPUT_CONSOLE_IMAGE" ]; then release_flag=(--release); fi
+          python3 .github/scripts/scan-summary.py \
+            --results-dir scan-results \
+            --vex security/ambit.openvex.json \
+            --exceptions security/kubescape-exceptions.json \
+            --out scan-results/scan-summary.json "${release_flag[@]}"
+
+      - name: Gate Critical/High Trivy findings against the OpenVEX file
+        env:
+          INPUT_CONSOLE_IMAGE: ${{ inputs.console_image }}
+        run: |
+          release_flag=()
+          if [ -n "$INPUT_CONSOLE_IMAGE" ]; then release_flag=(--release); fi
+          python3 .github/scripts/vex-gate.py \
+            --vex security/ambit.openvex.json "${release_flag[@]}" scan-results/trivy/*.json
+
+      - name: Gate Kubescape failed controls against the exceptions file
+        run: |
+          python3 .github/scripts/kubescape-gate.py \
+            --exceptions security/kubescape-exceptions.json \
+            scan-results/kubescape-default.json scan-results/kubescape-all.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: scan-results
+          path: scan-results
+          retention-days: 30

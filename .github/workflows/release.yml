@@ -86,6 +86,15 @@ jobs:
           # install.sh and install.ps1 never find a latest release without them.
           gh release create "$GITHUB_REF_NAME" /tmp/assets/* --title "$GITHUB_REF_NAME" --generate-notes --latest=false $pre
 
+  # The scans of the released console image (by the digest the publish job pushed) and the released
+  # chart. A failed scan fails the release; cli-channels waits for it so no channel is written.
+  scan:
+    needs: publish
+    permissions: { contents: read }
+    uses: ./.github/workflows/scan.yml
+    with:
+      console_image: ghcr.io/${{ github.repository_owner }}/ambit-console@${{ needs.publish.outputs.digest }}
+
   # The ambit CLI archives and their SBOMs on the same release, with build provenance for each file (gh attestation verify).
   # This job also marks the release as the latest, once the archives are uploaded and attested.
   cli:
@@ -183,7 +192,7 @@ jobs:
   # Homebrew (a formula), npm, Scoop and winget. Runs in the Environment release-channels, so a maintainer approves each release first. A
   # failure here does not undo the GitHub release; both steps are safe to re-run (the job can be re-run alone).
   cli-channels:
-    needs: [cli, supply-chain-check]
+    needs: [cli, supply-chain-check, scan]
     # Prerelease tags (a '-' in the tag) and stable tags below the highest one (a re-run of an old release) are not
     # published to Homebrew, npm, Scoop or winget; the cli job logs that.
     if: ${{ !contains(github.ref_name, '-') && needs.cli.outputs.highest == 'true' }}

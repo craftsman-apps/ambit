@@ -125,7 +125,7 @@ evidence:
 | `protocol` | `grpc` or `http` (OTLP over HTTP, protobuf) |
 | `headers` | A list of `name`, `secret`, `key`: the header `name` gets the value of `key` in the Secret `secret` (same namespace as the release). The value is never in the values, in a ConfigMap or in a log. The collector reads it when it starts: after you change the Secret, restart the collector (`kubectl rollout restart deployment/ambit-otel-collector`) |
 | `tls.insecure` | `false`: the collector checks the receiver's certificate and sends nothing when it is not valid. `true` sends in clear text: use it only inside a network you control |
-| `tls.caSecret` | A Secret with key `ca.crt` for a receiver whose certificate comes from a private CA. Without it, the CAs of the collector image are used. With `tls.insecure: true` (or an `http://` address) the records go without TLS and the CA has no effect |
+| `tls.caSecret` | A Secret with key `ca.crt` for a receiver whose certificate comes from a private CA. Without it, the CAs of the collector image are used. With an `http://` address the records go without TLS and the CA has no effect |
 | `timeout`, `retry` | How long one send may take, and how a failed send is tried again. After `maxElapsedTime` the batch is dropped |
 | `queueBytes` | The size of the export queue. See [When the receiver is slow or down](#when-the-receiver-is-slow-or-down) |
 

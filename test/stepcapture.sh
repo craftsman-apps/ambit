@@ -24,6 +24,8 @@
 #  15 the status and the spec of a window can be written by the console only; a scope too long for the gateway's filter is refused
 #  16 the admin who started a window is offboarded: the window stops by itself
 #  17 the TLS policy of the receiver without its name (sni): the window says "not capturing" and no tracing block exists
+#  18 the front door is on (#889): the TLS policy of the receiver is attached to both Gateways (ambit, ambit-public), and a window captures
+#     one call through each Gateway; the access-log record of each says which Gateway it came through
 # The script sets console.url and gateway.port to the port of its own cluster (test/lib.sh) and refuses 8080 and 8443 outside CI.
 # Run as one locked unit (CLAUDE.md), on a cluster of your own (BASE=http://console.localtest.me:<its port>):
 #   lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepcapture.sh'
@@ -48,8 +50,17 @@ t_in() { # t_in SECONDS: the UTC time that far from now, negative for the past (
 # restore_fence: puts the admission binding of the capture windows back (section 7 takes it away for a moment)
 # It writes as the field manager "helm", so that a later helm upgrade owns the binding again (no conflict).
 restore_fence() { [[ -s "$W/binding.json" ]] && kubectl apply --server-side --force-conflicts --field-manager=helm -f "$W/binding.json" >/dev/null 2>&1 && rm -f "$W/binding.json" || true; }
+# fd_off: section 18 turned the front door on; this puts the cluster back (the server time and its rule go, the helm release has no front door)
+fd_off() {
+  declare -F stop_forwards >/dev/null && stop_forwards
+  FD_ON=
+  kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true
+  helm upgrade ambit charts/ambit -n "$NS" "${VALUES[@]}" --set capture.enabled=true --wait --timeout 8m >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete "servers.$G" time "accessrules.$G" capture-fd-time --ignore-not-found >/dev/null 2>&1 || true
+}
 cleanup() {
   restore_fence
+  [[ -n "${FD_ON:-}" ]] && fd_off
   [[ -n "${SNI_FIX:-}" ]] && kubectl -n "$NS" patch agentgatewaypolicy ambit-capture-tls --type=merge -p "{\"spec\":{\"backend\":{\"tls\":{\"sni\":\"$SNI_FIX\"}}}}" >/dev/null 2>&1 || true
   [[ -n "${REPL:-}" ]] && kubectl -n "$NS" scale deploy/ambit-capture --replicas="$REPL" >/dev/null 2>&1 || true
   [[ -n "${CHREPL:-}" ]] && kubectl -n "$NS" scale statefulset/ambit-clickhouse --replicas="$CHREPL" >/dev/null 2>&1 || true
@@ -111,8 +122,9 @@ for _ in $(seq 1 30); do admin && api GET /api/capture >/dev/null && [[ "$(jqf .
 [[ -z "$(kubectl -n "$NS" get agentgatewaypolicy ambit-access-log -o jsonpath='{.spec.frontend.tracing}')" ]] || fail "0 a tracing block exists with no window"
 [[ "$(llm user01 mock/unpriced 'ECHO no window')" == 200 && -z "$(jq -r .x_seen.traceparent "$W/llm")" ]] || fail "0 with no window the model received a traceparent: $(jq -c .x_seen "$W/llm")"
 # The console makes the two capture tables in the background (RunCapture retries until ClickHouse answers; the ALTER that adds `detail`
-# comes last). A window started before that fails with 500 "Table otel.ambit_capture_audit_v1 does not exist" (CI runs 49330410214, 49426652101).
-wait_for 180 '[[ "$(ch "SELECT count() FROM system.columns WHERE database = '"'"'otel'"'"' AND table = '"'"'ambit_capture_audit_v1'"'"' AND name = '"'"'detail'"'"'")" == 1 ]]' || fail "0 the console did not make the capture tables (otel.ambit_capture_audit_v1 with its detail column) in 180 s"
+# comes last, then erase_id). A window started before that is answered 503 capture-starting (it was a 500 "Table otel.ambit_capture_audit_v1 does not
+# exist": CI runs 49330410214, 49426652101); the script waits for both columns first, so that no section meets the 503.
+wait_for 180 '[[ "$(ch "SELECT count() FROM system.columns WHERE database = '"'"'otel'"'"' AND table = '"'"'ambit_capture_audit_v1'"'"' AND name IN ('"'"'detail'"'"', '"'"'erase_id'"'"')")" == 2 ]]' || fail "0 the console did not make the capture tables (otel.ambit_capture_audit_v1 with its detail and erase_id columns) in 180 s"
 pass "0 capture on (chart capture.enabled, evidence on), no window, no tracing block, and the model gets no traceparent from the gateway"
 
 # 1 · the first window on a fresh cluster
@@ -463,6 +475,81 @@ if want 17; then SECTION=17
   T=$(now_ts); [[ "$(llm user09 mock/echo 'ECHO after sni marker-S1')" == 200 ]] || fail "17 the call failed"
   wait_for 180 '[[ "$(ch "SELECT count() FROM otel.ambit_capture_v1 WHERE window = '"'$W17'"' AND ts >= parseDateTime64BestEffort('"'$T'"')")" -ge 2 ]]' || fail "17 nothing is stored after the sni is back"
   pass "17 without the sni of the TLS policy the window says \"not capturing\" and no tracing block exists; with it back, capture goes on and the call is stored"
+fi
+
+# 18 · the front door is on (#889): the second Gateway, ambit-public, gets the same tracing block, and the TLS policy of the receiver is attached to
+# both Gateways. One window of the server `time` captures one call through each Gateway. The calls differ in their argument (a time zone), so that the
+# stored text says which call it is; the access-log record says which Gateway the call came through (ambit.ingress). The front door is turned off again
+# at the end of the section (and by the cleanup, when the section fails). It makes its own self-signed certificate Secret for the public host
+# (as test/stepfd.sh does), reaches the public pod with a local port-forward, and needs the guard (protection.enabled).
+if want 18; then SECTION=18
+  source test/frontdoor/lib.sh
+  PUB=mcp-public.localtest.me
+  fd_values=(--set capture.enabled=true --set frontDoor.enabled=true --set frontDoor.host="$PUB" --set frontDoor.tls.certificateSecret=ambit-public-tls
+    --set frontDoor.replicas=1 --set frontDoor.service.type=ClusterIP --set limits.enabled=true --set evidence.enabled=true
+    --set protection.enabled=true --set protection.toolsRefresh=20s --set apiKeys.enabled=true)
+  FD_ON=1
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$PUB" -addext "subjectAltName=DNS:$PUB" -keyout "$W/tls.key" -out "$W/ca.pem" >/dev/null 2>&1
+  kubectl -n "$NS" create secret tls ambit-public-tls --cert="$W/ca.pem" --key="$W/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  rm -f "$W/tls.key"
+  helm upgrade ambit charts/ambit -n "$NS" "${VALUES[@]}" "${fd_values[@]}" --wait --timeout 8m >/dev/null || fail "18 helm upgrade with the front door on"
+  kubectl -n "$NS" rollout status deploy/ambit-public --timeout=300s >/dev/null || fail "18 the public Gateway is not running"
+  for d in ambit-capture ambit-console ambit-controller ambit-guard; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=300s >/dev/null || fail "18 $d is not ready"; done
+  kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1alpha1
+kind: Server
+metadata: { name: time }
+spec:
+  displayName: Time
+  image: ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949
+  transport: stdio
+---
+apiVersion: $G/v1alpha1
+kind: AccessRule
+metadata: { name: capture-fd-time }
+spec: { allSignedIn: true, servers: [{ name: time }] }
+YAML
+  kubectl -n "$NS" wait "servers.$G" time --for=condition=Ready --timeout=300s >/dev/null || fail "18 the server time is not Ready"
+  kubectl -n "$NS" wait "servers.$G" time --for=condition=ToolsPinned --timeout=300s >/dev/null || fail "18 the tools of the server time are not pinned"
+  kubectl -n "$NS" patch "servers.$G" time --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
+  wait_for 120 "kubectl -n '$NS' get agentgatewaybackend ambit-mcp-public >/dev/null 2>&1 && kubectl -n '$NS' get agentgatewaypolicy ambit-mcp-public-access >/dev/null 2>&1" || fail "18 no public backend for the front-door server"
+  wait_server_settled time
+  # the access-log policy of each Gateway has the tracing block, and the TLS policy of the receiver is attached to both Gateways
+  admin || fail "18 admin sign-in"
+  mkkey capture-fd-mcp mcp; FDK=$KEY
+  start_window '{"servers":["time"]}' 1200; WF=$WIN
+  wait_capturing "$WF" 240 || fail "18 the window never started capturing with the front door on: $(window_field "$WF" .stateWhy)"
+  att=$(kubectl -n "$NS" get agentgatewaypolicy ambit-capture-tls -o json | jq -r '[.status.ancestors[] | select(.controllerName == "agentgateway.dev/agentgateway") | select(.conditions[] | select(.type == "Attached" and .status == "True")) | .ancestorRef.name] | unique | join(",")')
+  [[ "$att" == ambit,ambit-public ]] || fail "18 ambit-capture-tls is attached to [$att], want [ambit,ambit-public]"
+  tracing=$(kubectl -n "$NS" get agentgatewaypolicies -o json | jq -r '[.items[] | select(.spec.frontend.tracing != null) | .spec.targetRefs[].name] | unique | join(",")')
+  [[ "$tracing" == ambit,ambit-public ]] || fail "18 the tracing block is on the Gateways [$tracing], want [ambit,ambit-public]"
+  # the private call, then the public one (the key is accepted within seconds on the public Gateway)
+  T=$(now_ts)
+  mcp_open "$FDK"
+  out=$(call time_get_current_time '{"timezone":"Asia/Tokyo"}')
+  [[ "$out" == ok* ]] || fail "18 the call through the private Gateway failed: $out"
+  public_pods
+  [[ ${#PODS[@]} -eq 1 ]] || fail "18 want 1 public gateway pod, have: ${PODS[*]}"
+  PA=$(forward "${PODS[0]}")
+  public_call() { # a call to the tool of the server time through the front door
+    pinit "$PA" -H "x-api-key: $FDK"; [[ "$PCODE" == 200 && -n "$PSID" ]] || return 1
+    psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' -H "x-api-key: $FDK" >/dev/null
+    [[ "$(psend "$PA" '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"Europe/Berlin"}}}' -H "x-api-key: $FDK")" == 200 ]] &&
+      ! jq -e '.error or .result.isError' "$W/pubj" >/dev/null
+  }
+  wait_for 120 public_call || fail "18 the call through the front door failed: status $PCODE $(head -c 300 "$W/pubj")"
+  # the stored step of each call: the access-log record of the Gateway has the mark of the window and the step (span) ID
+  ingress_step() { ch "SELECT SpanId FROM otel.otel_logs WHERE LogAttributes['ambit.capture'] = '$WF' AND LogAttributes['ambit.ingress'] = '$1' AND SpanId != '' AND Timestamp >= parseDateTime64BestEffort('$T') ORDER BY Timestamp LIMIT 1"; }
+  for ing in private public; do
+    wait_for 180 '[[ -n "$(ingress_step '"$ing"')" ]]' || fail "18 no access-log record with the mark of the window for a call through the $ing Gateway (ingress values: $(ch "SELECT DISTINCT LogAttributes['ambit.ingress'] FROM otel.otel_logs WHERE LogAttributes['ambit.capture'] = '$WF'" | tr '\n' ' '))"
+  done
+  for pair in private:Asia/Tokyo public:Europe/Berlin; do
+    ing=${pair%%:*}; zone=${pair#*:}; step=$(ingress_step "$ing")
+    wait_for 120 '[[ "$(ch "SELECT count() FROM otel.ambit_capture_v1 WHERE window = '"'$WF'"' AND step_id = '"'$step'"'")" -ge 1 ]]' || fail "18 nothing is stored for the call through the $ing Gateway (step $step)"
+    [[ "$(read_step "$WF" "$step")" == 200 ]] || fail "18 reading the step of the $ing call: $(cat "$W/api")"
+    [[ "$(part_text arguments)" == *"$zone"* ]] || fail "18 the stored arguments of the $ing call are wrong (want $zone): $(part_text arguments)"
+  done
+  pass "18 front door on: ambit-capture-tls is attached to both Gateways, both have the tracing block, and the window stored one call through each (private: Asia/Tokyo, public: Europe/Berlin)"
 fi
 
 # 6 · the network and the rights

@@ -23,6 +23,10 @@ The website, the Helm charts, the image and the CLI are all released from one ta
 deploys nothing.
 
 1. Merge every pull request for the release into `main`, including its docs.
+   Every release moves each part Ambit ships to the newest patch on its line. Run
+   `python3 hack/versions.py --json versions.json --markdown versions.md` and attach its table
+   (`versions.md`) to the release pull request or release issue; review its advisories with the
+   upstream fix rule in [`docs/maintainers/upstream-updates.md`](upstream-updates.md).
    Run `node site/scripts/changelog-assemble.mjs 0.2.0 2026-10-20` (your version and date). It moves the files in `changelog/unreleased/` into a new section of `CHANGELOG.md` and deletes them.
    In the same PR, update the version in `docs/install-by-hand.md` and `docs/install.md`; the site build fails otherwise.
    The homepage shows the date of that heading as the release date: use the day you push the tag, and correct the

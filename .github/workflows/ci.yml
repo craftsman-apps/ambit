@@ -92,6 +92,10 @@ jobs:
         run: .github/scripts/release-skip_test.sh
       - name: The release check looks at the image by digest, and fails without one
         run: .github/scripts/check-image_test.sh
+      - name: The CRD version check passes its tests (matching files, missing, duplicate, disagreeing)
+        run: .github/scripts/crd-versions_test.sh
+      - name: The versions script passes its tests with recorded API answers (no network)
+        run: python3 hack/versions_test.py
       - name: No workflow uses an npm token (npm publishes through trusted publishing, #148)
         # The brackets keep this line from matching itself.
         run: |
@@ -118,6 +122,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
+      - name: CRD files in deploy/crds/ match Chart.yaml and Makefile versions (make vendor-crds)
+        run: .github/scripts/crd-versions.sh
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

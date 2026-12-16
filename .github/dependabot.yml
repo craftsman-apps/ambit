@@ -11,6 +11,17 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
+  # The chart dependencies in Chart.yaml (agentgateway and toolhive-operator, both OCI).
+  # A chart dependency update also needs its CRD files in deploy/crds/: .github/scripts/crd-versions.sh
+  # fails the pull request until `make vendor-crds` writes them.
+  - package-ecosystem: helm
+    directory: /charts/ambit
+    schedule: { interval: weekly }
+  # Images in charts/ambit/values.yaml: `name:tag@sha256:digest` in one string, and
+  # `repository` + `tag`. Non-version tags (for example a commit tag) are skipped by Dependabot.
+  - package-ecosystem: docker
+    directory: /charts/ambit
+    schedule: { interval: weekly }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }

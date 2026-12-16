@@ -1,0 +1,38 @@
+name: versions
+# Daily: write the versions table and security advisories since each pinned part, and keep one
+# tracking issue up to date (docs/maintainers/upstream-updates.md). A manual run on main:
+#   gh workflow run versions.yml
+on:
+  schedule: [{ cron: "23 5 * * *" }]
+  workflow_dispatch: {}
+permissions: {}
+concurrency: { group: versions, cancel-in-progress: false }
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: read, issues: write }  # reads the pins; updates the tracking issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Versions table and upstream security fixes
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: python3 hack/versions.py --json versions.json --markdown versions.md
+      - name: Update the tracking issue (one issue, never a new one each day)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          python3 - <<'EOF'
+          import json, subprocess
+          title = "Ambit upstream versions and security fixes"
+          found = subprocess.run(
+              ["gh", "issue", "list", "--state", "open", "--search", f'in:title "{title}"',
+               "--limit", "100", "--json", "number,title"],
+              capture_output=True, text=True, check=True).stdout
+          issues = [i for i in json.loads(found or "[]") if i["title"] == title]
+          if issues:
+              subprocess.run(["gh", "issue", "edit", str(issues[0]["number"]),
+                              "--body-file", "versions.md"], check=True)
+          else:
+              subprocess.run(["gh", "issue", "create", "--title", title,
+                              "--body-file", "versions.md"], check=True)
+          EOF

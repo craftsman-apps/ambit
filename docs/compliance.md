@@ -277,6 +277,21 @@ These limits come from the current release. Tell your auditor about the ones tha
 - **Not yet tested with real accounts:** Azure OpenAI, Amazon Bedrock and Vertex AI. There is no 24-hour soak test yet.
 - **Alpha.** The API is `ambitproject.dev/v1alpha1` and can change between releases.
 
+## How fast we follow upstream security fixes
+
+Ambit follows the security fixes of the upstream projects it ships. When upstream publishes a
+security fix that applies to Ambit, a High or Critical fix ships in a patch release within 7
+days, and a Medium fix within 30 days. A Low fix, or one that does not apply to Ambit, ships in
+the next release; when a fix does not apply, a reviewed line in the VEX file records why. The
+maintainers review each fix to decide whether it applies to Ambit.
+
+Every release moves each part Ambit ships to the newest patch on its line. Day 0 is the day
+upstream publishes a release that contains the fix. If there is no fixed upstream release yet,
+the versions report shows "waiting on upstream since <date>", the date the advisory was
+published. A security-only patch release (it only moves upstream parts for a security fix) that
+passes every release check is tagged without asking the owner; the owner still approves the
+release-channels environment and every advisory.
+
 ## Supply chain
 
 For every release, the workflow `.github/workflows/release.yml` builds the console image `ghcr.io/craftsman-apps/ambit-console` for `linux/amd64` and `linux/arm64`, and publishes with it:
@@ -305,7 +320,7 @@ The command fails for an image that was not signed by that workflow on a `v*` ta
 
 From 0.7.1 the release page also has an SPDX SBOM file for every CLI archive and for each image platform, and the release workflow checks that they and the attestations exist. The commands to verify a download are in [Verify a download](install.md#verify-a-download).
 
-Image labels give the source repository, licence (Apache-2.0), version and commit. The workflow's actions are pinned to commit hashes, and Dependabot proposes updates for Go modules, npm, base images and actions.
+Image labels give the source repository, licence (Apache-2.0), version and commit. The workflow's actions are pinned to commit hashes, and Dependabot proposes updates for Go modules, npm, base images, actions, the Helm chart dependencies in `charts/ambit/Chart.yaml` and the images in `charts/ambit/values.yaml`. The versions table and the upstream fix rule are in [docs/maintainers/upstream-updates.md](https://github.com/craftsman-apps/ambit/blob/main/docs/maintainers/upstream-updates.md).
 
 **Not yet shipped:** the Helm charts are published to the registry without an SBOM or signature. Third-party images that the chart installs (agentgateway, ToolHive, Dex, ClickHouse and others) come from their own projects, with their own release practices.
 

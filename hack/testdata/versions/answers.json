@@ -1,0 +1,1087 @@
+{
+ "advisory:stacklok/toolhive": [
+  {
+   "cve_id": null,
+   "ghsa_id": "GHSA-xxj8-2394-p272",
+   "html_url": "https://github.com/stacklok/toolhive/security/advisories/GHSA-xxj8-2394-p272",
+   "identifiers": [
+    {
+     "type": "GHSA",
+     "value": "GHSA-xxj8-2394-p272"
+    }
+   ],
+   "published_at": "2026-12-14T18:22:38Z",
+   "severity": "medium",
+   "state": "published",
+   "summary": "vMCP discovered mode ignores per-backend auth overrides and sends the workload's credential",
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "go",
+      "name": "github.com/stacklok/toolhive"
+     },
+     "patched_versions": "0.80.0",
+     "vulnerable_functions": [],
+     "vulnerable_version_range": ">= 0.6.8, <= 0.79.1"
+    }
+   ],
+   "withdrawn_at": null
+  },
+  {
+   "cve_id": null,
+   "ghsa_id": "GHSA-334m-3rf4-h39h",
+   "html_url": "https://github.com/stacklok/toolhive/security/advisories/GHSA-334m-3rf4-h39h",
+   "identifiers": [
+    {
+     "type": "GHSA",
+     "value": "GHSA-334m-3rf4-h39h"
+    }
+   ],
+   "published_at": "2026-12-14T18:22:29Z",
+   "severity": "high",
+   "state": "published",
+   "summary": "Carriage returns let code mode scripts bypass the parallel() freeze and run commands as the vMCP user",
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "go",
+      "name": "github.com/stacklok/toolhive"
+     },
+     "patched_versions": "0.80.0",
+     "vulnerable_functions": [],
+     "vulnerable_version_range": ">= 0.31.0, <= 0.79.1"
+    }
+   ],
+   "withdrawn_at": null
+  }
+ ],
+ "advisory:valkey-io/valkey": [
+  {
+   "cve_id": "CVE-2026-125947",
+   "ghsa_id": "GHSA-3cf8-frp8-89wv",
+   "html_url": "https://github.com/valkey-io/valkey/security/advisories/GHSA-3cf8-frp8-89wv",
+   "identifiers": [
+    {
+     "type": "GHSA",
+     "value": "GHSA-3cf8-frp8-89wv"
+    },
+    {
+     "type": "CVE",
+     "value": "CVE-2026-125947"
+    }
+   ],
+   "published_at": "2026-12-08T19:49:29Z",
+   "severity": "high",
+   "state": "published",
+   "summary": "Use-after-free of the running Lua state when a function calls CLUSTER REPLICATE NO ONE",
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "valkey-server"
+     },
+     "patched_versions": "",
+     "vulnerable_functions": [],
+     "vulnerable_version_range": ">= 9.0.0, <= 9.2.0-rc2"
+    }
+   ],
+   "withdrawn_at": null
+  },
+  {
+   "cve_id": "CVE-2025-49844",
+   "ghsa_id": "GHSA-9rfg-jx7v-52p6",
+   "html_url": "https://github.com/valkey-io/valkey/security/advisories/GHSA-9rfg-jx7v-52p6",
+   "identifiers": [
+    {
+     "type": "GHSA",
+     "value": "GHSA-9rfg-jx7v-52p6"
+    },
+    {
+     "type": "CVE",
+     "value": "CVE-2025-49844"
+    }
+   ],
+   "published_at": "2025-10-03T13:32:41Z",
+   "severity": "high",
+   "state": "published",
+   "summary": "Lua Use-After-Free may lead to remote code execution",
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "",
+      "name": "Valkey"
+     },
+     "patched_versions": "7.2.11 and above, 8.0.6 and above, 8.1.4 and above",
+     "vulnerable_functions": [],
+     "vulnerable_version_range": "7.2.10 and below, 8.0.5 and below, 8.1.3 and below"
+    }
+   ],
+   "withdrawn_at": null
+  }
+ ],
+ "commit_date:golang/go:go1.21.1": "2023-09-06T00:00:00Z",
+ "commit_date:golang/go:go1.22.0": "2024-02-06T00:00:00Z",
+ "go_releases": [
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": null,
+   "tag_name": "go1.21.1"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": null,
+   "tag_name": "go1.21.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": null,
+   "tag_name": "go1.22.0"
+  }
+ ],
+ "image:docker.io/envoyproxy/ratelimit:sha256:f10186a0c94f339326015a955bf1ad5f694addef220b86d0f84e330fcc0f4939": "2026-09-28",
+ "osv:Go:stdlib:1.21.0": {
+  "vulns": [
+   {
+    "affected": [
+     {
+      "database_specific": {
+       "source": "https://vuln.go.dev/ID/GO-2023-2041.json"
+      },
+      "ecosystem_specific": {
+       "imports": [
+        {
+         "path": "html/template",
+         "symbols": [
+          "Template.Execute",
+          "Template.ExecuteTemplate",
+          "escaper.escapeText",
+          "isComment",
+          "tJS",
+          "tLineCmt"
+         ]
+        }
+       ]
+      },
+      "package": {
+       "ecosystem": "Go",
+       "name": "stdlib",
+       "purl": "pkg:golang/stdlib"
+      },
+      "ranges": [
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "fixed": "1.20.8"
+         },
+         {
+          "introduced": "1.21.0-0"
+         },
+         {
+          "fixed": "1.21.1"
+         }
+        ],
+        "type": "SEMVER"
+       }
+      ]
+     }
+    ],
+    "aliases": [
+     "BIT-golang-2023-39318",
+     "CVE-2023-39318"
+    ],
+    "credits": [
+     {
+      "name": "Takeshi Kaneko (GMO Cybersecurity by Ierae, Inc.)"
+     }
+    ],
+    "database_specific": {
+     "review_status": "REVIEWED",
+     "url": "https://pkg.go.dev/vuln/GO-2023-2041"
+    },
+    "details": "The html/template package does not properly handle HTML-like \"\" comment tokens, nor hashbang \"#!\" comment tokens, in <script> contexts. This may cause the template parser to improperly interpret the contents of <script> contexts, causing actions to be improperly escaped. This may be leveraged to perform an XSS attack.",
+    "id": "GO-2023-2041",
+    "modified": "2026-02-04T04:25:22.510281Z",
+    "published": "2023-09-07T16:11:17Z",
+    "references": [
+     {
+      "type": "REPORT",
+      "url": "https://go.dev/issue/62196"
+     },
+     {
+      "type": "FIX",
+      "url": "https://go.dev/cl/526156"
+     },
+     {
+      "type": "WEB",
+      "url": "https://groups.google.com/g/golang-dev/c/2C5vbR-UNkI/m/L1hdrPhfBAAJ"
+     }
+    ],
+    "related": [
+     "CGA-924c-64fp-86w2"
+    ],
+    "schema_version": "1.7.3",
+    "summary": "Improper handling of HTML-like comments in script contexts in html/template"
+   }
+  ]
+ },
+ "releases:ClickHouse/ClickHouse": [
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-15T14:06:35Z",
+   "tag_name": "v26.11.21.36-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-15T13:06:43Z",
+   "tag_name": "v26.10.32.31-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-15T16:29:43Z",
+   "tag_name": "v26.9.57.25-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-15T15:01:18Z",
+   "tag_name": "v26.8.66.20-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-14T14:06:46Z",
+   "tag_name": "v26.11.20.21-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-14T13:05:46Z",
+   "tag_name": "v26.10.31.19-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-14T16:26:37Z",
+   "tag_name": "v26.9.56.21-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-14T15:01:49Z",
+   "tag_name": "v26.8.65.19-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-13T14:08:07Z",
+   "tag_name": "v26.11.19.9-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-13T13:06:02Z",
+   "tag_name": "v26.10.30.10-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-13T16:19:04Z",
+   "tag_name": "v26.9.55.4-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-13T15:00:33Z",
+   "tag_name": "v26.8.64.6-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-12T14:06:02Z",
+   "tag_name": "v26.11.18.10-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-12T13:03:25Z",
+   "tag_name": "v26.10.29.14-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-12T16:17:36Z",
+   "tag_name": "v26.9.54.4-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-12T15:00:03Z",
+   "tag_name": "v26.8.63.7-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-11T14:25:12Z",
+   "tag_name": "v26.11.17.11-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-11T13:19:30Z",
+   "tag_name": "v26.10.28.11-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-11T17:04:15Z",
+   "tag_name": "v26.9.53.10-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-11T15:33:52Z",
+   "tag_name": "v26.8.62.8-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-10T14:11:27Z",
+   "tag_name": "v26.11.16.15-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-10T13:06:14Z",
+   "tag_name": "v26.10.27.16-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-10T15:12:19Z",
+   "tag_name": "v26.9.52.10-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-10T11:34:15Z",
+   "tag_name": "v26.8.61.11-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-09T14:12:46Z",
+   "tag_name": "v26.11.15.10-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-09T13:08:40Z",
+   "tag_name": "v26.10.26.15-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-09T16:37:32Z",
+   "tag_name": "v26.9.51.8-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-09T15:12:29Z",
+   "tag_name": "v26.8.60.11-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-08T14:07:39Z",
+   "tag_name": "v26.11.14.9-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-08T13:04:31Z",
+   "tag_name": "v26.10.25.11-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-08T16:23:33Z",
+   "tag_name": "v26.9.50.8-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-08T15:04:12Z",
+   "tag_name": "v26.8.59.11-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-07T14:21:05Z",
+   "tag_name": "v26.11.13.2-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-07T13:16:22Z",
+   "tag_name": "v26.10.24.5-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-07T17:04:45Z",
+   "tag_name": "v26.9.49.6-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-07T15:29:38Z",
+   "tag_name": "v26.8.58.3-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-06T13:57:10Z",
+   "tag_name": "v26.11.12.3-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-06T12:55:04Z",
+   "tag_name": "v26.10.23.6-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-06T16:45:33Z",
+   "tag_name": "v26.9.48.3-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-06T14:58:39Z",
+   "tag_name": "v26.8.57.3-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-05T14:23:00Z",
+   "tag_name": "v26.11.11.13-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-05T12:54:32Z",
+   "tag_name": "v26.10.22.17-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-05T17:21:55Z",
+   "tag_name": "v26.9.47.10-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-05T15:39:15Z",
+   "tag_name": "v26.8.56.12-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-04T14:11:41Z",
+   "tag_name": "v26.11.10.7-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-04T13:00:11Z",
+   "tag_name": "v26.10.21.9-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-04T17:06:10Z",
+   "tag_name": "v26.9.46.12-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-04T15:11:33Z",
+   "tag_name": "v26.8.55.16-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-03T14:06:51Z",
+   "tag_name": "v26.11.9.22-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-03T13:03:37Z",
+   "tag_name": "v26.10.20.19-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-03T16:32:31Z",
+   "tag_name": "v26.9.45.22-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-03T15:13:10Z",
+   "tag_name": "v26.8.54.12-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-02T14:07:46Z",
+   "tag_name": "v26.11.8.18-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-02T13:05:05Z",
+   "tag_name": "v26.10.19.24-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-02T16:39:42Z",
+   "tag_name": "v26.9.44.6-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-02T15:05:13Z",
+   "tag_name": "v26.8.53.10-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-01T12:55:26Z",
+   "tag_name": "v26.11.7.10-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-01T16:19:58Z",
+   "tag_name": "v26.9.43.13-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-01T15:00:25Z",
+   "tag_name": "v26.8.52.10-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-01T13:57:14Z",
+   "tag_name": "v26.3.77.6-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-30T14:04:37Z",
+   "tag_name": "v26.11.6.4-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-30T12:55:18Z",
+   "tag_name": "v26.10.18.3-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-30T14:55:57Z",
+   "tag_name": "v26.3.76.2-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-29T12:55:51Z",
+   "tag_name": "v26.10.17.2-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-29T16:28:27Z",
+   "tag_name": "v26.9.42.15-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-29T15:11:02Z",
+   "tag_name": "v26.8.51.4-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-29T14:04:58Z",
+   "tag_name": "v26.3.75.5-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-28T13:45:17Z",
+   "tag_name": "v26.11.5.8-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-28T12:48:38Z",
+   "tag_name": "v26.10.16.15-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-28T17:12:08Z",
+   "tag_name": "v26.8.50.9-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-28T14:32:49Z",
+   "tag_name": "v26.3.74.3-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-27T13:57:24Z",
+   "tag_name": "v26.11.4.11-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-27T12:57:22Z",
+   "tag_name": "v26.10.15.10-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-27T17:14:24Z",
+   "tag_name": "v26.9.41.4-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-27T15:51:51Z",
+   "tag_name": "v26.8.49.6-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-27T14:49:29Z",
+   "tag_name": "v26.3.73.9-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-26T14:09:39Z",
+   "tag_name": "v26.11.3.10-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-26T12:50:32Z",
+   "tag_name": "v26.10.14.14-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-26T17:43:23Z",
+   "tag_name": "v26.9.40.9-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-26T16:26:04Z",
+   "tag_name": "v26.8.48.11-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-26T15:21:44Z",
+   "tag_name": "v26.3.72.6-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-25T14:20:27Z",
+   "tag_name": "v26.11.2.4-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-25T12:53:48Z",
+   "tag_name": "v26.10.13.11-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-25T17:09:08Z",
+   "tag_name": "v26.9.39.7-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-25T15:29:37Z",
+   "tag_name": "v26.8.47.5-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-24T19:56:39Z",
+   "tag_name": "v26.11.1.2942-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-24T12:46:26Z",
+   "tag_name": "v26.10.12.13-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-24T17:08:04Z",
+   "tag_name": "v26.9.38.8-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-24T15:30:59Z",
+   "tag_name": "v26.8.46.6-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-24T14:05:48Z",
+   "tag_name": "v26.3.71.3-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-23T12:57:59Z",
+   "tag_name": "v26.10.11.12-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-23T18:06:42Z",
+   "tag_name": "v26.9.37.5-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-23T16:21:46Z",
+   "tag_name": "v26.8.45.6-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-23T15:03:59Z",
+   "tag_name": "v26.3.70.5-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-22T12:46:13Z",
+   "tag_name": "v26.10.10.3-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-22T16:42:32Z",
+   "tag_name": "v26.9.36.3-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-22T15:10:22Z",
+   "tag_name": "v26.8.44.3-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-22T14:03:38Z",
+   "tag_name": "v26.3.69.4-lts"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-21T12:47:53Z",
+   "tag_name": "v26.10.9.12-stable"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-21T16:51:09Z",
+   "tag_name": "v26.9.35.9-stable"
+  }
+ ],
+ "releases:stacklok/toolhive": [
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-14T18:16:17Z",
+   "tag_name": "v0.80.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-11T15:34:10Z",
+   "tag_name": "v0.79.1"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-11T12:51:05Z",
+   "tag_name": "v0.79.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-08T22:55:05Z",
+   "tag_name": "v0.78.1"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-08T17:20:36Z",
+   "tag_name": "v0.78.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-05T16:38:26Z",
+   "tag_name": "v0.77.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-04T12:38:25Z",
+   "tag_name": "v0.76.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-04T09:18:16Z",
+   "tag_name": "v0.75.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-03T12:18:03Z",
+   "tag_name": "v0.74.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-02T15:49:24Z",
+   "tag_name": "v0.73.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-01T15:39:33Z",
+   "tag_name": "v0.72.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-30T14:47:05Z",
+   "tag_name": "v0.71.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-28T10:36:03Z",
+   "tag_name": "v0.70.1"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-27T17:15:52Z",
+   "tag_name": "v0.70.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-25T15:09:43Z",
+   "tag_name": "v0.69.1"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-24T22:58:20Z",
+   "tag_name": "v0.69.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-23T13:57:30Z",
+   "tag_name": "v0.68.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-21T20:08:28Z",
+   "tag_name": "v0.67.1"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-20T13:49:47Z",
+   "tag_name": "v0.67.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-16T14:08:59Z",
+   "tag_name": "v0.66.0"
+  }
+ ],
+ "releases:valkey-io/valkey": [
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-09T02:45:35Z",
+   "tag_name": "9.2.2"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-09T04:39:01Z",
+   "tag_name": "9.1.5"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-09T05:18:18Z",
+   "tag_name": "9.0.9"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-09T02:45:27Z",
+   "tag_name": "8.1.13"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-09T02:30:34Z",
+   "tag_name": "8.0.14"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-09T02:45:23Z",
+   "tag_name": "7.2.17"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-26T06:15:51Z",
+   "tag_name": "9.2.1"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-19T08:45:20Z",
+   "tag_name": "9.2.0"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-18T20:29:08Z",
+   "tag_name": "9.1.4"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-18T22:55:48Z",
+   "tag_name": "9.0.8"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-18T21:36:18Z",
+   "tag_name": "8.1.12"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-18T22:02:02Z",
+   "tag_name": "8.0.13"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-11-18T19:05:12Z",
+   "tag_name": "7.2.16"
+  },
+  {
+   "draft": false,
+   "prerelease": true,
+   "published_at": "2026-11-04T21:42:29Z",
+   "tag_name": "9.2.0-rc2"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-10-26T23:21:45Z",
+   "tag_name": "9.1.3"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-10-27T00:04:13Z",
+   "tag_name": "9.0.7"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-10-26T23:27:52Z",
+   "tag_name": "8.1.11"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-10-26T23:37:35Z",
+   "tag_name": "8.0.12"
+  },
+  {
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-10-26T21:43:02Z",
+   "tag_name": "7.2.15"
+  },
+  {
+   "draft": false,
+   "prerelease": true,
+   "published_at": "2026-09-16T22:49:16Z",
+   "tag_name": "9.2.0-rc1"
+  }
+ ],
+ "subchart:agentgateway:v1.8.1": {
+  "chart_yaml": "apiVersion: v2\nappVersion: v1.8.1\ndescription: A Helm chart for the agentgateway project\nicon: https://raw.githubusercontent.com/agentgateway/website/refs/heads/main/static/favicon.svg\nname: agentgateway\nsources:\n- https://github.com/agentgateway/agentgateway\ntype: application\nversion: v1.8.1\n",
+  "values": "# -- Set a list of image pull secrets for Kubernetes to use when pulling container images from your own private registry instead of the default agentgateway registry.\nimagePullSecrets: []\n\n# -- Additional labels to add to all resources created by the Helm chart.\ncommonLabels: {}\n\n# -- Add a name to the default Helm base release, which is 'agentgateway'. If you set 'nameOverride: \"foo\", the name of the resources that the Helm release creates become 'agentgateway-foo', such as the deployment, service, and service account for the agentgateway control plane in the agentgateway-system namespace.\nnameOverride: \"\"\n\n# -- Override the full name of resources created by the Helm chart, which is 'agentgateway'. If you set 'fullnameOverride: \"foo\", the full name of the resources that the Helm release creates become 'foo', such as the deployment, service, and service account for the agentgateway control plane in the agentgateway-system namespace.\nfullnameOverride: \"\"\n\n# -- Configure the service account for the deployment.\nserviceAccount:\n  # -- Specify whether a service account should be created.\n  create: true\n  # -- Add annotations to the service account.\n  annotations: {}\n  # -- Set the name of the service account to use. If not set and create is true, a name is generated using the fullname template.\n  name: \"\"\n\n# -- Configure the RBAC permissions created for the controller.\nrbac:\n  create: true\n  # -- Restrict namespaced write permissions to these namespaces. The namespaces must already exist. An empty list preserves the default cluster-wide write access. Cluster-wide read permissions and writes to cluster-scoped resources are unaffected.\n  # Restricting this list means only Gateways in these namespaces can be used.\n  gatewayNamespaces: []\n\n# -- Add annotations to the agentgateway deployment.\ndeploymentAnnotations: {}\n\n# -- Add annotations to the agentgateway pods.\npodAnnotations:\n  prometheus.io/scrape: \"true\"\n\n# -- Add labels to the agentgateway pods. Useful for `NetworkPolicy` selectors (e.g. opt-in egress labels on Cilium-based clusters).\npodLabels: {}\n\n# -- Set the pod-level security context. For example, 'fsGroup: 2000' sets the filesystem group to 2000.\npodSecurityContext: {}\n\n# -- Set the container-level security context, such as 'runAsNonRoot: true'.\nsecurityContext: {}\n\n# -- Configure resource requests and limits for the container, such as 'limits.cpu: 100m' or 'requests.memory: 128Mi'.\nresources:\n  requests:\n    cpu: 100m\n    memory: 128Mi\n\n# -- Set node selector labels for pod scheduling, such as 'kubernetes.io/arch: amd64'.\nnodeSelector: {}\n\n# -- Set tolerations for pod scheduling, such as 'key: \"nvidia.com/gpu\"'.\ntolerations: []\n\n# -- Set affinity rules for pod scheduling, such as 'nodeAffinity:'.\naffinity: {}\n\n# -- Configure how controller pods are spread across topology domains, such as nodes or zones.\ntopologySpreadConstraints: []\n\n# -- Set the pod DNS configuration, such as 'options: [{name: ndots, value: \"3\"}]'. Merged with the DNS settings the kubelet derives from the pod's dnsPolicy.\ndnsConfig: {}\n\n# -- Configure the agentgateway control plane deployment.\ncontroller:\n  # -- Set the number of controller pod replicas.\n  replicaCount: 1\n  # -- Set the number of old ReplicaSets the controller deployment retains for rollback. Leave unset to use the Kubernetes default of 10. '0' is honored and keeps no history.\n  revisionHistoryLimit:\n  # -- Set the priority class name for the controller pod.\n  priorityClassName: \"\"\n  # -- Set the log level for the controller.\n  logLevel: info\n  # -- Configure the controller container image.\n  image:\n    # -- Set the image registry for the controller.\n    registry: \"\"\n    # -- Set the image repository for the controller.\n    repository: controller\n    # -- Set the image pull policy for the controller.\n    pullPolicy: \"\"\n    # -- Set the image tag for the controller.\n    tag: \"\"\n  # -- Configure the controller service.\n  service:\n    # -- Create the controller Service.\n    enabled: true\n    # -- Service type.\n    type: ClusterIP\n    # -- Service ports.\n    ports:\n      agwGrpc: 9978\n      health: 9093\n      metrics: 9092\n    # -- Service annotations.\n    annotations: {}\n    # -- Extra labels for the Service.\n    extraLabels: {}\n    # -- Cluster IP address.\n    clusterIP: \"\"\n    # -- Cluster IPs for dual-stack.\n    clusterIPs: []\n    # -- External IP addresses.\n    externalIPs: []\n    # -- External name for ExternalName services.\n    externalName: \"\"\n    # -- Load balancer IP address.\n    loadBalancerIP: \"\"\n    # -- Allowed source ranges for load balancer.\n    loadBalancerSourceRanges: []\n    # -- Load balancer class.\n    loadBalancerClass: \"\"\n    # -- External traffic policy.\n    externalTrafficPolicy: \"\"\n    # -- Internal traffic policy.\n    internalTrafficPolicy: \"\"\n    # -- Health check node port.\n    healthCheckNodePort: null\n    # -- Session affinity.\n    sessionAffinity: \"\"\n    # -- Session affinity configuration.\n    sessionAffinityConfig: {}\n    # -- IP families.\n    ipFamilies: []\n    # -- IP family policy.\n    ipFamilyPolicy: \"\"\n    # -- Publish not ready addresses.\n    publishNotReadyAddresses: false\n    # -- Allocate load balancer node ports.\n    allocateLoadBalancerNodePorts: null\n    # -- Traffic distribution.\n    trafficDistribution: \"\"\n  # -- Add extra environment variables to the controller container.\n  # Supports either a direct scalar value:\n  # extraEnv:\n  #   LOG_FORMAT: json\n  # Or Kubernetes valueFrom sources:\n  # extraEnv:\n  #   API_TOKEN:\n  #     valueFrom:\n  #       secretKeyRef:\n  #         name: agentgateway-secrets\n  #         key: apiToken\n  extraEnv: {}\n  # -- Add extra sidecar containers to the controller pod.\n  extraContainers: []\n  # -- Add extra init containers to the controller pod.\n  extraInitContainers: []\n  # -- Add extra volume mounts to the controller container.\n  extraVolumeMounts: []\n  # -- Add extra volumes to the controller pod.\n  extraVolumes: []\n  # -- Configure xDS transport mode for the gRPC servers.\n  xds:\n    # -- One of: plaintext, tls, either.\n    mode: tls\n  # -- Change the rollout strategy from the Kubernetes default of a RollingUpdate with 25% maxUnavailable, 25% maxSurge.\n  # E.g., to recreate pods, minimizing resources for the rollout but causing downtime:\n  # strategy:\n  #   type: Recreate\n  # E.g., to roll out as a RollingUpdate but with non-default parameters:\n  # strategy:\n  #   type: RollingUpdate\n  #   rollingUpdate:\n  #     maxSurge: 100%\n  strategy: {}\n  # -- Set pod disruption budget for the controller. Note that this does not\n  #    affect the data plane.\n  # E.g.:\n  #\n  # podDisruptionBudget:\n  #   minAvailable: 100%\n  podDisruptionBudget: {}\n  # -- Set horizontal pod autoscaler for the controller. Note that this does not\n  #    affect the data plane. The scaleTargetRef is automatically configured to\n  #    target the controller deployment.\n  # E.g.:\n  #\n  # horizontalPodAutoscaler:\n  #   minReplicas: 1\n  #   maxReplicas: 5\n  #   metrics:\n  #     - type: Resource\n  #       resource:\n  #         name: cpu\n  #         target:\n  #           type: Utilization\n  #           averageUtilization: 80\n  horizontalPodAutoscaler: {}\n  # -- Set vertical pod autoscaler for the controller. Note that this does not\n  #    affect the data plane. The targetRef is automatically configured to\n  #    target the controller deployment.\n  # E.g.:\n  #\n  # verticalPodAutoscaler:\n  #   updatePolicy:\n  #     updateMode: Auto\n  #   resourcePolicy:\n  #     containerPolicies:\n  #       - containerName: \"*\"\n  #         minAllowed:\n  #           cpu: 100m\n  #           memory: 128Mi\n  verticalPodAutoscaler: {}\n\n# -- Configure the agentgateway data plane deployment.\nproxy:\n  image:\n    # -- Set the default image registry.\n    # Set to override the global value.\n    registry: \"\"\n    # -- Set the default image repository.\n    repository: agentgateway\n    # -- Set the default image tag.\n    tag: \"\"\n\n# -- Configure the default container image for the components that Helm deploys. You can override these settings for each particular component in that component's section, such as 'controller.image' for the agentgateway control plane. If you use your own private registry, make sure to include the imagePullSecrets.\nimage:\n  # -- Set the default image registry.\n  registry: cr.agentgateway.dev\n  # -- Set the default image tag.\n  tag: \"\"\n  # -- Set the default image pull policy.\n  pullPolicy: IfNotPresent\n\n# -- Configure the integration with the Gateway API Inference Extension project, which lets you use agentgateway to route to AI inference workloads like LLMs that run locally in your Kubernetes cluster. Documentation for Inference Extension can be found here: https://agentgateway.dev/docs/kubernetes/latest/documentation/inference/\ninferenceExtension:\n  # -- Enable Inference Extension support in the agentgateway controller.\n  enabled: false\n\n# -- Configure the experimental Gateway API XBackend resource.\nxBackend:\n  # -- Enable XBackend support in the agentgateway controller.\n  enabled: false\n\n# -- List of namespace selectors (OR'ed): each entry can use 'matchLabels' or 'matchExpressions' (AND'ed within each entry if used together). Agentgateway includes the selected namespaces in config discovery. For more information, see the docs https://agentgateway.dev/docs/kubernetes/latest/documentation/install/advanced/#namespace-discovery.\ndiscoveryNamespaceSelectors: []\n\n# -- Map of GatewayClass names to GatewayParameters references that will be set on\n#    the default GatewayClasses managed by kgateway. Each entry must define both the\n#    name and namespace of the GatewayParameters resource.\n#    The default GatewayClasses managed by kgateway are:\n#    - agentgateway\n#    Example:\n#    gatewayClassParametersRefs:\n#      agentgateway:\n#        name: shared-gwp\n#        namespace: kgateway-system\ngatewayClassParametersRefs: {}\n\n# -- Name of the primary GatewayClass the controller creates and manages.\n#    Leave empty to use the built-in default (\"agentgateway\"). Sets AGW_AGENTGATEWAY_CLASS_NAME.\ngatewayClassName: \"\"\n\n# -- Value written to GatewayClass.spec.controllerName that this controller reconciles.\n#    Leave empty to use the built-in default (\"agentgateway.dev/agentgateway\"). Sets AGW_CONTROLLER_NAME.\n#    Change this together with gatewayClassName when running multiple agentgateway controllers.\ncontrollerName: \"\"\n\n# -- Control-plane-wide Istio mesh defaults.\nistio:\n  # -- Grant the controller permission to discover Istio ServiceEntry and WorkloadEntry resources.\n  #    Set to false only when the Istio CRDs are not installed. This controls RBAC generation; it\n  #    does not disable Istio integration in the controller.\n  enabled: true\n  # -- Enable Istio integration by default on all built-in-class gateways.\n  #    When false (default), gateways opt in via AgentgatewayParameters spec.istio;\n  #    when true, individual gateways can opt out via spec.istio.enabled=false.\n  autoEnabled: false\n  # -- Namespace where the Istio control plane the controller integrates with is installed.\n  #    Defaults to \"istio-system\".\n  namespace: \"\"\n  # -- Revision of the Istio control plane the controller integrates with.\n  #   If unset, the default revision is used.\n  revision: \"\"\n  # -- Istio cluster ID (the istiod multiCluster clusterName) for mesh-integrated gateways.\n  clusterId: \"\"\n  # -- Istio network for mesh-integrated gateways.\n  network: \"\"\n  # -- Istio CA address override;\n  #    Defaults to \"https://istiod.istio-system.svc:15012\"\n  caAddress: \"\"\n\n# -- Configure Prometheus and Grafana monitoring resources.\nmonitoring:\n  # -- Create monitoring resources (ServiceMonitors and Grafana dashboard ConfigMap).\n  # Requires the Prometheus Operator CRDs to be installed in the cluster.\n  enabled: false\n\n  serviceMonitor:\n    # -- Create the controller ServiceMonitor.\n    enabled: true\n    # -- Scrape interval for the controller ServiceMonitor and the proxy PodMonitor.\n    interval: 15s\n    # -- Additional labels to add to the controller ServiceMonitor and the proxy PodMonitor (e.g. release: prometheus).\n    extraLabels: {}\n      # -- Scrape native (exponential, high-resolution) histograms. Requires Prometheus >= v3.8.0.\n    scrapeNativeHistograms: false\n      # -- Scrape classic (legacy bucket) histograms.\n    scrapeClassicHistograms: true\n    # -- Relabeling rules applied to the scrape target before metrics are ingested.\n    #    See the [Prometheus relabel_config docs](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#relabel_config).\n    relabelings: []\n    # -- Relabeling rules applied to scraped metrics before ingestion.\n    #    See the [Prometheus metric_relabel_configs docs](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#metric_relabel_configs).\n    metricRelabelings: []\n\n  proxy:\n    podMonitor:\n      # -- Create a PodMonitor that scrapes provisioned proxy pods on the pod's\n      #    metrics port (15020) directly, without requiring a metrics port on the\n      #    provisioned Service.\n      enabled: true\n      # -- Pod labels copied onto scraped proxy metrics. The gateway name is required\n      #    by the bundled Grafana dashboard for gateway discovery and filtering.\n      podTargetLabels:\n        - gateway.networking.k8s.io/gateway-name\n      # -- Scrape native (exponential, high-resolution) histograms. Requires Prometheus >= v3.8.0.\n      scrapeNativeHistograms: false\n      # -- Scrape classic (legacy bucket) histograms.\n      scrapeClassicHistograms: true\n      # -- Relabeling rules applied to the scrape target before metrics are ingested.\n      #    See the [Prometheus relabel_config docs](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#relabel_config).\n      relabelings: []\n      # -- Relabeling rules applied to scraped metrics before ingestion.\n      #    See the [Prometheus metric_relabel_configs docs](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#metric_relabel_configs).\n      metricRelabelings: []\n    # -- GatewayClass names whose proxy pods are selected by the proxy PodMonitor.\n    gatewayClassNames:\n      - agentgateway\n    # -- Namespace selector used by the proxy PodMonitor. Defaults to the release namespace only.\n    namespaceSelector: {}\n\n  grafanaDashboard:\n    # -- Create the Grafana dashboard ConfigMap.\n    enabled: true\n    # -- Labels that the Grafana sidecar uses to discover dashboards.\n    labels:\n      grafana_dashboard: \"1\"\n    # -- Annotations on the dashboard ConfigMap. Provisioners that place a dashboard\n    #    by display name read the folder, and sometimes the organization, from an\n    #    annotation rather than a label, because a label value admits no spaces\n    #    (e.g. grafana_folder: \"Platform gateways\").\n    annotations: {}\n"
+ },
+ "subchart:toolhive-operator:0.79.1": {
+  "chart_yaml": "apiVersion: v2\nappVersion: 0.79.1\ndescription: A Helm chart for deploying the ToolHive Operator into Kubernetes.\nname: toolhive-operator\ntype: application\nversion: 0.79.1\n",
+  "values": "# -- Override the chart name used in resource labels and generated names.\nnameOverride: \"\"\n# -- Override the generated name of the operator Deployment and related\n# resources.\nfullnameOverride: \"toolhive-operator\"\n\n# -- Settings for the operator Deployment and related resources.\noperator:\n  features:\n    # -- Enable experimental operator features.\n    experimental: false\n    # -- Enable the storage version migration controller to rewrite resources in\n    # the current storage version and remove obsolete entries from CRD\n    # `status.storedVersions`. Applies to ToolHive CRDs with the\n    # `toolhive.stacklok.dev/auto-migrate-storage-version` label set to\n    # `\"true\"`. Requires `operator.rbac.scope=cluster`; set this to `false`\n    # for namespace-scoped installations.\n    storageVersionMigrator: true\n  # -- Number of operator replicas when autoscaling is disabled. Leader election\n  # selects one active controller replica.\n  replicaCount: 1\n\n  # -- Image pull Secrets for the operator pod, as objects with a `name` field.\n  # Secrets must exist in the release namespace.\n  imagePullSecrets: []\n\n  # -- Default image pull Secrets for workloads created by the operator. Accepts\n  # Secret names or objects with a `name` field. Entries are merged with each\n  # resource's `imagePullSecrets`, with resource-level entries taking\n  # precedence for duplicate names. Secrets must exist in each workload's\n  # namespace.\n  defaultImagePullSecrets: []\n\n  # -- Default Redis or Valkey session storage settings for workloads without\n  # `spec.sessionStorage` configured.\n  defaultRedis:\n    # -- Redis or Valkey address in `host:port` format. When empty, uses\n    # `global.redis.host` and `global.redis.port` (default `6379`) from a\n    # parent chart. No default session storage is configured when neither\n    # address is set.\n    addr: \"\"\n    # -- Name of an existing Secret containing the Redis password. When empty,\n    # uses `global.redis.existingSecret`. The Secret must exist in each\n    # workload's namespace. Used only when a Redis address is configured.\n    existingSecret: \"\"\n    # -- Key containing the password in `existingSecret`. When empty, uses\n    # `global.redis.existingSecretKey`, then `redis-password`.\n    existingSecretKey: \"\"\n    # -- TLS settings for the default Redis or Valkey connection. TLS is\n    # enabled only when explicitly requested and a Redis address is configured.\n    tls:\n      # -- Verify the Redis server certificate using system roots or the\n      # optional CA certificate below. Requires a configured Redis address.\n      enabled: false\n      # -- Optional CA certificate for verifying the Redis server. The Secret\n      # must exist in each workload's namespace, not the operator namespace.\n      caCertSecretRef:\n        # -- Name of an existing Secret containing a PEM-encoded CA certificate.\n        # Leave empty to use system roots.\n        name: \"\"\n        # -- Key containing the PEM-encoded CA certificate in the Secret.\n        key: ca.crt\n\n  # -- Container image for the operator.\n  image: ghcr.io/stacklok/toolhive/operator:v0.79.1\n  # -- Image pull policy for the operator container and image-discovery\n  # containers.\n  imagePullPolicy: IfNotPresent\n\n  # -- Container image for ToolHive proxy runners created by the operator.\n  toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.79.1\n\n  # -- Container image for Virtual MCP Server (vMCP) deployments created by the\n  # operator.\n  vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.79.1\n\n  # -- Image discovery settings for manifest scanners used to mirror images into\n  # air-gapped environments.\n  imageDiscovery:\n    # -- Render a zero-replica Deployment with `image:` entries for\n    # `operator.toolhiveRunnerImage`, `operator.vmcpImage`, and\n    # `registryAPI.image`. This lets manifest scanners discover images\n    # otherwise supplied to the operator through environment variables. The\n    # Deployment runs no pods.\n    enabled: false\n    # -- Resource requests and limits for image-discovery containers. Admission\n    # policies can require these values even when the Deployment has zero\n    # replicas.\n    resources: {}\n\n  # -- Bind address for proxy runners in managed MCPServer and MCPRemoteProxy\n  # workloads.\n  proxyHost: 0.0.0.0\n\n  # -- Additional environment variables for the operator container.\n  # Chart-managed variables take precedence for duplicate names. Set\n  # `TOOLHIVE_SKIP_UPDATE_CHECK` to `\"true\"` to disable update checks and\n  # anonymous usage metrics, or `TOOLHIVE_USAGE_METRICS_ENABLED` to `\"false\"`\n  # to disable usage metrics only. The operator passes either setting to every\n  # MCPServer, MCPRemoteProxy and VirtualMCPServer it deploys; changing it rolls\n  # out those workloads once.\n  env: []\n\n  # -- Ports declared on the operator container. The default `metrics` and\n  # `health` names identify the metrics and health-check ports.\n  ports:\n  - containerPort: 8080\n    name: metrics\n    protocol: TCP\n  - containerPort: 8081\n    name: health\n    protocol: TCP\n\n  # -- Annotations to add to the operator pod.\n  podAnnotations: {}\n  # -- Labels to add to the operator pod.\n  podLabels: {}\n\n  # -- Security context for the operator pod and image-discovery pod template.\n  podSecurityContext:\n    runAsNonRoot: true\n\n  # -- Security context for the operator container and image-discovery\n  # containers.\n  containerSecurityContext:\n    allowPrivilegeEscalation: false\n    readOnlyRootFilesystem: true\n    runAsNonRoot: true\n    runAsUser: 1000\n    capabilities:\n      drop:\n      - ALL\n    seccompProfile:\n      type: RuntimeDefault\n\n  # -- Liveness probe for the operator container. The default probe uses the\n  # named `health` port.\n  livenessProbe:\n    httpGet:\n      path: /healthz\n      port: health\n    initialDelaySeconds: 15\n    periodSeconds: 20\n  # -- Readiness probe for the operator container. The default probe uses the\n  # named `health` port.\n  readinessProbe:\n    httpGet:\n      path: /readyz\n      port: health\n    initialDelaySeconds: 5\n    periodSeconds: 10\n\n  # -- Horizontal Pod Autoscaler settings for the operator Deployment.\n  autoscaling:\n    # -- Create a Horizontal Pod Autoscaler for the operator Deployment. When\n    # enabled, the chart omits `replicaCount` from the Deployment.\n    enabled: false\n    # -- Minimum number of operator replicas when autoscaling is enabled.\n    minReplicas: 1\n    # -- Maximum number of operator replicas when autoscaling is enabled.\n    maxReplicas: 100\n    # -- Target average CPU utilization as a percentage of requested CPU for\n    # autoscaling.\n    targetCPUUtilizationPercentage: 80\n    # -- Target average memory utilization as a percentage of requested memory\n    # for autoscaling. Uncomment to enable.\n    # targetMemoryUtilizationPercentage: 80\n\n  # -- Resource requests and limits for the operator container.\n  resources:\n    limits:\n      cpu: 500m\n      memory: 128Mi\n    requests:\n      cpu: 10m\n      memory: 64Mi\n\n  # -- Go runtime memory and garbage collection settings for the operator\n  # container.\n  gc:\n    # -- Go runtime soft memory limit, supplied as `GOMEMLIMIT`.\n    gomemlimit: 110MiB\n    # -- Target heap growth percentage between garbage collections, supplied as\n    # `GOGC`. The Go runtime default is `100`.\n    gogc: 75  # 75% heap growth before garbage collection\n\n  # -- Role-based access control (RBAC) settings for the operator.\n  rbac:\n    # -- Permission scope for the operator. `cluster` creates a\n    # ClusterRoleBinding for cluster-wide access. `namespace` creates a\n    # RoleBinding to the operator ClusterRole in each entry of\n    # `allowedNamespaces` and limits watches to those namespaces. Namespace\n    # scope requires `operator.features.storageVersionMigrator=false`.\n    scope: cluster\n    # -- Namespaces to watch and manage when `scope` is `namespace`. Each\n    # namespace receives a RoleBinding to the operator ClusterRole.\n    allowedNamespaces: []\n\n  # -- ServiceAccount settings for the operator.\n  serviceAccount:\n    # -- Create the operator ServiceAccount.\n    create: true\n    # -- Automatically mount Kubernetes API credentials for pods using the\n    # chart-created ServiceAccount. Used only when `create` is `true`.\n    automountServiceAccountToken: true\n    # -- Annotations to add to the chart-created ServiceAccount.\n    annotations: {}\n    # -- Labels to add to the chart-created ServiceAccount.\n    labels: {}\n    # -- Name of the ServiceAccount used by the operator. When empty, uses the\n    # generated resource name if `create` is `true`, or the namespace's\n    # `default` ServiceAccount if `create` is `false`.\n    name: \"toolhive-operator\"\n\n  # -- Namespaced Role and RoleBinding settings for operator leader election.\n  leaderElectionRole:\n    # -- Name of the Role used for operator leader election.\n    name: toolhive-operator-leader-election-role\n    binding:\n      # -- Name of the RoleBinding used for operator leader election.\n      name: toolhive-operator-leader-election-rolebinding\n    # -- Permission rules for the operator leader election Role.\n    rules:\n    - apiGroups:\n      - \"\"\n      resources:\n      - configmaps\n      verbs:\n      - get\n      - list\n      - watch\n      - create\n      - update\n      - patch\n      - delete\n    - apiGroups:\n      - coordination.k8s.io\n      resources:\n      - leases\n      verbs:\n      - get\n      - list\n      - watch\n      - create\n      - update\n      - patch\n      - delete\n    - apiGroups:\n      - \"\"\n      resources:\n      - events\n      verbs:\n      - create\n      - patch\n    - apiGroups:\n      - events.k8s.io\n      resources:\n      - events\n      verbs:\n      - create\n      - patch\n\n  # -- Additional volumes for the operator pod.\n  volumes: []\n  # - name: foo\n  #   secret:\n  #     secretName: mysecret\n  #     optional: false\n\n  # -- Additional volume mounts for the operator container.\n  volumeMounts: []\n  # - name: foo\n  #   mountPath: \"/etc/foo\"\n  #   readOnly: true\n\n  # -- Node selector for scheduling the operator pod.\n  nodeSelector: {}\n\n  # -- Tolerations for scheduling the operator pod.\n  tolerations: []\n\n  # -- Affinity rules for scheduling the operator pod.\n  affinity: {}\n\n# -- Settings for the registry API workloads created by the operator.\nregistryAPI:\n  # -- Container image for registry API workloads created by the operator.\n  image: \"ghcr.io/stacklok/thv-registry-api:v1.5.4\"\n"
+ }
+}

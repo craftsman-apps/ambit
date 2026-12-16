@@ -201,30 +201,92 @@ func (k *CaptureKeys) hashesWithPrefix(ctx context.Context, prefix string) ([]st
 	return out, nil
 }
 
-// MarkErasing records that an erasure of this person was started. Safe to repeat.
-func (k *CaptureKeys) MarkErasing(ctx context.Context, subjectHash string) error {
+// legacyErasingValue is the value of a note that an older console wrote (it had no erasure ID).
+const legacyErasingValue = "1"
+
+// MarkErasing records that the erasure with this ID was started for this person. A note that is there already (an earlier erasure that
+// did not finish) is replaced: the note always names the newest erasure, and the console that finishes the earlier one removes the note
+// only when it still names that one (ClearErasing). Safe to repeat.
+func (k *CaptureKeys) MarkErasing(ctx context.Context, subjectHash, eraseID string) error {
+	_, err := k.ReplaceErasing(ctx, subjectHash, eraseID)
+	return err
+}
+
+// ReplaceErasing is MarkErasing that also returns the note it replaced ("" when there was none; "1" is the note of an older console), so that
+// an erasure that does not start can put it back (RestoreErasing): the note of the earlier erasure is the only thing that finishes it.
+func (k *CaptureKeys) ReplaceErasing(ctx context.Context, subjectHash, eraseID string) (prev string, err error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	err = k.editPubKeys(ctx, func(d map[string]string) bool {
+		prev = d["erasing."+subjectHash]
+		if prev == erasingValue(eraseID) {
+			prev = ""
+			return false
+		}
+		d["erasing."+subjectHash] = erasingValue(eraseID)
+		return true
+	})
+	return prev, err
+}
+
+// RestoreErasing puts back the note that ReplaceErasing replaced, but only while the note still names this erasure; with no earlier note it
+// removes the note (as ClearErasing does). Safe to repeat.
+func (k *CaptureKeys) RestoreErasing(ctx context.Context, subjectHash, eraseID, prev string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.editPubKeys(ctx, func(d map[string]string) bool {
-		if _, ok := d["erasing."+subjectHash]; ok {
+		if v, ok := d["erasing."+subjectHash]; !ok || v != erasingValue(eraseID) {
 			return false
 		}
-		d["erasing."+subjectHash] = "1"
+		if prev == "" {
+			delete(d, "erasing."+subjectHash)
+		} else {
+			d["erasing."+subjectHash] = prev
+		}
 		return true
 	})
 }
 
-// ClearErasing removes the record of a started erasure (it is finished, or it never began). Safe to repeat.
-func (k *CaptureKeys) ClearErasing(ctx context.Context, subjectHash string) error {
+// ClearErasing removes the record of a started erasure (it is finished, or it never began), but only while it still names this erasure: a
+// newer erasure of the same person keeps its note. An empty eraseID is the note of an older console. Safe to repeat.
+func (k *CaptureKeys) ClearErasing(ctx context.Context, subjectHash, eraseID string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.editPubKeys(ctx, func(d map[string]string) bool {
-		if _, ok := d["erasing."+subjectHash]; !ok {
+		if v, ok := d["erasing."+subjectHash]; !ok || v != erasingValue(eraseID) {
 			return false
 		}
 		delete(d, "erasing."+subjectHash)
 		return true
 	})
+}
+
+func erasingValue(eraseID string) string {
+	if eraseID == "" {
+		return legacyErasingValue
+	}
+	return eraseID
+}
+
+// ErasingNotes is ErasingMarks with the ID of the erasure that each note names ("" for the note of an older console).
+func (k *CaptureKeys) ErasingNotes(ctx context.Context) (map[string]string, error) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for key, v := range cm.Data {
+		if h, ok := strings.CutPrefix(key, "erasing."); ok && h != "" {
+			if v == legacyErasingValue {
+				v = ""
+			}
+			out[h] = v
+		}
+	}
+	return out, nil
 }
 
 // editPubKeys changes the ConfigMap with edit (which returns false when it changed nothing), and makes the ConfigMap when it is missing.

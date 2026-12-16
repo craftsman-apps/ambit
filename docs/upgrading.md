@@ -60,7 +60,7 @@ Checked on 2026-12-16 with `helm template` (Helm 4.3.0): the chart of v0.8.2 wit
 | Image | `--reuse-values` | `--reset-then-reuse-values` |
 |---|---|---|
 | ToolHive operator, proxy runner and vmcp (the `toolhive-operator` subchart) | stay at 0.79.1 | 0.80.0 |
-| Dex (`dex.image.tag` in Ambit's `values.yaml`) | the tag of the old release (the same tag in v0.8.2 and 0.9.0) | the new chart's tag |
+| Dex (`dex.image.tag` in Ambit's `values.yaml`) | the tag of the old release (`v2.45.1` in v0.8.2; 0.9.0 has `v2.46.1-distroless`) | the new chart's tag |
 | Ambit console (`console.image.tag` is empty, the chart's version is used) | the new chart's version | the new chart's version |
 | agentgateway controller (subchart) | the same, v1.8.1 in both charts: no difference in this upgrade | the same |
 
@@ -96,6 +96,19 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with newer Dex, rate limit, ClickHouse and Valkey images (0.9.0)
+
+This release moves four bundled images to their newest builds, each pinned by its digest (`tag@sha256:...`): Dex v2.45.1 → v2.46.1 (the distroless build), the rate limit service (`envoyproxy/ratelimit`) to the build `1a27121a`, ClickHouse 26.3.36.6 → 26.3.77.6 and Valkey 9.1.5 → 9.1.5-alpine. These builds contain upstream security fixes. No value changes; the chart templates and the roles are the same. Each of the four that runs already restarts once at the upgrade (ClickHouse starts for the first time when the audit trail turns on with this release: see the section below).
+
+- **Dex v2.46.1.** Sign-in keeps its settings (the local password, and the connectors in `sso.connectors`). At its first start, Dex v2.46 creates two more custom resource definitions, `authsessions.dex.coreos.com` and `useridentities.dex.coreos.com`, with the rights that the chart already gives it. They stay after a `helm rollback`. The distroless image has no shell: `kubectl exec deploy/ambit-dex -- sh` no longer works. Read the logs (`kubectl -n ambit-system logs deploy/ambit-dex`), or attach a debug container (`kubectl debug`). The user (1001) and the start-up are the same.
+- **The rate limit service.** The pod restarts. A restart of this pod alone keeps the budget counts, which are in Valkey; in this upgrade the bundled Valkey restarts too (next point).
+- **Valkey.** The Alpine build has the same user (999). The bundled Valkey keeps nothing on disk, so the restart loses the budget counts of the current minute and the current day, once, and an OAuth sign-in that is in progress must start again. With your own Valkey (`limits.valkey.external`), nothing changes.
+- **ClickHouse.** A newer patch release of the 26.3 line. An install that already runs the bundled ClickHouse restarts it once, so a record made during the restart can be lost ([Audit](audit.md)). An install that had the audit trail off gets ClickHouse for the first time (next section). With your own ClickHouse (`evidence.clickhouse.external.host`), nothing changes.
+
+If you copy the images to your own registry, copy these digests. With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the image values of the old release, so the four images would stay on the old builds.
+
+`helm rollback` to the previous release works. It restarts the pods that run again.
+
 ## To the release with the audit trail on by default (0.9.0)
 
 **The audit trail turns on with this upgrade unless you set it off.** From 0.9.0 the chart's default is `evidence.enabled: true`. An install that set `evidence.enabled: false` stays off, **as long as that value reaches the upgrade**: `ambit upgrade` without `-f` and `ambit upgrade --reuse-values -f <file>` keep the stored values, but `ambit upgrade -f <file>` alone replaces all values with the file, so the file has to set `evidence.enabled: false` too. An install that never set it (every install made with the chart's defaults before 0.9.0) gets the audit trail at the upgrade: the chart starts ClickHouse and the OpenTelemetry Collector, and the gateway's access log goes to them.
@@ -110,6 +123,17 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 - **After the upgrade,** the console's Audit page and `ambit check` (H6, P4) show the audit trail. The first records appear within a minute of the first call. To turn it off later, set `evidence.enabled: false` the same way; the ClickHouse volume stays until you delete it (`kubectl -n ambit-system delete pvc data-ambit-clickhouse-0`).
 
 `helm rollback` to the previous release works. The volume of ClickHouse is not deleted by a rollback.
+
+## To the release where a window stores only while the controller lists it as capturing (0.9.0)
+
+Only for installs with `capture.enabled: true`. Nothing to do, and no new Helm value. **What is stored changes, and it is stricter.** Before, `ambit-capture` stored a call in every active window whose scope and time the call fits, also in a window that the controller had left out of the gateway's filter (a model scope that is not safe, a filter that is too long, a TLS policy that is not attached) when another window exported the same call. Now `ambit-capture` reads the ConfigMap `ambit-capture-state` (the chart's Role of the receiver names it) every 2 seconds and stores a call in a window only while the controller lists that window as capturing. A window that says **Active · not capturing** stores nothing, whatever calls arrive.
+
+- **After the window ends,** a call that started before the end is still stored for up to 5 minutes, if the window was in the filter until its end. A receiver that restarts in those 5 minutes does not know that, and stores nothing of those calls.
+- **No state, no storing.** If the receiver cannot read the state for 20 seconds, it stores nothing until it can (the same rule as for the public keys). The controller publishes the state after it has written the gateway's filter, and the receiver reads it within 2 seconds, so the first calls of a window that starts at once can be lost (they are in the audit trail and the loss check shows them as lost).
+- **Upgrade the chart and the image together.** The new image with the old chart cannot read the state ConfigMap (the old Role does not name it), and stores nothing.
+- **The audit table has a new column `erase_id`.** The console adds it at its start (`ADD COLUMN IF NOT EXISTS`). Erasures have an ID now, and a record `erased` ends only the `erase-started` with the same ID. An erasure that an older console left unfinished is finished as before.
+- **Two answers are new.** `POST /api/capture/windows` and `POST /api/capture/erase` answer `503` with `Retry-After: 5` and the code `capture-starting` (before: `500 start-failed` and `409`) while capture is turned on and the audit table is not made yet. A script that retries on `503` needs no change.
+- **`capture-erasures.csv` has a new last column, `erase_id`** (the Audit log export): the ID of the erasure, so that an `erased` record can be matched to its `erase-started` record. The earlier columns keep their place.
 
 ## To the release where a wrong export CA does not stop the collector (0.9.0)
 

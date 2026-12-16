@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ type memStore struct {
 	rows       map[string]uint64
 	deleted    int
 	failInsert string // an action whose proof fails once
+	running    bool   // an earlier DELETE of the window is not done: DeleteRows submits nothing and says so
 }
 
 func (m *memStore) HasProof(_ context.Context, w, a string) (bool, error) {
@@ -40,6 +42,9 @@ func (m *memStore) InsertProof(_ context.Context, p CaptureProof) error {
 func (m *memStore) CountRows(_ context.Context, w string) (uint64, error)  { return m.rows[w], nil }
 func (m *memStore) CountDownloads(context.Context, string) (uint64, error) { return 0, nil }
 func (m *memStore) DeleteRows(_ context.Context, w string) error {
+	if m.running {
+		return fmt.Errorf("%w: window %s", ErrDeleteRunning, w)
+	}
 	m.deleted++
 	delete(m.rows, w)
 	return nil

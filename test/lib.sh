@@ -151,9 +151,12 @@ reached_provider() {
 sso_settled() {
   kubectl -n "$1" rollout status deploy/ambit-dex --timeout=180s >/dev/null  # the new pods exist; then the old ones go
   kubectl -n "$1" rollout status deploy/ambit-console --timeout=180s >/dev/null
-  wait_for 120 "[[ \$(kubectl -n '$1' get pods -l 'app.kubernetes.io/name in (dex,ambit-console)' -o name | wc -l) -eq 2 ]]" ||
-    fail "old Dex or console pods still exist: $(kubectl -n "$1" get pods -l 'app.kubernetes.io/name in (dex,ambit-console)' --no-headers)"
-  wait_for 60 "kubectl -n '$1' exec deploy/ambit-dex -- sh -c 'for i in \$(seq 1 20); do wget -q -O /dev/null -T 1 http://ambit-dex:5556/dex/healthz || exit 1; done'" ||
+  wait_for 120 "[[ \$(kubectl -n '$1' get pods -l 'app.kubernetes.io/name in (dex,ambit-console),!ambit-test-probe' -o name | wc -l) -eq 2 ]]" ||
+    fail "old Dex or console pods still exist: $(kubectl -n "$1" get pods -l 'app.kubernetes.io/name in (dex,ambit-console),!ambit-test-probe' --no-headers)"
+  # The Dex image (distroless since v2.46) has no shell, so the 20 requests come from a short-lived pod that carries Dex's
+  # label (the Dex NetworkPolicy lets Dex's own pods reach port 5556). It has no ports, so the Service never selects it, and its label
+  # ambit-test-probe keeps a leftover probe out of the pod count above. The first request (a new pod's DNS lookup took 1 s) is a warm-up.
+  wait_for 90 "kubectl -n '$1' run sso-probe-\$RANDOM --rm -i --restart=Never --quiet --image='${CURL_IMAGE:-curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a}' --labels=app.kubernetes.io/name=dex,ambit-test-probe=sso --command -- sh -c 'curl -s -m 5 -o /dev/null http://ambit-dex:5556/dex/healthz; for i in \$(seq 1 20); do curl -sf -m 2 -o /dev/null http://ambit-dex:5556/dex/healthz || exit 1; done'" ||
     fail "the ambit-dex Service does not answer 20 requests in a row"
 }
 me_status() { curl -s ${CURL_CA:+--cacert "$CURL_CA"} -o "$W/me" -w '%{http_code}' -b "$W/jar" "$BASE/api/me"; }

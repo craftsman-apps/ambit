@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -559,5 +560,52 @@ func TestCaptureRestartRemovesTheOldBlock(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// #928 (1): when another Model gets the wire name of a Model in a window, the narrower filter (without that window) is written before the step that
+// writes the gateway's Models, also in a pass that is not a change of the rules (a Model whose name is edited keeps its access rules).
+func TestCaptureFilterIsNarrowedBeforeTheModelsAreWritten(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-capture-order"
+	namespace(t, ns)
+	ctx := t.Context()
+	createCaptureBase(t, ns)
+	mk := func(name, wire string) {
+		t.Helper()
+		if err := envClient.Create(ctx, &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: v1.ModelSpec{Provider: "OpenAI", Model: wire, CredentialsRef: &v1.SecretRef{Name: "ambit-llm-k"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("gpt-mini", "gpt-4.1-mini")
+	mk("gpt-copy", "gpt-4.1-copy")
+	clock := time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, Now: func() time.Time { return clock },
+		Capture: CaptureConfig{Enabled: true, Service: "ambit-capture", Port: 4317, MaxActive: 10, MaxItemBytes: 262144}}
+	startWindow(t, ns, "cw-o", v1.CaptureScope{Models: []string{"gpt-mini"}}, clock.Add(-time.Hour), clock.Add(time.Hour))
+	reconcileCapture(t, r)
+	if f, _ := tracingOf(ctx, t, ns, AccessLogPolicy)["filter"].(string); !strings.Contains(f, `"gpt-4.1-mini"`) {
+		t.Fatalf("the window is not in the filter: %v", f)
+	}
+	// An admin edits the wire name of the other Model to the same name: the next pass would write that Model to the gateway.
+	var m v1.Model
+	if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "gpt-copy"}, &m); err != nil {
+		t.Fatal(err)
+	}
+	m.Spec.Model = "gpt-4.1-mini"
+	if err := envClient.Update(ctx, &m); err != nil {
+		t.Fatal(err)
+	}
+	var atTheModelsStep map[string]any
+	steps := []step{{"authorization", func() ([]gated, error) {
+		atTheModelsStep = tracingOf(ctx, t, ns, AccessLogPolicy) // what the gateway is told at the moment the Models would be written
+		return nil, nil
+	}}}
+	if _, _, err := r.runSteps(ctx, steps, false, pending{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(atTheModelsStep) != 0 {
+		t.Fatalf("the Models are written while the filter still has the window: %v", atTheModelsStep)
 	}
 }

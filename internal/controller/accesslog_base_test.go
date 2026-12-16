@@ -552,3 +552,22 @@ func TestAccessLogPolicyIsAimedAtTheControllersGateway(t *testing.T) {
 		}
 	}
 }
+
+// #1006: a global function is also refused with the leading dot (the root-scope form); the controls stay allowed.
+func TestReadsContentComparesGlobalFunctionNamesWithoutALeadingDot(t *testing.T) {
+	for _, e := range []string{
+		`.variables()`, `.variables().llm`, `[.variables()]`, `toJson(.variables())`,
+		`.unredacted(apiKey.key)`, `.unredacted(jwt.rawToken)`, `string(.unredacted(apiKey.key))`,
+	} {
+		if readsContent(e) == "" {
+			t.Errorf("%q is allowed, want it refused", e)
+		}
+	}
+	for _, e := range []string{
+		`guardrails.map(g, .g.phase)`, `.request.headers["authorization"].startsWith("Bearer ")`,
+	} {
+		if why := readsContent(e); why != "" {
+			t.Errorf("%q is refused (%s), want it allowed", e, why)
+		}
+	}
+}

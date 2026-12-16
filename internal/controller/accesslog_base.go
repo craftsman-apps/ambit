@@ -401,8 +401,13 @@ func (w *celWalker) visit(e ast.Expr, bounded bool) {
 		w.visit(e.AsSelect().Operand(), false)
 	case ast.CallKind:
 		c := e.AsCall()
-		// Both are refused also as a method (x.variables()): a method call resolves to a function of the same name.
-		switch c.FunctionName() {
+		// Both are refused also as a method (x.variables()): a method call resolves to a function of the same name. A global function
+		// is compared without one leading dot (.variables(): the root-scope form, as for identifiers).
+		fn := c.FunctionName()
+		if !c.IsMemberFunction() {
+			fn = strings.TrimPrefix(fn, ".")
+		}
+		switch fn {
 		case "variables":
 			w.refuse("it calls variables(), which reads every attribute of the call")
 		case "unredacted":

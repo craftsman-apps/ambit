@@ -133,7 +133,10 @@ dex_svc=ambit-dex.$NS.svc:5557
   || fail "11 the console's token for the audience of Hydra's admin API was not refused with Unauthenticated (16)"
 [[ $(dexapi "$dex_svc" "$(tok ambit-console --audience ambit-dex-api --bound-object-kind Pod --bound-object-name "$console_pod" --bound-object-uid "$console_uid")") == 0 ]] \
   || fail "11 the console's token for ambit-dex-api was refused (the control: the same call must pass)"
-# Dex's own gRPC port is on the pod's loopback address: it does not answer on the pod address
+# Dex's own gRPC port is on the pod's loopback address: Dex says so, and it does not answer on the pod address (the network policy
+# blocks that port as well, so the log is the proof of the address)
+kubectl -n "$NS" logs deploy/ambit-dex -c dex | grep 'msg="listening on" server=grpc' | grep -q 'address=127.0.0.1:5559$' \
+  || fail "11 Dex does not listen for gRPC on 127.0.0.1:5559 only: $(kubectl -n "$NS" logs deploy/ambit-dex -c dex | grep 'server=grpc')"
 dex_ip=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=dex -o jsonpath='{.items[0].status.podIP}')
 [[ $(dexapi "$dex_ip:5559") == none ]] || fail "11 Dex's gRPC port answers on the pod address"
 kubectl -n "$NS" delete pod dex-api-probe --wait=false >/dev/null

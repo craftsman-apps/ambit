@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -61,9 +62,17 @@ func DexAPIProxy(upstream string, g ServiceAccountGuard) http.Handler {
 			pr.SetURL(&url.URL{Scheme: "http", Host: upstream})
 			pr.Out.Header.Del("Authorization")
 		},
-		Transport:     &http.Transport{Protocols: &p, IdleConnTimeout: 90 * time.Second},
-		FlushInterval: -1, // pass each message at once
+		// A Dex that stalls (its storage is the API server) ends a call after 30 seconds instead of holding it for ever.
+		Transport: &http.Transport{Protocols: &p, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 30 * time.Second},
+		// No FlushInterval: ReverseProxy flushes at once by itself when the answer has no length (a gRPC call with a message), and
+		// not at all when the stream ends with the headers (an error status). A timer that flushes the headers of an answer with no
+		// body would send them without the end of the stream, and gRPC clients reject that ("closed the stream without trailers").
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			var tooBig *http.MaxBytesError // the guard's limit on the request: not a Dex outage, and a retry cannot help
+			if errors.As(err, &tooBig) {
+				grpcRefuse(w, codes.ResourceExhausted, "the request is too large")
+				return
+			}
 			slog.Error("dex api proxy", "path", r.URL.Path, "err", err)
 			grpcRefuse(w, codes.Unavailable, "Dex did not answer")
 		},
@@ -71,12 +80,14 @@ func DexAPIProxy(upstream string, g ServiceAccountGuard) http.Handler {
 	return g.Wrap(rp)
 }
 
-// DexAPIServer is the proxy's server: HTTP/2 without TLS only (gRPC), with the limits of adminProxyServer's kind.
+// DexAPIServer is the proxy's server: HTTP/2 without TLS only (gRPC), with limits for a container of 64Mi: a call that waits for
+// its token check holds at most 64 KiB of its body (the guard limits the body only after the check), and a connection at most 256 KiB.
 func DexAPIServer(addr string, h http.Handler) *http.Server {
 	var p http.Protocols
 	p.SetUnencryptedHTTP2(true)
 	return &http.Server{Addr: addr, Handler: h, Protocols: &p, ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
+		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
+		HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 32, MaxReceiveBufferPerConnection: 256 << 10, MaxReceiveBufferPerStream: 64 << 10}}
 }
 
 // DexTokenFile is the console's credential for every call to Dex's gRPC API: the service account token in a file, read at each

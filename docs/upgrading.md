@@ -159,6 +159,7 @@ No manual step. The Dex pod starts again at the upgrade (its data is in Kubernet
 - **Dex's gRPC API (port 5557) now needs the console's service account token.** Dex listens on the pod's own address only, and a new container `dex-api` in the Dex pod (the Ambit image of the chart, `console.image`; 10m CPU and 16Mi memory requested, memory limit 64Mi) passes the console's calls on. The console sends a token for the audience `ambit-dex-api` from a projected volume. If you run your own admission rules, allow this container.
 - **Dex's service account may create TokenReviews** (a ClusterRole and a ClusterRoleBinding named `<namespace>-ambit-dex-tokenreview`), and nothing more of the authentication API.
 - **No new value.** A console that starts before the new Dex works: the old Dex does not read the token.
+- **Console and Dex of the same release.** The chart upgrades both together. A console of an older release does not send the token, so it cannot start while the new Dex runs. If you set `console.image.tag` yourself, it must be 0.9.0 or later: an older image has no `dex-api-proxy` command, and the new Dex pod then does not become ready.
 
 ## To the release with ToolHive 0.80.0 (0.9.0)
 

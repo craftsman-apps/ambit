@@ -232,7 +232,10 @@ func run(ctx context.Context) error {
 
 	var keys console.Keys
 	if err := retry(ctx, "bootstrap", func() (e error) {
-		keys, e = console.Bootstrap(ctx, kube, api.NewDexClient(conn), ns, publicURL, bootstrapAdmin)
+		// One try ends after a minute, so a Dex that stalls cannot hold the console's start for ever.
+		try, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		keys, e = console.Bootstrap(try, kube, api.NewDexClient(conn), ns, publicURL, bootstrapAdmin)
 		return e
 	}); err != nil {
 		return err

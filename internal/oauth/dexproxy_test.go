@@ -155,6 +155,32 @@ func TestDexAPIProxyPassesStatusAndHidesToken(t *testing.T) {
 	}
 }
 
+// The proxy flushes each message at once: an upstream status that comes without a body (a "trailers-only" answer) must arrive as the
+// status every time, not as "closed the stream without sending trailers".
+func TestDexAPIProxyStatusEveryTime(t *testing.T) {
+	_, addr := dexProxyFixture(t, dexReview())
+	c := dexClient(t, addr, "dex-console")
+	for i := range 300 {
+		if _, err := c.GetClient(context.Background(), &api.GetClientReq{Id: "other"}); status.Code(err) != codes.NotFound {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+}
+
+// A call of 300 KiB (more than the 64 KiB that the proxy holds for a call that waits for its check) passes; one over the guard's
+// limit of 1 MiB is refused as too large, not as a Dex that does not answer.
+func TestDexAPIProxyLargeCalls(t *testing.T) {
+	_, addr := dexProxyFixture(t, dexReview())
+	c := dexClient(t, addr, "dex-console")
+	if _, err := c.GetClient(context.Background(), &api.GetClientReq{Id: strings.Repeat("a", 300<<10)}); status.Code(err) != codes.NotFound {
+		t.Fatalf("300 KiB: %v", err)
+	}
+	_, err := c.GetClient(context.Background(), &api.GetClientReq{Id: strings.Repeat("a", 2<<20)})
+	if got := status.Code(err); got != codes.ResourceExhausted {
+		t.Fatalf("2 MiB: %v (%v), want ResourceExhausted", got, err)
+	}
+}
+
 func TestDexAPIProxyCannotCheck(t *testing.T) {
 	rv := dexReview()
 	rv.err = context.DeadlineExceeded

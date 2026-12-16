@@ -224,6 +224,22 @@ func TestCaptureErasureFollowUpsOnClickHouse(t *testing.T) {
 		a.DB.ExecContext(ctx, "TRUNCATE TABLE "+tbl)
 	}
 	s := ClickHouseCaptureStore{DB: a.DB}
+	// The store is ready only with the last column of the audit table: before the console adds it, no record of an erasure can be written.
+	if ok, err := s.Ready(ctx); err != nil || !ok {
+		t.Fatalf("ready with the column: %v %v", ok, err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+capture.AuditTable+" DROP COLUMN erase_id"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Ready(ctx); err != nil || ok {
+		t.Fatalf("ready without the column: %v %v", ok, err)
+	}
+	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Ready(ctx); err != nil || !ok {
+		t.Fatalf("ready after the console adds the column: %v %v", ok, err)
+	}
 	const alice, bob = "0102030405060708090a0b0c0d0e0f10", "ffffffffffffffffffffffffffffffff"
 	ts := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	insert := func(window, subject string) {

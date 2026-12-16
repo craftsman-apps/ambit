@@ -348,10 +348,11 @@ func (s ClickHouseCaptureStore) EraseRecords(ctx context.Context) (map[string]Er
 	return out, rows.Err()
 }
 
-// Ready says whether the capture audit table exists (the console makes it when capture is first turned on).
+// Ready says whether the capture audit table exists with its last column erase_id (the console makes the table when capture is first turned
+// on, and adds that column after it: until then a record of an erasure cannot be written).
 func (s ClickHouseCaptureStore) Ready(ctx context.Context) (bool, error) {
 	var n uint64
-	err := s.row(ctx, &n, "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?", capture.AuditTable)
+	err := s.row(ctx, &n, "SELECT count() FROM system.columns WHERE database = currentDatabase() AND table = ? AND name = 'erase_id'", capture.AuditTable)
 	return n > 0, err
 }
 

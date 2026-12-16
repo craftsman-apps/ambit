@@ -256,6 +256,11 @@ func TestStartAnswersStartingWhileTheAuditTableIsNotThereYet(t *testing.T) {
 	if got := f.store.records_("stop"); len(got) != 0 {
 		t.Fatalf("a stop was recorded for a start that was never recorded: %+v", got)
 	}
+	// The table is there but its last column is not yet (the console adds erase_id after it makes the table): the same answer.
+	f.store.insertErr = &clickhouse.Exception{Code: 16, Name: "DB::Exception", Message: "No such column erase_id in table otel.ambit_capture_audit_v1"}
+	if r := f.req("POST", "/api/capture/windows", ck, startBody()); r.Code != http.StatusServiceUnavailable || !strings.Contains(r.Body.String(), `"code":"capture-starting"`) {
+		t.Fatalf("no column: %d %s", r.Code, r.Body)
+	}
 	// Another ClickHouse error stays a failed start.
 	f.store.insertErr = &clickhouse.Exception{Code: 159, Name: "DB::Exception", Message: "Timeout exceeded"}
 	if r := f.req("POST", "/api/capture/windows", ck, startBody()); r.Code != http.StatusInternalServerError || !strings.Contains(r.Body.String(), "start-failed") {

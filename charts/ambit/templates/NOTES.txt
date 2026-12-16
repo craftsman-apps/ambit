@@ -20,7 +20,7 @@ To enforce: set access.mode: enforce and upgrade.
 WARNING: {{ $g }}.jwt.requireEmail is false. JWTs without an email are accepted; offboarding cannot block them before they expire.
 {{- end }}
 {{- end }}
-{{- if and (include "ambit.agentgateway.writesEverywhere" .) ((.Values.agentgateway | default dict).rbac | default dict).allowAllGatewayNamespaces }}
+{{- if and (include "ambit.agentgateway.writesEverywhere" .) (include "ambit.agentgateway.allowAll" .) }}
 
 WARNING: agentgateway.rbac.allowAllGatewayNamespaces is true and agentgateway.rbac.gatewayNamespaces is empty. The agentgateway controller can write in every namespace, and the Ambit policies that name Ambit's namespaces (token Secrets, workload accounts) do not cover the namespaces of its gateways.
 To limit it to this namespace: --set 'agentgateway.rbac.gatewayNamespaces={{ "{" }}{{ .Release.Namespace }}{{ "}" }}' --set agentgateway.rbac.allowAllGatewayNamespaces=false

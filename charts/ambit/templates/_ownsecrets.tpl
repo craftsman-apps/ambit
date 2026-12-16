@@ -37,7 +37,8 @@ here; internal/identity/chart_ownsecrets_test.go fails when one is missing. Keys
 {{- $names = append $names (($vol.secret | default dict).secretName) -}}
 {{- range ((($vol.projected | default dict).sources) | default list) }}{{ $names = append $names ((((. | default dict).secret) | default dict).name) }}{{ end -}}
 {{- $names = append $names ((($vol.csi | default dict).nodePublishSecretRef | default dict).name) -}}
-{{- range (list "flexVolume" "cephfs" "rbd" "iscsi") }}{{ $names = append $names ((((index $vol .) | default dict).secretRef | default dict).name) }}{{ end -}}
+{{- $names = append $names (($vol.azureFile | default dict).secretName) -}}
+{{- range (list "flexVolume" "cephfs" "rbd" "iscsi" "cinder" "scaleIO" "storageos") }}{{ $names = append $names ((((index $vol .) | default dict).secretRef | default dict).name) }}{{ end -}}
 {{- end -}}
 {{- $out := list -}}
 {{- range $names }}{{ if . }}{{ $out = append $out (toString .) }}{{ end }}{{ end -}}

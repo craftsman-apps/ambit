@@ -475,10 +475,12 @@ YAML
   # A volume that hands a Secret to a node plugin (csi, flexVolume, cephfs, rbd, iscsi) is refused for a proxy account also when the MCPServer
   # does not exist (wa-nomcp has none, so policy 6 does not apply): Ambit-made MCP servers use none of these types.
   kubectl -n "$NS" create rolebinding wa-px-wide-nomcp --role=wa-px-wide --serviceaccount="$NS:wa-nomcp-proxy-runner" >/dev/null
-  local nv="may not have a csi, flexVolume, cephfs, rbd or iscsi volume" vol
+  local nv="may not have a volume of a type that hands a Secret to a node plugin" vol
   for vol in 'csi: { driver: x.example.com, nodePublishSecretRef: { name: wa-nomcp-x } }' 'flexVolume: { driver: x.example.com/flex, secretRef: { name: wa-nomcp-x } }' \
     'cephfs: { monitors: [m.example.com], secretRef: { name: wa-nomcp-x } }' 'rbd: { monitors: [m.example.com], image: i, secretRef: { name: wa-nomcp-x } }' \
-    'iscsi: { targetPortal: t.example.com, iqn: q, lun: 0, secretRef: { name: wa-nomcp-x } }'; do
+    'iscsi: { targetPortal: t.example.com, iqn: "iqn.2026-12.example.com:wa-test", lun: 0, secretRef: { name: wa-nomcp-x } }' \
+    'azureFile: { secretName: wa-nomcp-x, shareName: s }' 'cinder: { volumeID: v, secretRef: { name: wa-nomcp-x } }' \
+    'scaleIO: { gateway: g.example.com, system: s, secretRef: { name: wa-nomcp-x } }' 'storageos: { volumeName: v, secretRef: { name: wa-nomcp-x } }'; do
     refused "$t: the proxy account without an MCPServer: a ${vol%%:*} volume" "$nv" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa | sed "s|containers:|volumes: [{ name: v, $vol }], containers:|")"
   done
   allowed "$t: the proxy account without an MCPServer: its StatefulSet without such a volume" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa)"

@@ -57,3 +57,7 @@ agentgateway:
       - { name: x-vol-secret, secret: { secretName: x-agentgateway-volume } }
       - { name: x-vol-projected, projected: { sources: [{ secret: { name: x-agentgateway-projected } }] } }
       - { name: x-vol-csi, csi: { driver: x.example.com, nodePublishSecretRef: { name: x-agentgateway-csi } } }
+      - { name: x-vol-azure, azureFile: { secretName: x-agentgateway-azure, shareName: s } }
+      - { name: x-vol-cinder, cinder: { volumeID: v, secretRef: { name: x-agentgateway-cinder } } }
+      - { name: x-vol-scaleio, scaleIO: { gateway: g.example.com, system: s, secretRef: { name: x-agentgateway-scaleio } } }
+      - { name: x-vol-storageos, storageos: { volumeName: v, secretRef: { name: x-agentgateway-storageos } } }

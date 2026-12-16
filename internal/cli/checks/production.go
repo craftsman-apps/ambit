@@ -647,7 +647,7 @@ func p14GatewayNamespaces(_ context.Context, e *Env) Result {
 	var problems, fixes []string
 	// The subchart binds its deployer role in every namespace only with its RBAC and its service account (the chart's own test of
 	// this is ambit.agentgateway.writesEverywhere).
-	if v, _ := get(all, gw); !nonEmptyList(v) && get2(all, "agentgateway.rbac.create") != false && get2(all, "agentgateway.serviceAccount.create") != false {
+	if v, _ := get(all, gw); !nonEmptyList(v) && Truthy(get2(all, "agentgateway.rbac.create")) && Truthy(get2(all, "agentgateway.serviceAccount.create")) {
 		if boolean(all, "agentgateway.rbac.allowAllGatewayNamespaces") {
 			problems = append(problems, gw+" is empty and agentgateway.rbac.allowAllGatewayNamespaces is true: the agentgateway controller can write in every namespace (set on purpose)")
 		} else {
@@ -667,6 +667,30 @@ func p14GatewayNamespaces(_ context.Context, e *Env) Result {
 }
 
 func nonEmptyList(v any) bool { l, ok := v.([]any); return ok && len(l) > 0 }
+
+// Truthy reads a value as the Helm templates of the agentgateway subchart do (`{{ if .Values.x }}`): a missing value or null, false, 0 and
+// an empty string, list or map are false; everything else is true, also the text "false".
+func Truthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case int:
+		return x != 0
+	case int64:
+		return x != 0
+	case float64:
+		return x != 0
+	case []any:
+		return len(x) > 0
+	case map[string]any:
+		return len(x) > 0
+	}
+	return true
+}
 
 // get2 is the value at path, or nil.
 func get2(m map[string]any, path string) any { v, _ := get(m, path); return v }

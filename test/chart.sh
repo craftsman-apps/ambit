@@ -414,7 +414,11 @@ for v in '[]' 'null'; do
   agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set agentgateway.rbac.create=false >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.rbac.create=false must render"; exit 1; }
   agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set agentgateway.serviceAccount.create=false >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.serviceAccount.create=false must render"; exit 1; }
   ! agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set-string agentgateway.rbac.create=false >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.rbac.create=\"false\" (a string, a truth value for the subchart) must be refused"; exit 1; }
-  ! agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set-json agentgateway.rbac.create=null >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.rbac.create unset (the subchart's default is true) must be refused"; exit 1; }
+  # a value set to null removes the subchart's default: the subchart then renders nothing of its RBAC or its account, so nothing needs the list
+  agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set-json agentgateway.rbac.create=null >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.rbac.create=null (the subchart renders no RBAC) must render"; exit 1; }
+  agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set-json agentgateway.serviceAccount.create=null >/dev/null || { echo "FAIL chart: gatewayNamespaces=$v with agentgateway.serviceAccount.create=null (the subchart makes no account) must render"; exit 1; }
+  # only the boolean true is an opt-in: the text "false" (or "true") is not
+  ! agwrender --set-json "agentgateway.rbac.gatewayNamespaces=$v" --set-string agentgateway.rbac.allowAllGatewayNamespaces=false >/dev/null || { echo "FAIL chart: allowAllGatewayNamespaces as the text \"false\" must not allow every namespace"; exit 1; }
 done
 # the subchart renders no cluster-wide write binding in the cases that render
 agwbind() { agwrender "$@" | uv run --no-project --with pyyaml python -c "import sys,yaml
@@ -1271,7 +1275,7 @@ assert [v['expression'] for v in x['validations'] if v is not own[0]]==[
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (variables.podSpec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(variables.claimTemplates) == 0 && !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.podMetas.all(m, m.?labels.orValue({}).all(k, k == \"app\" || k == \"toolhive\" || k.startsWith(\"toolhive-\")) && m.?labels.orValue({})[?\"app\"].orValue(\"\") == variables.server) && variables.newMetas.all(m, m.?annotations.orValue({}).all(k, k in [\"kubectl.kubernetes.io/restartedAt\", \"toolhive.stacklok.dev/mcpserver-generation\"]))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.newMetas.all(m, m.?labels.orValue({})[?\"toolhive\"].orValue(\"\") == \"true\")',
- '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || !variables.podSpec.?volumes.orValue([]).exists(v, has(v.csi) || has(v.flexVolume) || has(v.cephfs) || has(v.rbd) || has(v.iscsi))',
+ '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || !variables.podSpec.?volumes.orValue([]).exists(v, has(v.csi) || has(v.flexVolume) || has(v.cephfs) || has(v.rbd) || has(v.iscsi) || has(v.azureFile) || has(v.cinder) || has(v.scaleIO) || has(v.storageos))',
  '!variables.proxy || request.kind.kind != \"Service\" || request.operation == \"DELETE\" || (variables.svcSelector == {\"app\": variables.server} && !variables.svcExternalIPs && variables.svcType in [\"ClusterIP\", \"NodePort\"])',
  '!variables.proxy || request.kind.kind != \"Service\" || ((request.operation == \"CREATE\" || oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)) && (request.operation == \"DELETE\" || object.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)))'], x['validations']
 assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-component-accounts']['matchResources']
@@ -1350,6 +1354,10 @@ assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:s
 WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set agentgateway.serviceAccount.create=false) wa "comp=json.loads(var('ambit-component-accounts','components'))
 assert 'default' not in comp, comp
 assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']" "workload accounts: the agentgateway controller without its own account"
+# ... the subchart reads the value as a truth value, so the text "false" keeps the account (and null removes it)
+WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-string agentgateway.serviceAccount.create=false) wa "comp=json.loads(var('ambit-component-accounts','components'))
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:zz-agentgateway'], var('ambit-component-accounts','gatewayCreators')" "workload accounts: the text false for agentgateway.serviceAccount.create keeps the account"
+WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json agentgateway.serviceAccount.create=null) wa "assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']" "workload accounts: agentgateway.serviceAccount.create=null removes the account"
 # With Capture on, its account is covered too.
 WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set capture.enabled=true --set evidence.enabled=true) wa "comp=set(json.loads(var('ambit-component-accounts','components')))
 sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
@@ -1387,7 +1395,7 @@ def right(r):
   if a({''},{'nodes/proxy'},{'get','create','update','patch','delete'}): out.add('nodes/proxy')
   if a({'certificates.k8s.io'},{'certificatesigningrequests/approval'},{'update','patch'}): out.add('certificatesigningrequests/approval')
   if a({''},{'serviceaccounts'},{'create'}): out.add('serviceaccounts create')
-  if a({''},{'pods/exec'},{'create'}): out.add('pods/exec')  # also the wildcard */exec
+  if a({''},{'pods/exec'},{'create','get'}): out.add('pods/exec')  # also the wildcard */exec; a WebSocket exec may need get only
   if a({''},{'persistentvolumes'},{'create'}): out.add('persistentvolumes create')
   if a({''},{'nodes'},{'update','patch'}): out.add('nodes patch')
   if a({'rbac.authorization.k8s.io'},{'rolebindings','clusterrolebindings'},{'create'}): out.add('rolebindings create')
@@ -1434,7 +1442,7 @@ $ROLE_GUARD" "workload accounts: only the agentgateway deployer, the ToolHive op
 # One mutation for each right: the guard must refuse the render once a role holds it. A rule in a new Role, and a changed ToolHive rule.
 mutant() { printf '%s\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: { name: zz-mutant }\nrules:\n  - { apiGroups: [%s], resources: [%s], verbs: [%s] }\n' "$oa" "$1" "$2" "$3"; }
 for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impersonate" "''|uids|impersonate" "authentication.k8s.io|uids|impersonate" "''|'userextras/*'|impersonate" "authentication.k8s.io|userextras/scopes|impersonate" \
-  "''|'*/exec'|create" "''|pods/exec|create" "''|persistentvolumes|create" "''|nodes|patch" "rbac.authorization.k8s.io|rolebindings|create" "rbac.authorization.k8s.io|clusterrolebindings|create" \
+  "''|'*/exec'|create" "''|'*/exec'|get" "''|pods/exec|get" "''|pods/exec|create" "''|persistentvolumes|create" "''|nodes|patch" "rbac.authorization.k8s.io|rolebindings|create" "rbac.authorization.k8s.io|clusterrolebindings|create" \
   "admissionregistration.k8s.io|mutatingadmissionpolicies|create" "admissionregistration.k8s.io|mutatingadmissionpolicybindings|update" "rbac.authorization.k8s.io|roles|bind" "rbac.authorization.k8s.io|clusterroles|escalate" "''|nodes/proxy|get" "''|'*/proxy'|get" "certificates.k8s.io|'*/approval'|update" \
   "certificates.k8s.io|certificatesigningrequests/approval|update" "''|serviceaccounts|create" "'*'|'*'|'*'" "apps|deployments|create"; do
   IFS='|' read -r g r v <<<"$m"

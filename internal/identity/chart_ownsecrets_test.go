@@ -308,6 +308,8 @@ func TestEveryEmptyValueThatTheRenderTakesForASecretNameIsListed(t *testing.T) {
 				if x == "" {
 					paths = append(paths, prefix+k)
 				}
+			case nil: // a value that is null by default is unset too
+				paths = append(paths, prefix+k)
 			case map[string]any:
 				walk(x, prefix+k+".")
 			}

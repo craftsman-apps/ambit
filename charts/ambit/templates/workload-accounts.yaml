@@ -26,7 +26,7 @@ kube-system controllers are never refused by these policies. Reads are never ref
 {{- $agwFull := $agwValues.fullnameOverride | default (ternary .Release.Name (printf "%s-%s" .Release.Name $agwChart) (contains $agwChart .Release.Name)) | trunc 63 | trimSuffix "-" }}
 {{- $agwSA := $agwValues.serviceAccount | default dict }}
 {{- /* The account that the controller runs as: the named one, else the generated one, else "default" when the chart makes none. */ -}}
-{{- $agwAccount := ternary ($agwSA.name | default $agwFull) ($agwSA.name | default "default") (ne (toString $agwSA.create) "false") }}
+{{- $agwAccount := ternary ($agwSA.name | default $agwFull) ($agwSA.name | default "default") (ne (include "ambit.agentgateway.saOn" .) "") }}
 {{- $thChart := $thValues.nameOverride | default "toolhive-operator" }}
 {{- $thFull := $thValues.fullnameOverride | default (ternary .Release.Name (printf "%s-%s" .Release.Name $thChart) (contains $thChart .Release.Name)) | trunc 63 | trimSuffix "-" }}
 {{- $thSA := (($thValues.operator | default dict).serviceAccount | default dict) }}
@@ -374,12 +374,13 @@ spec:
         variables.podSpec.?volumes.orValue([]).all(v, (!has(v.secret) || !{{ $isOwn | replace "@" `v.secret.?secretName.orValue("")` }}) &&
         (!has(v.projected) || v.projected.?sources.orValue([]).all(s, !has(s.secret) || !{{ $isOwn | replace "@" `s.secret.?name.orValue("")` }}))))
       message: "the StatefulSet of an MCP server may not use a Secret that Ambit uses itself"
-    # Volume types that hand a Secret to a node plugin (the Secret is named in a field of the volume). Ambit-made MCP servers use none of
+    # Volume types that hand a Secret to a node plugin or a storage driver (the Secret is named in a field of the volume). Ambit-made MCP servers use none of
     # them, and policy 6 refuses them when the MCPServer exists; this one does not wait for the MCPServer.
     - expression: >-
         !variables.proxy || request.kind.kind != "StatefulSet" || request.operation == "DELETE" ||
-        !variables.podSpec.?volumes.orValue([]).exists(v, has(v.csi) || has(v.flexVolume) || has(v.cephfs) || has(v.rbd) || has(v.iscsi))
-      message: "the StatefulSet of an MCP server may not have a csi, flexVolume, cephfs, rbd or iscsi volume"
+        !variables.podSpec.?volumes.orValue([]).exists(v, has(v.csi) || has(v.flexVolume) || has(v.cephfs) || has(v.rbd) || has(v.iscsi) ||
+        has(v.azureFile) || has(v.cinder) || has(v.scaleIO) || has(v.storageos))
+      message: "the StatefulSet of an MCP server may not have a volume of a type that hands a Secret to a node plugin (csi, flexVolume, cephfs, rbd, iscsi, azureFile, cinder, scaleIO, storageos)"
     - expression: >-
         !variables.proxy || request.kind.kind != "Service" || request.operation == "DELETE" ||
         (variables.svcSelector == {"app": variables.server} && !variables.svcExternalIPs &&

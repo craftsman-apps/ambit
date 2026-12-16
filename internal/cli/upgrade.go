@@ -450,7 +450,7 @@ func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, 
 // case: the new chart's own list ([ambit-system]) applies first, and -n fills it for another namespace. A plain
 // `helm upgrade --reuse-values` is different: it keeps the old computed values, which have no list (docs/upgrading.md).
 // It is the same test as the chart's (ambit.agentgateway.writesEverywhere in _agentgateway.tpl): the subchart reads rbac.create and
-// serviceAccount.create as truth values, so only false (or an empty string) turns them off.
+// serviceAccount.create as truth values, so only false, 0, an empty value or null turns them off (the text "false" does not).
 func warnGatewayNamespaces(p *out.Printer, ns string, vals map[string]any) {
 	const list = "agentgateway.rbac.gatewayNamespaces"
 	if !hasPath(vals, list) {
@@ -459,21 +459,9 @@ func warnGatewayNamespaces(p *out.Printer, ns string, vals map[string]any) {
 	if l, _ := lookup(vals, list).([]any); len(l) > 0 {
 		return
 	}
-	off := func(path string) bool { // present and not a truth value
-		if !hasPath(vals, path) {
-			return false
-		}
-		switch v := lookup(vals, path).(type) {
-		case nil:
-			return false // null removes the key: the subchart's default (true) applies
-		case bool:
-			return !v
-		case string:
-			return v == ""
-		}
-		return false
-	}
-	if off("agentgateway.rbac.create") || off("agentgateway.serviceAccount.create") {
+	// The subchart's defaults are true; a value that is present is read as a truth value (a null removes the default: off).
+	on := func(path string) bool { return !hasPath(vals, path) || checks.Truthy(lookup(vals, path)) }
+	if !on("agentgateway.rbac.create") || !on("agentgateway.serviceAccount.create") {
 		return
 	}
 	if b, _ := lookup(vals, "agentgateway.rbac.allowAllGatewayNamespaces").(bool); b {

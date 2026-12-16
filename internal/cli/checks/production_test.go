@@ -362,17 +362,19 @@ func TestP13PodSecurityGrantsNamespace(t *testing.T) {
 // P14: a list of namespaces for the agentgateway controller, and the namespace scope of the ToolHive operator, pass; an empty or
 // missing list (helm upgrade --reuse-values from before 0.8.0) and the cluster scope warn.
 func TestP14GatewayNamespaces(t *testing.T) {
+	// The values of a release hold the subchart's defaults: both create flags are true (a null set by the user removes them).
 	gw := func(v any) map[string]any {
-		return map[string]any{"agentgateway": map[string]any{"rbac": map[string]any{"gatewayNamespaces": v}}}
+		return map[string]any{"agentgateway": map[string]any{"rbac": map[string]any{"gatewayNamespaces": v, "create": true}, "serviceAccount": map[string]any{"create": true}}}
 	}
 	want(t, one(t, "P14", fx{helm: vals(gw([]any{"ambit-system"}))}), Pass, "write only in the namespaces that the values list")
 	want(t, one(t, "P14", fx{helm: vals(gw([]any{}))}), Warn, "agentgateway.rbac.gatewayNamespaces is empty or not set")
 	want(t, one(t, "P14", fx{helm: vals(gw(nil))}), Warn, "agentgateway.rbac.gatewayNamespaces is empty or not set")
-	want(t, one(t, "P14", fx{helm: vals(map[string]any{})}), Warn, "can write in every namespace")
+	want(t, one(t, "P14", fx{helm: vals(map[string]any{})}), Pass, "write only in the namespaces") // no defaults: null removed them
 	off := map[string]any{"agentgateway": map[string]any{"rbac": map[string]any{"create": false}}}
 	want(t, one(t, "P14", fx{helm: vals(off)}), Pass, "write only in the namespaces")
 	// no service account made by the subchart: no binding; allowed on purpose: still a warning, with its own words
-	noSA := map[string]any{"agentgateway": map[string]any{"serviceAccount": map[string]any{"create": false}}}
+	noSA := gw([]any{})
+	noSA["agentgateway"].(map[string]any)["serviceAccount"] = map[string]any{"create": false}
 	want(t, one(t, "P14", fx{helm: vals(noSA)}), Pass, "write only in the namespaces")
 	on := gw([]any{})
 	on["agentgateway"].(map[string]any)["rbac"].(map[string]any)["allowAllGatewayNamespaces"] = true

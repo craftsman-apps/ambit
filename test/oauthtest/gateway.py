@@ -303,10 +303,11 @@ if STOPCTL:
     # the address is held, the person's token and refresh are refused until an admin decides, and "a new person" lets the new account in
     # with a new person ID. The real console binds the account; the old agent stays stopped.
     ctl_held = lambda: ctl("held").split(",")
-    pA = jwt_claims(tokB["access_token"]).get("ambit_person", "")
+    pA = jwt_claims(tokB["access_token"]).get("ambit_person", "")  # tokB: made before, with the same account
     check("8 the token carries ambit_person, a person ID (not the email, not the account)", re.fullmatch(r"p-[a-z2-7]{24}", pA) is not None and "alice" not in pA, pA)
     cidSame, tokSame = connect_wait("alice", ("time",), "SamePerson")
     check("8 the same account again: the same person ID", jwt_claims(tokSame["access_token"]).get("ambit_person") == pA)
+    check("8 the new token works on every pod before the hold", accepted_everywhere(tokSame["access_token"], 120))
     t8 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
     st, _, reg = register(REDIRECT, "NewAlice")
     cidNew = reg["client_id"]
@@ -316,11 +317,11 @@ if STOPCTL:
         re.search(r'\barea"?[=:]"?oauth-sign-in\b', l) and re.search(r'\breason"?[=:]"?address-reused\b', l)
         for l in kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since-time=" + t8).splitlines() if "refused" in l), 30))
     check("8 the address is held (the admin's list)", wait(lambda: "alice@acme.test" in ctl_held(), 30), ctl("held"))
-    seen = refused_everywhere(tokB["access_token"], 90)
+    seen = refused_everywhere(tokSame["access_token"], 90)
     check("8 held: the person's token is refused on every pod", len(seen) == len(PORTS), seen)
     pol = kube("get", "agentgatewaypolicy", "-o", "json")
     check("8 held: the gateway's policy names the address and the reason address-held", "alice@acme.test" in pol and "address-held" in pol)
-    st, j = token(cidB, grant_type="refresh_token", refresh_token=tokB["refresh_token"])
+    st, j = token(cidSame, grant_type="refresh_token", refresh_token=tokSame["refresh_token"])
     check("8 held: the refresh is refused by the token hook", st in (400, 401, 403) and "access_token" not in j, (st, j))
     kind, det = sign_in(Browser(), cidNew, "alice")
     check("8 held: the known account is refused too", kind == "error" and det.get("error") == "access_denied" and "code" not in det, (kind, det))
@@ -328,15 +329,15 @@ if STOPCTL:
     code = ctl("resolve", "alice@acme.test", "new-person")
     check("8 the admin decides \"a new person\" (200)", code == "200", code)
     check("8 the address is no longer held", wait(lambda: "alice@acme.test" not in ctl_held(), 30), ctl("held"))
-    agentB, state = jwt_claims(tokB["access_token"])["ambit_agent"], ""
+    agentS, state = jwt_claims(tokSame["access_token"])["ambit_agent"], ""
     for _ in range(120):
-        state = ctl("state", agentB)
+        state = ctl("state", agentS)
         if state == "stopped": break
         time.sleep(1)
     check("8 the former person's agent is stopped", state == "stopped", state)
-    st, j = token(cidB, grant_type="refresh_token", refresh_token=tokB["refresh_token"])
+    st, j = token(cidSame, grant_type="refresh_token", refresh_token=tokSame["refresh_token"])
     check("8 the former person's refresh stays refused", st in (400, 401, 403) and "access_token" not in j, (st, j))
-    check("8 the former person's token stays refused on every pod", all(tools(p, tokB["access_token"])[0] in (401, 403) for p in PORTS))
+    check("8 the former person's token stays refused on every pod", all(tools(p, tokSame["access_token"])[0] in (401, 403) for p in PORTS))
     kind, det = sign_in(Browser(), cidNew, "alice-new", tick=("time",))
     check("8 the new account signs in and consents", kind == "code", (kind, det))
     st, tokNew = exchange(cidNew, det) if kind == "code" else (0, {})

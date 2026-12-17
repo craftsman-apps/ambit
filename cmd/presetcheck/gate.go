@@ -17,11 +17,11 @@ var fullCommitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 var watched = []string{"api/v1alpha1", "internal/console", "internal/presets", "cmd/presetcheck", "internal/controller/tools.go", "go.mod", "go.sum"}
 
-// required: 16 of the 18 initial presets. PayPal waits for dynamic client registration (phase 2): its MCP server accepts only
+// required: 15 of the 18 initial presets. PayPal waits for dynamic client registration (phase 2): its MCP server accepts only
 // self-registered clients. Salesforce, Box, Webex and ServiceNow wait for phase 2: each needs an admin or developer
-// account the maintainer does not have yet. Databricks and PagerDuty are unverified since 2026-11-09: their test
-// accounts stopped working (see docs/maintainers/preset-testing.md).
-var required = []string{"github", "linear", "asana", "monday", "airtable", "dropbox", "canva", "gmail", "google-calendar",
+// account the maintainer does not have yet. Databricks and PagerDuty are unverified since 2026-11-09 and monday since
+// 2026-12-17: their test accounts stopped working (see docs/maintainers/preset-testing.md).
+var required = []string{"github", "linear", "asana", "airtable", "dropbox", "canva", "gmail", "google-calendar",
 	"google-drive", "google-docs", "google-sheets", "slack", "zoom", "hubspot", "docusign"}
 
 func gateProblems(r Results, now time.Time, catalog []presets.Preset, changedSince func(string) ([]string, error), required []string) []string {

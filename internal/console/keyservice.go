@@ -518,6 +518,9 @@ func (s *KeyService) changeOwnerKind(ctx context.Context, kind, email string, re
 			return err
 		}
 		write, err := rule(&o, exists)
+		if err == nil && write && o.Released { // a released record adopts nothing (SCIM release)
+			o.AdoptPerson, o.LegacyStamp = "", nil
+		}
 		out, wrote = o, false
 		if err != nil || !write {
 			return err
@@ -690,7 +693,7 @@ func (s *KeyService) recompute(k *Key, o Owner, full bool) keyOp {
 		}
 		return keyUpdate
 	}
-	if k.Person == "" && o.Person != "" { // a legacy key of a bound address is not refreshed by a sign-in: it is stamped or retired, never extended
+	if k.Person != o.Person { // a legacy key of a bound address, or a key of another person: never refreshed by this sign-in
 		return keyKeep
 	}
 	full = full || o.SignedIn.After(k.SignedIn)
@@ -853,6 +856,14 @@ func (s *KeyService) PersonStillCurrent(ctx context.Context, email, person strin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.personStillCurrentLocked(ctx, email, person)
+}
+
+// withKeyLock runs fn while holding the key lock. SCIM offboarding re-lists grants under it after OffboardKeys, so a
+// callback that stored a grant before OffboardKeys cannot be missed.
+func (s *KeyService) withKeyLock(fn func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fn()
 }
 
 // WithPersonStillCurrent runs fn while holding the key lock, after checking that email is still bound to the current,
@@ -1132,10 +1143,10 @@ func (s *KeyService) repairLocked(ctx context.Context) (rep RepairReport, objErr
 // interrupted stamp). The keys of a record that is not bound stay as they are. It returns the keys that are left and how many it
 // deleted. Call it holding s.mu.
 func (s *KeyService) repairPersons(ctx context.Context, o Owner, keys []Key, windowOpen, retired bool, errs *[]error) (left []Key, deleted int) {
-	if o.service() || o.Person == "" {
+	if o.service() || o.Kind != "" || o.Person == "" {
 		return keys, 0
 	}
-	adopt := o.AdoptPerson == o.Person
+	adopt := o.AdoptPerson == o.Person && !o.Released && !o.Offboarded
 	for _, k := range keys {
 		switch {
 		case k.Person != "" && k.Person != o.Person:

@@ -1326,6 +1326,14 @@ func TestFirstBindDoesNotReassignAKeyOfAnotherPerson(t *testing.T) {
 	if err != nil || got.Person != "p-bbbbbbbbbbbbbbbbbbbbbbbb" {
 		t.Fatalf("the key of another person was reassigned at the first bind: %+v %v", got, err)
 	}
+	// L-2: a sign-in refresh before the repair does not extend that key or give it the current person's groups.
+	if err := s.Refresh(ctx, Session{Email: userEmail, Person: p, Groups: []string{"new-group"}, SignedIn: t0.Add(24 * time.Hour).Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.getKey(ctx, k.ID)
+	if err != nil || after.Person != got.Person || !after.Until.Equal(got.Until) || !after.SignedIn.Equal(got.SignedIn) || !slices.Equal(after.Groups, got.Groups) {
+		t.Fatalf("the refresh changed a key of another person: before %+v, after %+v, %v", got, after, err)
+	}
 	if _, err := s.Repair(ctx); err != nil {
 		t.Fatal(err)
 	}

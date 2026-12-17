@@ -579,6 +579,20 @@ func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool, 
 	if stop("grants") {
 		return rec
 	}
+	// A grant is identified by its connection and stored revision, so a new one stored by a connection callback between
+	// this step and OffboardKeys is told apart and revoked after the keys (under the key lock).
+	handled := map[string]bool{}
+	grantKey := func(g *Grant) string { return g.Connection + "\x00" + g.Revision }
+	revokeOne := func(g *Grant) {
+		revoked, err := s.Conns.Revoke(ctx, g)
+		res := GrantResult{Connection: g.Connection, RevokedAtProvider: revoked}
+		if err != nil {
+			res.Error = err.Error()
+			rec.CompleteSuccess = false
+		}
+		rec.Grants = append(rec.Grants, res)
+		slog.Info("offboarding: grant", "email", email, "connection", g.Connection, "revokedAtProvider", revoked, "err", res.Error)
+	}
 	grants, err := s.Conns.Store.ListAny(ctx, email)
 	if err != nil {
 		slog.Error("offboarding: list grants", "email", email, "err", err)
@@ -588,14 +602,8 @@ func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool, 
 		if stop("grants") {
 			return rec
 		}
-		revoked, err := s.Conns.Revoke(ctx, g)
-		res := GrantResult{Connection: g.Connection, RevokedAtProvider: revoked}
-		if err != nil {
-			res.Error = err.Error()
-			rec.CompleteSuccess = false
-		}
-		rec.Grants = append(rec.Grants, res)
-		slog.Info("offboarding: grant", "email", email, "connection", g.Connection, "revokedAtProvider", revoked, "err", res.Error)
+		handled[grantKey(g)] = true
+		revokeOne(g)
 	}
 	if stop("sessions") {
 		return rec
@@ -645,6 +653,30 @@ func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool, 
 			slog.Error("offboarding: keys", "email", email, "err", err)
 			rec.KeysError, rec.CompleteSuccess = err.Error(), false
 			rec.keysUnusable = errors.Is(err, ErrBadInput)
+		}
+		// A callback that stored a grant after the grant step (before OffboardKeys set the offboarded flag) is still here:
+		// list and revoke grants again under the key lock, so no callback can store one in between.
+		if s.Conns != nil && s.Keys != nil {
+			if stop("grants") {
+				return rec
+			}
+			if err := s.Keys.withKeyLock(func() error {
+				again, lerr := s.Conns.Store.ListAny(ctx, email)
+				if lerr != nil {
+					return lerr
+				}
+				for _, g := range again {
+					if handled[grantKey(g)] {
+						continue
+					}
+					handled[grantKey(g)] = true
+					revokeOne(g)
+				}
+				return nil
+			}); err != nil {
+				slog.Error("offboarding: list or revoke later grants", "email", email, "err", err)
+				rec.CompleteSuccess = false
+			}
 		}
 		// Exposure rule: the service account keys this person issued stop within serviceAccounts.exposureDays.
 		if stop("exposure") {

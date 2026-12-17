@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -688,5 +689,60 @@ func TestSCIMSessionRevocationHonoursTheDecisionFence(t *testing.T) {
 	}
 	if !s.Sessions.Valid("s2") {
 		t.Fatal("the sessions were revoked although the run had lost the address")
+	}
+}
+
+// Security review L-3: SCIM offboarding lists and revokes grants again under the key lock after OffboardKeys, so a grant
+// stored by a connection callback after the first grant step (before OffboardKeys set the offboarded flag) is revoked.
+func TestOffboardingRevokesAGrantStoredBeforeOffboardKeys(t *testing.T) {
+	_, s, saas, c := scimFixture(t)
+	ctx := context.Background()
+	const email = "user02@example.com"
+	// start with no grants so the first grant step sees none
+	grants, err := s.Conns.Store.ListAny(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range grants {
+		if err := s.Conns.Store.Delete(ctx, g.Email, g.Connection); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newKey(t, s, email) // owner record + key, so OffboardKeys updates the owner record
+	inserted := false
+	s.Keys.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		if err := cl.Update(ctx, obj, opts...); err != nil {
+			return err
+		}
+		if sec, ok := obj.(*corev1.Secret); ok && !inserted && strings.HasPrefix(sec.Name, "ambit-key-owner-") {
+			inserted = true // a callback stored its grant after the first grant step, before OffboardKeys set Offboarded
+			if err := s.Conns.Store.Put(ctx, &Grant{Email: email, Connection: "jira", AccessToken: "at-race", RefreshToken: "rt-race",
+				Expiry: time.Now().Add(time.Hour), State: grantConnectedState}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}})
+	rec := s.Offboard(ctx, email, "test")
+	if !rec.CompleteSuccess || rec.KeysDeleted != 1 {
+		t.Fatalf("offboarding record: %+v", rec)
+	}
+	var found bool
+	for _, g := range rec.Grants {
+		if g.Connection == "jira" && g.RevokedAtProvider && g.Error == "" {
+			found = true
+		}
+	}
+	if !found || len(rec.Grants) != 1 {
+		t.Fatalf("the grant stored before OffboardKeys was not revoked in the record: %+v", rec.Grants)
+	}
+	if g, _ := s.Conns.Store.GetAny(ctx, email, "jira"); g != nil {
+		t.Fatalf("the grant stored before OffboardKeys survived offboarding: %+v", g)
+	}
+	saas.mu.Lock()
+	revoked := append([]string(nil), saas.revoked...)
+	saas.mu.Unlock()
+	if !slices.Contains(revoked, "rt-race") {
+		t.Fatalf("the grant was not revoked at the provider: %v", revoked)
 	}
 }

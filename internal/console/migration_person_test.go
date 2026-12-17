@@ -718,3 +718,134 @@ func (f failGrantStoreList) List(ctx context.Context, l client.ObjectList, opts 
 	}
 	return f.Client.List(ctx, l, opts...)
 }
+
+// Security review M-1/U15: with the chart default (app connections off, Conns and Grants nil), M2 and M3 still stamp keys
+// and agents and write person-bound with grants=0; a missing grant store is not an error.
+func TestDefaultInstallWithoutGrantStoreWritesPersonBoundForM2AndM3(t *testing.T) {
+	ctx := context.Background()
+	base := time.Now().UTC().Truncate(time.Second)
+	t.Run("M2", func(t *testing.T) {
+		f := newMigrationFix(t)
+		keys := f.keys
+		keys.Conns, keys.Grants = nil, nil
+		keys.Now = func() time.Time { return base }
+		const email = "no-grants-m2@example.com"
+		_, k, err := keys.Create(ctx, Session{Email: email, SignedIn: base.Unix()}, "laptop", ScopeLLM, 90)
+		if err != nil || k.Person != "" {
+			t.Fatalf("legacy key: %+v %v", k, err)
+		}
+		ag := Agent{Name: "no-grants-m2-agent", DisplayName: "x", Owner: email, Mode: ModePerson, Platform: "other", Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: base}
+		if err := f.c.Create(ctx, keys.record(ag)); err != nil {
+			t.Fatal(err)
+		}
+		p := mustBind(t, keys, email, signIn1(srcAcme, "u-1"))
+		if got, _ := keys.getKey(ctx, k.ID); got.Person != p {
+			t.Fatalf("key not stamped without a grant store: %+v", got)
+		}
+		if got, _ := keys.GetAgent(ctx, ag.Name); got.OwnerPerson != p {
+			t.Fatalf("agent not stamped without a grant store: %+v", got)
+		}
+		ev := personEvents(t, keys, "person-bound")
+		if len(ev) != 1 || !strings.Contains(ev[0].Detail, "person="+p+" keys=1 agents=1 grants=0") {
+			t.Fatalf("person-bound events without a grant store: %+v", ev)
+		}
+	})
+	t.Run("M3", func(t *testing.T) {
+		f := newMigrationFix(t)
+		keys := f.keys
+		keys.Conns, keys.Grants = nil, nil
+		keys.Now = func() time.Time { return base }
+		const email = "no-grants-m3@example.com"
+		const p = "p-eeeeeeeeeeeeeeeeeeeeeeee"
+		if _, _, err := keys.changeOwner(ctx, email, nil, func(o *Owner, _ bool) (bool, error) {
+			o.Person, o.Generation, o.BoundAt, o.AdoptPerson = p, 1, base, p
+			o.LegacyStamp = &LegacyStampState{Person: p}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		k := Key{ID: "nograntsm3k", Name: "old key", Prefix: "ambit_nogrants", Email: email, Scope: ScopeLLM, Created: base,
+			Expires: base.AddDate(0, 0, 90), SignedIn: base, Ceiling: base.AddDate(0, 0, 90), Until: base.AddDate(0, 0, 90), Hash: "sha256:00"}
+		if err := f.c.Create(ctx, k.Secret(testNS)); err != nil {
+			t.Fatal(err)
+		}
+		ag := Agent{Name: "no-grants-m3-agent", DisplayName: "x", Owner: email, Mode: ModePerson, Platform: "other", Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: base}
+		if err := f.c.Create(ctx, keys.record(ag)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := keys.Repair(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := keys.getKey(ctx, k.ID); got.Person != p {
+			t.Fatalf("M3 did not stamp the key without a grant store: %+v", got)
+		}
+		if got, _ := keys.GetAgent(ctx, ag.Name); got.OwnerPerson != p {
+			t.Fatalf("M3 did not stamp the agent without a grant store: %+v", got)
+		}
+		ev := personEvents(t, keys, "person-bound")
+		if len(ev) != 1 || !strings.Contains(ev[0].Detail, "person="+p+" keys=1 agents=1 grants=0") {
+			t.Fatalf("M3 person-bound events without a grant store: %+v", ev)
+		}
+	})
+}
+
+// Security review L-1: a Released (or offboarded) record is not eligible for adoption by M3/repair; a release clears
+// AdoptPerson and LegacyStamp, the repair does not stamp its legacy objects, and the next bind adopts nothing.
+func TestReleasedRecordIsNotAdoptedByRepairOrNextBind(t *testing.T) {
+	f := newMigrationFix(t)
+	ctx := context.Background()
+	keys := f.keys
+	base := time.Now().UTC().Truncate(time.Second)
+	keys.Now = func() time.Time { return base }
+	const email = "released-before-bind@example.com"
+	p := mustBind(t, keys, email, signIn1(srcAcme, "u-1"))
+	// legacy objects of the address (an interrupted M2/partial stamp)
+	k := Key{ID: "releasedkey1", Name: "old key", Prefix: "ambit_released", Email: email, Scope: ScopeLLM, Created: base,
+		Expires: base.AddDate(0, 0, 90), SignedIn: base, Ceiling: base.AddDate(0, 0, 90), Until: base.AddDate(0, 0, 90), Hash: "sha256:00"}
+	if err := f.c.Create(ctx, k.Secret(testNS)); err != nil {
+		t.Fatal(err)
+	}
+	ag := Agent{Name: "released-agent", DisplayName: "x", Owner: email, Mode: ModePerson, Platform: "other", Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: base}
+	if err := f.c.Create(ctx, keys.record(ag)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conns.Store.Put(ctx, &Grant{Email: email, Connection: "jira", AccessToken: "at-released", Expiry: base.Add(time.Hour), State: grantConnectedState}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := keys.changeOwner(ctx, email, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Released = true // SCIM release
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	o, err := keys.owner(ctx, email)
+	if err != nil || !o.Released || o.AdoptPerson != "" || o.LegacyStamp != nil {
+		t.Fatalf("release did not clear adoption eligibility: %+v %v", o, err)
+	}
+	if ok, err := keys.legacyAllowed(ctx, email, p); err != nil || ok {
+		t.Fatalf("legacyAllowed for a released record: %v %v", ok, err)
+	}
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := keys.getKey(ctx, k.ID); err == nil && got.Person == p {
+		t.Fatalf("the repair stamped a legacy key of a released record: %+v", got)
+	}
+	if got, _ := keys.GetAgent(ctx, ag.Name); got.OwnerPerson == p {
+		t.Fatalf("the repair stamped a legacy agent of a released record: %+v", got)
+	}
+	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g != nil && g.Person == p {
+		t.Fatalf("the repair stamped a legacy grant of a released record: %+v", g)
+	}
+	// the next sign-in binds a new person and adopts nothing
+	p2 := mustBind(t, keys, email, signIn1(srcAcme, "u-2"))
+	if p2 == p {
+		t.Fatal("released address kept the former person")
+	}
+	if got, _ := keys.GetAgent(ctx, ag.Name); got.OwnerPerson == p2 {
+		t.Fatalf("the next bind stamped a legacy agent of a released record: %+v", got)
+	}
+	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g != nil && g.Person == p2 {
+		t.Fatalf("the next bind stamped a legacy grant of a released record: %+v", g)
+	}
+}

@@ -144,7 +144,7 @@ func (s *KeyService) legacyAllowed(ctx context.Context, email, person string) (b
 	case err != nil:
 		return false, err
 	}
-	return o.Kind == "" && o.Person == person && o.AdoptPerson == person && !o.Released && o.Held == nil, nil
+	return o.Kind == "" && o.Person == person && o.AdoptPerson == person && !o.Released && !o.Offboarded && o.Held == nil, nil
 }
 
 // eventExists reports whether a History event with this action, email and detail prefix is already recorded.
@@ -179,7 +179,7 @@ func (s *KeyService) recordStamp(ctx context.Context, email, person string, dk, 
 	var totals LegacyStampState
 	completed := false
 	_, _, err := s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
-		if !exists || o.Person != person || o.AdoptPerson != person {
+		if !exists || o.Kind != "" || o.Person != person || o.AdoptPerson != person || o.Released || o.Offboarded {
 			return false, nil
 		}
 		if o.LegacyStamp == nil || o.LegacyStamp.Person != person {
@@ -207,7 +207,7 @@ func (s *KeyService) recordStamp(ctx context.Context, email, person string, dk, 
 		return err // the event is not stored: the next repair retries it and writes it once
 	}
 	_, _, err = s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
-		if !exists || o.Person != person || o.AdoptPerson != person || o.LegacyStamp == nil || o.LegacyStamp.Person != person || o.LegacyStamp.Event {
+		if !exists || o.Kind != "" || o.Person != person || o.AdoptPerson != person || o.Released || o.Offboarded || o.LegacyStamp == nil || o.LegacyStamp.Person != person || o.LegacyStamp.Event {
 			return false, nil
 		}
 		o.LegacyStamp.Event = true
@@ -318,12 +318,10 @@ func (s *KeyService) stampAgents(ctx context.Context, email, person string, stam
 }
 
 // stampGrants writes person into the person of every legacy app connection of email. Call it holding s.mu.
-var errNoGrantStore = errors.New("the grant store is not configured")
-
 func (s *KeyService) stampGrants(ctx context.Context, email, person string, stamped func() error) (int, error) {
 	st := s.grantStore()
 	if st == nil {
-		return 0, errNoGrantStore
+		return 0, nil
 	}
 	grants, err := st.ListAny(ctx, email)
 	if err != nil {
@@ -385,8 +383,12 @@ func (s *KeyService) stampAll(ctx context.Context, email, person string) error {
 	if _, err := s.stampAgents(ctx, email, person, record(0, 1, 0)); err != nil {
 		errs = append(errs, err)
 	}
-	if _, err := s.stampGrants(ctx, email, person, record(0, 0, 1)); err != nil {
-		errs = append(errs, err)
+	// With app connections off (the chart default) there is no grant store: a missing store means zero grants, not a
+	// failure, so the person-bound event is still written with grants=0. Real key and agent errors stay fatal.
+	if s.grantStore() != nil {
+		if _, err := s.stampGrants(ctx, email, person, record(0, 0, 1)); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if len(errs) == 0 {
 		if err := s.recordStamp(ctx, email, person, 0, 0, 0, true); err != nil {
@@ -409,10 +411,10 @@ func (s *KeyService) repairMigrationLocked(ctx context.Context, m PersonMigratio
 		}
 		var errs []error
 		for _, o := range owners {
-			if o.Person == "" || o.AdoptPerson != o.Person {
-				continue // only the first bind inside the window (this person) may adopt legacy objects
+			if o.Kind != "" || o.Person == "" || o.AdoptPerson != o.Person || o.Released || o.Offboarded {
+				continue // only an eligible first bind inside the window (this person) may adopt legacy objects
 			}
-			if err := s.stampAll(ctx, o.Email, o.Person); err != nil && !errors.Is(err, errNoGrantStore) {
+			if err := s.stampAll(ctx, o.Email, o.Person); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -503,9 +505,9 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 		if exists && o.service() {
 			continue // service accounts are never touched
 		}
-		if exists && o.Person != "" && o.AdoptPerson == o.Person {
-			// An adopted first bind inside the window: finish the interrupted M3 stamping; its objects are not retired.
-			if err := s.stampAll(ctx, email, o.Person); err != nil && !errors.Is(err, errNoGrantStore) {
+		if exists && o.Kind == "" && o.Person != "" && o.AdoptPerson == o.Person && !o.Released && !o.Offboarded {
+			// An eligible adopted first bind inside the window: finish the interrupted M3 stamping; its objects are not retired.
+			if err := s.stampAll(ctx, email, o.Person); err != nil {
 				errs = append(errs, err)
 			}
 			continue

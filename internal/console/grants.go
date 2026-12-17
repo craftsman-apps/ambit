@@ -194,6 +194,7 @@ func (s *KeyService) repairGrantsLocked(ctx context.Context, windowOpen, retired
 	for _, g := range all {
 		o, err := s.owner(ctx, g.Email)
 		ownerPerson, adoptPerson := "", ""
+		eligible := false
 		switch {
 		case apierrors.IsNotFound(err), errors.Is(err, errBadOwner), errors.Is(err, errOwnerUnlabelled):
 		case err != nil:
@@ -204,8 +205,9 @@ func (s *KeyService) repairGrantsLocked(ctx context.Context, windowOpen, retired
 				continue
 			}
 			ownerPerson, adoptPerson = o.Person, o.AdoptPerson
+			eligible = o.Kind == "" && !o.Released && !o.Offboarded
 		}
-		legacyOK := windowOpen && ownerPerson != "" && adoptPerson == ownerPerson
+		legacyOK := windowOpen && eligible && ownerPerson != "" && adoptPerson == ownerPerson
 		mismatch := g.Person != "" && g.Person != ownerPerson
 		// Legacy grants belong to M4 until it finishes: the ordinary grant repair must not revoke an eligible grant whose
 		// stamp failed at the cutoff (or a legacy grant of a replacement person before M4 runs).

@@ -366,7 +366,7 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 		// M2: only the first bind (never after released or "a new person"), and only inside the 30-day window. After the window a
 		// bind stamps nothing (no adoption).
 		if o.AdoptPerson == o.Person {
-			if err := s.stampAll(ctx, email, o.Person); err != nil && !errors.Is(err, errNoGrantStore) {
+			if err := s.stampAll(ctx, email, o.Person); err != nil {
 				slog.Error("person bind: some legacy objects were not stamped; the hourly repair finishes it", "email", email, "err", err)
 			}
 		} else {

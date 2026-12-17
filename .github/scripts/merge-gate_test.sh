@@ -88,6 +88,9 @@ run 1 "the list of jobs cannot be read" JOBS_FILE=/nonexistent
 for part in $(./e2e-parts.sh | jq -r '.[].name'); do
   all_legs | grep -vxF "e2e ($part)|success" > "$JOBS"; run 1 "the gate requires leg $part of the matrix" JOBS_FILE="$JOBS"
 done
+# the refusal part carries the attack step too (its steps are in e2e-parts.sh, one list for both the job and the gate)
+steps=$(./e2e-parts.sh refusal | jq -r '.[0].steps')
+if [ "$steps" = "refusal attack1" ]; then echo "ok   the refusal part runs refusal and attack1"; else echo "FAIL the refusal part steps: want 'refusal attack1', got '$steps'"; fails=$((fails + 1)); fi
 # ci.yml takes its matrix from e2e-parts.sh (the one list)
 grep -q 'part: ${{ fromJSON(needs.changes.outputs.e2e_parts) }}' ../workflows/ci.yml && echo "ok   ci.yml: the e2e matrix comes from e2e-parts.sh" || { echo "FAIL ci.yml e2e matrix is not from e2e-parts.sh"; fails=$((fails + 1)); }
 # ci.yml: the check "cli-unit (macos-latest)" comes from the job cli-unit-macos (two tries), not from the cli-unit matrix, and the gate waits for it

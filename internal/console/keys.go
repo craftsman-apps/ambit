@@ -49,7 +49,9 @@ type KeySettings struct {
 }
 
 type Key struct {
-	ID, Name, Prefix, Email                    string
+	ID, Name, Prefix, Email string
+	// Person is the person ID of the address's holder when the key was made ("" for a key of 0.8.2 that no bind has stamped yet).
+	Person                                     string
 	Groups                                     []string
 	Scope                                      Scope
 	Created, Expires, SignedIn, Ceiling, Until time.Time
@@ -93,6 +95,15 @@ type Owner struct {
 	Groups     []string  `json:"groups"`
 	SignedIn   time.Time `json:"signedIn"`
 	Offboarded bool      `json:"offboarded"`
+	// The person of the address (person.go). A record without these fields (0.8.2) is not bound.
+	Person     string           `json:"person,omitempty"`     // "p-" + 24 characters of base32; "" = not bound
+	Generation int              `json:"generation,omitempty"` // 1 at the first bind; +1 at each "a new person" and at each bind after Released
+	Identities []PersonIdentity `json:"identities,omitempty"` // one per source
+	BoundAt    time.Time        `json:"boundAt,omitzero"`     // the bind of the current person
+	Held       *PersonHeld      `json:"held,omitempty"`       // the refused account while an admin has not decided
+	Released   bool             `json:"released,omitempty"`   // set when SCIM provisions an offboarded address again: the next bind is a new person
+	Previous   []PersonPrevious `json:"previous,omitempty"`
+	Resolving  *PersonResolving `json:"resolving,omitempty"` // a "new person" decision that is running
 	// Service accounts only. Kind never changes once written; Deleted marks a tombstone, which keeps the name taken.
 	Kind string `json:"kind,omitempty"`
 	// Agent names the itself-mode agent this account is, "" for an ordinary account: the account's keys are then made
@@ -154,6 +165,7 @@ type keyEntry struct {
 	Metadata struct {
 		KeyID  string   `json:"keyId"`
 		Email  string   `json:"email"`
+		Person string   `json:"person,omitempty"`
 		Groups []string `json:"groups"`
 		Until  string   `json:"until"`
 		// Agent keys only (all omitted otherwise).
@@ -175,6 +187,7 @@ func (k Key) Secret(ns string) *corev1.Secret {
 	var e keyEntry
 	e.KeyHash = k.Hash
 	e.Metadata.KeyID, e.Metadata.Email, e.Metadata.Groups = k.ID, k.Email, nonNil(k.Groups)
+	e.Metadata.Person = k.Person
 	e.Metadata.Until = k.Until.UTC().Format(time.RFC3339)
 	if a := k.Agent; a != nil {
 		e.Metadata.Agent, e.Metadata.AgentMode, e.Metadata.AgentOwnerAtIssue = a.Name, a.Mode, a.OwnerAtIssue
@@ -229,7 +242,7 @@ func KeyFromSecret(s *corev1.Secret) (Key, error) {
 	}
 	a := s.Annotations
 	p := func(name string) (time.Time, error) { return time.Parse(time.RFC3339, a[annPrefix+name]) }
-	k := Key{ID: e.Metadata.KeyID, Email: e.Metadata.Email, Groups: e.Metadata.Groups, Hash: e.KeyHash,
+	k := Key{ID: e.Metadata.KeyID, Email: e.Metadata.Email, Person: e.Metadata.Person, Groups: e.Metadata.Groups, Hash: e.KeyHash,
 		Name: a[annPrefix+"name"], Prefix: a[annPrefix+"prefix"], Scope: Scope(a[annPrefix+"scope"]),
 		UID: string(s.UID), ResourceVersion: s.ResourceVersion, IssuedBy: a[annPrefix+"issued-by"]}
 	if m := e.Metadata; m.Agent != "" {

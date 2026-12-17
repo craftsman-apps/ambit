@@ -146,6 +146,21 @@ Reactivating the user in the identity provider lifts the block. The old keys and
 
 While a user is deactivated, the console refuses to make keys for that person with `this person is offboarded`.
 
+## If the address is given to someone else
+
+If your identity provider gives the address of a leaver to a new person, the first sign-in of the new person is refused and the address is **held**
+(the person sees: "Sign-in refused: this email address belonged to another account before. An admin of Ambit must confirm that it now belongs to you."). Nothing of the leaver is
+deleted by the hold; an admin decides. Sign in as an admin, then:
+
+```
+curl -s -H "Cookie: ambit_session=$SESSION" https://ambit.example.com/api/people/held
+curl -s -X POST -H "Cookie: ambit_session=$SESSION" -H 'Content-Type: application/json' \
+  -d '{"decision":"new-person","rulesChecked":true}' https://ambit.example.com/api/people/user04@example.com/resolve
+```
+
+`new-person` offboards the leaver first (keys, app connections, agents) and then lets the new person in with a new person ID. Check the AccessRules that name the address in `users` before you
+send it. The details, and the decision for an account ID that only changed, are in [Offboarding](../offboarding.md#an-address-that-arrives-with-another-account).
+
 ## Related
 
 - [Offboarding](../offboarding.md): which vendors truly revoke a person's grants.

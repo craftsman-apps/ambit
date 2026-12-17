@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -965,10 +966,20 @@ func (r *Reconciler) offboarding(ctx context.Context) (*unstructured.Unstructure
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: OffboardedConfigMap}, &cm); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
+	// A held list that cannot be read must not become a policy without its addresses: the policy that is in force stays, and the
+	// reconcile fails until the list is fixed (the console writes it; an edit by hand can break it).
+	if raw := cm.Data["held"]; raw != "" {
+		var l []string
+		if err := json.Unmarshal([]byte(raw), &l); err != nil || l == nil { // "null" is no list either
+			return nil, fmt.Errorf("%s: data.held is not a JSON list of email addresses (%v)", OffboardedConfigMap, err)
+		}
+	}
 	emails, rejected := OffboardedEmails(&cm)
-	if len(rejected) > 0 {
+	held, rejectedHeld := HeldEmails(&cm)
+	if rejected = append(rejected, rejectedHeld...); len(rejected) > 0 {
 		log.FromContext(ctx).Error(nil, "offboarded list has entries that are not plain emails; they are not blocked", "entries", rejected)
 	}
+	emails = UnionEmails(emails, held) // a held address is refused like an offboarded one; the reason differs (refusal.go)
 	routes := []string{"ambit-mcp", r.Route.Name}
 	if r.PublicGateway != "" {
 		routes = append(routes, PublicMCPRoute)

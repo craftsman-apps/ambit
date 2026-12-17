@@ -125,7 +125,7 @@ provider whose certificate your cluster does not trust gets its CA in `oauth.sig
 
 Consent creates a **person-mode agent** for the person (see [Agents](agents.md)) named after the platform, and a grant
 (`g-...`). The token carries `ambit_agent`, `ambit_grant`, `ambit_scope` (the ticked servers), `ambit_agent_mode`,
-`ambit_agent_owner_at_issue` and `ambit_platform_declared`. The platform is declared by the platform's redirect host
+`ambit_agent_owner_at_issue`, `ambit_person` and `ambit_platform_declared`. The platform is declared by the platform's redirect host
 (`chatgpt.com` is `chatgpt`); an unknown host is `other`. It is a label, never a proof.
 
 **What a request must look like.** Only the code flow, PKCE with `S256`, the query response mode, and **exactly one**
@@ -326,6 +326,54 @@ request is incomplete (no agent, grant, email or grant type), or the console doe
 already issued are not affected). **The groups in a token are those of the sign-in** (the console does not know a person's groups between
 sign-ins): a group that the person loses at your identity provider counts until the grant ends, at most `oauth.maxGrantDays`; lower it if that
 is too long.
+
+## One address, one account
+
+Ambit binds each email address to **one account at your identity provider**. The first sign-in with an address (in the console, with
+`ambit key create`, or here for a platform) records the account: the identity provider and the account's own ID at it (for OIDC, the `sub` of the ID token).
+The address then gets a **person ID** (`p-` and 24 letters and digits), which is the same for every later sign-in with that account. Keys, agents and
+grants belong to the person ID, and the email stays what it is today: the name that your AccessRules and groups use, and the subject of the tokens.
+
+The console and Ambit's sign-in host (`ambit-auth`) share one rule, `BindPerson` in the console, for every sign-in:
+
+| The sign-in | What happens |
+|---|---|
+| The address has no person ID yet | The account is recorded, the address gets a person ID and keys of earlier releases are marked as the person's |
+| The same account as the recorded one of that identity provider | The sign-in is let in. The time of the last sign-in is written at most once a day |
+| An identity provider that the person has not used yet | It is added to the person; the person ID stays |
+| Another account of an identity provider that the person has used | The sign-in is **refused and the address is held** |
+| An address that is held | Every sign-in with it is refused until an admin decides |
+
+The bootstrap admin of the install (`admin@ambit.local`, the local connector of Dex) is never held.
+
+**The source of an account.** For a sign-in of a platform, it is the issuer of the ID token that your identity provider signed. For a console sign-in,
+it is the `issuer` of the OIDC connector in `sso.connectors` when that connector has a literal `config.issuer` and its Dex user ID is the provider's `sub`
+(the chart passes the map to the console in the environment variable `AMBIT_DEX_CONNECTOR_ISSUERS`; there is no value to set). Then one person who signs in
+at the console with Dex and at a platform through `ambit-auth` at the same OIDC provider is one account. Any other connector is the source `dex:<connector id>`
+(a console sign-in only). Ambit keeps only a keyed hash of the account ID (HMAC-SHA256 with a key derived from the console's session key) for the comparison; the raw ID
+is in the person record and in the held list that an admin sees, and nowhere else (not in History, logs or metrics).
+
+**Rotating the session key.** The hash of an account depends on the console's session key. After a rotation, the next sign-in of an account that is already bound is let in by the account ID that its record still has, and the record gets the new hash. A record whose account ID was erased (only the hash is left) cannot be compared after a rotation: that address is held at its next sign-in, and an admin decides.
+
+**Accounts that differ by application.** Some identity providers give each application registration its own account ID for one person (pairwise `sub`; Microsoft Entra ID does it when the registrations differ). If Dex and `ambit-auth` are two registrations, the person is two accounts and the second sign-in holds the address. Register both as one application, or use an account ID that is the same in both.
+
+**Connectors that cannot tell two accounts apart.** Ambit compares the account ID that the connector gives. These settings make the account ID the email address, so two
+accounts with one address look like one account, and Ambit cannot hold the address: OIDC `userIDKey: email`, GitHub and GitLab `useLoginAsID: true`, LDAP
+`userSearch.idAttr: mail`, SAML with a NameID that is the email, and an authproxy whose header is the email. Use an account ID that does not change and is never reused
+(`sub`, the numeric ID, `entryUUID`, a persistent NameID) where you can.
+
+**A held address.**
+
+- The console and `ambit-auth` show: *"Sign-in refused: this email address belonged to another account before. An admin of Ambit must confirm that it now belongs to you."*
+  and record the refusal (`address-reused` for the sign-in that holds the address, `address-held` for the sign-ins after it, areas `console-sign-in` and `oauth-sign-in`; see [Compliance](compliance.md#refused-sign-ins-and-console-requests)).
+- The address goes into the key `held` of the ConfigMap `ambit-offboarded`. Both Gateways refuse its keys and tokens with the reason `address-held`, the token hook refuses its refresh, the console ends its
+  sessions, it makes no key or agent, the sign-in host offers it no server, and capture windows that an admin of that address started stop.
+- The History has the event `address-held` (and `person-bound`, `person-linked` and `person-resolved`).
+- An admin decides in the console API: see [Offboarding](offboarding.md#an-address-that-arrives-with-another-account).
+
+The token carries `ambit_person`. A refresh of a token whose person is no longer the person of the address is refused, and so is a consent that arrives without it.
+Tokens made before this release have no `ambit_person`; they keep working until their grants end. Keys and tokens of your own identity provider for the private route (`llm.jwt` and `mcp.jwt`) are
+refused while the address is held, but they are not compared with the recorded account: the gateway does not know the account behind them.
 
 ## If a signing key may be stolen
 
@@ -763,7 +811,7 @@ registered, last use) and deletes one with `DELETE /api/admin/oauth/clients/{id}
 - Helm values `oauth.rateLimit.bearerPerMinute` (new: 1,200) and the changed defaults `oauth.registration.dynamic.globalPerHour` (200, was 15) and
   `oauth.registration.dynamic.neverUsedClientHours` (1, was 24); the rule that `globalPerHour` x (`neverUsedClientHours` + 1) is at most `maxClients`, which the chart enforces.
 - The routes rule names `keys` and `oauth` of `HTTPRoute ambit-mcp-public`, the policy `ambit-mcp-public-oauth`, and `oauth.emergencyBlock`, `oauth.maxGrantDays`.
-- The access token claims `email`, `groups`, `ambit_agent`, `ambit_agent_mode`, `ambit_agent_owner_at_issue`,
+- The access token claims `email`, `groups`, `ambit_agent`, `ambit_agent_mode`, `ambit_agent_owner_at_issue`, `ambit_person`,
   `ambit_platform_declared`, `ambit_grant`, `ambit_scope`.
 - Helm values `oauth.signIn.*`, `oauth.cookieSecret`, `oauth.registration.*`, `oauth.auth.*`.
 - The internal console API above, and the command `ambit-auth` (`serve`, `check-database`, `hydra-keys`, `hydra-admin-proxy`) in the Ambit image.

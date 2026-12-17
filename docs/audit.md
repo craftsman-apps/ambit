@@ -54,6 +54,7 @@ The code names the **first** reason that applies, in this order:
 | `invalid-key` | the key is unknown, deleted, revoked or expired |
 | `no-credentials` | there was no key and no valid sign-in token (a token with no usable email counts as none) |
 | `offboarded` | the person was [offboarded](offboarding.md) |
+| `address-held` | the email address [arrived with another account](offboarding.md#an-address-that-arrives-with-another-account) and an admin has not decided yet |
 | `agent-stopped` | the [agent](agents.md#stopping-an-agent) (or its OAuth grant) was stopped |
 | `source-range` | the agent's key was used from an address outside its source ranges |
 | `agent-scope` | the agent's key or token does not list this server or tool |

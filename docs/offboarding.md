@@ -83,6 +83,43 @@ If the list cannot be read and the bootstrap admin is off, nobody can sign in un
 `kubectl -n ambit-system get configmap ambit-offboarded -o yaml`: `data.emails` must be a JSON list of email addresses, for
 example `["person@example.com"]`. Fix it with `kubectl -n ambit-system edit configmap ambit-offboarded`.
 
+## An address that arrives with another account
+
+Ambit binds each email address to one account at your identity provider ([One address, one account](oauth.md#one-address-one-account)). When a person leaves, your identity
+provider may later give the same address to a new person, or may change the account ID of the same person. A sign-in with the address and **another account of the same identity
+provider** is refused, and the address is **held** until an admin decides. Nobody signs in with a held address, not even the account that was known before: the person sees
+"Sign-in refused: this email address belonged to another account before. An admin of Ambit must confirm that it now belongs to you."
+
+What a hold does: the Gateways refuse the address's keys and tokens (reason `address-held`), the token hook refuses its refresh, the console ends its sessions and makes no key or agent
+for it, the sign-in host offers it no server, and a capture window started by that admin stops. Its keys, agents and app connections are **not** deleted: the decision says what happens to them.
+
+**List the held addresses** (admins only):
+
+```
+GET /api/people/held
+```
+
+It answers, for each address, the identity provider (`source`), the account that was refused (`subject`) and the known account (`knownSubject`), when and by which sign-in (`via`: `console-sign-in` or
+`oauth-sign-in`), what the address owns (`keys`, `agents`, `connections`), the AccessRules that name it in `users` (`rules`) and the capture windows that name it (`windows`). These are the only places where an account ID is shown.
+
+**Decide** (admins only, and the admin must have signed in within the last 5 minutes, as for [content capture](guides/content-capture.md#the-sign-in-of-the-last-5-minutes): a session that is older gets `403` with `code` `fresh-sign-in` and the address `stepUp` to sign in again):
+
+```
+POST /api/people/alice@example.com/resolve
+{"decision": "same-person"}
+```
+
+| Decision | Use it when | What Ambit does |
+|---|---|---|
+| `same-person` | The identity provider changed the account ID of the same person | The new account replaces the known account of that identity provider. The person ID, keys, agents and app connections stay. The hold ends |
+| `new-person` | The address now belongs to another person | Ambit first **offboards the former person** (app connections revoked, console sessions ended, keys deleted, the keys the person issued for service accounts limited by the exposure rule, agents stopped or orphaned, capture windows that name the address ended; an offboarding record with the trigger "address given to a new person", without the gateway block, because the hold already refuses the address), then writes a **new person ID**, records the former one in `previous`, and ends the hold. Send `"rulesChecked": true`: AccessRules that name the address in `users` now apply to the new person, so check them first (the held list shows them) |
+| `same-person-all-of-source` | The identity provider changed the account IDs of everyone (a new app registration, a new connector ID) | The decision `same-person` for every held address of that source. Send `"confirm"` with the source exactly as the held list shows it |
+
+A non-admin gets `403`, an address that is not held `404`, and an address whose `new-person` decision is still running `409`. If a step of `new-person` fails, the answer is `202` with the step that failed; the address stays held and the hourly
+repair of the console runs the decision again (a decision that was begun more than 10 minutes ago). Every step can be repeated. The History records `person-resolved` with the admin who decided.
+
+A person who left and came back with the same account is not held: reactivating the user (SCIM) lifts the offboarding, and the account is the one that is bound.
+
 ## Agents of the person (experimental)
 
 When a person is offboarded, Ambit also handles their [agents](agents.md): after the block list and the deletion of their keys, it

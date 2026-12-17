@@ -82,6 +82,19 @@ spec:
             {{- $opts = append $opts (dict "id" .id "name" (.name | default .id)) }}
             {{- end }}
             - { name: AMBIT_SSO_CONNECTORS, value: {{ $opts | toJson | quote }} }
+            {{- /* The upstream issuer of each oidc connector whose Dex user ID is the provider's own "sub": the console compares accounts by it. */}}
+            {{- $issuers := dict }}
+            {{- range .Values.sso.connectors }}
+            {{- $cfg := .config | default dict }}
+            {{- /* issuerAlias is the issuer that the provider's ID tokens carry (Dex checks it instead of issuer), so it is the source that ambit-auth sees. */}}
+            {{- $iss := $cfg.issuerAlias | default $cfg.issuer }}
+            {{- if and (eq (.type | default "") "oidc") (kindIs "string" $iss) $iss (not (hasPrefix "$" $iss)) (or (not $cfg.userIDKey) (eq (toString $cfg.userIDKey) "sub")) }}
+            {{- $_ := set $issuers .id $iss }}
+            {{- end }}
+            {{- end }}
+            {{- if $issuers }}
+            - { name: AMBIT_DEX_CONNECTOR_ISSUERS, value: {{ $issuers | toJson | quote }} }
+            {{- end }}
             - { name: AMBIT_ACCESS_MODE, value: {{ (.Values.access | default dict).mode | default "enforce" | quote }} }
             {{- $exports := (.Values.evidence.exports | default dict) }}
             {{- if ne (toString $exports.enabled) "false" }}

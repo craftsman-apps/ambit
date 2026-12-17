@@ -1610,5 +1610,21 @@ grep -q 'kind: AgentgatewayModel' <<<"$models_off" && grep -q 'agentgatewaymodel
 # A policy's cross-namespace backendRef needs a ReferenceGrant, as a route's does (AGW_BACKEND_REF_GRANT_MODE; the default asks for routes only).
 grep -A1 -E 'name: AGW_BACKEND_REF_GRANT_MODE$' <<<"$models_off" | grep -q 'value: "route-and-policy"' || { echo "FAIL chart: the agentgateway controller must run with AGW_BACKEND_REF_GRANT_MODE=route-and-policy"; exit 1; }
 ! grep -rq 'agentgatewayModels' charts/ambit/values.yaml || { echo "FAIL chart: agentgatewayModels is still in values.yaml"; exit 1; }
+# C1: the console learns the upstream issuer of each oidc connector whose Dex user ID is the provider's "sub" (AMBIT_DEX_CONNECTOR_ISSUERS), nothing else.
+issuers() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set-json "sso.connectors=$1" --show-only templates/console/deployment.yaml | sed -n 's/^ *- { name: AMBIT_DEX_CONNECTOR_ISSUERS, value: \(.*\) }$/\1/p'; }
+want_issuers() { # want_issuers <name> <connectors json> <expected env value or empty>
+  local got; got=$(issuers "$2")
+  [ "$got" = "$3" ] || { echo "FAIL chart: AMBIT_DEX_CONNECTOR_ISSUERS for $1: got '$got', want '$3'"; exit 1; }
+}
+want_issuers "oidc without userIDKey" '[{"id":"okta","name":"Okta","type":"oidc","config":{"issuer":"https://acme.okta.test"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+want_issuers "oidc with userIDKey sub" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test","userIDKey":"sub"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+want_issuers "oidc with issuerAlias" '[{"id":"okta","type":"oidc","config":{"issuer":"https://disco.okta.test","issuerAlias":"https://acme.okta.test"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+want_issuers "oidc with userIDKey email" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test","userIDKey":"email"}}]' ''
+want_issuers "oidc with a secret reference as issuer" '[{"id":"okta","type":"oidc","config":{"issuer":"$ISSUER"}}]' ''
+want_issuers "github" '[{"id":"gh","type":"github","config":{"clientID":"x"}}]' ''
+want_issuers "saml" '[{"id":"saml","type":"saml","config":{"ssoURL":"https://x.test"}}]' ''
+want_issuers "ldap" '[{"id":"ldap","type":"ldap","config":{"host":"ldap.test:636"}}]' ''
+want_issuers "a mix" '[{"id":"gh","type":"github","config":{}},{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test"}},{"id":"b","type":"oidc","config":{"issuer":"https://b.test","userIDKey":"email"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+want_issuers "no connectors" '[]' ''
 rm -f "$W2"
 echo "PASS chart"

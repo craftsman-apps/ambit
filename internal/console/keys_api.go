@@ -272,7 +272,7 @@ func (c *Catalog) lastUsedFunc() func(context.Context, []string, time.Time) (map
 }
 
 func (c *Catalog) myKeys(w http.ResponseWriter, r *http.Request, s Session) {
-	keys, err := c.Keys.List(r.Context(), s.Email)
+	keys, err := c.Keys.ListFor(r.Context(), s)
 	if err != nil {
 		keyErr(w, err)
 		return

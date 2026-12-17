@@ -87,3 +87,32 @@ func TestOffboardedListOfAnyLengthFitsTheCRD(t *testing.T) {
 		}
 	}
 }
+
+// The offboarding policy also refuses the addresses of key held, each once; a list of any length is split as before.
+func TestHeldAddressesAreRefusedByTheOffboardingPolicy(t *testing.T) {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: "ambit-system", UID: "uid-cm"},
+		Data: map[string]string{"emails": `["gone@example.com", "both@example.com"]`, "held": `["Held@Example.com", "both@example.com", "bad entry"]`}}
+	held, rejected := HeldEmails(cm)
+	if !slices.Equal(held, []string{"both@example.com", "held@example.com"}) || len(rejected) != 1 {
+		t.Fatalf("held %v rejected %v", held, rejected)
+	}
+	r := &Reconciler{Live: fake.NewClientBuilder().WithObjects(cm).Build(), Namespace: "ambit-system", Route: RouteRef{Name: "ambit-llm"}}
+	p, err := r.offboarding(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "traffic", "authorization", "policy", "matchExpressions")
+	want := `!(` + identity.Principal(true) + ` in ["both@example.com", "gone@example.com", "held@example.com"])`
+	if len(e) != 1 || e[0] != want {
+		t.Fatalf("%v, want %s", e, want)
+	}
+	var many []string
+	for i := range 20000 {
+		many = append(many, fmt.Sprintf("held-%05d@a-company-domain.example.com", i))
+	}
+	for i, x := range offboardedExprs(UnionEmails(many, held)) {
+		if len(x) > maxOffboardExpr {
+			t.Fatalf("expression %d has %d characters", i, len(x))
+		}
+	}
+}

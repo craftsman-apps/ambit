@@ -26,6 +26,7 @@ import (
 //	invalid-key      a key was presented that is unknown, deleted, revoked or expired
 //	no-credentials   no key, and no valid token (a token without a usable email counts as none)
 //	offboarded       the person was deactivated (ambit-offboarded)
+//	address-held     the address waits for an admin's decision (ambit-offboarded, key held)
 //	agent-stopped    the agent or grant is on the stop list
 //	source-range     the agent key may not be used from this address
 //	agent-scope      the agent's credential does not list the server or tool
@@ -40,7 +41,7 @@ const (
 )
 
 // RefusalCodes are the codes of ambit.refusal: the Audit filter takes one of them.
-var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "agent-stopped", "source-range", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
+var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "address-held", "agent-stopped", "source-range", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
 
 // RefusalHosts are the host names whose 401 and 403 answers are the gateway's own refusals: the LLM host, the MCP host and
 // the front door's. The console, its sign-in and the test identity provider share the Gateway and answer 401 and 403 too;
@@ -91,6 +92,7 @@ type RefusalInput struct {
 	Unpriced []UnpricedModel
 	// Offboarded (canonical emails) and Stopped are read when the expression is made: they change without a rules change.
 	Offboarded []string
+	Held       []string // addresses on hold: refused like the offboarded ones, with their own reason
 	Stopped    Stopped
 }
 
@@ -194,6 +196,13 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 			left, listsLeft = append(left, "offboarded"), true
 		}
 	}
+	if len(in.Held) > 0 {
+		if level < 2 {
+			add(hot+" && "+principal()+" in ["+quoted(in.Held)+"]", "address-held")
+		} else {
+			left, listsLeft = append(left, "address-held"), true
+		}
+	}
 	if st := identity.StopList(in.Stopped.Agents, in.Stopped.Grants, in.Issuer); st != "true" {
 		if level < 2 {
 			add(hot+" && !("+st+")", "agent-stopped")
@@ -266,11 +275,12 @@ func RefusalFields(in RefusalInput) []any {
 // refusalLists are the two lists that change on their own, without a rules change.
 type refusalLists struct {
 	offboarded []string
+	held       []string
 	stopped    Stopped
 }
 
 func (a refusalLists) equal(b refusalLists) bool {
-	return slices.Equal(a.offboarded, b.offboarded) && slices.Equal(a.stopped.Agents, b.stopped.Agents) && slices.Equal(a.stopped.Grants, b.stopped.Grants)
+	return slices.Equal(a.offboarded, b.offboarded) && slices.Equal(a.held, b.held) && slices.Equal(a.stopped.Agents, b.stopped.Agents) && slices.Equal(a.stopped.Grants, b.stopped.Grants)
 }
 
 // refusalStatic is what the refusal fields are made of besides the lists: set by every pass, from the rules of that pass.
@@ -286,6 +296,7 @@ func (r *Reconciler) refusalLists(ctx context.Context) (refusalLists, error) {
 	switch err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: OffboardedConfigMap}, &off); {
 	case err == nil:
 		l.offboarded, _ = OffboardedEmails(&off)
+		l.held, _ = HeldEmails(&off)
 	case !apierrors.IsNotFound(err):
 		return l, err
 	}
@@ -314,6 +325,7 @@ func (r *Reconciler) refusalFields(base *corev1.ConfigMap, l refusalLists) (priv
 	in, pub := s.private, s.public
 	in.Hosts, pub.Hosts = hosts, hosts
 	in.Offboarded, pub.Offboarded = l.offboarded, l.offboarded
+	in.Held, pub.Held = l.held, l.held
 	in.Stopped, pub.Stopped = l.stopped, l.stopped
 	private = append(RefusalFields(in), s.limits...)
 	public = RefusalFields(pub)

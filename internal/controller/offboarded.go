@@ -17,9 +17,31 @@ const OffboardedConfigMap = "ambit-offboarded"
 
 // OffboardedEmails reads the list, keeping emails that pass the shared email rule (identity.CanonicalEmail), in
 // canonical form. strconv.Quote makes each a safe CEL string literal.
-func OffboardedEmails(cm *corev1.ConfigMap) (ok, rejected []string) {
+func OffboardedEmails(cm *corev1.ConfigMap) (ok, rejected []string) { return emailList(cm, "emails") }
+
+// HeldEmails reads the addresses that wait for an admin's decision (key held, written by the console when an address
+// arrives with another identity provider account). They are refused like the offboarded ones, with their own reason.
+func HeldEmails(cm *corev1.ConfigMap) (ok, rejected []string) { return emailList(cm, "held") }
+
+// UnionEmails is the sorted list of every address in the lists, once each: what the offboarding policy refuses.
+func UnionEmails(lists ...[]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, l := range lists {
+		for _, e := range l {
+			if !seen[e] {
+				seen[e] = true
+				out = append(out, e)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func emailList(cm *corev1.ConfigMap, key string) (ok, rejected []string) {
 	var emails []string
-	_ = json.Unmarshal([]byte(cm.Data["emails"]), &emails)
+	_ = json.Unmarshal([]byte(cm.Data[key]), &emails)
 	for _, e := range emails {
 		if c, good := identity.CanonicalEmail(e); good {
 			ok = append(ok, c)

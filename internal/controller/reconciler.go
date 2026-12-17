@@ -966,9 +966,11 @@ func (r *Reconciler) offboarding(ctx context.Context) (*unstructured.Unstructure
 		return nil, client.IgnoreNotFound(err)
 	}
 	emails, rejected := OffboardedEmails(&cm)
-	if len(rejected) > 0 {
+	held, rejectedHeld := HeldEmails(&cm)
+	if rejected = append(rejected, rejectedHeld...); len(rejected) > 0 {
 		log.FromContext(ctx).Error(nil, "offboarded list has entries that are not plain emails; they are not blocked", "entries", rejected)
 	}
+	emails = UnionEmails(emails, held) // a held address is refused like an offboarded one; the reason differs (refusal.go)
 	routes := []string{"ambit-mcp", r.Route.Name}
 	if r.PublicGateway != "" {
 		routes = append(routes, PublicMCPRoute)

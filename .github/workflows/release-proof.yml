@@ -272,7 +272,12 @@ jobs:
         if: steps.upgrade.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 45
-        env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }
+        env:
+          OUT: "${{ github.workspace }}/ambit-proven/suites"
+          # The sender pod shares the runner's 4 CPUs with Ambit. With the default 2048 requests in flight a fast runner reaches
+          # 800 req/s with 8-10 s latencies, the sender skips ticks and the step is an invalid measurement, not a breaking point
+          # ("breaking point unknown"); 32768 in flight lets the rate be sent as planned until the candidate itself fails.
+          MAX_IN_FLIGHT: "32768"
         run: test/stress.sh
       - name: "Candidate: test/restarts.sh (restarts under load)"
         id: restarts
@@ -308,6 +313,15 @@ jobs:
           OUT: ${{ github.workspace }}/ambit-proven/suites
         run: |
           PREVIOUS="${PREVIOUS#v}" test/rollback.sh
+      - name: "Cluster 3: diagnostics (a failed rollback)"
+        if: ${{ !cancelled() && steps.cluster3.outcome == 'success' }}
+        run: |
+          if jq -e '.pass == true' "$PROOF/suites/rollback.json" >/dev/null 2>&1; then exit 0; fi
+          kubectl get pods -A -o wide || true
+          kubectl -n ambit-system describe deploy ambit-console ambit-dex || true
+          kubectl -n ambit-system get events --sort-by=.lastTimestamp | tail -60 || true
+          kubectl -n ambit-system logs deploy/ambit-console --tail=120 || true
+          kubectl -n ambit-system logs deploy/ambit-dex -c dex --tail=120 || true
       - name: "Cluster 3: delete"
         if: ${{ !cancelled() && steps.cluster3.outcome != 'skipped' }}
         run: .github/scripts/proof-cluster.sh delete

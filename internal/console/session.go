@@ -31,6 +31,8 @@ type Session struct {
 	Bootstrap bool     `json:"bootstrap"`
 	Exp       int64    `json:"exp"`
 	SignedIn  int64    `json:"signedIn"` // unix seconds of the last verified sign-in (set at sign-in)
+	// Person is the person ID that BindPerson gave the address at this sign-in ("" in a session made before the upgrade).
+	Person string `json:"person,omitempty"`
 }
 
 // Codec signs values with HMAC-SHA256. Values are readable by the holder but cannot be changed.

@@ -4,6 +4,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -256,6 +257,7 @@ func run(ctx context.Context) error {
 	var hydra *oauth.HydraAdmin // set with OAuth sign-in
 	keySvc := &console.KeyService{Client: objects, Namespace: ns, Now: time.Now, Settings: keySettings, Services: services, Agents: agents}
 	keySvc.RecordKey = console.AgentRecordKey(keys.SessionKey)
+	keySvc.PersonKey = console.PersonIdentityKey(keys.SessionKey)
 	if addr := os.Getenv("AMBIT_OAUTH_ADDR"); addr != "" {
 		// The internal API of OAuth sign-in (docs/oauth.md): only ambit-auth's own service account token is accepted.
 		// TokenReviews of the guard have a client of their own: the shared one allows 5 a second, the guard's limit for one address.
@@ -342,13 +344,22 @@ func run(ctx context.Context) error {
 	}()
 	groupStore := &console.GroupStore{Client: objects, Namespace: ns}
 	approverStore := &console.ApproverStore{Client: objects, Namespace: ns}
+	// The Dex connectors whose account IDs are the provider's own (the chart renders them from sso.connectors): their accounts have the
+	// provider's issuer as their source, as the OAuth sign-in's do. A value that cannot be read stops the start: guessing would give two
+	// sources to one account.
+	var connectorIssuers map[string]string
+	if raw := os.Getenv("AMBIT_DEX_CONNECTOR_ISSUERS"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &connectorIssuers); err != nil {
+			return fmt.Errorf("AMBIT_DEX_CONNECTOR_ISSUERS: %w", err)
+		}
+	}
 	// Open sessions check the offboarding list and the void marks from one cached snapshot (at most one ConfigMap GET per second).
 	offboarding := console.NewOffboardingCache(objects, ns)
 	var auth *console.Auth
 	if err := retry(ctx, "dex discovery", func() (e error) {
 		auth, e = console.NewAuth(ctx, console.AuthConfig{
 			Issuer: publicURL + "/dex", InternalIssuer: os.Getenv("AMBIT_DEX_URL"), ClientID: console.ClientID, ClientSecret: keys.ClientSecret,
-			PublicURL: publicURL, SessionKey: keys.SessionKey, SessionTTL: time.Duration(hours) * time.Hour,
+			PublicURL: publicURL, SessionKey: keys.SessionKey, SessionTTL: time.Duration(hours) * time.Hour, ConnectorIssuers: connectorIssuers,
 			// The identity provider is this install's own Dex, which sends no auth_time (capture_stepup.go).
 			TokenMayLackAuthTime: true, Offboarding: offboarding,
 			OnSignIn: func(c context.Context, sess console.Session) {
@@ -565,9 +576,26 @@ func run(ctx context.Context) error {
 		budgets = &console.Budgets{Client: objects, Namespace: ns,
 			Valkey: console.Valkey{Addr: addr, Password: os.Getenv("AMBIT_VALKEY_PASSWORD"), TLS: tlsc}}
 	}
+	keySvc.Sessions = auth.Sessions // a hold ends the console sessions of the address
 	var scim *console.SCIM
+	var people *console.People
 	if conns != nil {
 		scim = &console.SCIM{Client: objects, Namespace: ns, Token: keys.SCIMToken, Conns: conns, Sessions: auth.Sessions, Keys: keySvc}
+	}
+	if keySvc != nil {
+		// The decision on a held address must work without the app connections feature too: its offboarding then has no grants to
+		// revoke, and writes its record in the namespace of the console.
+		offboarder := scim
+		peopleConns := conns
+		if offboarder == nil {
+			peopleConns = &console.Connections{Client: objects, Namespace: ns, Store: &console.GrantStore{Client: objects, Namespace: ns, Key: keys.GrantKey}}
+			offboarder = &console.SCIM{Client: objects, Namespace: ns, Conns: peopleConns, Sessions: auth.Sessions, Keys: keySvc}
+		}
+		people = &console.People{Keys: keySvc, SCIM: offboarder, Windows: captureWindows, Conns: peopleConns, Client: objects, Namespace: ns}
+		if bootstrapAdmin {
+			people.Password = &console.PasswordStep{Check: console.BootstrapPasswordCheck(kube, ns)}
+		}
+		keySvc.SetAfterRepair(people.Resume)
 	}
 	catalogPresets, err := presets.All()
 	if err != nil {
@@ -611,7 +639,7 @@ func run(ctx context.Context) error {
 		testCalls = &console.TestCalls{Gateway: gw}
 	}
 	srv := &http.Server{Addr: ":8080", Handler: console.NewServer(auth, web.FS(), loginOpts,
-		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, OwnSecrets: v1.ParseOwnSecrets(os.Getenv("AMBIT_OWN_SECRETS")), Erase: captureErase, Capture: captureConsole, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
+		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, OwnSecrets: v1.ParseOwnSecrets(os.Getenv("AMBIT_OWN_SECRETS")), Erase: captureErase, Capture: captureConsole, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, People: people, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
 			Groups: groupStore, Approvers: approverStore, Keys: keySvc, TestCalls: testCalls, LLMURL: os.Getenv("AMBIT_LLM_URL"), MCPURL: os.Getenv("AMBIT_MCP_URL")}), ReadHeaderTimeout: 10 * time.Second}
 	shutDone := make(chan struct{})
 	go func() {

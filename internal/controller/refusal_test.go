@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -453,5 +454,51 @@ func TestRefusalReasonIsTheSameForEverySpellingOfAHost(t *testing.T) {
 	}
 	if got := (req{host: "llm.example.com", noHostname: true, code: 403, key: svc, model: "x/secret", isLLMRequest: true}).eval(t, expr); got != "" {
 		t.Errorf("no destination.hostname: %q, want no reason and no error", got)
+	}
+}
+
+// A held address (key held of ambit-offboarded) is refused like an offboarded one, with its own reason; a person on both
+// lists is told as offboarded.
+func TestRefusalReasonOfAHeldAddress(t *testing.T) {
+	in := refusalCatalog(t, true)
+	in.Held = []string{"held@example.com", "gone@example.com"}
+	expr, left := RefusalExpr(in)
+	if len(left) != 0 {
+		t.Fatalf("left out: %v", left)
+	}
+	llm := func(email string) req {
+		return req{host: "llm.example.com", code: 403, headers: secretKey, key: personKey(email, "eng"), isLLMRequest: true, model: "openai/gpt"}
+	}
+	for _, c := range []struct {
+		name string
+		r    req
+		want string
+	}{
+		{"a held address with a key", llm("held@example.com"), "address-held"},
+		{"a held address with a token", req{host: "llm.example.com", code: 403, jwt: map[string]any{"sub": "s", "email": "Held@Example.com", "groups": []any{"eng"}}, model: "openai/gpt", isLLMRequest: true}, "address-held"},
+		{"an address on both lists", llm("gone@example.com"), "offboarded"},
+		{"another address", llm("a@example.com"), ""},
+	} {
+		if c.want == "" {
+			c.r.code = 200
+		}
+		if got := c.r.eval(t, expr); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	if !slices.Contains(RefusalCodes, "address-held") {
+		t.Error("address-held is not a refusal code")
+	}
+}
+
+// A list that does not fit names address-held among what was left out.
+func TestRefusalWhenTheHeldListDoesNotFit(t *testing.T) {
+	in := refusalCatalog(t, true)
+	for i := range 600 {
+		in.Held = append(in.Held, fmt.Sprintf("person-with-a-long-name-%04d@example.com", i))
+	}
+	expr, left := RefusalExpr(in)
+	if len(expr) > refusalMaxChars || !strings.Contains(strings.Join(left, " "), "address-held") {
+		t.Errorf("%d characters, left out: %v", len(expr), left)
 	}
 }

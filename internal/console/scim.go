@@ -554,6 +554,13 @@ func (s *SCIM) remove(w http.ResponseWriter, r *http.Request) {
 // Offboard revokes every grant the user authorised at its provider, ends their console sessions,
 // blocks their gateway tokens, and writes a record. It logs one line per grant as evidence.
 func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingRecord {
+	return s.offboard(ctx, email, trigger, true)
+}
+
+// offboard is the one list of offboarding steps (Offboard and the decision "a new person" both run it). With block false the gateway
+// block (the address in the list emails and the void mark of its sessions) is left out: a held address is refused by the gateway
+// already, and the new person who holds it next must not be blocked.
+func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool) OffboardingRecord {
 	rec := OffboardingRecord{Email: email, At: s.now(), Trigger: trigger, Grants: []GrantResult{}, CompleteSuccess: true}
 	if reserved(email, "offboard") { // nothing is changed, and nothing is retried
 		rec.CompleteSuccess = false
@@ -577,13 +584,15 @@ func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingR
 	if s.Sessions != nil {
 		rec.SessionsEnded = s.Sessions.RevokeUser(email)
 	}
-	emailOK, blockErr := s.setBlocked(ctx, email, true)
-	if emailOK {
-		rec.GatewayBlocked = true
-	}
-	if blockErr != nil {
-		slog.Error("offboarding: block gateway tokens", "email", email, "err", blockErr)
-		rec.CompleteSuccess = false
+	if block {
+		emailOK, blockErr := s.setBlocked(ctx, email, true)
+		if emailOK {
+			rec.GatewayBlocked = true
+		}
+		if blockErr != nil {
+			slog.Error("offboarding: block gateway tokens", "email", email, "err", blockErr)
+			rec.CompleteSuccess = false
+		}
 	}
 	if s.Keys != nil { // after the block, which alone already stops keys at the gateway
 		n, err := s.Keys.OffboardKeys(ctx, email, trigger)

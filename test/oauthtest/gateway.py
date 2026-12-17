@@ -401,6 +401,77 @@ if STOPCTL:
     check_7_scope03("7 after a restart of the controller the stopped agent's token is still refused with 403 on every pod", all(tools(p, tokA["access_token"])[0] == 403 for p in PORTS))
     check_7_scope03("7 ... and the other connection still works", all(tools(p, tokB["access_token"])[0] == 200 for p in PORTS))
 
+    # -----------------------------------------------------------------------------------------------------------------
+    # 8 · an address that arrives with another account (FX8a): the sign-in of another account of the same identity provider is refused,
+    # the address is held, the person's token and refresh are refused until an admin decides, and "a new person" lets the new account in
+    # with a new person ID. The real console binds the account; the old agent stays stopped.
+    ctl_held = lambda: ctl("held").split(",")
+    pA = jwt_claims(tokB["access_token"]).get("ambit_person", "")  # tokB: made before, with the same account
+    check("8 the token carries ambit_person, a person ID (not the email, not the account)", re.fullmatch(r"p-[a-z2-7]{24}", pA) is not None and "alice" not in pA, pA)
+    cidSame, tokSame = connect_wait("alice", ("time",), "SamePerson")
+    check("8 the same account again: the same person ID", jwt_claims(tokSame["access_token"]).get("ambit_person") == pA)
+    check("8 the new token works on every pod before the hold", accepted_everywhere(tokSame["access_token"], 120))
+    t8 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
+    st, _, reg = register(REDIRECT, "NewAlice")
+    cidNew = reg["client_id"]
+    kind, det = sign_in(Browser(), cidNew, "alice-new")
+    check("8 another account of the same address: the platform gets access_denied (with iss), no code", kind == "error" and det.get("error") == "access_denied" and det.get("iss") == ISS and "code" not in det, (kind, det))
+    check("8 ... and the refusal is recorded (oauth-sign-in / address-reused)", wait(lambda: any(
+        re.search(r'\barea"?[=:]"?oauth-sign-in\b', l) and re.search(r'\breason"?[=:]"?address-reused\b', l)
+        for l in kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since-time=" + t8).splitlines() if "refused" in l), 30))
+    check("8 the address is held (the admin's list)", wait(lambda: "alice@acme.test" in ctl_held(), 30), ctl("held"))
+    seen = refused_everywhere(tokSame["access_token"], 90)
+    check("8 held: the person's token is refused on every pod", len(seen) == len(PORTS), seen)
+    pol = kube("get", "agentgatewaypolicy", "-o", "json")
+    check("8 held: the gateway's policy names the address and the reason address-held", "alice@acme.test" in pol and "address-held" in pol)
+    st, j = token(cidSame, grant_type="refresh_token", refresh_token=tokSame["refresh_token"])
+    check("8 held: the refresh is refused by the token hook", st in (400, 401, 403) and "access_token" not in j, (st, j))
+    kind, det = sign_in(Browser(), cidNew, "alice")
+    check("8 held: the known account is refused too", kind == "error" and det.get("error") == "access_denied" and "code" not in det, (kind, det))
+    # the decision: a new person (the admin signs in just now: the step-up)
+    code = ctl("resolve", "alice@acme.test", "new-person")
+    check("8 the admin decides \"a new person\" (200)", code == "200", code)
+    check("8 the address is no longer held", wait(lambda: "alice@acme.test" not in ctl_held(), 30), ctl("held"))
+    # the hold ends only after the stop of the former person's agents is confirmed: no moment in which the old token works again
+    check("8 right after the decision the former person's token is still refused on every pod", all(tools(p, tokSame["access_token"])[0] in (401, 403) for p in PORTS))
+    agentS, state = jwt_claims(tokSame["access_token"])["ambit_agent"], ""
+    for _ in range(120):
+        state = ctl("state", agentS)
+        if state == "stopped": break
+        time.sleep(1)
+    check("8 the former person's agent is stopped", state == "stopped", state)
+    st, j = token(cidSame, grant_type="refresh_token", refresh_token=tokSame["refresh_token"])
+    check("8 the former person's refresh stays refused", st in (400, 401, 403) and "access_token" not in j, (st, j))
+    check("8 the former person's token stays refused on every pod", all(tools(p, tokSame["access_token"])[0] in (401, 403) for p in PORTS))
+    kind, det = "", {}
+    for _ in range(30):  # ambit-auth reads the held list every few seconds: a sign-in right after the decision may still see the old list
+        kind, det = sign_in(Browser(), cidNew, "alice-new", tick=("time",))
+        if kind == "code" or "belonged to another account" not in str(det): break
+        time.sleep(2)
+    check("8 the new account signs in and consents", kind == "code", (kind, det))
+    st, tokNew = exchange(cidNew, det) if kind == "code" else (0, {})
+    cl = jwt_claims(tokNew["access_token"]) if st == 200 else {}
+    check("8 the new token carries another person ID", st == 200 and re.fullmatch(r"p-[a-z2-7]{24}", cl.get("ambit_person", "")) is not None and cl["ambit_person"] != pA, (st, cl.get("ambit_person")))
+    check("8 the new token works on every pod", st == 200 and accepted_everywhere(tokNew["access_token"], 120))
+    kind, det = sign_in(Browser(), cidNew, "alice")
+    check("8 the former account is another account now: refused, and the address is held again", kind == "error" and det.get("error") == "access_denied" and "code" not in det, (kind, det))
+    code = ctl("resolve", "alice@acme.test", "same-person")  # leave the address as the next checks expect it: bound to the account that signed in last
+    check("8 the admin decides \"the same person\" for the account that was refused last (200)", code == "200", code)
+    def connect_decided(*a):
+        """ambit-auth reads the held list every few seconds: a sign-in right after a decision may still see the old list."""
+        end = time.time() + 60
+        while True:
+            try: return connect_wait(*a)
+            except RuntimeError as e:
+                if "belonged to another account" not in str(e) or time.time() > end: raise
+                time.sleep(2)
+    cidLast, tokLast = connect_decided("alice", ("time",), "AliceAgain")
+    check("8 that account signs in again, with the person ID that the address has now", jwt_claims(tokLast["access_token"]).get("ambit_person") == cl.get("ambit_person"), (jwt_claims(tokLast["access_token"]).get("ambit_person"), cl.get("ambit_person")))
+
+    # The console made the ConfigMap ambit-offboarded for the key held. Later checks (the flow checks after the upgrade of check 21) create it with
+    # "kubectl create", so the section leaves no ConfigMap behind.
+    kube("delete", "configmap", "ambit-offboarded", "--ignore-not-found")
+
 print()
 e2efail.report(fails)
 print("FAILED: " + ", ".join(fails) if fails else "all checks passed")

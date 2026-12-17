@@ -349,15 +349,19 @@ The bootstrap admin of the install (`admin@ambit.local`, the local connector of 
 The first sign-in of an address writes its record, and only the console that holds the key Lease writes. A console that has just started takes the Lease about 15 seconds after the old one stops, and in that time the first sign-in of an address that is not bound yet is answered with "try again" (503, refusal reason `person-unavailable`). Addresses that are bound already sign in as before.
 
 **The source of an account.** For a sign-in of a platform, it is the issuer of the ID token that your identity provider signed. For a console sign-in,
-it is the `issuer` of the OIDC connector in `sso.connectors` when that connector has a literal `config.issuer` and its Dex user ID is the provider's `sub`
-(the chart passes the map to the console in the environment variable `AMBIT_DEX_CONNECTOR_ISSUERS`; there is no value to set). Then one person who signs in
-at the console with Dex and at a platform through `ambit-auth` at the same OIDC provider is one account. Any other connector is the source `dex:<connector id>`
-(a console sign-in only). Ambit keeps only a keyed hash of the account ID (HMAC-SHA256 with a key derived from the console's session key) for the comparison; the raw ID
-is in the person record and in the held list that an admin sees, and nowhere else (not in History, logs or metrics).
+it is the issuer of the connector in `sso.connectors`: for an OIDC connector with a literal `config.issuer` whose Dex user ID is the provider's `sub`; for a Dex
+`google` connector, `https://accounts.google.com` (Google's `sub`); for a Dex `microsoft` connector, the tenant's Entra issuer `https://login.microsoftonline.com/<tenant>/v2.0`
+(the Microsoft Graph object ID). A trailing slash in an issuer is ignored on both sides. The chart passes the map to the console in the environment variable
+`AMBIT_DEX_CONNECTOR_ISSUERS`; there is no value to set. Then one person who signs in at the console with Dex and at a platform through `ambit-auth` at the same
+identity provider is one account. Any other connector is the source `dex:<connector id>` (a console sign-in only). Ambit keeps only a keyed hash of the account ID
+(HMAC-SHA256 with a key derived from the console's session key) for the comparison; the raw ID is in the person record and in the held list that an admin sees, and nowhere else
+(not in History, logs or metrics).
 
-**Rotating the session key.** The hash of an account depends on the console's session key. After a rotation, the next sign-in of an account that is already bound is let in by the account ID that its record still has, and the record gets the new hash. A record whose account ID was erased (only the hash is left) cannot be compared after a rotation: that address is held at its next sign-in, and an admin decides.
+**Rotating the session key.** The hash of an account depends on the console's session key. After a rotation, the next sign-in of an account that is already bound is let in by the account ID that its record still has, and the record gets the new hash. A record whose account ID was erased (only the hash is left) cannot be compared after a rotation: that address is held at its next sign-in, and an admin decides. The accounts of a former person (`previous[].accounts`) are kept only as keyed hashes too: after a rotation of the session key they can no longer be compared, so a sign-in with one of them is linked to the person instead of holding the address. Rotate the session key only when no address changed hands.
 
-**Accounts that differ by application.** Some identity providers give each application registration its own account ID for one person (pairwise `sub`; Microsoft Entra ID does it when the registrations differ). If Dex and `ambit-auth` are two registrations, the person is two accounts and the second sign-in holds the address. Register both as one application, or use an account ID that is the same in both.
+**Accounts that differ by application.** Some identity providers give each application registration its own account ID for one person (pairwise `sub`; Microsoft Entra ID does it when the registrations differ). For Microsoft Entra ID, Ambit compares the object ID (`oid`, with the tenant ID in the issuer) on both sides instead of the per-application `sub`; two registrations of one tenant are the same account. For other providers, register Dex and `ambit-auth` as **one** application, or use an account ID that is the same in both.
+
+**One provider under two names (limit).** A reuse is found only within the sign-in path that the former holder used. When the console and the sign-in host reach your identity provider under different names (for example a Dex connector not in the map above, or one configured with another issuer spelling), the first sign-in on the other path is linked as a new source to the person instead of being held. Use one connector in the mapped paths for both the console and `ambit-auth`, or do not reuse addresses across those paths.
 
 **Connectors that cannot tell two accounts apart.** Ambit compares the account ID that the connector gives. These settings make the account ID the email address, so two
 accounts with one address look like one account, and Ambit cannot hold the address: OIDC `userIDKey: email`, GitHub and GitLab `useLoginAsID: true`, LDAP
@@ -374,8 +378,8 @@ accounts with one address look like one account, and Ambit cannot hold the addre
 - An admin decides in the console API: see [Offboarding](offboarding.md#an-address-that-arrives-with-another-account).
 
 The token carries `ambit_person`. A refresh of a token whose person is no longer the person of the address is refused, and so is a consent that arrives without it.
-Tokens made before this release have no `ambit_person`; they keep working until their grants end. Keys and tokens of your own identity provider for the private route (`llm.jwt` and `mcp.jwt`) are
-refused while the address is held, but they are not compared with the recorded account: the gateway does not know the account behind them.
+Tokens made before this release have no `ambit_person`; they keep working until their grants end (the console's token hook allows their refresh while the migration window is open, when the agent is legacy or stamped with the address's current person; after the window they are refused). Keys and tokens of your own identity provider for the private route (`llm.jwt` and `mcp.jwt`) are
+refused while the address is held (with `requireEmail: true`, the default), but they are not compared with the recorded account: the gateway does not know the account behind them. The token broker gets `X-Ambit-Person` from the gateway: a key's `person`, an Ambit token's `ambit_person`, or `external` for one of those tokens; for `external` it gives an app connection token by email unless the address is held (a documented limit until a later release).
 
 ## If a signing key may be stolen
 

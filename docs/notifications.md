@@ -35,7 +35,7 @@ The console reads the address from a mounted file when it starts. A new address 
 | `notifications.enabled` | `false` | `false` sends nothing and starts nothing. |
 | `notifications.webhook.existingSecret` | empty | Name of your Secret. Required when `enabled` is `true`. |
 | `notifications.webhook.key` | `url` | The key in the Secret that holds the address. |
-| `notifications.events` | all eight | The events that are sent (names below). An empty list sends none. |
+| `notifications.events` | all nine | The events that are sent (names below). An empty list sends none. |
 | `notifications.rateLimitPerHour` | `1` | Messages for each "Needs you" kind in one hour. It does not apply to capture events. |
 
 ## What is sent, and when
@@ -44,6 +44,7 @@ The console reads the address from a mounted file when it starts. A new address 
 |---|---|
 | `server_request_waiting` | A request for an MCP server has no decision yet. |
 | `server_tools_changed` | The tools of an MCP server changed after an admin approved them. The gateway hides them until they are approved again. In a merged message, `count` is the number of changes, and one server can count more than once. |
+| `address_held` | An email address arrived with another account and is held for an admin's decision. One message for each newly held address; the message never names the address. In a merged message, `count` is the number of newly held addresses. Its text is "An email address is on hold because it arrived with another account. An admin must decide in Ambit." and its link is the Offboarding page. |
 | `capture_started` | An admin started a capture window. |
 | `capture_stopped` | An admin stopped a capture window before its end. |
 | `capture_ended` | A capture window ended by itself (its end time, its size limit, or the admin who started it left). |
@@ -51,7 +52,7 @@ The console reads the address from a mounted file when it starts. A new address 
 | `capture_downloaded` | An admin downloaded captured content. |
 | `capture_bulk_limit_reached` | An admin reached the limit of content items per hour. |
 
-The first two are the "Needs you" items of the Overview ([The console](console.md#needs-you)). The console looks at the
+The first three are the "Needs you" items of the Overview (a held address is decided on **Settings → Offboarding**, see [The console](console.md#held-addresses)). The console looks at the
 cluster every 30 seconds, so a message comes within about 30 seconds after the item appears. Items that already wait when the
 console starts are not announced again. The capture events are sent by the capture features when they happen.
 
@@ -78,6 +79,10 @@ Examples:
 
 ```json
 {"text":"An MCP server request waits for approval.","event":"server_request_waiting","time":"2026-12-08T09:30:00Z","count":1,"link":"https://console.example.com/servers"}
+```
+
+```json
+{"text":"An email address is on hold because it arrived with another account. An admin must decide in Ambit.","event":"address_held","time":"2026-12-08T09:35:00Z","count":1,"link":"https://console.example.com/settings/offboarding"}
 ```
 
 ```json

@@ -207,8 +207,8 @@ func TestDexAPIProxyDexDown(t *testing.T) {
 	}
 }
 
-func TestDexAPIListenLimitsConnections(t *testing.T) {
-	ln, err := DexAPIListen("127.0.0.1:0", 2)
+func TestLimitListenLimitsConnections(t *testing.T) {
+	ln, err := LimitListen("127.0.0.1:0", 2)
 	if err != nil {
 		t.Fatal(err)
 	}

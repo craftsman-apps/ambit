@@ -1,0 +1,318 @@
+package console
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/identity"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// The decision on a held address (docs/offboarding.md, "An address that arrives with another account"). An admin decides after a
+// fresh sign-in: "the same person" (the identity provider changed the account's ID) or "a new person" (Ambit first offboards the
+// former holder, then lets the new holder in with a new person ID).
+
+const (
+	DecisionSame      = "same-person"
+	DecisionNew       = "new-person"
+	DecisionAllSource = "same-person-all-of-source"
+
+	// triggerNewPerson is the trigger of the offboarding record that "a new person" writes.
+	triggerNewPerson = "address given to a new person"
+	// earlierAccount is shown for the known account when only its hash is kept (after an erase, decision D6 B).
+	earlierAccount = "an earlier account"
+)
+
+// People decides held addresses. Every field except Windows and Conns is required.
+type People struct {
+	Keys *KeyService
+	// SCIM runs the offboarding steps (SCIM.offboard with no gateway block) and writes the offboarding record.
+	SCIM *SCIM
+	// Windows ends the capture windows that name the address; nil: capture is not set up.
+	Windows *CaptureWindows
+	// Conns counts the app connections of an address; nil: none exist.
+	Conns *Connections
+	// Client reads the AccessRules that name an address in users.
+	Client    client.Reader
+	Namespace string
+}
+
+// HeldView is one held address as the admin sees it. Subjects are the only raw account IDs that leave the person record.
+type HeldView struct {
+	Email  string `json:"email"`
+	Source string `json:"source"`
+	// Subject is the account ID of the refused sign-in; KnownSubject the known account's ID of that source ("an earlier account"
+	// when only its hash is kept).
+	Subject      string    `json:"subject"`
+	KnownSubject string    `json:"knownSubject"`
+	KnownFirst   time.Time `json:"knownFirst"`
+	KnownLast    time.Time `json:"knownLast"`
+	At           time.Time `json:"at"`
+	Via          string    `json:"via"`
+	Keys         int       `json:"keys"`
+	Agents       int       `json:"agents"`
+	Connections  int       `json:"connections"`
+	Rules        []string  `json:"rules"`   // the AccessRules that name the address in users
+	Windows      []string  `json:"windows"` // the capture windows that name the address
+	Deciding     bool      `json:"deciding"`
+}
+
+// Held lists the held addresses with what each owns.
+func (p *People) Held(ctx context.Context) ([]HeldView, error) {
+	owners, err := p.Keys.HeldOwners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]HeldView, 0, len(owners))
+	for _, o := range owners {
+		v, err := p.view(ctx, o)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (p *People) view(ctx context.Context, o Owner) (HeldView, error) {
+	h := o.Held
+	v := HeldView{Email: o.Email, Source: h.Source, Subject: h.Subject, KnownSubject: earlierAccount, At: h.At, Via: h.Via,
+		Rules: []string{}, Windows: []string{}, Deciding: o.Resolving != nil}
+	for _, idn := range o.Identities {
+		if idn.Source == h.Source {
+			v.KnownFirst, v.KnownLast = idn.First, idn.Last
+			if idn.Subject != "" {
+				v.KnownSubject = idn.Subject
+			}
+		}
+	}
+	keys, err := p.Keys.List(ctx, o.Email)
+	if err != nil {
+		return v, err
+	}
+	v.Keys = len(keys)
+	agents, err := p.Keys.AgentsOf(ctx, o.Email)
+	if err != nil {
+		return v, err
+	}
+	v.Agents = len(agents)
+	if p.Conns != nil {
+		grants, err := p.Conns.Store.List(ctx, o.Email)
+		if err != nil {
+			return v, err
+		}
+		v.Connections = len(grants)
+	}
+	var rules v1.AccessRuleList
+	if err := p.Client.List(ctx, &rules, client.InNamespace(p.Namespace)); err != nil {
+		return v, err
+	}
+	for _, r := range rules.Items {
+		if slices.ContainsFunc(r.Spec.Users, func(u string) bool { c, _ := identity.CanonicalEmail(u); return c == o.Email }) {
+			v.Rules = append(v.Rules, r.Name)
+		}
+	}
+	if p.Windows != nil {
+		ws, err := p.Windows.WindowsNaming(ctx, o.Email)
+		if err != nil {
+			return v, err
+		}
+		for _, w := range ws {
+			v.Windows = append(v.Windows, w.Name)
+		}
+	}
+	return v, nil
+}
+
+// ResolveRequest is the body of POST /api/people/{email}/resolve.
+type ResolveRequest struct {
+	Decision     string `json:"decision"`
+	RulesChecked bool   `json:"rulesChecked"`
+	Confirm      string `json:"confirm"`
+}
+
+// ResolveResult is the answer to a decision.
+type ResolveResult struct {
+	Decision string `json:"decision"`
+	Person   string `json:"person,omitempty"` // the person ID that holds the address now
+	Count    int    `json:"count,omitempty"`  // same-person-all-of-source: the addresses decided
+	// Done is false when a step of "a new person" failed: the address stays held, Step names the step, and the hourly repair runs
+	// the decision again.
+	Done bool   `json:"done"`
+	Step string `json:"step,omitempty"`
+}
+
+var errRulesNotChecked = fmt.Errorf("%w: Check the access rules that name this address first", ErrBadInput)
+
+// Resolve runs a decision of an admin (by is the admin's email; the caller has checked the role and the fresh sign-in).
+func (p *People) Resolve(ctx context.Context, by, email string, req ResolveRequest) (ResolveResult, error) {
+	email, ok := identity.CanonicalEmail(email)
+	if !ok {
+		return ResolveResult{}, ErrBadInput
+	}
+	res := ResolveResult{Decision: req.Decision}
+	switch req.Decision {
+	case DecisionSame:
+		person, err := p.Keys.ResolveSame(ctx, email, by)
+		res.Person, res.Done = person, err == nil
+		return res, err
+	case DecisionNew:
+		if !req.RulesChecked {
+			return res, errRulesNotChecked
+		}
+		if err := p.Keys.BeginNewPerson(ctx, email, by); err != nil {
+			return res, err
+		}
+		return p.runNewPerson(ctx, email, by)
+	case DecisionAllSource:
+		return p.resolveSource(ctx, by, email, req.Confirm)
+	}
+	return res, fmt.Errorf("%w: the decision is same-person, new-person or same-person-all-of-source", ErrBadInput)
+}
+
+// resolveSource is "the provider changed every account ID": the same-person decision for every held address whose refused account has
+// the same source as this one. The admin types the source to confirm.
+func (p *People) resolveSource(ctx context.Context, by, email, confirm string) (ResolveResult, error) {
+	res := ResolveResult{Decision: DecisionAllSource}
+	held, err := p.Keys.HeldOwners(ctx)
+	if err != nil {
+		return res, err
+	}
+	i := slices.IndexFunc(held, func(o Owner) bool { return o.Email == email })
+	if i < 0 {
+		return res, ErrNotHeld
+	}
+	source := held[i].Held.Source
+	if confirm != source {
+		return res, fmt.Errorf("%w: To decide for every held address of this source, type the source exactly: %s", ErrBadInput, source)
+	}
+	var errs []error
+	for _, o := range held {
+		if o.Held.Source != source {
+			continue
+		}
+		switch _, err := p.Keys.ResolveSame(ctx, o.Email, by); {
+		case err == nil:
+			res.Count++
+		case errors.Is(err, ErrNotHeld), errors.Is(err, ErrResolving):
+			// decided meanwhile, or a "new person" decision is running on it: not this decision's
+		default:
+			errs = append(errs, err)
+		}
+	}
+	res.Done = len(errs) == 0
+	return res, errors.Join(errs...)
+}
+
+// runNewPerson runs the steps of "a new person" in order, each safe to repeat; the repair calls it again for a decision that did not
+// finish. The address stays held until step 1 has completed.
+func (p *People) runNewPerson(ctx context.Context, email, by string) (ResolveResult, error) {
+	res := ResolveResult{Decision: DecisionNew}
+	// 1. Offboard the former person with the steps of SCIM's offboarding, except the gateway block: the address is held, so the gateway
+	// refuses it all the time. Then clear the record's offboarded flag, so that the new person can make keys.
+	rec := p.SCIM.offboard(ctx, email, triggerNewPerson, false)
+	if !rec.CompleteSuccess {
+		res.Step = "offboarding of the former person"
+		return res, nil
+	}
+	if err := p.Keys.Reactivate(ctx, email); err != nil {
+		slog.Error("decision: the offboarded flag was not cleared", "email", email, "err", err)
+		res.Step = "clearing the offboarded flag"
+		return res, nil
+	}
+	// 2. End the capture windows that name the address.
+	if p.Windows != nil {
+		if _, err := p.Windows.EndNaming(ctx, email, by, "the address was given to a new person"); err != nil {
+			slog.Error("decision: capture windows were not ended", "email", email, "err", err)
+			res.Step = "ending the capture windows"
+			return res, nil
+		}
+	}
+	// 3 and 4. A new person ID, the refused account as the only identity, and the end of the hold.
+	_, person, err := p.Keys.FinishNewPerson(ctx, email)
+	switch {
+	case errors.Is(err, ErrNotHeld): // finished by another run
+		res.Done = true
+		return res, nil
+	case err != nil:
+		slog.Error("decision: the new person was not written", "email", email, "err", err)
+		res.Step = "writing the new person"
+		return res, nil
+	}
+	res.Person, res.Done = person, true
+	return res, nil
+}
+
+// Resume runs again the "new person" decisions that did not finish (marked resolving more than ten minutes ago). The hourly repair
+// calls it.
+func (p *People) Resume(ctx context.Context) error {
+	stale, err := p.Keys.StaleResolving(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, o := range stale {
+		by := o.Resolving.By
+		if err := p.Keys.BeginNewPerson(ctx, o.Email, by); err != nil { // takes the decision over (the mark is old)
+			errs = append(errs, err)
+			continue
+		}
+		if res, err := p.runNewPerson(ctx, o.Email, by); err != nil {
+			errs = append(errs, err)
+		} else if !res.Done {
+			slog.Warn("held address: the decision is not finished; the next repair tries again", "email", o.Email, "step", res.Step)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (c *Catalog) registerPeople(mux *http.ServeMux, auth *Auth, read func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc,
+	allow func(string, func(http.ResponseWriter, *http.Request, Session), ...string) http.HandlerFunc) {
+	p := c.People
+	if p == nil {
+		return
+	}
+	mux.HandleFunc("GET /api/people/held", read(func(w http.ResponseWriter, r *http.Request, s Session) {
+		if s.Role != RoleAdmin {
+			writeErr(w, http.StatusForbidden, "only admins can see held addresses")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		held, err := p.Held(r.Context())
+		if err != nil {
+			keyErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"held": held})
+	}))
+	mux.HandleFunc("POST /api/people/{email}/resolve", allow("only admins can decide on a held address", func(w http.ResponseWriter, r *http.Request, s Session) {
+		w.Header().Set("Cache-Control", "no-store")
+		if _, ok := c.needFresh(w, s, auth); !ok { // the same step-up as capture
+			return
+		}
+		var in ResolveRequest
+		if err := readJSON(r, &in); err != nil {
+			writeErr(w, http.StatusBadRequest, `Send {"decision": "same-person" | "new-person" | "same-person-all-of-source", "rulesChecked": true, "confirm": "<source>"}.`)
+			return
+		}
+		res, err := p.Resolve(r.Context(), s.Email, r.PathValue("email"), in)
+		switch {
+		case errors.Is(err, ErrNotHeld):
+			writeErr(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, ErrResolving):
+			writeErr(w, http.StatusConflict, err.Error())
+		case err != nil:
+			keyErr(w, err)
+		case !res.Done: // a step failed: the address stays held and the repair finishes the decision
+			writeJSON(w, http.StatusAccepted, res)
+		default:
+			writeJSON(w, http.StatusOK, res)
+		}
+	}, RoleAdmin))
+}

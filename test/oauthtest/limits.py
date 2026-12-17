@@ -196,11 +196,12 @@ if MODE == "buckets":
     H = "203.0.113.82"
     spellings = [AUTH, AUTH.upper(), AUTH.capitalize(), AUTH + ":443", AUTH.upper() + ":443"]
     n = LIM["token"] + 8
-    codes = burst(lambda i: send(H, "token", extra={"Host": spellings[i % len(spellings)]}), n)
+    # the last four requests, over the limit, carry a user name before the host: they must be limited too (the old rule put them in the mcp bucket)
+    host_of = lambda i: ("someone@" + AUTH) if i >= LIM["token"] + 4 else spellings[i % len(spellings)]
+    codes = burst(lambda i: send(H, "token", extra={"Host": host_of(i)}), n)
     check(f"19 {len(spellings)} spellings of the sign-in host (letter case, port) are in one token bucket: {n} requests, {allowed(codes)} passed (limit {LIM['token']})",
-          allowed(codes) == LIM["token"] and codes[LIM["token"]:] == [429] * 8 and set(codes[:LIM["token"]]) <= OPEN, codes)
-    st = send(H, "token", extra={"Host": "someone@" + AUTH})
-    check("19 a Host with user information before the name is in the same bucket: 429 once the bucket is used up (not in the mcp bucket)", st == 429, st)
+          allowed(codes) == LIM["token"] and set(codes[:LIM["token"]]) <= OPEN, codes)
+    check("19 ... and every request over the limit is limited, also the ones with a user name before the host (not in the mcp bucket)", codes[LIM["token"]:] == [429] * 8, codes)
 
     # two Gateway pods count together
     D = "203.0.113.52"

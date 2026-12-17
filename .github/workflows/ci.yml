@@ -107,8 +107,9 @@ jobs:
           python3 test/attack/results_test.py
           python3 test/attack/registry_test.py
           python3 test/attack/registry_validator_test.py
-      - name: The attack results join checks the registry, joins the JSONL records, counts N and writes attack-results.json
+      - name: The attack Go runner, results join and count read the registry, JSONL records and write attack-results.json
         run: |
+          hack/attack-go_test.sh
           python3 -I hack/attack-report_test.py
           python3 -I hack/attack-count_test.py
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests

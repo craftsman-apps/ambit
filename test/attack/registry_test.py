@@ -131,8 +131,8 @@ for c in cs:
     if c.get("after") is not None and (not isinstance(c["after"], str) or not c["after"]):
         err(f"case {cid} has an invalid after value {c['after']!r}")
 
-if len(cs) != 53:
-    err(f"cases: {len(cs)}, want 53 (27 AP6 and 26 AP7)")
+if len(cs) != 54:
+    err(f"cases: {len(cs)}, want 54 (27 AP6 and 27 AP7)")
 if {c.get("package") for c in cs} != {"AP6", "AP7"}:
     err("cases.json has a case outside packages AP6 and AP7")
 
@@ -160,4 +160,4 @@ else:
 if errs:
     print("\n".join("FAIL " + e for e in errs))
     sys.exit(1)
-print(f"PASS registry_test: {len(cs)} cases (27 AP6, 26 AP7); agentic 10 (2 out of scope), mcp 10, llm 10 (5 out of scope), atlas 47 (17 out of scope); {len(advisories)} published advisories")
+print(f"PASS registry_test: {len(cs)} cases (27 AP6, 27 AP7); agentic 10 (2 out of scope), mcp 10, llm 10 (5 out of scope), atlas 47 (17 out of scope); {len(advisories)} published advisories")

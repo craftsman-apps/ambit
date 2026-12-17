@@ -77,9 +77,50 @@ def check_inconsistent_file():
         assert r.returncode == 1 and "does not match its items" in r.stderr, (r.returncode, r.stderr)
 
 
+def check_incomplete():
+    doc = make_file(["tested"] * 8 + ["out_of_scope"] * 2, ["tested"] * 10, ["tested"] * 5 + ["out_of_scope"] * 5)
+    doc["items"] = [i for i in doc["items"] if not (i["list"] == "owasp-agentic" and i["id"] == "I9")]
+    doc["summary"]["owasp-agentic"] = {"tested": 8, "out_of_scope": 1, "failed": 0, "not_run": 0, "total": 9}
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "attack-results.json")
+        json.dump(doc, open(p, "w"))
+        r = subprocess.run([sys.executable, "-I", SCRIPT, "--results", p], capture_output=True, text=True)
+        assert r.returncode == 1 and "want 10" in r.stderr, (r.returncode, r.stderr)
+    empty = {"schema": "ambit.attack-results/v1", "items": [], "summary": {
+        n: {"tested": 0, "out_of_scope": 0, "failed": 0, "not_run": 0, "total": 0} for n, _ in
+        (("owasp-agentic", "a"), ("owasp-mcp", "m"), ("owasp-llm", "l"))}}
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "attack-results.json")
+        json.dump(empty, open(p, "w"))
+        r = subprocess.run([sys.executable, "-I", SCRIPT, "--results", p], capture_output=True, text=True)
+        assert r.returncode == 1 and "want 10" in r.stderr, (r.returncode, r.stderr)
+
+
+def check_duplicate_id():
+    doc = make_file(["tested"] * 8 + ["out_of_scope"] * 2, ["tested"] * 10, ["tested"] * 5 + ["out_of_scope"] * 5)
+    next(i for i in doc["items"] if i["list"] == "owasp-mcp")["id"] = "I1"
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "attack-results.json")
+        json.dump(doc, open(p, "w"))
+        r = subprocess.run([sys.executable, "-I", SCRIPT, "--results", p], capture_output=True, text=True)
+        assert r.returncode == 1 and "twice" in r.stderr, (r.returncode, r.stderr)
+
+
+def check_one_not_run():
+    statuses = ["tested"] * 9 + ["not_run"]
+    doc = make_file(["tested"] * 8 + ["out_of_scope"] * 2, statuses, ["tested"] * 5 + ["out_of_scope"] * 5)
+    got = run(doc)
+    assert got["owasp-mcp"]["tested"] == 9 and got["owasp-mcp"]["not_run"] == 1 and got["owasp-mcp"]["total"] == 10, got
+    assert got["owasp-mcp"]["shown"] is False, got
+    assert got["owasp-agentic"]["shown"] is True and got["owasp-llm"]["shown"] is True, got
+
+
 if __name__ == "__main__":
     check_all_pass()
     check_one_fail()
     check_one_out_of_scope()
+    check_incomplete()
+    check_duplicate_id()
+    check_one_not_run()
     check_inconsistent_file()
     print("PASS attack-count_test")

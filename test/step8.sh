@@ -10,6 +10,7 @@ G=ambitproject.dev
 LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 GEMMA=google/gemma-4-31b-it:free
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
+ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 # outcome TOKEN: "blocked" when the gateway refused on budget, otherwise "passed:<status>".
 outcome() {
   local code; code=$(command curl -s -D "$W/h" -o "$W/llm" -w '%{http_code}' --max-time 120 -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
@@ -53,10 +54,13 @@ day=$(( $(date -u +%s) / 86400 * 86400 ))
 # wait_used N: user01's request counter reaches N (an answer is counted a moment after it arrives)
 wait_used() { local v; for _ in $(seq 1 30); do v=$(kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "ambit-llm_group_eng_user_user01@example.com_$day" 2>/dev/null | tr -d '\r'); [[ "$v" == "$1" ]] && return 0; sleep 1; done; fail "$2: user01's count $v, want $1"; }
 
-at_case AT-LIMIT-01
+at_case_where 1 AT-LIMIT-01
 # 1 · A3: user01's third request of the day is refused by the gateway; user09 (not in eng) is not counted
-r1=$(outcome "$A"); wait_used 1 "1 first answer"; r2=$(outcome "$A"); wait_used 2 "1 second answer"; r3=$(outcome "$A")
+r1=$(outcome "$A"); wait_used 1 "1 first answer"; r2=$(outcome "$A"); wait_used 2 "1 second answer"
+since_lim1=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1; r3=$(outcome "$A")
 [[ "$r1" == passed* && "$r2" == passed* && "$r3" == blocked ]] || fail "1 user01: $r1, $r2, $r3 (want passed, passed, blocked)"
+qlim1="SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since_lim1' AND LogAttributes['ambit.limit'] = 'user:requests:day' AND LogAttributes['ambit.limit_group'] = 'eng' AND LogAttributes['jwt.email'] = 'user01@example.com' AND (LogAttributes['http.status'] = '429' OR LogAttributes['http.response.status_code'] = '429')"
+wait_for 120 '[[ $(ch "$qlim1") == 1 ]]' || fail "1 the daily request refusal is not recorded exactly once with limit user:requests:day and group eng: $(ch "$qlim1")"
 # The refusal says why in the API's error format, has Retry-After, and no x-ratelimit-* numbers (they are the
 # ratelimit service's numbers, not the Budget's).
 grep -qi '^retry-after: [0-9]' "$W/h" && grep -qi '^content-type: application/json' "$W/h" && ! grep -qi '^x-ratelimit-' "$W/h" ||
@@ -182,12 +186,15 @@ set_price() { # set_price IN OUT: the mock model's price, and wait for the cost 
   kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p "{\"spec\":{\"price\":{\"inputPerMillionTokens\":\"$1\",\"outputPerMillionTokens\":\"$2\"}}}" >/dev/null
 }
 # 6 · group cap $0.00005 (5 units): totals 3, then 6; the third request is refused
+at_case_where 6 AT-LIMIT-01
 set_ml '{ group: ml-research, groupDollarsPerDay: "0.00005" }' 'spend_group_ml-research: unit=DAY requests_per_unit=5,'
 c1=$(ask "$M" mock/echo); wait_spent 3 "6 first answer"
 c2=$(ask "$M" mock/echo); wait_spent 6 "6 second answer"
-c3=$(ask "$M" mock/echo)
+since_lim6=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1; c3=$(ask "$M" mock/echo)
 [[ "$c1" == 200 && "$c2" == 200 && "$c3" == 429 ]] || fail "6 dollar cap: $c1 $c2 $c3 (want 200 200 429)"
-pass "6 group cap \$0.00005: two answers (3 units each, total 6) pass, the third is refused with 429"
+qlim6="SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since_lim6' AND LogAttributes['ambit.limit'] = 'group:dollars:day' AND LogAttributes['ambit.limit_group'] = 'ml-research' AND LogAttributes['jwt.email'] = 'user09@example.com' AND (LogAttributes['http.status'] = '429' OR LogAttributes['http.response.status_code'] = '429')"
+wait_for 120 '[[ $(ch "$qlim6") == 1 ]]' || fail "6 the dollar refusal is not recorded exactly once with limit group:dollars:day and group ml-research: $(ch "$qlim6")"
+pass "6 group cap \$0.00005: two answers (3 units each, total 6) pass, the third is refused with 429 and recorded with limit group:dollars:day, group ml-research"
 
 # 7 · exactly at the cap still passes: cap 6 units, after two answers the total is 6 (not above)
 set_ml '{ group: ml-research, groupDollarsPerDay: "0.00006" }' 'spend_group_ml-research: unit=DAY requests_per_unit=6,'
@@ -346,21 +353,25 @@ metadata: { name: ml }
 spec: { group: ml-research, $1 }
 YAML
 }
+at_case_where 20 AT-LIMIT-01
 kubectl -n "$NS" delete "budgets.$G" eng ml --ignore-not-found >/dev/null; flush
 budget_ml "userRequestsPerMinute: 3"
 wait_rl "$NS" "ambit-llm.rpm_group_ml-research.rpm_user: unit=MINUTE requests_per_unit=3,"
 M=$(token user09); A=$(token user01)
 # a) sequential: 3 pass, the next 3 are refused, all 6 counted; Retry-After is the rest of the minute
+since_rpm=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
 new_minute; m=$(minute); codes=""
 for i in 1 2 3 4 5 6; do codes+="$(ask_m "$M" mock/echo "a$i") "; done
 ra=$(retry_after a4); used=$(rpm_used ml-research user09@example.com "$m"); left=$(( m + 60 - $(date -u +%s) + 1 ))
 [[ "$codes" == "200 200 200 429 429 429 " && "$used" == 6 ]] || fail "20a per minute 3: $codes counter $used (want 3 x 200, 3 x 429, 6)"
 grep -q '"code":"budget_exceeded"' "$W/m-a4" && grep -q 'per minute' "$W/m-a4" || fail "20a refusal body: $(cat "$W/m-a4")"
 (( ra >= 1 && ra <= 60 && ra <= left + 3 )) || fail "20a Retry-After $ra, want 1..60 and at most the $left s left in the minute"
+qlim20="SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since_rpm' AND LogAttributes['ambit.limit'] = 'user:requests:minute' AND LogAttributes['ambit.limit_group'] = 'ml-research' AND LogAttributes['jwt.email'] = 'user09@example.com' AND (LogAttributes['http.status'] = '429' OR LogAttributes['http.response.status_code'] = '429')"
+wait_for 120 '[[ $(ch "$qlim20") == 3 ]]' || fail "20a the three minute refusals are not recorded exactly once each with limit user:requests:minute and group ml-research: $(ch "$qlim20")"
 # b) /v1/models and a person outside the group do not count
 command curl -s -o /dev/null -H "Authorization: Bearer $M" "$MOCK_LLM/models"; ask_m "$A" mock/unpriced b >/dev/null
 [[ $(rpm_used ml-research user09@example.com "$m") == 6 ]] || fail "20b /v1/models or another group changed user09's minute counter"
-pass "20a-b per minute 3: $codes(counter 6, refusals counted), Retry-After ${ra} s; /v1/models and user01 not counted"
+echo "PASS 20a-b per minute 3: $codes(counter 6, refusals counted), Retry-After ${ra} s; /v1/models and user01 not counted"
 # c) the next minute starts empty
 new_minute; [[ $(ask_m "$M" mock/echo c) == 200 ]] || fail "20c the next minute was refused: $(cat "$W/m-c")"
 # d) a burst: 6 requests sent at once get exactly 3 answers and 3 refusals (counted when they arrive)
@@ -369,7 +380,7 @@ pids=(); for i in 1 2 3 4 5 6; do ( echo "$(ask_m "$M" mock/echo "d$i")" > "$W/d
 codes=$(cat "$W"/d?.code | sort | uniq -c | tr -s ' ' | tr '\n' ' ')
 [[ $(cat "$W"/d?.code | grep -c '^200$') == 3 && $(cat "$W"/d?.code | grep -c '^429$') == 3 && $(rpm_used ml-research user09@example.com "$m") == 6 ]] ||
   fail "20d burst of 6: $codes counter $(rpm_used ml-research user09@example.com "$m") (want 3 x 200, 3 x 429, 6)"
-pass "20c-d the next minute starts empty; a burst of 6 sent at once: $codes"
+echo "PASS 20c-d the next minute starts empty; a burst of 6 sent at once: $codes"
 # e) a group limit is shared: eng gets 4 a minute, user01 and keytest together
 kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: $G/v1alpha1
@@ -384,7 +395,7 @@ new_minute; codes=""
 for t in "$A" "$K" "$A" "$K" "$A" "$K"; do codes+="$(ask_m "$t" mock/unpriced e) "; done
 [[ "$codes" == "200 200 200 200 429 429 " ]] || fail "20e group per minute 4, two people: $codes"
 kubectl -n "$NS" delete "budgets.$G" eng --ignore-not-found >/dev/null
-pass "20e the group's 4 a minute are shared by two people: $codes"
+echo "PASS 20e the group's 4 a minute are shared by two people: $codes"
 # f) a daily and a minute limit both used up: the minute limit is checked first (when the request arrives), so its
 #    refusal says the rest of the minute; in the next minute the daily limit refuses with the time to midnight UTC
 budget_ml "userRequestsPerDay: 1, userRequestsPerMinute: 1"
@@ -395,7 +406,7 @@ new_minute; M=$(token user09); f1=$(ask_m "$M" mock/echo f1); sleep 3; f2=$(ask_
 new_minute; f3=$(ask_m "$M" mock/echo f3); rb=$(retry_after f3)
 [[ "$f1/$f2/$f3" == "200/429/429" ]] && (( ra <= 60 && rb > 60 )) ||
   fail "20f day and minute both used up: $f1/$f2/$f3, Retry-After $ra then $rb (want 200/429/429, at most 60, then over 60)"
-pass "20f day and minute limits both used up: Retry-After $ra s (the minute), then $rb s in the next minute (the day)"
+echo "PASS 20f day and minute limits both used up: Retry-After $ra s (the minute), then $rb s in the next minute (the day)"
 # g) the counters are in Valkey without persistence: a restart forgets this minute's count (docs/budgets.md)
 flush; budget_ml "userRequestsPerMinute: 1"
 wait_rl "$NS" "ambit-llm.rpm_group_ml-research.rpm_user: unit=MINUTE requests_per_unit=1,"
@@ -404,7 +415,6 @@ kubectl -n "$NS" rollout restart deploy/ambit-valkey >/dev/null; kubectl -n "$NS
 g3=""; for _ in $(seq 1 20); do g3=$(ask_m "$M" mock/echo g3); [[ "$g3" == 200 ]] && break; sleep 2; done
 [[ "$g1/$g2/$g3" == "200/429/200" ]] || fail "20g Valkey restart: $g1/$g2/$g3 (want 200/429/200)"
 kubectl -n "$NS" delete "budgets.$G" ml --ignore-not-found >/dev/null
-at_case_where 20 AT-LIMIT-01
 pass "20g a Valkey restart forgets the minute's count: $g1, $g2, then $g3 after the restart"
 
 done_step 8

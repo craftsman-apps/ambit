@@ -281,6 +281,26 @@ def expect_error(name, mutate, want):
         f.close()
 
 
+def check_helper_failure():
+    f = Fixture()
+    try:
+        for i, (cid, kind) in enumerate((("AT-HELP-FAIL", "new"), ("AT-HELP-PASS", "new"))):
+            f.cases["cases"].append({"id": cid, "title": cid, "lists": [], "atlas": [], "kind": kind,
+                                     "where": [f"test/stepa.sh#1{'bc'[i]}"], "package": "AP7", "advisories": [], "after": None})
+        f.stepa += ('at_case_where 1b AT-HELP-FAIL\nhfail() { fail "no MCP session: helper failed"; }\nhfail\n'
+                    'at_case_where 1c AT-HELP-PASS\npass "1c after the helper"\n')
+        f.add_passing_records()
+        f.records.append({"id": "AT-HELP-FAIL", "where": "test/stepa.sh#1b", "result": "fail", "job": "e2e-a"})
+        f.records.append({"id": "AT-HELP-PASS", "where": "test/stepa.sh#1c", "result": "pass", "job": "e2e-a"})
+        r, doc = f.run()
+        assert r.returncode == 0, r.stderr
+        assert case(doc, "AT-HELP-FAIL")["result"] == "fail", case(doc, "AT-HELP-FAIL")
+        assert case(doc, "AT-HELP-PASS")["result"] == "pass", case(doc, "AT-HELP-PASS")
+        print("ok   at_case_where helper-failure and success records join at their explicit check")
+    finally:
+        f.close()
+
+
 def check_registry_errors():
     def item_no_cases_or_reason(f):
         f.lists["lists"]["owasp-agentic"]["items"].append(
@@ -293,6 +313,14 @@ def check_registry_errors():
     def case_no_check(f):
         f.cases["cases"].append({"id": "AT-ORPHAN", "title": "Orphan", "lists": [], "atlas": [], "kind": "new",
                                  "where": ["test/stepa.sh#9"], "package": "AP7", "advisories": [], "after": None})
+
+    def wrong_suffix(f):
+        f.cases["cases"][0]["where"] = ["test/stepa.sh#7"]
+
+    def quoted_mention_only(f):
+        f.stepa += 'echo "AT-MENTION"\n'
+        f.cases["cases"].append({"id": "AT-MENTION", "title": "Mention only", "lists": [], "atlas": [], "kind": "new",
+                                 "where": ["test/stepa.sh#8"], "package": "AP7", "advisories": [], "after": None})
 
     def unknown_list_item(f):
         f.cases["cases"][0]["lists"].append("Z99")
@@ -325,6 +353,8 @@ def check_registry_errors():
         ("item with neither cases nor a reason", item_no_cases_or_reason, "has neither cases nor a reason"),
         ("out-of-scope item with cases", out_of_scope_item_with_cases, "out-of-scope item"),
         ("case ID with no check in any test file", case_no_check, "has no check in any test file"),
+        ("case where the correct file tags it at another check", wrong_suffix, "has no check in any test file"),
+        ("case that is only mentioned in a quoted string", quoted_mention_only, "has no check in any test file"),
         ("case with an unknown list item", unknown_list_item, "does not exist"),
         ("case with an unknown ATLAS technique", unknown_atlas_item, "does not exist"),
         ("published advisory without a case", advisory_without_case_clean, "published advisory GHSA-dddd-eeee-ffff has no case"),
@@ -342,6 +372,7 @@ def main():
     print("ok   a failing check makes the case and its item fail and lowers N")
     check_missing_record()
     print("ok   a missing record gives not_run with the missing check in reason")
+    check_helper_failure()
     check_registry_errors()
     print("PASS attack-report_test")
 

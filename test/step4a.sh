@@ -107,20 +107,20 @@ at_case AT-GHSA-26p7-8458-rq2q
 probe() {
   kubectl -n "$NS" delete pod "$1" --ignore-not-found >/dev/null
   kubectl -n "$NS" run "$1" --restart=Never --image="$CURL_IMAGE" ${2:+--labels="$2"} --command -- \
-    curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    curl -s -o /dev/null -w 'R:%{http_code} %{exitcode}' --max-time 5 -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "http://mcp-time-proxy.$NS.svc:8080/mcp" >/dev/null
   # A blocked request times out, curl exits non-zero and the pod ends Failed: wait for either phase.
   for _ in $(seq 1 120); do
     [[ $(kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.phase}' 2>/dev/null) =~ ^(Succeeded|Failed)$ ]] && break; sleep 1
   done
-  kubectl -n "$NS" logs "$1" 2>/dev/null | head -c 3
+  kubectl -n "$NS" logs "$1" 2>/dev/null | tail -1
   kubectl -n "$NS" delete pod "$1" --wait=false >/dev/null
 }
 allowed=$(probe mcp-probe-gw gateway.networking.k8s.io/gateway-name=ambit)
 blocked=$(probe mcp-probe)
-[[ "$allowed" =~ ^[1-5][0-9][0-9]$ ]] || fail "10 control probe with the gateway label got no HTTP answer ($allowed)"
-[[ "$blocked" == 000 ]] || fail "10 direct request to the ToolHive proxy was not blocked (HTTP $blocked)"
-pass "10 direct request from a non-gateway pod blocked (timeout); same request with the gateway label answered (HTTP $allowed)"
+[[ "$allowed" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "10 control probe with the gateway label got no HTTP answer ($allowed)"
+[[ "$blocked" == "R:000 28" ]] || fail "10 direct request to the ToolHive proxy did not time out (want R:000 28, got $blocked)"
+pass "10 direct request from a non-gateway pod blocked (timeout, $blocked); same request with the gateway label answered ($allowed)"
 
 at_case AT-SUPPLY-01
 # 11 · digest pinning is enforced by the API server, and deleting a Server removes its pods and tools
@@ -131,6 +131,8 @@ metadata: { name: tagged }
 spec: { image: "ghcr.io/stacklok/dockyard/uvx/mcp-server-time:2026.8.18" }
 YAML
 then fail "11 a Server with a tag instead of a digest was accepted"; fi
+grep -q 'spec.image' "$W/err" && grep -q 'Invalid value: "ghcr.io/stacklok/dockyard/uvx/mcp-server-time:2026.8.18"' "$W/err" && grep -q '@sha256' "$W/err" ||
+  fail "11 the Server with a tag was refused, but not by the digest schema pattern: $(cat "$W/err")"
 # While a Server is deleted and created again, the other servers' users must keep working (risk 16: a Service
 # backendRef made agentgateway drop the whole shared backend, HTTP 500 for every user). user01 may use only time.
 # A server joins the list only once it answers, so a booting one must not slow them either (it took ~10 s per

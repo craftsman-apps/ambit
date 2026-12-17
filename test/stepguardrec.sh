@@ -76,6 +76,7 @@ for _ in $(seq 1 30); do [[ $(api GET "$ae&outcome=refused") == 200 && $(field '
 [[ $(api GET "$ae&outcome=failed") == 200 && $(field 'd.get("total") or 0') == 0 ]] || fail "1 guard refusals count as failed: $(head -c 500 "$W/api")"
 pass "1 two refused echo calls: the guard's reason and the person are in the record, the Audit API counts them as refused and not failed"
 
+at_case_where 2 AT-INJ-03
 # 2 · masking: one record for the call, with the call ID, the person and the count, and no personal data
 out=$(raw_call crm_get_customer '{"id":"42"}')
 [[ "$out" == *"<NATIONAL_ID>"* && "$out" != *minsu.kim@example.com* ]] || fail "2 the result was not masked: $out"

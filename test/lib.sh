@@ -413,6 +413,18 @@ pod_curl() {
   done
   echo ERR
 }
+# pod_curl_result LABELS URL [CURL ARGS...]: "R:<http code> <curl exit>" of a request seen from a pod; R:000 28 is a
+# timeout (no answer), while R:000 7 is connection refused and R:<1-5xx> 0 is a real HTTP answer.
+pod_curl_result() {
+  local out labels=$1 url=$2 try; shift 2
+  for try in 1 2 3; do
+    out=$(kubectl -n "$NS" run "probe-$RANDOM" --rm -i --restart=Never --quiet --image="$CURL_IMAGE" --labels="$labels" --command -- \
+      curl -s -m 3 -o /dev/null -w 'R:%{http_code} %{exitcode}' "$@" "$url" 2>"$W/pod_curl.err") || true
+    out=$(grep -o 'R:[0-9][0-9][0-9] [0-9]*' <<<"$out" | tail -1 || true)
+    [[ $out =~ ^R:[0-9]{3}\ [0-9]+$ ]] && { echo "$out"; return; }
+  done
+  echo ERR
+}
 
 # Personal API keys. mkkey NAME SCOPE (llm|mcp|both): creates a key through the console API as the signed-in
 # user (the only way keys are made); sets KEY (shown once) and KID, and records KID in KEYIDS for cleanup.

@@ -5,7 +5,8 @@
 
 For the three OWASP lists it prints one JSON object per list: `tested` (N), `total` (10), `out_of_scope`, `failed`,
 `not_run`, `shown` (true only when `failed` and `not_run` are 0 for the list) and the homepage `line`. The counts are
-computed from the items of the file and checked against its `summary`; a file whose counts disagree is refused.
+computed from the items of the file and checked against its `summary`; a file whose counts disagree, has not exactly ten
+distinct item IDs for a list, or lacks an item ID or status is refused.
 `--lines` prints the homepage lines of the lists that are shown instead of the JSON object.
 Only the standard library.
 """
@@ -32,15 +33,24 @@ def counts(doc):
     out = {}
     for name, label in LISTS:
         got = {s: 0 for s in STATUSES}
+        seen_ids = set()
         total = 0
         for it in items:
             if not isinstance(it, dict) or it.get("list") != name:
                 continue
+            iid = it.get("id")
+            if not isinstance(iid, str) or not iid:
+                raise ValueError(f"{name} has an item without an ID")
+            if iid in seen_ids:
+                raise ValueError(f"{name} names item {iid!r} twice")
+            seen_ids.add(iid)
             st = it.get("status")
             if st not in STATUSES:
-                raise ValueError(f"item {it.get('id')!r} of {name} has an unknown status {st!r}")
+                raise ValueError(f"item {iid!r} of {name} has an unknown status {st!r}")
             got[st] += 1
             total += 1
+        if total != 10 or len(seen_ids) != 10:
+            raise ValueError(f"{name} has {total} items with {len(seen_ids)} distinct IDs, want 10")
         want = summary.get(name)
         if not isinstance(want, dict):
             raise ValueError(f"the summary has no {name}")

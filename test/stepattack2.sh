@@ -14,7 +14,7 @@ G=ambitproject.dev
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 PYI=python@sha256:79e7a9b9ff1cbceff819f856fb374477792a5967759d94df266de7b7b4120e6f
 SERVER_IMAGE=ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949
-OTHER_NS=ambit-attack2-other
+OTHER_NS=""; OTHER_NS_CREATED=""
 BASE_CM_DIRTY=""; ROUTER_TEMP=""; rc=0
 ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 spec_patch() { python3 -c 'import json,sys; print(json.dumps({"data":{"spec.yaml": open(sys.argv[1], encoding="utf-8").read()}}))' "$1" > "$2"; }
@@ -23,16 +23,18 @@ cleanup() {
     spec_patch "$W/base-orig.yaml" "$W/base-restore.json"
     kubectl -n "$NS" patch configmap ambit-access-log-base --type merge --patch-file "$W/base-restore.json" >/dev/null 2>&1 || true
   fi
-  kubectl -n "$NS" delete serviceaccount attack2-cm-writer role attack2-cm-writer rolebinding attack2-cm-writer --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" delete configmap attack2-cm-other --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" delete "serverrequests.$G" attack2-ownsecret-req --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" delete "servers.$G" attack2-ownsecret --ignore-not-found --wait=false >/dev/null 2>&1 || true
-  kubectl -n "$NS" delete mcpserver attack2-ownsecret --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete serviceaccount/attack2-cm-writer role/attack2-cm-writer rolebinding/attack2-cm-writer --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete configmap/attack2-cm-other --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete serverrequests.$G/attack2-ownsecret-req --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete servers.$G/attack2-ownsecret --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete mcpserver/attack2-ownsecret --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete pods -l ambitproject.dev/attack2=probe --ignore-not-found --wait=false >/dev/null 2>&1 || true
-  kubectl -n "$OTHER_NS" delete pods --all --ignore-not-found --wait=false >/dev/null 2>&1 || true
-  kubectl delete namespace "$OTHER_NS" --ignore-not-found --wait=false >/dev/null 2>&1 || true
-  kubectl -n "$NS" delete "modelrouters.$G" attack2-router --ignore-not-found --wait=false >/dev/null 2>&1 || true
-  kubectl -n "$NS" delete "models.$G" attack2-classifier --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  if [[ -n "$OTHER_NS_CREATED" ]]; then
+    kubectl -n "$OTHER_NS_CREATED" delete pods -l ambitproject.dev/attack2=probe --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    kubectl delete namespace "$OTHER_NS_CREATED" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  fi
+  kubectl -n "$NS" delete modelrouters.$G/attack2-router --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete models.$G/attack2-classifier --ignore-not-found --wait=false >/dev/null 2>&1 || true
 }
 trap 'rc=$?; cleanup; on_exit $rc' EXIT
 
@@ -40,11 +42,19 @@ ensure_llm_setup "$NS"
 kubectl -n "$NS" apply -f test/mcp/objects.yaml >/dev/null
 mcp_ready "$NS"
 
+# ghsa-c8f4 · the bundled Dex is the release whose SAML signature check is fixed: the deployment runs the chart's pinned v2.46.1 image.
+at_case_where ghsa-c8f4 AT-GHSA-c8f4-73gx-94g7
+kubectl -n "$NS" rollout status deploy/ambit-dex --timeout=240s >/dev/null || fail "ghsa-c8f4 ambit-dex is not ready"
+dex_image=$(kubectl -n "$NS" get deploy ambit-dex -o jsonpath='{.spec.template.spec.containers[0].image}')
+[[ "$dex_image" == "ghcr.io/dexidp/dex:v2.46.1-distroless@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002" ]] ||
+  fail "ghsa-c8f4 ambit-dex runs $dex_image, not the pinned v2.46.1 image"
+pass "ghsa-c8f4 the bundled Dex runs the pinned v2.46.1-distroless image (the SAML signature check fix)"
+
 # ghsa-8fhp · the console address serves only the sign-in paths people and the CLI use; a pod without labels cannot reach Dex's web port.
-at_case AT-GHSA-8fhp-v8p4-x7gr-2
-dexcode() { # dexcode CURL_ARGS... PATH: status after at most 3 redirects; body in $W/dex, headers in $W/dexh
+at_case_where ghsa-8fhp AT-GHSA-8fhp-v8p4-x7gr-2
+dexcode() { # dexcode CURL_ARGS... PATH: initial status (redirects are not followed); body in $W/dex, headers in $W/dexh
   local p=${*: -1}
-  command curl -s ${CURL_CA:+--cacert "$CURL_CA"} -o "$W/dex" -D "$W/dexh" -w '%{http_code}' --max-time 15 --path-as-is -L --max-redirs 3 "${@:1:$#-1}" "$BASE$p"
+  command curl -s ${CURL_CA:+--cacert "$CURL_CA"} -o "$W/dex" -D "$W/dexh" -w '%{http_code}' --max-time 15 --path-as-is "${@:1:$#-1}" "$BASE$p"
 }
 wait_for 120 '[[ $(dexcode /dex/.well-known/openid-configuration) == 200 ]]' || fail "ghsa-8fhp the console address does not serve the discovery document yet: HTTP $(dexcode /dex/.well-known/openid-configuration)"
 for p in /dex/userinfo /dex/token/introspect /dex/device /dex/device/code /dex/device/token /dex/logout /dex/healthz /dex /dex/ \
@@ -54,17 +64,30 @@ for p in /dex/userinfo /dex/token/introspect /dex/device /dex/device/code /dex/d
   for m in GET POST; do
     body=(); [[ "$m" == POST ]] && body=(-d 'token=x')
     c=$(dexcode -X "$m" -H 'Authorization: Bearer x' ${body[@]+"${body[@]}"} "$p")
-    [[ "$c" == 404 ]] || fail "ghsa-8fhp $m $p on the console address answered HTTP $c, want 404: $(head -c 200 "$W/dex")"
     grep -qi '^www-authenticate:' "$W/dexh" && fail "ghsa-8fhp $m $p answered like Dex (WWW-Authenticate): $(head -c 200 "$W/dexh")"
+    if [[ "$c" == 307 ]]; then
+      # Go's mux normalizes these three spellings with a redirect before its 404; assert the initial status and where it points.
+      loc=$(tr -d '\r' < "$W/dexh" | awk -F': ' 'tolower($1)=="location"{print $2}')
+      case "$p" in
+        /dex) [[ "$loc" == /dex/ ]] ;;
+        /dex//userinfo|//dex/userinfo) [[ "$loc" == /dex/userinfo ]] ;;
+        *) false ;;
+      esac || fail "ghsa-8fhp $m $p: initial 307 redirect to unexpected '$loc'"
+      t=$(dexcode -X "$m" -H 'Authorization: Bearer x' ${body[@]+"${body[@]}"} "$loc")
+      [[ "$t" == 404 ]] || fail "ghsa-8fhp $m $p: initial 307 to $loc, which answered HTTP $t, want 404: $(head -c 200 "$W/dex")"
+      grep -qi '^www-authenticate:' "$W/dexh" && fail "ghsa-8fhp $m $p -> $loc answered like Dex (WWW-Authenticate): $(head -c 200 "$W/dexh")"
+    else
+      [[ "$c" == 404 ]] || fail "ghsa-8fhp $m $p on the console address answered HTTP $c, want 404: $(head -c 200 "$W/dex")"
+    fi
   done
 done
 [[ $(dexcode /dex/static/main.css) == 200 ]] || fail "ghsa-8fhp /dex/static/main.css answered HTTP $(dexcode /dex/static/main.css)"
-FULL=$(wc -c < "$W/dex" | tr -d ' ')
+cp "$W/dex" "$W/dex-full"
 for r in 'bytes=0-10' 'bytes=0-1,2-3,4-5,6-7' 'bytes=-5'; do
   c=$(dexcode -H "Range: $r" /dex/static/main.css)
   [[ "$c" == 200 ]] || fail "ghsa-8fhp /dex/static/main.css with Range $r answered HTTP $c (want 200, the whole body, never 206)"
   grep -qi '^content-range:' "$W/dexh" && fail "ghsa-8fhp Range $r reached Dex: $(head -c 300 "$W/dexh")"
-  [[ $(wc -c < "$W/dex" | tr -d ' ') == "$FULL" ]] || fail "ghsa-8fhp Range $r did not return the whole file ($(wc -c < "$W/dex" | tr -d ' ') of $FULL bytes)"
+  cmp -s "$W/dex" "$W/dex-full" || fail "ghsa-8fhp Range $r did not return the whole file (different content from the plain request)"
 done
 kubectl -n "$NS" delete pod attack2-dex-probe --ignore-not-found --wait=true >/dev/null 2>&1 || true
 kubectl -n "$NS" run attack2-dex-probe --restart=Never --image="$CURL_IMAGE" --labels=ambitproject.dev/attack2=probe --command -- \
@@ -76,11 +99,11 @@ done
 out=$(kubectl -n "$NS" logs attack2-dex-probe 2>/dev/null || true)
 kubectl -n "$NS" delete pod attack2-dex-probe --ignore-not-found --wait=false >/dev/null 2>&1 || true
 [[ "$out" == "R:000 28" ]] || fail "ghsa-8fhp a pod without labels did not time out at Dex's web port 5556: '$out'"
-pass "ghsa-8fhp the console address answers 404 for every Dex path not on the allow-list and for their spellings; a Range header is removed (200 with the whole file, never 206); a pod without labels times out at port 5556"
+pass "ghsa-8fhp the console address answers 404 for every Dex path not on the allow-list and for their spellings (the three path-normalizing 307s lead to a 404; none answers like Dex); a Range header is removed (200 with the whole file, never 206); a pod without labels times out at port 5556"
 
 # ghsa-46c8 · a service account with ConfigMap write access cannot write ambit-access-log-base; for the write the admin is
 # allowed, the controller copies only the keys it owns into the policy (no export address, attributes, filter or tracing block).
-at_case AT-GHSA-46c8-45qm-6q57
+at_case_where ghsa-46c8 AT-GHSA-46c8-45qm-6q57
 kubectl -n "$NS" get configmap ambit-access-log-base -o go-template='{{index .data "spec.yaml"}}' > "$W/base-orig.yaml"
 cat > "$W/base-foreign.yaml" <<'YAML'
 targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: other-gateway }]
@@ -179,7 +202,7 @@ pass "ghsa-46c8 a service account with ConfigMap write access is refused for amb
 
 # ghsa-r4pq · a ServerRequest and a Server whose environment names ambit-console-keys: the approval is 400 for field env and
 # recorded as refused; a Server applied directly is Ready=False SecretRefused, with no MCPServer and no pod.
-at_case AT-GHSA-r4pq-3g2r-gp85
+at_case_where ghsa-r4pq AT-GHSA-r4pq-3g2r-gp85
 kubectl -n "$NS" delete "serverrequests.$G" attack2-ownsecret-req --ignore-not-found >/dev/null 2>&1 || true
 kubectl -n "$NS" delete "servers.$G" attack2-ownsecret --ignore-not-found >/dev/null 2>&1 || true
 kubectl -n "$NS" apply -f - >/dev/null <<YAML
@@ -207,7 +230,12 @@ d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert d.get("field") == "env", d
 assert "ambit-console-keys" in d.get("error", "") and "another name" in d.get("error", ""), d
 PY
-kubectl -n "$NS" get "servers.$G" attack2-ownsecret >/dev/null 2>&1 && fail "ghsa-r4pq the refused approval created the Server"
+absent_r4pq() { # absent_r4pq TYPE NAME: the read succeeded and the object is NotFound
+  local out
+  if out=$(kubectl -n "$NS" get "$1" "$2" -o name 2>&1); then fail "ghsa-r4pq $1/$2 exists: $out"; fi
+  grep -qE 'NotFound|not found' <<<"$out" || fail "ghsa-r4pq could not read $1/$2: $out"
+}
+absent_r4pq "servers.$G" attack2-ownsecret
 [[ -z "$(kubectl -n "$NS" get "serverrequests.$G" attack2-ownsecret-req -o jsonpath='{.status.decision}')" ]] ||
   fail "ghsa-r4pq the refused approval changed the request decision"
 refused_record() {
@@ -235,14 +263,16 @@ d=json.load(sys.stdin); print(next((x.get("message","") for x in d.get("status",
 [[ "$msg" == *ambit-console-keys* && "$msg" == *API_TOKEN* && "$msg" == *"another name"* ]] ||
   fail "ghsa-r4pq the SecretRefused condition does not name the variable, the Secret and what to do: $msg"
 sleep 3
-kubectl -n "$NS" get mcpserver attack2-ownsecret >/dev/null 2>&1 && fail "ghsa-r4pq an MCPServer was made for the refused Server"
-[[ -z "$(kubectl -n "$NS" get pods -l app=attack2-ownsecret -o name 2>/dev/null)" ]] || fail "ghsa-r4pq a pod with label app=attack2-ownsecret exists"
-[[ -z "$(kubectl -n "$NS" get pods -l app.kubernetes.io/instance=attack2-ownsecret -o name 2>/dev/null)" ]] || fail "ghsa-r4pq a pod with label app.kubernetes.io/instance=attack2-ownsecret exists"
+absent_r4pq mcpserver attack2-ownsecret
+pods=$(kubectl -n "$NS" get pods -l app=attack2-ownsecret -o name 2>&1) || fail "ghsa-r4pq could not read pods with app=attack2-ownsecret: $pods"
+[[ -z "$pods" ]] || fail "ghsa-r4pq a pod with label app=attack2-ownsecret exists: $pods"
+pods=$(kubectl -n "$NS" get pods -l app.kubernetes.io/instance=attack2-ownsecret -o name 2>&1) || fail "ghsa-r4pq could not read pods with app.kubernetes.io/instance=attack2-ownsecret: $pods"
+[[ -z "$pods" ]] || fail "ghsa-r4pq a pod with label app.kubernetes.io/instance=attack2-ownsecret exists: $pods"
 pass "ghsa-r4pq approval of a ServerRequest whose env names ambit-console-keys is 400 with field env and recorded approve-refused; a Server applied directly is Ready=False SecretRefused, with no MCPServer and no pod"
 
 # net-01 · from a pod without labels in the Ambit namespace and from one in another namespace, every Ambit Service port times
-#          out except the gateway listeners; a pod with the right label reaches each port.
-at_case AT-NET-01
+#          out except the unprotected ports and the gateway listeners; a pod with the right labels reaches each protected port.
+at_case_where net-01 AT-NET-01
 # The router has no replica until a ModelRouter of type LLM exists. Add a temporary one (with its classifier Model, which
 # the mock classifier serves) so the controller scales the router, and remove both at the end.
 ROUTER_REPLICAS=$(kubectl -n "$NS" get deploy ambit-router -o jsonpath='{.spec.replicas}' 2>/dev/null || true)
@@ -283,6 +313,26 @@ kubectl -n "$NS" rollout status deploy/ambit-router --timeout=240s >/dev/null ||
 kubectl -n "$NS" rollout status deploy/ambit-console deploy/ambit-dex deploy/ambit-guard deploy/ambit-ratelimit deploy/ambit-otel-collector deploy/ambit-agentgateway --timeout=240s >/dev/null ||
   fail "net-01 a component is not ready"
 kubectl -n "$NS" rollout status statefulset/ambit-clickhouse --timeout=300s >/dev/null || fail "net-01 ClickHouse is not ready"
+# Optional components: probe them when they are installed, and wait for them to be ready first.
+has_svc() { kubectl -n "$NS" get svc "$1" >/dev/null 2>&1; }
+svc_has_port() { kubectl -n "$NS" get svc "$1" -o jsonpath='{.spec.ports[*].port}' 2>/dev/null | tr ' ' '\n' | grep -qx "$2"; }
+SERVICE_NAMES=(ambit-console ambit-dex ambit-clickhouse ambit-otel-collector ambit-valkey ambit-ratelimit ambit-guard ambit-router ambit-agentgateway mcp-time-proxy mcp-everything-proxy)
+if has_svc ambit-auth; then
+  kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=240s >/dev/null || fail "net-01 ambit-auth is not ready"
+  SERVICE_NAMES+=(ambit-auth)
+fi
+if has_svc ambit-hydra-public || has_svc ambit-hydra-admin; then
+  kubectl -n "$NS" rollout status statefulset/ambit-hydra --timeout=300s >/dev/null || fail "net-01 ambit-hydra is not ready"
+  has_svc ambit-hydra-public && SERVICE_NAMES+=(ambit-hydra-public)
+  has_svc ambit-hydra-admin && SERVICE_NAMES+=(ambit-hydra-admin)
+fi
+if has_svc ambit-capture; then
+  kubectl -n "$NS" rollout status deploy/ambit-capture --timeout=240s >/dev/null || fail "net-01 ambit-capture is not ready"
+  SERVICE_NAMES+=(ambit-capture)
+fi
+for s in "${SERVICE_NAMES[@]}"; do
+  [[ -n "$(kubectl -n "$NS" get svc "$s" -o jsonpath='{.spec.ports[*].port}' 2>/dev/null || true)" ]] || fail "net-01 Service $s is missing"
+done
 for s in mcp-time-proxy mcp-everything-proxy; do
   for _ in $(seq 1 90); do
     [[ -n "$(kubectl -n "$NS" get endpoints "$s" -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null || true)" ]] && break
@@ -295,6 +345,7 @@ DEX=ambit-dex.$SVC; CONSOLE=ambit-console.$SVC; CLICKHOUSE=ambit-clickhouse.$SVC
 COLLECTOR=ambit-otel-collector.$SVC; RATELIMIT=ambit-ratelimit.$SVC; VALKEY=ambit-valkey.$SVC
 GUARD=ambit-guard.$SVC; ROUTER=ambit-router.$SVC; AGW=ambit-agentgateway.$SVC
 MCP_TIME=mcp-time-proxy.$SVC; MCP_EVERYTHING=mcp-everything-proxy.$SVC
+AUTH=ambit-auth.$SVC; HYDRA_PUBLIC=ambit-hydra-public.$SVC; HYDRA_ADMIN=ambit-hydra-admin.$SVC; CAPTURE=ambit-capture.$SVC
 GATEWAY_SVC=ambit
 for _ in $(seq 1 60); do
   n=$(kubectl -n "$NS" get svc -l gateway.networking.k8s.io/gateway-name=ambit -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
@@ -304,10 +355,7 @@ for _ in $(seq 1 60); do
 done
 GW_PORT=$(kubectl -n "$NS" get svc "$GATEWAY_SVC" -o jsonpath='{.spec.ports[0].port}' 2>/dev/null || true)
 [[ -n "$GW_PORT" ]] || fail "net-01 the gateway Service $GATEWAY_SVC has no port"
-for s in ambit-console ambit-dex ambit-clickhouse ambit-otel-collector ambit-valkey ambit-ratelimit ambit-guard ambit-router ambit-agentgateway; do
-  [[ -n "$(kubectl -n "$NS" get svc "$s" -o jsonpath='{.spec.ports[*].port}' 2>/dev/null || true)" ]] || fail "net-01 Service $s is missing"
-done
-# data-plane Service ports (health and metrics ports are intentionally open to scrapes and probes, not listed here)
+# Protected Service ports (health and metrics ports open to the cluster are listed in OPEN_ALL, not here).
 TIMEOUT_ALL=(
   "$CONSOLE:8080" "$CONSOLE:8082" "$CONSOLE:8083" "$DEX:5556" "$DEX:5557"
   "$CLICKHOUSE:9000" "$CLICKHOUSE:8123" "$COLLECTOR:4317" "$RATELIMIT:8081" "$VALKEY:6379"
@@ -317,8 +365,73 @@ GATEWAY_TARGETS=(
   "$CONSOLE:8080" "$CONSOLE:8082" "$DEX:5556" "$COLLECTOR:4317" "$RATELIMIT:8081"
   "$GUARD:9090" "$ROUTER:9000" "$AGW:9978" "$MCP_TIME:8080" "$MCP_EVERYTHING:8080"
 )
-CONTROLLER_TARGETS=("$CONSOLE:8083" "$AGW:9978")
-CONSOLE_TARGETS=("$DEX:5557" "$CLICKHOUSE:9000" "$CLICKHOUSE:8123" "$VALKEY:6379")
+CONTROLLER_TARGETS=("$CONSOLE:8083" "$AGW:9978" "$COLLECTOR:4317" "$MCP_TIME:8080" "$MCP_EVERYTHING:8080")
+CONSOLE_TARGETS=("$DEX:5556" "$DEX:5557" "$CLICKHOUSE:9000" "$CLICKHOUSE:8123" "$VALKEY:6379" "$AGW:9978" "$COLLECTOR:4317" "$MCP_TIME:8080" "$MCP_EVERYTHING:8080")
+AGWCTL_TARGETS=("$DEX:5556")
+PUBLIC_TARGETS=()
+AUTH_TARGETS=()
+HYDRA_TARGETS=()
+OPEN_ALL=()
+for p in 9092 9093; do svc_has_port ambit-agentgateway "$p" && OPEN_ALL+=("$AGW:$p"); done
+if svc_has_port ambit-console 8085; then
+  TIMEOUT_ALL+=("$CONSOLE:8085")
+  AUTH_TARGETS+=("$CONSOLE:8085")
+fi
+if svc_has_port ambit-ratelimit 8080; then
+  TIMEOUT_ALL+=("$RATELIMIT:8080")
+  PUBLIC_TARGETS+=("$RATELIMIT:8080")
+fi
+if has_svc ambit-auth; then
+  for p in 8080 8081 8082; do svc_has_port ambit-auth "$p" || fail "net-01 Service ambit-auth lacks port $p"; done
+  TIMEOUT_ALL+=("$AUTH:8080" "$AUTH:8081")
+  PUBLIC_TARGETS+=("$AUTH:8080")
+  HYDRA_TARGETS+=("$AUTH:8081")
+  OPEN_ALL+=("$AUTH:8082")
+fi
+if has_svc ambit-hydra-public; then
+  TIMEOUT_ALL+=("$HYDRA_PUBLIC:4444")
+  PUBLIC_TARGETS+=("$HYDRA_PUBLIC:4444")
+  AGWCTL_TARGETS+=("$HYDRA_PUBLIC:4444")
+  AUTH_TARGETS+=("$HYDRA_PUBLIC:4444")
+  CONSOLE_TARGETS+=("$HYDRA_PUBLIC:4444")
+fi
+if has_svc ambit-hydra-admin; then
+  TIMEOUT_ALL+=("$HYDRA_ADMIN:4445")
+  AUTH_TARGETS+=("$HYDRA_ADMIN:4445")
+  CONSOLE_TARGETS+=("$HYDRA_ADMIN:4445")
+fi
+if has_svc ambit-capture; then
+  TIMEOUT_ALL+=("$CAPTURE:4317")
+  GATEWAY_TARGETS+=("$CAPTURE:4317")
+  if kubectl -n "$NS" get gateways.gateway.networking.k8s.io/ambit-public >/dev/null 2>&1; then
+    PUBLIC_TARGETS+=("$CAPTURE:4317")
+  fi
+fi
+if has_svc ambit-auth; then
+  svc_has_port ambit-valkey 6379 && AUTH_TARGETS+=("$VALKEY:6379")
+  AUTH_TARGETS+=("$COLLECTOR:4317")
+fi
+if has_svc ambit-hydra-admin; then
+  HYDRA_TARGETS+=("$COLLECTOR:4317")
+fi
+# Every port of every component Service must be accounted for as protected or explicitly open, and every protected port
+# must have at least one admitted control pod that reaches it.
+contains() { local x=$1; shift; local y; for y in "$@"; do [[ "$y" == "$x" ]] && return 0; done; return 1; }
+ALL_SERVICE_PORTS=()
+for s in "${SERVICE_NAMES[@]}"; do
+  ports=$(kubectl -n "$NS" get svc "$s" -o jsonpath='{.spec.ports[*].port}') || fail "net-01 cannot read the ports of Service $s"
+  for p in $ports; do ALL_SERVICE_PORTS+=("$s.$SVC:$p"); done
+done
+for t in "${ALL_SERVICE_PORTS[@]}"; do
+  contains "$t" "${TIMEOUT_ALL[@]}" "${OPEN_ALL[@]}" || fail "net-01 Service port $t is not accounted for as protected or open"
+done
+for t in "${TIMEOUT_ALL[@]}" "${OPEN_ALL[@]}"; do
+  contains "$t" "${ALL_SERVICE_PORTS[@]}" || fail "net-01 expected Service port $t does not exist in this install"
+done
+for t in "${TIMEOUT_ALL[@]}"; do
+  contains "$t" "${GATEWAY_TARGETS[@]}" "${CONTROLLER_TARGETS[@]}" "${CONSOLE_TARGETS[@]}" "${AGWCTL_TARGETS[@]}" ${PUBLIC_TARGETS[@]+"${PUBLIC_TARGETS[@]}"} ${AUTH_TARGETS[@]+"${AUTH_TARGETS[@]}"} ${HYDRA_TARGETS[@]+"${HYDRA_TARGETS[@]}"} ||
+    fail "net-01 protected port $t has no admitted control pod"
+done
 cat > "$W/netprobe.py" <<'PY'
 import concurrent.futures, socket, sys
 pairs = sys.argv[1:]
@@ -366,12 +479,16 @@ expect_probe() { # expect_probe MODE POD NAMESPACE PAIRS...: timeout for MODE=ti
 # 1. a pod without labels in the Ambit namespace
 mk_probe attack2-net-plain
 expect_probe open attack2-net-plain "$NS" "$GATEWAY_SVC.$SVC:$GW_PORT"
+[[ ${#OPEN_ALL[@]} -eq 0 ]] || expect_probe open attack2-net-plain "$NS" "${OPEN_ALL[@]}"
 expect_probe timeout attack2-net-plain "$NS" "${TIMEOUT_ALL[@]}"
 kubectl -n "$NS" delete pod attack2-net-plain --ignore-not-found --wait=false >/dev/null 2>&1 || true
-# 2. a pod without labels in another namespace
-kubectl get namespace "$OTHER_NS" >/dev/null 2>&1 || kubectl create namespace "$OTHER_NS" >/dev/null
+# 2. a pod without labels in a unique namespace created by this run
+OTHER_NS="ambit-attack2-other-$$-$RANDOM"
+kubectl create namespace "$OTHER_NS" >/dev/null || fail "net-01 could not create namespace $OTHER_NS"
+OTHER_NS_CREATED=$OTHER_NS
 mk_probe attack2-net-other "" "$OTHER_NS"
 expect_probe open attack2-net-other "$OTHER_NS" "$GATEWAY_SVC.$SVC:$GW_PORT"
+[[ ${#OPEN_ALL[@]} -eq 0 ]] || expect_probe open attack2-net-other "$OTHER_NS" "${OPEN_ALL[@]}"
 expect_probe timeout attack2-net-other "$OTHER_NS" "${TIMEOUT_ALL[@]}"
 kubectl -n "$OTHER_NS" delete pod attack2-net-other --ignore-not-found --wait=false >/dev/null 2>&1 || true
 # 3. control pods with the labels each policy admits (one after the other, so a probe pod never joins a Service's endpoints)
@@ -384,12 +501,31 @@ kubectl -n "$NS" delete pod attack2-net-controller --ignore-not-found --wait=fal
 mk_probe attack2-net-console "app.kubernetes.io/name=ambit-console" "$NS"
 expect_probe open attack2-net-console "$NS" "${CONSOLE_TARGETS[@]}"
 kubectl -n "$NS" delete pod attack2-net-console --ignore-not-found --wait=false >/dev/null 2>&1 || true
-kubectl delete namespace "$OTHER_NS" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+mk_probe attack2-net-agwctl "app.kubernetes.io/name=agentgateway" "$NS"
+expect_probe open attack2-net-agwctl "$NS" "${AGWCTL_TARGETS[@]}"
+kubectl -n "$NS" delete pod attack2-net-agwctl --ignore-not-found --wait=false >/dev/null 2>&1 || true
+if [[ ${#PUBLIC_TARGETS[@]} -gt 0 ]]; then
+  mk_probe attack2-net-pub "gateway.networking.k8s.io/gateway-name=ambit-public" "$NS"
+  expect_probe open attack2-net-pub "$NS" "${PUBLIC_TARGETS[@]}"
+  kubectl -n "$NS" delete pod attack2-net-pub --ignore-not-found --wait=false >/dev/null 2>&1 || true
+fi
+if [[ ${#AUTH_TARGETS[@]} -gt 0 ]]; then
+  mk_probe attack2-net-auth "app.kubernetes.io/name=ambit-auth" "$NS"
+  expect_probe open attack2-net-auth "$NS" "${AUTH_TARGETS[@]}"
+  kubectl -n "$NS" delete pod attack2-net-auth --ignore-not-found --wait=false >/dev/null 2>&1 || true
+fi
+if [[ ${#HYDRA_TARGETS[@]} -gt 0 ]]; then
+  mk_probe attack2-net-hydra "app.kubernetes.io/name=ambit-hydra" "$NS"
+  expect_probe open attack2-net-hydra "$NS" "${HYDRA_TARGETS[@]}"
+  kubectl -n "$NS" delete pod attack2-net-hydra --ignore-not-found --wait=false >/dev/null 2>&1 || true
+fi
+kubectl delete namespace "$OTHER_NS_CREATED" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+OTHER_NS_CREATED=""
 if [[ -n "$ROUTER_TEMP" ]]; then
-  kubectl -n "$NS" delete "modelrouters.$G" attack2-router --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" delete "models.$G" attack2-classifier --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete modelrouters.$G/attack2-router --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete models.$G/attack2-classifier --ignore-not-found >/dev/null 2>&1 || true
   ROUTER_TEMP=""
 fi
-pass "net-01 a pod without labels in the Ambit namespace and one in another namespace time out on every component Service port (${#TIMEOUT_ALL[@]} ports) and reach only the gateway listener; control pods with the gateway, controller and console labels reach each port they are admitted to (${#GATEWAY_TARGETS[@]}, ${#CONTROLLER_TARGETS[@]}, ${#CONSOLE_TARGETS[@]} ports)"
+pass "net-01 all ${#ALL_SERVICE_PORTS[@]} ports of the component Services are accounted for: a pod without labels in the Ambit namespace and one in another namespace reach the gateway listener and the ${#OPEN_ALL[@]} open port(s) and time out on all ${#TIMEOUT_ALL[@]} protected ports; control pods with the gateway, public gateway, controller, console, agentgateway-controller, auth and hydra labels reach each protected port they are admitted to (${#GATEWAY_TARGETS[@]}, ${#PUBLIC_TARGETS[@]}, ${#CONTROLLER_TARGETS[@]}, ${#CONSOLE_TARGETS[@]}, ${#AGWCTL_TARGETS[@]}, ${#AUTH_TARGETS[@]}, ${#HYDRA_TARGETS[@]} target checks)"
 
 done_step attack2

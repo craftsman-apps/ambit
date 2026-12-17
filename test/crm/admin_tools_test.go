@@ -203,7 +203,7 @@ func TestAdminMCPRequestsCounter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range []string{"tools/list", "tools/list"} {
+	for _, method := range []string{"tools/list", "tools/call"} {
 		resp, err := srv.Client().Post(srv.URL+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"`+method+`"}`))
 		if err != nil {
 			t.Fatal(err)

@@ -2,10 +2,12 @@
 # Run the Go tests named in test/attack/cases.json (where entries of the form file.go:TestName) with `go test -json` and
 # write one JSON-Lines record per case and test to $AMBIT_ATTACK_DIR/<AMBIT_ATTACK_JOB or go>.jsonl:
 #   {"id":"AT-...","where":"internal/controller/accesslog_base_test.go:TestName","result":"pass","job":"go"}
-# A test that is skipped (for example an envtest test without KUBEBUILDER_ASSETS) is not a pass: its record is fail.
+# A test that was skipped, never reported a result (for example an envtest test without KUBEBUILDER_ASSETS, or a build
+# error), or whose package failed before/after it ran without failing itself, is not a pass: missing execution is printed
+# as NOT RUN and gets no record (the join reports the case not_run), and a package infrastructure failure is an error.
 # Without AMBIT_ATTACK_DIR the tests still run and their results are printed, but no file is written.
-# Exits 0 when every named test ran and a record was written for it (a failing test is in the record); exits 1 on a
-# usage or registry error (no Go tests named, malformed cases.json, cannot write the records file).
+# Exits 0 when every named test produced a pass or fail record (a failing test is in the record); exits 1 when a named
+# test did not run, a package infrastructure failure happened, or on a usage or registry error.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -50,21 +52,24 @@ work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work"' EXIT
 
 # One run per package: every named test of that package in one `go test -json` call so TestMain and the package build
-# run once. The results are parsed into $work/results: pkg<TAB>file<TAB>Test<TAB>case-id<TAB>result<TAB>note.
+# run once. Each status line is: pkg<TAB>file<TAB>Test<TAB>case-id<TAB>result<TAB>note<TAB>infra, where result is pass,
+# fail or not_run (not_run gets no JSONL record) and infra is 1 for a package infrastructure failure.
 : > "$work/results"
+idx=0
 pkgs=$(printf '%s\n' "$specs" | cut -f1 | sort -u)
 while IFS= read -r pkg; do
   [ -n "$pkg" ] || continue
+  idx=$((idx + 1))
   tests=$(printf '%s\n' "$specs" | awk -F'\t' -v p="$pkg" '$1==p {print $3}' | sort -u | paste -sd'|' -)
-  log="$work/$(printf '%s' "$pkg" | tr '/.' '__').log"
+  printf '%s\n' "$specs" | awk -F'\t' -v p="$pkg" '$1==p' > "$work/specs$idx"
+  log="$work/pkg$idx.log"
   rc=0
   go test -json -count=1 -timeout 600s -run "^(${tests})\$" "$pkg" > "$log" 2>&1 || rc=$?
-  printf '%s\n' "$specs" | awk -F'\t' -v p="$pkg" '$1==p' | while IFS=$'\t' read -r _ file test cid; do
-    python3 -I - "$log" "$test" <<'PY' > "$work/status"
+  python3 -I - "$log" "$rc" "$work/specs$idx" >> "$work/results" <<'PY'
 import json, sys
-log, test = sys.argv[1], sys.argv[2]
-actions = []
-text = []
+log, rc = sys.argv[1], int(sys.argv[2])
+actions = {}
+package_failed = False
 for line in open(log, encoding="utf-8", errors="replace"):
     line = line.strip()
     if not line.startswith("{"):
@@ -73,40 +78,56 @@ for line in open(log, encoding="utf-8", errors="replace"):
         ev = json.loads(line)
     except ValueError:
         continue
-    if ev.get("Test") == test and ev.get("Action") in ("pass", "fail", "skip"):
-        actions.append(ev["Action"])
-    if ev.get("Action") == "output" and ev.get("Test") == test:
-        text.append(ev.get("Output", ""))
-if "fail" in actions:
-    print("fail\tthe test failed")
-elif "pass" in actions:
-    print("pass\t")
-elif "skip" in actions:
-    print("fail\tskipped (envtest binaries missing? set KUBEBUILDER_ASSETS)")
-else:
-    print("fail\tnot run (build error or test missing)")
+    test = ev.get("Test")
+    act = ev.get("Action")
+    if test and act in ("pass", "fail", "skip"):
+        actions.setdefault(test, []).append(act)
+    elif not test and act in ("fail", "build-fail"):
+        package_failed = True
+specs = []
+for line in open(sys.argv[3], encoding="utf-8"):
+    p = line.rstrip("\n").split("\t")
+    if len(p) == 4:
+        specs.append((p[0], p[1], p[2], p[3]))
+named_test_fail = any("fail" in actions.get(t, []) for _, _, t, _ in specs)
+for pkg, file, test, cid in specs:
+    acts = actions.get(test, [])
+    if "fail" in acts:
+        result, note, infra = "fail", "the test failed", "0"
+    elif "pass" in acts:
+        if rc != 0 and package_failed and not named_test_fail:
+            result, note, infra = "fail", "the package failed after the test passed", "1"
+        else:
+            result, note, infra = "pass", "", "0"
+    elif "skip" in acts:
+        result, note, infra = "not_run", "skipped (envtest binaries missing? set KUBEBUILDER_ASSETS)", "0"
+    elif rc != 0:
+        result, note, infra = "not_run", "the package failed before the test ran (build error or missing test)", "1"
+    else:
+        result, note, infra = "not_run", "not run (build error or test missing)", "0"
+    print("\t".join([pkg, file, test, cid, result, note, infra]))
 PY
-    status=$(cat "$work/status")
-    printf '%s\t%s\t%s\t%s\t%s\n' "$pkg" "$file" "$test" "$cid" "$status" >> "$work/results"
-  done
   if [ "$rc" -ne 0 ]; then
     # Show the failing test output once, for the job log (never on a clean pass).
-    grep -E '^(--- FAIL|FAIL|panic:|# |\{"Action":"(fail|build-fail)")' "$log" | head -20 >&2 || true
+    grep -E '^(--- FAIL|FAIL|panic:|# |\{"Action":"(fail|build-fail)"})' "$log" | head -20 >&2 || true
   fi
 done <<< "$pkgs"
 
-npass=0; nfail=0
-while IFS=$'\t' read -r _pkg file test cid result note; do
+npass=0; nfail=0; nnotrun=0; ninfra=0
+while IFS=$'\t' read -r _pkg file test cid result note infra; do
   [ -n "$cid" ] || continue
+  [[ "$infra" == 1 ]] && ninfra=$((ninfra + 1))
   where="$file:$test"
-  suffix=""
-  [[ "$note" != "" ]] && suffix=" ($note)"
   if [ "$result" = pass ]; then
     echo "PASS $where [$cid]"
     npass=$((npass + 1))
-  else
-    echo "FAIL $where [$cid]$suffix"
+  elif [ "$result" = fail ]; then
+    [[ -n "$note" ]] && echo "FAIL $where [$cid] ($note)" || echo "FAIL $where [$cid]"
     nfail=$((nfail + 1))
+  else
+    echo "NOT RUN $where [$cid] ($note)"
+    nnotrun=$((nnotrun + 1))
+    continue
   fi
   if [ -n "$out" ]; then
     jq -cn --arg id "$cid" --arg where "$where" --arg result "$result" --arg job "$job" \
@@ -114,6 +135,9 @@ while IFS=$'\t' read -r _pkg file test cid result note; do
   fi
 done < "$work/results"
 
-echo "attack-go: $npass passed, $nfail failed" >&2
+if [ "$ninfra" -gt 0 ]; then
+  echo "attack-go: package infrastructure failure ($ninfra named test(s) affected)" >&2
+fi
+echo "attack-go: $npass passed, $nfail failed, $nnotrun not run" >&2
 [ -n "$out" ] && echo "wrote $out" >&2
-exit 0
+[ "$nnotrun" -eq 0 ] && [ "$ninfra" -eq 0 ]

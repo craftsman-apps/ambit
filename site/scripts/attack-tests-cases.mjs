@@ -6,6 +6,53 @@ import {existsSync, readFileSync} from 'node:fs';
 const read = (url) => readFileSync(new URL(url, import.meta.url), 'utf8');
 const json = (url) => JSON.parse(read(url));
 
+const checkOf = (message) => {
+  const c = message.match(/^[^ :]*/)[0].replace(/[^A-Za-z0-9._/-]/g, '_');
+  return c || 'unknown';
+};
+
+const shellTokens = (line) => {
+  const out = [];
+  for (const m of line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+};
+
+// Does a shell test file declare caseId at check? at_case_where names the check itself; at_case uses the first word of
+// the message of the next pass/fail line. Matches the validation in hack/attack-report.py.
+export function declaresCheck(text, path, caseId, check) {
+  if (path.endsWith('.py')) {
+    for (const m of text.matchAll(/record\(\s*\[([^\]]*)\]\s*,\s*["']([^"']+)["']/g)) {
+      const ids = [...m[1].matchAll(/["'](AT-[A-Za-z0-9-]+)["']/g)].map((x) => x[1]);
+      if (ids.includes(caseId) && m[2] === check) return true;
+    }
+    return false;
+  }
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^[ \t]*(at_case_where|at_case)\b(.*)$/);
+    if (!m) continue;
+    const args = shellTokens(m[2].replace(/#.*$/, ''));
+    let explicit = null;
+    let ids = args;
+    if (m[1] === 'at_case_where') {
+      explicit = args[0];
+      ids = args.slice(1);
+    }
+    if (!ids.includes(caseId)) continue;
+    if (explicit !== null) {
+      if (explicit === check) return true;
+      continue;
+    }
+    for (let j = i + 1; j < lines.length; j++) {
+      const pm = lines[j].match(/^[ \t]*(pass|fail)\b[ \t]+(?:"([^"]*)"|'([^']*)'|(\S+))/);
+      if (!pm) continue;
+      if (checkOf(pm[2] ?? pm[3] ?? pm[4]) === check) return true;
+      break;
+    }
+  }
+  return false;
+}
+
 export function checkAttackTestsPage() {
   const page = read('../../docs/attack-tests.md');
   const cases = json('../../test/attack/cases.json').cases;
@@ -29,8 +76,14 @@ export function checkAttackTestsPage() {
       const j = w.indexOf(':');
       if (i >= 0) {
         const file = w.slice(0, i);
-        if (!existsSync(new URL(`../../${file}`, import.meta.url))) {
+        const check = w.slice(i + 1);
+        const path = new URL(`../../${file}`, import.meta.url);
+        if (!existsSync(path)) {
           problems.push(`case ${c.id} names a missing test file ${file}`);
+        } else if (declaresCheck(readFileSync(path, 'utf8'), file, c.id, check)) {
+          // declared at this check
+        } else if (c.package === 'AP7' || /^[ \t]*at_case/.test(readFileSync(path, 'utf8'))) {
+          problems.push(`case ${c.id} has no at_case or record for it at ${file}#${check}`);
         }
       } else if (j >= 0) {
         const file = w.slice(0, j);

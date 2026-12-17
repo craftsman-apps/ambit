@@ -169,10 +169,25 @@ func TestConnectStoresEachUsersOwnGrantSealed(t *testing.T) {
 	}
 	var secrets corev1.SecretList
 	c.List(t.Context(), &secrets, client.InNamespace("ambit-grants"), client.HasLabels{grantConnLabel})
+	if len(secrets.Items) != 2 {
+		t.Fatalf("want the two grant Secrets, got %d", len(secrets.Items))
+	}
 	for _, s := range secrets.Items {
-		raw, _ := json.Marshal(s)
-		if strings.Contains(string(raw), "at-user01") || strings.Contains(string(raw), "rt-user01") || strings.Contains(string(raw), "user01@") {
-			t.Fatalf("grant Secret %s shows the token or the email in the clear", s.Name)
+		raw := s.Data["grant"]
+		if len(raw) == 0 {
+			t.Fatalf("grant Secret %s has no data.grant", s.Name)
+		}
+		var parsed map[string]any
+		if json.Unmarshal(raw, &parsed) == nil {
+			t.Fatalf("grant Secret %s holds plain JSON in data.grant, not sealed data", s.Name)
+		}
+		for _, marker := range []string{"at-user01", "rt-user01", "user01@", "access_token", "refresh_token"} {
+			if strings.Contains(string(raw), marker) {
+				t.Fatalf("grant Secret %s shows %q in data.grant", s.Name, marker)
+			}
+		}
+		if strings.Contains(s.Name, "user01") || strings.Contains(s.Name, "user02") || strings.Contains(s.Name, "@") {
+			t.Fatalf("grant Secret %s holds a plaintext identity in its name", s.Name)
 		}
 	}
 }

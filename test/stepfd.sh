@@ -417,15 +417,15 @@ kubectl -n "$NS" delete "servers.$G" fd-unack fd-conn >/dev/null
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 PUBPOD=gateway.networking.k8s.io/gateway-name=ambit-public
 kubectl -n "$NS" get pod -l ambitproject.dev/front-door=true -o name | grep -q . || fail "10 no pod has the label ambitproject.dev/front-door"
-a=$(pod_curl "$PUBPOD" "http://mcp-time-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
-b=$(pod_curl "$PUBPOD" "http://mcp-everything-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
-d=$(pod_curl "$PUBPOD" "http://ambit-console.$NS.svc:8082/v1/connection/x")
-g=$(pod_curl "gateway.networking.k8s.io/gateway-name=ambit" "http://mcp-everything-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
-[[ "$a" != 000 ]] || fail "10 a pod of the public Gateway cannot reach the front-door server"
-[[ "$b" == 000 ]] || fail "10 a pod of the public Gateway reached the private server (HTTP $b)"
-[[ "$d" == 000 ]] || fail "10 a pod of the public Gateway reached the token broker (HTTP $d)"
-[[ "$g" != 000 ]] || fail "10 the private Gateway's own access to the private server was lost"
-pass "10 Ready is False with the reason (FrontDoorNotAcknowledged, FrontDoorConnection) and the server is a target of neither backend; a pod labelled as the public Gateway reaches the front-door server (HTTP $a) but not the private server or the token broker (000); the private Gateway still reaches it (HTTP $g)"
+a=$(pod_curl_result "$PUBPOD" "http://mcp-time-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
+b=$(pod_curl_result "$PUBPOD" "http://mcp-everything-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
+d=$(pod_curl_result "$PUBPOD" "http://ambit-console.$NS.svc:8082/v1/connection/x")
+g=$(pod_curl_result "gateway.networking.k8s.io/gateway-name=ambit" "http://mcp-everything-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
+[[ "$a" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "10 a pod of the public Gateway did not get an HTTP answer from the front-door server ($a)"
+[[ "$b" == "R:000 28" ]] || fail "10 a pod of the public Gateway did not time out at the private server ($b)"
+[[ "$d" == "R:000 28" ]] || fail "10 a pod of the public Gateway did not time out at the token broker ($d)"
+[[ "$g" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "10 the private Gateway's own access to the private server was lost ($g)"
+pass "10 Ready is False with the reason (FrontDoorNotAcknowledged, FrontDoorConnection) and the server is a target of neither backend; a pod labelled as the public Gateway reaches the front-door server ($a) but times out at the private server and token broker ($b, $d); the private Gateway still reaches it ($g)"
 
 # --- 11 · an agent key's source ranges apply on the public Gateway too (the Require rule of the private route is repeated there)
 agent_key() { # agent_key NAME RANGES-JSON: an agent for the signed-in admin and one key; sets AKEY
@@ -448,21 +448,21 @@ pass "11 an agent key with source ranges for other addresses is refused (403) on
 #         Gateway's pods only (#417): another pod, even one labelled as the private Gateway, cannot change a counter
 RLJ="http://ambit-ratelimit.$NS.svc:8080/json"
 RLBODY='{"domain":"ambit-public","descriptors":[{"entries":[{"key":"fd_source","value":"198.51.100.77"}]}]}'
-a=$(pod_curl "ambitproject.dev/test=other" "$RLJ" -X POST -d "$RLBODY")
-b=$(pod_curl "ambitproject.dev/test=other" "http://ambit-ratelimit.$NS.svc:8080/healthcheck")
-c=$(pod_curl "gateway.networking.k8s.io/gateway-name=ambit" "$RLJ" -X POST -d "$RLBODY")
-d=$(pod_curl "$PUBPOD" "$RLJ" -X POST -d "$RLBODY")
+a=$(pod_curl_result "ambitproject.dev/test=other" "$RLJ" -X POST -d "$RLBODY")
+b=$(pod_curl_result "ambitproject.dev/test=other" "http://ambit-ratelimit.$NS.svc:8080/healthcheck")
+c=$(pod_curl_result "gateway.networking.k8s.io/gateway-name=ambit" "$RLJ" -X POST -d "$RLBODY")
+d=$(pod_curl_result "$PUBPOD" "$RLJ" -X POST -d "$RLBODY")
 GUARDIP=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].status.podIP}')
-e=$(pod_curl "ambitproject.dev/test=other" "http://$GUARDIP:8081/")   # a control: the guard's health port (8081, no Service) is open to every pod
-[[ "$e" != 000 ]] || fail "12 the pod with no label cannot reach any port (the check pod does not work), so a refusal below proves nothing"
-[[ "$a" == 000 ]] || fail "12 a pod with no label reached /json of the ratelimit service (HTTP $a): it could change any counter"
-[[ "$b" == 000 ]] || fail "12 a pod with no label reached port 8080 of the ratelimit service (HTTP $b)"
-[[ "$c" == 000 ]] || fail "12 a pod of the private Gateway reached /json of the ratelimit service (HTTP $c)"
-[[ "$d" == 200 ]] || fail "12 a pod of the public Gateway cannot use /json of the ratelimit service (HTTP $d)"
+e=$(pod_curl_result "ambitproject.dev/test=other" "http://$GUARDIP:8081/")   # a control: the guard's health port (8081, no Service) is open to every pod
+[[ "$e" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "12 the pod with no label did not get an HTTP answer from the guard health port ($e), so a refusal below proves nothing"
+[[ "$a" == "R:000 28" ]] || fail "12 a pod with no label did not time out at /json of the ratelimit service ($a): it could change any counter"
+[[ "$b" == "R:000 28" ]] || fail "12 a pod with no label did not time out at port 8080 of the ratelimit service ($b)"
+[[ "$c" == "R:000 28" ]] || fail "12 a pod of the private Gateway did not time out at /json of the ratelimit service ($c)"
+[[ "$d" == "R:200 0" ]] || fail "12 a pod of the public Gateway cannot use /json of the ratelimit service ($d)"
 kubectl -n "$NS" rollout status deploy/ambit-ratelimit --timeout=60s >/dev/null || fail "12 the ratelimit service is not Ready under its network policy (the kubelet's probe is refused?)"
 # the public Gateway still passes a valid key through the policy (check 7 shows that the source limit counts and limits)
 [[ $(pubk "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K3") == ok && $(pubk "$PB" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K3") == ok ]] || fail "12 the front door does not pass a valid key (the source check cannot reach the ratelimit service?)"
-pass "12 ratelimit port 8080: a pod with no label and a pod of the private Gateway are refused (no connection); a pod of the public Gateway gets 200; the service stays Ready (the kubelet's probe passes); the public Gateway still passes a valid key"
+pass "12 ratelimit port 8080: a pod with no label and a pod of the private Gateway time out (R:000 28); a pod of the public Gateway gets 200; the service stays Ready (the kubelet's probe passes); the public Gateway still passes a valid key"
 
 # --- 13 · a console test key is for the private Gateway only (#559): the public Gateway refuses it
 # The key is made first and a real key after it (as in 4b of stepkeys): once the public pods accept the real key they have loaded the

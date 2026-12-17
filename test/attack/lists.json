@@ -382,7 +382,7 @@
           "id": "AML.T0110.000",
           "title": "AI Agent Tool Poisoning: Definition and Instructions",
           "in_reach": "tool definitions pinned, changed tools hidden and approvals bound to what was read",
-          "not_in_reach": "a poisoned definition an admin approves, and a definition too large to show approved by a status patch"
+          "not_in_reach": "a poisoned definition an admin approves"
         },
         {
           "id": "AML.T0110.002",

@@ -33,6 +33,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -68,20 +69,64 @@ def read_text(path):
         return f.read()
 
 
-def case_tagged_in_file(text, case_id):
-    """Whether the file tags case_id: a shell at_case / at_case_where call, a Python string literal, or the test name."""
-    token = re.escape(case_id)
-    # Shell: one of the at_case helpers on a line, with the ID as an argument (at_case_where has the check name first).
-    for m in re.finditer(r"(?m)^[ \t]*(at_case_where|at_case)\b(?:[ \t]+([^\n#]*))?", text):
-        args = (m.group(2) or "").split()
+def _at_check_of(message):
+    """The check name that test/lib-attack.sh derives from a pass/fail message, or that a record names explicitly."""
+    m = re.match(r"\s*([^ :]*)", message)
+    c = m.group(1) if m else ""
+    c = re.sub(r"[^A-Za-z0-9._/-]", "_", c)
+    return c or "unknown"
+
+
+def _shell_declarations(text):
+    """[(case_id, check)] for at_case / at_case_where followed by its pass or fail line, or with an explicit check."""
+    lines = text.splitlines()
+    out = []
+    for i, line in enumerate(lines):
+        m = re.match(r"^[ \t]*(at_case_where|at_case)\b(.*)$", line)
+        if not m:
+            continue
+        try:
+            args = shlex.split(m.group(2), comments=True)
+        except ValueError:
+            continue
         if m.group(1) == "at_case_where":
-            args = args[1:]
-        if case_id in args:
-            return True
-    # Python: a quoted literal (record([...]), cases=[...], a constant list).
-    if re.search(r"[\"']" + token + r"[\"']", text):
-        return True
-    return False
+            if not args:
+                continue
+            explicit, ids = args[0], args[1:]
+        else:
+            explicit, ids = None, args
+        if not ids:
+            continue
+        check = explicit
+        if check is None:
+            for later in lines[i + 1:]:
+                m2 = re.match(r"^[ \t]*(pass|fail)\b(.*)$", later)
+                if not m2:
+                    continue
+                try:
+                    args2 = shlex.split(m2.group(2), comments=True)
+                except ValueError:
+                    args2 = []
+                if args2:
+                    check = _at_check_of(args2[0])
+                break
+        if check is None:
+            continue
+        for cid in ids:
+            if CASE_ID_RE.match(cid):
+                out.append((cid, check))
+    return out
+
+
+def case_declares_check(text, path, case_id, check):
+    """Whether text declares case_id at this check: a shell at_case / at_case_where with this check, or a Python record()."""
+    if path.endswith(".py"):
+        for m in re.finditer(r"record\(\s*\[([^\]]*)\]\s*,\s*[\"']([^\"']+)[\"']", text):
+            ids = re.findall(r"[\"'](AT-[A-Za-z0-9-]+)[\"']", m.group(1))
+            if case_id in ids and m.group(2) == check:
+                return True
+        return False
+    return any(cid == case_id and declared == check for cid, declared in _shell_declarations(text))
 
 
 def go_test_in_file(text, test_name):
@@ -228,8 +273,8 @@ def load_registry(cases_path, lists_path, advisories_path, test_root):
                 path = os.path.join(test_root, f)
                 if not os.path.isfile(path):
                     fail(f"case {cid} has no check in any test file: {w} (file does not exist)")
-                if not case_tagged_in_file(read_text(path), cid):
-                    fail(f"case {cid} has no check in any test file: {f} has no at_case or record for {cid}")
+                if not case_declares_check(read_text(path), f, cid, check):
+                    fail(f"case {cid} has no check in any test file: {f} has no at_case or record for {cid} at #{check}")
                 any_check = True
             elif w.count(":") == 1 and "#" not in w:
                 f, test = w.split(":", 1)

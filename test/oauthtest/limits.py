@@ -193,6 +193,26 @@ if MODE == "buckets":
     check("19 no refusal record of either holds the address that the caller wrote in X-Ambit-Client-Address",
           ok_written, "the written address is in a record")
     record(["AT-AUDIT-01"], "19", ok_written)
+    def refused_count(area, reason, source=None):
+        sql = ("SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal'"
+               " AND Timestamp >= now() - INTERVAL 10 MINUTE"
+               " AND LogAttributes['ambit.refusal.area'] = '" + area + "'"
+               " AND LogAttributes['ambit.refusal'] = '" + reason + "'")
+        if source is not None:
+            sql += " AND LogAttributes['ambit.refusal.source'] = '" + source + "'"
+        sql += " FORMAT TSV"
+        out = kube("exec", "ambit-clickhouse-0", "--", "sh", "-c",
+                   'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"', sql)
+        return int(out or "0")
+    def stored_right():
+        return (refused_count("oauth-token", "grant-type", REAL) >= 1 and
+                refused_count("oauth-authorize", "pkce", REAL) >= 1 and
+                refused_count("oauth-token", "grant-type", WRITTEN) == 0 and
+                refused_count("oauth-authorize", "pkce", WRITTEN) == 0)
+    ok_stored = wait(stored_right, 60)
+    check("19 the persisted refusal records of the token and authorize requests carry the Gateway's source address and not the written one",
+          ok_stored, "stored records do not have the right ambit.refusal.source")
+    record(["AT-AUDIT-01"], "19", ok_stored)
     B = "203.0.113.50"
     claims = burst(lambda i: send(B, "signin", extra={"X-Forwarded-For": A, "X-Real-IP": A, "Forwarded": f"for={A}", "X-Ambit-Client-Address": A}), LIM["signin"] + 6)
     check(f"19 another address that writes the limited address into those headers is counted as itself: {allowed(claims)} passed (limit {LIM['signin']}), not 0", allowed(claims) == LIM["signin"], claims)

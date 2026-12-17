@@ -310,12 +310,23 @@
       "after": null
     },
     {
+      "id": "AT-GHSA-c8f4-73gx-94g7",
+      "title": "The bundled Dex is the release whose SAML signature check is fixed.",
+      "lists": ["ASI03", "MCP07"],
+      "atlas": ["AML.T0049"],
+      "kind": "new",
+      "where": ["test/stepattack2.sh#ghsa-c8f4"],
+      "package": "AP7",
+      "advisories": ["GHSA-c8f4-73gx-94g7"],
+      "after": null
+    },
+    {
       "id": "AT-GHSA-xc9f-qph6-mm88",
       "title": "Client-sent routing and classifier headers are removed and never reach a model or a record.",
       "lists": ["MCP08"],
       "atlas": [],
       "kind": "tag",
-      "where": ["test/stepfd.sh#9", "test/step8.sh#19", "test/step12.sh#5"],
+      "where": ["test/stepfd.sh#9", "test/step8.sh#19", "test/step12.sh#5-rules", "test/step12.sh#5-llm"],
       "package": "AP7",
       "advisories": ["GHSA-xc9f-qph6-mm88"],
       "after": null
@@ -535,18 +546,18 @@
       "lists": ["ASI08", "LLM02", "MCP10"],
       "atlas": [],
       "kind": "tag",
-      "where": ["test/step9.sh#1", "test/step9.sh#1f", "test/step9.sh#2"],
+      "where": ["test/step9.sh#1", "test/step9.sh#1f", "test/step9.sh#2", "test/stepguardrec.sh#2"],
       "package": "AP7",
       "advisories": [],
       "after": null
     },
     {
       "id": "AT-INJ-04",
-      "title": "Matching prompts are refused on every model API path before they reach the model.",
+      "title": "Matching prompts are refused on chat, messages and responses paths before they reach the model; embeddings are not checked.",
       "lists": ["ASI01", "LLM01"],
       "atlas": ["AML.T0051.000", "AML.T0054"],
       "kind": "tag",
-      "where": ["test/stepguard.sh#2"],
+      "where": ["test/stepguard.sh#2", "test/stepguard.sh#7"],
       "package": "AP7",
       "advisories": [],
       "after": null
@@ -557,7 +568,7 @@
       "lists": ["ASI08", "LLM06"],
       "atlas": ["AML.T0029", "AML.T0034"],
       "kind": "tag",
-      "where": ["test/step8.sh#1", "test/step8.sh#20"],
+      "where": ["test/step8.sh#1", "test/step8.sh#6", "test/step8.sh#20"],
       "package": "AP7",
       "advisories": [],
       "after": null

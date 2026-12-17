@@ -57,7 +57,7 @@ kubectl -n "$NS" delete modelrouters.ambitproject.dev auto-ml >/dev/null; kubect
 [[ "$code" == 400 && "$reason" == DefaultNotAllowed ]] && grep -q virtual_model_no_matching_target "$W/r" || fail "4 user01, router allowed, default not: $code, reason $reason, $(cat "$W/r")"
 pass "4 access: a user who may not use a route's model gets the default; a user who may not use the router, or may use it but not its default, gets 400 virtual_model_no_matching_target (the router reports DefaultNotAllowed)"
 
-at_case AT-GHSA-xc9f-qph6-mm88
+at_case_where 5-rules AT-GHSA-xc9f-qph6-mm88
 # 5 · a client cannot send the routing label: the Gateway removes it before anything reads it
 [[ "$(answered "$M" "$(msg 'hello')" "" 'x-ambit-route: coding')" == "200 mock/unpriced" ]] && ! grep -q 'x-ambit-route=' "$W/r" || fail "5 x-ambit-route reached the provider: $(cat "$W/r")"
 [[ "$(answered "$M" "$(msg 'hello')" "" 'x-ambit-classifier-input-tokens: 999999')" == "200 mock/unpriced" ]] && ! grep -q 'x-ambit-classifier-input-tokens=' "$W/r" || fail "5 x-ambit-classifier-input-tokens reached the provider: $(cat "$W/r")"
@@ -201,8 +201,24 @@ before=$(classified)
 pass "4 access (LLM): a user not allowed the target gets the default; a user not allowed the router gets 400 and causes no classifier call"
 
 # 5 · spoofed label and hash
-[[ "$(ask smart "$M" hello "x-ambit-route: coding" "x-ambit-config: $(hash_now)")" == "200 mock/unpriced" ]] && ! grep -q 'x-ambit-route=' "$W/r" || fail "5 a client-sent label and hash must not route: $(cat "$W/r")"
-pass "5 a client-sent x-ambit-route and x-ambit-config are removed at the Gateway"
+at_case_where 5-llm AT-GHSA-xc9f-qph6-mm88
+T0=$(kubectl -n "$NS" exec statefulset/ambit-clickhouse -- clickhouse-client -q "SELECT now64(3)")
+[[ "$(ask smart "$M" hello "x-ambit-route: coding" "x-ambit-route-reason: forged-reason" "x-ambit-config: $(hash_now)" "x-ambit-classifier-input-tokens: 999999" "x-ambit-classifier-output-tokens: 888888")" == "200 mock/unpriced" ]] ||
+  fail "5 a client-sent label and hash must not route: $(cat "$W/r")"
+# The smart router sets its own x-ambit-route-reason and classifier token counts on the backend request; the client-supplied
+# values must not reach the provider (x-ambit-route, x-ambit-config and x-ambit-route-reason are set only by the router, and
+# the router's own token counts replace the forged ones).
+! grep -qF 'x-ambit-route=coding' "$W/r" || fail "5 a client-sent x-ambit-route=coding reached the provider: $(cat "$W/r")"
+! grep -qF 'x-ambit-config=' "$W/r" || fail "5 a client-sent x-ambit-config= reached the provider: $(cat "$W/r")"
+for v in 'forged-reason' '999999' '888888'; do
+  ! grep -qF "$v" "$W/r" || fail "5 a client-sent $v reached the provider: $(cat "$W/r")"
+done
+ch12() { kubectl -n "$NS" exec statefulset/ambit-clickhouse -- clickhouse-client -q "$1"; }
+wait_for 90 '[[ $(ch12 "SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('"'"'$T0'"'"', 3) AND LogAttributes['"'"'jwt.email'"'"'] = '"'"'user09@example.com'"'"' AND LogAttributes['"'"'ambit.router'"'"'] = '"'"'smart'"'"'") -ge 1 ]]' ||
+  fail "5 no audit record of the spoofed request"
+[[ $(ch12 "SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T0', 3) AND LogAttributes['jwt.email'] = 'user09@example.com' AND (LogAttributes['ambit.route'] = 'coding' OR LogAttributes['ambit.routeReason'] = 'forged-reason' OR LogAttributes['ambit.classifier.input_tokens'] = '999999' OR LogAttributes['ambit.classifier.output_tokens'] = '888888')") == 0 ]] ||
+  fail "5 a client-sent routing or classifier value reached the audit record"
+pass "5 a client-sent x-ambit-route, x-ambit-route-reason, x-ambit-config, x-ambit-classifier-input-tokens and x-ambit-classifier-output-tokens do not reach the provider or the audit record (the router's own route-reason and token counts alone are forwarded)"
 
 # 7 · switching, configuration change, rollout and scale-down under load, key rotation, Argo CD
 fresh

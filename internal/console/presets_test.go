@@ -527,7 +527,8 @@ func TestBindKeepsGrantsIssuedBeforeIt(t *testing.T) {
 	if rec := do(t, e.h, "PUT", "/api/apps/jira/bind", e.ck, map[string]string{}); rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
+	p := mustPersonRecord(t, conns.Keys, "user01@example.com")
+	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", p)
 	if err != nil || tok != "at-user01" || g.ServerURL != "https://mcp.jira.test/mcp" {
 		t.Fatalf("a grant from before the bind must keep working: token %q grant %+v err %v", tok, g, err)
 	}

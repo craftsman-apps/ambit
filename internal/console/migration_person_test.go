@@ -388,3 +388,233 @@ func TestOAuthActiveLegacyGrantOnlyInWindow(t *testing.T) {
 		t.Fatal("a legacy grant still active after the window")
 	}
 }
+
+// Codex MAJOR2: a first bind after windowEnd stamps nothing; a later sign-in refresh must not extend that legacy key, and M4
+// retires the key, the agent and the grant once with its event and retiredAt.
+func TestLateBindDoesNotRefreshAndM4RetiresLegacyObjects(t *testing.T) {
+	f := newMigrationFix(t)
+	ctx := context.Background()
+	keys := f.keys
+	base := time.Now().UTC().Truncate(time.Second)
+	keys.Now = func() time.Time { return base }
+	const email = "late-retire@example.com"
+	_, k, err := keys.Create(ctx, Session{Email: email, SignedIn: base.Unix()}, "laptop", ScopeLLM, 90)
+	if err != nil || k.Person != "" {
+		t.Fatalf("legacy key: %+v %v", k, err)
+	}
+	agent := Agent{Name: "late-retire-agent", DisplayName: "late", Owner: email, Mode: ModePerson, Platform: "other", Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: base}
+	if err := f.c.Create(ctx, keys.record(agent)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conns.Store.Put(ctx, &Grant{Email: email, Connection: "jira", AccessToken: "at-late", Expiry: base.Add(time.Hour), State: grantConnectedState}); err != nil {
+		t.Fatal(err)
+	}
+	var cm corev1.ConfigMap
+	if err := f.c.Get(ctx, client.ObjectKey{Namespace: testNS, Name: MigrationConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data[migrationWindowKey] = base.Add(-time.Hour).Format(time.RFC3339)
+	if err := f.c.Update(ctx, &cm); err != nil {
+		t.Fatal(err)
+	}
+	p := mustBind(t, keys, email, signIn1(srcAcme, "u-late"))
+	if got, _ := keys.getKey(ctx, k.ID); got.Person != "" {
+		t.Fatalf("a late bind stamped the key: %+v", got)
+	}
+	keys.Now = func() time.Time { return base.Add(24 * time.Hour) }
+	if err := keys.Refresh(ctx, Session{Email: email, Person: p, Groups: []string{"new-group"}, SignedIn: base.Add(24 * time.Hour).Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := keys.getKey(ctx, k.ID)
+	if got.Person != "" || !got.Until.Equal(k.Until) || !got.SignedIn.Equal(k.SignedIn) {
+		t.Fatalf("the sign-in refreshed a legacy key of a late bind: before until=%v signed=%v, after %+v", k.Until, k.SignedIn, got)
+	}
+	keys.Now = func() time.Time { return base.Add(25 * time.Hour) }
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.getKey(ctx, k.ID); !apierrors.IsNotFound(err) {
+		t.Fatalf("the legacy key survived M4: %v", err)
+	}
+	if ag, _ := keys.GetAgent(ctx, agent.Name); ag.State != StateStopping && ag.State != StateStopped {
+		t.Fatalf("the legacy agent was not stopped: %+v", ag)
+	}
+	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g != nil {
+		t.Fatalf("the legacy grant survived M4: %+v", g)
+	}
+	ev := personEvents(t, keys, "legacy-retired")
+	if len(ev) != 1 || !strings.Contains(ev[0].Detail, "keys=1 agents=1 grants=1") {
+		t.Fatalf("legacy-retired events %+v", ev)
+	}
+	if cm := f.migration(t); cm.Data[migrationRetiredKey] == "" {
+		t.Fatal("retiredAt not written")
+	}
+}
+
+// Codex MAJOR1: after a replacement person takes the address, unstamped legacy objects of an earlier holder are neither stamped
+// nor usable for the replacement, and the repair retires them (M4 finishes the agent).
+func TestReplacementPersonDoesNotAdoptLegacyObjects(t *testing.T) {
+	f := newMigrationFix(t)
+	ctx := context.Background()
+	keys := f.keys
+	base := time.Now().UTC().Truncate(time.Second)
+	keys.Now = func() time.Time { return base }
+	const email = "replaced@example.com"
+	pOld := mustBind(t, keys, email, signIn1(srcAcme, "u-old"))
+	const pNew = "p-cccccccccccccccccccccccc"
+	if _, _, err := keys.changeOwner(ctx, email, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Person, o.Generation = pNew, o.Generation+1
+		o.AdoptPerson = pOld // the old first-bind eligibility stays with the former person
+		o.Identities = []PersonIdentity{{Source: srcAcme, Subject: "u-new", SubjectHash: keys.subjectHash(srcAcme, "u-new"), First: base, Last: base}}
+		o.Held = nil
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	k := Key{ID: "replacedkey1", Name: "old key", Prefix: "ambit_replaced", Email: email, Scope: ScopeLLM, Created: base,
+		Expires: base.AddDate(0, 0, 90), SignedIn: base, Ceiling: base.AddDate(0, 0, 90), Until: base.AddDate(0, 0, 90), Hash: "sha256:00"}
+	if err := f.c.Create(ctx, k.Secret(testNS)); err != nil {
+		t.Fatal(err)
+	}
+	ag := Agent{Name: "replaced-agent", DisplayName: "x", Owner: email, Mode: ModePerson, Platform: "other", Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: base}
+	if err := f.c.Create(ctx, keys.record(ag)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conns.Store.Put(ctx, &Grant{Email: email, Connection: "jira", AccessToken: "at-replaced", Expiry: base.Add(time.Hour), State: grantConnectedState}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := keys.legacyAllowed(ctx, email, pNew); err != nil || ok {
+		t.Fatalf("legacy objects allowed for the replacement person: %v %v", ok, err)
+	}
+	if as, err := keys.AgentsOf(ctx, email, pNew); err != nil || len(as) != 0 {
+		t.Fatalf("AgentsOf the replacement person: %+v %v", as, err)
+	}
+	if tok, _, err := f.conns.Token(ctx, email, "jira", pNew); err != nil || tok != "" {
+		t.Fatalf("Connections.Token for the replacement person: %q %v", tok, err)
+	}
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.getKey(ctx, k.ID); !apierrors.IsNotFound(err) {
+		t.Fatalf("the old key survived the repair: %v", err)
+	}
+	if got, _ := keys.GetAgent(ctx, ag.Name); got.OwnerPerson != "" {
+		t.Fatalf("the replacement person adopted the old agent: %+v", got)
+	}
+	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g != nil {
+		t.Fatalf("the old grant survived the repair: %+v", g)
+	}
+}
+
+// Codex MINOR1: persisted M2/M3 progress is used for the one person-bound event; a repair that finds an already-stamped key
+// does not lose it or write the event twice.
+func TestPartialStampWritesOnePersonBoundEventWithTotals(t *testing.T) {
+	f := newMigrationFix(t)
+	ctx := context.Background()
+	keys := f.keys
+	base := time.Now().UTC().Truncate(time.Second)
+	keys.Now = func() time.Time { return base }
+	const email = "partial@example.com"
+	const p = "p-dddddddddddddddddddddddd"
+	if _, _, err := keys.changeOwner(ctx, email, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Person, o.Generation, o.BoundAt = p, 1, base
+		o.AdoptPerson = p
+		o.LegacyStamp = &LegacyStampState{Person: p, Keys: 1} // one key was stamped before a crash; no event yet
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	k := Key{ID: "partialkey01", Name: "old key", Prefix: "ambit_partial", Email: email, Person: p, Scope: ScopeLLM, Created: base,
+		Expires: base.AddDate(0, 0, 90), SignedIn: base, Ceiling: base.AddDate(0, 0, 90), Until: base.AddDate(0, 0, 90), Hash: "sha256:00"}
+	if err := f.c.Create(ctx, k.Secret(testNS)); err != nil {
+		t.Fatal(err)
+	}
+	ag := Agent{Name: "partial-agent", DisplayName: "x", Owner: email, Mode: ModePerson, Platform: "other", Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: base}
+	if err := f.c.Create(ctx, keys.record(ag)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conns.Store.Put(ctx, &Grant{Email: email, Connection: "jira", AccessToken: "at-partial", Expiry: base.Add(time.Hour), State: grantConnectedState}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ev := personEvents(t, keys, "person-bound")
+	if len(ev) != 1 || !strings.Contains(ev[0].Detail, "person="+p+" keys=1 agents=1 grants=1") {
+		t.Fatalf("person-bound events %+v", ev)
+	}
+	if got, _ := keys.GetAgent(ctx, ag.Name); got.OwnerPerson != p {
+		t.Fatalf("M3 did not finish the agent stamp: %+v", got)
+	}
+	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g == nil || g.Person != p {
+		t.Fatalf("M3 did not finish the grant stamp: %+v", g)
+	}
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ev2 := personEvents(t, keys, "person-bound"); len(ev2) != 1 {
+		t.Fatalf("a second repair wrote another person-bound event: %+v", ev2)
+	}
+}
+
+// Codex MAJOR3/MINOR1: with no grant store M4 retires keys and agents but leaves retiredAt unwritten and writes no legacy-retired
+// event; when the store is available later the same M4 finishes the grants, writes one event with all counts and retiredAt.
+func TestM4WaitsForTheGrantStoreAndPublishesOneEvent(t *testing.T) {
+	f := newMigrationFix(t)
+	ctx := context.Background()
+	keys := f.keys
+	base := time.Now().UTC().Truncate(time.Second)
+	keys.Now = func() time.Time { return base }
+	const email = "pending@example.com"
+	_, k, err := keys.Create(ctx, Session{Email: email, SignedIn: base.Unix()}, "laptop", ScopeLLM, 90)
+	if err != nil || k.Person != "" {
+		t.Fatalf("legacy key: %+v %v", k, err)
+	}
+	ag := Agent{Name: "pending-agent", DisplayName: "x", Owner: email, Mode: ModePerson, Platform: "other", Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: base}
+	if err := f.c.Create(ctx, keys.record(ag)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conns.Store.Put(ctx, &Grant{Email: email, Connection: "jira", AccessToken: "at-pending", RefreshToken: "rt-pending", Expiry: base.Add(time.Hour), State: grantConnectedState}); err != nil {
+		t.Fatal(err)
+	}
+	var cm corev1.ConfigMap
+	if err := f.c.Get(ctx, client.ObjectKey{Namespace: testNS, Name: MigrationConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data[migrationWindowKey] = base.Add(-time.Hour).Format(time.RFC3339)
+	if err := f.c.Update(ctx, &cm); err != nil {
+		t.Fatal(err)
+	}
+	keys.Now = func() time.Time { return base.Add(time.Hour) }
+	savedConns, savedGrants := keys.Conns, keys.Grants
+	keys.Conns, keys.Grants = nil, nil
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.getKey(ctx, k.ID); !apierrors.IsNotFound(err) {
+		t.Fatalf("the key was not retired without the grant store: %v", err)
+	}
+	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g == nil {
+		t.Fatal("the grant was deleted without a grant store")
+	}
+	if f.migration(t).Data[migrationRetiredKey] != "" {
+		t.Fatal("retiredAt written although the grants could not be inspected")
+	}
+	if ev := personEvents(t, keys, "legacy-retired"); len(ev) != 0 {
+		t.Fatalf("a partial legacy-retired event was written: %+v", ev)
+	}
+	keys.Conns, keys.Grants = savedConns, savedGrants
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g != nil {
+		t.Fatalf("the grant survived the completed M4: %+v", g)
+	}
+	ev := personEvents(t, keys, "legacy-retired")
+	if len(ev) != 1 || ev[0].Email != email || !strings.Contains(ev[0].Detail, "keys=1 agents=1 grants=1") {
+		t.Fatalf("legacy-retired events %+v", ev)
+	}
+	if f.migration(t).Data[migrationRetiredKey] == "" {
+		t.Fatal("retiredAt not written after the grant store was available")
+	}
+}

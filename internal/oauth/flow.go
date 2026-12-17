@@ -241,10 +241,15 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	// The one place that binds an address to the identity provider's account: the console's BindPerson. After every check above (a
 	// sign-in that failed one never holds an address). The issuer is the one the ID token was verified against (normalized for
-	// trailing slashes by the console). For Microsoft Entra ID the subject is the object ID oid (the issuer carries the tenant
-	// ID tid), not the per-application sub: both applications of one tenant compare the same account (M-1b, R13).
+	// trailing slashes by the console). For Microsoft Entra ID v2 the subject is the object ID oid, and tid must be the tenant
+	// of the verified issuer: both applications of one tenant compare the same account (M-1b, R13). Any other provider uses sub
+	// (a provider that happens to send oid/tid claims is not Entra).
 	subject := claims.Subject
-	if claims.OID != "" && claims.TID != "" {
+	if tenant, isEntra := entraIssuerTenant(claims.Issuer); isEntra {
+		if claims.OID == "" || claims.TID == "" || !strings.EqualFold(claims.TID, tenant) {
+			deny("idp-exchange", "the identity provider's answer was not accepted")
+			return
+		}
 		subject = claims.OID
 	}
 	person, err := s.Backend.Person(r.Context(), email, claims.Issuer, subject)
@@ -284,6 +289,20 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	mSignins.WithLabelValues("ok").Inc()
 	s.toHydra(w, r, to)
+}
+
+// entraIssuerTenant returns the lower-case tenant of a verified Microsoft Entra v2 issuer
+// (https://login.microsoftonline.com/<tenant>/v2.0); ok is false for every other issuer.
+func entraIssuerTenant(issuer string) (tenant string, ok bool) {
+	u, err := url.Parse(issuer)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "login.microsoftonline.com") {
+		return "", false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) != 2 || parts[0] == "" || !strings.EqualFold(parts[1], "v2.0") {
+		return "", false
+	}
+	return strings.ToLower(parts[0]), true
 }
 
 const bindPrefix = "__Host-ambit_bind_"

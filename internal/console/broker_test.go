@@ -51,7 +51,9 @@ func askAs(b *Broker, path, agent string) string {
 func askFull(b *Broker, path, agent string) (token, why string) {
 	req := httptest.NewRequest("GET", path, nil)
 	req.Header.Set(userHeader, "user01@example.com")
-	req.Header.Set(personHeader, "") // a legacy key/token without a person (inside the window: legacy grants count)
+	if p, _, err := b.Conns.Keys.CurrentPerson(context.Background(), "user01@example.com"); err == nil {
+		req.Header.Set(personHeader, p)
+	}
 	if agent != "none" {
 		req.Header.Set(agentHeader, agent)
 	}
@@ -169,7 +171,9 @@ func TestBrokerChecksAgentConsent(t *testing.T) {
 	// two header values: the gateway sends one; anything else is refused
 	req := httptest.NewRequest("GET", path, nil)
 	req.Header.Set(userHeader, "user01@example.com")
-	req.Header.Set(personHeader, "")
+	if p, _, err := b.Conns.Keys.CurrentPerson(context.Background(), "user01@example.com"); err == nil {
+		req.Header.Set(personHeader, p)
+	}
 	req.Header.Add(agentHeader, "-")
 	req.Header.Add(agentHeader, "allowed")
 	rec := httptest.NewRecorder()

@@ -353,6 +353,9 @@ func (s *KeyService) ExposeIssuedBy(ctx context.Context, email, trigger string) 
 		return 0, err
 	}
 	defer cancel()
+	if err := checkDecisionFence(ctx); err != nil {
+		return 0, err
+	}
 	email, ok := identity.CanonicalEmail(email)
 	if !ok {
 		return 0, ErrBadInput

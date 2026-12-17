@@ -100,11 +100,11 @@ func (t *ToolReader) grantFor(ctx context.Context, email, conn string) (*Grant, 
 	if held {
 		return nil, true, nil
 	}
-	windowOpen, err := k.migrationWindowOpen(ctx)
+	legacy, err := k.legacyAllowed(ctx, email, cur)
 	if err != nil {
 		return nil, true, err
 	}
-	g, err := t.Conns.Store.Get(ctx, email, conn, cur, windowOpen)
+	g, err := t.Conns.Store.Get(ctx, email, conn, cur, legacy)
 	if err != nil {
 		return nil, true, err
 	}
@@ -162,11 +162,11 @@ func (t *ToolReader) SetReader(ctx context.Context, sess Session, server string)
 	if err := t.bound(ctx, s); err != nil {
 		return err
 	}
-	windowOpen, err := k.migrationWindowOpen(ctx)
+	legacy, err := k.legacyAllowed(ctx, sess.Email, sess.Person)
 	if err != nil {
 		return err
 	}
-	g, err := t.Conns.Store.Get(ctx, sess.Email, s.Spec.Connection, sess.Person, windowOpen)
+	g, err := t.Conns.Store.Get(ctx, sess.Email, s.Spec.Connection, sess.Person, legacy)
 	if err != nil {
 		return err
 	}
@@ -176,7 +176,7 @@ func (t *ToolReader) SetReader(ctx context.Context, sess Session, server string)
 	if err := t.clear(ctx, s, sess.Email); err != nil {
 		return err
 	}
-	accept := func(g *Grant) bool { return grantMatches(g, sess.Person, windowOpen) }
+	accept := func(g *Grant) bool { return grantMatches(g, sess.Person, legacy) }
 	return t.editGrant(ctx, sess.Email, s.Spec.Connection, accept, func(g *Grant) error {
 		if err := usableFor(g, s); err != nil { // re-checked under the grant's lock
 			return err
@@ -299,7 +299,7 @@ func (t *ToolReader) token(ctx context.Context, who string, s *v1.Server) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	windowOpen, err := k.migrationWindowOpen(ctx)
+	legacy, err := k.legacyAllowed(ctx, who, cur)
 	if err != nil {
 		return "", nil, err
 	}
@@ -308,7 +308,7 @@ func (t *ToolReader) token(ctx context.Context, who string, s *v1.Server) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	if g == nil || held || !grantMatches(g, cur, windowOpen) || !slices.Contains(g.ToolReaderFor, string(s.UID)) {
+	if g == nil || held || !grantMatches(g, cur, legacy) || !slices.Contains(g.ToolReaderFor, string(s.UID)) {
 		return "", nil, ErrNoReader
 	}
 	tok, g2, err := t.Conns.renewLocked(ctx, g, false)
@@ -356,14 +356,9 @@ func (t *ToolReader) chosen(ctx context.Context, s *v1.Server) (bool, error) {
 		return false, err
 	}
 	for _, g := range grants {
-		if g.Connection != s.Spec.Connection || !slices.Contains(g.ToolReaderFor, string(s.UID)) {
-			continue
-		}
-		cur, _, err := t.grantFor(ctx, g.Email, g.Connection)
-		if err != nil {
-			return false, err
-		}
-		if cur != nil {
+		// A stored consent marks the reader as chosen even while the owner is held or the grant belongs to a former person:
+		// token use is refused separately; the controller must keep the chosen-reader signal.
+		if g.Connection == s.Spec.Connection && slices.Contains(g.ToolReaderFor, string(s.UID)) {
 			return true, nil
 		}
 	}

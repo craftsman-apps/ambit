@@ -105,6 +105,36 @@ func newFakeSaaS(t *testing.T) *fakeSaaS {
 	return f
 }
 
+// bindConnUser ensures email is bound to an identity provider account (a test person) and returns its person ID.
+func bindConnUser(t *testing.T, conns *Connections, email string) string {
+	t.Helper()
+	if p, _, err := conns.Keys.CurrentPerson(t.Context(), email); err == nil && p != "" {
+		return p
+	}
+	p, err := conns.Keys.BindPerson(t.Context(), email, signIn1(srcAcme, "conn-"+email), ViaConsole)
+	if err != nil {
+		t.Fatalf("bind %s: %v", email, err)
+	}
+	return p
+}
+
+// boundCookie is a signed-in session bound to person p.
+func boundCookie(a *Auth, email, role, person string) *http.Cookie {
+	s := Session{ID: randomString(), Email: email, Role: role, Person: person, Exp: time.Now().Add(time.Hour).Unix()}
+	a.Sessions.Add(s.ID, s.Email, s.Exp)
+	return &http.Cookie{Name: SessionCookie, Value: a.codec.Encode(s)}
+}
+
+// connToken is Conn.Token for the address's current person (the tests' callers are bound by connect or bindConnUser).
+func connToken(t *testing.T, conns *Connections, email, conn string) (string, *Grant, error) {
+	t.Helper()
+	p, _, err := conns.Keys.CurrentPerson(t.Context(), email)
+	if err != nil {
+		return "", nil, err
+	}
+	return conns.Token(t.Context(), email, conn, p)
+}
+
 func connFixture(t *testing.T, saas *fakeSaaS) (*Connections, client.Client) {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -126,12 +156,38 @@ func connFixture(t *testing.T, saas *fakeSaaS) (*Connections, client.Client) {
 		Store: &GrantStore{Client: c, Namespace: "ambit-grants", Key: []byte("fedcba9876543210fedcba9876543210")}, Keys: keys}, c
 }
 
+// connectLegacy makes a pre-upgrade fixture: it connects through the now person-checked flow and then removes the owner binding and
+// stores the grant as a legacy grant (no person), as a 0.8.2 grant of an unbound address was.
+func connectLegacy(t *testing.T, conns *Connections, a *Auth, email, code string) *http.Response {
+	t.Helper()
+	r := connect(t, conns, a, email, code)
+	if r.StatusCode != http.StatusFound {
+		return r
+	}
+	var sec corev1.Secret
+	if err := conns.Client.Get(t.Context(), client.ObjectKey{Namespace: conns.Namespace, Name: "ambit-key-owner-" + ownerHash(email)}, &sec); err == nil {
+		if err := conns.Client.Delete(t.Context(), &sec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, err := conns.Store.GetAny(t.Context(), email, "jira")
+	if err != nil || g == nil {
+		t.Fatalf("legacy fixture grant: %+v %v", g, err)
+	}
+	g.Person = ""
+	if err := conns.Store.Put(t.Context(), g); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 // connect walks the flow as a browser would: start -> provider (skipped: the code is the user name) -> callback.
 func connect(t *testing.T, conns *Connections, a *Auth, email, code string) *http.Response {
 	t.Helper()
 	mux := http.NewServeMux()
 	conns.register(mux, a)
-	ck := user(a, email, RoleViewer)
+	p := bindConnUser(t, conns, email)
+	ck := boundCookie(a, email, RoleViewer, p)
 	req := httptest.NewRequest("GET", "/connections/jira/connect", nil)
 	req.AddCookie(ck)
 	rec := httptest.NewRecorder()
@@ -195,7 +251,7 @@ func TestCallbackDeletesTheStateCookieWithTheAttributesOfTheCookieThatSetIt(t *t
 			mux := http.NewServeMux()
 			a := testAuthOnly()
 			conns.register(mux, a)
-			ck := user(a, "user01@example.com", RoleViewer)
+			ck := boundCookie(a, "user01@example.com", RoleViewer, bindConnUser(t, conns, "user01@example.com"))
 			req := httptest.NewRequest("GET", "/connections/jira/connect", nil)
 			req.AddCookie(ck)
 			rec := httptest.NewRecorder()
@@ -238,7 +294,7 @@ func TestCallbackRefusesAForeignState(t *testing.T) {
 	mux := http.NewServeMux()
 	conns.register(mux, a)
 	req := httptest.NewRequest("GET", "/connections/callback?code=user01&state=forged", nil)
-	req.AddCookie(user(a, "user01@example.com", RoleViewer))
+	req.AddCookie(boundCookie(a, "user01@example.com", RoleViewer, bindConnUser(t, conns, "user01@example.com")))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest || saas.issued != 0 {
@@ -250,9 +306,10 @@ func TestCallbackRefusesAForeignState(t *testing.T) {
 func brokerCall(t *testing.T, b *Broker, email string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest("POST", "/v1/connection/jira", nil)
 	req.Header.Set(agentHeader, "-") // the gateway always names the agent; "-": a person's own key or token
-	req.Header.Set(personHeader, "") // a legacy key/token without a person (inside the window: legacy grants count)
 	if email != "" {
 		req.Header.Set(userHeader, email)
+		p := bindConnUser(t, b.Conns, email)
+		req.Header.Set(personHeader, p)
 	}
 	rec := httptest.NewRecorder()
 	b.Handler().ServeHTTP(rec, req)
@@ -289,7 +346,7 @@ func TestExpiredTokenIsRenewedAndAFailedRenewalMarksTheGrantBroken(t *testing.T)
 	a := testAuthOnly()
 	connect(t, conns, a, "user01@example.com", "user01")
 	conns.Now = func() time.Time { return time.Now().Add(2 * time.Hour) } // past expiry
-	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
+	tok, g, err := connToken(t, conns, "user01@example.com", "jira")
 	if err != nil || tok != "renewed-user01" || g.State != grantConnectedState {
 		t.Fatalf("renew: %q %+v %v", tok, g, err)
 	}
@@ -299,7 +356,7 @@ func TestExpiredTokenIsRenewedAndAFailedRenewalMarksTheGrantBroken(t *testing.T)
 	if checked != 1 || broken != 1 || g.State != grantBrokenState || !strings.Contains(g.Error, "Session not active") {
 		t.Fatalf("check: %d %d %+v", checked, broken, g)
 	}
-	if tok, _, _ := conns.Token(t.Context(), "user01@example.com", "jira", ""); tok != "" {
+	if tok, _, _ := connToken(t, conns, "user01@example.com", "jira"); tok != "" {
 		t.Fatal("a broken grant still produced a token")
 	}
 }
@@ -388,7 +445,7 @@ func TestAuthorizeSendsResourceAndParams(t *testing.T) {
 	mux := http.NewServeMux()
 	conns.register(mux, a)
 	req := httptest.NewRequest("GET", "/connections/jira/connect", nil)
-	req.AddCookie(user(a, "user01@example.com", RoleViewer))
+	req.AddCookie(boundCookie(a, "user01@example.com", RoleViewer, bindConnUser(t, conns, "user01@example.com")))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	loc, _ := url.Parse(rec.Header().Get("Location"))
@@ -405,7 +462,7 @@ func startThenChange(t *testing.T, change func(c client.Client, saas *fakeSaaS))
 	a := testAuthOnly()
 	mux := http.NewServeMux()
 	conns.register(mux, a)
-	ck := user(a, "user01@example.com", RoleViewer)
+	ck := boundCookie(a, "user01@example.com", RoleViewer, bindConnUser(t, conns, "user01@example.com"))
 	req := httptest.NewRequest("GET", "/connections/jira/connect", nil)
 	req.AddCookie(ck)
 	rec := httptest.NewRecorder()
@@ -473,7 +530,7 @@ func TestGrantForOldResourceIsBroken(t *testing.T) {
 	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn)
 	conn.Spec.Resource = "https://mcp.other.test/mcp"
 	_ = c.Update(t.Context(), &conn)
-	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
+	tok, g, err := connToken(t, conns, "user01@example.com", "jira")
 	if err != nil || tok != "" || g == nil || g.State != grantBrokenState || !strings.Contains(g.Error, "app's server changed") {
 		t.Fatalf("token %q grant %+v err %v", tok, g, err)
 	}
@@ -491,7 +548,7 @@ func TestGrantForOldServerURLIsBroken(t *testing.T) {
 	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn)
 	conn.Spec.ServerURL = "https://mcp.elsewhere.test/mcp" // resource unchanged (empty)
 	_ = c.Update(t.Context(), &conn)
-	if tok, g, _ := conns.Token(t.Context(), "user01@example.com", "jira", ""); tok != "" || g.State != grantBrokenState {
+	if tok, g, _ := connToken(t, conns, "user01@example.com", "jira"); tok != "" || g.State != grantBrokenState {
 		t.Fatalf("old grant used for a new server URL: %q %+v", tok, g)
 	}
 }
@@ -506,7 +563,7 @@ func TestRefreshTransientErrorKeepsGrant(t *testing.T) {
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	saas.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
 	expireAll(conns)
-	_, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
+	_, g, err := connToken(t, conns, "user01@example.com", "jira")
 	if err == nil || g == nil || g.State != grantConnectedState {
 		t.Fatalf("grant %+v err %v", g, err)
 	}
@@ -518,7 +575,7 @@ func TestRotatedRefreshTokenIsStored(t *testing.T) {
 	conns, _ := connFixture(t, saas)
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	expireAll(conns)
-	if _, _, err := conns.Token(t.Context(), "user01@example.com", "jira", ""); err != nil {
+	if _, _, err := connToken(t, conns, "user01@example.com", "jira"); err != nil {
 		t.Fatal(err)
 	}
 	g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
@@ -532,7 +589,7 @@ func TestNoRefreshTokenMeansReconnectAfterExpiry(t *testing.T) {
 	saas.noRefreshToken = true // fake issues no refresh_token at the code exchange (add this field)
 	conns, _ := connFixture(t, saas)
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
-	if tok, _, _ := conns.Token(t.Context(), "user01@example.com", "jira", ""); tok != "at-user01" {
+	if tok, _, _ := connToken(t, conns, "user01@example.com", "jira"); tok != "at-user01" {
 		t.Fatalf("valid token refused: %q", tok)
 	}
 	conns.CheckAll(t.Context(), true) // a forced check must not break a still-valid grant it cannot renew
@@ -540,7 +597,7 @@ func TestNoRefreshTokenMeansReconnectAfterExpiry(t *testing.T) {
 		t.Fatalf("forced check broke a valid grant: %+v", g)
 	}
 	expireAll(conns)
-	tok, g, _ := conns.Token(t.Context(), "user01@example.com", "jira", "")
+	tok, g, _ := connToken(t, conns, "user01@example.com", "jira")
 	if tok != "" || g.State != grantBrokenState || !strings.Contains(g.Error, "reconnect") {
 		t.Fatalf("token %q grant %+v", tok, g)
 	}
@@ -569,7 +626,7 @@ func TestRefreshAndRevokeNeverOverlap(t *testing.T) {
 	g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); conns.Token(t.Context(), "user01@example.com", "jira", "") }()
+	go func() { defer wg.Done(); connToken(t, conns, "user01@example.com", "jira") }()
 	go func() { defer wg.Done(); conns.Revoke(t.Context(), g) }()
 	go func() { conns.CheckAll(t.Context(), true) }() // the hourly check racing the same grant
 	wg.Wait()
@@ -603,7 +660,7 @@ func TestRotatedRefreshTokenSurvivesAFailedSave(t *testing.T) {
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	expireAll(conns)
 	conns.Store.Client = &failingUpdates{Client: c, n: 1}
-	if tok, _, err := conns.Token(t.Context(), "user01@example.com", "jira", ""); err != nil || tok != "renewed-user01" {
+	if tok, _, err := connToken(t, conns, "user01@example.com", "jira"); err != nil || tok != "renewed-user01" {
 		t.Fatalf("token %q err %v", tok, err)
 	}
 	if g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g.RefreshToken != "rt2-user01" {
@@ -628,7 +685,7 @@ func TestTransientErrorKeepsUsingAStillValidToken(t *testing.T) {
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	saas.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
 	conns.Now = func() time.Time { return time.Now().Add(time.Hour - 30*time.Second) } // inside the renewal minute
-	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
+	tok, g, err := connToken(t, conns, "user01@example.com", "jira")
 	if err == nil || tok != "at-user01" || g.State != grantConnectedState {
 		t.Fatalf("token %q grant %+v err %v", tok, g, err)
 	}
@@ -657,7 +714,7 @@ func TestBlockedRenewalDoesNotDelayOtherUsers(t *testing.T) {
 	go func() { defer close(done); conns.CheckAll(t.Context(), true) }()
 	<-arrived
 	start := time.Now()
-	tok, _, err := conns.Token(t.Context(), "user02@example.com", "jira", "")
+	tok, _, err := connToken(t, conns, "user02@example.com", "jira")
 	took := time.Since(start)
 	close(release)
 	<-done
@@ -694,9 +751,9 @@ func TestRotatedRefreshTokenIsSavedAfterTheRequestIsCancelled(t *testing.T) {
 	conns, c := connFixture(t, saas)
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	expireAll(conns)
-	ctx, cancel := context.WithCancel(t.Context())
+	_, cancel := context.WithCancel(t.Context())
 	conns.Store.Client = &cancelOnWrite{Client: c, cancel: cancel}
-	conns.Token(ctx, "user01@example.com", "jira", "")
+	connToken(t, conns, "user01@example.com", "jira")
 	if g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g.RefreshToken != "rt2-user01" {
 		t.Fatalf("refresh token %q", g.RefreshToken)
 	}
@@ -714,7 +771,7 @@ func TestNonExpiringTokenWithoutRefreshTokenStaysUsable(t *testing.T) {
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	expireAll(conns) // two hours later
 	conns.CheckAll(t.Context(), false)
-	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
+	tok, g, err := connToken(t, conns, "user01@example.com", "jira")
 	if err != nil || tok != "gho_16C7e42F292c6912E7710c838347Ae178B4a" || g.State != grantConnectedState || !g.Expiry.IsZero() {
 		t.Fatalf("token %q grant %+v err %v", tok, g, err)
 	}
@@ -733,4 +790,78 @@ func TestConnectAgainReplacesAConnectedGrant(t *testing.T) {
 	if g == nil || g.AccessToken != "at-user01-again" || g.RefreshToken != "rt-user01-again" || g.State != grantConnectedState {
 		t.Fatalf("grant %+v", g)
 	}
+}
+
+// Codex MAJOR5: the OAuth state is bound to the session, email and person that started it: another sign-in of the same
+// person cannot complete it, and a callback that finishes after the address was held/offboarded stores nothing.
+func TestCallbackIsBoundToTheInitiatingSessionAndCurrentPerson(t *testing.T) {
+	saas := newFakeSaaS(t)
+	conns, c := connFixture(t, saas)
+	a := testAuthOnly()
+	mux := http.NewServeMux()
+	conns.register(mux, a)
+	email := "user01@example.com"
+	p := bindConnUser(t, conns, email)
+	first := boundCookie(a, email, RoleViewer, p)
+	second := boundCookie(a, email, RoleViewer, p)
+	req := httptest.NewRequest("GET", "/connections/jira/connect", nil)
+	req.AddCookie(first)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	loc, _ := url.Parse(rec.Header().Get("Location"))
+	state := loc.Query().Get("state")
+	cb := func(ck *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/connections/callback?code=user01&state="+url.QueryEscape(state), nil)
+		r.AddCookie(ck)
+		for _, ck := range rec.Result().Cookies() {
+			r.AddCookie(ck)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	if w := cb(second); w.Code != http.StatusBadRequest || saas.issued != 0 {
+		t.Fatalf("another session completed the flow: %d, tokens issued %d", w.Code, saas.issued)
+	}
+	if g, _ := conns.Store.GetAny(t.Context(), email, "jira"); g != nil {
+		t.Fatalf("a grant was stored: %+v", g)
+	}
+	// the initiating session now finishes after the address was held: no grant is stored
+	if _, err := conns.Keys.BindPerson(t.Context(), email, signIn1(srcAcme, "u-other"), ViaConsole); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("hold: %v", err)
+	}
+	// a fresh flow started before the hold: start it while the owner is not held is impossible now, so test the callback's
+	// recheck directly by holding after start with a new fixture.
+	saas2 := newFakeSaaS(t)
+	conns2, _ := connFixture(t, saas2)
+	a2 := testAuthOnly()
+	mux2 := http.NewServeMux()
+	conns2.register(mux2, a2)
+	p2 := bindConnUser(t, conns2, email)
+	ck2 := boundCookie(a2, email, RoleViewer, p2)
+	req2 := httptest.NewRequest("GET", "/connections/jira/connect", nil)
+	req2.AddCookie(ck2)
+	rec2 := httptest.NewRecorder()
+	mux2.ServeHTTP(rec2, req2)
+	loc2, _ := url.Parse(rec2.Header().Get("Location"))
+	if _, err := conns2.Keys.BindPerson(t.Context(), email, signIn1(srcAcme, "u-other"), ViaConsole); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("hold after start: %v", err)
+	}
+	r2 := httptest.NewRequest("GET", "/connections/callback?code=user01&state="+url.QueryEscape(loc2.Query().Get("state")), nil)
+	r2.AddCookie(ck2)
+	for _, ck := range rec2.Result().Cookies() {
+		r2.AddCookie(ck)
+	}
+	w2 := httptest.NewRecorder()
+	mux2.ServeHTTP(w2, r2)
+	if w2.Code != http.StatusConflict {
+		t.Fatalf("callback after hold: %d %s", w2.Code, w2.Body)
+	}
+	if g, _ := conns2.Store.GetAny(t.Context(), email, "jira"); g != nil {
+		t.Fatalf("a grant was stored after the hold: %+v", g)
+	}
+	_ = c
 }

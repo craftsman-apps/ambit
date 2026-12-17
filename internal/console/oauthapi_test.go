@@ -152,14 +152,15 @@ func TestOAuthAgentCreatedAndActive(t *testing.T) {
 	a, keys, _ := newOAuthAPI(t, oaServer("crm", true, ""), oaServer("payroll", false, ""),
 		oaRule("everyone", v1.AccessRuleSpec{AllSignedIn: true, Servers: []v1.ServerAccess{{Name: "crm"}, {Name: "payroll"}}}))
 	grant := "g-" + "abc123" + "-AbCdEfGhIj"
+	pAlice := bindTestPerson(t, keys, "alice@acme.com")
 	// a scope that the person may not offer (payroll is not on the front door) is refused, whatever ambit-auth sends
-	if w := call(a, "/internal/oauth/v1/agents", "auth-token", `{"owner":"Alice@Acme.com","platform":"chatgpt","displayName":"ChatGPT","scope":["payroll"],"grantID":"`+grant+`"}`); w.Code != 422 {
+	if w := call(a, "/internal/oauth/v1/agents", "auth-token", `{"owner":"Alice@Acme.com","platform":"chatgpt","displayName":"ChatGPT","scope":["payroll"],"grantID":"`+grant+`","person":"`+pAlice+`"}`); w.Code != 422 {
 		t.Fatalf("a server that is not offered: %d %s", w.Code, w.Body.String())
 	}
 	if w := call(a, "/internal/oauth/v1/agents", "auth-token", `{"owner":"Alice@Acme.com","platform":"chatgpt","displayName":"ChatGPT","scope":["nonexistent/tool"],"grantID":"`+grant+`"}`); w.Code != 422 {
 		t.Fatalf("a server that does not exist: %d", w.Code)
 	}
-	body := `{"owner":"Alice@Acme.com","platform":"chatgpt","displayName":"ChatGPT","scope":["crm"],"connections":[],"grantID":"` + grant + `"}`
+	body := `{"owner":"Alice@Acme.com","platform":"chatgpt","displayName":"ChatGPT","scope":["crm"],"connections":[],"grantID":"` + grant + `","person":"` + pAlice + `"}`
 	w := call(a, "/internal/oauth/v1/agents", "auth-token", body)
 	if w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
@@ -172,7 +173,7 @@ func TestOAuthAgentCreatedAndActive(t *testing.T) {
 	}
 	activeWith := func(agent, g string, scope []string) bool {
 		t.Helper()
-		b, _ := json.Marshal(map[string]any{"agent": agent, "grant": g, "scope": scope})
+		b, _ := json.Marshal(map[string]any{"agent": agent, "grant": g, "scope": scope, "person": pAlice})
 		w := call(a, "/internal/oauth/v1/active", "auth-token", string(b))
 		if w.Code != 200 {
 			t.Fatalf("active: %d", w.Code)
@@ -192,7 +193,7 @@ func TestOAuthAgentCreatedAndActive(t *testing.T) {
 		t.Fatal("a request without a scope list is never approved (an old ambit-auth, or damage)")
 	}
 	// the scope is narrowed after the consent: the refresh of the old token (scope "crm/read" is not in ["crm/list"]) is refused
-	if _, err := keys.UpdateAgent(context.Background(), Session{Email: "alice@acme.com", SignedIn: t0.Unix()}, out.Name, AgentPatch{Scope: &[]string{"crm/list"}}); err != nil {
+	if _, err := keys.UpdateAgent(context.Background(), Session{Email: "alice@acme.com", Person: pAlice, SignedIn: t0.Unix()}, out.Name, AgentPatch{Scope: &[]string{"crm/list"}}); err != nil {
 		t.Fatal(err)
 	}
 	if activeWith(out.Name, grant, []string{"crm"}) {
@@ -202,7 +203,7 @@ func TestOAuthAgentCreatedAndActive(t *testing.T) {
 		t.Fatal("another grant, or an agent that does not exist, is not active")
 	}
 	// deleted: not active, whatever the stop list says
-	if err := keys.DeleteAgent(context.Background(), Session{Email: "alice@acme.com", SignedIn: t0.Unix()}, out.Name); err != nil {
+	if err := keys.DeleteAgent(context.Background(), Session{Email: "alice@acme.com", Person: pAlice, SignedIn: t0.Unix()}, out.Name); err != nil {
 		t.Fatal(err)
 	}
 	if active(out.Name, grant) {

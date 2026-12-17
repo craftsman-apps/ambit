@@ -186,10 +186,10 @@ func (c *Catalog) agentUseAnswer(w http.ResponseWriter, r *http.Request, s Sessi
 		if a, err = c.Keys.GetAgent(r.Context(), q.Get("agent")); err == nil {
 			actor, _ := identity.CanonicalEmail(s.Email)
 			if s.Role != RoleAdmin {
-				windowOpen, werr := c.Keys.migrationWindowOpen(r.Context())
+				legacy, werr := c.Keys.agentLegacyAllowed(r.Context(), actor, s.Person)
 				if werr != nil {
 					err = werr
-				} else if !agentMatchesOwner(a, actor, s.Person, windowOpen) {
+				} else if !agentMatchesOwner(a, actor, s.Person, legacy) {
 					err = ErrNoAgent // other people's agents are not confirmed
 				}
 			}

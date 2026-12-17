@@ -26,6 +26,8 @@ BROKER_PORT = int(os.environ["BROKER_PORT"])
 HADM_PORT = int(os.environ.get("HADM_PORT", "0"))
 HADM_PUB_PORT = int(os.environ.get("HADM_PUB_PORT", "0"))
 STATE_FILE = os.environ["STATE_FILE"]
+PRIVATE_MCP = os.environ.get("PRIVATE_MCP", "")
+SAAS_MCP_URL = os.environ.get("SAAS_MCP_URL", "")
 
 
 def at(port):
@@ -135,6 +137,63 @@ def console_api(op, method, path, body=None):
     return st, j, text
 
 
+def _mcp_json(text):
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except Exception:
+                pass
+    return None
+
+
+def _private_mcp(key, method, params=None, sid=None, notify=False):
+    """One MCP request over the private Gateway to the per-user test server, with alice's API key."""
+    u = urllib.parse.urlparse(PRIVATE_MCP)
+    c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+    h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Authorization": "Bearer " + key}
+    if sid:
+        h["Mcp-Session-Id"] = sid
+    body = {"jsonrpc": "2.0", "method": method}
+    if not notify:
+        body["id"] = 1
+    if params is not None:
+        body["params"] = params
+    c.request("POST", u.path or "/mcp", json.dumps(body).encode(), h)
+    r = c.getresponse()
+    raw = r.read().decode("utf-8", "replace")
+    hd = {k.lower(): v for k, v in r.getheaders()}
+    c.close()
+    return r.status, hd, (_mcp_json(raw) or {}), raw
+
+
+def o2_private_mcp(key):
+    """A real per-user MCP request through the private Gateway: the gateway names alice and her person to the broker,
+    the broker gives her app token, and the saas test app answers with it (never with the API key)."""
+    st, hd, data, raw = _private_mcp(key, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "person.py", "version": "1"}})
+    check("O2 the real per-user MCP request initializes through the gateway", st == 200 and "result" in data and hd.get("mcp-session-id"), (st, raw[:200]))
+    sid = hd.get("mcp-session-id")
+    _private_mcp(key, "notifications/initialized", sid=sid, notify=True)
+    names = []
+    for _ in range(30):
+        st, _, data, raw = _private_mcp(key, "tools/list", sid=sid)
+        names = sorted(t.get("name", "") for t in (data.get("result", {}) or {}).get("tools", []))
+        if st == 200 and "saas_whoami" in names:
+            break
+        time.sleep(2)
+    check("O2 the gateway lists the per-user app server's tool for alice's key", st == 200 and "saas_whoami" in names, (st, names, raw[:200]))
+    st, _, data, raw = _private_mcp(key, "tools/call", {"name": "saas_whoami", "arguments": {}}, sid=sid)
+    text = ""
+    if isinstance(data, dict):
+        res = data.get("result", {}) or {}
+        content = res.get("content") or []
+        text = content[0].get("text", "") if content else ""
+    check("O2 the app received alice's own connection token through the broker", st == 200 and text == "saas-access-alice", (st, text, raw[:200]))
+
+
 _marker = re.compile(r"p-[a-z2-7]{24}")
 
 
@@ -144,6 +203,9 @@ def o2():
     pA = jwt_claims(tokA.get("access_token", "a.b.c")).get("ambit_person", "")
     check("O2 alice's token carries a person ID", _marker.fullmatch(pA) is not None, pA)
     alice = console_login("alice@acme.test", ALICE_PW)
+    st, j, text = console_api(alice, "POST", "/api/keys", {"name": "o2-mcp", "scope": "mcp", "days": 30})
+    check("O2 alice creates an MCP key for the real per-user gateway request", st == 201 and bool(j.get("key")), (st, text[:200]))
+    O2_KEY = j.get("key", "")
     st, h, body, url = plain_follow(alice, "GET", BASE + "/connections/saas/connect")
     st2, _, text = console_api(alice, "GET", "/api/connections")
     conns = json.loads(text) if text.startswith("[") else []
@@ -182,7 +244,9 @@ def o2():
         h = {"X-Ambit-User": "alice@acme.test", "X-Ambit-Agent": "-"}
         if person is not None:
             h["X-Ambit-Person"] = person
-        c.request("GET", "/v1/connection/saas", headers=h)
+        # the Connection is bound to the per-user server: the destination-checked broker path the gateway uses
+        dest = hashlib.sha256(SAAS_MCP_URL.encode()).hexdigest()[:16]
+        c.request("GET", f"/v1/connection/saas/server/saas/{dest}", headers=h)
         r = c.getresponse()
         r.read()
         c.close()
@@ -194,6 +258,7 @@ def o2():
     check("O2 broker gives no token to a call with another person", auth is None and bool(why), (auth, why))
     auth, why = broker(None)
     check("O2 broker fails closed without X-Ambit-Person (the gateway update text)", auth is None and why == "The gateway is being updated. Try again in a minute.", (auth, why))
+    o2_private_mcp(O2_KEY)
 
 
 def hydra_continue(browser, redirect_to):
@@ -263,13 +328,29 @@ def o3a():
         check("O3 the minted grant has no ambit_person and is alice's agent grant", stx == 200 and "ambit_person" not in cl and cl.get("ambit_agent") == claims.get("ambit_agent") and cl.get("ambit_grant") == claims.get("ambit_grant"), (stx, {k: cl.get(k) for k in ("ambit_agent", "ambit_grant", "ambit_person")}))
         st, ref = token(cidL, grant_type="refresh_token", refresh_token=toks.get("refresh_token", ""))
         check("O3 a grant without ambit_person refreshes while the migration window is open", st == 200 and bool(ref.get("access_token")), (st, ref.get("error"), ref.get("error_description")))
-        json.dump({"cid": cidL, "refresh": ref.get("refresh_token") or toks.get("refresh_token", "")}, open(STATE_FILE, "w"))
+        json.dump({"cid": cidL, "refresh": ref.get("refresh_token") or toks.get("refresh_token", ""),
+                   "agent": claims.get("ambit_agent", ""), "grant": claims.get("ambit_grant", ""), "person": claims.get("ambit_person", ""),
+                   "cidCurrent": cid, "refreshCurrent": tok.get("refresh_token", "")}, open(STATE_FILE, "w"))
 
 
 def o3b():
     s = json.load(open(STATE_FILE))
+    t_before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
     st, ref = token(s["cid"], grant_type="refresh_token", refresh_token=s["refresh"])
     check("O3 the same grant's refresh is refused after the window end is moved", st in (400, 401, 403) and "access_token" not in ref, (st, ref.get("error"), ref.get("error_description")))
+    agent, grant = s.get("agent", ""), s.get("grant", "")
+
+    def refused_log():
+        logs = kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since-time=" + t_before)
+        for l in logs.splitlines():
+            if "refused" not in l or not re.search(r'\barea"?[=:]"?oauth-token\b', l) or not re.search(r'\breason"?[=:]"?agent-inactive\b', l):
+                continue
+            if re.search(r'\bagent"?[=:]"?' + re.escape(agent) + r'\b', l) and re.search(r'\bgrant"?[=:]"?' + re.escape(grant) + r'\b', l):
+                return True
+        return False
+    check("O3 the token hook refused that same grant with agent-inactive", wait(refused_log, 20), (agent, grant))
+    st, cur = token(s["cidCurrent"], grant_type="refresh_token", refresh_token=s["refreshCurrent"])
+    check("O3 the current person's grant still refreshes after the window end", st == 200 and bool(cur.get("access_token")) and jwt_claims(cur["access_token"]).get("ambit_person") == s.get("person"), (st, cur.get("error"), cur.get("error_description")))
 
 
 mode = MODE

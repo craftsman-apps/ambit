@@ -275,3 +275,51 @@ func TestNilNotifierIsOff(t *testing.T) {
 	c.Capture(notify.CaptureEvent{Event: notify.CaptureStarted})
 	n.Trigger(notify.ServerRequestWaiting)
 }
+
+// Codex LOW1: with the default rate (one message an hour) each newly held address gets its own generic message, not a merged
+// summary; a restarted watcher does not repeat them and still announces a later hold.
+func TestTwoHeldAddressesEachNotifyWithDefaultRateAndRestart(t *testing.T) {
+	w := newWebhook(t)
+	held := func(emails ...string) *corev1.ConfigMap {
+		b, _ := json.Marshal(emails)
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: testNS}, Data: map[string]string{"held": string(b)}}
+	}
+	c := watchFixture(t, held("old@example.com"))
+	nw := &NeedsYouWatcher{Client: c, Namespace: testNS, Notify: w.notifier(t)} // RatePerHour 1
+	ctx := t.Context()
+	if err := nw.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update(ctx, held("old@example.com", "one@example.com", "two@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if err := nw.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "two individual held messages", func() bool { return len(w.messages()) == 2 })
+	for _, m := range w.messages() {
+		if m.Event != notify.AddressHeld || m.Count != 1 || m.Text != "An email address is on hold because it arrived with another account. An admin must decide in Ambit." {
+			t.Fatalf("held message %+v", m)
+		}
+	}
+	// restart the console: the two waiting addresses are not announced again, a new one still gets its own message
+	w2 := newWebhook(t)
+	nw2 := &NeedsYouWatcher{Client: c, Namespace: testNS, Notify: w2.notifier(t)}
+	if err := nw2.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(w2.messages()) != 0 {
+		t.Fatalf("a restart announced held addresses again: %+v", w2.messages())
+	}
+	if err := c.Update(ctx, held("old@example.com", "one@example.com", "two@example.com", "three@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if err := nw2.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "one new held message after the restart", func() bool { return len(w2.messages()) == 1 })
+	if m := w2.messages()[0]; m.Event != notify.AddressHeld || m.Count != 1 {
+		t.Fatalf("message after restart %+v", m)
+	}
+}

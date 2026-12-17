@@ -257,12 +257,6 @@ func (a *OAuthAPI) active(w http.ResponseWriter, r *http.Request) {
 		slog.Error("oauth api: read agent", "err", err)
 		http.Error(w, "cannot read the agent", http.StatusServiceUnavailable)
 	default:
-		windowOpen, err := a.Keys.migrationWindowOpen(r.Context())
-		if err != nil {
-			slog.Error("oauth api: read the migration window", "err", err)
-			http.Error(w, "cannot read the migration window", http.StatusServiceUnavailable)
-			return
-		}
 		on := ag.State == StateActive && ag.Mode == ModePerson && containsStr(ag.Grants, in.Grant)
 		// The token's scope must still be within the agent's: a scope that was narrowed since the consent ends the refresh (the platform
 		// connects again, and the person sees what is offered). A token that was issued before stays as it is until it expires.
@@ -288,12 +282,21 @@ func (a *OAuthAPI) active(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "cannot read the person", http.StatusServiceUnavailable)
 				return
 			}
-			agentMatches := ag.OwnerPerson == "" && windowOpen || (cur != "" && ag.OwnerPerson == cur)
+			legacy, lerr := a.Keys.legacyAllowed(r.Context(), ag.Owner, cur)
+			if lerr != nil {
+				slog.Error("oauth api: read the migration eligibility", "err", lerr)
+				http.Error(w, "cannot read the person", http.StatusServiceUnavailable)
+				return
+			}
+			agentMatches := ag.OwnerPerson != "" && cur != "" && ag.OwnerPerson == cur
+			if ag.OwnerPerson == "" {
+				agentMatches = legacy // a legacy agent matches only for an eligible binding inside the window
+			}
 			switch {
 			case held || !agentMatches:
 				on = false
-			case in.Person == "": // a grant made before the claim existed: only while the window is open, for this agent
-				on = windowOpen
+			case in.Person == "": // a grant made before the claim existed: only while the window is open, for an eligible binding
+				on = legacy
 			default:
 				on = cur == in.Person
 			}

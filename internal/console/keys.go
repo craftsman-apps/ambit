@@ -107,6 +107,13 @@ type Owner struct {
 	// holding the address again or ending the current person's sessions.
 	Refused   []PersonAccount  `json:"refused,omitempty"`
 	Resolving *PersonResolving `json:"resolving,omitempty"` // a "new person" decision that is running
+	// AdoptPerson is the person ID of a first bind inside the migration window: only that person may adopt the address's
+	// legacy keys, agents and app connections (M2 and the hourly M3 repair). "" when the binding is not eligible.
+	AdoptPerson string `json:"adoptPerson,omitempty"`
+	// LegacyStamp is the progress of adoption (M2/M3) for AdoptPerson; nil when not eligible.
+	LegacyStamp *LegacyStampState `json:"legacyStamp,omitempty"`
+	// LegacyRetire is the progress of retirement (M4) for an address whose binding is not eligible.
+	LegacyRetire *LegacyRetireState `json:"legacyRetire,omitempty"`
 	// Service accounts only. Kind never changes once written; Deleted marks a tombstone, which keeps the name taken.
 	Kind string `json:"kind,omitempty"`
 	// Agent names the itself-mode agent this account is, "" for an ordinary account: the account's keys are then made

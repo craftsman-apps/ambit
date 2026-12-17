@@ -714,6 +714,9 @@ func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) (bool
 			}
 		}
 		if emailChanged || markChanged {
+			if err := checkDecisionFence(ctx); err != nil {
+				return err
+			}
 			if cm.Data == nil {
 				cm.Data = map[string]string{}
 			}

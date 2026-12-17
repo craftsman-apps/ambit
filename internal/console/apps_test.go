@@ -100,7 +100,7 @@ func TestAppSecretIsNotAGrantAndRemovalEndsGrants(t *testing.T) {
 	}
 	// jira (from the fixture) has user01's grant; removing the app revokes it at the provider and forgets it.
 	connect(t, conns, a, "user01@example.com", "user01")
-	if tok, _, err := conns.Token(t.Context(), "user01@example.com", "jira", ""); err != nil || tok == "" {
+	if tok, _, err := connToken(t, conns, "user01@example.com", "jira"); err != nil || tok == "" {
 		t.Fatalf("token before removal: %q %v", tok, err)
 	}
 	if r := do(t, h, "DELETE", "/api/apps/jira", admin, nil); r.Code != http.StatusNoContent {
@@ -112,7 +112,7 @@ func TestAppSecretIsNotAGrantAndRemovalEndsGrants(t *testing.T) {
 	if len(saas.revoked) != 1 || saas.revoked[0] != "rt-user01" {
 		t.Fatalf("revoked at provider: %v", saas.revoked)
 	}
-	if tok, _, _ := conns.Token(t.Context(), "user01@example.com", "jira", ""); tok != "" {
+	if tok, _, _ := connToken(t, conns, "user01@example.com", "jira"); tok != "" {
 		t.Fatal("a token is still handed out for a removed app")
 	}
 }

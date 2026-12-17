@@ -369,6 +369,16 @@ func agentMatchesOwner(a Agent, email, person string, windowOpen bool) bool {
 	return windowOpen
 }
 
+// agentLegacyAllowed is legacyAllowed for agent records of a session: a session that carries no person (an old session,
+// or a direct unit call) keeps the legacy match inside the window; a session with a person never matches a legacy agent of
+// another binding (a replacement person).
+func (s *KeyService) agentLegacyAllowed(ctx context.Context, email, person string) (bool, error) {
+	if person == "" {
+		return s.migrationWindowOpen(ctx)
+	}
+	return s.legacyAllowed(ctx, email, person)
+}
+
 // AgentsOf returns the agents a person owns (both modes), by name: only the agents whose owner email is email and whose
 // ownerPerson is the person (legacy agents match by email only while the migration window is open). A session of another
 // person with the same address gets nothing. An unreadable migration record fails closed (error).
@@ -377,7 +387,7 @@ func (s *KeyService) AgentsOf(ctx context.Context, email, person string) ([]Agen
 	if !ok {
 		return nil, ErrBadInput
 	}
-	windowOpen, err := s.migrationWindowOpen(ctx)
+	legacy, err := s.agentLegacyAllowed(ctx, email, person)
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +395,7 @@ func (s *KeyService) AgentsOf(ctx context.Context, email, person string) ([]Agen
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(as, func(a Agent) bool { return !agentMatchesOwner(a, email, person, windowOpen) }), nil
+	return slices.DeleteFunc(as, func(a Agent) bool { return !agentMatchesOwner(a, email, person, legacy) }), nil
 }
 
 // agentsOwnedBy returns every readable agent whose owner email is email, whatever its ownerPerson: the address's agents
@@ -411,15 +421,17 @@ func (s *KeyService) ownerPersonOf(ctx context.Context, owner string) (person st
 	if strings.HasPrefix(owner, "group:") {
 		return "", false, nil
 	}
-	cur, _, err := s.CurrentPerson(ctx, owner)
+	o, err := s.owner(ctx, owner)
 	switch {
-	case apierrors.IsNotFound(err):
+	case apierrors.IsNotFound(err), errors.Is(err, errBadOwner), errors.Is(err, errOwnerUnlabelled):
 		return "", false, nil
 	case err != nil:
 		return "", false, err
-	default:
-		return cur, cur != "", nil
 	}
+	if o.Kind != "" || o.Person == "" || o.Held != nil || o.Released || o.Offboarded {
+		return "", false, nil
+	}
+	return o.Person, true, nil
 }
 
 // GetAgent reads one record. Reads take no lock.
@@ -470,11 +482,11 @@ func (s *KeyService) canManage(ctx context.Context, by Session, a Agent, actor s
 	if a.Mode != ModePerson || a.Owner != actor {
 		return ErrNoAgent
 	}
-	windowOpen, err := s.migrationWindowOpen(ctx)
+	legacy, err := s.agentLegacyAllowed(ctx, actor, by.Person)
 	if err != nil {
 		return err
 	}
-	if agentMatchesOwner(a, actor, by.Person, windowOpen) {
+	if agentMatchesOwner(a, actor, by.Person, legacy) {
 		return nil
 	}
 	return ErrNoAgent
@@ -551,23 +563,39 @@ func (s *KeyService) CreateAgent(ctx context.Context, by Session, in AgentInput)
 	default:
 		return Agent{}, fmt.Errorf("%w: mode is person or itself", ErrBadInput)
 	}
-	// The agent records the person of an owner that is a person: the session's person in person mode; in itself mode the
-	// admin's own person when the owner is the admin, else the owner's bound person ("" for group owners and unbound legacy).
-	if a.Mode == ModePerson {
-		a.OwnerPerson = by.Person
-	} else if !strings.HasPrefix(a.Owner, "group:") {
-		if a.Owner == actor {
-			a.OwnerPerson = by.Person
-		} else if p, _, err := s.ownerPersonOf(ctx, a.Owner); err != nil {
-			return Agent{}, err
-		} else {
-			a.OwnerPerson = p
-		}
-	}
 	if blocked, err := s.blockedEmails(ctx); err != nil {
 		return Agent{}, err
 	} else if blocked[actor] || blocked[a.Owner] {
 		return Agent{}, ErrOffboarded
+	}
+	// The agent records the person of an owner that is a person: the session's person in person mode; in itself mode the
+	// admin's own person when the owner is the admin, else the owner's bound current person ("" for group owners). An email
+	// owner that is not bound and current is refused: a new agent never becomes a legacy record after the upgrade.
+	if a.Mode == ModePerson {
+		a.OwnerPerson = by.Person
+	} else if !strings.HasPrefix(a.Owner, "group:") {
+		if a.Owner == actor {
+			if by.Person == "" {
+				return Agent{}, fmt.Errorf("%w: %s", ErrBadInput, UnboundPersonText)
+			}
+			cur, held, err := s.CurrentPerson(ctx, a.Owner)
+			if err != nil && !apierrors.IsNotFound(err) {
+				return Agent{}, err
+			}
+			if held || cur == "" || cur != by.Person {
+				return Agent{}, errPersonChanged
+			}
+			a.OwnerPerson = by.Person
+		} else {
+			p, bound, err := s.ownerPersonOf(ctx, a.Owner)
+			if err != nil {
+				return Agent{}, err
+			}
+			if !bound {
+				return Agent{}, fmt.Errorf("%w: %s", ErrBadInput, UnboundPersonText)
+			}
+			a.OwnerPerson = p
+		}
 	}
 	if a.Mode == ModePerson { // a person-mode agent is made by the person who holds the address now (never by an earlier holder)
 		if cur, held, err := s.CurrentPerson(ctx, a.Owner); err != nil && !apierrors.IsNotFound(err) {
@@ -680,6 +708,9 @@ func (s *KeyService) changeAgent(ctx context.Context, name string, rule func(a *
 		write, err := rule(&a)
 		out = a
 		if err != nil || !write {
+			return err
+		}
+		if err := checkDecisionFence(ctx); err != nil {
 			return err
 		}
 		out = stored // until the write succeeds, the answer is what is stored
@@ -1078,11 +1109,11 @@ func (s *KeyService) agentKeyMeta(ctx context.Context, name, mode, owner, person
 		return nil, err
 	}
 	if mode == ModePerson && a.Owner == owner {
-		windowOpen, err := s.migrationWindowOpen(ctx)
+		legacy, err := s.agentLegacyAllowed(ctx, owner, person)
 		if err != nil {
 			return nil, err
 		}
-		if !agentMatchesOwner(a, owner, person, windowOpen) {
+		if !agentMatchesOwner(a, owner, person, legacy) {
 			return nil, ErrNoAgent
 		}
 	}

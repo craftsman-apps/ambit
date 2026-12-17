@@ -33,7 +33,7 @@ freeport() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0))
 jf() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$W/api" "$1"; }
 pw_of() { kubectl -n "$NS" get secret "$1" -o jsonpath='{.data.password}' | base64 -d; }
 ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
-key_records() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.key_id'] = '$1'" 2>/dev/null || echo 0; }
+key_records() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.key_id'] = '$1' AND LogAttributes['mcp.method.name'] = 'tools/call' AND LogAttributes['gen_ai.tool.name'] LIKE '%get_current_time'" 2>/dev/null || echo 0; }
 refusal_records() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.key_id'] = '$1' AND LogAttributes['ambit.refusal'] = '$2'" 2>/dev/null || echo 0; }
 key_writer_live() {
   local h; h=$(kubectl -n "$NS" get lease ambit-key-writer -o jsonpath='{.spec.holderIdentity}' 2>/dev/null) || h=
@@ -86,6 +86,16 @@ mig_check() { # start|windowEnd|retiredAt: window is 30 days; retiredAt is empty
 }
 
 # --- 0 · 0.8.2 with audit and Dex local accounts, and the objects it makes
+# Preflight before the first mutation: this step installs and uninstalls Ambit, so it runs only against a dedicated kind cluster
+# named by KUBECONFIG (never the shared kind-ambit, and never host ports 8080/8443).
+[[ -n "${KUBECONFIG:-}" ]] || fail "0a preflight: KUBECONFIG is not set; set it to the kubeconfig of your own kind cluster (never kind-ambit)"
+PF_CTX=$(kubectl config current-context 2>/dev/null || true)
+[[ "$PF_CTX" == kind-?* ]] || fail "0a preflight: current context '$PF_CTX' is not a kind cluster (KUBECONFIG=$KUBECONFIG)"
+[[ "$PF_CTX" != "kind-ambit" ]] || fail "0a preflight: refusing to run on the shared cluster kind-ambit; use your own kind cluster and KUBECONFIG"
+if [[ -n "${KIND_CLUSTER:-}" && "$PF_CTX" != "kind-$KIND_CLUSTER" ]]; then
+  fail "0a preflight: KIND_CLUSTER=$KIND_CLUSTER but the current context is $PF_CTX"
+fi
+case "$HOST_PORT" in 8080|8443) fail "0a preflight: BASE uses port $HOST_PORT (the shared local port); run on your own kind cluster's host port" ;; esac
 kubectl apply --server-side --force-conflicts -f deploy/crds/ >/dev/null
 command helm upgrade --install ambit-crds charts/ambit-crds -n "$NS" --create-namespace --wait >/dev/null
 command helm uninstall ambit -n "$NS" --wait >/dev/null 2>&1 || true

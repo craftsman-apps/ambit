@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -68,8 +69,19 @@ var (
 var personIDPattern = regexp.MustCompile(`^p-[a-z2-7]{24}$`)
 
 // NormalizeSource removes the trailing slashes of an issuer string (M-1c): an identity provider that writes its issuer with and
-// without a trailing slash is one source. The console's connector map, the console sign-in and the OAuth sign-in all pass here.
-func NormalizeSource(s string) string { return strings.TrimRight(strings.TrimSpace(s), "/") }
+// without a trailing slash is one source. A Microsoft Entra v2 issuer is one source independent of the case in which its tenant
+// GUID is written (the tenant GUID is case-insensitive). The console's connector map, the console sign-in and the OAuth sign-in
+// all pass here.
+func NormalizeSource(s string) string {
+	s = strings.TrimRight(strings.TrimSpace(s), "/")
+	if u, err := url.Parse(s); err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, "login.microsoftonline.com") {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) == 2 && parts[0] != "" && strings.EqualFold(parts[1], "v2.0") {
+			return "https://login.microsoftonline.com/" + strings.ToLower(parts[0]) + "/v2.0"
+		}
+	}
+	return s
+}
 
 func sameAccount(aSource, aHash, bSource, bHash string) bool {
 	return NormalizeSource(aSource) == NormalizeSource(bSource) && aHash == bHash
@@ -128,6 +140,25 @@ type PersonResolving struct {
 	Decision string    `json:"decision"`
 	By       string    `json:"by"`
 	At       time.Time `json:"at"`
+}
+
+// LegacyStampState is the persisted progress of the adoption stamps (M2/M3) for one person. Event is true once the one
+// person-bound event with the completed totals was written.
+type LegacyStampState struct {
+	Person string `json:"person"`
+	Keys   int    `json:"keys,omitempty"`
+	Agents int    `json:"agents,omitempty"`
+	Grants int    `json:"grants,omitempty"`
+	Event  bool   `json:"event,omitempty"`
+}
+
+// LegacyRetireState is the persisted progress of the retirement (M4) of an address whose binding is not eligible. Event is
+// true once the one legacy-retired event with the completed totals was written.
+type LegacyRetireState struct {
+	Keys   int  `json:"keys,omitempty"`
+	Agents int  `json:"agents,omitempty"`
+	Grants int  `json:"grants,omitempty"`
+	Event  bool `json:"event,omitempty"`
 }
 
 // SignInIdentity is the account of a sign-in.
@@ -272,6 +303,7 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 	}
 	defer cancel()
 	now := s.now()
+	heldAt := s.exactNow()
 	mig, err := s.ensureMigration(ctx) // an unreadable migration record refuses the sign-in (fail closed)
 	if err != nil {
 		return "", err
@@ -294,6 +326,15 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 			}
 			o.Person, o.Generation, o.BoundAt, o.Released, o.Held, o.Resolving = person, o.Generation+1, now, false, nil, nil
 			o.Identities = []PersonIdentity{{Source: NormalizeSource(id.Source), Subject: id.Subject, SubjectHash: hash, First: now, Last: now}}
+			// Adoption eligibility is fixed at the bind: only a first bind (not after released or "a new person") inside the
+			// 30-day window may stamp legacy objects, and only for this person. The hourly M3 repair and retirement use it.
+			if first && now.Before(mig.WindowEnd) {
+				o.AdoptPerson = person
+				o.LegacyStamp = &LegacyStampState{Person: person}
+			} else {
+				o.AdoptPerson, o.LegacyStamp = "", nil
+			}
+			o.LegacyRetire = nil
 		case actLink:
 			o.Identities = append(o.Identities, PersonIdentity{Source: NormalizeSource(id.Source), Subject: id.Subject, SubjectHash: hash, First: now, Last: now})
 		case actTouch, actBoot:
@@ -309,7 +350,7 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 				o.Identities[i].Last = now
 			}
 		case actHold:
-			o.Held = &PersonHeld{Source: id.Source, Subject: id.Subject, SubjectHash: hash, At: now, Via: via}
+			o.Held = &PersonHeld{Source: id.Source, Subject: id.Subject, SubjectHash: hash, At: heldAt, Via: via}
 		default: // actAllow, actHeld: nothing to write
 			return false, nil
 		}
@@ -320,21 +361,15 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 	}
 	switch act {
 	case actBind:
-		nk, na, ng := 0, 0, 0
 		// M2: only the first bind (never after released or "a new person"), and only inside the 30-day window. After the window a
 		// bind stamps nothing (no adoption).
-		if first && now.Before(mig.WindowEnd) {
-			if nk, err = s.stampKeys(ctx, email, o.Person); err != nil {
-				slog.Error("person bind: some keys were not stamped; the hourly repair finishes it", "email", email, "err", err)
+		if o.AdoptPerson == o.Person {
+			if err := s.stampAll(ctx, email, o.Person, true); err != nil && !errors.Is(err, errNoGrantStore) {
+				slog.Error("person bind: some legacy objects were not stamped; the hourly repair finishes it", "email", email, "err", err)
 			}
-			if na, err = s.stampAgents(ctx, email, o.Person); err != nil {
-				slog.Error("person bind: some agents were not stamped; the hourly repair finishes it", "email", email, "err", err)
-			}
-			if ng, err = s.stampGrants(ctx, email, o.Person); err != nil {
-				slog.Error("person bind: some app connections were not stamped; the hourly repair finishes it", "email", email, "err", err)
-			}
+		} else {
+			s.emitPersonBound(ctx, email, o.Person, 0, 0, 0)
 		}
-		s.event(ctx, consoleActor, "person-bound", "", email, fmt.Sprintf("person=%s keys=%d agents=%d grants=%d", o.Person, nk, na, ng))
 	case actLink:
 		s.event(ctx, consoleActor, "person-linked", "", email, fmt.Sprintf("person=%s source=%s", o.Person, id.Source))
 	case actHold:
@@ -376,10 +411,9 @@ func (s *KeyService) holdAddress(ctx context.Context, o Owner, via string) {
 	s.event(ctx, consoleActor, "address-held", "", o.Email, fmt.Sprintf("person=%s source=%s via=%s", o.Person, source, via))
 }
 
-// stampKeys writes person into the keys of the address that have none; it returns how many it stamped. The record of an address that
-// has no person yet is the first of its kind (or lost its binding, as a rollback to an older release does), so the keys that name
-// another person are the first person's too: they are stamped as well, instead of being deleted by the repair later.
-func (s *KeyService) stampKeys(ctx context.Context, email, person string) (int, error) {
+// stampKeys writes person into the legacy keys of the address (those with no person); it returns how many it stamped. A key that
+// names another person is never adopted.
+func (s *KeyService) stampKeys(ctx context.Context, email, person string, adoptAll bool, stamped func() error) (int, error) {
 	keys, err := s.list(ctx, email)
 	if err != nil {
 		return 0, err
@@ -387,11 +421,15 @@ func (s *KeyService) stampKeys(ctx context.Context, email, person string) (int, 
 	n := 0
 	var errs []error
 	for _, k := range keys {
-		if k.Person == person {
-			continue
+		if (adoptAll && k.Person == person) || (!adoptAll && k.Person != "") {
+			continue // the first bind adopts the keys of a lost binding; M3 stamps only legacy keys (no person)
 		}
 		op, err := s.changeKey(ctx, k.ID, func(cur *Key) (keyOp, error) {
-			if cur.Person == person {
+			if adoptAll {
+				if cur.Person == person {
+					return keyKeep, nil
+				}
+			} else if cur.Person != "" {
 				return keyKeep, nil
 			}
 			cur.Person = person
@@ -403,6 +441,11 @@ func (s *KeyService) stampKeys(ctx context.Context, email, person string) (int, 
 			errs = append(errs, err)
 		case op == keyUpdate:
 			n++
+			if stamped != nil {
+				if err := stamped(); err != nil {
+					errs = append(errs, err)
+				}
+			}
 		}
 	}
 	return n, errors.Join(errs...)
@@ -434,6 +477,9 @@ func readHeldList(cm *corev1.ConfigMap) ([]string, error) {
 	var l []string
 	if err := json.Unmarshal([]byte(raw), &l); err != nil {
 		return nil, fmt.Errorf("%s: data.%s: %w", OffboardedConfigMap, offboardedHeldKey, err)
+	}
+	if l == nil { // an explicit null is not a list (the controller keeps its last good list for it too)
+		return nil, fmt.Errorf("%s: data.%s: null is not a JSON list of email addresses", OffboardedConfigMap, offboardedHeldKey)
 	}
 	var out []string
 	for _, e := range l {
@@ -745,6 +791,7 @@ func (s *KeyService) FinishNewPerson(ctx context.Context, email, id string) (for
 		o.Groups, o.SignedIn = nil, time.Time{} // the groups of the former person are not the new person's: the next sign-in writes them
 		o.Identities = []PersonIdentity{{Source: NormalizeSource(h.Source), Subject: h.Subject, SubjectHash: h.SubjectHash, First: now, Last: now}}
 		o.Held, o.Resolving, o.Released = nil, nil, false
+		o.AdoptPerson, o.LegacyStamp, o.LegacyRetire = "", nil, nil // a new person adopts nothing
 		return true, nil
 	})
 	if err != nil {

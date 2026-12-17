@@ -282,7 +282,16 @@ func run(ctx context.Context) error {
 			hydra = &oauth.HydraAdmin{Base: h, TokenFile: os.Getenv("AMBIT_HYDRA_ADMIN_TOKEN_FILE")}
 		}
 	}
-	go console.RunLeader(ctx, kube, ns, podName, keySvc.StartTerm, keySvc.EndTerm)
+	// The grant store is wired before the key Lease starts: the migration retirement (M4) must see grants on its first
+	// repair and cannot race the assignment. With the app connections feature off (no AMBIT_GRANTS_NAMESPACE) M4 leaves
+	// retiredAt unwritten until a later start with the feature on can inspect and retire the legacy grants.
+	gns := os.Getenv("AMBIT_GRANTS_NAMESPACE")
+	var conns *console.Connections
+	if gns != "" {
+		conns = &console.Connections{Client: objects, Namespace: ns, PublicURL: publicURL, Codec: console.Codec{Key: keys.SessionKey},
+			Store: &console.GrantStore{Client: objects, Namespace: gns, Key: keys.GrantKey}, Keys: keySvc}
+		keySvc.Conns, keySvc.Grants = conns, conns.Store
+	}
 	captureSettings, err := captureSettingsFromEnv()
 	if err != nil {
 		return err
@@ -380,12 +389,8 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	var conns *console.Connections
 	var reader *console.ToolReader
-	if gns := os.Getenv("AMBIT_GRANTS_NAMESPACE"); gns != "" {
-		conns = &console.Connections{Client: objects, Namespace: ns, PublicURL: publicURL, Codec: console.Codec{Key: keys.SessionKey},
-			Store: &console.GrantStore{Client: objects, Namespace: gns, Key: keys.GrantKey}, Keys: keySvc}
-		keySvc.Conns, keySvc.Grants = conns, conns.Store
+	if gns != "" {
 		go conns.RunChecks(ctx)
 		{
 			broker := &console.Broker{Conns: conns, Agents: keySvc}
@@ -407,6 +412,8 @@ func run(ctx context.Context) error {
 			go func() { <-ctx.Done(); tsrv.Close() }()
 		}
 	}
+	// Start the key Lease only after the grant store is wired: the first repair (M4) must see grants.
+	go console.RunLeader(ctx, kube, ns, podName, keySvc.StartTerm, keySvc.EndTerm)
 	gitops, err := gitopsFromEnv()
 	if err != nil {
 		return err

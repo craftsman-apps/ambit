@@ -352,8 +352,23 @@ if STOPCTL:
     check("8 the new token works on every pod", st == 200 and accepted_everywhere(tokNew["access_token"], 120))
     kind, det = sign_in(Browser(), cidNew, "alice")
     check("8 the former account is another account now: refused, and the address is held again", kind == "error" and det.get("error") == "access_denied" and "code" not in det, (kind, det))
-    code = ctl("resolve", "alice@acme.test", "same-person")  # leave the address as the next checks expect it: bound to the account that signed in last
-    check("8 the admin decides \"the same person\" for the account that was refused last (200)", code == "200", code)
+    code = ctl("resolve", "alice@acme.test", "same-person")
+    check("8 M-2: \"the same person\" cannot decide a former person's account (409)", code == "409", code)
+    code = ctl("resolve", "alice@acme.test", "not-this-account")
+    check("8 the admin refuses that account with \"not this account\" (200)", code == "200", code)
+    check("8 the address is no longer held after not-this-account", wait(lambda: "alice@acme.test" not in ctl_held(), 30), ctl("held"))
+    # the refused account stays refused on its next sign-in, holds nothing again, and leaves the current person alone
+    kind, det = sign_in(Browser(), cidNew, "alice")
+    check("8 M-2: the refused former account is refused again (access_denied, no code)", kind == "error" and det.get("error") == "access_denied" and "code" not in det, (kind, det))
+    time.sleep(3)
+    check("8 M-2: the refused sign-in did not hold the address again", "alice@acme.test" not in ctl_held(), ctl("held"))
+    check("8 M-2: the current person's token still works on every pod", accepted_everywhere(tokNew["access_token"], 120))
+    st_cur = 0
+    for _ in range(30):
+        st_cur, j_cur = token(cidNew, grant_type="refresh_token", refresh_token=tokNew["refresh_token"])
+        if st_cur == 200: break
+        time.sleep(2)
+    check("8 M-2: the current person's grant still refreshes", st_cur == 200 and jwt_claims(j_cur.get("access_token", "a.b.c")).get("ambit_person") == cl.get("ambit_person"), (st_cur, j_cur.get("error")))
     def connect_decided(*a):
         """ambit-auth reads the held list every few seconds: a sign-in right after a decision may still see the old list."""
         end = time.time() + 60
@@ -362,8 +377,8 @@ if STOPCTL:
             except RuntimeError as e:
                 if "belonged to another account" not in str(e) or time.time() > end: raise
                 time.sleep(2)
-    cidLast, tokLast = connect_decided("alice", ("time",), "AliceAgain")
-    check("8 that account signs in again, with the person ID that the address has now", jwt_claims(tokLast["access_token"]).get("ambit_person") == cl.get("ambit_person"), (jwt_claims(tokLast["access_token"]).get("ambit_person"), cl.get("ambit_person")))
+    cidLast, tokLast = connect_decided("alice-new", ("time",), "AliceAgain")
+    check("8 the current account signs in again with the person ID the address has now", jwt_claims(tokLast["access_token"]).get("ambit_person") == cl.get("ambit_person"), (jwt_claims(tokLast["access_token"]).get("ambit_person"), cl.get("ambit_person")))
 
     # The console made the ConfigMap ambit-offboarded for the key held. Later checks (the flow checks after the upgrade of check 21) create it with
     # "kubectl create", so the section leaves no ConfigMap behind.

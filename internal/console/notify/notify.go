@@ -279,6 +279,10 @@ func (n *Notifier) Trigger(ev Event) {
 	if n.closing {
 		return
 	}
+	if ev == AddressHeld { // one message for each newly held address, never merged or limited (U16)
+		n.enqueue(n.build(ev, 1, now, CaptureEvent{}))
+		return
+	}
 	s := n.kinds[ev]
 	if s == nil {
 		s = &kindState{}

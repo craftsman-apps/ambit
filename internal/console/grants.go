@@ -177,7 +177,7 @@ func (s *GrantStore) Delete(ctx context.Context, email, conn string) error {
 // grant), revokes them at the provider when the feature is on, and records a History event. A legacy grant (person "") of a
 // bound address after the window no longer counts for anyone and is revoked too; legacy grants of unbound addresses are
 // M4's (retireLegacyLocked). Call it holding s.mu.
-func (s *KeyService) repairGrantsLocked(ctx context.Context, windowOpen bool) error {
+func (s *KeyService) repairGrantsLocked(ctx context.Context, windowOpen, retired bool) error {
 	st := s.grantStore()
 	if st == nil {
 		return nil
@@ -189,10 +189,9 @@ func (s *KeyService) repairGrantsLocked(ctx context.Context, windowOpen bool) er
 	var errs []error
 	for _, g := range all {
 		o, err := s.owner(ctx, g.Email)
-		ownerPerson := ""
+		ownerPerson, adoptPerson := "", ""
 		switch {
 		case apierrors.IsNotFound(err), errors.Is(err, errBadOwner), errors.Is(err, errOwnerUnlabelled):
-			ownerPerson = ""
 		case err != nil:
 			errs = append(errs, err)
 			continue
@@ -200,15 +199,13 @@ func (s *KeyService) repairGrantsLocked(ctx context.Context, windowOpen bool) er
 			if o.service() {
 				continue
 			}
-			ownerPerson = o.Person
+			ownerPerson, adoptPerson = o.Person, o.AdoptPerson
 		}
-		if ownerPerson == "" && g.Person == "" && err == nil {
-			continue // unbound address: M4 retires legacy grants
-		}
+		legacyOK := windowOpen && ownerPerson != "" && adoptPerson == ownerPerson
 		mismatch := g.Person != "" && g.Person != ownerPerson
-		legacyStale := g.Person == "" && !windowOpen && ownerPerson != ""
+		legacyStale := g.Person == "" && !legacyOK && (ownerPerson != "" || (!windowOpen && retired))
 		if !mismatch && !legacyStale {
-			continue
+			continue // unbound legacy grants are M4's until retirement
 		}
 		deleted := false
 		var derr error

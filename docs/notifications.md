@@ -36,7 +36,7 @@ The console reads the address from a mounted file when it starts. A new address 
 | `notifications.webhook.existingSecret` | empty | Name of your Secret. Required when `enabled` is `true`. |
 | `notifications.webhook.key` | `url` | The key in the Secret that holds the address. |
 | `notifications.events` | all nine | The events that are sent (names below). An empty list sends none. |
-| `notifications.rateLimitPerHour` | `1` | Messages for each "Needs you" kind in one hour. It does not apply to capture events. |
+| `notifications.rateLimitPerHour` | `1` | Messages for each merged "Needs you" kind in one hour. It does not apply to `address_held` or capture events. |
 
 ## What is sent, and when
 
@@ -44,7 +44,7 @@ The console reads the address from a mounted file when it starts. A new address 
 |---|---|
 | `server_request_waiting` | A request for an MCP server has no decision yet. |
 | `server_tools_changed` | The tools of an MCP server changed after an admin approved them. The gateway hides them until they are approved again. In a merged message, `count` is the number of changes, and one server can count more than once. |
-| `address_held` | An email address arrived with another account and is held for an admin's decision. One message for each newly held address; the message never names the address. In a merged message, `count` is the number of newly held addresses. Its text is "An email address is on hold because it arrived with another account. An admin must decide in Ambit." and its link is the Offboarding page. |
+| `address_held` | An email address arrived with another account and is held for an admin's decision. One message for each newly held address, never merged or limited (`count` is always 1); the message never names the address. Its text is "An email address is on hold because it arrived with another account. An admin must decide in Ambit." and its link is the Offboarding page. |
 | `capture_started` | An admin started a capture window. |
 | `capture_stopped` | An admin stopped a capture window before its end. |
 | `capture_ended` | A capture window ended by itself (its end time, its size limit, or the admin who started it left). |
@@ -56,9 +56,9 @@ The first three are the "Needs you" items of the Overview (a held address is dec
 cluster every 30 seconds, so a message comes within about 30 seconds after the item appears. Items that already wait when the
 console starts are not announced again. The capture events are sent by the capture features when they happen.
 
-**Merging.** For a "Needs you" kind, the first trigger in an hour is sent at once, with `count` 1. Further triggers of the
+**Merging.** For a merged "Needs you" kind (`server_request_waiting`, `server_tools_changed`), the first trigger in an hour is sent at once, with `count` 1. Further triggers of the
 same kind in the next hour are sent as one message at the end of that hour, with their number in `count` ("3 MCP server
-requests came in and wait for approval."). The summary counts as the first message of the next hour, so a kind never sends more than `notifications.rateLimitPerHour` messages in an hour. With a rate of 1, a kind that triggers all the time gives one message an hour. Capture events are never merged and have no limit: each one is one message.
+requests came in and wait for approval."). The summary counts as the first message of the next hour, so a kind never sends more than `notifications.rateLimitPerHour` messages in an hour. With a rate of 1, a kind that triggers all the time gives one message an hour. `address_held` and capture events are never merged and have no limit: each one is one message.
 
 ## The format
 
@@ -107,7 +107,7 @@ window names are replaced with `?`, so a name cannot add a link or mention a who
 - A failed delivery never slows or fails a console request. Messages wait in a queue of 100; when it is full, the oldest is
   dropped and counted.
 - When the console stops, it tries each message that is still queued once, for up to 4 seconds. A merged "Needs you"
-  message whose hour has not ended is not sent.
+  message whose hour has not ended is not sent (`address_held` messages are never merged: each one is queued at once).
 
 ## See what happened
 

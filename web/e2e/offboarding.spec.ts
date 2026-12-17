@@ -268,6 +268,44 @@ test("step-up round trip: a fresh-sign-in error sends the admin through StepUpUR
   expect(s.resolveBodies.at(-1)?.body).toEqual({ decision: "same-person", at: alice.at });
 });
 
+test("step-up round trip: a long held address with characters that need URL encoding stays on the dialog's return path", async ({ page }) => {
+  const s = fresh();
+  const email = "a&".repeat(70) + "b".repeat(90) + "@example.com"; // 242 bytes; its encoded return path is over 400 bytes
+  s.held = [{ ...structuredClone(alice), email, at: iso(10) }];
+  s.resolves = [
+    { status: 403, body: { error: "Sign in again. Your last sign-in was more than 5 minutes ago.", code: "fresh-sign-in", stepUp: "/auth/login?stepup=1" } },
+    { status: 200, body: { decision: "same-person", done: true, person: "p-long" } },
+  ];
+  await openOffboarding(page, s);
+  await openDialog(page, email);
+  await page.getByTestId("held-same-person").click();
+  await expect(page.getByTestId("held-error")).toContainText("Your last sign-in was more than 5 minutes ago");
+  await page.getByTestId("held-sign-in-again").click();
+  await expect.poll(() => s.seen.some((p) => p.startsWith("/auth/login?stepup=1&return="))).toBe(true);
+  const login = s.seen.find((p) => p.startsWith("/auth/login?stepup=1&return="))!;
+  const back = new URL(login, "http://localhost").searchParams.get("return")!;
+  expect(back).toBe("/settings/offboarding?held=" + encodeURIComponent(email));
+  expect(back.length).toBeGreaterThan(300);
+  expect(back.length).toBeLessThanOrEqual(1024);
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByTestId("held-dialog-title")).toHaveText(email);
+});
+
+test("a hold replaced by polling resets the dialog (fresh confirmations, no notice from the old hold)", async ({ page }) => {
+  await page.clock.install();
+  const s = fresh();
+  s.held[0] = { ...structuredClone(alice), at: iso(10) };
+  s.resolves = [{ status: 409, body: { error: "this address was held again since it was shown to you; reload the held addresses" } }];
+  await openOffboarding(page, s);
+  await openDialog(page, "alice@example.com");
+  await page.getByTestId("held-same-person").click();
+  await expect(page.getByTestId("held-error")).toContainText("this address was held again");
+  s.held[0] = { ...structuredClone(alice), at: iso(1), subject: "u-alice-newer" };
+  await page.clock.fastForward(61_000);
+  await expect(page.getByTestId("held-refused")).toHaveText("u-alice-newer", { timeout: 10_000 });
+  await expect(page.getByTestId("held-error")).toHaveCount(0);
+});
+
 test("password step for the bootstrap admin: the reason is shown, a wrong password shows its reason, the right one retries the decision", async ({ page }) => {
   const s = fresh();
   s.me = { ...s.me, email: "admin@ambit.local", name: "admin", bootstrap: true };

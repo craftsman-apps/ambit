@@ -221,11 +221,14 @@ func (p *People) resolveSource(ctx context.Context, by, email, confirm string) (
 			res.Skipped = append(res.Skipped, o.Email) // an earlier account: same-person is not for it (not-this-account is)
 			continue
 		}
-		switch _, err := p.Keys.ResolveSameOf(ctx, o.Email, by, source, time.Time{}); {
+		switch _, err := p.Keys.ResolveSameOf(ctx, o.Email, by, source, o.Held.At); {
 		case err == nil:
 			res.Count++
 		case errors.Is(err, ErrNotHeld), errors.Is(err, ErrResolving):
 			// decided meanwhile, or a "new person" decision is running on it: not this decision's
+		case errors.Is(err, ErrHoldChanged):
+			// the hold shown in the bulk snapshot was replaced since: do not decide the newer hold
+			errs = append(errs, err)
 		default:
 			errs = append(errs, err)
 		}
@@ -257,12 +260,22 @@ func (p *People) runNewPerson(ctx context.Context, email, by, id string) (Resolv
 		}
 		return true
 	}
+	// Every mutation checks this fence at commit (under its own lock): a run that was superseded does nothing.
+	fenced := withDecisionFence(ctx, func() error {
+		if err := p.Keys.DecisionLive(ctx, email, id); err != nil {
+			if errors.Is(err, ErrNotHeld) || errors.Is(err, ErrResolving) {
+				return errDecisionLost
+			}
+			return err
+		}
+		return nil
+	})
 	// 1. Offboard the former person with the steps of SCIM's offboarding, except the gateway block: the address is held, so the gateway
 	// refuses it all the time. Then clear the record's offboarded flag, so that the new person can make keys.
 	if !live("offboarding") {
 		return res, nil
 	}
-	rec := p.SCIM.offboard(ctx, email, triggerNewPerson, false, live)
+	rec := p.SCIM.offboard(fenced, email, triggerNewPerson, false, live)
 	if liveLost {
 		return res, nil
 	}
@@ -271,7 +284,7 @@ func (p *People) runNewPerson(ctx context.Context, email, by, id string) (Resolv
 		return res, nil
 	}
 	// The former person's agents are stopped when the gateways have confirmed it: until then their tokens work, and the hold refuses them.
-	if err := p.waitAgentsStopped(ctx, email); err != nil {
+	if err := p.waitAgentsStopped(fenced, email); err != nil {
 		slog.Warn("decision: the agents of the former person are not confirmed stopped yet", "email", email, "err", err)
 		res.Step = "waiting for the gateways to confirm the stop of the agents"
 		return res, nil
@@ -279,7 +292,7 @@ func (p *People) runNewPerson(ctx context.Context, email, by, id string) (Resolv
 	if !live("reactivation") {
 		return res, nil
 	}
-	if err := p.Keys.Reactivate(ctx, email); err != nil {
+	if err := p.Keys.Reactivate(fenced, email); err != nil {
 		slog.Error("decision: the offboarded flag was not cleared", "email", email, "err", err)
 		res.Step = "clearing the offboarded flag"
 		return res, nil
@@ -289,7 +302,7 @@ func (p *People) runNewPerson(ctx context.Context, email, by, id string) (Resolv
 		if !live("capture") {
 			return res, nil
 		}
-		if _, err := p.Windows.EndNaming(ctx, email, by, "the address was given to a new person"); err != nil {
+		if _, err := p.Windows.EndNaming(fenced, email, by, "the address was given to a new person"); err != nil {
 			slog.Error("decision: capture windows were not ended", "email", email, "err", err)
 			res.Step = "ending the capture windows"
 			return res, nil

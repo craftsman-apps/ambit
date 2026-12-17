@@ -939,9 +939,11 @@ fi
 
 if runs 22; then
 # --- 22 · FX8b: agents and app connections by person, the token broker, and the 30-day migration window (test/oauthtest/person.py).
-#         O2: same-person on a held address: alice's agent keeps working and refreshes; the broker gives her app token only to calls of
-#             her person, none to a call with another person or without X-Ambit-Person. O3: a grant without ambit_person (a 0.8
-#             consent) refreshes while the window is open and is refused after the window end is moved with the test hook.
+#         O2: same-person on a held address: alice's agent keeps working and refreshes; a real per-user MCP request through the gateway
+#             (alice's key -> broker -> her app token at the test SaaS server) works, direct broker calls give her token only to her
+#             person, none to another person or without X-Ambit-Person. O3: a grant without ambit_person (a 0.8 consent) refreshes while
+#             the window is open; after the window end is moved with the test hook the hook refuses it as agent-inactive while a current
+#             grant still refreshes.
 kubectl -n "$NS" rollout status deploy/ambit-oauth-saas --timeout=120s >/dev/null || fail "22 the test SaaS app is not running"
 go build -o "$W/oauthtest" ./test/oauthtest || fail "22 build test/oauthtest"
 ALICE_PW=$(rnd 16)
@@ -971,12 +973,28 @@ spec:
   clientID: ambit-connect
   clientSecretRef: { name: ambit-conn-saas }
   scopes: [openid]
+  serverURL: http://ambit-oauth-saas.$NS.svc:8080/mcp
+---
+apiVersion: ambitproject.dev/v1alpha1
+kind: Server
+metadata: { name: saas, labels: { ambitproject.dev/oauth-test: "true" } }
+spec:
+  displayName: SaaS (test)
+  url: http://ambit-oauth-saas.$NS.svc:8080/mcp
+  connection: saas
+---
+apiVersion: ambitproject.dev/v1alpha1
+kind: AccessRule
+metadata: { name: oauth-saas, labels: { ambitproject.dev/oauth-test: "true" } }
+spec: { allSignedIn: true, servers: [{ name: saas }] }
 EOF
+kubectl -n "$NS" wait servers.ambitproject.dev saas --for=condition=Ready --timeout=120s >/dev/null || fail "22 the per-user SaaS server is not Ready"
+wait_for 60 '[[ $(kubectl -n "$NS" get agentgatewaypolicy ambit-conn-saas -o jsonpath='\''{.status.ancestors[*].conditions[?(@.type=="Accepted")].status}'\'' 2>/dev/null) == True ]]' || fail "22 the per-user SaaS broker policy is not accepted"
 BROKER=$(freeport); kubectl -n "$NS" port-forward "pod/$CPOD" "$BROKER:8082" >/dev/null 2>&1 & echo $! >> "$W/pids"
 HADM=$(freeport); kubectl -n "$NS" port-forward pod/ambit-hydra-0 "$HADM:4446" >/dev/null 2>&1 & echo $! >> "$W/pids"
 HADMPUB=$(freeport); kubectl -n "$NS" port-forward pod/ambit-hydra-0 "$HADMPUB:4444" >/dev/null 2>&1 & echo $! >> "$W/pids"
 wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$BROKER") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$HADM") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$HADMPUB") 2>/dev/null' || fail "22 port-forwards to the broker and Hydra's admin and public front"
-person_cmd() { env GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" CONSOLE_BASE="$BASE" ALICE_PW="$ALICE_PW" ADMIN_PW="$PW" BROKER_PORT="$BROKER" HADM_PORT="$HADM" HADM_PUB_PORT="$HADMPUB" STATE_FILE="$W/person.json" ONE_TOOL=time_get_current_time HTTP_TIMEOUT=90 "$@"; }
+person_cmd() { env GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" CONSOLE_BASE="$BASE" ALICE_PW="$ALICE_PW" ADMIN_PW="$PW" BROKER_PORT="$BROKER" HADM_PORT="$HADM" HADM_PUB_PORT="$HADMPUB" STATE_FILE="$W/person.json" ONE_TOOL=time_get_current_time PRIVATE_MCP="$MCP" SAAS_MCP_URL="http://ambit-oauth-saas.$NS.svc:8080/mcp" HTTP_TIMEOUT=90 "$@"; }
 person_cmd "${PY[@]}" test/oauthtest/person.py o2 || fail "22/O2 the agents-and-app-connections-by-person checks failed (see FAIL lines above)"
 pass "22/O2 same-person: alice's agent works and refreshes; the broker gives her app token only for her person, none for another person or without the header"
 person_cmd "${PY[@]}" test/oauthtest/person.py o3a || fail "22/O3 the legacy grant checks failed before the window end (see FAIL lines above)"
@@ -986,6 +1004,8 @@ code=$(api POST /api/test/people/window-end '{}')
 person_cmd "${PY[@]}" test/oauthtest/person.py o3b || fail "22/O3 the legacy grant check failed after the window end (see FAIL lines above)"
 pass "22/O3 a grant without ambit_person refreshes while the window is open and is refused after the window end is moved with the test hook"
 kubectl -n "$NS" delete connection saas --ignore-not-found >/dev/null
+kubectl -n "$NS" delete server saas --ignore-not-found >/dev/null
+kubectl -n "$NS" delete accessrule oauth-saas --ignore-not-found >/dev/null
 kubectl -n "$GRANTS" delete secret ambit-conn-saas --ignore-not-found >/dev/null
 fi
 

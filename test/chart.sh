@@ -1641,10 +1641,16 @@ want_issuers "ldap" '[{"id":"ldap","type":"ldap","config":{"host":"ldap.test:636
 want_issuers "a mix" '[{"id":"gh","type":"github","config":{}},{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test"}},{"id":"b","type":"oidc","config":{"issuer":"https://b.test","userIDKey":"email"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
 want_issuers "no connectors" '[]' ''
 # M-1: a Dex google connector is the provider's Google sub at Google's issuer; a microsoft connector is the object ID at the
-# tenant's Entra issuer; an issuer with a trailing slash is normalised to one source.
+# tenant's Entra issuer (only a literal tenant GUID names that issuer); an oidc connector configured with userIDKey oid at
+# Entra's issuer maps to the same canonical source; an issuer with a trailing slash is normalised to one source.
 want_issuers "google" '[{"id":"g","type":"google","config":{"clientID":"x"}}]' '"{\"g\":\"https://accounts.google.com\"}"'
-want_issuers "microsoft with a tenant" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"11111111-2222-3333-4444-555555555555"}}]' '"{\"ms\":\"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0\"}"'
-want_issuers "microsoft without a tenant" '[{"id":"ms","type":"microsoft","config":{"clientID":"x"}}]' '"{\"ms\":\"https://login.microsoftonline.com/common/v2.0\"}"'
+want_issuers "microsoft with a tenant GUID" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"11111111-2222-3333-4444-555555555555"}}]' '"{\"ms\":\"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0\"}"'
+want_issuers "microsoft with an upper-case tenant GUID" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"}}]' '"{\"ms\":\"https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0\"}"'
+want_issuers "microsoft without a tenant" '[{"id":"ms","type":"microsoft","config":{"clientID":"x"}}]' ''
+want_issuers "microsoft with common" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"common"}}]' ''
+want_issuers "microsoft with a domain tenant" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"acme.example"}}]' ''
+want_issuers "entra oidc with oid" '[{"id":"entra","type":"oidc","config":{"issuer":"https://login.microsoftonline.com/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0","userIDKey":"oid"}}]' '"{\"entra\":\"https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0\"}"'
+want_issuers "entra oidc with sub" '[{"id":"entra","type":"oidc","config":{"issuer":"https://login.microsoftonline.com/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0"}}]' ''
 want_issuers "oidc issuer with a trailing slash" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test/"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
 # C2: X-Ambit-Person is removed from client requests on every route that removes X-Ambit-User (and from the guard's disallowed headers).
 out_orig=$out

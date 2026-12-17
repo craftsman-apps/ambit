@@ -61,14 +61,15 @@ func TestGrantsCarryThePerson(t *testing.T) {
 	saas := newFakeSaaS(t)
 	conns, _ := connFixture(t, saas)
 	ctx := context.Background()
-	if r := connectAsPerson(t, conns, gEmail, gPersonA, "user01"); r.StatusCode != http.StatusFound {
+	pA := mustBind(t, conns.Keys, gEmail, signIn1(srcAcme, "u-1"))
+	if r := connectAsPerson(t, conns, gEmail, pA, "user01"); r.StatusCode != http.StatusFound {
 		t.Fatalf("callback: %d %s", r.StatusCode, r.Header.Get("Location"))
 	}
 	g, err := conns.Store.GetAny(ctx, gEmail, "jira")
-	if err != nil || g == nil || g.Person != gPersonA {
+	if err != nil || g == nil || g.Person != pA {
 		t.Fatalf("grant after callback: %+v %v", g, err)
 	}
-	if got, _ := conns.Store.Get(ctx, gEmail, "jira", gPersonA, true); got == nil {
+	if got, _ := conns.Store.Get(ctx, gEmail, "jira", pA, true); got == nil {
 		t.Fatal("the grant of its own person is hidden")
 	}
 	if got, _ := conns.Store.Get(ctx, gEmail, "jira", gPersonB, true); got != nil {
@@ -171,10 +172,11 @@ func TestBrokerChecksThePerson(t *testing.T) {
 	saas := newFakeSaaS(t)
 	conns, _ := connFixture(t, saas)
 	ctx := context.Background()
-	grantWith(t, conns, gEmail, gPersonA, "at-person-a")
+	pA := mustBind(t, conns.Keys, gEmail, signIn1(srcAcme, "u-1"))
+	grantWith(t, conns, gEmail, pA, "at-person-a")
 	b := &Broker{Conns: conns}
 	const path = "/v1/connection/jira"
-	if tok, why := brokerAsk(t, b, path, gEmail, gPersonA, "-"); tok != "Bearer at-person-a" {
+	if tok, why := brokerAsk(t, b, path, gEmail, pA, "-"); tok != "Bearer at-person-a" {
 		t.Fatalf("same person: %q %q", tok, why)
 	}
 	if tok, _ := brokerAsk(t, b, path, gEmail, gPersonB, "-"); tok != "" {
@@ -186,22 +188,23 @@ func TestBrokerChecksThePerson(t *testing.T) {
 	if tok, _ := brokerAsk(t, b, path, gEmail, "not a person id", "-"); tok != "" {
 		t.Fatalf("invalid person got a token: %q", tok)
 	}
-	// legacy grant: token inside the window (even for a legacy key with "" person), none after it.
+	// legacy grant: a token only for the bound person eligible to adopt it inside the window; never for an empty or other person.
+	pL := mustBind(t, conns.Keys, "legacy@example.com", signIn1(srcAcme, "u-legacy"))
 	if err := conns.Store.Put(ctx, &Grant{Email: "legacy@example.com", Connection: "jira", AccessToken: "at-legacy", Expiry: time.Now().Add(time.Hour), State: grantConnectedState}); err != nil {
 		t.Fatal(err)
 	}
-	if tok, _ := brokerAsk(t, b, path, "legacy@example.com", gPersonA, "-"); tok != "Bearer at-legacy" {
+	if tok, _ := brokerAsk(t, b, path, "legacy@example.com", pL, "-"); tok != "Bearer at-legacy" {
 		t.Fatalf("legacy grant in window: %q", tok)
 	}
-	if tok, _ := brokerAsk(t, b, path, "legacy@example.com", "", "-"); tok != "Bearer at-legacy" {
-		t.Fatalf("legacy grant with a legacy key in window: %q", tok)
+	if tok, _ := brokerAsk(t, b, path, "legacy@example.com", "", "-"); tok != "" {
+		t.Fatalf("legacy grant with an empty person in window: %q", tok)
+	}
+	if tok, _ := brokerAsk(t, b, path, "legacy@example.com", pA, "-"); tok != "" {
+		t.Fatalf("legacy grant for another person in window: %q", tok)
 	}
 	closeGrantWindow(t, conns)
-	if tok, _ := brokerAsk(t, b, path, "legacy@example.com", gPersonA, "-"); tok != "" {
+	if tok, _ := brokerAsk(t, b, path, "legacy@example.com", pL, "-"); tok != "" {
 		t.Fatalf("legacy grant after the window: %q", tok)
-	}
-	if tok, _ := brokerAsk(t, b, path, "legacy@example.com", "", "-"); tok != "" {
-		t.Fatalf("legacy grant with a legacy key after the window: %q", tok)
 	}
 }
 
@@ -244,7 +247,7 @@ func TestToolReaderChecksThePerson(t *testing.T) {
 	// Bind a person for the admin's address and make the grant theirs.
 	keys := tr.keys()
 	keys.PersonKey = testPersonKey
-	pA := mustBind(t, keys, "admin@example.com", signIn1(srcAcme, "u-admin"))
+	pA := bindConnUser(t, tr.Conns, "admin@example.com")
 	keys.Conns, keys.Grants = tr.Conns, tr.Conns.Store
 	g, err := tr.Conns.Store.GetAny(ctx, "admin@example.com", "jira")
 	if g == nil || err != nil {
@@ -313,5 +316,25 @@ func TestToolReaderChecksThePerson(t *testing.T) {
 	}
 	if _, _, err := tr.Reader(ctx, "jira-mcp"); err == nil {
 		t.Fatal("an unreadable held list was ignored")
+	}
+}
+
+// Codex MAJOR4: a hold committed in the owner record is refused by the broker for an external token even before the held
+// list ConfigMap has the address (and with no held list at all).
+func TestBrokerExternalTokenRefusedByOwnerHoldWithoutList(t *testing.T) {
+	saas := newFakeSaaS(t)
+	conns, _ := connFixture(t, saas)
+	ctx := context.Background()
+	grantWith(t, conns, gEmail, gPersonA, "at-person-a")
+	if _, _, err := conns.Keys.changeOwner(ctx, gEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Person = gPersonA
+		o.Held = &PersonHeld{Source: srcAcme, Subject: "u-2", SubjectHash: "h", At: time.Now(), Via: ViaConsole}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := &Broker{Conns: conns}
+	if tok, why := brokerAsk(t, b, "/v1/connection/jira", gEmail, externalPerson, "-"); tok != "" || why == "" {
+		t.Fatalf("external token for an address held in the owner record: %q %q", tok, why)
 	}
 }

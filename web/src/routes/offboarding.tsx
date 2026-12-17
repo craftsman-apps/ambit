@@ -273,7 +273,7 @@ export function OffboardingPage() {
           ))}
         </div>
       </section>
-      {search.held && selected && <HeldDialog key={selected.email} h={selected} held={held} onClose={closeReview} onDecided={decided} />}
+      {search.held && selected && <HeldDialog key={`${selected.email}:${selected.at}`} h={selected} held={held} onClose={closeReview} onDecided={decided} />}
     </Shell>
   );
 }

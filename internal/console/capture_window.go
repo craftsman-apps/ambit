@@ -297,6 +297,9 @@ func (c *CaptureWindows) finish(ctx context.Context, name, state, by, why string
 		if w.Status.State != v1.CaptureActive {
 			return ErrNotActive
 		}
+		if err := checkDecisionFence(ctx); err != nil {
+			return err
+		}
 		w.Status.State = state
 		if state == v1.CaptureStopped {
 			at := metav1.NewTime(c.now())

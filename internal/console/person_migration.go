@@ -124,6 +124,94 @@ func windowOpenAt(m PersonMigration, now time.Time) bool {
 	return m.RetiredAt.IsZero() && now.Before(m.WindowEnd)
 }
 
+// legacyAllowed reports whether a legacy object (no person ID) of email counts for person: the migration window is open,
+// the address is bound to person, and that binding was eligible to adopt legacy objects at its first bind (M2). A legacy
+// object never matches a replacement person or a sign-in after the window. An unreadable record fails closed with an error.
+func (s *KeyService) legacyAllowed(ctx context.Context, email, person string) (bool, error) {
+	if person == "" {
+		return false, nil
+	}
+	open, err := s.migrationWindowOpen(ctx)
+	if err != nil || !open {
+		return false, err
+	}
+	o, err := s.owner(ctx, email)
+	switch {
+	case apierrors.IsNotFound(err):
+		return false, nil
+	case errors.Is(err, errBadOwner), errors.Is(err, errOwnerUnlabelled):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return o.Kind == "" && o.Person == person && o.AdoptPerson == person && !o.Released && o.Held == nil, nil
+}
+
+// eventExists reports whether a History event with this action, email and detail prefix is already recorded.
+func (s *KeyService) eventExists(ctx context.Context, action, email, detailPrefix string) (bool, error) {
+	var l corev1.ConfigMapList
+	if err := s.Client.List(ctx, &l, client.InNamespace(s.Namespace), client.MatchingLabels{keyEventLabel: "true"}); err != nil {
+		return false, err
+	}
+	for i := range l.Items {
+		d := l.Items[i].Data
+		if d["action"] == action && d["email"] == email && strings.HasPrefix(d["detail"], detailPrefix) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// emitPersonBound writes the person-bound event for person once (a crash between the event and its recorded flag is safe).
+func (s *KeyService) emitPersonBound(ctx context.Context, email, person string, keys, agents, grants int) {
+	prefix := "person=" + person + " "
+	if ok, err := s.eventExists(ctx, "person-bound", email, prefix); err == nil && ok {
+		return
+	}
+	s.event(ctx, consoleActor, "person-bound", "", email, fmt.Sprintf("person=%s keys=%d agents=%d grants=%d", person, keys, agents, grants))
+}
+
+// recordStamp persists M2/M3 counts on the owner record and writes the one person-bound event when the stamping is complete
+// (allOK: no failed stamp this time). A later M3 run finishes an interrupted stamp and uses the persisted totals.
+func (s *KeyService) recordStamp(ctx context.Context, email, person string, dk, da, dg int, allOK bool) error {
+	var totals LegacyStampState
+	completed := false
+	_, _, err := s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
+		if !exists || o.Person != person || o.AdoptPerson != person {
+			return false, nil
+		}
+		if o.LegacyStamp == nil || o.LegacyStamp.Person != person {
+			o.LegacyStamp = &LegacyStampState{Person: person}
+		}
+		if dk != 0 || da != 0 || dg != 0 {
+			o.LegacyStamp.Keys += dk
+			o.LegacyStamp.Agents += da
+			o.LegacyStamp.Grants += dg
+		}
+		totals = *o.LegacyStamp
+		completed = allOK && !totals.Event
+		if dk == 0 && da == 0 && dg == 0 && !completed {
+			return false, nil
+		}
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	if !completed {
+		return nil
+	}
+	s.emitPersonBound(ctx, email, person, totals.Keys, totals.Agents, totals.Grants)
+	_, _, err = s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
+		if !exists || o.Person != person || o.AdoptPerson != person || o.LegacyStamp == nil || o.LegacyStamp.Person != person || o.LegacyStamp.Event {
+			return false, nil
+		}
+		o.LegacyStamp.Event = true
+		return true, nil
+	})
+	return err
+}
+
 // EndPersonMigration moves windowEnd to now (the test hook POST /api/test/people/window-end; only with console.testHooks).
 func (s *KeyService) EndPersonMigration(ctx context.Context) error {
 	s.mu.Lock()
@@ -187,7 +275,7 @@ func (s *KeyService) grantStore() *GrantStore {
 
 // stampAgents writes person into the ownerPerson of every legacy agent owned by email (both modes; a group owner has no
 // person). Call it holding s.mu.
-func (s *KeyService) stampAgents(ctx context.Context, email, person string) (int, error) {
+func (s *KeyService) stampAgents(ctx context.Context, email, person string, stamped func() error) (int, error) {
 	agents, err := s.AllAgents(ctx)
 	if err != nil {
 		return 0, err
@@ -198,27 +286,40 @@ func (s *KeyService) stampAgents(ctx context.Context, email, person string) (int
 		if a.Owner != email || a.OwnerPerson != "" {
 			continue
 		}
+		wrote := false
 		_, err := s.changeAgent(ctx, a.Name, func(cur *Agent) (bool, error) {
+			wrote = false
 			if cur.Owner != email || cur.OwnerPerson != "" {
 				return false, nil
 			}
 			cur.OwnerPerson = person
+			wrote = true
 			return true, nil
 		})
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
+		if !wrote {
+			continue
+		}
 		n++
+		if stamped != nil {
+			if err := stamped(); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
 	return n, errors.Join(errs...)
 }
 
 // stampGrants writes person into the person of every legacy app connection of email. Call it holding s.mu.
-func (s *KeyService) stampGrants(ctx context.Context, email, person string) (int, error) {
+var errNoGrantStore = errors.New("the grant store is not configured")
+
+func (s *KeyService) stampGrants(ctx context.Context, email, person string, stamped func() error) (int, error) {
 	st := s.grantStore()
 	if st == nil {
-		return 0, nil
+		return 0, errNoGrantStore
 	}
 	grants, err := st.ListAny(ctx, email)
 	if err != nil {
@@ -257,8 +358,38 @@ func (s *KeyService) stampGrants(ctx context.Context, email, person string) (int
 			}
 		}
 		n++
+		if stamped != nil {
+			if err := stamped(); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
 	return n, errors.Join(errs...)
+}
+
+// stampAll stamps the legacy keys, agents and app connections of an adopted binding and persists the progress after each
+// stamped object, so an interrupted M2/M3 does not lose or double a count. When every pass succeeded, one person-bound event
+// with the completed totals is written (recordStamp). Call it holding s.mu.
+func (s *KeyService) stampAll(ctx context.Context, email, person string, adoptAll bool) error {
+	record := func(dk, da, dg int) func() error {
+		return func() error { return s.recordStamp(ctx, email, person, dk, da, dg, false) }
+	}
+	var errs []error
+	if _, err := s.stampKeys(ctx, email, person, adoptAll, record(1, 0, 0)); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := s.stampAgents(ctx, email, person, record(0, 1, 0)); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := s.stampGrants(ctx, email, person, record(0, 0, 1)); err != nil {
+		errs = append(errs, err)
+	}
+	if len(errs) == 0 {
+		if err := s.recordStamp(ctx, email, person, 0, 0, 0, true); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // repairMigrationLocked finishes the hourly work of the window (M3 while it is open, M4 once after it ends). Call it holding
@@ -274,13 +405,10 @@ func (s *KeyService) repairMigrationLocked(ctx context.Context, m PersonMigratio
 		}
 		var errs []error
 		for _, o := range owners {
-			if o.Person == "" {
-				continue
+			if o.Person == "" || o.AdoptPerson != o.Person {
+				continue // only the first bind inside the window (this person) may adopt legacy objects
 			}
-			if _, err := s.stampAgents(ctx, o.Email, o.Person); err != nil {
-				errs = append(errs, err)
-			}
-			if _, err := s.stampGrants(ctx, o.Email, o.Person); err != nil {
+			if err := s.stampAll(ctx, o.Email, o.Person, false); err != nil && !errors.Is(err, errNoGrantStore) {
 				errs = append(errs, err)
 			}
 		}
@@ -292,9 +420,11 @@ func (s *KeyService) repairMigrationLocked(ctx context.Context, m PersonMigratio
 	return s.retireLegacyLocked(ctx, now)
 }
 
-// retireLegacyLocked is M4: retire the legacy objects of addresses that are not bound, one History event legacy-retired per
-// address with the counts, then write retiredAt. Service accounts, their keys, group agents and owner records are not touched.
-// Idempotent: an object that is gone is not retired again, and a second run changes nothing. Call it holding s.mu.
+// retireLegacyLocked is M4: finish M3 stamping for adopted persons, retire the legacy objects of addresses whose binding is
+// not eligible (unbound, late, or a replacement person), one History event legacy-retired per address with the completed
+// counts, then write retiredAt. Service accounts, their keys and group agents are not touched; owner records keep their
+// offboarded flag (only migration progress fields are written). Idempotent: progress is persisted per object, an object that
+// is gone is not retired again, and a second run changes nothing. Call it holding s.mu.
 func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) error {
 	secs, err := s.keySecrets(ctx, client.MatchingLabels{keyLabel: "true"})
 	if err != nil {
@@ -322,6 +452,7 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 		}
 	}
 	st := s.grantStore()
+	pendingGrants := st == nil // no grant store can be inspected now: finish the rest, keep retiredAt unwritten and retry later
 	var allGrants []*Grant
 	if st != nil {
 		if allGrants, err = st.ListAny(ctx, ""); err != nil {
@@ -333,6 +464,17 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 			}
 		}
 	}
+	// An address whose last legacy object was retired before a crash, but whose event was not written, has persisted progress
+	// on its owner record: it is a candidate still so the event is written with the completed totals.
+	owners, err := s.ownerRecords(ctx)
+	if err != nil {
+		return err
+	}
+	for _, o := range owners {
+		if o.LegacyRetire != nil && !o.LegacyRetire.Event && o.LegacyRetire.Keys+o.LegacyRetire.Agents+o.LegacyRetire.Grants > 0 && !identity.IsService(o.Email) {
+			candidates[o.Email] = true
+		}
+	}
 	emails := make([]string, 0, len(candidates))
 	for e := range candidates {
 		emails = append(emails, e)
@@ -340,20 +482,49 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 	sort.Strings(emails)
 	var errs []error
 	for _, email := range emails {
-		o, err := s.owner(ctx, email)
+		o, oerr := s.owner(ctx, email)
+		exists := true
 		switch {
-		case apierrors.IsNotFound(err), errors.Is(err, errBadOwner), errors.Is(err, errOwnerUnlabelled):
-			// No usable record: the address is not bound; retry nothing and retire its legacy objects (fail closed).
-			o = Owner{}
-		case err != nil:
-			errs = append(errs, err)
+		case apierrors.IsNotFound(oerr), errors.Is(oerr, errBadOwner), errors.Is(oerr, errOwnerUnlabelled):
+			// No usable record: the address is not bound; retire its legacy objects (fail closed).
+			o, exists = Owner{}, false
+		case oerr != nil:
+			errs = append(errs, oerr)
 			continue
 		}
-		if o.service() || o.Person != "" {
-			continue // service accounts and bound addresses are not touched
+		if exists && o.service() {
+			continue // service accounts are never touched
+		}
+		if exists && o.Person != "" && o.AdoptPerson == o.Person {
+			// An adopted first bind inside the window: finish the interrupted M3 stamping; its objects are not retired.
+			if err := s.stampAll(ctx, email, o.Person, false); err != nil && !errors.Is(err, errNoGrantStore) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		var progress LegacyRetireState
+		if exists && o.LegacyRetire != nil {
+			progress = *o.LegacyRetire
+		}
+		addProgress := func(dk, da, dg int) error {
+			if !exists {
+				return nil
+			}
+			_, _, err := s.changeOwner(ctx, email, nil, func(cur *Owner, ok bool) (bool, error) {
+				if !ok || cur.service() {
+					return false, nil
+				}
+				if cur.LegacyRetire == nil {
+					cur.LegacyRetire = &LegacyRetireState{}
+				}
+				cur.LegacyRetire.Keys += dk
+				cur.LegacyRetire.Agents += da
+				cur.LegacyRetire.Grants += dg
+				return true, nil
+			})
+			return err
 		}
 		var emailErrs []error
-		nk, na, ng := 0, 0, 0
 		for _, k := range keysByEmail[email] {
 			if k.Person != "" {
 				continue
@@ -366,7 +537,10 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 			}, "legacy-retire", consoleActor)
 			switch {
 			case err == nil:
-				nk++
+				progress.Keys++
+				if err := addProgress(1, 0, 0); err != nil {
+					emailErrs = append(emailErrs, err)
+				}
 			case apierrors.IsNotFound(err):
 			default:
 				emailErrs = append(emailErrs, err)
@@ -378,14 +552,17 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 			}
 			switch a.Mode {
 			case ModePerson:
-				if a.State != StateActive && a.State != StateStopping {
+				if a.State != StateActive { // an agent already stopping was requested and counted by an earlier M4 run
 					continue
 				}
 				if _, err := s.stopLocked(ctx, consoleActor, a); err != nil {
 					emailErrs = append(emailErrs, err)
 					continue
 				}
-				na++
+				progress.Agents++
+				if err := addProgress(0, 1, 0); err != nil {
+					emailErrs = append(emailErrs, err)
+				}
 			case ModeItself:
 				if a.OrphanedAt != nil || a.State == StateDeleting || a.State == StateStopped {
 					continue
@@ -402,7 +579,10 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 					emailErrs = append(emailErrs, err)
 					continue
 				}
-				na++
+				progress.Agents++
+				if err := addProgress(0, 1, 0); err != nil {
+					emailErrs = append(emailErrs, err)
+				}
 			}
 		}
 		for _, g := range allGrants {
@@ -410,9 +590,15 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 				continue
 			}
 			if s.Conns != nil {
-				if _, err := s.Conns.Revoke(ctx, g); err != nil {
+				_, deleted, err := s.Conns.revokeMatching(ctx, g, func(curG *Grant) bool {
+					return curG.Email == email && curG.Person == ""
+				})
+				if err != nil {
 					emailErrs = append(emailErrs, err)
 					continue
+				}
+				if !deleted {
+					continue // changed or gone meanwhile: the next run sees what is left
 				}
 			} else if st != nil {
 				if err := st.Delete(ctx, g.Email, g.Connection); err != nil {
@@ -422,17 +608,40 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 			} else {
 				continue
 			}
-			ng++
+			progress.Grants++
+			if err := addProgress(0, 0, 1); err != nil {
+				emailErrs = append(emailErrs, err)
+			}
 		}
 		if len(emailErrs) > 0 {
 			errs = append(errs, errors.Join(emailErrs...))
+			continue
 		}
-		if nk+na+ng > 0 {
-			s.event(ctx, consoleActor, "legacy-retired", "", email, fmt.Sprintf("keys=%d agents=%d grants=%d", nk, na, ng))
+		if !pendingGrants && progress.Keys+progress.Agents+progress.Grants > 0 && !progress.Event {
+			if ok, err := s.eventExists(ctx, "legacy-retired", email, ""); err != nil {
+				errs = append(errs, err)
+			} else if !ok {
+				s.event(ctx, consoleActor, "legacy-retired", "", email, fmt.Sprintf("keys=%d agents=%d grants=%d", progress.Keys, progress.Agents, progress.Grants))
+			}
+			if exists {
+				_, _, err := s.changeOwner(ctx, email, nil, func(cur *Owner, ok bool) (bool, error) {
+					if !ok || cur.service() || cur.LegacyRetire == nil || cur.LegacyRetire.Event {
+						return false, nil
+					}
+					cur.LegacyRetire.Event = true
+					return true, nil
+				})
+				if err != nil {
+					errs = append(errs, err)
+				}
+			}
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
+	}
+	if pendingGrants {
+		return nil // M4 is not complete: the next repair retries once a grant store is available
 	}
 	if err := s.markMigrationRetired(ctx, now); err != nil {
 		return err

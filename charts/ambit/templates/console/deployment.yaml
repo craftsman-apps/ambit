@@ -89,16 +89,24 @@ spec:
             {{- /* issuerAlias is the issuer that the provider's ID tokens carry (Dex checks it instead of issuer), so it is the source that ambit-auth sees. */}}
             {{- $iss := $cfg.issuerAlias | default $cfg.issuer }}
             {{- $typ := .type | default "" }}
-            {{- if and (eq $typ "oidc") (kindIs "string" $iss) $iss (not (hasPrefix "$" $iss)) (or (not $cfg.userIDKey) (eq (toString $cfg.userIDKey) "sub")) }}
-            {{- $_ := set $issuers .id (trimSuffix "/" $iss) }}
+            {{- $norm := "" }}
+            {{- if and (kindIs "string" $iss) $iss (not (hasPrefix "$" $iss)) }}{{ $norm = trimSuffix "/" $iss }}{{ end }}
+            {{- $oidcKey := toString ($cfg.userIDKey | default "sub") }}
+            {{- $entraOIDC := and (eq $typ "oidc") (regexMatch "^https://login\\.microsoftonline\\.com/[0-9a-fA-F-]+/v2\\.0$" $norm) }}
+            {{- if and (eq $typ "oidc") $norm (or (not (hasKey $cfg "userIDKey")) (eq $oidcKey "sub")) (not $entraOIDC) }}
+            {{- $_ := set $issuers .id $norm }}
+            {{- else if and $entraOIDC (eq $oidcKey "oid") }}
+            {{- /* An Entra OIDC connector must give the object ID (userIDKey: oid), as ambit-auth compares oid at the tenant's issuer. */}}
+            {{- $_ := set $issuers .id (lower $norm) }}
             {{- else if eq $typ "google" }}
             {{- /* Dex's google connector user_id is Google's sub; its issuer is Google's. */}}
             {{- $_ := set $issuers .id "https://accounts.google.com" }}
             {{- else if eq $typ "microsoft" }}
-            {{- /* Dex's microsoft connector user_id is the Microsoft Graph object ID; its issuer carries the tenant (tid). */}}
-            {{- $tenant := toString ($cfg.tenant | default "common") }}
-            {{- if and $tenant (not (hasPrefix "$" $tenant)) }}
-            {{- $_ := set $issuers .id (printf "https://login.microsoftonline.com/%s/v2.0" $tenant) }}
+            {{- /* Dex's microsoft connector user_id is the Microsoft Graph object ID; its issuer carries the tenant GUID (tid).
+                 A tenant that is not a literal GUID (common, organizations, a domain) cannot name the token's Entra issuer. */}}
+            {{- $tenant := toString ($cfg.tenant | default "") }}
+            {{- if and $tenant (regexMatch "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" $tenant) }}
+            {{- $_ := set $issuers .id (printf "https://login.microsoftonline.com/%s/v2.0" (lower $tenant)) }}
             {{- end }}
             {{- end }}
             {{- end }}

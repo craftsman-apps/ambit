@@ -123,12 +123,12 @@ func (c *Catalog) getAgent(w http.ResponseWriter, r *http.Request, s Session) {
 		if s.Role == RoleAdmin {
 			return true
 		}
-		windowOpen, werr := c.Keys.migrationWindowOpen(r.Context())
+		legacy, werr := c.Keys.agentLegacyAllowed(r.Context(), actor, s.Person)
 		if werr != nil {
 			err = werr
 			return false
 		}
-		return agentMatchesOwner(a, actor, s.Person, windowOpen)
+		return agentMatchesOwner(a, actor, s.Person, legacy)
 	}
 	if err == nil && !owned(a) {
 		err = ErrNoAgent // other people's agents are not confirmed

@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -95,7 +96,7 @@ func (b *Broker) bound(w http.ResponseWriter, r *http.Request) {
 // person's own key or token. A request without the header is refused (a gateway of an older version, or something
 // that is not the gateway). An agent gets a token only when its record is readable and active, is a person-mode agent
 // of this very person, and lists the connection (the person's consent). Every other case gives no token (fail closed).
-func (b *Broker) agentAllowed(r *http.Request, email, connName, person string, external bool) (bool, string) {
+func (b *Broker) agentAllowed(r *http.Request, email, connName, person string, external, legacyOK bool) (bool, string) {
 	if len(r.Header.Values(agentHeader)) != 1 {
 		return false, "the gateway did not say which agent is calling, so no token is given"
 	}
@@ -120,22 +121,40 @@ func (b *Broker) agentAllowed(r *http.Request, email, connName, person string, e
 		return false, fmt.Sprintf("the owner has not allowed the agent %s to use %s: allow it in the agent's settings", name, connName)
 	}
 	if !external { // an agent's person belongs to the current holder of the address; "external" behaves as before by email
-		windowOpen, err := b.Conns.windowOpen(r.Context())
-		if err != nil {
-			slog.Warn("broker: migration window not readable; no token", "err", err)
-			return false, "the migration window could not be read, so no token is given"
-		}
-		if !agentMatchesOwner(a, email, person, windowOpen) {
+		if !agentMatchesOwner(a, email, person, legacyOK) {
 			return false, "this agent does not belong to the current holder of this account"
 		}
 	}
 	return true, ""
 }
 
-// addressHeld reports whether email is held (key held of ambit-offboarded). An unreadable list is an error (fail closed).
+// addressHeld reports whether email is held: the owner record's held mark (written before the list) or key held of
+// ambit-offboarded. An unreadable record or list is an error (fail closed).
 func (b *Broker) addressHeld(ctx context.Context, email string) (bool, error) {
+	email, ok := identity.CanonicalEmail(email)
+	if !ok {
+		return false, nil
+	}
+	if b.Conns.Keys == nil {
+		return false, fmt.Errorf("the broker has no key service to read the held addresses")
+	}
+	o, err := b.Conns.Keys.owner(ctx, email)
+	switch {
+	case err == nil:
+		if o.Kind != "" {
+			return false, fmt.Errorf("the owner record %s is not a person", email)
+		}
+		if o.Held != nil {
+			return true, nil
+		}
+	case apierrors.IsNotFound(err):
+	case errors.Is(err, errBadOwner), errors.Is(err, errOwnerUnlabelled):
+		return false, fmt.Errorf("the owner record of %s is not readable", email)
+	default:
+		return false, err
+	}
 	var cm corev1.ConfigMap
-	err := b.Conns.Client.Get(ctx, client.ObjectKey{Namespace: b.Conns.Namespace, Name: OffboardedConfigMap}, &cm)
+	err = b.Conns.Client.Get(ctx, client.ObjectKey{Namespace: b.Conns.Namespace, Name: OffboardedConfigMap}, &cm)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	} else if err != nil {
@@ -145,8 +164,28 @@ func (b *Broker) addressHeld(ctx context.Context, email string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	c, ok := identity.CanonicalEmail(email)
-	return ok && slices.Contains(held, c), nil
+	return slices.Contains(held, email), nil
+}
+
+// currentPerson reads the address's bound person and whether the record is usable (not offboarded, not released, not held).
+// An unreadable record returns an error (fail closed); a missing record is a non-match.
+func (b *Broker) currentPerson(ctx context.Context, email string) (Owner, bool, error) {
+	if b.Conns.Keys == nil {
+		return Owner{}, false, fmt.Errorf("the broker has no key service")
+	}
+	o, err := b.Conns.Keys.owner(ctx, email)
+	switch {
+	case apierrors.IsNotFound(err):
+		return Owner{}, false, nil
+	case errors.Is(err, errBadOwner), errors.Is(err, errOwnerUnlabelled):
+		return Owner{}, false, fmt.Errorf("the owner record of %s is not readable", email)
+	case err != nil:
+		return Owner{}, false, err
+	}
+	if o.Kind != "" || o.Person == "" || o.Released || o.Offboarded || o.Held != nil {
+		return o, false, nil
+	}
+	return o, true, nil
 }
 
 func (b *Broker) token(w http.ResponseWriter, r *http.Request, connName string) {
@@ -163,28 +202,59 @@ func (b *Broker) token(w http.ResponseWriter, r *http.Request, connName string) 
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	person := vals[0] // exactly as the gateway sent it: "" is a legacy credential, "external" a token of another issuer
+	person := vals[0] // exactly as the gateway sent it: "external" a token of another issuer, a person ID for Ambit credentials
 	external := person == externalPerson
-	if !external && person != "" && !personIDPattern.MatchString(person) {
+	if !external && (person == "" || !personIDPattern.MatchString(person)) {
 		w.Header().Set("X-Ambit-Connect", "the gateway sent a person ID that is not valid, so no token is given")
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if external {
-		held, err := b.addressHeld(r.Context(), email)
-		if err != nil {
-			slog.Warn("broker: held list not readable; no token", "user", email, "err", err)
-			w.Header().Set("X-Ambit-Connect", "the console could not read the held addresses, so no token is given")
+	canonical, okEmail := identity.CanonicalEmail(email)
+	if !okEmail || identity.IsService(canonical) {
+		w.Header().Set("X-Ambit-Connect", "the gateway sent an email that is not valid, so no token is given")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	held, herr := b.addressHeld(r.Context(), canonical)
+	if herr != nil {
+		slog.Warn("broker: held addresses not readable; no token", "user", canonical, "err", herr)
+		w.Header().Set("X-Ambit-Connect", "the console could not read the held addresses, so no token is given")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if held {
+		w.Header().Set("X-Ambit-Connect", "this address is on hold until an admin decides")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	legacyOK := false
+	if !external {
+		cur, current, cerr := b.currentPerson(r.Context(), canonical)
+		if cerr != nil {
+			slog.Warn("broker: owner record not readable; no token", "user", canonical, "err", cerr)
+			w.Header().Set("X-Ambit-Connect", "the console could not read the person of this address, so no token is given")
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if held {
-			w.Header().Set("X-Ambit-Connect", "this address is on hold until an admin decides")
+		if !current {
+			w.Header().Set("X-Ambit-Connect", "this address has no current person, so no token is given")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if cur.Person != person {
+			w.Header().Set("X-Ambit-Connect", "this credential belongs to another person than the current holder of the address")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		legacyOK, herr = b.Conns.legacyAllowed(r.Context(), canonical, person)
+		if herr != nil {
+			slog.Warn("broker: migration window not readable; no token", "err", herr)
+			w.Header().Set("X-Ambit-Connect", "the migration window could not be read, so no token is given")
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 	}
-	if ok, why := b.agentAllowed(r, email, connName, person, external); !ok {
+	if ok, why := b.agentAllowed(r, canonical, connName, person, external, legacyOK); !ok {
 		w.Header().Set("X-Ambit-Connect", why)
 		w.WriteHeader(http.StatusOK)
 		return
@@ -193,9 +263,9 @@ func (b *Broker) token(w http.ResponseWriter, r *http.Request, connName string) 
 	var g *Grant
 	var err error
 	if external {
-		token, g, err = b.Conns.TokenAny(r.Context(), email, connName)
+		token, g, err = b.Conns.TokenAny(r.Context(), canonical, connName)
 	} else {
-		token, g, err = b.Conns.Token(r.Context(), email, connName, person)
+		token, g, err = b.Conns.Token(r.Context(), canonical, connName, person)
 	}
 	switch {
 	case err != nil && token != "": // a usable token with a failed save or renewal: use it

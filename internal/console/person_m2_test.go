@@ -351,3 +351,142 @@ func TestNewPersonWaitForAgentStopAndTimeoutLeavesTheAddressHeld(t *testing.T) {
 		t.Fatalf("the repair did not finish the decision after the stop: %+v", o)
 	}
 }
+
+// Codex MINOR4: the decision fence is checked at commit under the mutation's own lock: a superseded run changes nothing.
+func TestDecisionFenceStopsMutationsAtCommit(t *testing.T) {
+	f := newPeopleFix(t)
+	ctx := context.Background()
+	_, key := f.hold()
+	f.keys.Agents, f.keys.RecordKey = defaultAgents, testRecordKey
+	ag := Agent{Name: "fenced-agent", DisplayName: "x", Owner: heldEmail, OwnerPerson: ownerOf(t, f.keys, heldEmail).Person, Mode: ModePerson,
+		Platform: "other", Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: time.Now()}
+	if err := f.c.Create(ctx, f.keys.record(ag)); err != nil {
+		t.Fatal(err)
+	}
+	g, err := f.people.Conns.Store.GetAny(ctx, heldEmail, "jira")
+	if err != nil || g == nil {
+		t.Fatalf("fixture grant: %+v %v", g, err)
+	}
+	lost := func() error { return errDecisionLost }
+	fenced := withDecisionFence(ctx, lost)
+	if _, err := f.keys.OffboardKeys(fenced, heldEmail, "test"); !errors.Is(err, errDecisionLost) {
+		t.Fatalf("OffboardKeys: %v", err)
+	}
+	if _, err := f.keys.getKey(ctx, key.ID); err != nil {
+		t.Fatalf("fenced OffboardKeys deleted a key: %v", err)
+	}
+	if _, _, _, err := f.keys.OffboardAgents(fenced, heldEmail, "test"); !errors.Is(err, errDecisionLost) {
+		t.Fatalf("OffboardAgents: %v", err)
+	}
+	if got, _ := f.keys.GetAgent(ctx, ag.Name); got.State != StateActive {
+		t.Fatalf("fenced OffboardAgents changed the agent: %+v", got)
+	}
+	if _, err := f.people.Conns.Revoke(fenced, g); !errors.Is(err, errDecisionLost) {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if got, _ := f.people.Conns.Store.GetAny(ctx, heldEmail, "jira"); got == nil {
+		t.Fatal("fenced Revoke deleted the grant")
+	}
+	if _, _, err := f.keys.changeOwner(ctx, heldEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Offboarded = true
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.keys.Reactivate(fenced, heldEmail); !errors.Is(err, errDecisionLost) {
+		t.Fatalf("Reactivate: %v", err)
+	}
+	if _, err := f.keys.ExposeIssuedBy(fenced, heldEmail, "test"); !errors.Is(err, errDecisionLost) {
+		t.Fatalf("ExposeIssuedBy: %v", err)
+	}
+}
+
+// Codex MINOR4: hold times are unique identifiers even with a fixed clock: two holds of an address get different at values.
+func TestHoldTimesAreDistinctWithAFixedClock(t *testing.T) {
+	s, _ := personSvc(t)
+	ctx := context.Background()
+	p := mustBind(t, s, userEmail, signIn1(srcAcme, "u-1"))
+	if _, err := s.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-2"), ViaConsole); !errors.Is(err, ErrAddressReused) {
+		t.Fatal(err)
+	}
+	at1 := ownerOf(t, s, userEmail).Held.At
+	if _, err := s.ResolveNotThisAccount(ctx, userEmail, "admin@acme.com", at1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-3"), ViaConsole); !errors.Is(err, ErrAddressReused) {
+		t.Fatal(err)
+	}
+	o := ownerOf(t, s, userEmail)
+	if o.Held == nil || !o.Held.At.After(at1) || o.Held.At.Equal(at1) || o.Person != p {
+		t.Fatalf("the second hold did not get a new at: first %v, owner %+v", at1, o)
+	}
+}
+
+// Codex LOW2: an explicit held:null is an unreadable list in the shared parser, capture and broker (fail closed).
+func TestHeldNullIsUnreadableEverywhere(t *testing.T) {
+	if _, err := readHeldList(&corev1.ConfigMap{Data: map[string]string{"held": "null"}}); err == nil {
+		t.Fatal("readHeldList accepted null")
+	}
+	c, k := captureFixture(t, nil)
+	ctx := context.Background()
+	req := goodRequest()
+	req.Admin = "held.admin@corp.example"
+	w, err := c.Start(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: testNS}, Data: map[string]string{"held": `["held.admin@corp.example"]`}}
+	if err := k.Create(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// another window of the admin in the last good list, then the list becomes null: the last good list stays in force
+	req2 := goodRequest()
+	req2.Admin = "held.admin@corp.example"
+	w2, err := c.Start(ctx, req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["held"] = "null"
+	if err := k.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := stateOf(t, k, w2.Name); st.State != v1.CaptureStopped || !strings.Contains(st.Stopped.Why, "held") {
+		t.Fatalf("capture accepted null and stopped using the last good held list: %+v", st)
+	}
+	_ = w
+	// broker: an external token is refused when the held list is null
+	saas := newFakeSaaS(t)
+	conns, cc := connFixture(t, saas)
+	if err := cc.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: testNS}, Data: map[string]string{"held": "null"}}); err != nil {
+		t.Fatal(err)
+	}
+	grantWith(t, conns, gEmail, gPersonA, "at-person-a")
+	b := &Broker{Conns: conns}
+	if tok, _ := brokerAsk(t, b, "/v1/connection/jira", gEmail, externalPerson, "-"); tok != "" {
+		t.Fatalf("the broker gave an external token with held:null: %q", tok)
+	}
+}
+
+// Codex MAJOR6: an Entra issuer is one source regardless of the case of the tenant GUID and a trailing slash.
+func TestEntraIssuerCaseIsOneSource(t *testing.T) {
+	s, _ := personSvc(t)
+	ctx := context.Background()
+	const upper = "https://login.microsoftonline.com/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0"
+	const lower = "https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0"
+	p := mustBind(t, s, userEmail, signIn1(upper, "oid-1"))
+	if o := ownerOf(t, s, userEmail); o.Identities[0].Source != lower {
+		t.Fatalf("source not canonicalised: %q", o.Identities[0].Source)
+	}
+	if got := mustBind(t, s, userEmail, signIn1(lower+"/", "oid-1")); got != p {
+		t.Fatalf("same object ID at the same tenant in another case: %q, want %q", got, p)
+	}
+	if _, err := s.BindPerson(ctx, userEmail, signIn1(lower, "oid-2"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("another object ID: %v", err)
+	}
+}

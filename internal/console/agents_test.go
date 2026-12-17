@@ -193,11 +193,12 @@ func TestAgentLimits(t *testing.T) {
 	}
 	other := Session{Email: "user02@acme.com", SignedIn: t0.Unix()}
 	mustAgent(t, s, other, AgentInput{DisplayName: "other"})
-	mustAgent(t, s, adminA, AgentInput{DisplayName: "ci agent", Mode: ModeItself, Name: "ci-agent", Group: "eng"}) // 12 in all
+	by := boundAdmin(t, s)
+	mustAgent(t, s, by, AgentInput{DisplayName: "ci agent", Mode: ModeItself, Name: "ci-agent", Group: "eng"}) // 12 in all
 	if _, err := s.CreateAgent(ctx, other, AgentInput{DisplayName: "over the total"}); !errors.Is(err, ErrAgentLimit) {
 		t.Fatalf("the 13th agent: %v", err)
 	}
-	if _, err := s.CreateAgent(ctx, adminA, AgentInput{DisplayName: "x", Mode: ModeItself, Name: "ci-two", Group: "eng"}); !errors.Is(err, ErrAgentLimit) {
+	if _, err := s.CreateAgent(ctx, by, AgentInput{DisplayName: "x", Mode: ModeItself, Name: "ci-two", Group: "eng"}); !errors.Is(err, ErrAgentLimit) {
 		t.Fatalf("itself mode counts in the total: %v", err)
 	}
 	// a delete makes room again
@@ -266,7 +267,9 @@ func TestAgentKeyRules(t *testing.T) {
 func TestItselfAgent(t *testing.T) {
 	s, _ := newAgentSvc(t)
 	ctx := context.Background()
-	a := mustAgent(t, s, adminA, AgentInput{DisplayName: "Nightly report", Mode: ModeItself, Name: "nightly", Group: "ops", Platform: "agentcore",
+	by := boundAdmin(t, s)
+	_ = bindTestPerson(t, s, "owner@acme.com")
+	a := mustAgent(t, s, by, AgentInput{DisplayName: "Nightly report", Mode: ModeItself, Name: "nightly", Group: "ops", Platform: "agentcore",
 		Owner: "Owner@Acme.com", Scope: []string{"reports"}})
 	if a.Mode != ModeItself || a.Owner != "owner@acme.com" || a.Group != "ops" || a.Name != "nightly" || a.CreatedBy != "admin@example.com" {
 		t.Fatalf("agent %+v", a)
@@ -275,14 +278,14 @@ func TestItselfAgent(t *testing.T) {
 		t.Fatalf("the agent is a service account: %+v", accts)
 	}
 	// The Service accounts page may not hand out an unscoped key of the agent's account.
-	if _, _, err := s.CreateAccountKey(ctx, adminA, "nightly", "bypass", ScopeMCP, 30); !errors.Is(err, ErrBadInput) {
+	if _, _, err := s.CreateAccountKey(ctx, by, "nightly", "bypass", ScopeMCP, 30); !errors.Is(err, ErrBadInput) {
 		t.Fatalf("a plain key of an agent's account: %v", err)
 	}
 	// Only admins make keys of an itself-mode agent; person agents' owners cannot.
 	if _, _, err := s.CreateAgentKey(ctx, user01(), "nightly", "k", 30, nil); !errors.Is(err, ErrNoAgent) {
 		t.Fatalf("a person: %v", err)
 	}
-	_, k, err := s.CreateAgentKey(ctx, adminA, "nightly", "report job", 90, []string{"198.51.100.0/24"})
+	_, k, err := s.CreateAgentKey(ctx, by, "nightly", "report job", 90, []string{"198.51.100.0/24"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,30 +297,30 @@ func TestItselfAgent(t *testing.T) {
 	if !identity.IsService(k.Email) {
 		t.Error("an itself-mode key is a service account key")
 	}
-	if _, _, err := s.CreateAgentKey(ctx, adminA, "nightly", "one too many", 90, nil); err != nil {
+	if _, _, err := s.CreateAgentKey(ctx, by, "nightly", "one too many", 90, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.CreateAgentKey(ctx, adminA, "nightly", "third", 90, nil); !errors.Is(err, ErrTooManyAccountKeys) {
+	if _, _, err := s.CreateAgentKey(ctx, by, "nightly", "third", 90, nil); !errors.Is(err, ErrTooManyAccountKeys) {
 		t.Errorf("the account's two keys: %v", err)
 	}
 	// a name taken by a service account leaves nothing behind
-	if _, err := s.CreateAccount(ctx, adminA, "taken", "eng", ""); err != nil {
+	if _, err := s.CreateAccount(ctx, by, "taken", "eng", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAgent(ctx, adminA, AgentInput{DisplayName: "x", Mode: ModeItself, Name: "taken", Group: "eng"}); !errors.Is(err, ErrNameTaken) {
+	if _, err := s.CreateAgent(ctx, by, AgentInput{DisplayName: "x", Mode: ModeItself, Name: "taken", Group: "eng"}); !errors.Is(err, ErrNameTaken) {
 		t.Fatalf("taken: %v", err)
 	}
 	if _, err := s.GetAgent(ctx, "taken"); !errors.Is(err, ErrNoAgent) {
 		t.Errorf("a record was left: %v", err)
 	}
 	// deleting the agent deletes its keys and record; the account name stays taken
-	if err := s.DeleteAgent(ctx, adminA, "nightly"); err != nil {
+	if err := s.DeleteAgent(ctx, by, "nightly"); err != nil {
 		t.Fatal(err)
 	}
 	if keys, _ := s.ListAll(ctx); len(keys) != 0 {
 		t.Errorf("%d keys left", len(keys))
 	}
-	if _, err := s.CreateAgent(ctx, adminA, AgentInput{DisplayName: "x", Mode: ModeItself, Name: "nightly", Group: "eng"}); !errors.Is(err, ErrNameTaken) {
+	if _, err := s.CreateAgent(ctx, by, AgentInput{DisplayName: "x", Mode: ModeItself, Name: "nightly", Group: "eng"}); !errors.Is(err, ErrNameTaken) {
 		t.Errorf("a deleted agent's name: %v", err)
 	}
 }
@@ -326,7 +329,7 @@ func TestItselfAgent(t *testing.T) {
 func TestDeletingTheAccountDeletesTheAgentRecord(t *testing.T) {
 	s, _ := newAgentSvc(t)
 	ctx := context.Background()
-	mustAgent(t, s, adminA, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops"})
+	mustAgent(t, s, boundAdmin(t, s), AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops"})
 	if err := s.DeleteAccount(ctx, adminA, "nightly"); err != nil {
 		t.Fatal(err)
 	}
@@ -489,6 +492,7 @@ func TestRepairDeletesKeysOfAgentsWithoutARecord(t *testing.T) {
 func TestMoveAndDeleteAgent(t *testing.T) {
 	s, _ := newAgentSvc(t)
 	ctx := context.Background()
+	_ = bindTestPerson(t, s, "old@acme.com")
 	a := mustAgent(t, s, adminA, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops", Owner: "old@acme.com"})
 	_, k, _ := s.CreateAgentKey(ctx, adminA, "nightly", "k", 30, nil)
 	if _, err := s.MoveAgent(ctx, user01(), a.Name, "new@acme.com"); !errors.Is(err, ErrNotAllowed) {
@@ -752,7 +756,7 @@ func TestItselfAgentIsBoundToItsAccount(t *testing.T) {
 func TestAgentAccountNeverGetsAPlainKey(t *testing.T) {
 	s, _ := newAgentSvc(t)
 	ctx := context.Background()
-	mustAgent(t, s, adminA, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops"})
+	mustAgent(t, s, boundAdmin(t, s), AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops"})
 	var cm corev1.ConfigMap
 	_ = s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: agentRecordPrefix + "nightly"}, &cm)
 	cm.Data["agent.json"] = "{broken"
@@ -799,7 +803,7 @@ func TestInterruptedDeleteIsFinishedByTheRepair(t *testing.T) {
 		t.Errorf("the record survived the repair: %v", err)
 	}
 	// the Service accounts page deletes an agent's account through the same flow
-	mustAgent(t, s, adminA, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops"})
+	mustAgent(t, s, boundAdmin(t, s), AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops"})
 	if err := s.DeleteAccount(ctx, adminA, "nightly"); err != nil {
 		t.Fatal(err)
 	}
@@ -842,15 +846,16 @@ func TestAgentKeyDaysAndOwnerLength(t *testing.T) {
 	s, _ := newAgentSvc(t)
 	s.Settings.MaxDays = 30
 	ctx := context.Background()
-	mustAgent(t, s, adminA, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops"})
-	if _, _, err := s.CreateAgentKey(ctx, adminA, "nightly", "k", 90, nil); !errors.Is(err, ErrBadInput) {
+	by := boundAdmin(t, s)
+	mustAgent(t, s, by, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops"})
+	if _, _, err := s.CreateAgentKey(ctx, by, "nightly", "k", 90, nil); !errors.Is(err, ErrBadInput) {
 		t.Errorf("a 90-day key with apiKeys.maxDays 30: %v", err)
 	}
-	if _, _, err := s.CreateAgentKey(ctx, adminA, "nightly", "k", 30, nil); err != nil {
+	if _, _, err := s.CreateAgentKey(ctx, by, "nightly", "k", 30, nil); err != nil {
 		t.Errorf("30 days: %v", err)
 	}
 	long := strings.Repeat("a", 17<<10) + "@acme.com"
-	if _, err := s.CreateAgent(ctx, adminA, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "big", Group: "ops", Owner: long}); !errors.Is(err, ErrBadInput) {
+	if _, err := s.CreateAgent(ctx, by, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "big", Group: "ops", Owner: long}); !errors.Is(err, ErrBadInput) {
 		t.Errorf("a 17 KiB owner: %v", err)
 	}
 }

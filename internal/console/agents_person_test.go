@@ -277,3 +277,22 @@ func TestOAuthActiveRefusesAgentOfAnotherPerson(t *testing.T) {
 		t.Fatal("active for a legacy grant after the agent belongs to another person")
 	}
 }
+
+// Codex MINOR2: creating an itself-mode agent for an email owner that is not bound (or a session without a person for itself)
+// is refused; a new agent never becomes a legacy record after the upgrade.
+func TestCreateItselfAgentRequiresBoundOwner(t *testing.T) {
+	s, _ := newAgentSvc(t)
+	ctx := context.Background()
+	admin := boundAdmin(t, s)
+	if _, err := s.CreateAgent(ctx, admin, AgentInput{DisplayName: "ci", Mode: ModeItself, Name: "ci", Group: "ops", Owner: "unbound@acme.com"}); !errors.Is(err, ErrBadInput) || !strings.Contains(err.Error(), UnboundPersonText) {
+		t.Fatalf("an unbound owner: %v", err)
+	}
+	if _, err := s.CreateAgent(ctx, adminA, AgentInput{DisplayName: "mine", Mode: ModeItself, Name: "mine", Group: "ops"}); !errors.Is(err, ErrBadInput) || !strings.Contains(err.Error(), UnboundPersonText) {
+		t.Fatalf("a session without a person for its own email: %v", err)
+	}
+	p := bindTestPerson(t, s, "bound@acme.com")
+	a, err := s.CreateAgent(ctx, admin, AgentInput{DisplayName: "bound", Mode: ModeItself, Name: "bound", Group: "ops", Owner: "bound@acme.com"})
+	if err != nil || a.OwnerPerson != p {
+		t.Fatalf("a bound owner: %+v %v", a, err)
+	}
+}

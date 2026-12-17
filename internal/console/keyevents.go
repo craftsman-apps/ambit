@@ -44,18 +44,18 @@ func eventFrom(at time.Time, d map[string]string) KeyEvent {
 	return KeyEvent{At: at, Actor: d["actor"], Action: d["action"], KeyID: d["keyId"], Email: d["email"], Detail: d["detail"], KeyName: d["keyName"], KeyPrefix: d["keyPrefix"]}
 }
 
-// event records one key change as its own ConfigMap, never holding the key or its hash. Failure to record is
-// logged, not fatal: the change already happened. Call it holding s.mu.
-func (s *KeyService) event(ctx context.Context, actor, action, keyID, email, detail string) {
-	s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": keyID, "email": email, "detail": detail})
+// event records one key change as its own ConfigMap, never holding the key or its hash. A failure is logged and
+// returned; callers whose invariant depends on the event (the migration) must not mark it done. Call it holding s.mu.
+func (s *KeyService) event(ctx context.Context, actor, action, keyID, email, detail string) error {
+	return s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": keyID, "email": email, "detail": detail})
 }
 
 // keyEvent is event for a change of key k: it also records the key's name and display prefix (never the key or its hash).
-func (s *KeyService) keyEvent(ctx context.Context, actor, action string, k Key, email, detail string) {
-	s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": k.ID, "email": email, "detail": detail, "keyName": k.Name, "keyPrefix": k.Prefix})
+func (s *KeyService) keyEvent(ctx context.Context, actor, action string, k Key, email, detail string) error {
+	return s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": k.ID, "email": email, "detail": detail, "keyName": k.Name, "keyPrefix": k.Prefix})
 }
 
-func (s *KeyService) eventData(ctx context.Context, data map[string]string) {
+func (s *KeyService) eventData(ctx context.Context, data map[string]string) error {
 	actor, action, keyID, email, detail := data["actor"], data["action"], data["keyId"], data["email"], data["detail"]
 	at := s.now()
 	s.seq++
@@ -67,8 +67,10 @@ func (s *KeyService) eventData(ctx context.Context, data map[string]string) {
 		Data: data}
 	if err := s.Client.Create(ctx, cm); err != nil {
 		slog.Error("key event not recorded", "action", action, "key", keyID, "err", err)
+		return err
 	}
 	slog.Info("key event", "action", action, "key", keyID, "email", email, "actor", actor, "detail", detail)
+	return nil
 }
 
 // eventListOpts selects key events in the namespace, one page at a time.

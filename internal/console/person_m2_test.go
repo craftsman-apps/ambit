@@ -477,7 +477,7 @@ func TestHeldNullIsUnreadableEverywhere(t *testing.T) {
 func TestEntraIssuerCaseIsOneSource(t *testing.T) {
 	s, _ := personSvc(t)
 	ctx := context.Background()
-	const upper = "https://login.microsoftonline.com/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0"
+	const upper = "https://LOGIN.MICROSOFTONLINE.COM/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0"
 	const lower = "https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0"
 	p := mustBind(t, s, userEmail, signIn1(upper, "oid-1"))
 	if o := ownerOf(t, s, userEmail); o.Identities[0].Source != lower {

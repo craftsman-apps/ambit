@@ -7,7 +7,7 @@ O2: an address that arrives with another account and "same person" resolved: the
 O3: a grant made without ambit_person (as a 0.8 consent) refreshes while the migration window is open and is refused after
     the window end is moved with the console's test hook.
 
-Environment: as gateway.py, plus CONSOLE_BASE (the real console), ALICE_PW (a Dex local password of alice@acme.test),
+Environment: as gateway.py, plus CONSOLE_BASE (the real console), ALICE_PW (a Dex local password of person180@acme.test),
 ADMIN_PW (the bootstrap admin), BROKER_PORT (a port-forward to the console's token broker), HADM_PORT (Hydra's admin API),
 STATE_FILE. Modes: o2, o3a, o3b."""
 import html, http.client, http.cookiejar, os, re, sys, time, urllib.error, urllib.request
@@ -170,11 +170,11 @@ def _private_mcp(key, method, params=None, sid=None, notify=False):
     return r.status, hd, (_mcp_json(raw) or {}), raw
 
 
-def o2_private_mcp(key):
+def o2_private_mcp(key, label):
     """A real per-user MCP request through the private Gateway: the gateway names alice and her person to the broker,
     the broker gives her app token, and the saas test app answers with it (never with the API key)."""
     st, hd, data, raw = _private_mcp(key, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "person.py", "version": "1"}})
-    check("O2 the real per-user MCP request initializes through the gateway", st == 200 and "result" in data and hd.get("mcp-session-id"), (st, raw[:200]))
+    check(f"O2 the real per-user MCP request initializes through the gateway ({label})", st == 200 and "result" in data and hd.get("mcp-session-id"), (st, raw[:200]))
     sid = hd.get("mcp-session-id")
     _private_mcp(key, "notifications/initialized", sid=sid, notify=True)
     names = []
@@ -184,14 +184,14 @@ def o2_private_mcp(key):
         if st == 200 and "saas_whoami" in names:
             break
         time.sleep(2)
-    check("O2 the gateway lists the per-user app server's tool for alice's key", st == 200 and "saas_whoami" in names, (st, names, raw[:200]))
+    check(f"O2 the gateway lists the per-user app server's tool ({label})", st == 200 and "saas_whoami" in names, (st, names, raw[:200]))
     st, _, data, raw = _private_mcp(key, "tools/call", {"name": "saas_whoami", "arguments": {}}, sid=sid)
     text = ""
     if isinstance(data, dict):
         res = data.get("result", {}) or {}
         content = res.get("content") or []
         text = content[0].get("text", "") if content else ""
-    check("O2 the app received alice's own connection token through the broker", st == 200 and text == "saas-access-alice", (st, text, raw[:200]))
+    check(f"O2 the app received alice's connection token through the broker ({label})", st == 200 and text == "saas-access-alice", (st, text, raw[:200]))
 
 
 _marker = re.compile(r"p-[a-z2-7]{24}")
@@ -199,13 +199,22 @@ _marker = re.compile(r"p-[a-z2-7]{24}")
 
 def o2():
     # Alice signs in for a platform (binds the address to her person), then adds the test app connection in the console.
-    cidA, tokA = connect("alice", ("time",), "AliceSamePerson")
+    cidA, tokA = connect("person180", ("time",), "AliceSamePerson")
     pA = jwt_claims(tokA.get("access_token", "a.b.c")).get("ambit_person", "")
     check("O2 alice's token carries a person ID", _marker.fullmatch(pA) is not None, pA)
-    alice = console_login("alice@acme.test", ALICE_PW)
+    alice = console_login("person180@acme.test", ALICE_PW)
     st, j, text = console_api(alice, "POST", "/api/keys", {"name": "o2-mcp", "scope": "mcp", "days": 30})
     check("O2 alice creates an MCP key for the real per-user gateway request", st == 201 and bool(j.get("key")), (st, text[:200]))
     O2_KEY = j.get("key", "")
+    agentA = jwt_claims(tokA["access_token"]).get("ambit_agent", "")
+    st, j, text = console_api(alice, "GET", f"/api/agents/{agentA}")
+    version = j.get("version", "")
+    check("O2 the OAuth agent is readable for the consented agent call", st == 200 and bool(agentA) and bool(version), (st, text[:200]))
+    st, j, text = console_api(alice, "PATCH", f"/api/agents/{agentA}", {"connectionConsent": ["saas"], "scope": ["time", "saas"], "version": version})
+    check("O2 alice allows her agent to use her saas connection", st == 200, (st, text[:200]))
+    st, j, text = console_api(alice, "POST", f"/api/agents/{agentA}/keys", {"name": "o2-agent-mcp", "days": 30})
+    check("O2 alice creates a key for the consented agent", st == 201 and bool(j.get("key")), (st, text[:200]))
+    O2_AGENT_KEY = j.get("key", "")
     st, h, body, url = plain_follow(alice, "GET", BASE + "/connections/saas/connect")
     st2, _, text = console_api(alice, "GET", "/api/connections")
     conns = json.loads(text) if text.startswith("[") else []
@@ -214,7 +223,7 @@ def o2():
     # another account of the same identity provider arrives: refused, address held
     st, _, reg = register(REDIRECT, "AliceNew")
     cidNew = reg["client_id"]
-    kind, det = sign_in(Browser(), cidNew, "alice-new")
+    kind, det = sign_in(Browser(), cidNew, "person180-new")
     check("O2 another account of the address is refused", kind == "error" and det.get("error") == "access_denied", (kind, det))
     admin = console_login("admin@ambit.local", ADMIN_PW)
 
@@ -222,12 +231,12 @@ def o2():
         st, j, _ = console_api(admin, "GET", "/api/people/held")
         return [x["email"] for x in j.get("held", [])]
 
-    check("O2 the address is on the admin's held list", wait(lambda: "alice@acme.test" in held(), 30, 1), held())
+    check("O2 the address is on the admin's held list", wait(lambda: "person180@acme.test" in held(), 30, 1), held())
     st, j, text = console_api(admin, "POST", "/api/people/password", {"password": ADMIN_PW})
     check("O2 the admin types the password again (step-up)", st == 200, (st, text[:200]))
-    st, j, text = console_api(admin, "POST", "/api/people/alice@acme.test/resolve", {"decision": "same-person"})
+    st, j, text = console_api(admin, "POST", "/api/people/person180@acme.test/resolve", {"decision": "same-person"})
     check("O2 the admin decides same-person (200)", st == 200 and j.get("done") is True, (st, text[:300]))
-    check("O2 the address is no longer held", wait(lambda: "alice@acme.test" not in held(), 30, 1), held())
+    check("O2 the address is no longer held", wait(lambda: "person180@acme.test" not in held(), 30, 1), held())
     # the agent keeps working and refreshes (the Gateway and ambit-auth pick up the end of the hold within seconds)
     at(PORTS[0])
     check("O2 alice's agent still works at the gateway", wait(lambda: tools_ok(PORTS[0], tokA["access_token"]), 60, 1), "")
@@ -241,7 +250,7 @@ def o2():
     # the token broker: alice's app token only for her person, none for another person, none without the header
     def broker(person):
         c = http.client.HTTPConnection("127.0.0.1", BROKER_PORT, timeout=15)
-        h = {"X-Ambit-User": "alice@acme.test", "X-Ambit-Agent": "-"}
+        h = {"X-Ambit-User": "person180@acme.test", "X-Ambit-Agent": "-"}
         if person is not None:
             h["X-Ambit-Person"] = person
         # the Connection is bound to the per-user server: the destination-checked broker path the gateway uses
@@ -258,7 +267,8 @@ def o2():
     check("O2 broker gives no token to a call with another person", auth is None and bool(why), (auth, why))
     auth, why = broker(None)
     check("O2 broker fails closed without X-Ambit-Person (the gateway update text)", auth is None and why == "The gateway is being updated. Try again in a minute.", (auth, why))
-    o2_private_mcp(O2_KEY)
+    o2_private_mcp(O2_KEY, "personal key")
+    o2_private_mcp(O2_AGENT_KEY, "consented agent key")
 
 
 def hydra_continue(browser, redirect_to):
@@ -301,7 +311,7 @@ def hydra_admin(method, path, body=None):
 
 def o3a():
     # the address is bound to alice-new after O2's same-person decision
-    cid, tok = connect("alice-new", ("time",), "LegacyGrant")
+    cid, tok = connect("person180-new", ("time",), "LegacyGrant")
     claims = jwt_claims(tok.get("access_token", "a.b.c"))
     check("O3 a current sign-in has ambit_person and an agent", _marker.fullmatch(claims.get("ambit_person", "")) is not None and claims.get("ambit_agent") and claims.get("ambit_grant"), sorted(claims))
     # A grant as a 0.8 consent had it: a normal dynamic client and sign-in to the consent page, then the consent accepted by
@@ -309,7 +319,7 @@ def o3a():
     st, _, reg = register(REDIRECT, "LegacyMint")
     cidL = reg["client_id"]
     b = Browser()
-    kind, detail = sign_in(b, cidL, "alice-new", consent=False)
+    kind, detail = sign_in(b, cidL, "person180-new", consent=False)
     check("O3 the consent page of the legacy sign-in is reached", kind == "consent", (kind, detail if kind != "consent" else ""))
     if kind == "consent":
         stc, body, url, verifier, state = detail

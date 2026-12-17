@@ -236,7 +236,7 @@ test("typed confirmation: the bulk action stays disabled until the source is typ
   await btn.focus();
   await page.keyboard.press("Enter");
   await expect.poll(() => s.resolveBodies.length).toBe(1);
-  expect(s.resolveBodies[0]).toEqual({ email: "alice@example.com", body: { decision: "same-person-all-of-source", confirm: "https://login.acme.test" } });
+  expect(s.resolveBodies[0]).toEqual({ email: "alice@example.com", body: { decision: "same-person-all-of-source", confirm: "https://login.acme.test", at: alice.at } });
   await expect(page.getByTestId("held-result")).toContainText("Decided 1 address of this source.");
   await expect(page.getByTestId("held-result")).toContainText("Skipped (an earlier account): bob@example.com.");
   await expect(page.getByTestId("held-item-bob@example.com")).toBeVisible();

@@ -601,7 +601,26 @@ func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool, 
 		return rec
 	}
 	if s.Sessions != nil {
-		rec.SessionsEnded = s.Sessions.RevokeUser(email)
+		if s.Keys != nil {
+			var ended int
+			err := s.Keys.WithDecisionFence(ctx, func() error {
+				ended = s.Sessions.RevokeUser(email)
+				return nil
+			})
+			if err != nil {
+				rec.CompleteSuccess = false
+				s.saveRecord(ctx, rec)
+				return rec
+			}
+			rec.SessionsEnded = ended
+		} else {
+			if err := checkDecisionFence(ctx); err != nil {
+				rec.CompleteSuccess = false
+				s.saveRecord(ctx, rec)
+				return rec
+			}
+			rec.SessionsEnded = s.Sessions.RevokeUser(email)
+		}
 	}
 	if block {
 		if stop("block") {

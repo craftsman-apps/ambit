@@ -40,6 +40,9 @@ type Grant struct {
 	// ToolReaderFor lists the Servers (by UID) whose tools this user agreed to have read with this grant.
 	// A new grant (reconnect) starts empty, which ends the consent.
 	ToolReaderFor []string `json:"toolReaderFor,omitempty"`
+	// Revision identifies this stored version of the grant: every Put writes a new random one, so a reader can tell
+	// a reconnect or renewal from the grant it read.
+	Revision string `json:"revision,omitempty"`
 }
 
 const (
@@ -139,6 +142,7 @@ func (s *GrantStore) GetAny(ctx context.Context, email, conn string) (*Grant, er
 
 // Put creates or replaces the grant.
 func (s *GrantStore) Put(ctx context.Context, g *Grant) error {
+	g.Revision = randomString()
 	plain, err := json.Marshal(g)
 	if err != nil {
 		return err
@@ -203,7 +207,9 @@ func (s *KeyService) repairGrantsLocked(ctx context.Context, windowOpen, retired
 		}
 		legacyOK := windowOpen && ownerPerson != "" && adoptPerson == ownerPerson
 		mismatch := g.Person != "" && g.Person != ownerPerson
-		legacyStale := g.Person == "" && !legacyOK && (ownerPerson != "" || (!windowOpen && retired))
+		// Legacy grants belong to M4 until it finishes: the ordinary grant repair must not revoke an eligible grant whose
+		// stamp failed at the cutoff (or a legacy grant of a replacement person before M4 runs).
+		legacyStale := g.Person == "" && !legacyOK && retired
 		if !mismatch && !legacyStale {
 			continue // unbound legacy grants are M4's until retirement
 		}

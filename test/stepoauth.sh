@@ -954,7 +954,7 @@ CPUID=$(kubectl -n "$NS" get pod "$CPOD" -o jsonpath='{.metadata.uid}')
 kubectl -n "$NS" create token ambit-console --audience=ambit-dex-api --bound-object-kind Pod --bound-object-name "$CPOD" --bound-object-uid "$CPUID" > "$W/dex-token" || fail "22 token for Dex's gRPC API"
 DEXP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-dex "$DEXP:5557" >/dev/null 2>&1 & echo $! >> "$W/pids"
 wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$DEXP") 2>/dev/null' || fail "22 port-forward to Dex's gRPC API"
-DEX_ADDR="127.0.0.1:$DEXP" DEX_TOKEN_FILE="$W/dex-token" DEX_USER_ID="local-alice" "$W/oauthtest" dexpasswd alice@acme.test "$ALICE_PW" >/dev/null || fail "22 could not add a Dex local password for alice"
+DEX_ADDR="127.0.0.1:$DEXP" DEX_TOKEN_FILE="$W/dex-token" DEX_USER_ID="local-person180" "$W/oauthtest" dexpasswd person180@acme.test "$ALICE_PW" >/dev/null || fail "22 could not add a Dex local password for person180"
 GRANTS="$NS-grants"
 kubectl -n "$GRANTS" create secret generic ambit-conn-saas --from-literal=clientSecret=saas-secret --dry-run=client -o yaml | kubectl apply -f - >/dev/null || fail "22 the test Connection's client secret"
 # The browser on the test host follows the authorization redirect, so the SaaS authorize page is reachable through a

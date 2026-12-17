@@ -865,3 +865,98 @@ func TestCallbackIsBoundToTheInitiatingSessionAndCurrentPerson(t *testing.T) {
 	}
 	_ = c
 }
+
+// Codex round 2 MAJOR1: the callback waits for the key lock without holding the grant lock (same lock order as the
+// migration: key lock, then grant lock).
+func TestCallbackWaitsForKeyLockWithoutHoldingTheGrantLock(t *testing.T) {
+	saas := newFakeSaaS(t)
+	conns, _ := connFixture(t, saas)
+	a := testAuthOnly()
+	mux := http.NewServeMux()
+	conns.register(mux, a)
+	email := "user01@example.com"
+	p := bindConnUser(t, conns, email)
+	ck := boundCookie(a, email, RoleViewer, p)
+	req := httptest.NewRequest("GET", "/connections/jira/connect", nil)
+	req.AddCookie(ck)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	loc, _ := url.Parse(rec.Header().Get("Location"))
+	cb := httptest.NewRequest("GET", "/connections/callback?code=user01&state="+url.QueryEscape(loc.Query().Get("state")), nil)
+	cb.AddCookie(ck)
+	for _, c := range rec.Result().Cookies() {
+		cb.AddCookie(c)
+	}
+	// Hold the key lock as a migration repair does before it takes the grant lock.
+	conns.Keys.mu.Lock()
+	done := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, cb)
+		done <- w.Code
+	}()
+	time.Sleep(50 * time.Millisecond)
+	grantLock := make(chan struct{})
+	go func() {
+		conns.lockGrant(email, "jira")()
+		close(grantLock)
+	}()
+	select {
+	case <-grantLock:
+	case <-time.After(2 * time.Second):
+		conns.Keys.mu.Unlock()
+		t.Fatal("the callback held the grant lock while waiting for the key lock (deadlock order)")
+	}
+	conns.Keys.mu.Unlock()
+	if code := <-done; code != http.StatusFound || saas.issued != 1 {
+		t.Fatalf("callback after the key lock was released: %d, tokens issued %d", code, saas.issued)
+	}
+	if g, _ := conns.Store.GetAny(t.Context(), email, "jira"); g == nil || g.Person != p {
+		t.Fatalf("grant not stored with the bound person: %+v", g)
+	}
+}
+
+// Codex round 2 MAJOR4: a transient Connection lookup failure while revoking keeps the grant (no local delete without
+// provider revocation).
+func TestRevokeKeepsGrantWhenConnectionLookupFails(t *testing.T) {
+	saas := newFakeSaaS(t)
+	conns, _ := connFixture(t, saas)
+	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
+	g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
+	if g == nil {
+		t.Fatal("fixture grant missing")
+	}
+	conns.Client = &failingGet{Client: conns.Client}
+	if revoked, err := conns.Revoke(t.Context(), g); err == nil || revoked {
+		t.Fatalf("revoke with an unreadable connection: revoked=%v err=%v", revoked, err)
+	}
+	if got, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); got == nil {
+		t.Fatal("the grant was deleted locally without the provider lookup")
+	}
+}
+
+// Codex round 2 MINOR3: disconnecting an eligible legacy grant works (grantMatches under the lock, stable revision).
+func TestDisconnectRemovesAnEligibleLegacyGrant(t *testing.T) {
+	saas := newFakeSaaS(t)
+	conns, _ := connFixture(t, saas)
+	email := "user01@example.com"
+	p := bindConnUser(t, conns, email)
+	grantWith(t, conns, email, "", "at-legacy")
+	a := testAuthOnly()
+	mux := http.NewServeMux()
+	conns.register(mux, a)
+	ck := boundCookie(a, email, RoleViewer, p)
+	req := httptest.NewRequest("DELETE", "/api/connections/jira", nil)
+	req.AddCookie(ck)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("disconnect legacy grant: %d %s", w.Code, w.Body)
+	}
+	if g, _ := conns.Store.GetAny(t.Context(), email, "jira"); g != nil {
+		t.Fatalf("legacy grant survived the disconnect: %+v", g)
+	}
+}

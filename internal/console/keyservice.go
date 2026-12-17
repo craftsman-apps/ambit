@@ -823,11 +823,8 @@ func (s *KeyService) OffboardKeys(ctx context.Context, email, trigger string) (i
 	return n, errors.Join(errs...)
 }
 
-// PersonStillCurrent reports, under the key lock, whether email is still bound to person, not held, not offboarded and
-// not released and the address is not on the offboarded list. A connection callback checks it just before it stores a grant.
-func (s *KeyService) PersonStillCurrent(ctx context.Context, email, person string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// personStillCurrentLocked is PersonStillCurrent under s.mu.
+func (s *KeyService) personStillCurrentLocked(ctx context.Context, email, person string) (bool, error) {
 	email, ok := identity.CanonicalEmail(email)
 	if !ok || person == "" || identity.IsService(email) {
 		return false, nil
@@ -848,6 +845,27 @@ func (s *KeyService) PersonStillCurrent(ctx context.Context, email, person strin
 		return false, nil
 	}
 	return true, nil
+}
+
+// PersonStillCurrent reports, under the key lock, whether email is still bound to person, not held, not offboarded and
+// not released and the address is not on the offboarded list.
+func (s *KeyService) PersonStillCurrent(ctx context.Context, email, person string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.personStillCurrentLocked(ctx, email, person)
+}
+
+// WithPersonStillCurrent runs fn while holding the key lock, after checking that email is still bound to the current,
+// usable person. The connection callback uses it to take the grant lock and store a grant in the same order as the
+// migration (key lock, then grant lock), without a hold or offboarding slipping in between the check and the save.
+func (s *KeyService) WithPersonStillCurrent(ctx context.Context, email, person string, fn func() error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	still, err := s.personStillCurrentLocked(ctx, email, person)
+	if err != nil || !still {
+		return still, err
+	}
+	return true, fn()
 }
 
 // Reactivate clears the owner record's offboarded flag so the person may create keys again.

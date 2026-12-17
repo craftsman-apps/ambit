@@ -163,12 +163,14 @@ func (s *KeyService) eventExists(ctx context.Context, action, email, detailPrefi
 }
 
 // emitPersonBound writes the person-bound event for person once (a crash between the event and its recorded flag is safe).
-func (s *KeyService) emitPersonBound(ctx context.Context, email, person string, keys, agents, grants int) {
+func (s *KeyService) emitPersonBound(ctx context.Context, email, person string, keys, agents, grants int) error {
 	prefix := "person=" + person + " "
-	if ok, err := s.eventExists(ctx, "person-bound", email, prefix); err == nil && ok {
-		return
+	if ok, err := s.eventExists(ctx, "person-bound", email, prefix); err != nil {
+		return err
+	} else if ok {
+		return nil
 	}
-	s.event(ctx, consoleActor, "person-bound", "", email, fmt.Sprintf("person=%s keys=%d agents=%d grants=%d", person, keys, agents, grants))
+	return s.event(ctx, consoleActor, "person-bound", "", email, fmt.Sprintf("person=%s keys=%d agents=%d grants=%d", person, keys, agents, grants))
 }
 
 // recordStamp persists M2/M3 counts on the owner record and writes the one person-bound event when the stamping is complete
@@ -201,7 +203,9 @@ func (s *KeyService) recordStamp(ctx context.Context, email, person string, dk, 
 	if !completed {
 		return nil
 	}
-	s.emitPersonBound(ctx, email, person, totals.Keys, totals.Agents, totals.Grants)
+	if err := s.emitPersonBound(ctx, email, person, totals.Keys, totals.Agents, totals.Grants); err != nil {
+		return err // the event is not stored: the next repair retries it and writes it once
+	}
 	_, _, err = s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
 		if !exists || o.Person != person || o.AdoptPerson != person || o.LegacyStamp == nil || o.LegacyStamp.Person != person || o.LegacyStamp.Event {
 			return false, nil
@@ -370,12 +374,12 @@ func (s *KeyService) stampGrants(ctx context.Context, email, person string, stam
 // stampAll stamps the legacy keys, agents and app connections of an adopted binding and persists the progress after each
 // stamped object, so an interrupted M2/M3 does not lose or double a count. When every pass succeeded, one person-bound event
 // with the completed totals is written (recordStamp). Call it holding s.mu.
-func (s *KeyService) stampAll(ctx context.Context, email, person string, adoptAll bool) error {
+func (s *KeyService) stampAll(ctx context.Context, email, person string) error {
 	record := func(dk, da, dg int) func() error {
 		return func() error { return s.recordStamp(ctx, email, person, dk, da, dg, false) }
 	}
 	var errs []error
-	if _, err := s.stampKeys(ctx, email, person, adoptAll, record(1, 0, 0)); err != nil {
+	if _, err := s.stampKeys(ctx, email, person, record(1, 0, 0)); err != nil {
 		errs = append(errs, err)
 	}
 	if _, err := s.stampAgents(ctx, email, person, record(0, 1, 0)); err != nil {
@@ -408,7 +412,7 @@ func (s *KeyService) repairMigrationLocked(ctx context.Context, m PersonMigratio
 			if o.Person == "" || o.AdoptPerson != o.Person {
 				continue // only the first bind inside the window (this person) may adopt legacy objects
 			}
-			if err := s.stampAll(ctx, o.Email, o.Person, false); err != nil && !errors.Is(err, errNoGrantStore) {
+			if err := s.stampAll(ctx, o.Email, o.Person); err != nil && !errors.Is(err, errNoGrantStore) {
 				errs = append(errs, err)
 			}
 		}
@@ -453,14 +457,18 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 	}
 	st := s.grantStore()
 	pendingGrants := st == nil // no grant store can be inspected now: finish the rest, keep retiredAt unwritten and retry later
+	var grantErr error
 	var allGrants []*Grant
 	if st != nil {
-		if allGrants, err = st.ListAny(ctx, ""); err != nil {
-			return err
-		}
-		for _, g := range allGrants {
-			if g.Person == "" && !identity.IsService(g.Email) {
-				candidates[g.Email] = true
+		if allGrants, grantErr = st.ListAny(ctx, ""); grantErr != nil {
+			// A failed listing is pending grant work: still retire keys and agents; M4 keeps retiredAt unwritten and retries.
+			pendingGrants = true
+			allGrants = nil
+		} else {
+			for _, g := range allGrants {
+				if g.Person == "" && !identity.IsService(g.Email) {
+					candidates[g.Email] = true
+				}
 			}
 		}
 	}
@@ -497,7 +505,7 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 		}
 		if exists && o.Person != "" && o.AdoptPerson == o.Person {
 			// An adopted first bind inside the window: finish the interrupted M3 stamping; its objects are not retired.
-			if err := s.stampAll(ctx, email, o.Person, false); err != nil && !errors.Is(err, errNoGrantStore) {
+			if err := s.stampAll(ctx, email, o.Person); err != nil && !errors.Is(err, errNoGrantStore) {
 				errs = append(errs, err)
 			}
 			continue
@@ -618,10 +626,16 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 			continue
 		}
 		if !pendingGrants && progress.Keys+progress.Agents+progress.Grants > 0 && !progress.Event {
-			if ok, err := s.eventExists(ctx, "legacy-retired", email, ""); err != nil {
+			ok, err := s.eventExists(ctx, "legacy-retired", email, "")
+			if err != nil {
 				errs = append(errs, err)
-			} else if !ok {
-				s.event(ctx, consoleActor, "legacy-retired", "", email, fmt.Sprintf("keys=%d agents=%d grants=%d", progress.Keys, progress.Agents, progress.Grants))
+				continue
+			}
+			if !ok {
+				if err := s.event(ctx, consoleActor, "legacy-retired", "", email, fmt.Sprintf("keys=%d agents=%d grants=%d", progress.Keys, progress.Agents, progress.Grants)); err != nil {
+					errs = append(errs, err)
+					continue // no retiredAt without the event: the next repair retries with the persisted counts
+				}
 			}
 			if exists {
 				_, _, err := s.changeOwner(ctx, email, nil, func(cur *Owner, ok bool) (bool, error) {
@@ -641,6 +655,9 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 		return err
 	}
 	if pendingGrants {
+		if grantErr != nil {
+			return grantErr // keys/agents were retired; the grant listing is retried on the next repair
+		}
 		return nil // M4 is not complete: the next repair retries once a grant store is available
 	}
 	if err := s.markMigrationRetired(ctx, now); err != nil {

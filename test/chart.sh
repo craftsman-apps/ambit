@@ -1650,7 +1650,9 @@ want_issuers "microsoft without a tenant" '[{"id":"ms","type":"microsoft","confi
 want_issuers "microsoft with common" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"common"}}]' ''
 want_issuers "microsoft with a domain tenant" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"acme.example"}}]' ''
 want_issuers "entra oidc with oid" '[{"id":"entra","type":"oidc","config":{"issuer":"https://login.microsoftonline.com/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0","userIDKey":"oid"}}]' '"{\"entra\":\"https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0\"}"'
+want_issuers "entra oidc with oid and upper-case host" '[{"id":"entra","type":"oidc","config":{"issuer":"https://LOGIN.MICROSOFTONLINE.COM/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0","userIDKey":"oid"}}]' '"{\"entra\":\"https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0\"}"'
 want_issuers "entra oidc with sub" '[{"id":"entra","type":"oidc","config":{"issuer":"https://login.microsoftonline.com/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0"}}]' ''
+want_issuers "entra oidc with sub and upper-case host" '[{"id":"entra","type":"oidc","config":{"issuer":"https://LOGIN.MICROSOFTONLINE.COM/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0"}}]' ''
 want_issuers "oidc issuer with a trailing slash" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test/"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
 # C2: X-Ambit-Person is removed from client requests on every route that removes X-Ambit-User (and from the guard's disallowed headers).
 out_orig=$out

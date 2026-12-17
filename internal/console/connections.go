@@ -297,24 +297,27 @@ func (c *Connections) callback(w http.ResponseWriter, r *http.Request, s Session
 	g := &Grant{Email: st.Email, Person: st.Person, Connection: conn.Name, AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken,
 		Expiry: tok.Expiry, State: grantConnectedState, ConnectedAt: now, CheckedAt: now,
 		Resource: conn.Spec.Resource, ServerURL: conn.Spec.ServerURL}
-	unlock := c.lockGrant(g.Email, g.Connection) // a renewal holding the old grant must not save over the new one
+	conflict := false
+	put := func() error {
+		unlock := c.lockGrant(g.Email, g.Connection) // a renewal holding the old grant must not save over the new one
+		defer unlock()
+		return c.Store.Put(r.Context(), g)
+	}
 	if c.Keys != nil {
-		still, cerr := c.Keys.PersonStillCurrent(r.Context(), st.Email, st.Person)
+		still, cerr := c.Keys.WithPersonStillCurrent(r.Context(), st.Email, st.Person, put)
 		if cerr != nil {
-			unlock()
 			serverErr(w, cerr)
 			return
 		}
 		if !still {
-			unlock()
-			http.Error(w, "the address or its sign-in changed while you were connecting; start again from My connections", http.StatusConflict)
-			return
+			conflict = true
 		}
-	}
-	err = c.Store.Put(r.Context(), g)
-	unlock()
-	if err != nil {
+	} else if err = put(); err != nil {
 		serverErr(w, err)
+		return
+	}
+	if conflict {
+		http.Error(w, "the address or its sign-in changed while you were connecting; start again from My connections", http.StatusConflict)
 		return
 	}
 	slog.Info("connection added", "connection", conn.Name, "user", s.Email)
@@ -347,6 +350,9 @@ func (c *Connections) revokeMatching(ctx context.Context, g *Grant, accept func(
 	}
 	g = cur
 	conn, err := c.connection(ctx, g.Connection)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, false, fmt.Errorf("read connection %s: %w", g.Connection, err)
+	}
 	if err == nil && conn.Spec.RevocationURL != "" {
 		cfg, err := c.oauthConfig(ctx, conn)
 		if err != nil {
@@ -403,14 +409,29 @@ func (c *Connections) disconnect(w http.ResponseWriter, r *http.Request, s Sessi
 		return
 	}
 	// Revoke the grant that was read: if the person reconnected meanwhile it is the newer grant and this request refuses.
+	// Eligibility is re-evaluated under the grant lock, and the stable revision tells a reconnect from the same grant.
+	var legacyErr error
 	revoked, deleted, err := c.revokeMatching(r.Context(), g, func(cur *Grant) bool {
-		return cur.Person == s.Person && cur.ConnectedAt.Equal(g.ConnectedAt) && grantMatches(cur, s.Person, legacy)
+		legacyNow, lerr := c.legacyAllowed(r.Context(), s.Email, s.Person)
+		if lerr != nil {
+			legacyErr = lerr
+			return false
+		}
+		same := g.Revision != "" && cur.Revision == g.Revision
+		if g.Revision == "" || cur.Revision == "" {
+			same = cur.ConnectedAt.Equal(g.ConnectedAt)
+		}
+		return same && grantMatches(cur, s.Person, legacyNow)
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "the provider did not confirm the revocation, so the grant was kept: "+err.Error())
 		return
 	}
 	if !deleted {
+		if legacyErr != nil {
+			serverErr(w, legacyErr)
+			return
+		}
 		writeErr(w, http.StatusConflict, "this app connection changed while you were disconnecting it; reload the page")
 		return
 	}

@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -501,8 +502,30 @@ func TestReplacementPersonDoesNotAdoptLegacyObjects(t *testing.T) {
 	if got, _ := keys.GetAgent(ctx, ag.Name); got.OwnerPerson != "" {
 		t.Fatalf("the replacement person adopted the old agent: %+v", got)
 	}
+	// the legacy grant is not stamped or used for the replacement and is left for M4 (which owns legacy grants until retirement)
+	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g == nil || g.Person != "" {
+		t.Fatalf("the old grant was changed before M4: %+v", g)
+	}
+	if tok, _, err := f.conns.Token(ctx, email, "jira", pNew); err != nil || tok != "" {
+		t.Fatalf("Connections.Token for the replacement person after repair: %q %v", tok, err)
+	}
+	var cm corev1.ConfigMap
+	if err := f.c.Get(ctx, client.ObjectKey{Namespace: testNS, Name: MigrationConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data[migrationWindowKey] = base.Add(-time.Hour).Format(time.RFC3339)
+	if err := f.c.Update(ctx, &cm); err != nil {
+		t.Fatal(err)
+	}
+	keys.Now = func() time.Time { return base.Add(25 * time.Hour) }
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g != nil {
-		t.Fatalf("the old grant survived the repair: %+v", g)
+		t.Fatalf("the old grant survived M4: %+v", g)
+	}
+	if got, _ := keys.GetAgent(ctx, ag.Name); got.State != StateStopping && got.State != StateStopped {
+		t.Fatalf("the old agent was not stopped by M4: %+v", got)
 	}
 }
 
@@ -617,4 +640,81 @@ func TestM4WaitsForTheGrantStoreAndPublishesOneEvent(t *testing.T) {
 	if f.migration(t).Data[migrationRetiredKey] == "" {
 		t.Fatal("retiredAt not written after the grant store was available")
 	}
+}
+
+// Codex round 2 MAJOR4: a failed grant listing at the cutoff retires keys and agents but leaves retiredAt and the
+// legacy-retired event pending; when the grant store is readable again M4 finishes the grant and writes one complete event.
+func TestM4ContinuesRetiringKeysAndAgentsWhenGrantListingFails(t *testing.T) {
+	f := newMigrationFix(t)
+	ctx := context.Background()
+	keys := f.keys
+	base := time.Now().UTC().Truncate(time.Second)
+	keys.Now = func() time.Time { return base }
+	const email = "grant-list-fail@example.com"
+	_, k, err := keys.Create(ctx, Session{Email: email, SignedIn: base.Unix()}, "laptop", ScopeLLM, 90)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag := Agent{Name: "grant-list-fail-agent", DisplayName: "x", Owner: email, Mode: ModePerson, Platform: "other", Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: base}
+	if err := f.c.Create(ctx, keys.record(ag)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conns.Store.Put(ctx, &Grant{Email: email, Connection: "jira", AccessToken: "at-x", Expiry: base.Add(time.Hour), State: grantConnectedState}); err != nil {
+		t.Fatal(err)
+	}
+	var cm corev1.ConfigMap
+	if err := f.c.Get(ctx, client.ObjectKey{Namespace: testNS, Name: MigrationConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data[migrationWindowKey] = base.Add(-time.Hour).Format(time.RFC3339)
+	if err := f.c.Update(ctx, &cm); err != nil {
+		t.Fatal(err)
+	}
+	keys.Now = func() time.Time { return base.Add(time.Hour) }
+	oldClient := f.conns.Store.Client
+	f.conns.Store.Client = failGrantStoreList{Client: oldClient}
+	if _, err := keys.Repair(ctx); err == nil || !strings.Contains(err.Error(), "grant listing unavailable") {
+		t.Fatalf("repair with a failed grant listing: %v", err)
+	}
+	if _, err := keys.getKey(ctx, k.ID); !apierrors.IsNotFound(err) {
+		t.Fatalf("the key was not retired while the grant listing failed: %v", err)
+	}
+	if got, _ := keys.GetAgent(ctx, ag.Name); got.State != StateStopping && got.State != StateStopped {
+		t.Fatalf("the agent was not stopped while the grant listing failed: %+v", got)
+	}
+	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g == nil {
+		t.Fatal("the grant was touched while its store could not be listed")
+	}
+	if f.migration(t).Data[migrationRetiredKey] != "" {
+		t.Fatal("retiredAt written although the grant listing failed")
+	}
+	if ev := personEvents(t, keys, "legacy-retired"); len(ev) != 0 {
+		t.Fatalf("a legacy-retired event was written while the grant listing failed: %+v", ev)
+	}
+	f.conns.Store.Client = oldClient
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g != nil {
+		t.Fatalf("the grant survived the completed M4: %+v", g)
+	}
+	ev := personEvents(t, keys, "legacy-retired")
+	if len(ev) != 1 || !strings.Contains(ev[0].Detail, "keys=1 agents=1 grants=1") {
+		t.Fatalf("legacy-retired events %+v", ev)
+	}
+	if f.migration(t).Data[migrationRetiredKey] == "" {
+		t.Fatal("retiredAt not written after the grant listing recovered")
+	}
+}
+
+type failGrantStoreList struct {
+	client.Client
+}
+
+func (f failGrantStoreList) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	o := (&client.ListOptions{}).ApplyOptions(opts)
+	if o.Namespace == "ambit-grants" {
+		return errors.New("grant listing unavailable")
+	}
+	return f.Client.List(ctx, l, opts...)
 }

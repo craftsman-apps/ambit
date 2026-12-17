@@ -215,7 +215,11 @@ func run(ctx context.Context) error {
 	if err := v1.AddToScheme(scheme); err != nil {
 		return err
 	}
-	objects, err := client.New(cfg, client.Options{Scheme: scheme})
+	// The token broker reads the owner record, held list, migration state and agent record on every request: the client's
+	// default 5 requests a second would stall a per-user MCP session behind its own authorization checks.
+	objCfg := rest.CopyConfig(cfg)
+	objCfg.QPS, objCfg.Burst = 50, 100
+	objects, err := client.New(objCfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return err
 	}

@@ -282,23 +282,34 @@ func (a *OAuthAPI) active(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "cannot read the person", http.StatusServiceUnavailable)
 				return
 			}
+			windowOpen, werr := a.Keys.migrationWindowOpen(r.Context())
+			if werr != nil {
+				slog.Error("oauth api: read the migration window", "err", werr)
+				http.Error(w, "cannot read the person", http.StatusServiceUnavailable)
+				return
+			}
 			legacy, lerr := a.Keys.legacyAllowed(r.Context(), ag.Owner, cur)
 			if lerr != nil {
 				slog.Error("oauth api: read the migration eligibility", "err", lerr)
 				http.Error(w, "cannot read the person", http.StatusServiceUnavailable)
 				return
 			}
-			agentMatches := ag.OwnerPerson != "" && cur != "" && ag.OwnerPerson == cur
-			if ag.OwnerPerson == "" {
+			agentMatches := false
+			switch {
+			case ag.OwnerPerson != "":
+				agentMatches = cur != "" && ag.OwnerPerson == cur
+			case cur == "": // the owner has not signed in since the upgrade: a legacy agent and its old grant live on the window
+				agentMatches = windowOpen
+			default:
 				agentMatches = legacy // a legacy agent matches only for an eligible binding inside the window
 			}
 			switch {
 			case held || !agentMatches:
 				on = false
-			case in.Person == "": // a grant made before the claim existed: only while the window is open, for an eligible binding
-				on = legacy
+			case in.Person == "": // a grant made before the claim existed: while the window is open (and the agent matches)
+				on = windowOpen
 			default:
-				on = cur == in.Person
+				on = cur != "" && cur == in.Person
 			}
 		}
 		reply(w, http.StatusOK, map[string]bool{"active": on})

@@ -219,6 +219,7 @@ func init() {
 var users = map[string]user{
 	"alice":         {Email: "alice@acme.test", Sub: "u-alice", Verified: true, Groups: []string{"eng", "ml-research"}},
 	"alice-new":     {Email: "alice@acme.test", Sub: "u-alice-2", Verified: true, Groups: []string{"eng"}},
+	"person180-new": {Email: "person180@acme.test", Sub: "u-person180-2", Verified: true, Groups: []string{"eng"}},
 	"bob":           {Email: "bob@acme.test", Sub: "u-bob", Verified: true, Groups: []string{"eng"}},
 	"carol":         {Email: "carol@acme.test", Sub: "u-carol", Verified: false},
 	"svcfake":       {Email: "svcfake@svc.ambit.internal", Sub: "u-svc", Verified: true},

@@ -191,14 +191,14 @@ func (p *People) Resolve(ctx context.Context, by, email string, req ResolveReque
 		}
 		return p.runNewPerson(ctx, email, by, id)
 	case DecisionAllSource:
-		return p.resolveSource(ctx, by, email, req.Confirm)
+		return p.resolveSource(ctx, by, email, req.Confirm, req.At)
 	}
 	return res, fmt.Errorf("%w: the decision is same-person, new-person, not-this-account or same-person-all-of-source", ErrBadInput)
 }
 
 // resolveSource is "the provider changed every account ID": the same-person decision for every held address whose refused account has
 // the same source as this one. The admin types the source to confirm.
-func (p *People) resolveSource(ctx context.Context, by, email, confirm string) (ResolveResult, error) {
+func (p *People) resolveSource(ctx context.Context, by, email, confirm string, at *time.Time) (ResolveResult, error) {
 	res := ResolveResult{Decision: DecisionAllSource}
 	held, err := p.Keys.HeldOwners(ctx)
 	if err != nil {
@@ -207,6 +207,9 @@ func (p *People) resolveSource(ctx context.Context, by, email, confirm string) (
 	i := slices.IndexFunc(held, func(o Owner) bool { return o.Email == email })
 	if i < 0 {
 		return res, ErrNotHeld
+	}
+	if at != nil && !held[i].Held.At.Equal(*at) {
+		return res, ErrHoldChanged // the anchor hold shown in the dialog was replaced
 	}
 	source := held[i].Held.Source
 	if confirm != source {
@@ -365,8 +368,17 @@ func (p *People) Resume(ctx context.Context) error {
 	var errs []error
 	for _, o := range stale {
 		by := o.Resolving.By
-		id, err := p.Keys.BeginNewPerson(ctx, o.Email, by, time.Time{}) // takes the decision over (the mark is old)
+		oldID := o.Resolving.ID
+		var holdAt time.Time
+		if o.Held != nil {
+			holdAt = o.Held.At
+		}
+		id, err := p.Keys.TakeOverNewPerson(ctx, o.Email, oldID, holdAt) // only the same hold and the same stale run
 		if err != nil {
+			if errors.Is(err, ErrNotHeld) || errors.Is(err, ErrResolving) || errors.Is(err, ErrHoldChanged) {
+				slog.Info("decision: the stale run no longer holds this address or hold; left for the admin", "email", o.Email, "err", err)
+				continue
+			}
 			errs = append(errs, err)
 			continue
 		}

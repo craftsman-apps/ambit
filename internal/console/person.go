@@ -140,6 +140,8 @@ type PersonResolving struct {
 	Decision string    `json:"decision"`
 	By       string    `json:"by"`
 	At       time.Time `json:"at"`
+	// HoldAt is the hold this run started on: a repair taking the run over requires the same hold still in place.
+	HoldAt time.Time `json:"holdAt,omitzero"`
 }
 
 // LegacyStampState is the persisted progress of the adoption stamps (M2/M3) for one person. Event is true once the one
@@ -364,7 +366,7 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 		// M2: only the first bind (never after released or "a new person"), and only inside the 30-day window. After the window a
 		// bind stamps nothing (no adoption).
 		if o.AdoptPerson == o.Person {
-			if err := s.stampAll(ctx, email, o.Person, true); err != nil && !errors.Is(err, errNoGrantStore) {
+			if err := s.stampAll(ctx, email, o.Person); err != nil && !errors.Is(err, errNoGrantStore) {
 				slog.Error("person bind: some legacy objects were not stamped; the hourly repair finishes it", "email", email, "err", err)
 			}
 		} else {
@@ -413,7 +415,7 @@ func (s *KeyService) holdAddress(ctx context.Context, o Owner, via string) {
 
 // stampKeys writes person into the legacy keys of the address (those with no person); it returns how many it stamped. A key that
 // names another person is never adopted.
-func (s *KeyService) stampKeys(ctx context.Context, email, person string, adoptAll bool, stamped func() error) (int, error) {
+func (s *KeyService) stampKeys(ctx context.Context, email, person string, stamped func() error) (int, error) {
 	keys, err := s.list(ctx, email)
 	if err != nil {
 		return 0, err
@@ -421,15 +423,11 @@ func (s *KeyService) stampKeys(ctx context.Context, email, person string, adoptA
 	n := 0
 	var errs []error
 	for _, k := range keys {
-		if (adoptAll && k.Person == person) || (!adoptAll && k.Person != "") {
-			continue // the first bind adopts the keys of a lost binding; M3 stamps only legacy keys (no person)
+		if k.Person != "" {
+			continue // only a legacy key (no person) is adopted; a key that already names a person is never reassigned
 		}
 		op, err := s.changeKey(ctx, k.ID, func(cur *Key) (keyOp, error) {
-			if adoptAll {
-				if cur.Person == person {
-					return keyKeep, nil
-				}
-			} else if cur.Person != "" {
+			if cur.Person != "" {
 				return keyKeep, nil
 			}
 			cur.Person = person
@@ -728,10 +726,51 @@ func (s *KeyService) BeginNewPerson(ctx context.Context, email, by string, holdA
 		case !holdAt.IsZero() && !o.Held.At.Equal(holdAt):
 			return false, ErrHoldChanged
 		}
-		o.Resolving = &PersonResolving{ID: id, Decision: "new-person", By: by, At: now}
+		o.Resolving = &PersonResolving{ID: id, Decision: "new-person", By: by, At: now, HoldAt: o.Held.At}
 		return true, nil
 	})
 	return id, err
+}
+
+// TakeOverNewPerson replaces the stale "new person" run oldID on the same hold with a new run. A repair uses it: a decision
+// approval is for the hold it was made on, never for a hold that replaced it while the repair was starting.
+func (s *KeyService) TakeOverNewPerson(ctx context.Context, email, oldID string, holdAt time.Time) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, cancel, err := s.opCtx(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer cancel()
+	email, ok := identity.CanonicalEmail(email)
+	if !ok {
+		return "", ErrBadInput
+	}
+	id, err := newPersonID()
+	if err != nil {
+		return "", err
+	}
+	now := s.now()
+	_, _, err = s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
+		switch {
+		case !exists || o.Held == nil:
+			return false, ErrNotHeld
+		case o.Resolving == nil || o.Resolving.ID != oldID || o.Resolving.Decision != "new-person":
+			return false, ErrResolving
+		case now.Sub(o.Resolving.At) < resolveWindow:
+			return false, ErrResolving // not stale: the run is still going
+		case !holdAt.IsZero() && !o.Held.At.Equal(holdAt):
+			return false, ErrHoldChanged
+		case !o.Resolving.HoldAt.Equal(o.Held.At):
+			return false, ErrHoldChanged // the run was for another hold that has since been replaced
+		}
+		o.Resolving = &PersonResolving{ID: id, Decision: "new-person", By: o.Resolving.By, At: now, HoldAt: o.Held.At}
+		return true, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // DecisionLive says whether run id of a "new person" decision is still the one that holds the address: the address is held and

@@ -662,3 +662,31 @@ func TestPUTChangingEmailDeletesKeysOfTheOldEmail(t *testing.T) {
 		t.Fatalf("a PUT without an email change deleted keys: %+v", keys)
 	}
 }
+
+// Codex round 2 MAJOR6: session revocation in the new-person offboarding is fenced at commit under the key lock: a run
+// that lost the address does not end the sessions.
+func TestSCIMSessionRevocationHonoursTheDecisionFence(t *testing.T) {
+	_, s, _, _ := scimFixture(t)
+	ctx := context.Background()
+	// no grants: the grant step would fence first; here the session step is reached
+	grants, err := s.Conns.Store.ListAny(ctx, "user02@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range grants {
+		if err := s.Conns.Store.Delete(ctx, g.Email, g.Connection); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !s.Sessions.Valid("s2") {
+		t.Fatal("fixture session missing")
+	}
+	fenced := withDecisionFence(ctx, func() error { return errDecisionLost })
+	rec := s.offboard(fenced, "user02@example.com", "test", false, nil)
+	if rec.CompleteSuccess || rec.SessionsEnded != 0 {
+		t.Fatalf("a fenced offboarding reported success: %+v", rec)
+	}
+	if !s.Sessions.Valid("s2") {
+		t.Fatal("the sessions were revoked although the run had lost the address")
+	}
+}

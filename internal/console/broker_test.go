@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/controller"
@@ -221,4 +223,39 @@ func cmpOr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// Codex round 2 MINOR2: authorization is checked again after waiting for the grant lock and a renewal: a hold committed
+// while the renewal was in flight gives no token.
+func TestBrokerRechecksHeldAfterWaitingForRenewal(t *testing.T) {
+	saas := newFakeSaaS(t)
+	conns, c := connFixture(t, saas)
+	var conn v1.Connection
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn); err != nil {
+		t.Fatal(err)
+	}
+	conn.Spec.ServerURL = "https://mcp.jira.test/mcp"
+	if err := c.Update(t.Context(), &conn); err != nil {
+		t.Fatal(err)
+	}
+	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
+	p := bindConnUser(t, conns, "user01@example.com")
+	if err := c.Create(t.Context(), &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "jira-mcp", Namespace: testNS},
+		Spec: v1.ServerSpec{URL: "https://mcp.jira.test/mcp", Connection: "jira", Transport: "streamable-http"}}); err != nil {
+		t.Fatal(err)
+	}
+	conns.Now = func() time.Time { return time.Now().Add(2 * time.Hour) } // the grant is expired: the broker renews it
+	saas.mu.Lock()
+	saas.beforeRenew = func() {
+		_, err := conns.Keys.BindPerson(context.Background(), "user01@example.com", signIn1(srcAcme, "u-hold-during-renewal"), ViaConsole)
+		if !errors.Is(err, ErrAddressReused) && err != nil {
+			t.Errorf("hold during renewal: %v", err)
+		}
+	}
+	saas.mu.Unlock()
+	b := &Broker{Conns: conns}
+	path := "/v1/connection/jira/server/jira-mcp/" + controller.DestinationHash("https://mcp.jira.test/mcp")
+	if tok, why := brokerAsk(t, b, path, "user01@example.com", p, "-"); tok != "" || !strings.Contains(why, "hold") {
+		t.Fatalf("token given after the hold committed during renewal: %q %q", tok, why)
+	}
 }

@@ -285,3 +285,42 @@ func TestStartWaitIsTheRetentionWithOAuth(t *testing.T) {
 		t.Fatalf("with OAuth: %v", s.startWait())
 	}
 }
+
+// Codex round 2 MAJOR2: a grant made before the upgrade (no ambit_person) of a legacy agent refreshes during the migration
+// window even before the address's first bind (the owner has no person yet), and is refused after the window.
+func TestOAuthLegacyGrantRefreshBeforeFirstBindAndAfterWindow(t *testing.T) {
+	a, keys, _ := newOAuthAPI(t)
+	ctx := context.Background()
+	const email = "preupgrade@acme.test"
+	const grant = "g-abc123-AbCdEfGhIj"
+	ag := Agent{Name: "legacy-oauth-agent", DisplayName: "legacy", Owner: email, Mode: ModePerson, Platform: "chatgpt",
+		Scope: []string{}, ConnectionConsent: []string{}, Grants: []string{grant}, State: StateActive, Rev: 1, Created: keys.Now()}
+	if err := keys.Client.Create(ctx, keys.record(ag)); err != nil {
+		t.Fatal(err)
+	}
+	active := func() bool {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"agent": ag.Name, "grant": grant, "scope": []string{}})
+		w := call(a, "/internal/oauth/v1/active", "auth-token", string(b))
+		if w.Code != 200 {
+			t.Fatalf("active: %d %s", w.Code, w.Body)
+		}
+		var o struct{ Active bool }
+		_ = json.Unmarshal(w.Body.Bytes(), &o)
+		return o.Active
+	}
+	if !active() {
+		t.Fatal("a pre-upgrade legacy agent grant was refused before the owner's first bind inside the window")
+	}
+	var cm corev1.ConfigMap
+	if err := keys.Client.Get(ctx, client.ObjectKey{Namespace: keys.Namespace, Name: MigrationConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data[migrationWindowKey] = keys.Now().Add(-time.Hour).Format(time.RFC3339)
+	if err := keys.Client.Update(ctx, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if active() {
+		t.Fatal("the legacy grant was still active after the window")
+	}
+}

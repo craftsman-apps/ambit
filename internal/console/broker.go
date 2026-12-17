@@ -188,6 +188,41 @@ func (b *Broker) currentPerson(ctx context.Context, email string) (Owner, bool, 
 	return o, true, nil
 }
 
+// authorize runs the live authorization checks: the held address (owner record and list), the current person for Ambit
+// credentials, the migration eligibility and the agent's consent. The broker runs it before waiting for the grant and again
+// after the wait, before returning its bearer token.
+func (b *Broker) authorize(r *http.Request, canonical, connName, person string, external bool) (bool, string) {
+	held, herr := b.addressHeld(r.Context(), canonical)
+	if herr != nil {
+		slog.Warn("broker: held addresses not readable; no token", "user", canonical, "err", herr)
+		return false, "the console could not read the held addresses, so no token is given"
+	}
+	if held {
+		return false, "this address is on hold until an admin decides"
+	}
+	legacyOK := false
+	if !external {
+		cur, current, cerr := b.currentPerson(r.Context(), canonical)
+		if cerr != nil {
+			slog.Warn("broker: owner record not readable; no token", "user", canonical, "err", cerr)
+			return false, "the console could not read the person of this address, so no token is given"
+		}
+		if !current {
+			return false, "this address has no current person, so no token is given"
+		}
+		if cur.Person != person {
+			return false, "this credential belongs to another person than the current holder of the address"
+		}
+		var lerr error
+		legacyOK, lerr = b.Conns.legacyAllowed(r.Context(), canonical, person)
+		if lerr != nil {
+			slog.Warn("broker: migration window not readable; no token", "err", lerr)
+			return false, "the migration window could not be read, so no token is given"
+		}
+	}
+	return b.agentAllowed(r, canonical, connName, person, external, legacyOK)
+}
+
 func (b *Broker) token(w http.ResponseWriter, r *http.Request, connName string) {
 	email := strings.TrimSpace(r.Header.Get(userHeader))
 	link := b.Conns.connectURL(connName)
@@ -215,46 +250,7 @@ func (b *Broker) token(w http.ResponseWriter, r *http.Request, connName string) 
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	held, herr := b.addressHeld(r.Context(), canonical)
-	if herr != nil {
-		slog.Warn("broker: held addresses not readable; no token", "user", canonical, "err", herr)
-		w.Header().Set("X-Ambit-Connect", "the console could not read the held addresses, so no token is given")
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-	if held {
-		w.Header().Set("X-Ambit-Connect", "this address is on hold until an admin decides")
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-	legacyOK := false
-	if !external {
-		cur, current, cerr := b.currentPerson(r.Context(), canonical)
-		if cerr != nil {
-			slog.Warn("broker: owner record not readable; no token", "user", canonical, "err", cerr)
-			w.Header().Set("X-Ambit-Connect", "the console could not read the person of this address, so no token is given")
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		if !current {
-			w.Header().Set("X-Ambit-Connect", "this address has no current person, so no token is given")
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		if cur.Person != person {
-			w.Header().Set("X-Ambit-Connect", "this credential belongs to another person than the current holder of the address")
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		legacyOK, herr = b.Conns.legacyAllowed(r.Context(), canonical, person)
-		if herr != nil {
-			slog.Warn("broker: migration window not readable; no token", "err", herr)
-			w.Header().Set("X-Ambit-Connect", "the migration window could not be read, so no token is given")
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-	}
-	if ok, why := b.agentAllowed(r, canonical, connName, person, external, legacyOK); !ok {
+	if ok, why := b.authorize(r, canonical, connName, person, external); !ok {
 		w.Header().Set("X-Ambit-Connect", why)
 		w.WriteHeader(http.StatusOK)
 		return
@@ -266,6 +262,15 @@ func (b *Broker) token(w http.ResponseWriter, r *http.Request, connName string) 
 		token, g, err = b.Conns.TokenAny(r.Context(), canonical, connName)
 	} else {
 		token, g, err = b.Conns.Token(r.Context(), canonical, connName, person)
+	}
+	// The owner record, held list, agent or person may have changed while the grant lock or a renewal was awaited: check
+	// again after the wait and give no token when it did (MINOR2 of the review).
+	if token != "" || g != nil {
+		if ok, why := b.authorize(r, canonical, connName, person, external); !ok {
+			w.Header().Set("X-Ambit-Connect", why)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 	}
 	switch {
 	case err != nil && token != "": // a usable token with a failed save or renewal: use it

@@ -23,3 +23,18 @@ func checkDecisionFence(ctx context.Context) error {
 	}
 	return nil
 }
+
+// WithDecisionFence runs fn while holding the key lock and after the decision fence passes. A takeover of the address
+// takes the same lock, so a superseded run cannot commit a mutation after another run took the address over.
+// With no fence on ctx it simply runs fn.
+func (s *KeyService) WithDecisionFence(ctx context.Context, fn func() error) error {
+	if _, ok := ctx.Value(decisionFenceKey{}).(decisionFence); !ok {
+		return fn()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := checkDecisionFence(ctx); err != nil {
+		return err
+	}
+	return fn()
+}

@@ -18,6 +18,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/refusal"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -959,10 +960,23 @@ func TestResolveAllOfASource(t *testing.T) {
 	if r := f.do("POST", path, admin, map[string]any{"decision": "same-person-all-of-source"}); r.Code != http.StatusBadRequest {
 		t.Fatalf("no confirmation: %d", r.Code)
 	}
-	if held, _ := f.keys.HeldOwners(ctx); len(held) != 3 {
-		t.Fatalf("held %d", len(held))
+	heldOwners, _ := f.keys.HeldOwners(ctx)
+	if len(heldOwners) != 3 {
+		t.Fatalf("held %d", len(heldOwners))
 	}
-	r := f.do("POST", path, admin, map[string]any{"decision": "same-person-all-of-source", "confirm": srcAcme})
+	var anchor time.Time
+	for _, o := range heldOwners {
+		if o.Email == heldEmail {
+			anchor = o.Held.At
+		}
+	}
+	if anchor.IsZero() {
+		t.Fatal("no anchor hold")
+	}
+	if r := f.do("POST", path, admin, map[string]any{"decision": "same-person-all-of-source", "confirm": srcAcme, "at": anchor.Add(time.Second)}); r.Code != http.StatusConflict {
+		t.Fatalf("a replaced anchor hold: %d %s", r.Code, r.Body)
+	}
+	r := f.do("POST", path, admin, map[string]any{"decision": "same-person-all-of-source", "confirm": srcAcme, "at": anchor})
 	var res ResolveResult
 	_ = json.Unmarshal(r.Body.Bytes(), &res)
 	if r.Code != 200 || res.Count != 1 {
@@ -1297,7 +1311,9 @@ func TestNewPersonRunsAreTiedToTheirMark(t *testing.T) {
 
 // U5: a key whose person is not the address's person, found when the address is bound for the first time (the earlier binding was
 // lost, for example by an erase), is adopted by the new binding.
-func TestFirstBindAdoptsKeysOfALostBinding(t *testing.T) {
+// Codex round 2: a first bind adopts only legacy keys (no person). A key that already names another person is never
+// reassigned to the first binder; the repair deletes that key of another person instead.
+func TestFirstBindDoesNotReassignAKeyOfAnotherPerson(t *testing.T) {
 	s, _ := personSvc(t)
 	ctx := context.Background()
 	_, k, err := s.Create(ctx, sessionOf(userEmail, ""), "laptop", ScopeBoth, 90)
@@ -1306,10 +1322,17 @@ func TestFirstBindAdoptsKeysOfALostBinding(t *testing.T) {
 	}
 	setKeyPerson(t, s, k.ID, "p-bbbbbbbbbbbbbbbbbbbbbbbb")
 	p := mustBind(t, s, userEmail, signIn1(srcAcme, "u-1"))
-	keys, _ := s.List(ctx, userEmail)
-	if len(keys) != 1 || keys[0].Person != p {
-		t.Fatalf("keys %+v", keys)
+	got, err := s.getKey(ctx, k.ID)
+	if err != nil || got.Person != "p-bbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Fatalf("the key of another person was reassigned at the first bind: %+v %v", got, err)
 	}
+	if _, err := s.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.getKey(ctx, k.ID); !apierrors.IsNotFound(err) {
+		t.Fatalf("the key of another person survived the repair: %v", err)
+	}
+	_ = p
 }
 
 // U3: the OAuth API reads the owner record, not the list of held addresses: with the list entry missing (not yet written, or lost),
@@ -1358,5 +1381,77 @@ func TestBindSurvivesARotationOfTheSessionKey(t *testing.T) {
 	}
 	if _, err := s.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-2"), ViaConsole); !errors.Is(err, ErrAddressReused) {
 		t.Fatalf("another account: %v", err)
+	}
+}
+
+// Codex round 2 MAJOR6: a repair takes over only the same stale run on the same hold: a wrong run ID or a replaced hold
+// is refused, and a stale approval does not finish a newer hold.
+func TestTakeOverNewPersonRequiresOriginalHoldAndRun(t *testing.T) {
+	s, clk := personSvc(t)
+	ctx := context.Background()
+	mustBind(t, s, userEmail, signIn1(srcAcme, "u-1"))
+	if _, err := s.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-2"), ViaConsole); !errors.Is(err, ErrAddressReused) {
+		t.Fatal(err)
+	}
+	holdAt := ownerOf(t, s, userEmail).Held.At
+	first, err := s.BeginNewPerson(ctx, userEmail, "admin@acme.com", holdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.Set(clk.Now().Add(resolveWindow + time.Minute))
+	if _, err := s.TakeOverNewPerson(ctx, userEmail, "wrong-run", holdAt); !errors.Is(err, ErrResolving) {
+		t.Fatalf("wrong run ID: %v", err)
+	}
+	if _, err := s.TakeOverNewPerson(ctx, userEmail, first, holdAt.Add(time.Second)); !errors.Is(err, ErrHoldChanged) {
+		t.Fatalf("wrong hold time: %v", err)
+	}
+	if o := ownerOf(t, s, userEmail); o.Resolving == nil || o.Resolving.ID != first || o.Held == nil {
+		t.Fatalf("a refused takeover changed the record: %+v", o)
+	}
+	second, err := s.TakeOverNewPerson(ctx, userEmail, first, holdAt)
+	if err != nil || second == first {
+		t.Fatalf("valid takeover: %q %v", second, err)
+	}
+	if err := s.DecisionLive(ctx, userEmail, second); err != nil {
+		t.Fatalf("the new run is not live: %v", err)
+	}
+	if err := s.DecisionLive(ctx, userEmail, first); !errors.Is(err, ErrResolving) {
+		t.Fatalf("the old run is still live: %v", err)
+	}
+}
+
+// Codex round 2 MAJOR6: a stale "new person" run left on an old hold cannot finish a newer hold opened after it.
+func TestStaleDecisionDoesNotFinishANewHold(t *testing.T) {
+	f := newPeopleFix(t)
+	ctx := context.Background()
+	f.hold()
+	oldAt := ownerOf(t, f.keys, heldEmail).Held.At
+	// a decision on the old hold that stopped more than ten minutes ago
+	if _, _, err := f.keys.changeOwner(ctx, heldEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Resolving = &PersonResolving{ID: "stale-run", Decision: "new-person", By: "admin@example.com", At: time.Now().Add(-resolveWindow - time.Minute), HoldAt: oldAt}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// the old hold is refused with not-this-account and a different account holds the address again
+	if _, err := f.keys.ResolveNotThisAccount(ctx, heldEmail, "admin@example.com", oldAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.keys.BindPerson(ctx, heldEmail, signIn1(srcAcme, "u-new-hold"), ViaConsole); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("new hold: %v", err)
+	}
+	newAt := ownerOf(t, f.keys, heldEmail).Held.At
+	if newAt.Equal(oldAt) {
+		t.Fatal("the new hold did not get a new hold time")
+	}
+	if _, err := f.keys.TakeOverNewPerson(ctx, heldEmail, "stale-run", oldAt); err == nil {
+		t.Fatal("a stale run took over the new hold")
+	}
+	if err := f.people.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	o := ownerOf(t, f.keys, heldEmail)
+	if o.Held == nil || o.Resolving != nil {
+		t.Fatalf("a stale decision finished or changed the new hold: %+v", o)
 	}
 }

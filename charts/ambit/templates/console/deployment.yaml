@@ -91,13 +91,14 @@ spec:
             {{- $typ := .type | default "" }}
             {{- $norm := "" }}
             {{- if and (kindIs "string" $iss) $iss (not (hasPrefix "$" $iss)) }}{{ $norm = trimSuffix "/" $iss }}{{ end }}
+            {{- $normLower := lower $norm }}
             {{- $oidcKey := toString ($cfg.userIDKey | default "sub") }}
-            {{- $entraOIDC := and (eq $typ "oidc") (regexMatch "^https://login\\.microsoftonline\\.com/[0-9a-fA-F-]+/v2\\.0$" $norm) }}
+            {{- $entraOIDC := and (eq $typ "oidc") (regexMatch "^https://login\\.microsoftonline\\.com/[^/]+/v2\\.0$" $normLower) }}
             {{- if and (eq $typ "oidc") $norm (or (not (hasKey $cfg "userIDKey")) (eq $oidcKey "sub")) (not $entraOIDC) }}
             {{- $_ := set $issuers .id $norm }}
             {{- else if and $entraOIDC (eq $oidcKey "oid") }}
             {{- /* An Entra OIDC connector must give the object ID (userIDKey: oid), as ambit-auth compares oid at the tenant's issuer. */}}
-            {{- $_ := set $issuers .id (lower $norm) }}
+            {{- $_ := set $issuers .id $normLower }}
             {{- else if eq $typ "google" }}
             {{- /* Dex's google connector user_id is Google's sub; its issuer is Google's. */}}
             {{- $_ := set $issuers .id "https://accounts.google.com" }}

@@ -186,7 +186,7 @@ function HeldDialog({ h, held, onClose, onDecided }: { h: HeldView; held: HeldVi
             <p className="text-small text-muted">{sameSource.length} held address{sameSource.length === 1 ? "" : "es"} of this source. Addresses whose refused account is an earlier account are skipped and listed in the answer.</p>
             <label htmlFor={bulkId} className="text-small font-medium">Type the source to confirm</label>
             <input id={bulkId} value={confirm} onChange={(e) => setConfirm(e.target.value)} className={inputClass} autoComplete="off" data-testid="held-bulk-confirm" placeholder={h.source} />
-            <div><Button type="button" className="w-auto whitespace-normal" disabled={confirm !== h.source || busy || h.deciding} onClick={() => void run({ decision: "same-person-all-of-source", confirm })} data-testid="held-bulk-button">The same person for every held address of this source</Button></div>
+            <div><Button type="button" className="w-auto whitespace-normal" disabled={confirm !== h.source || busy || h.deciding} onClick={() => void run({ decision: "same-person-all-of-source", confirm, at: h.at })} data-testid="held-bulk-button">The same person for every held address of this source</Button></div>
           </section>
         </div>
       </div>

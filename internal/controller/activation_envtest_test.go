@@ -781,31 +781,42 @@ func TestFirstImageServerDoesNotStallTheAuthorizationStep(t *testing.T) {
 			return []v1.Tool{{Name: "get_current_time"}}, nil
 		}}
 	done := reconcileAsync(r)
-	eventually(t, "the access policy is written", func() error { _, err := genGet(ctx, ns, "AgentgatewayPolicy", MCPBackendName+"-access"); return err })
-	if _, err := genGet(ctx, ns, "AgentgatewayBackend", MCPBackendName); !apierrors.IsNotFound(err) {
-		t.Fatalf("the backend exists before a server answers: %v", err)
-	}
-	// agentgateway accepts the policy; it cannot attach it, because the backend is not there.
-	o, err := genGet(ctx, ns, "AgentgatewayPolicy", MCPBackendName+"-access")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cond := func(typ, status, reason string) any {
-		return map[string]any{"type": typ, "status": status, "reason": reason, "message": "m", "observedGeneration": o.GetGeneration(),
-			"lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
-	}
-	_ = unstructured.SetNestedSlice(o.Object, []any{map[string]any{"controllerName": agentgatewayController,
-		"ancestorRef": map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "ambit"},
-		"conditions":  []any{cond("Accepted", "True", "Valid"), cond("Attached", "False", "Pending")}}}, "status", "ancestors")
-	// Accepted is still waited for: the access log step does not start before the verdict.
-	stays(t, "the access log step waits for the verdict on the policy", func() error {
-		if _, err := accessLogOf(ctx, ns); !apierrors.IsNotFound(err) {
-			return fmt.Errorf("access log written before the verdict: %v", err)
+	eventually(t, "the access and refuse policies are written", func() error {
+		for _, name := range []string{MCPBackendName + "-access", refusePolicyName(MCPBackendName)} {
+			if _, err := genGet(ctx, ns, "AgentgatewayPolicy", name); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
-	if err := envClient.Status().Update(ctx, o); err != nil {
-		t.Fatal(err)
+	if _, err := genGet(ctx, ns, "AgentgatewayBackend", MCPBackendName); !apierrors.IsNotFound(err) {
+		t.Fatalf("the backend exists before a server answers: %v", err)
+	}
+	// agentgateway accepts both policies; it cannot attach them, because the backend is not there.
+	for _, name := range []string{MCPBackendName + "-access", refusePolicyName(MCPBackendName)} {
+		o, err := genGet(ctx, ns, "AgentgatewayPolicy", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cond := func(typ, status, reason string) any {
+			return map[string]any{"type": typ, "status": status, "reason": reason, "message": "m", "observedGeneration": o.GetGeneration(),
+				"lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
+		}
+		_ = unstructured.SetNestedSlice(o.Object, []any{map[string]any{"controllerName": agentgatewayController,
+			"ancestorRef": map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "ambit"},
+			"conditions":  []any{cond("Accepted", "True", "Valid"), cond("Attached", "False", "Pending")}}}, "status", "ancestors")
+		if name == MCPBackendName+"-access" {
+			// Accepted is still waited for: the access log step does not start before the verdict.
+			stays(t, "the access log step waits for the verdict on the policy", func() error {
+				if _, err := accessLogOf(ctx, ns); !apierrors.IsNotFound(err) {
+					return fmt.Errorf("access log written before the verdict: %v", err)
+				}
+				return nil
+			})
+		}
+		if err := envClient.Status().Update(ctx, o); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Waiting for the attachment would hold the access log step for the 10 s timeout and stop the change.
 	eventually(t, "the access log step starts (the authorization step did not wait for the attachment)", func() error {
@@ -839,7 +850,8 @@ func TestFirstImageServerDoesNotStallTheAuthorizationStep(t *testing.T) {
 		}
 		return nil
 	})
-	playAgentgateway(t, ns, "AgentgatewayPolicy", MCPBackendName+"-access") // Accepted and Attached
+	playAgentgateway(t, ns, "AgentgatewayPolicy", MCPBackendName+"-access")         // Accepted and Attached
+	playAgentgateway(t, ns, "AgentgatewayPolicy", refusePolicyName(MCPBackendName)) // Accepted and Attached
 	wait(t, second)
 	if d, _ := accessMode(ctx, ns); d["pending"] != "" {
 		t.Errorf("not published: %v", d)

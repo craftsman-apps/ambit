@@ -29,6 +29,7 @@ import (
 //	address-held     the address waits for an admin's decision (ambit-offboarded, key held)
 //	agent-stopped    the agent or grant is on the stop list
 //	source-range     the agent key may not be used from this address
+//	unknown-name     the server or tool name does not resolve, and the call is refused like a denied tool
 //	agent-scope      the agent's credential does not list the server or tool
 //	console-test     a console test key outside its one target
 //	no-rule          no AccessRule lets the person use the model, server or tool
@@ -41,7 +42,7 @@ const (
 )
 
 // RefusalCodes are the codes of ambit.refusal: the Audit filter takes one of them.
-var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "address-held", "agent-stopped", "source-range", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
+var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "address-held", "agent-stopped", "source-range", "unknown-name", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
 
 // RefusalHosts are the host names whose 401 and 403 answers are the gateway's own refusals: the LLM host, the MCP host and
 // the front door's. The console, its sign-in and the test identity provider share the Gateway and answer 401 and 403 too;
@@ -153,6 +154,16 @@ func mcpClauses(expr, scope string) (string, bool) {
 	return "", false
 }
 
+// unknownNameError matches agentgateway v1.8.1's name-resolution errors only: the exact message prefix (the
+// MCP error wrapping UpstreamError::InvalidRequest from parse_resource_name, through Error::SendError on older
+// protocol versions and Error::InvalidParams on 2026-07-28). Anchored at the start of the message because other
+// errors echo caller text (an unsupported MCP protocol version, for example), and must neither be rewritten nor
+// audited as unknown-name.
+const unknownNameError = `(proxy.error.message == "mcp: failed to send message: invalid request: invalid resource name" || ` +
+	`proxy.error.message.startsWith("mcp: failed to send message: invalid request: unknown service ") || ` +
+	`proxy.error.message == "mcp: invalid request parameters: invalid resource name" || ` +
+	`proxy.error.message.startsWith("mcp: invalid request parameters: unknown service "))`
+
 type refusalTerm struct{ cond, code string }
 
 // RefusalExpr is the expression of ambit.refusal, or "" when this Gateway has no host to speak for. left names what was left
@@ -216,8 +227,16 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 		add(hot+" && ("+identity.ValidKey+") && apiKey.email.endsWith("+strconv.Quote(identity.ServiceDomain)+")", "denied")
 	}
 	// An MCP call the access policy refuses is a JSON-RPC error with no 401 or 403: the expression decides, not the status.
+	// Unknown names are refused in every mode (also audit-only): the guard marks an unknown tool, and the gateway's error
+	// for a name that does not resolve is rewritten by the chart's response transformation to the denied-tool answer.
+	add(mcp+" && mcp != null && has(mcp.tool) && mcpGuardrails != null && has(mcpGuardrails.unknownTool) && mcpGuardrails.unknownTool != \"rule\"", "unknown-name")
+	add(mcp+" && metadata != null && has(metadata.ambit_unknown_id) && proxy != null && has(proxy.error) && proxy.error != null && "+
+		unknownNameError, "unknown-name")
 	add(mcp+" && mcp != null && has(mcp.tool) && !("+in.MCPScope+")", "agent-scope")
 	add(mcp+" && mcp != null && has(mcp.tool) && !("+identity.ConsoleTestMCPScope+")", "console-test")
+	// A pin failure deferred for a caller whom no AccessRule allows is a real tool refused with no-rule, also in
+	// audit-only mode (the guard's deferral and the mandatory Require clause refuse it there too).
+	add(mcp+" && mcp != null && has(mcp.tool) && mcpGuardrails != null && has(mcpGuardrails.unknownTool) && mcpGuardrails.unknownTool == \"rule\"", "no-rule")
 	if in.Enforce {
 		if clauses, ok := mcpClauses(in.MCPExpr, in.MCPScope); ok && level < 1 {
 			add(mcp+" && mcp != null && has(mcp.tool) && !("+clauses+")", "no-rule")

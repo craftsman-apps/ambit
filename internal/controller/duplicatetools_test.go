@@ -79,15 +79,24 @@ func TestDuplicateToolNameIsHiddenWithAReason(t *testing.T) {
 	if len(s.Status.Tools) != 1 || s.Status.Tools[0].Name != "get_issue" {
 		t.Fatalf("only the tool that is listed once (or twice, the same) stays: %v", s.Status.Tools)
 	}
+	if !slices.Equal(s.Status.ClashingTools, []string{"create_issue"}) {
+		t.Fatalf("clashing names persisted for the guard: %v", s.Status.ClashingTools)
+	}
 	// still there on the next pass that does not read again
 	r.ToolsRefresh = time.Hour
 	if c := read(); c == nil || c.Reason != "DuplicateToolName" {
 		t.Fatalf("the reason must stay while the list is not read again: %+v", c)
 	}
+	if !slices.Equal(s.Status.ClashingTools, []string{"create_issue"}) {
+		t.Fatalf("clashing names on a cached pass: %v", s.Status.ClashingTools)
+	}
 	r.ToolsRefresh = time.Nanosecond
 	list = []v1.Tool{{Name: "create_issue", Fingerprint: "c1"}, {Name: "get_issue", Fingerprint: "g1"}}
 	if c := read(); c != nil || len(s.Status.Tools) != 2 {
 		t.Fatalf("the reason must go with the duplicate: %+v %v", c, s.Status.Tools)
+	}
+	if len(s.Status.ClashingTools) != 0 {
+		t.Fatalf("clashing names must go with the duplicate: %v", s.Status.ClashingTools)
 	}
 }
 
@@ -98,6 +107,9 @@ func TestPinTools_NameTwiceIsNotPinned(t *testing.T) {
 	pinTools(s)
 	if len(s.Status.Tools) != 1 || s.Status.Tools[0].Name != "get" || len(s.Status.ApprovedTools) != 1 || s.Status.ApprovedTools[0].Name != "get" {
 		t.Errorf("tools %v pins %v", s.Status.Tools, s.Status.ApprovedTools)
+	}
+	if !slices.Equal(s.Status.ClashingTools, []string{"export"}) {
+		t.Errorf("clashing names %v, want export", s.Status.ClashingTools)
 	}
 }
 

@@ -225,6 +225,61 @@ check(out.returncode == 1 and "child manifest digest" in out.stderr, "a child di
 out = run(f"{host}/anonauth:ghttp")
 check(out.returncode == 1 and "https URL" in out.stderr, "a non-loopback http token realm is rejected")
 
+# Registry token with a blob redirect: the token goes to the registry only, never to the redirect target.
+BLOB = b"blob-behind-a-redirect"
+storage_seen = []
+registry_seen = []
+
+
+class Storage(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        storage_seen.append(self.headers.get("Authorization"))
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(BLOB)))
+        self.end_headers()
+        self.wfile.write(BLOB)
+
+    def log_message(self, *_args):
+        pass
+
+
+storage = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Storage)
+threading.Thread(target=storage.serve_forever, daemon=True).start()
+
+
+class Registry(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/token"):
+            body = b'{"token": "secret-token"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        auth = self.headers.get("Authorization")
+        registry_seen.append(auth)
+        if auth != "Bearer secret-token":
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", f'Bearer realm="http://127.0.0.1:{registry.server_address[1]}/token",service="test"')
+            self.end_headers()
+            return
+        self.send_response(307)
+        self.send_header("Location", f"http://127.0.0.1:{storage.server_address[1]}/signed-blob")
+        self.end_headers()
+
+    def log_message(self, *_args):
+        pass
+
+
+registry = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
+threading.Thread(target=registry.serve_forever, daemon=True).start()
+body, _headers = mod._fetch(f"127.0.0.1:{registry.server_address[1]}", "redir", "blobs/" + digest(BLOB), accept="*/*")
+check(body == BLOB, "a blob behind a redirect is read")
+check(registry_seen == [None, "Bearer secret-token"], "the registry request carries the token after the 401 challenge")
+check(storage_seen == [None], "the redirect target gets no Authorization header")
+registry.shutdown()
+storage.shutdown()
+
 server.shutdown()
 if fails:
     print(f"FAIL image-digest_test: {fails}")

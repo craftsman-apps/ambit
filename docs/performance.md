@@ -67,6 +67,23 @@ Repeatability: this run and the first one (2026-11-10, commit `d5e432c`) were ma
 
 On 2026-11-10, in a first full run that was not published, one run (`mcp-mask` at 50 req/s) lost all 3,000 requests, and the logs did not show why. The cause (found 2026-11-25, issue #274) was in the test script, not in Ambit: `kubectl exec -i ... cat > file`, which copies the access token into the sender pod, delivers an empty file about once in 75 times (4 of 300 copies in a test for pull request #389). The run of 2026-11-10 recorded no status codes, so the cause cannot be proven for that one run; the symptoms are the same (no answer at all, and in the test 403 and no session id). With no token the gateway answered 403 to the MCP `initialize`, no session was opened, and every call of the run failed the same way. The same token works from outside the pod. `test/bench.sh` now checks the size of every file it copies into the pod with `put` and copies again, and `test/load` prints why requests failed. In this run the check repeated one copy (the log says so), and no request of the 54 runs failed. The numbers published on 2026-11-10 came from a second full run, in which no request failed, so they were not affected.
 
+## Release numbers on a GitHub-hosted runner
+
+The tables above come from one laptop and stay as they are: they are reference numbers for that machine. Every release is also
+measured by the workflow `release-proof.yml` on a kind cluster on a GitHub-hosted runner, together with the **previous release on
+the same runner**. These numbers are **measured on a GitHub-hosted runner**. The workflow installs the previous release from its
+published charts and image and runs `test/bench.sh`; it then deletes the cluster, installs the previous release again on a new
+cluster, upgrades it to the release candidate with `ambit upgrade`, and runs `test/bench.sh` again with the same settings. Both
+versions run in one job on one runner, one after the other, so a difference between them is not a difference between two computers.
+
+The settings are `RATES` `10 50` (requests per second), `RUNS` `3`, `DURATION` `40s` and `WARMUP` `10s`, so each cell is the median of
+three runs of 30 measured seconds. This is shorter than the laptop run (`10 50 100`, 70 s) so that the whole release run, with the
+load and reliability tests below, takes about 3.5 hours. The result is in the artifact `ambit-proven-<commit>` of the run:
+`summary.json` has the median p50, p95 and p99 of every case and rate for both versions and the difference of the medians (p50), and
+`runner.json` has the runner label (`ubuntu-latest`), the runner image and its version, the CPU model and count, the memory, and the
+kind and Kubernetes versions. A GitHub-hosted runner is a shared virtual machine: compare the two versions of one run with each
+other, and do not compare a runner number with a laptop number or with the runner number of another release run.
+
 ## Load and reliability tests (each release)
 
 The latency numbers above come from one laptop and are reference numbers. Every release run measures three more things on a GitHub-hosted runner, with the candidate installed on a kind cluster as for a company install (audit trail on, budgets, guard): the breaking point under load, restarts under load with the lost audit records counted, and a rollback to the previous release. These release numbers are **measured on a GitHub-hosted runner**; each JSON file records the machine it ran on (CPU model and cores, memory, kind and Kubernetes versions) under `machine`. All three files have the common top-level fields `suite`, `pass`, `reason` (one line when `pass` is false), `previous` and `candidate` (the versions, where they apply), `settings` (the effective values after env overrides), `machine`, `started` and `finished`. The release run runs `test/stress.sh`, then `test/restarts.sh`, then `test/rollback.sh` (after the candidate cluster is deleted, on a fresh cluster) and collects `stress.json`, `restarts.json` and `rollback.json` from `OUT`. The Ambit Proven report of each release joins these files (`ambit-proven-<version>.json`, attached to the release, and the page `/proven/<version>` on the website); the numbers of a release are in its report, not among the laptop numbers above. Each script exits 0 when it ran and wrote its JSON, also when `pass` is false; the JSON carries the verdict.

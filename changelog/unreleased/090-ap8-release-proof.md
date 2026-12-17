@@ -1,0 +1,1 @@
+- Every release is measured on a kind cluster on a GitHub-hosted runner, together with the previous release on the same runner.

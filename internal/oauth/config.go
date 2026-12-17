@@ -38,6 +38,10 @@ var Platforms = map[string]string{
 // Scopes are the OAuth scopes of Ambit: mcp (use the MCP route) and offline_access (a refresh token).
 var Scopes = []string{"mcp", "offline_access"}
 
+// Grants are the OAuth grant types of Ambit, in one place: what the metadata document lists, what a registration may ask for, what
+// every client gets, and the only grant_type that the front of Hydra's token endpoint passes on (tokenfront.go).
+var Grants = []string{"authorization_code", "refresh_token"}
+
 // redirectPathRE is the path of a registration entry: segments of ordinary characters (no percent escape, no "$", "(", ")" or ";": a path must mean the same to every reader), no "." or ".." segment, no empty segment, no query.
 var redirectPathRE = regexp.MustCompile(`^(/[A-Za-z0-9_~!&'*+=:@-][A-Za-z0-9._~!&'*+=:@-]*)+$`)
 

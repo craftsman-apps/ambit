@@ -47,9 +47,10 @@ func (a *OAuthAPI) now() time.Time {
 
 func (a *OAuthAPI) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /internal/oauth/v1/servers", a.guard(a.servers))
-	mux.HandleFunc("POST /internal/oauth/v1/agents", a.guard(a.createAgent))
-	mux.HandleFunc("POST /internal/oauth/v1/active", a.guard(a.active))
+	g := a.guard() // one guard for the three routes: the kept tokens and the review limits are common to them
+	mux.Handle("POST /internal/oauth/v1/servers", g(http.HandlerFunc(a.servers)))
+	mux.Handle("POST /internal/oauth/v1/agents", g(http.HandlerFunc(a.createAgent)))
+	mux.Handle("POST /internal/oauth/v1/active", g(http.HandlerFunc(a.active)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	return mux
 }
@@ -62,10 +63,10 @@ func reply(w http.ResponseWriter, code int, v any) {
 
 // guard lets a call through only for ambit-auth's own token. The API server decides (TokenReview); a token with another audience, another
 // service account or no valid signature is refused with 401.
-func (a *OAuthAPI) guard(h http.HandlerFunc) http.HandlerFunc {
+func (a *OAuthAPI) guard() func(http.Handler) http.Handler {
 	g := oauth.ServiceAccountGuard{Audience: a.Audience, Subjects: []string{a.Subject},
 		Review: func(ctx context.Context, tr *authnv1.TokenReview) error { return a.Review.Create(ctx, tr) }}
-	return g.Wrap(h).ServeHTTP
+	return g.Middleware()
 }
 
 func containsStr(l []string, s string) bool {

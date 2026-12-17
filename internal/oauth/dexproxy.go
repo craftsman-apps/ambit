@@ -25,7 +25,8 @@ import (
 const DexAPIAudience = "ambit-dex-api"
 
 // DexAPIRefused counts the calls that the Dex proxy refused, by reason: no_token, bad_token (the API server does not accept the
-// token, or it was made for another audience), other_account, cannot_check (the API server could not be asked).
+// token, or it was made for another audience), other_account, cannot_check (the API server could not be asked), busy (too many
+// reviews of new tokens from one address).
 var DexAPIRefused = promauto.NewCounterVec(prometheus.CounterOpts{Name: "ambit_dex_api_refused_total",
 	Help: "Calls to Dex's gRPC API that the proxy refused, by reason."}, []string{"reason"})
 
@@ -56,6 +57,8 @@ func DexAPIProxy(upstream string, g ServiceAccountGuard) http.Handler {
 			reason, code, msg = "other_account", codes.PermissionDenied, "not allowed"
 		case RefusedCannotCheck:
 			reason, code, msg = "cannot_check", codes.Unavailable, "cannot check the token"
+		case RefusedBusy:
+			reason, code, msg = "busy", codes.ResourceExhausted, "too many requests"
 		}
 		DexAPIRefused.WithLabelValues(reason).Inc()
 		grpcRefuse(w, code, msg)
@@ -101,23 +104,34 @@ func DexAPIServer(addr string, h http.Handler) *http.Server {
 // DexAPIMaxConns is the most connections that the proxy holds at once (the console uses one).
 const DexAPIMaxConns = 64
 
-// DexAPIListen listens on addr for at most max connections at a time; a new one waits until another ends. The Dex API uses
-// DexAPIMaxConns, its metrics server a few.
-func DexAPIListen(addr string, max int) (net.Listener, error) {
+// LimitListen listens on addr for at most max connections at a time; a new one waits until another ends. The Dex API uses
+// DexAPIMaxConns, its metrics server a few, the Hydra admin proxy AdminProxyMaxConns.
+func LimitListen(addr string, max int) (net.Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	return &limitListener{Listener: ln, sem: make(chan struct{}, max)}, nil
+	return &limitListener{Listener: ln, sem: make(chan struct{}, max), done: make(chan struct{})}, nil
 }
 
 type limitListener struct {
 	net.Listener
-	sem chan struct{}
+	sem  chan struct{}
+	done chan struct{} // closed by Close: an Accept that waits for a place ends (http.Server.Close waits for its accept loop)
+	once sync.Once
+}
+
+func (l *limitListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return l.Listener.Close()
 }
 
 func (l *limitListener) Accept() (net.Conn, error) {
-	l.sem <- struct{}{}
+	select {
+	case l.sem <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
 	c, err := l.Listener.Accept()
 	if err != nil {
 		<-l.sem

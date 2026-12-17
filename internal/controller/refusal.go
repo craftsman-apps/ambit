@@ -133,10 +133,10 @@ func hostIs(h string) string {
 	if h == "" {
 		return "false"
 	}
-	// The host, alone or with a port: "llm.example.com.internal" is another host. Host names are not case sensitive, and
-	// agentgateway v1.8 routes "LLM.example.com" to the same route as "llm.example.com": compare the lower case.
-	h = strings.ToLower(h)
-	return "(request.host != null && (request.host.lowerAscii() == " + strconv.Quote(h) + " || request.host.lowerAscii().startsWith(" + strconv.Quote(h+":") + ")))"
+	// destination.hostname is the host name that agentgateway looked the route up with: lower case, no port, no trailing dot, no user
+	// information. So "LLM.example.com", "llm.example.com:8080" and "llm.example.com." are one host here, and "llm.example.com.internal"
+	// is another. Without the name (has() is false) nothing matches.
+	return "(has(destination.hostname) && destination.hostname == " + strconv.Quote(strings.ToLower(h)) + ")"
 }
 
 // mcpClauses is the rules part of an MCP access expression, "(<clauses>) && (<scope>)": the clauses alone.

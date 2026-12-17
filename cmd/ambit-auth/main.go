@@ -108,11 +108,16 @@ func hydraKeys(ctx context.Context, args []string) error {
 }
 
 // adminProxyServer is the proxy's HTTP server: limits on the time to read a request, on idle connections and on the size of the
-// headers (a token is at most 16 KiB), in a container with little memory.
+// headers (a token is at most 16 KiB), and on the time to send the answer, in a container with little memory. The number of
+// connections is limited on the listener (adminProxyMaxConns).
 func adminProxyServer(addr string, h http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 }
+
+// adminProxyMaxConns is the most connections that the admin proxy holds at once: its callers are the pods of ambit-auth and the
+// console, which keep a few each. At 32 KiB of headers a connection, 256 of them stay far below the container's 64 MiB.
+const adminProxyMaxConns = 256
 
 // hydraAdminProxy passes requests to Hydra's admin API, which listens on the pod's loopback address, only for ambit-auth and the
 // console of this namespace: each request must carry a projected service account token of one of them with the audience
@@ -138,8 +143,12 @@ func hydraAdminProxy(ctx context.Context, args []string) error {
 		Subjects: []string{"system:serviceaccount:" + ns + ":ambit-auth", "system:serviceaccount:" + ns + ":ambit-console"}}
 	srv := adminProxyServer(*listen, oauth.AdminProxy(target, g))
 	go func() { <-ctx.Done(); _ = srv.Close() }()
+	ln, err := oauth.LimitListen(*listen, adminProxyMaxConns)
+	if err != nil {
+		return err
+	}
 	slog.Info("hydra admin proxy ready", "listen", *listen)
-	if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {
+	if err := srv.Serve(ln); err != nil && ctx.Err() == nil {
 		return err
 	}
 	return nil
@@ -192,7 +201,7 @@ func dexAPIProxy(ctx context.Context, args []string) error {
 	msrv := &http.Server{Addr: *metrics, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); _ = srv.Close(); _ = msrv.Close() }()
-	mln, err := oauth.DexAPIListen(*metrics, 4)
+	mln, err := oauth.LimitListen(*metrics, 4)
 	if err != nil {
 		return err
 	}
@@ -201,7 +210,7 @@ func dexAPIProxy(ctx context.Context, args []string) error {
 			slog.Error("dex api proxy metrics", "err", err)
 		}
 	}()
-	ln, err := oauth.DexAPIListen(*listen, oauth.DexAPIMaxConns)
+	ln, err := oauth.LimitListen(*listen, oauth.DexAPIMaxConns)
 	if err != nil {
 		return err
 	}

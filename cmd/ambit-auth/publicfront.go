@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -20,14 +21,19 @@ import (
 var frontAuditDropped = promauto.NewCounterVec(prometheus.CounterOpts{Name: "ambit_hydra_public_audit_send_failures_total",
 	Help: "Refusal records the Hydra public front could not deliver to the collector, by reason."}, []string{"reason"})
 
+// publicFrontMaxHeaderBytes limits the request line and the headers (more get 431). The largest real request is ambit-auth's authorize
+// request: a query of about 1 KiB and a few small headers.
+const publicFrontMaxHeaderBytes = 16 << 10
+
 // publicFrontServer is the front's HTTP server: limits on the time to read a request, on idle connections and on the size of the headers.
+// The number of requests in progress is limited in the handler (oauth.PublicFront).
 func publicFrontServer(addr string, h http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
-		IdleTimeout: 120 * time.Second, MaxHeaderBytes: 32 << 10}
+		IdleTimeout: 120 * time.Second, MaxHeaderBytes: publicFrontMaxHeaderBytes}
 }
 
 // hydraPublicFront listens on Hydra's public port; Hydra itself listens on the pod's loopback address. It refuses the token and revoke
-// requests that Hydra must not parse and passes on everything else (oauth.PublicFront). Its refusals go to the collector (when
+// requests that Hydra must not parse, checks /oauth2/auth like ambit-auth and passes on everything else (oauth.PublicFront). Its refusals go to the collector (when
 // AMBIT_OTLP_ENDPOINT is set) and to this container's log, like ambit-auth's.
 func hydraPublicFront(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("hydra-public-front", flag.ExitOnError)
@@ -38,7 +44,11 @@ func hydraPublicFront(ctx context.Context, args []string) error {
 	if err != nil || target.Host == "" {
 		return fmt.Errorf("--public %q is not an address", *public)
 	}
-	f := &oauth.PublicFront{Hydra: target, Refusals: &refusal.Recorder{Log: slog.Default()}}
+	resource := env("AMBIT_AUTH_RESOURCE") // the same value as ambit-auth's: the front checks /oauth2/auth like ambit-auth does
+	if resource == "" {
+		return errors.New("AMBIT_AUTH_RESOURCE is needed")
+	}
+	f := &oauth.PublicFront{Hydra: target, Resource: resource, Refusals: &refusal.Recorder{Log: slog.Default()}}
 	if ep := env("AMBIT_OTLP_ENDPOINT"); ep != "" {
 		exp, err := otlplog.New(ep, "ambit-hydra-public", frontAuditDropped)
 		if err != nil {

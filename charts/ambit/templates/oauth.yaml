@@ -128,18 +128,21 @@ spec:
           securityContext: {{ $sc }}
           resources: {{- toYaml $h.resources | nindent 12 }}
         # Hydra's public API for the rest of the cluster (Service ambit-hydra-public, port 4444): the token and revoke requests are
-        # checked first (no client assertion, no assertion grant, no JWS key in a revoked token, a limited body), and every refusal is
-        # recorded like ambit-auth's. All other requests (the health endpoints, the key set, ambit-auth's authorize front) pass as
-        # they are. It is the pod's readiness through Hydra's /health/ready: a pod whose Hydra or database is down receives no request.
+        # checked first (no client assertion, no assertion grant, only the grants of Ambit, no JWS key in a revoked token, a limited body),
+        # /oauth2/auth is checked like ambit-auth checks it, the headers and the number of requests in progress are limited, and every
+        # refusal is recorded like ambit-auth's. All other requests (the health endpoints, the key set) pass as they are.
+        # It is the pod's readiness through Hydra's /health/ready: a pod whose Hydra or database is down receives no request.
         - name: hydra-public
           image: {{ $img | quote }}
           imagePullPolicy: {{ .Values.console.image.pullPolicy }}
           command: [/ambit-auth, hydra-public-front, --listen=:4444, --public=http://127.0.0.1:4443]
-          {{- if .Values.evidence.enabled }}
           env:
-            # Refused token and revoke requests go to otel_logs through the collector (kind refusal, area oauth-token).
+            # The MCP URL that a token is for: the same value as ambit-auth's (oauth-auth.yaml). The front checks /oauth2/auth with it.
+            - { name: AMBIT_AUTH_RESOURCE, value: {{ printf "https://%s/mcp" $fd.host | quote }} }
+            {{- if .Values.evidence.enabled }}
+            # Refused requests go to otel_logs through the collector (kind refusal, areas oauth-token, oauth-authorize and oauth-limit).
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
-          {{- end }}
+            {{- end }}
           ports: [{ name: public, containerPort: 4444 }]
           readinessProbe: { httpGet: { path: /health/ready, port: public }, periodSeconds: 3 }
           # Removed from the Services at deletion; this wait lets the gateways see that before SIGTERM.

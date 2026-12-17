@@ -35,7 +35,7 @@ func refusalCatalog(t *testing.T, enforce bool) RefusalInput {
 var refusalEnv = func() *cel.Env {
 	env, err := cel.NewEnv(ext.Strings(), library.CIDR(), cel.Variable("request", cel.DynType), cel.Variable("response", cel.DynType),
 		cel.Variable("jwt", cel.DynType), cel.Variable("apiKey", cel.DynType), cel.Variable("mcp", cel.DynType), cel.Variable("llm", cel.DynType),
-		cel.Variable("source", cel.DynType), cel.Variable("guardrails", cel.DynType), cel.Variable("metadata", cel.DynType))
+		cel.Variable("source", cel.DynType), cel.Variable("guardrails", cel.DynType), cel.Variable("metadata", cel.DynType), cel.Variable("destination", cel.DynType))
 	if err != nil {
 		panic(err)
 	}
@@ -45,7 +45,8 @@ var refusalEnv = func() *cel.Env {
 // req is one gateway record's activation, as agentgateway gives it to an access-log attribute (cel-go here: the e2e
 // step test/steprefusal.sh checks the same on a real gateway).
 type req struct {
-	host         string
+	host         string // the Host header as the caller wrote it; destination.hostname is made from it (normalizedHost)
+	noHostname   bool   // agentgateway did not set destination.hostname
 	code         int64
 	headers      map[string]any
 	key, jwt     map[string]any
@@ -93,9 +94,14 @@ func (r req) eval(t *testing.T, expr string) string {
 	if headers == nil {
 		headers = map[string]any{}
 	}
+	destination := map[string]any{"hostname": normalizedHost(r.host)}
+	if r.noHostname {
+		destination = map[string]any{}
+	}
 	v, _, err := prg.Eval(map[string]any{
-		"request":  map[string]any{"host": r.host, "headers": headers, "startTime": types.Timestamp{Time: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
-		"response": map[string]any{"code": r.code}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm, "guardrails": guardrails, "metadata": metadata,
+		"destination": destination,
+		"request":     map[string]any{"host": r.host, "headers": headers, "startTime": types.Timestamp{Time: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
+		"response":    map[string]any{"code": r.code}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm, "guardrails": guardrails, "metadata": metadata,
 		"source": map[string]any{"address": cmpDefault(r.sourceAddr, "10.1.2.3")}})
 	if err != nil {
 		return "ERROR: " + err.Error() // agentgateway leaves an attribute out when its expression fails
@@ -370,5 +376,38 @@ func TestHostIsIgnoresCase(t *testing.T) {
 		if out.Value() != tc.want {
 			t.Errorf("hostIs(%q) for host %q = %v, want %v", tc.configured, tc.host, out.Value(), tc.want)
 		}
+	}
+}
+
+// #940: a refusal reason depends on the host name that agentgateway looked the route up with (destination.hostname), not on the spelling of the
+// Host header: every spelling of the LLM host and of the MCP host gives the same reason, a longer host name or a user name before the host does not
+// change what the host is, and a request without that name gets no reason of these two hosts (no error).
+func TestRefusalReasonIsTheSameForEverySpellingOfAHost(t *testing.T) {
+	expr, left := RefusalExpr(refusalCatalog(t, true))
+	if len(left) != 0 {
+		t.Fatalf("left out: %v", left)
+	}
+	if strings.Contains(expr, "request.host") {
+		t.Fatalf("the expression still reads the Host header: %s", expr)
+	}
+	svc := personKey("a@example.com", "sales")
+	for _, spelling := range []string{"llm.example.com", "LLM.example.com", "Llm.Example.COM", "llm.example.com:8080", "LLM.EXAMPLE.COM:443", "llm.example.com.", "LLM.example.com.:8443", "someone@llm.example.com", "u:p@LLM.example.com:80"} {
+		got := req{host: spelling, code: 403, key: svc, model: "x/secret", isLLMRequest: true}.eval(t, expr)
+		if got != "no-rule" {
+			t.Errorf("the LLM host written %q: reason %q, want no-rule", spelling, got)
+		}
+	}
+	for _, spelling := range []string{"mcp.example.com", "MCP.example.com", "mcp.example.com:443", "mcp.example.com."} {
+		if got := (req{host: spelling, code: 403, headers: secretKey}).eval(t, expr); got != "invalid-key" {
+			t.Errorf("the MCP host written %q: reason %q, want invalid-key", spelling, got)
+		}
+	}
+	for _, other := range []string{"llm.example.com.internal", "xllm.example.com", "llm.example.org", "console.example.com", ""} {
+		if got := (req{host: other, code: 403, key: svc, model: "x/secret", isLLMRequest: true}).eval(t, expr); got != "" {
+			t.Errorf("the host %q: reason %q, want none (another host)", other, got)
+		}
+	}
+	if got := (req{host: "llm.example.com", noHostname: true, code: 403, key: svc, model: "x/secret", isLLMRequest: true}).eval(t, expr); got != "" {
+		t.Errorf("no destination.hostname: %q, want no reason and no error", got)
 	}
 }

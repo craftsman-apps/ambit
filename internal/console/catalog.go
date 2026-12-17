@@ -78,6 +78,8 @@ type Catalog struct {
 	Conns *Connections
 	// SCIM receives users from the identity provider and offboards deactivated ones; nil without Conns.
 	SCIM *SCIM
+	// People decides the addresses that are held because another account of their source signed in (people_api.go); nil leaves the routes out.
+	People *People
 	// CLI is the device sign-in of `ambit key create`; nil makes a new one (tests replace it to set the clock).
 	CLI     *CLISignIn
 	cliOnce sync.Once
@@ -260,6 +262,7 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	c.registerTestCalls(mux, allow)
 	c.registerCapture(mux, allow, auth)
 	c.registerCaptureConsole(mux, auth, read, allow)
+	c.registerPeople(mux, auth, read, allow)
 	write := func(h func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc {
 		return allow("only admins can change access rules", h, RoleAdmin)
 	}

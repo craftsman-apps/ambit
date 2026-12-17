@@ -453,8 +453,8 @@ if want 16; then SECTION=16
   wait_for 120 '[[ "$(kubectl -n "$NS" get "capturewindows.$G/$WO" -o jsonpath="{.status.state}")" == Stopped ]]'
   state=$(kubectl -n "$NS" get "capturewindows.$G/$WO" -o jsonpath='{.status.state} {.status.stopped.why}')
   kubectl -n "$NS" delete configmap ambit-offboarded --ignore-not-found >/dev/null
-  [[ "$state" == "Stopped the admin who started the window was offboarded" ]] || fail "16 the window is [$state]"
-  pass "16 the admin who started the window was offboarded: the window is Stopped with that reason"
+  [[ "$state" == "Stopped the admin who started the window was offboarded or is held" ]] || fail "16 the window is [$state]"
+  pass "16 the admin who started the window was offboarded (or is held): the window is Stopped with that reason"
 fi
 
 # 17 · TLS: the receiver takes TLS only and the gateway checks its name. With the TLS name (sni) of the policy removed, no block is written and the

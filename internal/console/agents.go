@@ -487,6 +487,13 @@ func (s *KeyService) CreateAgent(ctx context.Context, by Session, in AgentInput)
 	} else if blocked[actor] || blocked[a.Owner] {
 		return Agent{}, ErrOffboarded
 	}
+	if a.Mode == ModePerson { // a person-mode agent is made by the person who holds the address now (never by an earlier holder)
+		if cur, held, err := s.CurrentPerson(ctx, a.Owner); err != nil && !apierrors.IsNotFound(err) {
+			return Agent{}, err
+		} else if held || cur != by.Person {
+			return Agent{}, errPersonChanged
+		}
+	}
 	all, err := s.agentRecords(ctx, client.MatchingLabels{agentLabel: "true"})
 	if err != nil {
 		return Agent{}, err

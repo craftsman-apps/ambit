@@ -98,24 +98,31 @@ _at_file_of() {
   case "$f" in "$PWD"/*) f=${f#"$PWD"/} ;; ./*) f=${f#./} ;; esac
   echo "$f"
 }
+_at_job() { # the job name is one file name component of a JSONL file
+  local j=${AMBIT_ATTACK_JOB:-local}
+  [[ "$j" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "at_case: invalid AMBIT_ATTACK_JOB '$j' (want a file name component: letters, digits, . _ -)" >&2; return 1; }
+  printf %s "$j"
+}
 _at_record() { # result message caller-file: one record per pending ID, then clear the pending IDs
   [[ ${#AT_IDS[@]} -gt 0 ]] || return 0
   if [[ -n "${AMBIT_ATTACK_DIR:-}" ]]; then
-    local job=${AMBIT_ATTACK_JOB:-local} id
+    local job where id
+    job=$(_at_job) || { AT_IDS=(); return 1; }
+    where="$(_at_file_of "$3")#$(_at_check_of "$2")"
     mkdir -p "$AMBIT_ATTACK_DIR"
     for id in "${AT_IDS[@]}"; do
-      printf '{"id":"%s","where":"%s#%s","result":"%s","job":"%s"}\n' "$id" "$(_at_file_of "$3")" "$(_at_check_of "$2")" "$1" "$job" >> "$AMBIT_ATTACK_DIR/$job.jsonl"
+      jq -cn --arg id "$id" --arg where "$where" --arg result "$1" --arg job "$job" '{id:$id,where:$where,result:$result,job:$job}' >> "$AMBIT_ATTACK_DIR/$job.jsonl" || { AT_IDS=(); return 1; }
     done
   fi
   AT_IDS=()
 }
 pass() {
   echo "PASS $1$(_at_ids_suffix)"
-  _at_record pass "$1" "${BASH_SOURCE[1]:-$0}"
+  _at_record pass "$1" "${BASH_SOURCE[1]:-$0}" || exit 1
 }
 fail() {
   echo "FAIL $1$(_at_ids_suffix)"; e2e_fail_line "$1"; [[ -t 1 ]] || { echo "FAIL $1$(_at_ids_suffix)" >&2; e2e_fail_line "$1" >&2; }
-  _at_record fail "$1" "${BASH_SOURCE[1]:-$0}"; exit 1
+  _at_record fail "$1" "${BASH_SOURCE[1]:-$0}" || true; exit 1
 }  # also stderr: stdout may be captured
 
 # hop METHOD URL [curl args]: one request with the shared cookie jar; sets CODE and LOC.

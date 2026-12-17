@@ -87,4 +87,21 @@ r = json.loads(open(sys.argv[1]).readline())
 assert r["id"] == "AT-GHSA-gjh7-vwc6-fh2q-2" and r["where"].endswith("#stderr"), r
 PY
 
+# 8 · an invalid job name is refused as a file name component: no record is written and pass fails
+rm -rf "$dir/bad"; mkdir -p "$dir/bad"
+AMBIT_ATTACK_DIR=$dir/bad AMBIT_ATTACK_JOB='../escape' run 'at_case AT-X; pass "1 one"'
+[[ $(cat "$dir/rc") != 0 ]] || { echo "FAIL invalid job: pass exited 0 with AMBIT_ATTACK_JOB=../escape"; fails=$((fails + 1)); }
+want "invalid job: error message" "invalid AMBIT_ATTACK_JOB"
+[[ -z "$(find "$dir/bad" -type f)" && ! -e "$dir/escape.jsonl" ]] || { echo "FAIL invalid job: a record was written outside or inside the directory"; fails=$((fails + 1)); }
+AMBIT_ATTACK_DIR=$dir/bad AMBIT_ATTACK_JOB='a/b' run 'at_case AT-X; pass "1 one"'
+[[ $(cat "$dir/rc") != 0 && -z "$(find "$dir/bad" -type f)" ]] || { echo "FAIL invalid job a/b: accepted or wrote a record"; fails=$((fails + 1)); }
+# JSON encoding: an ID or check text with a quote stays one valid JSON object (the encoder, not printf, builds the line)
+rm -rf "$dir/quote"; mkdir -p "$dir/quote"
+AMBIT_ATTACK_DIR=$dir/quote AMBIT_ATTACK_JOB=quote run 'at_case "AT-X\"Y"; pass "1 a \"quoted\" check"'
+python3 - "$dir/quote/quote.jsonl" <<'PY' || { echo "FAIL quote: the JSONL line is not valid JSON"; fails=$((fails + 1)); }
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert len(rows) == 1 and rows[0]["id"] == 'AT-X"Y' and rows[0]["where"].endswith('#1') and rows[0]["result"] == "pass", rows
+PY
+
 if (( fails == 0 )); then echo "PASS lib-attack: at_case prints IDs on PASS and FAIL and writes one JSONL record per ID"; else echo "$fails failed"; exit 1; fi

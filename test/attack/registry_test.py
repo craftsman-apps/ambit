@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Check the attack-test registry (test/attack/cases.json and test/attack/lists.json): shape, references and the
-list items. Every case ID is unique, every list and ATLAS item a case names exists, and every item has cases or an
-out-of-scope reason. Nothing touches a cluster."""
+"""Check the attack-test registry (test/attack/cases.json and test/attack/lists.json): shape, fields, references,
+locations and the list items. Every case ID is unique, every list and ATLAS item a case names exists, every case
+names a file that exists, and every item has cases or an out-of-scope reason. Nothing touches a cluster."""
 import json
 import os
+import re
 import sys
 
 here = os.path.dirname(os.path.abspath(__file__))
+root = os.path.dirname(os.path.dirname(here))
 cases = json.load(open(os.path.join(here, "cases.json"), encoding="utf-8"))
 lists = json.load(open(os.path.join(here, "lists.json"), encoding="utf-8"))
 errs = []
+GHSA_RE = re.compile(r"^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$")
+CHECK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+TEST_RE = re.compile(r"^Test[A-Za-z0-9_]+$")
 
 
 def err(msg):
@@ -21,9 +26,11 @@ def items(name):
     if not lst:
         err(f"lists.json lacks list {name}")
         return {}
-    for k in ("name", "version", "source"):
-        if not lst.get(k):
+    for k in ("name", "version", "date", "source"):
+        if not isinstance(lst.get(k), str) or not lst.get(k):
             err(f"lists.json list {name} lacks {k}")
+    if name in ("owasp-mcp", "mitre-atlas") and (not isinstance(lst.get("commit"), str) or not lst.get("commit")):
+        err(f"lists.json list {name} lacks commit")
     out = {}
     for it in lst.get("items", []):
         i = it.get("id")
@@ -56,6 +63,25 @@ for list_name, want in (
     if got != want:
         err(f"{list_name} out-of-scope items are {sorted(got)}, want {sorted(want)}")
 
+
+def check_where(cid, w):
+    if not isinstance(w, str) or w.count("#") + w.count(":") != 1:
+        err(f"case {cid} has a malformed where entry {w!r} (want file#check or file:TestName)")
+        return
+    if "#" in w:
+        f, check = w.split("#", 1)
+        if not f.startswith("test/") or not os.path.isfile(os.path.join(root, f)):
+            err(f"case {cid} names a where file that does not exist: {f!r}")
+        if not CHECK_RE.match(check):
+            err(f"case {cid} has a malformed check name {check!r} in {w!r}")
+    else:
+        f, test = w.split(":", 1)
+        if not f.endswith("_test.go") or not os.path.isfile(os.path.join(root, f)):
+            err(f"case {cid} names a Go test file that does not exist: {f!r}")
+        if not TEST_RE.match(test):
+            err(f"case {cid} has a malformed Go test name {test!r} in {w!r}")
+
+
 cs = cases.get("cases")
 if not isinstance(cs, list) or not cs:
     err("cases.json has no cases array")
@@ -63,16 +89,25 @@ if not isinstance(cs, list) or not cs:
 seen = set()
 for c in cs:
     cid = c.get("id")
-    if not cid or cid in seen:
+    if not isinstance(cid, str) or not cid or cid in seen:
         err(f"case ID missing or duplicate: {cid!r}")
     seen.add(cid)
-    for k in ("title", "lists", "atlas", "kind", "where", "package"):
+    for k in ("id", "title", "lists", "atlas", "kind", "where", "package", "advisories", "after"):
         if k not in c:
             err(f"case {cid} lacks {k}")
+    if not isinstance(c.get("title"), str) or not c.get("title"):
+        err(f"case {cid} has no title")
+    if not isinstance(c.get("package"), str) or not c.get("package"):
+        err(f"case {cid} has no package")
+    for k in ("lists", "atlas", "where", "advisories"):
+        if not isinstance(c.get(k), list):
+            err(f"case {cid} field {k} is not a list")
     if c.get("kind") not in ("tag", "new", "go", "new+go"):
         err(f"case {cid} has an unknown kind {c.get('kind')!r}")
     if not isinstance(c.get("where"), list) or not c["where"]:
         err(f"case {cid} has no where entries")
+    for w in c.get("where", []):
+        check_where(cid, w)
     for item in c.get("lists", []):
         if item not in l["owasp-agentic"] and item not in l["owasp-mcp"] and item not in l["owasp-llm"]:
             err(f"case {cid} names an unknown OWASP item {item}")
@@ -80,14 +115,16 @@ for c in cs:
         if tech not in l["mitre-atlas"]:
             err(f"case {cid} names an unknown ATLAS technique {tech}")
     for adv in c.get("advisories", []):
-        if not adv.startswith("GHSA-"):
-            err(f"case {cid} has a non-GHSA advisory {adv}")
-    if cid.startswith("AT-GHSA-") and not c.get("advisories"):
+        if not isinstance(adv, str) or not GHSA_RE.match(adv):
+            err(f"case {cid} has a malformed advisory {adv!r}")
+        elif not isinstance(cid, str) or not (cid == "AT-" + adv or cid.startswith("AT-" + adv + "-")):
+            err(f"case {cid} names advisory {adv} but its ID is not AT-{adv}[-N]")
+    if isinstance(cid, str) and cid.startswith("AT-GHSA-") and not c.get("advisories"):
         err(f"case {cid} has a GHSA ID but no advisory")
-    if not cid.startswith("AT-GHSA-") and c.get("advisories"):
+    if isinstance(cid, str) and not cid.startswith("AT-GHSA-") and c.get("advisories"):
         err(f"case {cid} has an advisory but no GHSA ID")
-    if c.get("after") is not None and not isinstance(c["after"], str):
-        err(f"case {cid} has a non-text after")
+    if c.get("after") is not None and (not isinstance(c["after"], str) or not c["after"]):
+        err(f"case {cid} has an invalid after value {c['after']!r}")
 
 if len(cs) != 27:
     err(f"AP6 cases: {len(cs)}, want 27")

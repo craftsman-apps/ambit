@@ -37,6 +37,17 @@ try:
         os.environ["AMBIT_ATTACK_DIR"] = d
         results.record([], "2", True)
         assert sorted(os.listdir(d)) == ["e2e-g1.jsonl", "local.jsonl"], os.listdir(d)
+        # A job name that is not one file name component is refused and writes nothing.
+        for bad in ("../escape", "a/b", "../../tmp/x", ".hidden", "a b"):
+            os.environ["AMBIT_ATTACK_JOB"] = bad
+            try:
+                results.record(["AT-SCOPE-05"], "2", True)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"a bad job name {bad!r} was accepted")
+        assert sorted(os.listdir(d)) == ["e2e-g1.jsonl", "local.jsonl"], os.listdir(d)
+        assert not os.path.exists(os.path.join(os.path.dirname(d), "escape.jsonl"))
 finally:
     sys.argv[:] = old_argv
     for k, v in (("AMBIT_ATTACK_DIR", old_dir), ("AMBIT_ATTACK_JOB", old_job)):

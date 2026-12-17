@@ -14,7 +14,8 @@ The directory holds what the run collected:
   attack-results.json            hack/attack-report.py (optional until AP6 and AP7 are merged)
 
 --outcome NAME=VALUE is the outcome of the workflow step of a suite (success, failure, cancelled, skipped); a suite that
-has a JSON file with a `pass` field also needs that field to be true. --skipped NAME=REASON records a suite that is a
+has a JSON file with a `pass` field also needs that field to be true. --rates, --runs and --bench-cases (default: the six cases of test/bench.sh) say which cells each version must have, with how many runs: a version
+with a missing cell or fewer runs fails its bench suite. --skipped NAME=REASON records a suite that is a
 placeholder (its package is not merged) and is not counted as a failure. The script exits 1 when any suite failed.
 Only the standard library.
 """
@@ -72,6 +73,22 @@ def bench_medians(path):
     return out or None
 
 
+BENCH_CASES = "llm-direct llm-jwt llm-key mcp-direct mcp-mask mcp-compress"
+
+
+def bench_problems(medians, cases, rates, runs):
+    """The cells of test/bench.sh that a version must have (every case at every rate, RUNS runs each) and has not."""
+    if not rates or not runs:
+        return []
+    got = medians or {}
+    return [
+        f"{case}@{rate} has {got.get(f'{case}@{rate}', {}).get('runs', 0)} of {runs} runs"
+        for case in cases
+        for rate in rates
+        if got.get(f"{case}@{rate}", {}).get("runs", 0) != runs
+    ]
+
+
 def suite_from_file(name, directory, rel):
     doc, problem = read_json(os.path.join(directory, rel))
     if doc is None:
@@ -109,6 +126,9 @@ def main(argv=None):
     parser.add_argument("--outcome", action="append", default=[])
     parser.add_argument("--skipped", action="append", default=[])
     parser.add_argument("--bench-settings", default="")
+    parser.add_argument("--rates", default="")
+    parser.add_argument("--runs", type=int, default=0)
+    parser.add_argument("--bench-cases", default=BENCH_CASES)
     parser.add_argument("--out")
     args = parser.parse_args(argv)
 
@@ -135,8 +155,14 @@ def main(argv=None):
         bench[which] = bench_medians(os.path.join(args.dir, "bench", which, "runs.tsv"))
     for key in ("bench-previous", "bench-candidate"):
         which = key.split("-", 1)[1]
-        if suites[key]["status"] == "pass" and bench[which] is None:
+        if suites[key]["status"] != "pass":
+            continue
+        if bench[which] is None:
             suites[key] = {"status": "fail", "reason": "bench/%s/runs.tsv has no result" % which}
+            continue
+        missing = bench_problems(bench[which], args.bench_cases.split(), [int(r) for r in args.rates.split()], args.runs)
+        if missing:
+            suites[key] = {"status": "fail", "reason": "bench/%s/runs.tsv is incomplete: %s" % (which, "; ".join(missing[:6]))}
     if bench["previous"] and bench["candidate"]:
         for cell, new in sorted(bench["candidate"].items()):
             old = bench["previous"].get(cell)

@@ -41,7 +41,7 @@ printf 'llm-direct 10 1 1.0 2.0 3.0 300 0\nllm-direct 10 2 3.0 4.0 5.0 300 0\nll
 printf 'llm-direct 10 1 2.0 3.0 4.0 300 0\nllm-direct 10 2 4.0 5.0 6.0 300 0\nllm-direct 10 3 3.0 4.0 5.0 300 0\nmcp-mask 50 1 9.0 10.0 11.0 1500 0\n' > "$d/bench/candidate/runs.tsv"
 for s in stress restarts rollback; do echo "{\"suite\":\"$s\",\"pass\":true,\"reason\":\"\"}" > "$d/suites/$s.json"; done
 echo '{"profile":"restricted","coverage":{"complete":true},"findings":[]}' > "$d/suites/pod-security.json"
-common=(--dir "$d" --commit aaaaaaaa --previous 0.8.3 --candidate 0.9.0 --bench-settings "RATES=10 50"
+common=(--dir "$d" --commit aaaaaaaa --previous 0.8.3 --candidate 0.9.0 --bench-settings "RATES=10 50" --rates 10 --runs 3 --bench-cases llm-direct
   --outcome contracts=success --outcome pod-security=success --outcome stress=success --outcome restarts=success --outcome rollback=success
   --outcome bench-previous=success --outcome bench-candidate=success)
 python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack="AP6 and AP7 are not merged" > /dev/null
@@ -80,4 +80,13 @@ echo '{"profile":"restricted","coverage":{"complete":true},"findings":[]}' > "$d
 : > "$d/bench/candidate/runs.tsv"
 if python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null 2>&1; then echo "FAIL: an empty bench result must fail"; exit 1; fi
 echo "ok   an empty bench result fails"
+# a version with a missing cell or fewer runs than RUNS does not pass, whichever version it is
+printf 'llm-direct 10 1 2.0 3.0 4.0 300 0\nllm-direct 10 2 4.0 5.0 6.0 300 0\n' > "$d/bench/candidate/runs.tsv"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null 2>"$tmp/err"; then echo "FAIL: 2 of 3 runs must fail"; exit 1; fi
+grep -q "llm-direct@10 has 2 of 3 runs" "$tmp/err" || { echo "FAIL: incomplete reason"; cat "$tmp/err"; exit 1; }
+printf 'llm-direct 10 1 1.0 2.0 3.0 300 0\nllm-direct 10 2 3.0 4.0 5.0 300 0\nllm-direct 10 3 2.0 3.0 4.0 300 0\n' > "$d/bench/previous/runs.tsv"
+printf 'llm-direct 10 1 2.0 3.0 4.0 300 0\nllm-direct 10 2 4.0 5.0 6.0 300 0\nllm-direct 10 3 3.0 4.0 5.0 300 0\n' > "$d/bench/candidate/runs.tsv"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --rates "10 50" --skipped attack=x >/dev/null 2>"$tmp/err"; then echo "FAIL: a missing rate must fail"; exit 1; fi
+grep -q "llm-direct@50 has 0 of 3 runs" "$tmp/err" || { echo "FAIL: missing rate reason"; cat "$tmp/err"; exit 1; }
+echo "ok   a version with fewer runs than RUNS, or without a rate, fails its bench suite"
 echo "PASS proof-runner_test"

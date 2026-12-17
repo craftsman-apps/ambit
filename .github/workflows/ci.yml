@@ -693,7 +693,7 @@ jobs:
           if { [ "$TRY1" = cancelled ] || [ "$TRY1" = abandoned ]; } && [ "$TRY2" = success ]; then
             # A job that hit its time limit also ends cancelled. Only a first try that never started a step lost its runner.
             steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
-              --jq '.jobs[] | select(.name == "cli-unit macos, first try") | (.steps | length)') || exit 1
+              --jq '.jobs[] | select(.name | endswith("cli-unit macos, first try")) | (.steps | length)') || exit 1
             [ "$steps" = 0 ] || { echo "::error::the first try started $steps steps and was cancelled (time limit?), not a lost runner"; exit 1; }
             echo "flaky=true" >> "$GITHUB_OUTPUT"
             echo "::warning title=flaky retry::cli-unit (macos-latest): the first try had no runner ($TRY1) and the second one passed"
@@ -1006,7 +1006,10 @@ jobs:
       # GitHub has reported a matrix job as passed when one leg was cancelled before it got a runner. The gate therefore
       # also reads the legs themselves.
       - name: The jobs of this run, leg by leg
-        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate --jq '.jobs[] | "\(.name)|\(.conclusion)"' > "$RUNNER_TEMP/jobs.txt"
+        # Called by release-proof.yml, every job of this workflow has the caller's job as a prefix ("attack-tests / e2e (a)"): without it the
+        # names are those that merge-gate.sh looks for.
+        env: { CALLED: "${{ inputs.ref != '' && 'true' || '' }}" }
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate --jq '.jobs[] | (.name | if env.CALLED == "true" then sub("^[^ ]+ / "; "") else . end) + "|\(.conclusion)"' > "$RUNNER_TEMP/jobs.txt"
       - name: Every job that must run ran and passed
         env: { JOBS_FILE: "${{ runner.temp }}/jobs.txt" }
         run: .github/scripts/merge-gate.sh

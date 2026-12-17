@@ -18,6 +18,10 @@ while IFS= read -r f; do
 done < <(find "$records" -type f -name '*.jsonl' | sort)
 echo "$n record file(s) from the jobs"
 [[ "$n" -gt 0 ]] || { echo "::error::no attack-*.jsonl record of any job: the call of ci.yml wrote none"; exit 1; }
+# The contracts run is one artifact; the jobs of the call of ci.yml upload their own (package AP6 adds that upload). Records of the contracts
+# run alone mean that the call uploaded nothing.
+folders=$(find "$records" -type f -name '*.jsonl' -exec dirname {} \; | sort -u | wc -l | tr -d ' ')
+[[ "$folders" -gt 1 ]] || { echo "::error::only one artifact has attack records: the jobs of the call of ci.yml uploaded none (attack-<job> artifacts with <job>.jsonl)"; exit 1; }
 AMBIT_ATTACK_DIR="$flat" hack/attack-go.sh                                      # <- the interface of hack/attack-go.sh (AP7)
 python3 -I hack/attack-report.py --records "$flat" --out "$out/attack-results.json"   # <- the interface of hack/attack-report.py (AP7)
 [[ -s "$out/attack-results.json" ]] || { echo "::error::hack/attack-report.py wrote no attack-results.json"; exit 1; }

@@ -30,6 +30,10 @@ python3 -I -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"records
 [[ "$(tr '\n' ' ' < "$tmp/order.log")" == "go report " ]] || { echo "FAIL: order: $(cat "$tmp/order.log")"; exit 1; }
 echo "ok   the records of every job, of the contracts run and of the Go tests are joined into attack-results.json, in that order"
 
+# records of the contracts run alone: the call of ci.yml uploaded nothing
+rm -rf "$tmp/rec/attack-e2e-a" "$tmp/rec/attack-cli-install"
+if (cd "$tmp" && .github/scripts/proof-attack-join.sh rec out >/dev/null 2>&1); then echo "FAIL: records of one artifact only must fail"; exit 1; fi
+echo "ok   records of the contracts run alone (nothing from the call of ci.yml) fail the join"
 rm -rf "$tmp/rec" "$tmp/out"; mkdir -p "$tmp/rec"
 if (cd "$tmp" && .github/scripts/proof-attack-join.sh rec out >/dev/null 2>&1); then echo "FAIL: no record must fail"; exit 1; fi
 echo "ok   no record of any job fails the join"

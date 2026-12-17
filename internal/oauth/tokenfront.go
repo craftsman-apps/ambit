@@ -42,8 +42,8 @@ const tokenContentType = "application/x-www-form-urlencoded"
 // the key set of the Gateway's token check, ambit-auth's authorize front) is passed on as it is, without the baggage header; any other request
 // answers 404.
 //
-// A request to /oauth2/auth is checked here again the way ambit-auth checks it (CheckAuthorize), with the same answer: what ambit-auth
-// would refuse never reaches Hydra from another caller that can reach this port.
+// A request to /oauth2/auth is checked here again the way ambit-auth checks its parameters (CheckAuthorize), with the same answer. The
+// signature of a continuation, the sign-in start limit and the login ticket are not checked here (see docs/oauth.md).
 //
 // Each refusal is recorded like ambit-auth's refusals (area oauth-token, oauth-authorize, or oauth-limit for a request over the limit
 // in progress): the reason, the caller's address as the Gateway wrote it, and the OAuth client ID when the request names one. Never
@@ -64,7 +64,8 @@ type PublicFront struct {
 }
 
 // frontMaxInFlight is the default of PublicFront.MaxInFlight. A request holds at most its body (32 KiB) and a few goroutines, so 128
-// of them stay far below the container's 64Mi, and a token exchange of 50 ms still allows more than 2,000 a second.
+// of them stay far below the container's 64Mi, and a token exchange of 50 ms still allows more than 2,000 a second. The bodies that are
+// still being read (5 seconds at most) are not counted in these places: issue #1081 asks for a limit on them.
 const frontMaxInFlight = 128
 
 // frontMaxProbes is the most health requests served at once (the kubelet and the Gateway make a few a second): a Hydra that is slow to answer

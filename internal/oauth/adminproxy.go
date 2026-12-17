@@ -66,6 +66,8 @@ func (g ServiceAccountGuard) refuse(w http.ResponseWriter, r *http.Request, why 
 		g.Refuse(w, r, why)
 		return
 	}
+	// A refused caller must connect again: it does not keep one of the proxy's places while it sends nothing (until the idle timeout).
+	w.Header().Set("Connection", "close")
 	switch why {
 	case RefusedNoToken:
 		http.Error(w, "no token", http.StatusUnauthorized)

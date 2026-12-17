@@ -173,6 +173,36 @@ func TestAdminProxyRefusesWithoutTheRightToken(t *testing.T) {
 	}
 }
 
+func TestAdminProxyClosesTheConnectionAfterARefusal(t *testing.T) {
+	rv := newFakeReview()
+	_, ps := newProxy(t, rv)
+	for name, auth := range map[string]string{"no token (401)": "", "unknown token (401)": "Bearer made-up"} {
+		req, _ := http.NewRequest("GET", ps.URL+"/admin/keys/hydra.jwt.access-token", nil)
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		resp, err := ps.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 401 || !resp.Close {
+			t.Errorf("%s: HTTP %d, connection closed: %v; want 401 and the connection closed", name, resp.StatusCode, resp.Close)
+		}
+	}
+	rv.err = errors.New("the API server is down")
+	req, _ := http.NewRequest("GET", ps.URL+"/admin/keys/hydra.jwt.access-token", nil)
+	req.Header.Set("Authorization", "Bearer auth-token")
+	resp, err := ps.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 503 || !resp.Close {
+		t.Errorf("cannot check: HTTP %d, closed %v; want 503 and the connection closed", resp.StatusCode, resp.Close)
+	}
+}
+
 func TestAdminProxyPassesAmbitAuthAndTheConsole(t *testing.T) {
 	for _, tok := range []string{"auth-token", "console-token"} {
 		rv := newFakeReview()

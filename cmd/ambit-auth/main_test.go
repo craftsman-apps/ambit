@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,13 +44,13 @@ func TestPublicFrontServerLimits(t *testing.T) {
 
 // #908: headers over the limit get 431 before the handler of the front runs.
 func TestPublicFrontServerRefusesLargeHeaders(t *testing.T) {
-	ran := false
-	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { ran = true }))
+	var ran atomic.Bool
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { ran.Store(true) }))
 	ts.Config.MaxHeaderBytes = publicFrontServer(":4444", nil).MaxHeaderBytes
 	ts.Start()
 	defer ts.Close()
 	for size, want := range map[int]int{8 << 10: 200, 32 << 10: http.StatusRequestHeaderFieldsTooLarge} {
-		ran = false
+		ran.Store(false)
 		req, _ := http.NewRequest("GET", ts.URL, nil)
 		req.Header.Set("X-Big", strings.Repeat("a", size))
 		resp, err := http.DefaultClient.Do(req)
@@ -57,8 +58,8 @@ func TestPublicFrontServerRefusesLargeHeaders(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != want || ran != (want == 200) {
-			t.Fatalf("%d bytes of headers: HTTP %d (handler ran: %v), want %d", size, resp.StatusCode, ran, want)
+		if resp.StatusCode != want || ran.Load() != (want == 200) {
+			t.Fatalf("%d bytes of headers: HTTP %d (handler ran: %v), want %d", size, resp.StatusCode, ran.Load(), want)
 		}
 	}
 }

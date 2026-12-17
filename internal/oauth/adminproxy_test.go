@@ -588,3 +588,25 @@ func TestGuardReviewSurvivesTheFirstCallerLeaving(t *testing.T) {
 		t.Fatalf("HTTP %d for a call that waited for the review of a caller who left", c)
 	}
 }
+
+// The console's internal API has three routes behind one guard: a token kept by a call to one route is kept for the others, and the review
+// limit of an address is one limit, not one for each route.
+func TestGuardMiddlewareSharesItsStateBetweenHandlers(t *testing.T) {
+	rv := newFakeReview()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	mw := ServiceAccountGuard{Review: rv.review, Audience: AdminAudience, Subjects: []string{authSA}, Now: func() time.Time { return now }}.Middleware()
+	h1, h2 := mw(okHandler()), mw(okHandler())
+	if guardCall(h1, "auth-token") != 200 || guardCall(h2, "auth-token") != 200 || rv.calls != 1 {
+		t.Fatalf("one token on two handlers: %d reviews, want 1", rv.calls)
+	}
+	for i := 0; i < guardReviewBurst; i++ { // half of the burst on each handler, from one address
+		h := h1
+		if i%2 == 1 {
+			h = h2
+		}
+		guardCallFrom(h, fmt.Sprintf("made-up-%d", i), "10.0.0.66")
+	}
+	if w := guardCallFrom(h2, "made-up-x", "10.0.0.66"); w.Code != 429 {
+		t.Fatalf("the burst of one address is used up on two handlers together: HTTP %d, want 429", w.Code)
+	}
+}

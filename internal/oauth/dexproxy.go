@@ -111,16 +111,27 @@ func LimitListen(addr string, max int) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &limitListener{Listener: ln, sem: make(chan struct{}, max)}, nil
+	return &limitListener{Listener: ln, sem: make(chan struct{}, max), done: make(chan struct{})}, nil
 }
 
 type limitListener struct {
 	net.Listener
-	sem chan struct{}
+	sem  chan struct{}
+	done chan struct{} // closed by Close: an Accept that waits for a place ends (http.Server.Close waits for its accept loop)
+	once sync.Once
+}
+
+func (l *limitListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return l.Listener.Close()
 }
 
 func (l *limitListener) Accept() (net.Conn, error) {
-	l.sem <- struct{}{}
+	select {
+	case l.sem <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
 	c, err := l.Listener.Accept()
 	if err != nil {
 		<-l.sem

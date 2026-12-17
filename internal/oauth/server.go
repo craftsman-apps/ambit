@@ -249,6 +249,10 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 			req.Header[h] = v
 		}
 	}
+	// The caller's address as the Gateway wrote it: the front in Hydra's pod records it when it refuses this request.
+	if v := r.Header.Get(ClientAddrHeader); v != "" {
+		req.Header.Set(ClientAddrHeader, v)
+	}
 	// Hydra's CSRF cookies are kept per sign-in (hydracookie.go): Hydra gets this sign-in's under its own name.
 	tag := signInTag(q)
 	cookie, others := hydraCookieHeader(r, tag)

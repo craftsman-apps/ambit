@@ -59,12 +59,17 @@ type PublicFront struct {
 
 	once     sync.Once
 	proxy    *httputil.ReverseProxy
-	inFlight chan struct{}
+	inFlight chan struct{} // the requests in progress
+	probes   chan struct{} // the health requests in progress: their own places, so a flood cannot take the probes' and a probe flood cannot take the others'
 }
 
 // frontMaxInFlight is the default of PublicFront.MaxInFlight. A request holds at most its body (32 KiB) and a few goroutines, so 128
 // of them stay far below the container's 64Mi, and a token exchange of 50 ms still allows more than 2,000 a second.
 const frontMaxInFlight = 128
+
+// frontMaxProbes is the most health requests served at once (the kubelet and the Gateway make a few a second): a Hydra that is slow to answer
+// them must not let a caller of port 4444 pile up requests without end.
+const frontMaxProbes = 16
 
 func (f *PublicFront) log() *slog.Logger {
 	if f.Log != nil {
@@ -77,6 +82,7 @@ func (f *PublicFront) log() *slog.Logger {
 func (f *PublicFront) Handler() http.Handler {
 	f.once.Do(func() {
 		f.inFlight = make(chan struct{}, cmp.Or(f.MaxInFlight, frontMaxInFlight))
+		f.probes = make(chan struct{}, frontMaxProbes)
 		if f.Client == nil {
 			f.Client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		}
@@ -119,15 +125,17 @@ func (f *PublicFront) refuse(w http.ResponseWriter, r *http.Request, ev refusal.
 
 func (f *PublicFront) serve(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
-	if path != "/health/ready" && path != "/health/alive" { // the probes of the kubelet and the Gateway are always answered
-		select {
-		case f.inFlight <- struct{}{}:
-			defer func() { <-f.inFlight }()
-		default:
-			w.Header().Set("Retry-After", "1")
-			f.refuse(w, r, refusal.Event{Area: refusal.OAuthLimit, Reason: "in-progress", Status: http.StatusServiceUnavailable}, "temporarily_unavailable", "the server is busy")
-			return
-		}
+	places := f.inFlight
+	if path == "/health/ready" || path == "/health/alive" {
+		places = f.probes // the probes of the kubelet and the Gateway are answered whatever the other requests do
+	}
+	select {
+	case places <- struct{}{}:
+		defer func() { <-places }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		f.refuse(w, r, refusal.Event{Area: refusal.OAuthLimit, Reason: "in-progress", Status: http.StatusServiceUnavailable}, "temporarily_unavailable", "the server is busy")
+		return
 	}
 	// the token and revoke paths with any number of trailing slashes (and no other spelling) are what Hydra routes to its handlers
 	switch strings.TrimRight(path, "/") {
@@ -150,6 +158,10 @@ func (f *PublicFront) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// These are GET and HEAD requests with no body. Hydra reads the form fields of a body too (a multipart body can carry parameters
+		// that the check above did not see), so a body is not passed on.
+		r.Body, r.ContentLength, r.TransferEncoding = http.NoBody, 0, nil
+		r.Header.Del("Content-Type")
 		f.proxy.ServeHTTP(w, r)
 	}
 }

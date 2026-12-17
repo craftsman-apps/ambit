@@ -42,6 +42,7 @@ type fakeHydra struct {
 	lastAuth string   // the query of the last request to /oauth2/auth
 	authSet  []string // Set-Cookie headers of the next answers of /oauth2/auth (like Hydra's CSRF cookies)
 	authCook string   // the Cookie header of the last request to /oauth2/auth
+	authAddr string   // the X-Ambit-Client-Address header of the last request to /oauth2/auth
 	// the token and revoke endpoints: how many calls reached Hydra, the last one, and the status that the next answers have (0: 200)
 	tokenCalls  int
 	lastToken   tokenCall
@@ -113,6 +114,7 @@ func (f *fakeHydra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/oauth2/auth":
 		f.lastAuth = r.URL.RawQuery
 		f.authCook = r.Header.Get("Cookie")
+		f.authAddr = r.Header.Get(ClientAddrHeader)
 		for _, c := range f.authSet {
 			w.Header().Add("Set-Cookie", c)
 		}

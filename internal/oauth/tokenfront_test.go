@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -565,5 +566,102 @@ func TestPublicFrontWritesOneLogLinePerRefusal(t *testing.T) {
 		if strings.Contains(buf.String(), "topsecret") || strings.Contains(buf.String(), "eyJ") {
 			t.Errorf("a log line repeats the request:\n%s", buf.String())
 		}
+	}
+}
+
+// #908: a body is never passed on to Hydra with a request that the front passes (Hydra reads the fields of a multipart body too, and the check of
+// /oauth2/auth looks at the query only).
+func TestPublicFrontDropsTheBodyOfPassedRequests(t *testing.T) {
+	var got struct {
+		body, ctype, cl, te string
+		query               string
+	}
+	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got.body, got.ctype, got.cl, got.te, got.query = string(b), r.Header.Get("Content-Type"), r.Header.Get("Content-Length"), strings.Join(r.TransferEncoding, ","), r.URL.RawQuery
+		w.WriteHeader(200)
+	}))
+	defer hydra.Close()
+	u, _ := url.Parse(hydra.URL)
+	front := (&PublicFront{Hydra: u, Resource: resource}).Handler()
+	for _, path := range []string{validAuthPath(""), "/.well-known/jwks.json", "/health/ready"} {
+		got.body, got.ctype = "x", "x"
+		r := httptest.NewRequest("GET", path, strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"id_token_hint\"\r\n\r\nx.y.z\r\n--b--\r\n"))
+		r.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, r)
+		if w.Code != 200 || got.body != "" || got.ctype != "" || (got.cl != "" && got.cl != "0") {
+			t.Errorf("%s: HTTP %d, Hydra got body %q, Content-Type %q, Content-Length %q", path, w.Code, got.body, got.ctype, got.cl)
+		}
+	}
+}
+
+// #908: the health requests have places of their own (frontMaxProbes): a caller cannot pile them up, and they do not take the places of the
+// token requests.
+func TestPublicFrontLimitsTheProbesToo(t *testing.T) {
+	release := make(chan struct{})
+	entered := make(chan struct{}, frontMaxProbes+1)
+	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health/ready" {
+			entered <- struct{}{}
+			<-release
+		}
+		w.WriteHeader(200)
+	}))
+	defer hydra.Close()
+	u, _ := url.Parse(hydra.URL)
+	front := (&PublicFront{Hydra: u, Resource: resource, MaxInFlight: 1}).Handler()
+	var wg sync.WaitGroup
+	for i := 0; i < frontMaxProbes; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			front.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/health/ready", nil))
+		}()
+	}
+	for i := 0; i < frontMaxProbes; i++ {
+		<-entered
+	}
+	if w := httptest.NewRecorder(); func() int { front.ServeHTTP(w, httptest.NewRequest("GET", "/health/ready", nil)); return w.Code }() != http.StatusServiceUnavailable {
+		t.Errorf("a probe over the limit: HTTP %d, want 503", w.Code)
+	}
+	w := httptest.NewRecorder()
+	front.ServeHTTP(w, httptest.NewRequest("GET", "/.well-known/jwks.json", nil))
+	if w.Code != 200 {
+		t.Errorf("a request that is not a probe while every probe place is in use: HTTP %d", w.Code)
+	}
+	close(release)
+	wg.Wait()
+}
+
+// #908: repeated refusals of one kind are written as the recorder writes them (the first five, then a summary every 10 seconds): never two
+// lines for one refusal, and never more lines than refusals.
+func TestPublicFrontLogLinesUnderRepeatedRefusals(t *testing.T) {
+	e := newEnv(t)
+	u, _ := url.Parse(e.hsrv.URL)
+	var buf bytes.Buffer
+	lg := slog.New(slog.NewTextHandler(&buf, nil))
+	h := (&PublicFront{Hydra: u, Resource: resource, Log: lg, Refusals: &refusal.Recorder{Log: lg, Now: func() time.Time { return e.now }}}).Handler()
+	const n = 12
+	for i := 0; i < n; i++ {
+		r := httptest.NewRequest("POST", "/oauth2/token", strings.NewReader("grant_type=password"))
+		r.Header.Set("Content-Type", formType)
+		r.Header.Set(ClientAddrHeader, "203.0.113.7")
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	individual := strings.Count(buf.String(), "msg=refused ")
+	if individual != 5 || len(lines) > n || len(lines) != 6 {
+		t.Errorf("%d refusals: %d individual lines and %d lines in all, want 5 and 6:\n%s", n, individual, len(lines), buf.String())
+	}
+}
+
+// #909: ambit-auth sends the caller's address (as the Gateway wrote it) with the authorize request that it passes to Hydra's front, so that a
+// refusal there records the caller and not the pod of ambit-auth.
+func TestAuthorizeSendsTheClientAddressToHydrasFront(t *testing.T) {
+	e := newEnv(t)
+	e.hydra.authLoc = "https://auth.example.com/login?login_challenge=x"
+	if w := e.browser().do("GET", validAuthPath(""), nil, nil); w.Code >= 500 || e.hydra.authAddr != "203.0.113.7" {
+		t.Fatalf("HTTP %d, Hydra's front got the address %q", w.Code, e.hydra.authAddr)
 	}
 }

@@ -314,3 +314,34 @@ func TestDexTokenFileReadsEachCall(t *testing.T) {
 		t.Fatal("a missing token file must fail the call")
 	}
 }
+
+// http.Server.Close waits for its accept loop: an Accept that waits for a free place must end when the listener is closed, or a proxy at its
+// limit does not stop at SIGTERM.
+func TestLimitListenCloseEndsAnAcceptThatWaits(t *testing.T) {
+	ln, err := LimitListen("127.0.0.1:0", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	held, err := ln.Accept() // the only place
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	done := make(chan error, 1)
+	go func() { _, err := ln.Accept(); done <- err }() // waits for a place
+	time.Sleep(100 * time.Millisecond)
+	_ = ln.Close()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Accept returned a connection from a closed listener")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Accept still waits for a place after Close")
+	}
+}

@@ -90,7 +90,13 @@ const (
 	guardReviewTimeout = 10 * time.Second
 )
 
-func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler {
+// Wrap guards one handler. Wrap each handler of a server separately only when they need no common state: the kept tokens and the
+// review limits are the guard's own (see Middleware).
+func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler { return g.Middleware()(h) }
+
+// Middleware makes one guard (one set of kept tokens and one set of review limits) for every handler that it wraps: the console's
+// internal API has three routes, and an address must not get the review limit three times.
+func (g ServiceAccountGuard) Middleware() func(http.Handler) http.Handler {
 	now := g.Now
 	if now == nil {
 		now = time.Now
@@ -115,6 +121,13 @@ func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler {
 	// check asks the API server about a token that is not kept, and keeps it when it is accepted. It runs once for all calls with the
 	// same token that arrive together, so the context is its own: one caller that goes away must not fail the others.
 	check := func(tok string, key [32]byte, src string) Refusal {
+		// A call that missed the kept tokens but joined this flight late (after another flight kept the token) must not review it again.
+		mu.Lock()
+		keptUntil, hit := kept[key]
+		mu.Unlock()
+		if hit && now().Before(keptUntil) {
+			return accepted
+		}
 		if !allow(src) {
 			return RefusedBusy
 		}
@@ -143,34 +156,36 @@ func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler {
 		mu.Unlock()
 		return accepted
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || tok == "" || len(tok) > 16<<10 {
-			g.refuse(w, r, RefusedNoToken)
-			return
-		}
-		key := sha256.Sum256([]byte(tok))
-		mu.Lock()
-		until, hit := kept[key]
-		if hit && !now().Before(until) {
-			delete(kept, key)
-			hit = false
-		}
-		mu.Unlock()
-		if !hit {
-			src, _, err := net.SplitHostPort(r.RemoteAddr)
-			if err != nil {
-				src = r.RemoteAddr
-			}
-			v, _, _ := flight.Do(string(key[:]), func() (any, error) { return check(tok, key, src), nil })
-			if why := v.(Refusal); why != accepted {
-				g.refuse(w, r, why)
+	return func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok || tok == "" || len(tok) > 16<<10 {
+				g.refuse(w, r, RefusedNoToken)
 				return
 			}
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		h.ServeHTTP(w, r)
-	})
+			key := sha256.Sum256([]byte(tok))
+			mu.Lock()
+			until, hit := kept[key]
+			if hit && !now().Before(until) {
+				delete(kept, key)
+				hit = false
+			}
+			mu.Unlock()
+			if !hit {
+				src, _, err := net.SplitHostPort(r.RemoteAddr)
+				if err != nil {
+					src = r.RemoteAddr
+				}
+				v, _, _ := flight.Do(string(key[:]), func() (any, error) { return check(tok, key, src), nil })
+				if why := v.(Refusal); why != accepted {
+					g.refuse(w, r, why)
+					return
+				}
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			h.ServeHTTP(w, r)
+		})
+	}
 }
 
 // accepted is what a review answers for a token that passes (not one of the refusals).
@@ -204,6 +219,9 @@ func AdminProxy(target *url.URL, g ServiceAccountGuard) http.Handler {
 			pr.SetURL(target)
 			pr.Out.Header.Del("Authorization")
 		},
+		// A Hydra that stalls ends a call after 30 seconds instead of holding its connection place (WriteTimeout of the server does not
+		// end the wait for Hydra).
+		Transport: &http.Transport{IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 30 * time.Second},
 		// Not the default error log: it quotes the address, and the query holds Hydra's challenges.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			slog.Error("hydra admin proxy", "path", r.URL.Path, "err", stripURL(err))

@@ -4,164 +4,28 @@ on:
 # Each job asks for its own permissions (spec 6); nothing is granted workflow-wide.
 permissions: {}
 
+# The order of a release:
+#   build (release-build.yml: stage, scan, files, attest, publish-oci, draft)
+#     -> supply-chain-check (checks the draft release, the image and both charts from the outside)
+#     -> publish-release (publishes the draft: the last change to a release, it is immutable after it)
+#     -> cli-channels (Homebrew, npm, Scoop, winget; needs approval) -> cli-windows.
+# Everything that builds, signs or attests is in release-build.yml (SLSA Build level 3): its certificates name that file.
+# This file only calls it, checks its result and publishes. A failed scan or check stops everything after it.
 jobs:
-  # Build and stage the release image by digest and package the charts once. Nothing is published
-  # to a release tag or to the GitHub release here; scan runs on the staged digest and the packaged
-  # chart archive, and publish (then cli, then cli-channels and cli-windows) waits for it.
-  # The preset gate stays first: nothing is staged when it fails.
-  stage:
-    runs-on: ubuntu-latest
-    permissions: { contents: read, packages: write }
-    outputs:
-      digest: "${{ steps.image.outputs.digest }}"
-      version: "${{ steps.v.outputs.version }}"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with: { go-version-file: go.mod }
-      - name: Preset live results (make preset-live) are fresh and complete
-        run: go run ./cmd/presetcheck gate
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
-      - name: Version from tag
-        id: v
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - name: Console and controller image (amd64 + arm64, staged by digest under a scan tag)
-        id: image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/ambit-console:scan-${{ github.run_id }}-${{ github.run_attempt }}
-          # The source label links the package to this repository on GHCR. The image index (the multi-platform
-          # tag) needs the same keys as annotations; the labels sit in each platform image.
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.licenses=Apache-2.0
-            org.opencontainers.image.version=${{ steps.v.outputs.version }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          annotations: |
-            index:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            index:org.opencontainers.image.licenses=Apache-2.0
-            index:org.opencontainers.image.version=${{ steps.v.outputs.version }}
-            index:org.opencontainers.image.revision=${{ github.sha }}
-          # Journey S6: an SBOM and build provenance travel with every image in the registry.
-          sbom: true
-          provenance: mode=max
-      - name: Package the charts once (published from this archive after the scan)
-        run: |
-          for n in 1 2 3; do
-            helm dependency build charts/ambit >/dev/null && break
-            [ "$n" = 3 ] && { echo "::error::helm dependency build charts/ambit failed three times"; exit 1; }
-            sleep 15
-          done
-          mkdir -p release-chart
-          for c in ambit-crds ambit; do
-            helm package charts/$c --version "${{ steps.v.outputs.version }}" --app-version "${{ steps.v.outputs.version }}" -d release-chart
-          done
-          ls -l release-chart
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: release-chart, path: release-chart, retention-days: 1 }
+  # The caller's permissions are the most that the jobs of release-build.yml can ask for; each of them asks for less.
+  build:
+    permissions: { contents: write, packages: write, id-token: write, attestations: write }
+    uses: ./.github/workflows/release-build.yml
 
-  # Scans of the staged console image by digest and the packaged chart. A failed scan fails the
-  # release and skips publish, cli-latest, cli-channels and cli-windows.
-  scan:
-    needs: stage
+  # A re-run of the workflow of an older stable tag must not make that tag the latest again, nor send an old
+  # version to the channels (#108 W2). Prerelease tags are never the highest.
+  highest:
+    runs-on: ubuntu-latest
     permissions: { contents: read }
-    uses: ./.github/workflows/scan.yml
-    with:
-      console_image: ghcr.io/${{ github.repository_owner }}/ambit-console@${{ needs.stage.outputs.digest }}
-      chart_version: ${{ needs.stage.outputs.version }}
-      release: true
-
-  # Promote the scanned image digest to the release tag, sign it, push the exact scanned chart
-  # archives and create the GitHub release with the quick-start files.
-  publish:
-    needs: [stage, scan]
-    runs-on: ubuntu-latest
-    # contents: the GitHub release and its files. packages: the release tag and charts. id-token: keyless cosign
-    # signatures of the image (Sigstore).
-    permissions: { contents: write, packages: write, id-token: write }
-    # The digest of the image index that this job promoted; supply-chain-check checks that image, not a tag.
-    outputs: { digest: "${{ needs.stage.outputs.digest }}" }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: release-chart, path: release-chart }
-      - name: Promote the scanned image digest to the release tag
-        env: { DIGEST: "${{ needs.stage.outputs.digest }}", VERSION: "${{ needs.stage.outputs.version }}" }
-        run: |
-          docker buildx imagetools create \
-            -t "ghcr.io/${{ github.repository_owner }}/ambit-console:${VERSION}" \
-            "ghcr.io/${{ github.repository_owner }}/ambit-console@${DIGEST}"
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with: { cosign-release: v3.1.3 }
-      # Keyless: the signature is bound to this workflow's GitHub OIDC identity and logged in Sigstore's public
-      # transparency log (Rekor). Signed by digest, so the signature covers exactly the image index promoted above.
-      # docs/compliance.md (Supply chain) has the cosign verify command.
-      - name: Sign the image (cosign, keyless)
-        env: { DIGEST: "${{ needs.stage.outputs.digest }}" }
-        run: cosign sign --yes "ghcr.io/${{ github.repository_owner }}/ambit-console@${DIGEST}"
-      - name: Push the scanned chart archives to GHCR (OCI)
-        env: { VERSION: "${{ needs.stage.outputs.version }}" }
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          for c in ambit-crds ambit; do
-            helm push "release-chart/$c-${VERSION}.tgz" oci://ghcr.io/${{ github.repository_owner }}/charts
-          done
-      # The quick start downloads these from the release, so it needs no clone of the repository.
-      - name: GitHub release with the quick-start files
-        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}", VERSION: "${{ needs.stage.outputs.version }}", DIGEST: "${{ needs.stage.outputs.digest }}" }
-        run: |
-          mkdir -p /tmp/assets
-          cp kind/cluster.yaml /tmp/assets/kind-cluster.yaml
-          cp deploy/quickstart.yaml /tmp/assets/quickstart.yaml
-          # The SBOM of the image for each platform (the same SPDX documents that BuildKit stored in the registry).
-          sbom="$(docker buildx imagetools inspect "ghcr.io/${{ github.repository_owner }}/ambit-console@${DIGEST}" --format '{{ json .SBOM }}')"
-          for p in amd64 arm64; do
-            echo "$sbom" | jq -e ".\"linux/$p\".SPDX" > "/tmp/assets/ambit-console_${VERSION}_linux_$p.sbom.json"
-          done
-          # Gateway API, agentgateway and ToolHive CRDs, which neither chart installs.
-          for f in deploy/crds/*.yaml; do cat "$f"; printf '\n---\n'; done > /tmp/assets/crds.yaml
-          # A tag with a '-' (v0.2.0-rc.1) is a prerelease: marked so on GitHub, and not sent to Homebrew or npm.
-          pre=; case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; esac
-          # Not the latest release yet: the cli job marks it latest after it has uploaded the CLI archives, so
-          # install.sh and install.ps1 never find a latest release without them.
-          gh release create "$GITHUB_REF_NAME" /tmp/assets/* --title "$GITHUB_REF_NAME" --generate-notes --latest=false $pre
-
-  # The ambit CLI archives and their SBOMs on the same release, with build provenance for each file (gh attestation verify).
-  # This job also marks the release as the latest, once the archives are uploaded and attested.
-  cli:
-    needs: publish
-    runs-on: ubuntu-latest
-    permissions: { contents: write, id-token: write, attestations: write }
     outputs: { highest: "${{ steps.highest.outputs.highest }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with: { go-version-file: go.mod }
-      # GoReleaser runs syft for the `sboms:` section of .goreleaser.yaml. Pinned like the other tools.
-      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with: { syft-version: v1.57.2 }
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with: { distribution: goreleaser, version: v2.18.3, args: release --clean }
-        # The pushed tag, not the one GoReleaser would pick: a release candidate and its release can share a commit
-        # (v0.2.0-rc.1 and v0.2.0 did), and GoReleaser then took the candidate's tag for both.
-        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}", GORELEASER_CURRENT_TAG: "${{ github.ref_name }}" }
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with: { subject-path: "dist/ambit_*.tar.gz, dist/ambit_*.zip, dist/ambit_*.sbom.json, dist/checksums.txt" }
-      # A re-run of the workflow of an older stable tag must not make that tag the latest again, nor send an old
-      # version to the channels (#108 W2). Prerelease tags are never the highest.
+        with: { fetch-depth: 0, persist-credentials: false }
       - name: Is this the highest stable tag?
         id: highest
         run: |
@@ -169,27 +33,44 @@ jobs:
       - name: Not the highest stable tag
         if: ${{ !contains(github.ref_name, '-') && steps.highest.outputs.highest != 'true' }}
         run: echo "::notice::${GITHUB_REF_NAME} is not the highest stable tag; it is not marked latest, and the cli-channels job is skipped."
-      # Local check, before the release can become the latest: GoReleaser made one SBOM per archive, and checksums.txt lists it.
-      - name: Every archive has an SBOM
-        run: |
-          for a in dist/ambit_*.tar.gz dist/ambit_*.zip; do
-            f="$(basename "$a").sbom.json"
-            jq -e '.spdxVersion' "dist/$f" > /dev/null || { echo "::error::$f is missing or is not an SPDX document"; exit 1; }
-            grep -q " $f$" dist/checksums.txt || { echo "::error::checksums.txt has no line for $f"; exit 1; }
-          done
-      # The archives, checksums.txt and their attestations are on the release now. A prerelease is never the latest release.
-      - name: Mark the release as the latest
-        if: ${{ !contains(github.ref_name, '-') && steps.highest.outputs.highest == 'true' }}
-        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
-        # Only a release that holds every archive and checksums.txt becomes the latest; install.sh downloads from it.
-        run: |
-          n=$(gh release view "$GITHUB_REF_NAME" --json assets -q '[.assets[].name | select(test("^ambit_.*\\.(tar\\.gz|zip)$") or . == "checksums.txt")] | length')
-          [ "$n" -eq 7 ] || { echo "::error::release $GITHUB_REF_NAME has $n of the 7 CLI files; not marking it latest"; exit 1; }
-          gh release edit "$GITHUB_REF_NAME" --latest
       - name: Prerelease tags go to GitHub only
         if: ${{ contains(github.ref_name, '-') }}
         run: |
           echo "::notice::${GITHUB_REF_NAME} is a prerelease (the tag has a '-'): no Homebrew formula, and the cli-channels job (Homebrew and npm) is skipped."
+
+  # The release check for the supply-chain files (docs/maintainers/release-checklist.md, step 5). It reads the DRAFT release
+  # and the registry, not the workflow's artifacts, and fails when a file, a signature or an attestation is missing:
+  # publish-release waits for it, so an incomplete release is never published (and a published release cannot be fixed).
+  supply-chain-check:
+    needs: build
+    runs-on: ubuntu-latest
+    # contents: write only because GitHub shows a draft release to a token with write access. The job reads the draft and
+    # changes nothing; its checkout keeps no token.
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with: { cosign-release: v3.1.3 }
+      - name: The files of the draft release
+        run: .github/scripts/draft-release.sh download "$GITHUB_REF_NAME" rel
+      # Exactly the 18 expected files and one .sigstore.json for each; an SBOM for every archive and every image platform;
+      # checksums.txt matches the files; build provenance of every file (online, and offline from its .sigstore.json),
+      # signed by release-build.yml on this tag. The script has a test: .github/scripts/check-release-files_test.sh.
+      - name: Every release file has an SBOM where needed, a .sigstore.json and build provenance
+        run: .github/scripts/check-release-files.sh rel "$GITHUB_REF_NAME"
+      # By the digests that the build workflow pushed (not the tags, which can move after the release). A re-run checks the
+      # same image and charts. With no digest the step fails; it never falls back to a tag. The scripts have tests:
+      # .github/scripts/check-image_test.sh and check-chart_test.sh.
+      - name: The image has an SBOM, build provenance, an attestation and a signature in the registry
+        env: { DIGEST: "${{ needs.build.outputs.digest }}" }
+        run: .github/scripts/check-image.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/ambit-console" "$DIGEST"
+      - name: The charts have an attestation and a signature in the registry
+        env: { AMBIT: "${{ needs.build.outputs.chart-ambit-digest }}", CRDS: "${{ needs.build.outputs.chart-crds-digest }}" }
+        run: |
+          .github/scripts/check-chart.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts/ambit" "$AMBIT"
+          .github/scripts/check-chart.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts/ambit-crds" "$CRDS"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !contains(github.ref_name, '-') }}
         with: { node-version: 26 }
@@ -198,47 +79,29 @@ jobs:
       # checksums.txt, so a re-run of either job cannot pair a formula with archives from another attempt.
       - name: The Homebrew formula can be written from this release's checksums.txt
         if: ${{ !contains(github.ref_name, '-') }}
-        run: node scripts/homebrew/formula.mjs --checksums dist/checksums.txt --version "${GITHUB_REF_NAME#v}" --out "$RUNNER_TEMP/ambit.rb"
+        run: node scripts/homebrew/formula.mjs --checksums rel/checksums.txt --version "${GITHUB_REF_NAME#v}" --out "$RUNNER_TEMP/ambit.rb"
 
-  # The release check for the supply-chain files (docs/maintainers/release-checklist.md, step 4). It fails when an SBOM or an
-  # attestation is missing, and cli-channels waits for it, so no channel is written from an incomplete release.
-  supply-chain-check:
-    # publish is listed because a job reads needs.publish.outputs only from a job it names itself.
-    needs: [publish, cli]
+  # Publishes the draft release: the last change to it. Immutable releases: no file can be added afterwards, so
+  # everything was uploaded by the draft job and checked above. A prerelease is never the latest release. The latest
+  # release is set here, in the same call, so install.sh and install.ps1 never find a latest release without its files.
+  publish-release:
+    needs: [build, highest, supply-chain-check]
     runs-on: ubuntu-latest
-    permissions: { contents: read }
-    env: { GH_TOKEN: "${{ github.token }}" }
+    permissions: { contents: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with: { cosign-release: v3.1.3 }
-      - name: The release has an SBOM for every archive and every image platform
-        run: |
-          v="${GITHUB_REF_NAME#v}"
-          gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" -p 'ambit_*' -p 'ambit-console_*' -p checksums.txt -D rel
-          cd rel
-          n=0
-          for a in ambit_*.tar.gz ambit_*.zip; do n=$((n+1)); jq -e '.spdxVersion' "$a.sbom.json" > /dev/null; grep -q " $a.sbom.json$" checksums.txt; done
-          [ "$n" -eq 6 ] || { echo "::error::$n of 6 CLI archives"; exit 1; }
-          for p in amd64 arm64; do jq -e '.spdxVersion' "ambit-console_${v}_linux_$p.sbom.json" > /dev/null; done
-      - name: Every CLI file has a build-provenance attestation
-        run: |
-          for f in rel/ambit_* rel/checksums.txt; do
-            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
-          done
-      # By the digest that the publish job pushed (not the tag, which can move after the release). A re-run checks the
-      # same image. With no digest the step fails; it never falls back to the tag. The script has a test: .github/scripts/check-image_test.sh.
-      - name: The image has an SBOM, build provenance and a signature in the registry
-        env: { DIGEST: "${{ needs.publish.outputs.digest }}" }
-        run: .github/scripts/check-image.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/ambit-console" "$DIGEST"
+        with: { persist-credentials: false }
+      - name: Publish the release
+        env: { GH_TOKEN: "${{ github.token }}", HIGHEST: "${{ needs.highest.outputs.highest }}" }
+        run: .github/scripts/draft-release.sh publish "$GITHUB_REF_NAME" "$HIGHEST"
 
   # Homebrew (a formula), npm, Scoop and winget. Runs in the Environment release-channels, so a maintainer approves each release first. A
   # failure here does not undo the GitHub release; both steps are safe to re-run (the job can be re-run alone).
   cli-channels:
-    needs: [cli, supply-chain-check, scan]
+    needs: [build, highest, supply-chain-check, publish-release]
     # Prerelease tags (a '-' in the tag) and stable tags below the highest one (a re-run of an old release) are not
     # published to Homebrew, npm, Scoop or winget; the cli job logs that.
-    if: ${{ !contains(github.ref_name, '-') && needs.cli.outputs.highest == 'true' }}
+    if: ${{ !contains(github.ref_name, '-') && needs.highest.outputs.highest == 'true' }}
     runs-on: ubuntu-latest
     environment: release-channels
     permissions: { contents: read, id-token: write }  # id-token: npm trusted publishing with provenance
@@ -249,13 +112,13 @@ jobs:
       - name: The release's archives and checksums.txt, as published
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release download "$GITHUB_REF_NAME" -p 'ambit_*' -p checksums.txt -D rel
-      # A SHA-256 is only as good as the checksums.txt it is read from (spec D2 5.4). The cli job attested checksums.txt;
-      # this proves that the file was made by this repository's release workflow, before any channel is written from it.
+      # A SHA-256 is only as good as the checksums.txt it is read from (spec D2 5.4). The build workflow attested checksums.txt;
+      # this proves that the file was made by this repository's build workflow (release-build.yml), before any channel is written from it.
       - name: checksums.txt was made by this repository's release workflow (build provenance)
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gh attestation verify rel/checksums.txt --repo craftsman-apps/ambit \
-            --signer-workflow craftsman-apps/ambit/.github/workflows/release.yml
+            --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml
       # Every downloaded archive must match the release's checksums.txt before anything is published from it,
       # and all six archives (and their six SBOMs) must be there (the formula pins four, npm uses six).
       - name: The downloaded archives match checksums.txt
@@ -354,7 +217,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           gh release download $env:GITHUB_REF_NAME -p ambit_windows_amd64.zip -p checksums.txt -D rel
-          gh attestation verify rel/ambit_windows_amd64.zip --repo craftsman-apps/ambit --signer-workflow craftsman-apps/ambit/.github/workflows/release.yml
+          gh attestation verify rel/ambit_windows_amd64.zip --repo craftsman-apps/ambit --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml
           $want = (Select-String -Path rel/checksums.txt -Pattern ' ambit_windows_amd64.zip$').Line.Split(' ')[0]
           $got = (Get-FileHash rel/ambit_windows_amd64.zip -Algorithm SHA256).Hash.ToLower()
           if ($got -ne $want) { throw "SHA-256 $got, checksums.txt says $want" }

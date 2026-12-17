@@ -279,35 +279,67 @@ These limits come from the current release. Tell your auditor about the ones tha
 
 ## Supply chain
 
-For every release, the workflow `.github/workflows/release.yml` builds the console image `ghcr.io/craftsman-apps/ambit-console` for `linux/amd64` and `linux/arm64`, and publishes with it:
+For every release, `.github/workflows/release.yml` calls the reusable workflow `.github/workflows/release-build.yml`. That workflow builds the console image `ghcr.io/craftsman-apps/ambit-console` (for `linux/amd64` and `linux/arm64`), packages both Helm charts, builds the CLI archives, and signs and attests all of it. Everything runs on GitHub-hosted runners.
 
-- an **SBOM** (software bill of materials, in SPDX format), and
-- **build provenance** (a SLSA record of how and where the image was built, at `mode=max`),
+**From 0.9.0 every file of a release, the console image and both Helm charts have build provenance at SLSA Build level 3 and a Sigstore signature.** Build level 3 means that the provenance is made by the build platform, not by the build steps: the signing and attestation steps run in `release-build.yml`, in jobs that run no build step, so a change to the calling workflow cannot change what is signed, and the certificate names `release-build.yml` as the signer. The signatures are keyless: they are bound to that workflow's GitHub identity and recorded in Sigstore's public transparency log.
 
-both stored with the image in the registry. You can read them:
+| What | What is signed | How you check it |
+|---|---|---|
+| CLI archives, their SBOMs, `checksums.txt`, the image SBOMs, `crds.yaml`, `quickstart.yaml`, `kind-cluster.yaml` | A build-provenance attestation of each file. Each file on the release page has a Sigstore bundle next to it: `<file>.sigstore.json`. | `gh attestation verify` (below) |
+| The console image | A cosign signature and a build-provenance attestation of the image index digest. | `cosign verify` or `gh attestation verify` (below) |
+| The Helm charts `ambit` and `ambit-crds` | A cosign signature and a build-provenance attestation of each chart's digest in the registry. | `cosign verify` or `gh attestation verify` (below) |
+
+The identity in every check is the same. The issuer is `https://token.actions.githubusercontent.com`. The identity is `https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v<version>`, for example `...@refs/tags/v0.9.0`.
+
+**A CLI file or another file of the release page** (you need the [GitHub CLI](https://cli.github.com/)). The first command asks GitHub for the attestation. The second uses the `.sigstore.json` file from the release page and needs no connection to GitHub:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.1.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.1.0 --format '{{ json .Provenance }}'
+gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit \
+  --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml
+
+gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit \
+  --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml \
+  --bundle ambit_linux_amd64.tar.gz.sigstore.json
 ```
 
-From 0.4.0 the image is also **signed** with [cosign](https://docs.sigstore.dev/cosign/) keyless signing: the
-signature is bound to the release workflow's GitHub identity and recorded in Sigstore's public transparency log. To
-verify a tag (cosign 2.0 or newer):
+**The console image** (cosign 2.0 or newer, or the GitHub CLI):
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/ambit-console:0.4.0 \
-  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.9.0 \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.9.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+gh attestation verify oci://ghcr.io/craftsman-apps/ambit-console:0.9.0 --repo craftsman-apps/ambit \
+  --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml
 ```
 
-The command fails for an image that was not signed by that workflow on a `v*` tag. Releases before 0.4.0 are not signed.
+**A Helm chart** (the same two commands; use `charts/ambit-crds` for the CRDs chart):
 
-From 0.7.1 the release page also has an SPDX SBOM file for every CLI archive and for each image platform, and the release workflow checks that they and the attestations exist. The commands to verify a download are in [Verify a download](install.md#verify-a-download).
+```sh
+cosign verify ghcr.io/craftsman-apps/charts/ambit:0.9.0 \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.9.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+gh attestation verify oci://ghcr.io/craftsman-apps/charts/ambit:0.9.0 --repo craftsman-apps/ambit \
+  --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml
+```
+
+Each command fails for a file, image or chart that this workflow did not build on a `v*` tag of `craftsman-apps/ambit`. The release workflow runs the same checks on every release before it publishes the GitHub release (job `supply-chain-check`; see the [release checklist](maintainers/release-checklist.md)), by digest and not by tag.
+
+**Releases before 0.9.0.** Their attestations and image signatures name `release.yml` as the signer: use `--signer-workflow craftsman-apps/ambit/.github/workflows/release.yml` and `--certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release.yml@refs/tags/v<version>`. CLI archives, their SBOMs and `checksums.txt` are at build level 2, the image is signed from 0.4.0 (earlier images are not), and the charts and the other release files have no signature or attestation. There are no `.sigstore.json` files.
+
+The image also carries an **SBOM** (software bill of materials, in SPDX format) and BuildKit **build provenance** (`mode=max`) in the registry. You can read them:
+
+```sh
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.9.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.9.0 --format '{{ json .Provenance }}'
+```
+
+From 0.7.1 the release page also has an SPDX SBOM file for every CLI archive and for each image platform. More commands to verify a download, with the checksum check, are in [Verify a download](install.md#verify-a-download).
 
 Image labels give the source repository, licence (Apache-2.0), version and commit. The workflow's actions are pinned to commit hashes, and Dependabot proposes updates for Go modules, npm, base images and actions.
 
-**Not yet shipped:** the Helm charts are published to the registry without an SBOM or signature. Third-party images that the chart installs (agentgateway, ToolHive, Dex, ClickHouse and others) come from their own projects, with their own release practices.
+The Helm charts have no SBOM. Third-party images that the chart installs (agentgateway, ToolHive, Dex, ClickHouse and others) come from their own projects, with their own release practices.
 
 ## Scans on every change and release
 

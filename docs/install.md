@@ -341,21 +341,31 @@ Agents that run on the internet (Grok Bot, Copilot Studio, AWS AgentCore, Cloudf
 
 ## Verify a download
 
-From 0.7.1 every release carries its software bills of materials (SBOMs, SPDX JSON) and signed records of how it was built. You need the [GitHub CLI](https://cli.github.com/) and [cosign](https://docs.sigstore.dev/cosign/) 3 or newer.
+From 0.7.1 every release carries its software bills of materials (SBOMs, SPDX JSON) and signed records of how it was built. From 0.9.0 every file of a release, the console image and both charts have SLSA Build level 3 provenance and a Sigstore signature, and every file on the release page has a `<file>.sigstore.json` next to it. You need the [GitHub CLI](https://cli.github.com/) and [cosign](https://docs.sigstore.dev/cosign/) 3 or newer. [Compliance](compliance.md#supply-chain) explains what each check proves and how to check releases before 0.9.0.
 
 **A CLI archive.** Download the archive and `checksums.txt` from the [release page](https://github.com/craftsman-apps/ambit/releases). Check that this repository's release workflow built the archive, and that the SHA-256 matches:
 
 ```sh
 gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit \
-  --signer-workflow craftsman-apps/ambit/.github/workflows/release.yml
+  --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml
 sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --check --ignore-missing checksums.txt
 ```
+
+With the `.sigstore.json` file of the release page, the first command also works without a connection to GitHub: add `--bundle ambit_linux_amd64.tar.gz.sigstore.json`.
 
 **The console image.** The signature is bound to the release workflow. The command fails for an image that the workflow did not build on a `v*` tag:
 
 ```sh
 cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.2 \
-  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release-build\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+**A Helm chart.** The charts are signed the same way:
+
+```sh
+cosign verify ghcr.io/craftsman-apps/charts/ambit:0.8.2 \
+  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release-build\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

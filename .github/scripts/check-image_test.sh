@@ -21,6 +21,13 @@ cat > "$W/bin/cosign" <<'EOF2'
 echo "$2" >> "$W/refs"
 [ "$2" = "$REPO@$GOOD" ] || { echo "no signature for $2" >&2; exit 1; }
 EOF2
+# gh: only $GOOD has an attestation. The reference is "oci://<repo>@<digest>"; the signer must be the build workflow.
+cat > "$W/bin/gh" <<'EOF2'
+#!/bin/sh
+echo "${3#oci://}" >> "$W/refs"
+case "$*" in *"--signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml"*) ;; *) echo "wrong signer: $*" >&2; exit 1 ;; esac
+[ "$3" = "oci://$REPO@$GOOD" ] || { echo "no attestation for $3" >&2; exit 1; }
+EOF2
 chmod +x "$W/bin"/*
 export REPO
 
@@ -31,6 +38,10 @@ want() { # name expected-exit
 }
 run "$REPO" "$GOOD"; want "the right digest passes" 0
 grep -qv "@$GOOD" "$W/refs" && { echo "FAIL a reference without the digest was used"; fails=$((fails + 1)); }
+# The signature is there but the attestation is not: the check fails.
+mv "$W/bin/gh" "$W/bin/gh.ok"; printf '#!/bin/sh\necho "no attestation" >&2\nexit 1\n' > "$W/bin/gh"; chmod +x "$W/bin/gh"
+run "$REPO" "$GOOD"; want "a missing attestation fails" 1
+mv "$W/bin/gh.ok" "$W/bin/gh"
 run "$REPO" "$MOVED"; want "another digest (the tag moved) fails" 1
 run "$REPO" ""; want "an empty digest fails" 1
 [ ! -s "$W/refs" ] || { echo "FAIL an empty digest still called the registry: $(cat "$W/refs")"; fails=$((fails + 1)); }

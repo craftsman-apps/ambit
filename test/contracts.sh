@@ -6,6 +6,7 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
+source test/c8.sh
 G=ambitproject.dev
 ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 attrs() { # attrs SQL-WHERE: the attribute names of the newest matching gateway record, sorted
@@ -109,15 +110,8 @@ print(" ".join(sorted(set(out))))' "$NS")
 [[ -z "$orphans" ]] || fail "C7 NetworkPolicy selectors match no running pod (labels changed?): $orphans"
 pass "C7 every NetworkPolicy selector matches running pods"
 
-# C8 · MCP tool names stay <server>_<tool>, and a tool a person may not use is answered "unknown resource"
-#      whether or not the person may use its server. The aim of issue 949 is one answer for an unknown server name, an unknown
-#      tool and a denied tool; this check asserts the denied tool.
-tools "$A"
-[[ " $TOOLS " == *" time_get_current_time "* ]] || fail "C8 user01's tools/list lost the <server>_<tool> names: $TOOLS"
-r=$(call time_convert_time '{"source_timezone":"UTC","time":"12:00","target_timezone":"UTC"}')   # denied: eng may use only get_current_time
-rs=$(call everything_echo '{}')                                                                  # denied: eng may not use the server at all
-[[ "$r" == "error unknown resource" && "$rs" == "$r" ]] || fail "C8 a denied tool is not answered 'unknown resource' on a server of the person and on one that is not: '$r' / '$rs'"
-pass "C8 tool names <server>_<tool>; a denied tool is answered '${r#error }' on a server of the person and on one that is not"
+c8_check
+pass "C8 tool names <server>_<tool>; an unknown server, an unknown tool, a denied tool and a changed tool of a server the person may not use get the same HTTP 400 application/json -32602 'unknown resource' with the exact id (string, 0, large number, whole-number floats), all headers except Date and bytes matching a denied tool/prompt, on every protocol version tested; session and protocol errors pass through unchanged"
 
 # C9 · a model a person may not use is refused with 403 (per-model rules on AgentgatewayModel).
 c=$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $A" -H 'Content-Type: application/json' \

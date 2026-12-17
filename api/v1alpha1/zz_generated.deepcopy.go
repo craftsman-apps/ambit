@@ -1294,6 +1294,11 @@ func (in *ServerStatus) DeepCopyInto(out *ServerStatus) {
 		*out = make([]ToolPin, len(*in))
 		copy(*out, *in)
 	}
+	if in.ClashingTools != nil {
+		in, out := &in.ClashingTools, &out.ClashingTools
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

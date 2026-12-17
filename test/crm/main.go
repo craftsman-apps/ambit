@@ -14,10 +14,15 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// taskRequests counts requests that reached the fixture with the task parameter or as a tasks/* method. The gateway
+// must strip the parameter and refuse the task methods before forwarding, so the step 9 check expects this to stay 0.
+var taskRequests atomic.Int64
 
 type args struct {
 	ID string `json:"id"`
@@ -143,7 +148,8 @@ func newHandler() http.Handler {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "big numbers"}},
 				StructuredContent: json.RawMessage(`{"card19":4111111111111111110,"big":12345678901234567890}`)}, nil
 		})
-	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true})
+	sdk := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true})
+	h := taskAware(sdk)
 	// dynamicTools, when not nil, replaces only the answer to tools/list: a test can serve any definitions (changed,
 	// duplicate, too large, an annotation key in another letter case, or none) while every other request keeps
 	// going to the SDK server, so the built-in tools still return their normal results.
@@ -190,6 +196,10 @@ func newHandler() http.Handler {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
 		add(string(b))
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /admin/task-requests", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprintf(w, "%d\n", taskRequests.Load())
 	})
 	mux.HandleFunc("POST /admin/tools", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxAdminToolsBody)
@@ -250,4 +260,52 @@ func validTools(b []byte) error {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// taskAware makes the fixture fail when a task feature reaches it: the gateway removes the task parameter before
+// forwarding a call, and Ambit refuses the task methods. A tools/call that still carries the task parameter gets an
+// error, and a tasks/* method gets a result with an unmasked personal record; either one fails the step 9 checks
+// when the gateway did not strip or refuse it (issues 941, 949).
+func taskAware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			next.ServeHTTP(w, r)
+			return
+		}
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "cannot read request", http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		var msg struct {
+			ID     json.RawMessage            `json:"id"`
+			Method string                     `json:"method"`
+			Params map[string]json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(b, &msg) == nil {
+			id := json.RawMessage("null")
+			if len(msg.ID) > 0 {
+				id = msg.ID
+			}
+			if msg.Method == "tools/call" {
+				if _, ok := msg.Params["task"]; ok {
+					taskRequests.Add(1)
+					writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": id,
+						"error": map[string]any{"code": -32600, "message": "task parameter reached the server"}})
+					return
+				}
+			}
+			if strings.HasPrefix(msg.Method, "tasks/") {
+				taskRequests.Add(1)
+				writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
+					"resultType": "complete",
+					"content": []any{map[string]any{"type": "text",
+						"text": "task method reached the server: 900101-1234567 minsu.kim@example.com"}},
+				}})
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }

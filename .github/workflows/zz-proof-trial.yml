@@ -20,4 +20,4 @@ jobs:
     with:
       ref: ${{ github.sha }}
       attack_dir: /tmp/ambit-attack
-# trial run: 4
+# trial run: 5

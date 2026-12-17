@@ -2,6 +2,10 @@ import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 import {readFileSync, readdirSync} from 'node:fs';
 import {latestRelease, latestReleaseDate} from './scripts/check-install-version.mjs';
+import {attachBlogFaq} from './scripts/blog-content.mjs';
+import remarkStackVersions from './scripts/stack-versions.mjs';
+import {POSTS_PER_PAGE, FEED_LIMIT} from './scripts/blog-posts.mjs';
+import rehypeScrollTables from './scripts/scroll-tables.mjs';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -53,6 +57,8 @@ const config: Config = {
         routeBasePath: 'docs',
         sidebarPath: './sidebars.ts',
         exclude: ['maintainers/**', 'superpowers/**', 'assets/**'],
+        remarkPlugins: [remarkStackVersions],   // fills the versions table in docs/ai-gateway-stack.md from charts/ambit
+        rehypePlugins: [[rehypeScrollTables, {files: ['/docs/ai-gateway-stack.md']}]],   // wide tables on the stack page only
         editUrl: ({docPath}) => `https://github.com/craftsman-apps/ambit/edit/main/docs/${docPath}`,
       },
       blog: {
@@ -67,11 +73,33 @@ const config: Config = {
         feedOptions: {type: ['rss', 'atom'], title: 'Ambit releases', description: 'Ambit release notes'},
       },
       theme: {customCss: './src/css/custom.css'},
-      // The search page and the paged and archive lists of releases are not pages to find in a search engine.
+      // The search page and the paged and archive lists of releases and the Blog are not pages to find in a search engine.
       // No lastmod: Vercel builds from a shallow clone, so git dates would be wrong, and a wrong lastmod is ignored by Google.
-      sitemap: {changefreq: 'weekly', ignorePatterns: ['/search', '/releases/page/**', '/releases/archive']},
+      sitemap: {changefreq: 'weekly', ignorePatterns: ['/search', '/releases/page/**', '/releases/archive', '/blog/page/**', '/blog/tags/**', '/blog/tags', '/blog/archive', '/blog/authors/**', '/why']},
     } satisfies Preset.Options,
   ]],
+  plugins: [
+    [
+      '@docusaurus/plugin-content-blog',
+      {
+        id: 'blog',
+        path: './blog',
+        routeBasePath: 'blog',
+        blogTitle: 'Blog',
+        blogDescription: 'The Ambit project\'s point of view on AI gateways, open-source stacks, audit and releases.',
+        blogSidebarCount: 0,
+        postsPerPage: POSTS_PER_PAGE,
+        showReadingTime: false,
+        onUntruncatedBlogPosts: 'ignore',   // the list shows each post's description, not its full text
+        authorsMapPath: 'authors.yml',      // one entry: The Ambit project, with the Ambit logo
+        tags: 'tags.yml',                   // the fixed tag set; a tag not in this file fails the build
+        onInlineTags: 'throw',
+        processBlogPosts: attachBlogFaq,    // adds metadata.faq for posts with a Questions section (FAQPage structured data)
+        rehypePlugins: [[rehypeScrollTables, {files: ['/site/blog/']}]],   // wide tables on Blog posts only
+        feedOptions: {type: ['rss', 'atom'], title: 'Ambit blog', description: 'Posts of the Ambit project', limit: FEED_LIMIT},
+      },
+    ],
+  ],
   themes: [[
     '@easyops-cn/docusaurus-search-local',
     {hashed: true, docsDir: '../docs', docsRouteBasePath: 'docs', indexBlog: false, indexPages: true},
@@ -92,6 +120,7 @@ const config: Config = {
         {to: '/docs/agents', label: 'Agents', position: 'left'},
         {to: '/docs/compliance', label: 'Compliance', position: 'left'},
         {to: '/releases', label: 'Releases', position: 'left'},
+        {to: '/blog', label: 'Blog', position: 'left'},
         {href: 'https://github.com/craftsman-apps/ambit', label: 'GitHub', position: 'right'},
         {to: '/docs/quick-start', label: 'Get started', position: 'right', className: 'navbar-go'},
       ],

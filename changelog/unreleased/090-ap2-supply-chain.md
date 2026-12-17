@@ -1,0 +1,1 @@
+- Release files, the console image and both Helm charts carry SLSA Build level 3 provenance and Sigstore signatures; docs/compliance.md shows how to check them.

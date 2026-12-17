@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -27,11 +28,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dexidp/dex/api/v2"
+	"golang.org/x/crypto/bcrypt"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("usage: oauthtest idp|console|mint")
+		log.Fatal("usage: oauthtest idp|console|mint|saas|dexpasswd")
 	}
 	switch os.Args[1] {
 	case "idp":
@@ -40,9 +47,104 @@ func main() {
 		console()
 	case "mint":
 		mint()
+	case "saas":
+		saas()
+	case "dexpasswd":
+		dexpasswd()
 	default:
 		log.Fatal("unknown command")
 	}
+}
+
+// saas is the test-only SaaS app for the app connections of test/stepoauth.sh: it approves every authorization as "alice" and
+// issues a fixed access token and refresh token. Test only; never for a real install.
+func saas() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		to, err := url.Parse(q.Get("redirect_uri"))
+		if err != nil || to.Scheme == "" {
+			http.Error(w, "bad redirect_uri", 400)
+			return
+		}
+		out := to.Query()
+		out.Set("code", "alice")
+		out.Set("state", q.Get("state"))
+		to.RawQuery = out.Encode()
+		http.Redirect(w, r, to.String(), http.StatusFound)
+	})
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.PostForm.Get("grant_type") {
+		case "authorization_code":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "saas-access-alice", "refresh_token": "saas-refresh-alice", "token_type": "Bearer", "expires_in": 3600})
+		case "refresh_token":
+			if r.PostForm.Get("refresh_token") != "saas-refresh-alice" {
+				w.WriteHeader(400)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "saas-access-alice", "token_type": "Bearer", "expires_in": 3600})
+		default:
+			w.WriteHeader(400)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "unsupported_grant_type"})
+		}
+	})
+	mux.HandleFunc("POST /revoke", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	if err := http.ListenAndServe(":8080", mux); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// dexpasswd creates a Dex local password for EMAIL PASSWORD through Dex's gRPC API, as the console does (own test cluster,
+// test/stepoauth.sh and test/stepperson.sh): DEX_ADDR is a port-forward to Dex's gRPC API. DEX_TOKEN_FILE is a service
+// account token for the audience ambit-dex-api (0.9.0; with it, the token must be bound to the console pod); without it
+// (0.8.2, whose Dex gRPC API needs no token) the call sends no token. DEX_USER_ID overrides the user ID (another account
+// of the same address). Test only.
+func dexpasswd() {
+	if len(os.Args) < 4 {
+		log.Fatal("usage: oauthtest dexpasswd EMAIL PASSWORD")
+	}
+	email, password := os.Args[2], os.Args[3]
+	addr := os.Getenv("DEX_ADDR")
+	if addr == "" {
+		log.Fatal("dexpasswd needs DEX_ADDR")
+	}
+	var token string
+	if tokenFile := os.Getenv("DEX_TOKEN_FILE"); tokenFile != "" {
+		tok, err := os.ReadFile(tokenFile)
+		if err != nil {
+			log.Fatal("DEX_TOKEN_FILE: ", err)
+		}
+		token = strings.TrimSpace(string(tok))
+	}
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if token != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		log.Fatal(err)
+	}
+	userID := os.Getenv("DEX_USER_ID")
+	if userID == "" {
+		userID = "local-" + strings.Split(email, "@")[0]
+	}
+	client := api.NewDexClient(conn)
+	// Replace an existing entry (a new account for the same address: a new userID in Dex's local password database).
+	_, _ = client.DeletePassword(ctx, &api.DeletePasswordReq{Email: email})
+	if _, err := client.CreatePassword(ctx, &api.CreatePasswordReq{Password: &api.Password{
+		Email: email, Hash: hash, Username: strings.Split(email, "@")[0], UserId: userID}}); err != nil {
+		log.Fatal("CreatePassword: ", err)
+	}
+	fmt.Println("ok")
 }
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }

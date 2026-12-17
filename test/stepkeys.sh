@@ -82,6 +82,16 @@ grep -q 'no such path on the Ambit LLM gateway: /v1/v1/messages' "$W/llm" || fai
 [[ $(at /v1/chat/completions -H "x-api-key: ambit_wrongwrongwrongwrongwrongwrongwrongwrongwro") == 403 ]] || fail "1b a wrong key on a known path: $(cat "$W/llm")"
 [[ $(code -H "x-api-key: $K") == 200 ]] || fail "1b a model call must still work: $(cat "$W/llm")"
 pass "1b unknown LLM paths answer 404 with or without a key; known paths keep 401/403; a model call works"
+# #940: the 404 and the "no key" text are chosen in the response metadata by the host name that the Gateway looked the route up with
+# (destination.hostname), so the same host in capital letters, with its port or with a name before it gives the same answers as the plain name. If the
+# name were not set there, the answer would be the plain 403 or 404 of the gateway, without the body of Ambit.
+for hh in "LLM.localtest.me:$HOST_PORT" "Llm.LocalTest.Me" "LLM.LOCALTEST.ME:$HOST_PORT"; do
+  [[ $(command curl -s -o "$W/llm" -w '%{http_code}' -X POST "$LLMHOST/v1/v1/messages" -H "Host: $hh" -H 'Content-Type: application/json' -H "x-api-key: $K" -d "$body") == 404 ]] &&
+    grep -q 'no such path on the Ambit LLM gateway: /v1/v1/messages' "$W/llm" || fail "1b the unknown path on the host written as $hh: $(cat "$W/llm") (destination.hostname in the response metadata)"
+  [[ $(command curl -s -o "$W/llm" -w '%{http_code}' -X POST "$LLMHOST/v1/chat/completions" -H "Host: $hh" -H 'Content-Type: application/json' -d "$body") == 403 ]] &&
+    grep -q 'no Ambit key or token was sent' "$W/llm" || fail "1b no credential on the host written as $hh: $(cat "$W/llm") (destination.hostname in the response metadata)"
+done
+pass "1b the same host written in capital letters or with its port gets the same 404 and the same text for a missing key"
 
 # 1c · #139: Codex asks GET /v1/models?client_version=... and reads {"models": [...]}; it gets that. Any other request
 # keeps the OpenAI list, and the same identity gate applies to both.

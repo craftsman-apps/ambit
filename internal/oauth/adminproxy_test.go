@@ -1,11 +1,13 @@
 package oauth
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -102,6 +104,7 @@ func newFakeReview() *fakeReview {
 type hydraBehind struct {
 	got  *http.Request
 	body string
+	host string // its address
 }
 
 func (h *hydraBehind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +123,7 @@ func newProxy(t *testing.T, rv *fakeReview) (*hydraBehind, *httptest.Server) {
 	t.Helper()
 	hb := &hydraBehind{}
 	hs := httptest.NewServer(hb)
+	hb.host = strings.TrimPrefix(hs.URL, "http://")
 	t.Cleanup(hs.Close)
 	target, _ := url.Parse(hs.URL)
 	g := ServiceAccountGuard{Review: rv.review, Audience: AdminAudience, Subjects: []string{authSA, consoleSA}}
@@ -166,6 +170,36 @@ func TestAdminProxyRefusesWithoutTheRightToken(t *testing.T) {
 	// The health paths need the token too: no path is open.
 	if code, _ := call(t, ps.URL, "GET", "/health/ready", "", ""); code != 401 || hb.got != nil {
 		t.Errorf("health without a token: HTTP %d", code)
+	}
+}
+
+func TestAdminProxyClosesTheConnectionAfterARefusal(t *testing.T) {
+	rv := newFakeReview()
+	_, ps := newProxy(t, rv)
+	for name, auth := range map[string]string{"no token (401)": "", "unknown token (401)": "Bearer made-up"} {
+		req, _ := http.NewRequest("GET", ps.URL+"/admin/keys/hydra.jwt.access-token", nil)
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		resp, err := ps.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 401 || !resp.Close {
+			t.Errorf("%s: HTTP %d, connection closed: %v; want 401 and the connection closed", name, resp.StatusCode, resp.Close)
+		}
+	}
+	rv.err = errors.New("the API server is down")
+	req, _ := http.NewRequest("GET", ps.URL+"/admin/keys/hydra.jwt.access-token", nil)
+	req.Header.Set("Authorization", "Bearer auth-token")
+	resp, err := ps.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 503 || !resp.Close {
+		t.Errorf("cannot check: HTTP %d, closed %v; want 503 and the connection closed", resp.StatusCode, resp.Close)
 	}
 }
 
@@ -339,5 +373,270 @@ func TestGuardManyCallsAtOnce(t *testing.T) {
 		if c != 200 {
 			t.Fatalf("call %d: HTTP %d", i, c)
 		}
+	}
+}
+
+// guardCallFrom is guardCall from one source address.
+func guardCallFrom(h http.Handler, token, addr string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/admin/clients", nil)
+	r.RemoteAddr = addr + ":40000"
+	r.Header.Set("Authorization", "Bearer "+token)
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// #880: the API server answers "authenticated" but lists no audience: the guard refuses it, and keeps nothing.
+func TestGuardRefusesAnAuthenticatedReviewWithNoAudience(t *testing.T) {
+	calls := 0
+	review := func(_ context.Context, tr *authnv1.TokenReview) error {
+		calls++
+		tr.Status.Authenticated = true
+		tr.Status.User.Username = authSA
+		tr.Status.User.Extra = map[string]authnv1.ExtraValue{podNameExtra: {"ambit-auth-1"}}
+		return nil // no tr.Status.Audiences
+	}
+	reached := false
+	h := ServiceAccountGuard{Review: review, Audience: AdminAudience, Subjects: []string{authSA}}.Wrap(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	for i := 0; i < 2; i++ {
+		if c := guardCall(h, "any-token"); c != 401 || reached {
+			t.Fatalf("call %d: HTTP %d, handler reached: %v", i, c, reached)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("%d reviews for 2 calls: a refusal must not be kept", calls)
+	}
+}
+
+// rawRequest sends the bytes as they are (the Go client cannot write an absolute-form URI to a server, a second Authorization
+// header or a CONNECT with a path) and returns the status line.
+func rawRequest(t *testing.T, base, request string) string {
+	t.Helper()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(conn, request); err != nil {
+		t.Fatal(err)
+	}
+	line, _ := bufio.NewReader(conn).ReadString('\n')
+	return strings.TrimSpace(line)
+}
+
+// #880: only the first Authorization header counts, and none of them reaches Hydra.
+func TestAdminProxyWithSeveralAuthorizationHeaders(t *testing.T) {
+	hb, ps := newProxy(t, newFakeReview())
+	two := func(first, second string) string {
+		return "GET /admin/clients HTTP/1.1\r\nHost: x\r\nAuthorization: " + first + "\r\nAuthorization: " + second + "\r\nConnection: close\r\n\r\n"
+	}
+	if st := rawRequest(t, ps.URL, two("Bearer made-up", "Bearer auth-token")); !strings.Contains(st, " 401 ") || hb.got != nil {
+		t.Fatalf("a valid token as the second header: %q, Hydra reached: %v", st, hb.got != nil)
+	}
+	if st := rawRequest(t, ps.URL, two("Bearer auth-token", "Bearer made-up")); !strings.Contains(st, " 200 ") {
+		t.Fatalf("a valid first header: %q", st)
+	}
+	if v := hb.got.Header.Values("Authorization"); len(v) != 0 {
+		t.Fatalf("Hydra got Authorization headers: %d", len(v))
+	}
+}
+
+// #880: whatever the request line, the Host header and the headers say, the request goes only to the fixed target, and the token not.
+func TestAdminProxyGoesOnlyToTheFixedTarget(t *testing.T) {
+	other := 0
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { other++ }))
+	defer elsewhere.Close()
+	otherHost := strings.TrimPrefix(elsewhere.URL, "http://")
+	for name, c := range map[string]struct{ req, path string }{
+		"absolute-form URI": {"GET http://" + otherHost + "/admin/clients HTTP/1.1\r\nHost: " + otherHost + "\r\nAuthorization: Bearer auth-token\r\nConnection: close\r\n\r\n", "/admin/clients"},
+		"another Host":      {"GET /admin/clients HTTP/1.1\r\nHost: " + otherHost + "\r\nAuthorization: Bearer auth-token\r\nConnection: close\r\n\r\n", "/admin/clients"},
+		"X-Forwarded-Host":  {"GET /admin/clients HTTP/1.1\r\nHost: x\r\nX-Forwarded-Host: " + otherHost + "\r\nAuthorization: Bearer auth-token\r\nConnection: close\r\n\r\n", "/admin/clients"},
+		"hop-by-hop: Connection names Authorization": {"GET /admin/clients HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer auth-token\r\nConnection: Authorization, X-Hop\r\nX-Hop: 1\r\n\r\n", "/admin/clients"},
+		"CONNECT": {"CONNECT " + otherHost + " HTTP/1.1\r\nHost: " + otherHost + "\r\nAuthorization: Bearer auth-token\r\nConnection: close\r\n\r\n", ""},
+	} {
+		hb, ps := newProxy(t, newFakeReview())
+		st := rawRequest(t, ps.URL, c.req)
+		if other != 0 {
+			t.Fatalf("%s: a request reached another server (%q)", name, st)
+		}
+		if hb.got == nil {
+			if name != "CONNECT" { // Go's server may answer a CONNECT itself: also fine
+				t.Errorf("%s: the request did not reach Hydra: %q", name, st)
+			}
+			continue
+		}
+		if hb.got.Host != hb.host {
+			t.Errorf("%s: Hydra saw the Host %q, want its own address %q", name, hb.got.Host, hb.host)
+		}
+		if hb.got.Header.Get("Authorization") != "" || hb.got.Header.Get("X-Hop") != "" || hb.got.Header.Get("X-Forwarded-Host") != "" {
+			t.Errorf("%s: a header reached Hydra: %v", name, hb.got.Header)
+		}
+		if hb.got.URL.Host != "" && hb.got.URL.Host != hb.got.Host {
+			t.Errorf("%s: Hydra's request names the host %q", name, hb.got.URL.Host)
+		}
+		if c.path != "" && hb.got.URL.Path != c.path {
+			t.Errorf("%s: Hydra got the path %q", name, hb.got.URL.Path)
+		}
+	}
+}
+
+// #880: 50 calls with one new token at the same moment make one TokenReview.
+func TestGuardOneReviewForManyCallsWithOneNewToken(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	release := make(chan struct{})
+	review := func(_ context.Context, tr *authnv1.TokenReview) error {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		<-release // the API server is slow: every call arrives while the first review runs
+		tr.Status.Authenticated = true
+		tr.Status.User.Username = authSA
+		tr.Status.Audiences = []string{AdminAudience}
+		tr.Status.User.Extra = map[string]authnv1.ExtraValue{podNameExtra: {"ambit-auth-1"}}
+		return nil
+	}
+	h := ServiceAccountGuard{Review: review, Audience: AdminAudience, Subjects: []string{authSA}}.Wrap(okHandler())
+	var wg sync.WaitGroup
+	codes := make([]int, 50)
+	for i := range codes {
+		wg.Add(1)
+		go func() { defer wg.Done(); codes[i] = guardCall(h, "new-token") }()
+	}
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	for i, c := range codes {
+		if c != 200 {
+			t.Fatalf("call %d: HTTP %d", i, c)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("50 calls with one new token made %d TokenReviews, want 1", calls)
+	}
+}
+
+// #880: a slow review of one token does not hold up a token that is kept, and one source address that sends many new tokens does not
+// hold up the new token of another.
+func TestGuardSlowReviewsDoNotBlockOtherCallers(t *testing.T) {
+	rv := newFakeReview()
+	slow := make(chan struct{})
+	review := func(ctx context.Context, tr *authnv1.TokenReview) error {
+		if tr.Spec.Token == "slow-token" {
+			<-slow
+			return nil
+		}
+		return rv.review(ctx, tr)
+	}
+	h := ServiceAccountGuard{Review: review, Audience: AdminAudience, Subjects: []string{authSA, consoleSA}}.Wrap(okHandler())
+	if c := guardCallFrom(h, "auth-token", "10.0.0.1").Code; c != 200 { // kept now
+		t.Fatalf("first call: HTTP %d", c)
+	}
+	go guardCallFrom(h, "slow-token", "10.0.0.9") // a review that does not end
+	time.Sleep(100 * time.Millisecond)
+	done := make(chan int, 2)
+	go func() { done <- guardCallFrom(h, "auth-token", "10.0.0.1").Code }()
+	go func() { done <- guardCallFrom(h, "console-token", "10.0.0.2").Code }() // a new token, from another address
+	for i := 0; i < 2; i++ {
+		select {
+		case c := <-done:
+			if c != 200 {
+				t.Fatalf("HTTP %d while another review is slow", c)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("a call waited for a slow review of another token")
+		}
+	}
+	close(slow)
+}
+
+// #880: the reviews of new tokens are limited for each source address; the limit answers 429 at once, and the refused calls cost
+// no review. Another address is not affected.
+func TestGuardLimitsReviewsOfNewTokensByAddress(t *testing.T) {
+	rv := newFakeReview()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	h := ServiceAccountGuard{Review: rv.review, Audience: AdminAudience, Subjects: []string{authSA, consoleSA}, Now: func() time.Time { return now }}.Wrap(okHandler())
+	busy := 0
+	for i := 0; i < 40; i++ {
+		w := guardCallFrom(h, fmt.Sprintf("made-up-%d", i), "10.0.0.66")
+		switch w.Code {
+		case 401:
+		case 429:
+			busy++
+			if w.Header().Get("Retry-After") == "" {
+				t.Fatal("429 without Retry-After")
+			}
+		default:
+			t.Fatalf("HTTP %d", w.Code)
+		}
+	}
+	if rv.calls != guardReviewBurst || busy != 40-guardReviewBurst {
+		t.Fatalf("40 new tokens from one address: %d reviews (want %d), %d refused as busy (want %d)", rv.calls, guardReviewBurst, busy, 40-guardReviewBurst)
+	}
+	if c := guardCallFrom(h, "auth-token", "10.0.0.7").Code; c != 200 {
+		t.Fatalf("a valid new token from another address: HTTP %d", c)
+	}
+	// the budget comes back with time
+	now = now.Add(2 * time.Second)
+	if c := guardCallFrom(h, "console-token", "10.0.0.66").Code; c != 200 {
+		t.Fatalf("a valid token from the busy address after 2 seconds: HTTP %d", c)
+	}
+}
+
+// A caller that leaves while a review runs does not fail the others that wait for the same review.
+func TestGuardReviewSurvivesTheFirstCallerLeaving(t *testing.T) {
+	release := make(chan struct{})
+	review := func(ctx context.Context, tr *authnv1.TokenReview) error {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		tr.Status.Authenticated = true
+		tr.Status.User.Username = authSA
+		tr.Status.Audiences = []string{AdminAudience}
+		tr.Status.User.Extra = map[string]authnv1.ExtraValue{podNameExtra: {"ambit-auth-1"}}
+		return nil
+	}
+	h := ServiceAccountGuard{Review: review, Audience: AdminAudience, Subjects: []string{authSA}}.Wrap(okHandler())
+	ctx, leave := context.WithCancel(context.Background())
+	go func() {
+		r := httptest.NewRequest("GET", "/x", nil).WithContext(ctx)
+		r.Header.Set("Authorization", "Bearer shared-token")
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	got := make(chan int, 1)
+	go func() { got <- guardCall(h, "shared-token") }()
+	time.Sleep(100 * time.Millisecond)
+	leave()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	if c := <-got; c != 200 {
+		t.Fatalf("HTTP %d for a call that waited for the review of a caller who left", c)
+	}
+}
+
+// The console's internal API has three routes behind one guard: a token kept by a call to one route is kept for the others, and the review
+// limit of an address is one limit, not one for each route.
+func TestGuardMiddlewareSharesItsStateBetweenHandlers(t *testing.T) {
+	rv := newFakeReview()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	mw := ServiceAccountGuard{Review: rv.review, Audience: AdminAudience, Subjects: []string{authSA}, Now: func() time.Time { return now }}.Middleware()
+	h1, h2 := mw(okHandler()), mw(okHandler())
+	if guardCall(h1, "auth-token") != 200 || guardCall(h2, "auth-token") != 200 || rv.calls != 1 {
+		t.Fatalf("one token on two handlers: %d reviews, want 1", rv.calls)
+	}
+	for i := 0; i < guardReviewBurst; i++ { // half of the burst on each handler, from one address
+		h := h1
+		if i%2 == 1 {
+			h = h2
+		}
+		guardCallFrom(h, fmt.Sprintf("made-up-%d", i), "10.0.0.66")
+	}
+	if w := guardCallFrom(h2, "made-up-x", "10.0.0.66"); w.Code != 429 {
+		t.Fatalf("the burst of one address is used up on two handlers together: HTTP %d, want 429", w.Code)
 	}
 }

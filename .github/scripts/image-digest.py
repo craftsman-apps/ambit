@@ -105,9 +105,10 @@ def _fetch(registry, repo, path, accept=ACCEPT):
 
     def request(target, token=None):
         headers = {"Accept": accept, "User-Agent": "ambit-scan/1"}
-        if token:
-            headers["Authorization"] = "Bearer " + token
         req = urllib.request.Request(target, headers=headers)
+        if token:
+            # Unredirected: a blob GET is redirected to a pre-signed storage URL, which must not get the token.
+            req.add_unredirected_header("Authorization", "Bearer " + token)
         try:
             return urllib.request.urlopen(req, timeout=60)
         except urllib.error.HTTPError as err:

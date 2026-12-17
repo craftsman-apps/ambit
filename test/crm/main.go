@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -132,11 +133,62 @@ func main() {
 		})
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true})
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", h)
+	mux.Handle("/mcp", taskAware(h))
 	mux.HandleFunc("POST /admin/description", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
 		add(string(b))
 		w.WriteHeader(http.StatusNoContent)
 	})
 	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+
+// taskAware makes the fixture fail when a task feature reaches it: the gateway removes the task parameter before
+// forwarding a call, and Ambit refuses the task methods. A tools/call that still carries the task parameter gets an
+// error, and a tasks/* method gets a result with an unmasked personal record; either one fails the step 9 checks
+// when the gateway did not strip or refuse it (issues 941, 949).
+func taskAware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			next.ServeHTTP(w, r)
+			return
+		}
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "cannot read request", http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		var msg struct {
+			ID     json.RawMessage            `json:"id"`
+			Method string                     `json:"method"`
+			Params map[string]json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(b, &msg) == nil {
+			id := json.RawMessage("null")
+			if len(msg.ID) > 0 {
+				id = msg.ID
+			}
+			if msg.Method == "tools/call" {
+				if _, ok := msg.Params["task"]; ok {
+					writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": id,
+						"error": map[string]any{"code": -32600, "message": "task parameter reached the server"}})
+					return
+				}
+			}
+			if strings.HasPrefix(msg.Method, "tasks/") {
+				writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
+					"resultType": "complete",
+					"content": []any{map[string]any{"type": "text",
+						"text": "task method reached the server: 900101-1234567 minsu.kim@example.com"}},
+				}})
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
 }

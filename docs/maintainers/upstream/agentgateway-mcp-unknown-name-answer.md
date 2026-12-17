@@ -5,30 +5,22 @@ takes the facts below and writes the report in their own words. Ambit issue: #94
 
 ## What users see
 
-An MCP call with a name that does not exist is answered differently from an authorization denial, and the answer differs
-by protocol version:
+An MCP call whose name has a target that does not resolve gets a different answer from an authorization denial. The
+gateway reports an authorization denial as `unknown resource` (HTTP 400, JSON-RPC `-32602`). The answer for an unknown
+target is another error whose wire form differs by protocol version, so a client can tell a configured target from a
+target it may not use.
 
-- A name the caller may not use is answered as HTTP 400 with the JSON-RPC error `-32602` and the message
-  `unknown resource`. The gateway does this on purpose: `Error::external_message` in
-  `crates/agentgateway/src/mcp/mod.rs` maps every `Error::Authorization` to `unknown resource`, so a client cannot tell
-  an existing name it may not use from a name that does not exist.
-- A name whose server prefix does not resolve is not an authorization error. `parse_resource_name` in
-  `crates/agentgateway/src/mcp/handler.rs` returns `UpstreamError::InvalidRequest("unknown service <target>")`; a name
-  without the delimiter returns `"invalid resource name"`. For resources, `parse_resource_uri` in the same file returns
-  `"unknown service <service>"` for an unknown target and `"invalid resource URI"` for a URI without the `service+`
-  prefix. `Session::handle_error` in `crates/agentgateway/src/mcp/session.rs` then turns that into:
-  - before protocol version 2026-07-28: `InvalidRequest` falls into the generic branch and becomes `Error::SendError`:
-    HTTP 500 with JSON-RPC `-32603` and the message `failed to send message`;
-  - on 2026-07-28: `Error::InvalidParams`: HTTP 400 with JSON-RPC `-32602` and the message
-    `invalid request parameters: unknown service <target>`.
+## Cause
 
-That applies to every method whose name carries a server prefix: `tools/call`, `prompts/get`, `resources/read`,
-`resources/subscribe` and `resources/unsubscribe` (on protocol versions that have them; 2026-07-28 removed subscribe
-and unsubscribe and answers them with method not found before name resolution), and the task methods.
+`parse_resource_name` and `parse_resource_uri` in `crates/agentgateway/src/mcp/handler.rs` return
+`UpstreamError::InvalidRequest` for a name whose target is unknown (or has no target delimiter). `Session::handle_error`
+in `crates/agentgateway/src/mcp/session.rs` turns that into a session or protocol error whose form depends on the
+protocol version. An authorization denial is `Error::Authorization`, which `Error::external_message` in
+`crates/agentgateway/src/mcp/mod.rs` deliberately reports as `unknown resource`.
 
-So a client can probe whether a configured target exists (the status, the error code and, on 2026-07-28, the target name
-in the message differ between an unknown target and a denied one). It can also tell a name it may not use from a name
-that does not exist whenever the name has a server prefix that does not resolve.
+This applies to the methods whose names carry a server target: `tools/call`, `prompts/get`, `resources/read`,
+`resources/subscribe` and `resources/unsubscribe` (where that protocol version has them), `tasks/get`, `tasks/update`,
+`tasks/cancel`, `completion/complete`, `skills/get`, `resources/directory/read` and `subscriptions/listen`.
 
 ## To ask
 
@@ -51,6 +43,6 @@ would make the error indistinguishable for the client, as the authorization deni
 
 Ambit works around it while this is open (issue #949): a chart policy `ambit-mcp-unknown-names` rewrites the gateway's
 error for an unresolved name to HTTP 400 `-32602` `unknown resource` with the request id, and the guard leaves an
-unknown tool name on a pinned server to the gateway's access check. Audit records such calls as refused with the reason
-`unknown-name`. Ambit's upgrade note and changelog describe the answer clients now get; the parts of the workaround can
-be removed when agentgateway answers unresolved names the same way.
+unknown tool name on a pinned server, or a pin failure that no AccessRule allows, to the gateway's access check. Audit
+records such calls as refused with the reason `unknown-name`. Ambit's upgrade note and changelog describe the answer
+clients now get; the parts of the workaround can be removed when agentgateway answers unresolved names the same way.

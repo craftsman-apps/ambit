@@ -58,6 +58,10 @@ Ambit answers the 10 questions like this. Each answer has its condition, and eac
 
 An open MCP session stops working when a `Server` is created or deleted: the next request of a session that started before gets HTTP 404 `session not found`. The client starts a new session, as the MCP specification says.
 
+An MCP call to a server name that does not exist (`tools/call`, `prompts/get`, `resources/read`, and on protocol versions that have them `resources/subscribe` and `resources/unsubscribe`), and a `tools/call` to a tool name that does not exist on a server whose tool definitions are pinned (the guard is on and at least one tool definition was approved or listed), get the same answer as a call to a tool the person may not use: HTTP 400 with the JSON-RPC error `-32602` "unknown resource" and the request id. Other setups (the guard off, an unpinned server, or a server with no tool definitions read) keep the gateway's or server's own answer for an unknown tool. Audit records these refusals with the reason `unknown-name`; see [Upgrading](upgrading.md#to-the-release-with-one-answer-for-mcp-names-that-cannot-be-used-090).
+
+Ambit does not support MCP tasks yet: a `tools/call` that carries the `task` parameter runs normally without a task, and the task methods `tasks/get`, `tasks/result`, `tasks/cancel` and `tasks/list` (and `tasks/update`) are refused in every access mode.
+
 ## Where Ambit does not fit
 
 - You need a hosted service. Ambit runs only in your Kubernetes cluster.

@@ -152,6 +152,16 @@ func mcpClauses(expr, scope string) (string, bool) {
 	return "", false
 }
 
+// unknownNameError matches agentgateway v1.8.1's name-resolution errors only: the exact message prefix (the
+// MCP error wrapping UpstreamError::InvalidRequest from parse_resource_name, through Error::SendError on older
+// protocol versions and Error::InvalidParams on 2026-07-28). Anchored at the start of the message because other
+// errors echo caller text (an unsupported MCP protocol version, for example), and must neither be rewritten nor
+// audited as unknown-name.
+const unknownNameError = `(proxy.error.message == "mcp: failed to send message: invalid request: invalid resource name" || ` +
+	`proxy.error.message.startsWith("mcp: failed to send message: invalid request: unknown service ") || ` +
+	`proxy.error.message == "mcp: invalid request parameters: invalid resource name" || ` +
+	`proxy.error.message.startsWith("mcp: invalid request parameters: unknown service "))`
+
 type refusalTerm struct{ cond, code string }
 
 // RefusalExpr is the expression of ambit.refusal, or "" when this Gateway has no host to speak for. left names what was left
@@ -212,7 +222,7 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 	// for a name that does not resolve is rewritten by the chart's response transformation to the denied-tool answer.
 	add(mcp+" && mcp != null && has(mcp.tool) && mcpGuardrails != null && has(mcpGuardrails.unknownTool)", "unknown-name")
 	add(mcp+" && metadata != null && has(metadata.ambit_unknown_id) && proxy != null && has(proxy.error) && proxy.error != null && "+
-		`(proxy.error.message.contains("unknown service") || proxy.error.message.contains("invalid resource name"))`, "unknown-name")
+		unknownNameError, "unknown-name")
 	add(mcp+" && mcp != null && has(mcp.tool) && !("+in.MCPScope+")", "agent-scope")
 	add(mcp+" && mcp != null && has(mcp.tool) && !("+identity.ConsoleTestMCPScope+")", "console-test")
 	if in.Enforce {

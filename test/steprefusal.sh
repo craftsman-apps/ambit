@@ -169,16 +169,21 @@ pass "9 a key used from outside its source ranges: 403, recorded as source-range
 
 # 10 · unknown MCP names (#949): an unknown server (the chart's response transformation) and an unknown tool of an
 #      allowed server (the guard defers it to the access check) are refused with the denied-tool answer and recorded
-#      as unknown-name, in the Audit API and counted as refused.
+#      as unknown-name, in the Audit API with their server and tool fields and counted as refused. A denied tool on a
+#      configured server stays no-rule and names its server and tool.
 tools "$A"
 r=$(call nosuchserver_x '{}'); [[ "$r" == "error unknown resource" ]] || fail "10 an unknown server is not answered 'error unknown resource': $r"
+r=$(call time_convert_time '{"source_timezone":"UTC","time":"12:00","target_timezone":"UTC"}')
+[[ "$r" == "error unknown resource" ]] || fail "10 a denied tool is not answered 'error unknown resource': $r"
 tools "$M"
 r=$(call time_nosuch '{}'); [[ "$r" == "error unknown resource" ]] || fail "10 an unknown tool of an allowed server is not answered 'error unknown resource': $r"
 as_admin
-wait_for 120 'has_call "refusal=unknown-name&email=user01@example.com&outcome=refused" "c.get(\"status\")==\"400\""' ||
-  fail "10 no unknown-name refused record of the unknown server (HTTP 400): $(head -c 1000 "$W/api")"
-wait_for 120 'has_call "refusal=unknown-name&email=user09@example.com&outcome=refused" "c.get(\"status\")==\"400\""' ||
-  fail "10 no unknown-name refused record of the unknown tool: $(head -c 1000 "$W/api")"
-pass "10 an unknown server and an unknown tool of an allowed server: refused as 'unknown resource', recorded as unknown-name"
+wait_for 120 'has_call "refusal=unknown-name&email=user01@example.com&outcome=refused" "c.get(\"status\")==\"400\" and not c.get(\"server\") and not c.get(\"tool\")"' ||
+  fail "10 no unknown-name refused record of the unknown server (HTTP 400, empty server and tool): $(head -c 1000 "$W/api")"
+wait_for 120 'has_call "refusal=unknown-name&email=user09@example.com&outcome=refused" "c.get(\"status\")==\"400\" and c.get(\"server\")==\"time\" and c.get(\"tool\")==\"nosuch\""' ||
+  fail "10 no unknown-name refused record of the unknown tool (server time, tool nosuch): $(head -c 1000 "$W/api")"
+wait_for 120 'has_call "refusal=no-rule&email=user01@example.com&outcome=refused" "c.get(\"status\")==\"400\" and c.get(\"server\")==\"time\" and c.get(\"tool\")==\"convert_time\""' ||
+  fail "10 no no-rule refused record of the denied tool (server time, tool convert_time): $(head -c 1000 "$W/api")"
+pass "10 an unknown server and an unknown tool of an allowed server: refused as 'unknown resource', recorded as unknown-name with empty server/tool and time/nosuch; the denied tool stays no-rule with time/convert_time"
 
 done_step refusal

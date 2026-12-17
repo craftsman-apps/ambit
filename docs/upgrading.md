@@ -118,11 +118,14 @@ runs the call normally (it is masked and answers synchronously; no task is creat
 
 ## To the release with one answer for MCP names that cannot be used (0.9.0)
 
-No Helm value changes. MCP: one answer for names that cannot be used. A `tools/call` to a server or tool that does not
-exist, and a `prompts/get` or `resources/read` to a server that does not exist, now get the same answer as a call to a
-tool the person may not use: HTTP 400 with the JSON-RPC error `-32602` "unknown resource". Before, such a call got HTTP
-500 with `-32603`, or a tool result with `isError: true`. A client or script that checked for those answers should check
-for `-32602` instead. Audit shows these calls as refused, with the new reason `unknown-name`.
+No Helm value changes. An MCP call to a server name that does not exist (`tools/call`, `prompts/get`,
+`resources/read`, and on protocol versions that have them `resources/subscribe` and `resources/unsubscribe`), and a
+`tools/call` to a tool name that does not exist on a server whose tool definitions are pinned (the guard is on and at
+least one tool definition was approved or listed), now get the same answer as a call to a tool the person may not use:
+HTTP 400 with the JSON-RPC error `-32602` "unknown resource" and the request id. Other setups (the guard off, an
+unpinned server, or a server with no tool definitions read) keep the gateway's or server's own answer for an unknown
+tool. A client or script that checked for other answers to these calls should check for `-32602` instead. Audit shows
+these calls as refused, with the new reason `unknown-name`.
 
 ## To the release where Sessions keeps the token subject and issuer (0.9.0)
 

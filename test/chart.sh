@@ -93,12 +93,12 @@ check 'p=one("AgentgatewayPolicy","ambit-mcp-unknown-names")["spec"]
 assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-mcp"}], p
 c=p["traffic"]["transformation"]["conditional"]
 assert len(c)==1, c
-hit="has(metadata.ambit_unknown_id) && proxy.error != null && (proxy.error.message.contains(\"unknown service\") || proxy.error.message.contains(\"invalid resource name\"))"
-assert c[0]["condition"]=="mcp.methodName in [\"tools/call\", \"prompts/get\", \"resources/read\", \"resources/subscribe\", \"resources/unsubscribe\"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource)", c
+hit="has(metadata.ambit_unknown_id) && proxy.error != null && (proxy.error.message == \"mcp: failed to send message: invalid request: invalid resource name\" || proxy.error.message.startsWith(\"mcp: failed to send message: invalid request: unknown service \") || proxy.error.message == \"mcp: invalid request parameters: invalid resource name\" || proxy.error.message.startsWith(\"mcp: invalid request parameters: unknown service \"))"
+assert c[0]["condition"]=="mcp.methodName in [\"tools/call\", \"prompts/get\", \"resources/read\", \"resources/subscribe\", \"resources/unsubscribe\", \"tasks/get\", \"tasks/update\", \"tasks/cancel\", \"completion/complete\", \"skills/get\", \"resources/directory/read\", \"subscriptions/listen\"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource) && !has(mcp.task)", c
 assert c[0]["policy"]["request"]["metadata"]=={"ambit_unknown_id":"json(request.body).id"}, c
 r=c[0]["policy"]["response"]
 assert r["set"]==[{"name":":status","value":hit+" ? uint(400) : null"}], r
-assert r["body"]==hit+" ? {\"jsonrpc\": \"2.0\", \"id\": metadata.ambit_unknown_id, \"error\": {\"code\": -32602, \"message\": \"unknown resource\"}} : null", r' "MCP unknown names: the response policy rewrites an unresolved name to HTTP 400 -32602 unknown resource with the request id, for every name-resolving method"
+assert r["body"]==hit+" ? {\"jsonrpc\": \"2.0\", \"id\": (type(metadata.ambit_unknown_id) == double ? int(metadata.ambit_unknown_id) : metadata.ambit_unknown_id), \"error\": {\"code\": -32602, \"message\": \"unknown resource\"}} : null", r' "MCP unknown names: the response policy rewrites an unresolved name to HTTP 400 -32602 unknown resource with the request id, for every name-resolving method"
 mcp_off=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set mcp.enabled=false)
 ! grep -q 'name: ambit-mcp-unknown-names' <<<"$mcp_off" || { echo "FAIL chart: mcp.enabled=false renders ambit-mcp-unknown-names"; exit 1; }
 check 's=one("Service","ambit-router")["spec"]["ports"][0]

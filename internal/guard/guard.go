@@ -97,15 +97,50 @@ func deny(reason string) *extmcp.McpRequestResult {
 // any other guard check (issue 941). PERMISSION_DENIED makes the gateway record it like every other guard refusal.
 const taskRefusal = "MCP tasks are not supported by this gateway yet; call the tool without the task parameter."
 
-// deferUnknownTool passes an unknown tool name to the gateway's access check with an empty name and no
-// arguments, and sets the metadata the access policy checks (issue 949). It has no call ID: the call is refused.
+// deferUnknownTool passes a tool name the guard will not pass to the server (an unknown name or a pin failure
+// that no AccessRule allows anyway) to the gateway's access check with an empty name and no arguments, and sets
+// the metadata the access policy checks (issues 949, 1088). It has no call ID: the call is refused.
 func (g *Guard) deferUnknownTool(server, tool string) *extmcp.McpRequestResult {
-	slog.Warn("guard: unknown tool deferred to the access check", "server", server, "tool", tool)
+	slog.Warn("guard: tool name deferred to the access check", "server", server, "tool", tool)
 	md, _ := structpb.NewStruct(map[string]any{"unknownTool": "1"})
 	return &extmcp.McpRequestResult{
 		Result:   &extmcp.McpRequestResult_Mutated{Mutated: []byte(`{"name":"","arguments":{}}`)},
 		Metadata: md,
 	}
+}
+
+// grantAllowsTool reports whether one grant allows this caller to use the tool: the same applicability check
+// CheckArguments uses (groups, users or allSignedIn, and the tool list; nil tools is the whole server).
+func grantAllowsTool(g Grant, groups []string, email, tool string) bool {
+	who := (g.AllSignedIn && !identity.IsService(email)) ||
+		slices.ContainsFunc(g.Groups, func(x string) bool { return slices.Contains(groups, x) }) ||
+		(email != "" && slices.Contains(g.Users, email))
+	return who && (g.Tools == nil || slices.Contains(g.Tools, tool))
+}
+
+// noRuleGrantsTool reports whether no AccessRule grants the tool to the caller (issue 1088). The guard then leaves
+// a pin refusal (changed, unapproved, once-approved or empty pins) to the gateway's access check, as for an unknown
+// name. It fails closed (false: the pin refusal stays) when the rules cannot be read or the caller's groups or email
+// metadata is missing, so the guard never defers when it cannot tell.
+func (g *Guard) noRuleGrantsTool(ctx context.Context, req *extmcp.McpRequest, server, tool string) bool {
+	if g.Rules == nil {
+		return false
+	}
+	grants, err := g.Rules.Grants(ctx, server)
+	if err != nil {
+		return false
+	}
+	groups, groupsOK := metadataStrings(req.MetadataContext, "groups")
+	email, emailOK := metadataEmail(req.MetadataContext)
+	if !groupsOK || !emailOK {
+		return false
+	}
+	for _, gr := range grants {
+		if grantAllowsTool(gr, groups, email, tool) {
+			return false
+		}
+	}
+	return true
 }
 
 // split returns the server and its own tool name for a (possibly prefixed) client-visible name.
@@ -159,6 +194,12 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 			return g.deferUnknownTool(server, tool), nil
 		}
 		if fp, ok := approved[tool]; !ok || current[tool] != fp {
+			// A changed, unapproved, once-approved or empty-pins tool that no AccessRule grants to this caller is
+			// refused by the gateway's access check instead of the pin text (issue 1088), so it gets the same answer
+			// as a tool the caller may not use and the pin text does not tell an unauthorized caller that it exists.
+			if g.noRuleGrantsTool(ctx, req, server, tool) {
+				return g.deferUnknownTool(server, tool), nil
+			}
 			slog.Warn("guard: refused unapproved tool", "server", server, "tool", tool)
 			if len(approved) == 0 {
 				return deny(fmt.Sprintf("%s has no approved tool definitions (none read yet, the last read listed none, or the Server could not be read), so tool %s is refused", server, tool)), nil

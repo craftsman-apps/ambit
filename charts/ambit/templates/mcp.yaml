@@ -40,11 +40,15 @@ spec:
 # own error (HTTP 500 JSON-RPC -32603 on older protocol versions, HTTP 400 -32602 "invalid request parameters: ..." on
 # 2026-07-28), which differs from the answer to a name the caller may not use (HTTP 400 JSON-RPC -32602 "unknown
 # resource"). Issue 949: give both the same answer. The request part remembers the request id; the response part changes
-# the error to the access check's answer when the gateway reports "unknown service" or "invalid resource name".
+# the error to the access check's answer when the gateway reports a name-resolution error (parse_resource_name):
+# "mcp: failed to send message: invalid request: unknown service <target>" or "...: invalid resource name" on older
+# protocol versions, and "mcp: invalid request parameters: unknown service <target>" or "...: invalid resource name"
+# on 2026-07-28. The match is anchored at the start of the message: other errors echo caller text (an unsupported
+# MCP protocol version, for example) and must pass through unchanged.
 # The condition matches only a request whose name did not resolve (the parsed target is absent); a resolved call
 # keeps its own answer. The status and body evaluate to null when the error is another one, so nothing changes then.
 # ":status" takes an unsigned number (uint), not a string: a string value is ignored and the status stays 500.
-{{- $unknownHit := `has(metadata.ambit_unknown_id) && proxy.error != null && (proxy.error.message.contains("unknown service") || proxy.error.message.contains("invalid resource name"))` }}
+{{- $unknownHit := `has(metadata.ambit_unknown_id) && proxy.error != null && (proxy.error.message == "mcp: failed to send message: invalid request: invalid resource name" || proxy.error.message.startsWith("mcp: failed to send message: invalid request: unknown service ") || proxy.error.message == "mcp: invalid request parameters: invalid resource name" || proxy.error.message.startsWith("mcp: invalid request parameters: unknown service "))` }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -58,7 +62,7 @@ spec:
   traffic:
     transformation:
       conditional:
-        - condition: {{ `mcp.methodName in ["tools/call", "prompts/get", "resources/read", "resources/subscribe", "resources/unsubscribe"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource)` | quote }}
+        - condition: {{ `mcp.methodName in ["tools/call", "prompts/get", "resources/read", "resources/subscribe", "resources/unsubscribe", "tasks/get", "tasks/update", "tasks/cancel", "completion/complete", "skills/get", "resources/directory/read", "subscriptions/listen"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource) && !has(mcp.task)` | quote }}
           policy:
             request:
               metadata:
@@ -67,7 +71,9 @@ spec:
               set:
                 - name: ":status"
                   value: {{ printf `%s ? uint(400) : null` $unknownHit | quote }}
-              body: {{ printf `%s ? {"jsonrpc": "2.0", "id": metadata.ambit_unknown_id, "error": {"code": -32602, "message": "unknown resource"}} : null` $unknownHit | quote }}
+              # A whole number id sent as a JSON float (1.0, 1e2, -0) is accepted by the gateway as that integer and
+              # answered as an integer; int() writes the same integer here. Strings and integers stay as they are.
+              body: {{ printf `%s ? {"jsonrpc": "2.0", "id": (type(metadata.ambit_unknown_id) == double ? int(metadata.ambit_unknown_id) : metadata.ambit_unknown_id), "error": {"code": -32602, "message": "unknown resource"}} : null` $unknownHit | quote }}
 {{- end }}
 {{- if .Values.mcp.enabled }}
 ---

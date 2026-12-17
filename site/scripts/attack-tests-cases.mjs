@@ -51,13 +51,14 @@ export function checkAttackTestsPage() {
     }
   }
   // All 77 list items, their titles/ids, and every out-of-scope reason are on the page.
+  const mdCell = (s) => s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   for (const [name, l] of Object.entries(lists)) {
     for (const it of l.items) {
       if (!page.includes(`\`${it.id}\``)) problems.push(`item ${name}/${it.id} is not on the page`);
-      const title = it.title.replace(/\|/g, '\\|');
+      const title = mdCell(it.title);
       if (!page.includes(title)) problems.push(`title of ${name}/${it.id} is not on the page`);
       if (it.reason) {
-        const reason = it.reason.replace(/\|/g, '\\|');
+        const reason = mdCell(it.reason);
         if (!page.includes(reason)) problems.push(`reason of ${name}/${it.id} is not on the page`);
       }
     }

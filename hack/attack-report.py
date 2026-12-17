@@ -328,8 +328,8 @@ def metadata(args, lists_doc):
     run_url = args.run_url
     if not run_url and env("GITHUB_SERVER_URL") and env("GITHUB_REPOSITORY") and env("GITHUB_RUN_ID"):
         run_url = f"{env('GITHUB_SERVER_URL')}/{env('GITHUB_REPOSITORY')}/actions/runs/{env('GITHUB_RUN_ID')}"
-    started = args.started or env("GITHUB_RUN_STARTED") or ""
     finished = args.finished or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    started = args.started or env("GITHUB_RUN_STARTED") or finished
     runner = args.runner or ("GitHub-hosted ubuntu-latest, kind" if env("GITHUB_ACTIONS") else "local, kind")
     lists = {}
     for name in LIST_NAMES:

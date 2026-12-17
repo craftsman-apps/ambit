@@ -104,4 +104,16 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 assert len(rows) == 1 and rows[0]["id"] == 'AT-X"Y' and rows[0]["where"].endswith('#1') and rows[0]["result"] == "pass", rows
 PY
 
+# 9 · at_case_where names the record's check explicitly (a check line whose first word is not the registry name)
+rm -rf "$dir/where"; mkdir -p "$dir/where"
+AMBIT_ATTACK_DIR=$dir/where AMBIT_ATTACK_JOB=wherejob run 'at_case_where 7a-7f AT-W; pass "1 after the upgrade 7: a check line with another first word"'
+[[ -f "$dir/where/wherejob.jsonl" ]] || { echo "FAIL at_case_where: wherejob.jsonl was not written"; fails=$((fails + 1)); }
+if [[ -f "$dir/where/wherejob.jsonl" ]]; then
+  python3 - "$dir/where/wherejob.jsonl" <<'PY' || { echo "FAIL at_case_where: the record is wrong: $(cat "$dir/where/wherejob.jsonl")"; fails=$((fails + 1)); }
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert len(rows) == 1 and rows[0]["id"] == "AT-W" and rows[0]["where"].endswith("#7a-7f") and rows[0]["result"] == "pass", rows
+PY
+fi
+
 if (( fails == 0 )); then echo "PASS lib-attack: at_case prints IDs on PASS and FAIL and writes one JSONL record per ID"; else echo "$fails failed"; exit 1; fi

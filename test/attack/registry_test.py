@@ -137,7 +137,7 @@ if {c.get("package") for c in cs} != {"AP6", "AP7"}:
     err("cases.json has a case outside packages AP6 and AP7")
 
 # Published advisories: every one has a case, and every advisory a case names is published.
-adv = []
+adv = []; advisories = []
 advisories_path = os.path.join(os.path.dirname(cases_path), "advisories.json")
 if not os.path.isfile(advisories_path):
     err("advisories.json is missing next to cases.json")

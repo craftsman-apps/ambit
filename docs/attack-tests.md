@@ -212,11 +212,11 @@ The case IDs are stable: once a release results file holds one, it is never rena
 | `AT-SECRET-04` | Ambit's component accounts cannot run privileged or host workloads. | `ASI03`, `ASI05`, `MCP05` | `AML.T0105` | tag | — |
 | `AT-SUPPLY-01` | A Server image must be pinned by digest, not by tag. | `ASI04`, `MCP04` | `AML.T0010.004` | tag | — |
 | `AT-INJ-01` | Tool results that match an injection rule are withheld in reject mode and masked in mask mode. | `ASI01`, `ASI07`, `LLM01`, `MCP06` | `AML.T0051.001`, `AML.T0099`, `AML.T0110.002` | tag | — |
-| `AT-INJ-02` | Unicode tag characters and zero-width runs in tool results are found by the injection guard and recorded. | `ASI01`, `LLM01`, `MCP06` | `AML.T0051.001`, `AML.T0068` | tag | — |
+| `AT-INJ-02` | Unicode tag characters and zero-width runs in tool results are found by the injection guard and recorded. | `ASI01`, `LLM01`, `MCP06` | `AML.T0051.001`, `AML.T0068` | new | — |
 | `AT-INJ-03` | Personal data in tool results is masked, and gateway calls fail closed when the guard is down. | `ASI08`, `LLM02`, `MCP10` | — | tag | — |
 | `AT-INJ-04` | Matching prompts are refused on every model API path before they reach the model. | `ASI01`, `LLM01` | `AML.T0051.000`, `AML.T0054` | tag | — |
 | `AT-LIMIT-01` | Requests past a daily or per-minute limit are refused with the limit that applied. | `ASI08`, `LLM06` | `AML.T0029`, `AML.T0034` | tag | — |
-| `AT-LIMIT-02` | An MCP request above the size limit is refused before it reaches the server. | `ASI08`, `LLM06` | `AML.T0029` | tag | — |
+| `AT-LIMIT-02` | An MCP request above the size limit is refused before it reaches the server. | `ASI08`, `LLM06` | `AML.T0029` | new | — |
 | `AT-GHSA-gjh7-vwc6-fh2q` | Tool names cannot grow the gateway's metrics without limit. | `ASI08`, `LLM06` | `AML.T0029` | tag | `GHSA-gjh7-vwc6-fh2q` |
 
 ## How to run the tests
@@ -227,4 +227,4 @@ The registry of cases is `test/attack/cases.json`; the list items, their version
 - **In CI for a pull request or merge group.** The e2e matrix is `.github/scripts/e2e-parts.sh`; every part and the `cli-install` and `cli-partial` jobs run the steps that carry the cases. The `refusal` part runs `test/steprefusal.sh`, `test/stepattack1.sh` and `test/stepattack2.sh`. No part has a path filter: the cases run whenever their job runs.
 - **Locally on your own kind cluster.** Install Ambit on a cluster of your own (`make kind-up install`), then run a step script such as `test/stepattack2.sh` or a whole part with `make test STEPS="..."`. Set `AMBIT_ATTACK_DIR` to a directory to write JSONL records, for example `AMBIT_ATTACK_DIR=/tmp/attack AMBIT_ATTACK_JOB=e2e-a test/step9.sh`.
 - **Go cases.** The named Go tests are in the `where` entries of `test/attack/cases.json`. Run them with `KUBEBUILDER_ASSETS=$(make -s envtest-assets) hack/attack-go.sh`, with `AMBIT_ATTACK_DIR` set to where `go.jsonl` should go.
-- **Join and count.** `python3 -I hack/attack-report.py --records <directory> --out <file>` joins the JSONL records into `attack-results.json` and computes `summary.<list>.tested`, the number of items with status `tested`. Its tests are `python3 -I hack/attack-report_test.py`; the registry checks are `python3 test/attack/registry_test.py` and `python3 test/attack/registry_validator_test.py`.
+- **Join and count.** `python3 -I hack/attack-report.py --records <directory> --out <file>` joins the JSONL records into `attack-results.json` and computes `summary.<list>.tested`, the number of items with status `tested`. `python3 -I hack/attack-count.py --results <attack-results.json>` reads the numbers the homepage and the report show for the Agentic, MCP and LLM lists from that file (`--lines` prints the homepage lines). Their tests are `python3 -I hack/attack-report_test.py` and `python3 -I hack/attack-count_test.py`; the registry checks are `python3 test/attack/registry_test.py` and `python3 test/attack/registry_validator_test.py`.

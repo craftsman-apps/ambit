@@ -15,7 +15,7 @@ CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a9
 PYI=python@sha256:79e7a9b9ff1cbceff819f856fb374477792a5967759d94df266de7b7b4120e6f
 SERVER_IMAGE=ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949
 OTHER_NS=ambit-attack2-other
-BASE_CM_DIRTY=""; ROUTER_SAVED=""; rc=0
+BASE_CM_DIRTY=""; ROUTER_TEMP=""; rc=0
 ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 spec_patch() { python3 -c 'import json,sys; print(json.dumps({"data":{"spec.yaml": open(sys.argv[1], encoding="utf-8").read()}}))' "$1" > "$2"; }
 cleanup() {
@@ -31,7 +31,8 @@ cleanup() {
   kubectl -n "$NS" delete pods -l ambitproject.dev/attack2=probe --ignore-not-found --wait=false >/dev/null 2>&1 || true
   kubectl -n "$OTHER_NS" delete pods --all --ignore-not-found --wait=false >/dev/null 2>&1 || true
   kubectl delete namespace "$OTHER_NS" --ignore-not-found --wait=false >/dev/null 2>&1 || true
-  if [[ -n "$ROUTER_SAVED" ]]; then kubectl -n "$NS" scale deploy ambit-router --replicas="$ROUTER_SAVED" >/dev/null 2>&1 || true; fi
+  kubectl -n "$NS" delete "modelrouters.$G" attack2-router --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete "models.$G" attack2-classifier --ignore-not-found --wait=false >/dev/null 2>&1 || true
 }
 trap 'rc=$?; cleanup; on_exit $rc' EXIT
 
@@ -242,13 +243,43 @@ pass "ghsa-r4pq approval of a ServerRequest whose env names ambit-console-keys i
 # net-01 · from a pod without labels in the Ambit namespace and from one in another namespace, every Ambit Service port times
 #          out except the gateway listeners; a pod with the right label reaches each port.
 at_case AT-NET-01
-# The router has no replica until a ModelRouter of type LLM exists; give it one for the control probe and restore it later.
+# The router has no replica until a ModelRouter of type LLM exists. Add a temporary one (with its classifier Model, which
+# the mock classifier serves) so the controller scales the router, and remove both at the end.
 ROUTER_REPLICAS=$(kubectl -n "$NS" get deploy ambit-router -o jsonpath='{.spec.replicas}' 2>/dev/null || true)
-if [[ "$ROUTER_REPLICAS" == 0 ]]; then
-  ROUTER_SAVED=0
-  kubectl -n "$NS" scale deploy ambit-router --replicas=1 >/dev/null
-  kubectl -n "$NS" rollout status deploy/ambit-router --timeout=120s >/dev/null || fail "net-01 ambit-router did not start for the control probe"
+if [[ -z "$ROUTER_REPLICAS" || "$ROUTER_REPLICAS" == 0 ]]; then
+  ROUTER_TEMP=1
+  kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1alpha1
+kind: Model
+metadata: { name: attack2-classifier }
+spec:
+  displayName: Attack2 classifier (test)
+  provider: OpenAI
+  model: mock/classifier
+  baseURL: http://mock-classifier.$NS.svc.cluster.local:8080/v1
+  credentialsRef: { name: ambit-llm-mock }
+---
+apiVersion: $G/v1alpha1
+kind: ModelRouter
+metadata: { name: attack2-router }
+spec:
+  default: mock-unpriced
+  classifier:
+    type: LLM
+    llm: { model: attack2-classifier }
+    categories:
+      - { name: coding, description: "writing code" }
+  routes:
+    - { model: mock-echo, category: coding }
+YAML
+  for _ in $(seq 1 60); do
+    r=$(kubectl -n "$NS" get deploy ambit-router -o jsonpath='{.spec.replicas}' 2>/dev/null || true)
+    [[ -n "$r" && "$r" != 0 ]] && break
+    sleep 2
+  done
+  [[ -n "$r" && "$r" != 0 ]] || fail "net-01 the controller did not scale ambit-router for a type-LLM ModelRouter"
 fi
+kubectl -n "$NS" rollout status deploy/ambit-router --timeout=240s >/dev/null || fail "net-01 ambit-router did not start for the control probe"
 kubectl -n "$NS" rollout status deploy/ambit-console deploy/ambit-dex deploy/ambit-guard deploy/ambit-ratelimit deploy/ambit-otel-collector deploy/ambit-agentgateway --timeout=240s >/dev/null ||
   fail "net-01 a component is not ready"
 kubectl -n "$NS" rollout status statefulset/ambit-clickhouse --timeout=300s >/dev/null || fail "net-01 ClickHouse is not ready"
@@ -264,8 +295,13 @@ DEX=ambit-dex.$SVC; CONSOLE=ambit-console.$SVC; CLICKHOUSE=ambit-clickhouse.$SVC
 COLLECTOR=ambit-otel-collector.$SVC; RATELIMIT=ambit-ratelimit.$SVC; VALKEY=ambit-valkey.$SVC
 GUARD=ambit-guard.$SVC; ROUTER=ambit-router.$SVC; AGW=ambit-agentgateway.$SVC
 MCP_TIME=mcp-time-proxy.$SVC; MCP_EVERYTHING=mcp-everything-proxy.$SVC
-GATEWAY_SVC=$(kubectl -n "$NS" get svc -l gateway.networking.k8s.io/gateway-name=ambit -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-[[ -n "$GATEWAY_SVC" ]] || GATEWAY_SVC=ambit
+GATEWAY_SVC=ambit
+for _ in $(seq 1 60); do
+  n=$(kubectl -n "$NS" get svc -l gateway.networking.k8s.io/gateway-name=ambit -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+  [[ -n "$n" ]] && { GATEWAY_SVC=$n; break; }
+  [[ -n "$(kubectl -n "$NS" get svc "$GATEWAY_SVC" -o jsonpath='{.spec.ports[0].port}' 2>/dev/null || true)" ]] && break
+  sleep 2
+done
 GW_PORT=$(kubectl -n "$NS" get svc "$GATEWAY_SVC" -o jsonpath='{.spec.ports[0].port}' 2>/dev/null || true)
 [[ -n "$GW_PORT" ]] || fail "net-01 the gateway Service $GATEWAY_SVC has no port"
 for s in ambit-console ambit-dex ambit-clickhouse ambit-otel-collector ambit-valkey ambit-ratelimit ambit-guard ambit-router ambit-agentgateway; do
@@ -328,7 +364,7 @@ expect_probe() { # expect_probe MODE POD NAMESPACE PAIRS...: timeout for MODE=ti
   done
 }
 # 1. a pod without labels in the Ambit namespace
-mk_probe attack2-net-plain "$NS"
+mk_probe attack2-net-plain
 expect_probe open attack2-net-plain "$NS" "$GATEWAY_SVC.$SVC:$GW_PORT"
 expect_probe timeout attack2-net-plain "$NS" "${TIMEOUT_ALL[@]}"
 kubectl -n "$NS" delete pod attack2-net-plain --ignore-not-found --wait=false >/dev/null 2>&1 || true
@@ -349,7 +385,11 @@ mk_probe attack2-net-console "app.kubernetes.io/name=ambit-console" "$NS"
 expect_probe open attack2-net-console "$NS" "${CONSOLE_TARGETS[@]}"
 kubectl -n "$NS" delete pod attack2-net-console --ignore-not-found --wait=false >/dev/null 2>&1 || true
 kubectl delete namespace "$OTHER_NS" --ignore-not-found --wait=false >/dev/null 2>&1 || true
-if [[ -n "$ROUTER_SAVED" ]]; then kubectl -n "$NS" scale deploy ambit-router --replicas="$ROUTER_SAVED" >/dev/null 2>&1 || true; ROUTER_SAVED=""; fi
+if [[ -n "$ROUTER_TEMP" ]]; then
+  kubectl -n "$NS" delete "modelrouters.$G" attack2-router --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete "models.$G" attack2-classifier --ignore-not-found >/dev/null 2>&1 || true
+  ROUTER_TEMP=""
+fi
 pass "net-01 a pod without labels in the Ambit namespace and one in another namespace time out on every component Service port (${#TIMEOUT_ALL[@]} ports) and reach only the gateway listener; control pods with the gateway, controller and console labels reach each port they are admitted to (${#GATEWAY_TARGETS[@]}, ${#CONTROLLER_TARGETS[@]}, ${#CONSOLE_TARGETS[@]} ports)"
 
 done_step attack2

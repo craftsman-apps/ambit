@@ -24,6 +24,10 @@ import (
 // must strip the parameter and refuse the task methods before forwarding, so the step 9 check expects this to stay 0.
 var taskRequests atomic.Int64
 
+// mcpRequests counts every request that reached the fixture's /mcp handler. A request the gateway refuses before
+// forwarding leaves this count unchanged; the ADMIN endpoint GET /admin/mcp-requests reads it (test only).
+var mcpRequests atomic.Int64
+
 type args struct {
 	ID string `json:"id"`
 }
@@ -162,6 +166,7 @@ func newHandler() http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mcpRequests.Add(1)
 		if r.Method != http.MethodPost {
 			h.ServeHTTP(w, r)
 			return
@@ -200,6 +205,10 @@ func newHandler() http.Handler {
 	mux.HandleFunc("GET /admin/task-requests", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		fmt.Fprintf(w, "%d\n", taskRequests.Load())
+	})
+	mux.HandleFunc("GET /admin/mcp-requests", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprintf(w, "%d\n", mcpRequests.Load())
 	})
 	mux.HandleFunc("POST /admin/tools", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxAdminToolsBody)

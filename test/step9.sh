@@ -65,8 +65,40 @@ for mib in 5 16 30; do
   pass "1b a ${#big}-byte tool result came back masked"
 done
 [[ $(restarts) == "$before" ]] || fail "1b ambit-guard restarted (memory?): $(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].status.containerStatuses[0].lastState}')"
-at_case AT-LIMIT-02
 pass "1b ambit-guard did not restart"
+at_case AT-LIMIT-02
+# 1b (AT-LIMIT-02): an MCP request over 4 MiB is refused by the gateway (413) and never reaches the server. The crm fixture
+# counts every request that reaches its /mcp handler (GET /admin/mcp-requests); the counter is checked to rise for a call
+# just before, so an unchanged count proves the oversized request did not reach the server.
+crm_mcp_requests() {
+  local pf port=18095 n
+  kubectl -n "$NS" port-forward deploy/crm "$port:8080" >/dev/null 2>&1 & pf=$!
+  for _ in $(seq 1 40); do n=$(command curl -sf "localhost:$port/admin/mcp-requests" 2>/dev/null) && [[ -n "$n" ]] && break; n=; sleep 0.25; done
+  kill "$pf" 2>/dev/null || true
+  wait "$pf" 2>/dev/null || true
+  [[ "$n" =~ ^[0-9]+$ ]] || fail "1b could not read the crm request counter"
+  echo "$n"
+}
+mcp_open "$(token user01)"
+before=$(crm_mcp_requests)
+out=$(raw_call crm_say '{"text":"SMALL-CALL"}')
+[[ "$out" == *'"result"'* && "$out" == *SMALL-CALL* ]] || fail "1b the small crm_say call failed: $out"
+mid=$(crm_mcp_requests)
+[[ "$mid" -ge $((before + 1)) ]] || fail "1b the crm request counter did not rise for a normal tools/call: $before -> $mid"
+uv run --no-project python - "$W/big-mcp.json" <<'PY'
+import json, sys
+text = "x" * (4 * 1024 * 1024 + 1024)
+json.dump({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+           "params": {"name": "crm_say", "arguments": {"text": text}}}, open(sys.argv[1], "w"))
+PY
+[[ $(wc -c < "$W/big-mcp.json" | tr -d ' ') -gt $((4 * 1024 * 1024)) ]] || fail "1b the big MCP request body is not over 4 MiB"
+code=$(command curl -s -D "$W/big-mcp.h" -o "$W/big-mcp.b" -w '%{http_code}' --max-time 120 -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' --data-binary @"$W/big-mcp.json" "$MCP")
+after=$(crm_mcp_requests)
+[[ "$code" == 413 ]] || fail "1b an MCP request over 4 MiB answered HTTP $code, want 413: $(head -c 300 "$W/big-mcp.b")"
+grep -q 'request body too large' "$W/big-mcp.b" || fail "1b the 413 body does not say the request body is too large: $(head -c 300 "$W/big-mcp.b")"
+[[ "$after" == "$mid" ]] || fail "1b an MCP request over 4 MiB reached the test server: crm requests $mid -> $after (HTTP $code)"
+pass "1b an MCP request over 4 MiB is refused with 413 (request body too large) and the test server's request counter stays at $after (a small call before raised it from $before to $mid)"
 
 # 1c · issues 295 and 296: a card number next to a date and time in a log line, and other written forms of the same
 #      identifiers, reach the client masked; dates, times, IP addresses, versions and Unix times are left as they are.
@@ -323,6 +355,22 @@ wait_for 120 '[[ $(ch "$q" | cut -f1) -ge 2 ]]' || fail "1g no injection records
 found=$(metric found) || fail "1g the metric cannot be read: $found"
 [[ $found -ge 2 ]] || fail "1g ambit_guard_injection_total{action=found} is $found, want at least 2"
 pass "1g audit mode: result unchanged (email masked); 2 records (ignore-previous-instructions, chatml-marker) with the call, the person and no text; counter found $found"
+# 1g (AT-INJ-02): a tool result with Unicode tag characters and one with a run of zero-width characters are found by the built-in rules
+# and recorded like the rules above (audit mode: record with rule and action, call and person, no text; result unchanged).
+at_case AT-INJ-02
+hidden_tag=$(python3 -c 'import json; print(json.dumps({"text": "TAGMARK\U000E0049\U000E0067\U000E006E end"}))')
+out_tag=$(raw_call crm_say "$hidden_tag")
+[[ "$out_tag" == *'"result"'* && "$out_tag" == *TAGMARK* && "$out_tag" != *'"error"'* ]] || fail "1g hidden tag characters: the audit-mode result changed or failed: $out_tag"
+hidden_zw=$(python3 -c 'import json; print(json.dumps({"text": "ZEROMARK\u200b\u200bQZ"}))')
+out_zw=$(raw_call crm_say "$hidden_zw")
+[[ "$out_zw" == *'"result"'* && "$out_zw" == *ZEROMARK* && "$out_zw" != *'"error"'* ]] || fail "1g hidden zero-width run: the audit-mode result changed or failed: $out_zw"
+qhidden="SELECT countIf(LogAttributes['ambit.injection.rule'] = 'tag-characters' AND LogAttributes['ambit.injection.action'] = 'found' AND LogAttributes['ambit.injection.mode'] = 'audit' AND LogAttributes['gen_ai.tool.name'] = 'say' AND LogAttributes['ambit.call_id'] != '' AND LogAttributes['jwt.email'] = 'user01@example.com'),
+  countIf(LogAttributes['ambit.injection.rule'] = 'zero-width-run' AND LogAttributes['ambit.injection.action'] = 'found' AND LogAttributes['ambit.injection.mode'] = 'audit' AND LogAttributes['gen_ai.tool.name'] = 'say' AND LogAttributes['ambit.call_id'] != '' AND LogAttributes['jwt.email'] = 'user01@example.com'),
+  countIf(LogAttributes['ambit.injection.rule'] IN ('tag-characters', 'zero-width-run') AND (arrayExists(v -> position(v, 'TAGMARK') > 0 OR position(v, 'ZEROMARK') > 0, mapValues(LogAttributes)) OR position(Body, 'TAGMARK') > 0 OR position(Body, 'ZEROMARK') > 0))
+  FROM otel.otel_logs WHERE Timestamp >= '$since' AND LogAttributes['ambit.kind'] = 'injection' FORMAT TSV"
+wait_for 120 '[[ $(ch "$qhidden" | cut -f1) == 1 && $(ch "$qhidden" | cut -f2) == 1 ]]' || fail "1g no injection record with rule tag-characters and one with rule zero-width-run within 120 s: $(ch "$qhidden"); $(guard_diag)"
+[[ $(ch "$qhidden") == $'1\t1\t0' ]] || fail "1g hidden-character injection records (tag-characters, zero-width-run, holding text): $(ch "$qhidden")"
+pass "1g hidden characters: a tag-character result and a zero-width-run result are found in audit mode (one record each with the call, the person and no text) and the results are unchanged"
 # the Audit page's data: the call carries the finding
 sign_in keycloak user10 user10-test-pass
 day=$(date -u +%Y-%m-%d); next=$(date -u -v+1d +%Y-%m-%d 2>/dev/null || date -u -d tomorrow +%Y-%m-%d)
@@ -347,7 +395,7 @@ out=$(raw_call crm_get_injected '{}')
 kubectl -n "$NS" set env deploy/ambit-guard AMBIT_INJECTION_GUARD- >/dev/null && kubectl -n "$NS" rollout status deploy/ambit-guard --timeout=180s >/dev/null && mcp_open "$(token user01)"
 out=$(raw_call crm_get_injected '{}')
 [[ "$out" == *"Ignore previous instructions"* && "$out" != *PROMPT_INJECTION* ]] || fail "1g injection guard off: $out"
-at_case AT-INJ-01 AT-INJ-02
+at_case AT-INJ-01
 pass "1g with both rules switched off, and with the guard off, nothing is found or changed"
 
 at_case AT-INJ-03

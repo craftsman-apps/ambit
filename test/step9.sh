@@ -40,7 +40,8 @@ kubectl -n "$NS" apply -f test/protection/objects.yaml >/dev/null
 kubectl -n "$NS" rollout status deploy/crm deploy/ambit-guard --timeout=180s >/dev/null
 toolhive_settled "$NS" 300 || fail "0 the ToolHive proxies are still restarting"  # after a ToolHive upgrade (issue #1045)
 kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned --timeout=120s >/dev/null || fail "0 crm tools not pinned: $(kubectl -n "$NS" get "servers.$G" crm -o yaml)"
-for _ in $(seq 1 30); do tools "$(token user01)"; [[ "$TOOLS" == *crm_get_customer* ]] && break; sleep 2; done
+wait_for 60 'try_tools "$(token user01)"; [[ "$TOOLS" == *crm_get_customer* ]]' || fail "0 user01 does not see crm_get_customer: $TOOLS"
+tools "$(token user01)"
 [[ "$TOOLS" == *crm_get_customer* ]] || fail "0 user01 does not see crm_get_customer: $TOOLS"
 pass "0 crm Ready; get_customer pinned on first read ($(kubectl -n "$NS" get "servers.$G" crm -o jsonpath='{.status.approvedTools[0].fingerprint}' | cut -c1-12)…)"
 
@@ -379,36 +380,57 @@ back=$(raw_call crm_get_customer '{"id":"7"}')
 [[ "$TOOLS" == *crm_get_customer* && "$back" == *"<NATIONAL_ID>"* ]] || fail "4 after approval: $TOOLS / $back"
 pass "4 console listed get_customer as changed; viewer refused; user10 approved; user01 uses it again (masked)"
 
-# 5 · Task methods are refused in audit-only mode too (issues 941, 949): the access-policy clause is added after the
-#      audit-only rewrite, so the gateway never forwards tasks/* to the task-aware crm fixture. user09 (ml-research)
-#      has no rule for crm: her tool call proves audit mode is active while tasks/* must stay an unknown-resource error.
+# 5 · Task methods are refused in both modes (issues 941, 949): the task-method clause is in the backend's separate
+#      Require policy, which the audit-only rewrite does not relax, so the gateway never forwards tasks/* to the
+#      task-aware crm fixture. user09 (ml-research) has no rule for crm: her crm call proves audit mode is active in
+#      one mode and is refused in the other, while tasks/* stay unknown-resource errors in both.
 switch_mode() { helm upgrade ambit charts/ambit -n "$NS" --reset-then-reuse-values --set "access.mode=$1" --wait --timeout 5m >/dev/null; }
 wait_mode() { wait_for 120 '[[ $(kubectl -n "$NS" get configmap ambit-access-mode -o jsonpath="{.data.mode}" 2>/dev/null) == '"$1"' && -z $(kubectl -n "$NS" get configmap ambit-access-mode -o jsonpath="{.data.pending}" 2>/dev/null) ]]' || fail "5 access mode $1 is not active: $(kubectl -n "$NS" get configmap ambit-access-mode -o jsonpath='{.data}' 2>/dev/null)"; }
+task_requests() {
+  kubectl -n "$NS" port-forward deploy/crm 18093:8080 >/dev/null 2>&1 & local pf=$!
+  local n=
+  for _ in $(seq 1 20); do n=$(command curl -sf localhost:18093/admin/task-requests 2>/dev/null) && [[ -n "$n" ]] && break; n=; sleep 0.5; done
+  kill $pf 2>/dev/null || true
+  [[ "$n" =~ ^[0-9]+$ ]] || fail "5 could not read the task-request count of the crm fixture"
+  echo "$n"
+}
+check_task_methods() { # check_task_methods MODE: the task-method clause refuses these before the fixture
+  local mode=$1 m resp
+  for m in tasks/get tasks/cancel; do
+    resp=$(mcp_send "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"$m\",\"params\":{\"taskId\":\"crm+no-such-task\"}}")
+    [[ "$resp" == *'"code":-32602'* && "$resp" == *'"message":"unknown resource"'* && "$resp" != *'"result"'* && "$resp" != *"task method reached"* ]] ||
+      fail "5 $mode mode did not refuse $m as unknown resource: $resp"
+  done
+  # tasks/update is a typed request of agentgateway v1.8.1 (UpdateTaskRequest) and requires inputResponses; the
+  # task-method clause refuses it as unknown resource, like tasks/get and tasks/cancel.
+  resp=$(mcp_send '{"jsonrpc":"2.0","id":21,"method":"tasks/update","params":{"taskId":"crm+no-such-task","inputResponses":{"q1":{"action":"accept","content":{"answer":"yes"}}}}}')
+  [[ "$resp" == *'"code":-32602'* && "$resp" == *'"message":"unknown resource"'* && "$resp" != *'"result"'* && "$resp" != *"task method reached"* ]] ||
+    fail "5 $mode mode did not refuse tasks/update as unknown resource: $resp"
+  # tasks/result and tasks/list are not typed requests of agentgateway v1.8.1: the gateway answers them with its own
+  # error before any upstream; what matters here is that the task-aware fixture never receives them.
+  for m in tasks/result tasks/list; do
+    if [[ "$m" == tasks/list ]]; then resp=$(mcp_send '{"jsonrpc":"2.0","id":22,"method":"tasks/list","params":{}}');
+    else resp=$(mcp_send "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"$m\",\"params\":{\"taskId\":\"crm+no-such-task\"}}"); fi
+    [[ "$resp" == *'"error"'* && "$resp" != *'"result"'* && "$resp" != *"task method reached"* ]] ||
+      fail "5 $mode mode forwarded $m: $resp"
+  done
+}
+task_before=$(task_requests)
+[[ "$task_before" == 0 ]] || fail "5 the crm fixture received $task_before task requests before check 5"
 switch_mode audit
 wait_mode audit
 M=$(token user09)
 tools "$M"
 r=$(call crm_get_customer '{"id":"7"}'); [[ "$r" == ok*"<NATIONAL_ID>"* ]] || fail "5 audit mode did not serve user09's crm call: $r"
-for m in tasks/get tasks/cancel; do
-  resp=$(mcp_send "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"$m\",\"params\":{\"taskId\":\"crm+no-such-task\"}}")
-  [[ "$resp" == *'"error"'* && "$resp" == *'unknown resource'* && "$resp" != *'"result"'* && "$resp" != *"task method reached"* ]] ||
-    fail "5 audit mode did not refuse $m as unknown resource: $resp"
-done
-# tasks/result, tasks/list and tasks/update are not typed requests of agentgateway v1.8.1: the gateway answers them
-# with its own error before any upstream; what matters here is that the task-aware fixture never receives them.
-for m in tasks/result tasks/update; do
-  resp=$(mcp_send "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"$m\",\"params\":{\"taskId\":\"crm+no-such-task\"}}")
-  [[ "$resp" == *'"error"'* && "$resp" != *'"result"'* && "$resp" != *"task method reached"* ]] ||
-    fail "5 audit mode forwarded $m: $resp"
-done
-resp=$(mcp_send '{"jsonrpc":"2.0","id":22,"method":"tasks/list","params":{}}')
-[[ "$resp" == *'"error"'* && "$resp" != *'"result"'* && "$resp" != *"task method reached"* ]] ||
-  fail "5 audit mode forwarded tasks/list: $resp"
+check_task_methods audit
 resp=$(mcp_send '{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"crm_get_customer","arguments":{"id":"7"},"task":{"ttl":60000}}}')
 [[ "$resp" == *"<NATIONAL_ID>"* && "$resp" != *"task parameter reached"* ]] || fail "5 audit mode task-augmented call: $resp"
 switch_mode enforce
 wait_mode enforce
 tools "$M"
 r=$(call crm_get_customer '{"id":"7"}'); [[ "$r" == error* ]] || fail "5 enforce mode did not refuse user09's crm call: $r"
-pass "5 audit mode: user09's crm call served; tasks/get and tasks/cancel refused as unknown resource, tasks/result, tasks/list and tasks/update refused by the gateway, none forwarded to the task-aware fixture; task-augmented call ran normally masked; enforce mode restored"
+check_task_methods enforce
+task_after=$(task_requests)
+[[ "$task_after" == 0 ]] || fail "5 the crm fixture received task requests: $task_after"
+pass "5 audit and enforce modes: user09's crm call served in audit and refused in enforce; tasks/get, tasks/cancel and valid tasks/update (inputResponses) refused as unknown resource, tasks/result and tasks/list refused by the gateway, none forwarded to the task-aware fixture (task request count 0); task-augmented call ran normally masked in audit mode; enforce mode restored"
 done_step 9

@@ -1,0 +1,242 @@
+# Shared by test/contracts.sh and test/stepc8.sh (an e2e step): C8 needs the test MCP servers and a kind cluster.
+c8_check() {
+  local A M out
+  A=$(token user01); M=$(token user09)
+# C8 · MCP tool names stay <server>_<tool>; an unknown server, an unknown tool and a tool a person may not use get one
+#      answer (issue 949): HTTP 400, content-type application/json, JSON-RPC -32602 "unknown resource" with the exact
+#      request id. Checked with raw HTTP in one session per person, at the same id as a denied tool, comparing every
+#      response header except Date and every body byte, for tools/call, prompts/get, resources/read,
+#      resources/subscribe and resources/unsubscribe, on protocol versions 2024-11-05, 2025-11-25 and 2026-07-28.
+#      An allowed call is not rewritten; a missing or invalid session id and an unsupported protocol version (also
+#      one whose value echoes "unknown service") pass through unchanged.
+tools "$A"
+[[ " $TOOLS " == *" time_get_current_time "* ]] || fail "C8 user01's tools/list lost the <server>_<tool> names: $TOOLS"
+# The changed-tool case needs a server user09 may not use whose approved tool changed since approval: use the crm
+# fixture (image ambit-whoami:dev) through the normal pinning flow, then change the tool's description. The fixture is
+# removed again after the check.
+kubectl -n "$NS" delete -f test/protection/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
+kubectl -n "$NS" apply -f test/protection/objects.yaml >/dev/null
+kubectl -n "$NS" rollout status deploy/crm --timeout=180s >/dev/null
+kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned --timeout=120s >/dev/null || fail "C8 the crm fixture is not pinned: $(kubectl -n "$NS" get "servers.$G" crm -o yaml)"
+set_crm_description() { # the crm fixture's test-only admin endpoint, through a port-forward
+  kubectl -n "$NS" port-forward deploy/crm 18091:8080 >/dev/null 2>&1 & local pf=$!
+  for _ in $(seq 1 20); do command curl -s -o /dev/null localhost:18091/mcp 2>/dev/null && break; sleep 0.5; done
+  command curl -s -o /dev/null -w '%{http_code}' -X POST --data "$1" localhost:18091/admin/description
+  kill $pf 2>/dev/null || true
+}
+[[ $(set_crm_description "Look up a customer by id. Changed for the contract check.") == 204 ]] || fail "C8 could not change the crm description"
+kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned=false --timeout=120s >/dev/null || fail "C8 the changed crm tool was not flagged: $(kubectl -n "$NS" get "servers.$G" crm -o yaml)"
+out=$(MCP_URL="$MCP" A="$A" M="$M" uv run --no-project python - <<'PY'
+import http.client, json, os, urllib.parse
+
+u = urllib.parse.urlparse(os.environ["MCP_URL"])
+A, M = os.environ["A"], os.environ["M"]
+ACCEPT = "application/json, text/event-stream"
+CONVERT = {"source_timezone": "UTC", "time": "12:00", "target_timezone": "UTC"}
+PV = "2026-07-28"
+META = {"io.modelcontextprotocol/protocolVersion": PV,
+        "io.modelcontextprotocol/clientInfo": {"name": "contracts", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {}}
+LARGE_ID = 9007199254740993
+
+def send_bytes(token, headers, raw):
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=30)
+    h = {"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": ACCEPT}
+    h.update(headers)
+    c.request("POST", u.path, raw, h)
+    r = c.getresponse()
+    data = r.read()
+    st = r.status
+    hdrs = {}
+    for k, v in r.getheaders():
+        hdrs.setdefault(k.lower(), []).append(v)
+    c.close()
+    return st, hdrs, data
+
+def send(token, headers, body):
+    return send_bytes(token, headers, json.dumps(body, separators=(",", ":")).encode())
+
+def headers_without_date(h):
+    return {k: v for k, v in h.items() if k != "date"}
+
+def header(h, name):
+    v = h.get(name, [])
+    return v[-1] if v else ""
+
+def open_session(token, pv):
+    st, h, data = send(token, {}, {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": pv, "capabilities": {}, "clientInfo": {"name": "contracts", "version": "1"}}})
+    if st != 200 or "mcp-session-id" not in h:
+        raise SystemExit(f"initialize {pv} answered HTTP {st}: {data[:200]!r}")
+    sid = header(h, "mcp-session-id")
+    send(token, {"Mcp-Session-Id": sid}, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+    return {"Mcp-Session-Id": sid}
+
+def expected(rid):
+    return json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "unknown resource"}},
+                      separators=(",", ":"), ensure_ascii=False).encode()
+
+def check(label, res, rid, ref=None):
+    st, h, data = res
+    want = expected(rid)
+    if st != 400:
+        raise SystemExit(f"{label}: HTTP {st}, want 400; body {data[:300]!r}")
+    ct = header(h, "content-type").split(";")[0].strip().lower()
+    if ct != "application/json":
+        raise SystemExit(f"{label}: content-type {h.get('content-type')!r}, want application/json")
+    if h.get("content-length") != [str(len(data))]:
+        raise SystemExit(f"{label}: content-length {h.get('content-length')!r}, want {[str(len(data))]}")
+    if data != want:
+        raise SystemExit(f"{label}: body {data[:300]!r}, want {want[:300]!r}")
+    if ref is not None:
+        if headers_without_date(h) != headers_without_date(ref[1]):
+            raise SystemExit(f"{label}: headers {headers_without_date(h)} differ from the reference {headers_without_date(ref[1])}")
+        if data != ref[2]:
+            raise SystemExit(f"{label}: body differs from the reference for the same id: {data[:200]!r} vs {ref[2][:200]!r}")
+    return res
+
+def same_response(label, res, ref, want_status, want_ct):
+    st, h, data = res
+    rst, rh, rdata = ref
+    if st != rst or headers_without_date(h) != headers_without_date(rh) or data != rdata:
+        raise SystemExit(f"{label}: answer differs from the reference: HTTP {st} {headers_without_date(h)} {data[:300]!r} vs HTTP {rst} {headers_without_date(rh)} {rdata[:300]!r}")
+    if st != want_status:
+        raise SystemExit(f"{label}: HTTP {st}, want {want_status}; body {data[:200]!r}")
+    ct = header(h, "content-type").split(";")[0].strip().lower()
+    if not ct.startswith(want_ct):
+        raise SystemExit(f"{label}: content-type {h.get('content-type')!r}, want {want_ct}")
+    return res
+
+def legacy(token, hdrs, rid, method, params, label, ref=None):
+    return check(label, send(token, hdrs, {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}), rid, ref)
+
+def modern(token, rid, method, params, name, label, ref=None):
+    p = dict(params)
+    p["_meta"] = META
+    hdrs = {"MCP-Protocol-Version": PV, "MCP-Method": method}
+    if name is not None:
+        hdrs["Mcp-Name"] = name
+    return check(label, send(token, hdrs, {"jsonrpc": "2.0", "id": rid, "method": method, "params": p}), rid, ref)
+
+def literal_id(token, hdrs, literal, want_id, method, params, label, ref=None):
+    # The id literal is sent exactly as written (1.0, 1e2, -0); the gateway answers the integer it accepted.
+    raw = ('{"jsonrpc":"2.0","id":' + literal + ',"method":' + json.dumps(method) +
+           ',"params":' + json.dumps(params, separators=(",", ":")) + '}').encode()
+    return check(label, send_bytes(token, hdrs, raw), want_id, ref)
+
+def raw_ok(token, hdrs, body, label):
+    st, h, data = send(token, hdrs, body)
+    if st != 200 or b'"result"' not in data:
+        raise SystemExit(f"{label}: HTTP {st} {data[:200]!r}")
+    return (st, h, data)
+
+def removed(method, label):
+    # 2026-07-28 removed resources/subscribe and resources/unsubscribe: 404 method not found, not an unknown-name answer.
+    hdrs = {"MCP-Protocol-Version": PV, "MCP-Method": method, "Mcp-Name": "nosuchserver+x"}
+    body = {"jsonrpc": "2.0", "id": 41, "method": method, "params": {"uri": "nosuchserver+x", "_meta": META}}
+    st, h, data = send(A, hdrs, body)
+    want = json.dumps({"jsonrpc": "2.0", "id": 41, "error": {"code": -32601, "message": f"method not found: {method}"}},
+                      separators=(",", ":"), ensure_ascii=False).encode()
+    if st != 404 or header(h, "content-type").split(";")[0].strip().lower() != "application/json" or data != want:
+        raise SystemExit(f"{label}: HTTP {st} {data[:300]!r}, want 404 {want[:300]!r}")
+
+def protocol_error(res, version, label):
+    st, h, data = res
+    if st != 400 or header(h, "content-type").split(";")[0].strip().lower() != "application/json":
+        raise SystemExit(f"{label}: HTTP {st} content-type {h.get('content-type')!r} body {data[:300]!r}")
+    msg = json.loads(data)
+    err = msg.get("error") or {}
+    if err.get("code") != -32022 or err.get("message") != f"unsupported MCP protocol version: {version}" or (err.get("data") or {}).get("requested") != version:
+        raise SystemExit(f"{label}: body {data[:300]!r}, want -32022 for version {version!r}")
+
+a = open_session(A, "2025-11-25")
+m = open_session(M, "2025-11-25")
+a_old = open_session(A, "2024-11-05")
+
+denied = {"name": "time_convert_time", "arguments": CONVERT}
+ref = legacy(A, a, 41, "tools/call", denied, "denied tool")
+raw_ok(M, m, {"jsonrpc": "2.0", "id": 42, "method": "tools/call",
+              "params": {"name": "time_convert_time", "arguments": CONVERT}}, "allowed tool")
+prompt_ref = legacy(A, a, 41, "prompts/get", {"name": "time_someprompt", "arguments": {}}, "denied prompt on a configured server")
+if headers_without_date(prompt_ref[1]) != headers_without_date(ref[1]) or prompt_ref[2] != ref[2]:
+    raise SystemExit(f"denied prompt differs from denied tool: {prompt_ref[1]} {prompt_ref[2]!r} vs {ref[1]} {ref[2]!r}")
+
+legacy(A, a, 41, "tools/call", {"name": "everything_echo", "arguments": {}}, "denied server", ref=ref)
+legacy(A, a, 41, "tools/call", {"name": "everything_nosuch", "arguments": {}}, "unknown tool on a fully denied server", ref=ref)
+legacy(A, a, 41, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "unknown server", ref=ref)
+legacy(A, a, 41, "tools/call", {"name": "nosuchname", "arguments": {}}, "unknown name without a delimiter", ref=ref)
+legacy(A, a, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "unknown tool on a server of the person", ref=ref)
+legacy(M, m, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "unknown tool of an allowed server", ref=ref)
+legacy(M, m, 41, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "unknown server of an allowed person", ref=ref)
+legacy(A, a, 41, "prompts/get", {"name": "nosuchserver_p", "arguments": {}}, "unknown prompt server", ref=prompt_ref)
+legacy(A, a, 41, "resources/read", {"uri": "nosuchserver+x"}, "unknown resource server", ref=ref)
+legacy(A, a, 41, "resources/subscribe", {"uri": "nosuchserver+x"}, "subscribe unknown resource server", ref=ref)
+legacy(A, a, 41, "resources/unsubscribe", {"uri": "nosuchserver+x"}, "unsubscribe unknown resource server", ref=ref)
+# Other name-resolving methods (issue 949, Opus L3): task methods and completion/complete.
+legacy(A, a, 41, "tasks/get", {"taskId": "nosuchserver+x"}, "unknown task server", ref=ref)
+legacy(A, a, 41, "completion/complete", {"ref": {"type": "ref/prompt", "name": "nosuchserver_p"}, "argument": {"name": "arg", "value": "v"}}, "unknown completion server", ref=ref)
+legacy(A, a, 41, "tools/call", {"name": "Time_convert_time", "arguments": {}}, "wrong-case server name", ref=ref)
+# A changed tool on a server user09 may not use: the guard defers the pin failure because no rule grants the tool
+# to her (issue 1088), so the answer is the same as a denied tool's.
+legacy(M, m, 41, "tools/call", {"name": "crm_get_customer", "arguments": {"id": "42"}}, "changed tool of a server the person may not use", ref=ref)
+# The exact id comes back, also as a string, as 0 and as a large number.
+for rid in ("req-9", 0, LARGE_ID):
+    r = legacy(A, a, rid, "tools/call", denied, f"denied tool, id {rid!r}")
+    legacy(A, a, rid, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, f"unknown server, id {rid!r}", ref=r)
+    legacy(M, m, rid, "tools/call", {"name": "time_nosuch", "arguments": {}}, f"unknown tool, id {rid!r}", ref=r)
+    legacy(A, a, rid, "tools/call", {"name": "everything_nosuch", "arguments": {}}, f"unknown tool on a denied server, id {rid!r}", ref=r)
+# A whole-number id sent as a JSON float is answered as that integer; the rewrite must write the same integer.
+for literal, want_id in (("1.0", 1), ("1e2", 100), ("-0", 0)):
+    r = literal_id(A, a, literal, want_id, "tools/call", denied, f"denied tool, id {literal}")
+    literal_id(A, a, literal, want_id, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, f"unknown server, id {literal}", ref=r)
+# 2024-11-05: the same answer as on 2025-11-25.
+ref_old = legacy(A, a_old, 41, "tools/call", denied, "2024-11-05 denied tool")
+if headers_without_date(ref_old[1]) != headers_without_date(ref[1]) or ref_old[2] != ref[2]:
+    raise SystemExit(f"2024-11-05 denied tool differs from 2025-11-25: {ref_old[1]} {ref_old[2]!r} vs {ref[1]} {ref[2]!r}")
+legacy(A, a_old, 41, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "2024-11-05 unknown server", ref=ref)
+
+# A missing or invalid session id is answered before anything else, unchanged for an unknown server name and a real tool.
+real_call = {"jsonrpc": "2.0", "id": 41, "method": "tools/call", "params": {"name": "time_get_current_time", "arguments": {"timezone": "UTC"}}}
+unknown_call = {"jsonrpc": "2.0", "id": 41, "method": "tools/call", "params": {"name": "nosuchserver_x", "arguments": {}}}
+missing = send(A, {}, real_call)
+same_response("missing session with unknown server", send(A, {}, unknown_call), missing, 400, "text/plain")
+if b"session header is required" not in missing[2]:
+    raise SystemExit(f"missing session: {missing[2][:200]!r}")
+invalid = send(A, {"Mcp-Session-Id": "no-such-session"}, real_call)
+same_response("invalid session with unknown server", send(A, {"Mcp-Session-Id": "no-such-session"}, unknown_call), invalid, 404, "text/plain")
+if b"session not found" not in invalid[2]:
+    raise SystemExit(f"invalid session: {invalid[2][:200]!r}")
+# An unsupported protocol version passes through unchanged, also when its echoed value contains "unknown service".
+for version in ("1999-01-01", "unknown service nosuchserver"):
+    hdrs = {**a, "MCP-Protocol-Version": version}
+    vref = send(A, hdrs, real_call)
+    protocol_error(vref, version, f"unsupported version {version!r} with real tool")
+    same_response(f"unsupported version {version!r} with unknown server", send(A, hdrs, unknown_call), vref, 400, "application/json")
+
+# 2026-07-28: no session; standard headers; the same answer for every method.
+ref_mod = modern(A, 41, "tools/call", denied, "time_convert_time", "2026-07-28 denied tool")
+if headers_without_date(ref_mod[1]) != headers_without_date(ref[1]) or ref_mod[2] != ref[2]:
+    raise SystemExit(f"2026-07-28 denied tool differs from 2025-11-25: {ref_mod[1]} {ref_mod[2]!r} vs {ref[1]} {ref[2]!r}")
+prompt_ref_mod = modern(A, 41, "prompts/get", {"name": "time_someprompt", "arguments": {}}, "time_someprompt", "2026-07-28 denied prompt on a configured server")
+if headers_without_date(prompt_ref_mod[1]) != headers_without_date(ref_mod[1]) or prompt_ref_mod[2] != ref_mod[2]:
+    raise SystemExit(f"2026-07-28 denied prompt differs from denied tool: {prompt_ref_mod[1]} {prompt_ref_mod[2]!r}")
+modern(A, 41, "tools/call", {"name": "everything_echo", "arguments": {}}, "everything_echo", "2026-07-28 denied server", ref=ref_mod)
+modern(A, 41, "tools/call", {"name": "everything_nosuch", "arguments": {}}, "everything_nosuch", "2026-07-28 unknown tool on a fully denied server", ref=ref_mod)
+modern(A, 41, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "nosuchserver_x", "2026-07-28 unknown server", ref=ref_mod)
+modern(A, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "time_nosuch", "2026-07-28 unknown tool", ref=ref_mod)
+modern(M, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "time_nosuch", "2026-07-28 unknown tool of an allowed server", ref=ref_mod)
+modern(A, 41, "prompts/get", {"name": "nosuchserver_p", "arguments": {}}, "nosuchserver_p", "2026-07-28 unknown prompt server", ref=prompt_ref_mod)
+modern(A, 41, "resources/read", {"uri": "nosuchserver+x"}, "nosuchserver+x", "2026-07-28 unknown resource server", ref=ref_mod)
+modern(A, 41, "tasks/get", {"taskId": "nosuchserver+x"}, "nosuchserver+x", "2026-07-28 unknown task server", ref=ref_mod)
+modern(A, 41, "completion/complete", {"ref": {"type": "ref/prompt", "name": "nosuchserver_p"}, "argument": {"name": "arg", "value": "v"}}, None, "2026-07-28 unknown completion server", ref=ref_mod)
+large_mod = modern(A, LARGE_ID, "tools/call", denied, "time_convert_time", "2026-07-28 denied tool, large id")
+modern(A, LARGE_ID, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "nosuchserver_x", "2026-07-28 unknown server, large id", ref=large_mod)
+removed("resources/subscribe", "2026-07-28 removed subscribe")
+removed("resources/unsubscribe", "2026-07-28 removed unsubscribe")
+raw_ok(M, {"MCP-Protocol-Version": PV, "MCP-Method": "tools/call", "Mcp-Name": "time_convert_time"},
+       {"jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": {"name": "time_convert_time", "arguments": CONVERT, "_meta": META}}, "2026-07-28 allowed tool")
+print("ok")
+PY
+) || fail "C8 $out"
+kubectl -n "$NS" delete -f test/protection/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
+}

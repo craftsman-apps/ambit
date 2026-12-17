@@ -187,7 +187,7 @@ func publicAccessLogPolicy(base *corev1.ConfigMap, rulesVersion, gateway string,
 }
 
 // RulesVersion is the first 12 hex digits of a sha256 over every AccessRule decision the gateway makes: each
-// AgentgatewayModel's authorization (router lines included) and the MCP access policy's. Order does not matter.
+// AgentgatewayModel's authorization (router lines included) and the MCP access and mandatory Require policies. Order does not matter.
 func RulesVersion(objs []*unstructured.Unstructured) string {
 	auth := map[string]any{}
 	for _, o := range objs {
@@ -197,7 +197,8 @@ func RulesVersion(objs []*unstructured.Unstructured) string {
 			path = []string{"spec", "virtualModel"}
 		case o.GetKind() == "AgentgatewayModel":
 			path = []string{"spec", "policies", "authorization"}
-		case o.GetKind() == "AgentgatewayPolicy" && (o.GetName() == MCPBackendName+"-access" || o.GetName() == PublicMCPBackendName+"-access"):
+		case o.GetKind() == "AgentgatewayPolicy" && (o.GetName() == MCPBackendName+"-access" || o.GetName() == PublicMCPBackendName+"-access" ||
+			o.GetName() == refusePolicyName(MCPBackendName) || o.GetName() == refusePolicyName(PublicMCPBackendName)):
 			path = []string{"spec", "backend", "mcp", "authorization"}
 		default:
 			continue
@@ -645,7 +646,8 @@ func (s *AccessLogStartup) ensure(ctx context.Context) error {
 				live = append(live, &models.Items[i])
 			}
 		}
-		for _, name := range []string{MCPBackendName + "-access", PublicMCPBackendName + "-access"} {
+		for _, name := range []string{MCPBackendName + "-access", PublicMCPBackendName + "-access",
+			refusePolicyName(MCPBackendName), refusePolicyName(PublicMCPBackendName)} {
 			mcp := &unstructured.Unstructured{}
 			mcp.SetGroupVersionKind(AgentgatewayPolicyGVK)
 			switch err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, mcp); {

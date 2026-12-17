@@ -220,11 +220,14 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 	// An MCP call the access policy refuses is a JSON-RPC error with no 401 or 403: the expression decides, not the status.
 	// Unknown names are refused in every mode (also audit-only): the guard marks an unknown tool, and the gateway's error
 	// for a name that does not resolve is rewritten by the chart's response transformation to the denied-tool answer.
-	add(mcp+" && mcp != null && has(mcp.tool) && mcpGuardrails != null && has(mcpGuardrails.unknownTool)", "unknown-name")
+	add(mcp+" && mcp != null && has(mcp.tool) && mcpGuardrails != null && has(mcpGuardrails.unknownTool) && mcpGuardrails.unknownTool != \"rule\"", "unknown-name")
 	add(mcp+" && metadata != null && has(metadata.ambit_unknown_id) && proxy != null && has(proxy.error) && proxy.error != null && "+
 		unknownNameError, "unknown-name")
 	add(mcp+" && mcp != null && has(mcp.tool) && !("+in.MCPScope+")", "agent-scope")
 	add(mcp+" && mcp != null && has(mcp.tool) && !("+identity.ConsoleTestMCPScope+")", "console-test")
+	// A pin failure deferred for a caller whom no AccessRule allows is a real tool refused with no-rule, also in
+	// audit-only mode (the guard's deferral and the mandatory Require clause refuse it there too).
+	add(mcp+" && mcp != null && has(mcp.tool) && mcpGuardrails != null && has(mcpGuardrails.unknownTool) && mcpGuardrails.unknownTool == \"rule\"", "no-rule")
 	if in.Enforce {
 		if clauses, ok := mcpClauses(in.MCPExpr, in.MCPScope); ok && level < 1 {
 			add(mcp+" && mcp != null && has(mcp.tool) && !("+clauses+")", "no-rule")

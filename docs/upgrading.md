@@ -114,18 +114,26 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 No Helm value changes. MCP tasks are not supported yet. The gateway removes the `task` parameter from a `tools/call` and
 runs the call normally (it is masked and answers synchronously; no task is created). The task methods `tasks/get`,
-`tasks/result`, `tasks/cancel` and `tasks/list` are refused.
+`tasks/result`, `tasks/cancel`, `tasks/list` and `tasks/update` are refused in every access mode.
 
 ## To the release with one answer for MCP names that cannot be used (0.9.0)
 
 No Helm value changes. An MCP call to a server name that does not exist (`tools/call`, `prompts/get`,
-`resources/read`, and on protocol versions that have them `resources/subscribe` and `resources/unsubscribe`), and a
-`tools/call` to a tool name that does not exist on a server whose tool definitions are pinned (the guard is on and at
-least one tool definition was approved or listed), now get the same answer as a call to a tool the person may not use:
-HTTP 400 with the JSON-RPC error `-32602` "unknown resource" and the request id. Other setups (the guard off, an
-unpinned server, or a server with no tool definitions read) keep the gateway's or server's own answer for an unknown
-tool. A client or script that checked for other answers to these calls should check for `-32602` instead. Audit shows
-these calls as refused, with the new reason `unknown-name`.
+`resources/read`, `resources/subscribe` and `resources/unsubscribe` where that protocol version has them, `tasks/get`,
+`tasks/update`, `tasks/cancel`, `completion/complete`, `skills/get`, `resources/directory/read` and
+`subscriptions/listen`), and a `tools/call` to a tool name that does not exist on a server whose tool definitions are
+pinned (the guard is on and at least one tool definition was approved or listed), get the same answer as a call to a
+tool the person may not use: HTTP 400 with the JSON-RPC error `-32602` "unknown resource" and the request id.
+
+When a tool's pin check fails (its definition changed since it was approved, it is listed but not approved, it was
+approved in the past and is no longer listed, or the server has no tool definitions read), a caller whom no AccessRule
+grants the tool to gets the same answer instead of the guard's refusal text: the guard defers the pin failure to the
+gateway's access check (issue #1088). A caller with a rule for the tool or the whole server keeps the guard's refusal
+text ("changed since it was approved" or "no approved tool definitions"). A per-person server without pins, or a server
+with no tool definitions read for a caller whose rule grants it, keeps the gateway's or server's own answer for an
+unknown tool; with the guard off, the gateway's access check decides. A client or script that checked for other answers
+to these calls should check for `-32602` instead. Audit shows unknown names as refused with the new reason `unknown-name`,
+and a deferred pin failure as `no-rule`.
 
 ## To the release where Sessions keeps the token subject and issuer (0.9.0)
 

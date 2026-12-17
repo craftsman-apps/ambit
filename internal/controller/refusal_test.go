@@ -46,21 +46,22 @@ var refusalEnv = func() *cel.Env {
 // req is one gateway record's activation, as agentgateway gives it to an access-log attribute (cel-go here: the e2e
 // step test/steprefusal.sh checks the same on a real gateway).
 type req struct {
-	host         string // the Host header as the caller wrote it; destination.hostname is made from it (normalizedHost)
-	noHostname   bool   // agentgateway did not set destination.hostname
-	code         int64
-	headers      map[string]any
-	key, jwt     map[string]any
-	tool         []string // target, name; nil: no tool (tools/list, an LLM request)
-	model        string
-	sourceAddr   string
-	isLLMRequest bool // the request reached the model router: the model is in the request metadata
-	provider     bool // the model provider answered (a 401 or 403 of its own): the gateway bound llm; else a 401 or 403 left it null
-	guardRejects bool // the prompt guard rejected the request
-	unknownTool  bool // the guard marked an unknown tool (mcpGuardrails.unknownTool = "1")
-	unknownID    any  // request metadata ambit_unknown_id (the chart's transformation)
-	proxyError   string
-	nilMetadata  bool
+	host            string // the Host header as the caller wrote it; destination.hostname is made from it (normalizedHost)
+	noHostname      bool   // agentgateway did not set destination.hostname
+	code            int64
+	headers         map[string]any
+	key, jwt        map[string]any
+	tool            []string // target, name; nil: no tool (tools/list, an LLM request)
+	model           string
+	sourceAddr      string
+	isLLMRequest    bool // the request reached the model router: the model is in the request metadata
+	provider        bool // the model provider answered (a 401 or 403 of its own): the gateway bound llm; else a 401 or 403 left it null
+	guardRejects    bool // the prompt guard rejected the request
+	unknownTool     bool // the guard marked a tool name that does not exist (mcpGuardrails.unknownTool = "1")
+	deferredPinFail bool // the guard marked a pin failure deferred for a caller without a grant (unknownTool = "rule")
+	unknownID       any  // request metadata ambit_unknown_id (the chart's transformation)
+	proxyError      string
+	nilMetadata     bool
 }
 
 func (r req) eval(t *testing.T, expr string) string {
@@ -81,6 +82,9 @@ func (r req) eval(t *testing.T, expr string) string {
 	}
 	if r.unknownTool {
 		mcpGuardrails = map[string]any{"unknownTool": "1"}
+	}
+	if r.deferredPinFail {
+		mcpGuardrails = map[string]any{"unknownTool": "rule"}
 	}
 	if r.proxyError != "" {
 		proxy = map[string]any{"error": map[string]any{"reason": "MCP", "message": r.proxyError}}
@@ -233,6 +237,8 @@ func TestRefusalReasonsOfToolCalls(t *testing.T) {
 		{"an allowed call", call(200, personKey("a@example.com", "ml"), "time", "now"), ""},
 		{"tools/list", call(200, personKey("a@example.com", "ml")), ""},
 		{"a tool no rule grants (a JSON-RPC error, status 200)", call(200, personKey("a@example.com", "sales"), "time", "now"), "no-rule"},
+		{"a changed tool's pin failure deferred for a caller without a rule", req{host: "mcp.example.com", code: 400, key: personKey("a@example.com", "sales"), tool: []string{"time", "now"}, deferredPinFail: true}, "no-rule"},
+		{"a deferred pin failure outside the agent's scope stays agent-scope", req{host: "mcp.example.com", code: 400, key: agent("time/zone"), tool: []string{"time", "now"}, deferredPinFail: true}, "agent-scope"},
 		{"a tool the guard marked unknown (before no-rule)", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "sales"), tool: []string{"time", "now"}, unknownTool: true}, "unknown-name"},
 		{"an unknown tool of an allowed server", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "ml"), tool: []string{"time", "nosuch"}, unknownTool: true}, "unknown-name"},
 		{"an unknown server, legacy error text", req{host: "mcp.example.com", code: 500, key: personKey("a@example.com", "ml"), unknownID: "4", proxyError: "mcp: failed to send message: invalid request: unknown service nosuchserver"}, "unknown-name"},
@@ -274,6 +280,7 @@ func TestRefusalInAuditOnlyMode(t *testing.T) {
 		want string
 	}{
 		{"a tool no rule grants is served", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "sales"), tool: []string{"time", "now"}}, ""},
+		{"a pin failure deferred for a caller without a grant is refused as no-rule", req{host: "mcp.example.com", code: 400, key: personKey("a@example.com", "sales"), tool: []string{"time", "now"}, deferredPinFail: true}, "no-rule"},
 		{"an unknown tool is refused in audit-only mode", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "ml"), tool: []string{"time", "nosuch"}, unknownTool: true}, "unknown-name"},
 		{"an unknown server is refused in audit-only mode", req{host: "mcp.example.com", code: 400, key: personKey("a@example.com", "ml"), unknownID: "4", proxyError: "mcp: invalid request parameters: unknown service nosuchserver"}, "unknown-name"},
 		{"a model no rule grants is served", req{host: "llm.example.com", code: 200, key: personKey("a@example.com", "sales"), isLLMRequest: true, model: "x/secret"}, ""},

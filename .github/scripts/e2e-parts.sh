@@ -9,7 +9,7 @@ parts=${1:-all}; [ -n "${parts// /}" ] || parts=all
 all='[
   {"name":"a","steps":"0 1 2 3 3b 3c args","ui":true},
   {"name":"b","steps":"8 fallback","ui":false},
-  {"name":"c","steps":"10 keys 9 compress sa","ui":false},
+  {"name":"c","steps":"10 keys 9 c8 compress sa","ui":false},
   {"name":"f","steps":"agents agentconn stderr","ui":false},
   {"name":"d","steps":"12 ext savings guardrec evidence","ui":false},
   {"name":"e","steps":"4a 4b 4c 4d 5 6 7 guard fd platforms rotate","ui":false},

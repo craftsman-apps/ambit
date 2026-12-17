@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/extmcp"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -133,43 +134,88 @@ func TestPinFailuresNoRuleGrantsAreDeferred(t *testing.T) {
 	}
 	salesRules := fakeRules{{Rule: "eng-crm", Groups: []string{"eng"}, Tools: []string{"get_customer"}}}
 	sales := groupsMeta("user03@example.com", "sales")
+	emailOnly, _ := structpb.NewStruct(map[string]any{"email": "user03@example.com"})
+	groupsOnly, _ := structpb.NewStruct(map[string]any{"groups": []any{"sales"}})
 	for _, tc := range []struct {
 		name     string
 		pins     fakePins
 		tool     string
 		rules    Rules
 		md       *structpb.Struct
-		deferred bool // true: Mutated + unknownTool; false: pin error containing part
+		deferred bool // true: Mutated + unknownTool=rule; false: pin error containing part
 		part     string
 	}{
 		{"changed tool, caller has no rule", fakePins{"crm": {{"get_customer": good}, {"get_customer": "different"}}}, "get_customer", salesRules, sales, true, ""},
 		{"listed but unapproved tool, caller has no rule", fakePins{"crm": {{"get_customer": good}, {"get_customer": good, "new_tool": "n1"}}}, "new_tool", salesRules, sales, true, ""},
 		{"once-approved removed tool, caller has no rule", fakePins{"crm": {{"get_customer": good, "old_tool": "o1"}, {"get_customer": good}}}, "old_tool", salesRules, sales, true, ""},
 		{"empty pin maps, caller has no rule", fakePins{"crm": {{}, {}}}, "get_customer", salesRules, sales, true, ""},
+		{"no rule at all, groups metadata missing", fakePins{"crm": {{"get_customer": good}, {"get_customer": "different"}}}, "get_customer",
+			fakeRules{}, nil, true, ""},
+		{"no rule covers the tool, groups metadata missing", fakePins{"crm": {{"get_customer": good}, {"get_customer": good, "new_tool": "n1"}}}, "new_tool",
+			salesRules, nil, true, ""},
+		{"named-user rule does not match, groups metadata missing", fakePins{"crm": {{"get_customer": good}, {"get_customer": "different"}}}, "get_customer",
+			fakeRules{{Rule: "pilot", Users: []string{"user01@example.com"}, Tools: []string{"get_customer"}}}, emailOnly, true, ""},
 		{"changed tool, caller's rule grants the tool", fakePins{"crm": {{"get_customer": good}, {"get_customer": "different"}}}, "get_customer",
 			fakeRules{{Rule: "eng-crm", Groups: []string{"eng"}, Tools: []string{"get_customer"}}}, groupsMeta("user01@example.com", "eng"), false, "approve it again"},
 		{"changed tool, caller's rule grants the whole server", fakePins{"crm": {{"get_customer": good}, {"get_customer": "different"}}}, "get_customer",
 			fakeRules{{Rule: "eng-crm", Groups: []string{"eng"}}}, groupsMeta("user01@example.com", "eng"), false, "approve it again"},
 		{"empty pin maps, caller's rule grants the whole server", fakePins{"crm": {{}, {}}}, "get_customer",
 			fakeRules{{Rule: "eng-crm", Groups: []string{"eng"}}}, groupsMeta("user01@example.com", "eng"), false, "no approved tool definitions"},
-		{"changed tool, groups metadata missing", fakePins{"crm": {{"get_customer": good}, {"get_customer": "different"}}}, "get_customer",
+		{"changed tool, groups metadata missing and a covering rule needs groups", fakePins{"crm": {{"get_customer": good}, {"get_customer": "different"}}}, "get_customer",
 			salesRules, nil, false, "approve it again"},
+		{"changed tool, email metadata missing and a covering allSignedIn rule needs it", fakePins{"crm": {{"get_customer": good}, {"get_customer": "different"}}}, "get_customer",
+			fakeRules{{Rule: "everyone", AllSignedIn: true, Tools: []string{"get_customer"}}}, groupsOnly, false, "approve it again"},
 		{"changed tool, rules unreadable", fakePins{"crm": {{"get_customer": good}, {"get_customer": "different"}}}, "get_customer",
 			brokenRules{}, sales, false, "approve it again"},
 	} {
 		res := call(tc.pins, tc.rules, tc.md, tc.tool)
 		if tc.deferred {
 			if res.GetError() != nil || res.GetMutated() == nil || string(res.GetMutated()) != `{"name":"","arguments":{}}` {
-				t.Errorf("%s: want the unknown-name path (Mutated, no error), got %v", tc.name, res)
+				t.Errorf("%s: want the deferred path (Mutated, no error), got %v", tc.name, res)
 			}
 			f := res.GetMetadata().GetFields()
-			if len(f) != 1 || f["unknownTool"].GetStringValue() != "1" {
-				t.Errorf("%s: metadata %v, want only unknownTool=1", tc.name, f)
+			if len(f) != 1 || f["unknownTool"].GetStringValue() != "rule" {
+				t.Errorf("%s: metadata %v, want only unknownTool=rule", tc.name, f)
 			}
 			continue
 		}
 		if res.GetError() == nil || res.GetMutated() != nil || !strings.Contains(res.GetError().Reason, tc.part) {
 			t.Errorf("%s: want pin refusal containing %q, got %v", tc.name, tc.part, res)
 		}
+	}
+}
+
+// Issue 1088 and #675: a name the controller listed twice with different definitions is persisted in
+// Server.status.clashingTools and left out of status.tools. The guard knows it as real, so an entitled caller gets
+// the pin text and an unentitled caller gets the deferred path (unknownTool=rule); without the persistence the name
+// would be in neither map and would look unknown to everyone.
+func TestReconciledClashingToolIsKnownToTheGuard(t *testing.T) {
+	s := &v1.Server{Status: v1.ServerStatus{
+		ApprovedTools: []v1.ToolPin{{Name: "get_customer", Fingerprint: good}},
+		Tools:         []v1.Tool{{Name: "get_customer", Fingerprint: good}},
+		ClashingTools: []string{"create_issue"},
+	}}
+	s.Name = "crm"
+	call := func(rules Rules, md *structpb.Struct) *extmcp.McpRequestResult {
+		g := &Guard{Pins: KubePins{Client: pinReader{obj: s}, Namespace: "ambit-system"}, Rules: rules, Masker: Builtin{}}
+		res, err := g.CheckRequest(t.Context(), &extmcp.McpRequest{ServiceNames: []string{"crm"}, Method: "tools/call",
+			MetadataContext: md, McpRequest: []byte(`{"name":"create_issue","arguments":{}}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	// Called by an entitled person (rule grants the whole server): the pin text, not the unknown path.
+	entitled := call(fakeRules{{Rule: "eng-crm", Groups: []string{"eng"}}}, groupsMeta("user01@example.com", "eng"))
+	if entitled.GetError() == nil || entitled.GetMutated() != nil || !strings.Contains(entitled.GetError().Reason, "changed since it was approved") {
+		t.Fatalf("entitled caller: want the pin refusal, got %v", entitled)
+	}
+	// Called by a person no rule grants: deferred with unknownTool=rule, so Audit keeps no-rule for the real tool.
+	other := call(fakeRules{{Rule: "eng-crm", Groups: []string{"eng"}, Tools: []string{"get_customer"}}}, groupsMeta("user03@example.com", "sales"))
+	if other.GetError() != nil || other.GetMutated() == nil || string(other.GetMutated()) != `{"name":"","arguments":{}}` {
+		t.Fatalf("caller without a grant: want the deferred path, got %v", other)
+	}
+	if f := other.GetMetadata().GetFields(); len(f) != 1 || f["unknownTool"].GetStringValue() != "rule" {
+		t.Fatalf("caller without a grant: metadata %v, want only unknownTool=rule", f)
 	}
 }

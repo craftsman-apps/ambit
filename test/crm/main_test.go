@@ -35,10 +35,20 @@ func TestTaskAwareRejectsForwardedTaskParameter(t *testing.T) {
 
 func TestTaskAwareAnswersTaskMethods(t *testing.T) {
 	for _, method := range []string{"tasks/get", "tasks/result", "tasks/cancel", "tasks/list", "tasks/update"} {
-		code, body, next := postToTaskAware(t, `{"jsonrpc":"2.0","id":"t1","method":"`+method+`","params":{"taskId":"crm+x"}}`)
+		code, body, next := postToTaskAware(t, `{"jsonrpc":"2.0","id":"t1","method":"`+method+`","params":{"taskId":"crm+x","inputResponses":{"q1":{"action":"accept","content":{"answer":"yes"}}}}}`)
 		if code != http.StatusOK || next || !strings.Contains(body, `"id":"t1"`) || !strings.Contains(body, "task method reached the server") || !strings.Contains(body, "900101-1234567") {
 			t.Errorf("%s: HTTP %d next=%v body=%s", method, code, next, body)
 		}
+	}
+}
+
+func TestTaskAwareCountsTaskRequests(t *testing.T) {
+	taskRequests.Store(0)
+	postToTaskAware(t, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_customer","arguments":{"id":"42"},"task":{"ttl":60000}}}`)
+	postToTaskAware(t, `{"jsonrpc":"2.0","id":"t1","method":"tasks/update","params":{"taskId":"crm+x","inputResponses":{"q1":{"action":"accept","content":{"answer":"yes"}}}}}`)
+	postToTaskAware(t, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_customer","arguments":{"id":"42"}}}`)
+	if got := taskRequests.Load(); got != 2 {
+		t.Fatalf("task request count %d, want 2 (stripped normal call does not count)", got)
 	}
 }
 

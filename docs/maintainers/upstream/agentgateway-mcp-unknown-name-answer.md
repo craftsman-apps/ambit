@@ -44,5 +44,6 @@ would make the error indistinguishable for the client, as the authorization deni
 Ambit works around it while this is open (issue #949): a chart policy `ambit-mcp-unknown-names` rewrites the gateway's
 error for an unresolved name to HTTP 400 `-32602` `unknown resource` with the request id, and the guard leaves an
 unknown tool name on a pinned server, or a pin failure that no AccessRule allows, to the gateway's access check. Audit
-records such calls as refused with the reason `unknown-name`. Ambit's upgrade note and changelog describe the answer
-clients now get; the parts of the workaround can be removed when agentgateway answers unresolved names the same way.
+records unknown names as refused with the reason `unknown-name`, and deferred pin failures with `no-rule`. Ambit's
+upgrade note and changelog describe the answer clients now get; the parts of the workaround can be removed when
+agentgateway answers unresolved names the same way.

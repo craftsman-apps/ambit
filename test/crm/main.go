@@ -13,10 +13,15 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// taskRequests counts requests that reached the fixture with the task parameter or as a tasks/* method. The gateway
+// must strip the parameter and refuse the task methods before forwarding, so the step 9 check expects this to stay 0.
+var taskRequests atomic.Int64
 
 type args struct {
 	ID string `json:"id"`
@@ -139,6 +144,10 @@ func main() {
 		add(string(b))
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("GET /admin/task-requests", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprintf(w, "%d\n", taskRequests.Load())
+	})
 	log.Fatal(http.ListenAndServe(":8080", mux))
 }
 
@@ -170,12 +179,14 @@ func taskAware(next http.Handler) http.Handler {
 			}
 			if msg.Method == "tools/call" {
 				if _, ok := msg.Params["task"]; ok {
+					taskRequests.Add(1)
 					writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": id,
 						"error": map[string]any{"code": -32600, "message": "task parameter reached the server"}})
 					return
 				}
 			}
 			if strings.HasPrefix(msg.Method, "tasks/") {
+				taskRequests.Add(1)
 				writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
 					"resultType": "complete",
 					"content": []any{map[string]any{"type": "text",

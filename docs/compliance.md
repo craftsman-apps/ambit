@@ -291,7 +291,7 @@ For every release, `.github/workflows/release.yml` calls the reusable workflow `
 
 The identity in every check is the same. The issuer is `https://token.actions.githubusercontent.com`. The identity is `https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v<version>`, for example `...@refs/tags/v0.9.0`.
 
-**A CLI file or another file of the release page** (you need the [GitHub CLI](https://cli.github.com/)). The first command asks GitHub for the attestation. The second uses the `.sigstore.json` file from the release page and needs no connection to GitHub:
+**A CLI file or another file of the release page** (you need the [GitHub CLI](https://cli.github.com/)). The first command asks GitHub for the attestation. The second checks the `.sigstore.json` file from the release page instead:
 
 ```sh
 gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit \
@@ -324,7 +324,7 @@ gh attestation verify oci://ghcr.io/craftsman-apps/charts/ambit:0.9.0 --repo cra
   --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml
 ```
 
-Each command fails for a file, image or chart that this workflow did not build on a `v*` tag of `craftsman-apps/ambit`. The release workflow runs the same checks on every release before it publishes the GitHub release (job `supply-chain-check`; see the [release checklist](maintainers/release-checklist.md)), by digest and not by tag.
+Each command fails for a file, image or chart that this workflow did not build on a `v*` tag of `craftsman-apps/ambit`. The release workflow runs the same checks on every release before it publishes the GitHub release (job `supply-chain-check`; see the [release checklist](https://github.com/craftsman-apps/ambit/blob/main/docs/maintainers/release-checklist.md)), by digest and not by tag.
 
 **Releases before 0.9.0.** Their attestations and image signatures name `release.yml` as the signer: use `--signer-workflow craftsman-apps/ambit/.github/workflows/release.yml` and `--certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release.yml@refs/tags/v<version>`. CLI archives, their SBOMs and `checksums.txt` are at build level 2, the image is signed from 0.4.0 (earlier images are not), and the charts and the other release files have no signature or attestation. There are no `.sigstore.json` files.
 

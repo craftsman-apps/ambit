@@ -38,5 +38,5 @@ grep -q "make_latest=false" "$W/calls" || { echo "FAIL a prerelease must not be 
 RELEASES="7 true" NASSETS=35 run publish v0.9.0 true; want "a draft with a missing file is not published" 1
 grep -q "PATCH" "$W/calls" && { echo "FAIL the incomplete draft was published"; fails=$((fails + 1)); }
 RELEASES="7 false" run publish v0.9.0 true; want "a published release is not published again" 1
-run bogus v0.9.0; want "an unknown command fails" 1
+RELEASES="7 true" run bogus v0.9.0; want "an unknown command fails" 1
 [[ $fails == 0 ]] && echo "PASS draft-release_test" || exit 1

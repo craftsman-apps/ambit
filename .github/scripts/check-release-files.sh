@@ -2,8 +2,8 @@
 # The release check of the files of a release (release.yml, job supply-chain-check). Usage: check-release-files.sh <dir> <tag>.
 # <dir> holds the files of the draft release. It fails unless the folder has exactly the 18 release files and one
 # <file>.sigstore.json for each, every SBOM is an SPDX document, checksums.txt lists and matches the CLI archives and
-# their SBOMs, and each file has build provenance signed by release-build.yml on this tag: online (GitHub's record) and
-# offline (the uploaded .sigstore.json).
+# their SBOMs, and each file has build provenance signed by release-build.yml on this tag: online (GitHub's attestation store) and
+# from the uploaded .sigstore.json (--bundle).
 set -euo pipefail
 dir=${1:?usage: check-release-files.sh <dir> <tag>}
 tag=${2:?usage: check-release-files.sh <dir> <tag>}

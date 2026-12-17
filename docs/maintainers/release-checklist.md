@@ -74,7 +74,7 @@ deploys nothing.
    - the draft does not hold exactly the 18 files and one `.sigstore.json` for each, or an SBOM is missing or is not SPDX
      (one per CLI archive, listed in `checksums.txt`, and one per image platform), or a file does not match `checksums.txt`;
    - a file has no build provenance from `release-build.yml` on this tag, online (`gh attestation verify --repo ... --signer-workflow
-     .../release-build.yml --source-ref refs/tags/<tag>`) or offline from its `.sigstore.json`
+     .../release-build.yml --source-ref refs/tags/<tag>`) or from its `.sigstore.json` (`--bundle`)
      (`.github/scripts/check-release-files.sh`);
    - the image has no SBOM, no provenance, no attestation or no valid cosign signature in the registry
      (`.github/scripts/check-image.sh`), or a chart has no valid cosign signature or attestation

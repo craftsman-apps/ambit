@@ -351,7 +351,7 @@ gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit \
 sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --check --ignore-missing checksums.txt
 ```
 
-With the `.sigstore.json` file of the release page, the first command also works without a connection to GitHub: add `--bundle ambit_linux_amd64.tar.gz.sigstore.json`.
+To check the `.sigstore.json` file of the release page instead of GitHub's attestation store, add `--bundle ambit_linux_amd64.tar.gz.sigstore.json` to the first command.
 
 **The console image.** The signature is bound to the release workflow. The command fails for an image that the workflow did not build on a `v*` tag:
 

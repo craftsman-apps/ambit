@@ -70,6 +70,14 @@ wait_for 120 'has_call "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$PFX\" and
 # the same record, by its reason alone, through the filter; and the CSV carries the new columns
 [[ $(calls "refusal=any") == 200 && $(field 'sum(1 for c in d["calls"] if not c.get("refusal"))') == 0 ]] || fail "2 refusal=any lists a call with no reason"
 pass "2 a made-up key: refused, recorded as invalid-key with key_prefix $PFX (and none of the rest of the key)"
+# 2b · #940: the reason is chosen by the host name that the Gateway looked the route up with (destination.hostname: lower case, no port), not by the
+# spelling of the Host header: the same host in capital letters and with its port gets the same reason and the same record. If agentgateway did not set
+# the name, the expression would not know the host and the call would have no reason ("denied" is not counted: the check wants invalid-key).
+RND2=$(openssl rand -hex 22); FAKE2="ambit_${RND2:0:43}"; PFX2=${FAKE2:0:10}
+[[ $(ask mock/echo -H "Host: LLM.LocalTest.ME:$HOST_PORT" -H "x-api-key: $FAKE2") =~ ^40[13]$ ]] || fail "2b a made-up key to the host in capital letters and with its port: $(head -c 300 "$W/llm")"
+as_admin
+wait_for 120 'has_call "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$PFX2\""' || fail "2b no invalid-key record for the host written in capital letters with its port (destination.hostname is not set, or is not normalized?): $(head -c 800 "$W/api")"
+pass "2b the same host written in capital letters and with its port: the same reason (invalid-key) and record"
 
 # 3 · an access rule is missing: no-rule, for a JWT and for a key (the gateway removes the key headers after it checks the key)
 [[ $(ask "nvidia/nemotron-3-super-120b-a12b:free" -H "Authorization: Bearer $A") == 403 ]] || fail "3 user01 with a token asks a model of ml-research only: $(head -c 300 "$W/llm")"

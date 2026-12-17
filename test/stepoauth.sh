@@ -293,6 +293,13 @@ for p in np-auth np-console; do
   [[ $(reach $p "$HADM") == 401 && $(reach $p "$HKEYS") == 401 ]] || fail "3 a pod with the label of ambit-auth or the console and no token: $p got $(reach $p "$HKEYS"), want 401"
 done
 [[ $(reach np-auth-sa "$HKEYS" /var/run/secrets/kubernetes.io/serviceaccount/token) == 401 ]] || fail "3 ambit-auth's account with a token for the API server must get 401 on the admin API"
+# #880: a token of ambit-auth made for the right audience (ambit-hydra-admin) is accepted by the API server (TokenReview says authenticated, with that audience),
+# and the proxy still refuses it when it is bound to no pod: 401. The same account's token bound to a running pod passes (200). The tokens go to the pod through
+# stdin, never into a command line or the output.
+kubectl -n "$NS" create token ambit-auth --audience ambit-hydra-admin --duration 10m | kubectl -n "$NS" exec -i np-auth-sa -- sh -c 'cat > /tmp/token-unbound' || fail "3 the token of ambit-auth that is bound to no pod could not be made"
+kubectl -n "$NS" create token ambit-auth --audience ambit-hydra-admin --duration 10m --bound-object-kind Pod --bound-object-name np-auth-sa | kubectl -n "$NS" exec -i np-auth-sa -- sh -c 'cat > /tmp/token-pod' || fail "3 the token of ambit-auth that is bound to a pod could not be made"
+[[ $(reach np-auth-sa "$HKEYS" /tmp/token-unbound) == 401 && $(reach np-auth-sa "$HADM" /tmp/token-unbound) == 401 ]] || fail "3 a token of ambit-auth with the right audience that is bound to no pod must get 401 on the admin API (a real TokenReview)"
+[[ $(reach np-auth-sa "$HADM" /tmp/token-pod) == 200 ]] || fail "3 a token of ambit-auth with the right audience that is bound to a pod must pass the admin proxy: $(reach np-auth-sa "$HADM" /tmp/token-pod)"
 # From the node: Hydra's admin API is not on the pod's address (only on its loopback), and the proxy asks for the token.
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4445/admin/keys/hydra.jwt.access-token"); [[ "$c" == 401 ]] || fail "3 the admin port from the node, without a token: $c, want 401"
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4446/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's admin API answers on the pod address from the node: $c"
@@ -310,7 +317,7 @@ except urllib.error.HTTPError as e: print(e.code)' 2>/dev/null || echo exec-fail
 [[ "$c" == 400 ]] || fail "3 a client assertion sent to the Service ambit-hydra-public:4444 from inside the cluster: $c, want 400 from the front"
 [[ $(reach np-auth "http://ambit-hydra-public:4444/health/alive") == 200 && $(reach np-auth "http://ambit-hydra-public:4444/.well-known/jwks.json") == 200 ]] || fail "3 the front must pass Hydra's health and key set endpoints"
 kubectl -n "$NS" delete pod -l "$L" --wait=false >/dev/null; kubectl -n kube-system delete pod np-host --wait=false >/dev/null
-pass "3 Hydra's public port is open to the public Gateway, the controller, ambit-auth and the console only; the admin port to ambit-auth and the console only, and it answers 401 to their labels without their token (also from the node); Hydra's admin API itself is on loopback only"
+pass "3 Hydra's public port is open to the public Gateway, the controller, ambit-auth and the console only; the admin port to ambit-auth and the console only, and it answers 401 to their labels without their token, and to a token of ambit-auth with the right audience that is bound to no pod (a real TokenReview; the same token bound to a pod passes; also from the node); Hydra's admin API itself is on loopback only"
 
 # --- 4 · the database check, one pod per case (the init container of Hydra's pods, run alone)
 want pg17 ok 'postgresMajor=17' "$(dsn 17)"

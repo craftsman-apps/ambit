@@ -1,1 +1,410 @@
-[]
+[
+  {
+    "vulnerability": "CVE-2026-116587",
+    "product": {
+      "repository": "ghcr.io/dexidp/dex",
+      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+    "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-116587",
+    "product": {
+      "repository": "ghcr.io/dexidp/dex",
+      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+    "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-97048",
+    "product": {
+      "repository": "ghcr.io/dexidp/dex",
+      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+    "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-97048",
+    "product": {
+      "repository": "ghcr.io/dexidp/dex",
+      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+    "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-97049",
+    "product": {
+      "repository": "ghcr.io/dexidp/dex",
+      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+    "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-97049",
+    "product": {
+      "repository": "ghcr.io/dexidp/dex",
+      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+    "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-97050",
+    "product": {
+      "repository": "ghcr.io/dexidp/dex",
+      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1085",
+    "reason": "Dex decodes request JSON only on user info and token introspection paths that the Gateway does not route and that only Ambit's pods can reach, and Ambit moves to the first Dex release built with Go 1.27.5 or later.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-97050",
+    "product": {
+      "repository": "ghcr.io/dexidp/dex",
+      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1085",
+    "reason": "Dex decodes request JSON only on user info and token introspection paths that the Gateway does not route and that only Ambit's pods can reach, and Ambit moves to the first Dex release built with Go 1.27.5 or later.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-25679",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-25679",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-25681",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-25681",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-27136",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-27136",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-39820",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-39820",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-42499",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-42499",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-56851",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-56851",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-56852",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-56852",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-56858",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-56858",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-56859",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-56859",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-56860",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-56860",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-78661",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-78661",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-81193",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-81193",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+    "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-97048",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "amd64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1056",
+    "reason": "Ambit's front for Hydra sends a fixed Content-Type header, so Hydra receives only media types that Ambit accepts.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  },
+  {
+    "vulnerability": "CVE-2026-97048",
+    "product": {
+      "repository": "oryd/hydra",
+      "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+      "arch": "arm64"
+    },
+    "issue": "https://github.com/craftsman-apps/ambit/issues/1056",
+    "reason": "Ambit's front for Hydra sends a fixed Content-Type header, so Hydra receives only media types that Ambit accepts.",
+    "approved": "PENDING",
+    "review_by": "2027-01-31"
+  }
+]

@@ -83,8 +83,10 @@ deploys nothing.
    By hand, for one file, the image and a chart: the commands in `docs/compliance.md` (Supply chain).
    **Immutable releases.** `publish-release` is the only step that publishes the release, and it is the last change to it
    (`.github/scripts/draft-release.sh publish`); it also marks the release as the latest, for the highest stable tag only.
-   A published release cannot get another file, so nothing is uploaded after it. If a job before `publish-release` fails, re-run
-   the failed jobs: the `draft` job deletes the old draft and makes a new one. After `publish-release`, re-run only the failed
+   A published release cannot get another file, so nothing is uploaded after it. `publish-release` publishes a draft only if its
+   files still have the hash of the files that `supply-chain-check` verified. If a job up to `supply-chain-check` fails, the release is
+   still a draft: use "Re-run all jobs" (it builds again, and the `draft` job deletes the old draft; "Re-run failed jobs" would reuse
+   the finished build and its draft, and the one-day artifacts can have expired). After `publish-release`, re-run only the failed
    channel jobs; a re-run of the whole workflow fails at its first job, because the release is already published.
    Artifact Hub reads the charts from the registry: `publish-oci` pushes `charts/<chart>/artifacthub-repo.yml` to the tag
    `artifacthub.io` of each chart (the file holds the repository ID of the verified publisher).

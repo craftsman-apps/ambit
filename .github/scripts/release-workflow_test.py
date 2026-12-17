@@ -276,6 +276,10 @@ def main():
           "publish-oci must push the Artifact Hub metadata with its media type")
     for forbidden in ("uses: docker/build-push-action@", "helm package", "goreleaser"):
         check(forbidden not in oci, f"publish-oci must not rebuild: {forbidden}")
+    check("cosign sign --yes" in oci and oci.index("cosign sign --yes") < oci.index("docker buildx imagetools create"),
+          "publish-oci must sign the image before it gets the release tag")
+    check("needs.stage.outputs.charts" in oci and "needs.stage.outputs.charts" not in stage and "steps.pack.outputs.charts" in stage,
+          "publish-oci must check that the chart archives have the hash that stage packaged and scanned")
 
     draft = bj.get("draft", "")
     check({"stage", "attest", "publish-oci"} <= needs_of(draft), "draft must need stage, attest and publish-oci")

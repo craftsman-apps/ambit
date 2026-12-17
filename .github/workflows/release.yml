@@ -20,6 +20,9 @@ jobs:
   # A re-run of the workflow of an older stable tag must not make that tag the latest again, nor send an old
   # version to the channels (#108 W2). Prerelease tags are never the highest.
   highest:
+    # After the check, and just before publish-release: the answer is as current as possible, so a run that was slow
+    # (a long scan) cannot call itself the highest tag after a newer tag was released.
+    needs: [build, supply-chain-check]
     runs-on: ubuntu-latest
     permissions: { contents: read }
     outputs: { highest: "${{ steps.highest.outputs.highest }}" }
@@ -44,6 +47,7 @@ jobs:
   supply-chain-check:
     needs: build
     runs-on: ubuntu-latest
+    outputs: { files: "${{ steps.hash.outputs.files }}" }
     # contents: write only because GitHub shows a draft release to a token with write access. The job reads the draft and
     # changes nothing; its checkout keeps no token.
     permissions: { contents: write }
@@ -63,6 +67,9 @@ jobs:
       # By the digests that the build workflow pushed (not the tags, which can move after the release). A re-run checks the
       # same image and charts. With no digest the step fails; it never falls back to a tag. The scripts have tests:
       # .github/scripts/check-image_test.sh and check-chart_test.sh.
+      - name: Hash of the verified files (publish-release publishes only a draft with these files)
+        id: hash
+        run: .github/scripts/draft-release.sh hash rel | sed 's/^/files=/' >> "$GITHUB_OUTPUT"
       - name: The image has an SBOM, build provenance, an attestation and a signature in the registry
         env: { DIGEST: "${{ needs.build.outputs.digest }}" }
         run: .github/scripts/check-image.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/ambit-console" "$DIGEST"
@@ -92,8 +99,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: Publish the release
-        env: { GH_TOKEN: "${{ github.token }}", HIGHEST: "${{ needs.highest.outputs.highest }}" }
-        run: .github/scripts/draft-release.sh publish "$GITHUB_REF_NAME" "$HIGHEST"
+        env: { GH_TOKEN: "${{ github.token }}", HIGHEST: "${{ needs.highest.outputs.highest }}", FILES: "${{ needs.supply-chain-check.outputs.files }}" }
+        # FILES is the hash of the files that supply-chain-check verified; a draft that changed since is not published.
+        run: .github/scripts/draft-release.sh publish "$GITHUB_REF_NAME" "$HIGHEST" "$FILES"
 
   # Homebrew (a formula), npm, Scoop and winget. Runs in the Environment release-channels, so a maintainer approves each release first. A
   # failure here does not undo the GitHub release; both steps are safe to re-run (the job can be re-run alone).
@@ -111,7 +119,10 @@ jobs:
         with: { node-version: 26, registry-url: "https://registry.npmjs.org" }
       - name: The release's archives and checksums.txt, as published
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release download "$GITHUB_REF_NAME" -p 'ambit_*' -p checksums.txt -D rel
+        run: |
+          gh release download "$GITHUB_REF_NAME" -p 'ambit_*' -p checksums.txt -D rel
+          # The .sigstore.json files are not channel input (the next steps count and publish the archives and SBOMs).
+          rm -f rel/*.sigstore.json
       # A SHA-256 is only as good as the checksums.txt it is read from (spec D2 5.4). The build workflow attested checksums.txt;
       # this proves that the file was made by this repository's build workflow (release-build.yml), before any channel is written from it.
       - name: checksums.txt was made by this repository's release workflow (build provenance)

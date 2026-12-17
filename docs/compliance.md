@@ -302,7 +302,7 @@ gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit \
   --bundle ambit_linux_amd64.tar.gz.sigstore.json
 ```
 
-**The console image** (cosign 2.0 or newer, or the GitHub CLI):
+**The console image** (cosign 3 or newer, or the GitHub CLI):
 
 ```sh
 cosign verify ghcr.io/craftsman-apps/ambit-console:0.9.0 \

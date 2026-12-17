@@ -16,6 +16,7 @@ cosign verify "$ref" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null \
   || { echo "::error::$ref has no valid cosign signature from the release build workflow"; exit 1; }
 gh attestation verify "oci://$ref" --repo "${GITHUB_REPOSITORY:-craftsman-apps/ambit}" \
-  --signer-workflow "${GITHUB_REPOSITORY:-craftsman-apps/ambit}/.github/workflows/release-build.yml" > /dev/null \
+  --signer-workflow "${GITHUB_REPOSITORY:-craftsman-apps/ambit}/.github/workflows/release-build.yml" \
+  --bundle-from-oci > /dev/null \
   || { echo "::error::$ref has no build-provenance attestation from the release build workflow"; exit 1; }
 echo "ok: $ref has a valid signature and build provenance"

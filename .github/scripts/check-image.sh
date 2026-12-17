@@ -20,6 +20,7 @@ cosign verify "$img" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null \
   || { echo "::error::$img has no valid cosign signature from the release build workflow"; exit 1; }
 gh attestation verify "oci://$img" --repo "${GITHUB_REPOSITORY:-craftsman-apps/ambit}" \
-  --signer-workflow "${GITHUB_REPOSITORY:-craftsman-apps/ambit}/.github/workflows/release-build.yml" > /dev/null \
+  --signer-workflow "${GITHUB_REPOSITORY:-craftsman-apps/ambit}/.github/workflows/release-build.yml" \
+  --bundle-from-oci > /dev/null \
   || { echo "::error::$img has no build-provenance attestation from the release build workflow"; exit 1; }
 echo "ok: $img has an SBOM and provenance for both platforms, a valid signature and an attestation"

@@ -38,6 +38,33 @@ type ServiceAccountGuard struct {
 	Audience string
 	Subjects []string
 	Now      func() time.Time // tests; nil is time.Now
+	// Refuse answers a refused request; nil answers with the HTTP status codes described above (the Dex proxy answers in gRPC).
+	Refuse func(w http.ResponseWriter, r *http.Request, why Refusal)
+}
+
+// Refusal is the reason that the guard refuses a request.
+type Refusal int
+
+const (
+	RefusedNoToken      Refusal = iota // no token, or one that cannot be a token
+	RefusedBadToken                    // the API server does not accept it (unknown, expired, or made for another audience)
+	RefusedOtherAccount                // accepted, but not for one of Subjects, or not bound to a pod
+	RefusedCannotCheck                 // the API server could not be asked
+)
+
+func (g ServiceAccountGuard) refuse(w http.ResponseWriter, r *http.Request, why Refusal) {
+	if g.Refuse != nil {
+		g.Refuse(w, r, why)
+		return
+	}
+	switch why {
+	case RefusedNoToken:
+		http.Error(w, "no token", http.StatusUnauthorized)
+	case RefusedCannotCheck:
+		http.Error(w, "cannot check the token", http.StatusServiceUnavailable)
+	default:
+		http.Error(w, "not allowed", http.StatusUnauthorized)
+	}
 }
 
 const (
@@ -55,7 +82,7 @@ func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || tok == "" || len(tok) > 16<<10 {
-			http.Error(w, "no token", http.StatusUnauthorized)
+			g.refuse(w, r, RefusedNoToken)
 			return
 		}
 		key := sha256.Sum256([]byte(tok))
@@ -76,12 +103,15 @@ func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler {
 		tr := &authnv1.TokenReview{Spec: authnv1.TokenReviewSpec{Token: tok, Audiences: []string{g.Audience}}}
 		if err := g.Review(ctx, tr); err != nil {
 			slog.Error("token review failed", "err", err)
-			http.Error(w, "cannot check the token", http.StatusServiceUnavailable)
+			g.refuse(w, r, RefusedCannotCheck)
 			return
 		}
-		if !tr.Status.Authenticated || !slices.Contains(g.Subjects, tr.Status.User.Username) || !slices.Contains(tr.Status.Audiences, g.Audience) ||
-			len(tr.Status.User.Extra[podNameExtra]) == 0 {
-			http.Error(w, "not allowed", http.StatusUnauthorized)
+		if !tr.Status.Authenticated || !slices.Contains(tr.Status.Audiences, g.Audience) {
+			g.refuse(w, r, RefusedBadToken)
+			return
+		}
+		if !slices.Contains(g.Subjects, tr.Status.User.Username) || len(tr.Status.User.Extra[podNameExtra]) == 0 {
+			g.refuse(w, r, RefusedOtherAccount)
 			return
 		}
 		until = now().Add(guardKeep)

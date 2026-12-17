@@ -162,6 +162,15 @@ This matters mostly if you use the OTLP export (`evidence.export.otlp.enabled`).
 - **`AmbitAuditCollectorDown` also fires when the Deployment is deleted,** as long as kube-state-metrics shows the Deployments of the cluster (the series `kube_deployment_status_replicas_available`). **`AmbitAuditLogsDropped` and `AmbitAuditExportFailing` no longer report an old failure counter again** after one failed scrape of the collector's metrics ([Alerts](alerts.md)).
 - **New alerts** (with `alerts.enabled`): `AmbitAuditCollectorDown` (critical: the collector has no available pod for 2 minutes) and `AmbitAuditExportFailing` (warning: the export could not deliver records; ClickHouse has them). `AmbitAuditLogsDropped` now counts only what is lost for the audit trail (ClickHouse and the receiver of the collector), and it reads the metric names that the collector writes: before, it matched no real series and could never fire. If you had a rule of your own on these names, check it ([Alerts](alerts.md)).
 
+## To the release where Dex's management API accepts only the console (0.9.0)
+
+No manual step. The Dex pod starts again at the upgrade (its data is in Kubernetes objects, so the sign-in clients and the bootstrap account stay). Sign-ins that are in progress at that moment may need to start again, as at any restart of Dex.
+
+- **Dex's gRPC API (port 5557) now needs the console's service account token.** Dex listens on the pod's loopback address (127.0.0.1) only, and a new container `dex-api` in the Dex pod (the Ambit image of the chart, `console.image`; 10m CPU and 16Mi memory requested, memory limit 64Mi) passes the console's calls on. The console sends a token for the audience `ambit-dex-api` from a projected volume. If you run your own admission rules, allow this container.
+- **Dex's service account may create TokenReviews** (a ClusterRole and a ClusterRoleBinding named `<namespace>-ambit-dex-tokenreview`), and nothing more of the authentication API.
+- **No new value.** A console that starts before the new Dex works: the old Dex does not read the token.
+- **Console and Dex of the same release.** The chart upgrades both together. A console of an older release does not send the token, so it cannot start while the new Dex runs. If you set `console.image.tag` yourself, it must be 0.9.0 or later: an older image has no `dex-api-proxy` command, and the new Dex pod then does not become ready.
+
 ## To the release with ToolHive 0.80.0 (0.9.0)
 
 This release updates ToolHive (the operator and the proxy runner images) from 0.79.1 to 0.80.0. The chart templates and the roles are the same; the CRDs change only in descriptions. If you apply the CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first. `ambit upgrade` does it.

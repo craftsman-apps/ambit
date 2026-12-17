@@ -6,6 +6,8 @@
 //	ambit-auth hydra-keys       a container of Hydra's pods: keeps the signing key sets at one key, and is the pod's readiness
 //	ambit-auth hydra-admin-proxy a container of Hydra's pods: the only way to Hydra's admin API from outside the pod (ambit-auth
 //	                            and the console, with their service account tokens)
+//	ambit-auth dex-api-proxy     a container of Dex's pod: the only way to Dex's gRPC API from outside the pod (the console, with its
+//	                            service account token)
 //	ambit-auth hydra-public-front a container of Hydra's pods: the only way to Hydra's public API from outside the pod; it refuses
 //	                            the token and revoke requests that Hydra must not parse (docs/oauth.md)
 package main
@@ -25,6 +27,7 @@ import (
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/oauth"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	authnv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -33,7 +36,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ambit-auth serve | check-database | hydra-keys | hydra-admin-proxy | hydra-public-front")
+		fmt.Fprintln(os.Stderr, "usage: ambit-auth serve | check-database | hydra-keys | hydra-admin-proxy | dex-api-proxy | hydra-public-front")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -48,6 +51,8 @@ func main() {
 		err = hydraKeys(ctx, os.Args[2:])
 	case "hydra-admin-proxy":
 		err = hydraAdminProxy(ctx, os.Args[2:])
+	case "dex-api-proxy":
+		err = dexAPIProxy(ctx, os.Args[2:])
 	case "hydra-public-front":
 		err = hydraPublicFront(ctx, os.Args[2:])
 	default:
@@ -125,29 +130,83 @@ func hydraAdminProxy(ctx context.Context, args []string) error {
 	if err != nil || target.Host == "" {
 		return fmt.Errorf("--admin %q is not an address", *admin)
 	}
+	review, err := tokenReviewer()
+	if err != nil {
+		return err
+	}
+	g := oauth.ServiceAccountGuard{Audience: oauth.AdminAudience, Review: review,
+		Subjects: []string{"system:serviceaccount:" + ns + ":ambit-auth", "system:serviceaccount:" + ns + ":ambit-console"}}
+	srv := adminProxyServer(*listen, oauth.AdminProxy(target, g))
+	go func() { <-ctx.Done(); _ = srv.Close() }()
+	slog.Info("hydra admin proxy ready", "listen", *listen)
+	if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {
+		return err
+	}
+	return nil
+}
+
+// tokenReviewer asks the API server (TokenReview) with the pod's own service account.
+func tokenReviewer() (func(context.Context, *authnv1.TokenReview) error, error) {
 	rc, err := rest.InClusterConfig()
 	if err != nil {
-		return fmt.Errorf("no Kubernetes configuration: %w", err)
+		return nil, fmt.Errorf("no Kubernetes configuration: %w", err)
 	}
 	// client-go's default is 5 requests a second (burst 10); the guard keeps accepted reviews, so this is for new tokens and refusals
 	rc.QPS, rc.Burst = 50, 100
 	kc, err := kubernetes.NewForConfig(rc)
 	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, tr *authnv1.TokenReview) error {
+		out, err := kc.AuthenticationV1().TokenReviews().Create(ctx, tr, metav1.CreateOptions{})
+		if err == nil {
+			tr.Status = out.Status
+		}
+		return err
+	}, nil
+}
+
+// dexAPIProxy passes the console's calls to Dex's gRPC API, which listens on the pod's loopback address, only with a projected
+// service account token of the console of this namespace for the audience ambit-dex-api, which the API server checks
+// (TokenReview). Refusals are counted (ambit_dex_api_refused_total on --metrics).
+func dexAPIProxy(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("dex-api-proxy", flag.ExitOnError)
+	upstream := fs.String("upstream", "127.0.0.1:5559", "Dex's gRPC API in this pod (loopback only)")
+	listen := fs.String("listen", ":5557", "address of the proxy")
+	metrics := fs.String("metrics", ":5560", "address of /metrics")
+	_ = fs.Parse(args)
+	ns := os.Getenv("AMBIT_NAMESPACE")
+	if ns == "" {
+		return errors.New("AMBIT_NAMESPACE is needed")
+	}
+	review, err := tokenReviewer()
+	if err != nil {
 		return err
 	}
-	g := oauth.ServiceAccountGuard{Audience: oauth.AdminAudience,
-		Subjects: []string{"system:serviceaccount:" + ns + ":ambit-auth", "system:serviceaccount:" + ns + ":ambit-console"},
-		Review: func(ctx context.Context, tr *authnv1.TokenReview) error {
-			out, err := kc.AuthenticationV1().TokenReviews().Create(ctx, tr, metav1.CreateOptions{})
-			if err == nil {
-				tr.Status = out.Status
-			}
-			return err
-		}}
-	srv := adminProxyServer(*listen, oauth.AdminProxy(target, g))
-	go func() { <-ctx.Done(); _ = srv.Close() }()
-	slog.Info("hydra admin proxy ready", "listen", *listen)
-	if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {
+	g := oauth.ServiceAccountGuard{Audience: oauth.DexAPIAudience, Review: review,
+		Subjects: []string{"system:serviceaccount:" + ns + ":ambit-console"}}
+	srv := oauth.DexAPIServer(*listen, oauth.DexAPIProxy(*upstream, g))
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", promhttp.Handler())
+	// A few connections and short waits: a flood of idle connections on this port must not use up the container's memory.
+	msrv := &http.Server{Addr: *metrics, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second}
+	go func() { <-ctx.Done(); _ = srv.Close(); _ = msrv.Close() }()
+	mln, err := oauth.DexAPIListen(*metrics, 4)
+	if err != nil {
+		return err
+	}
+	go func() {
+		if err := msrv.Serve(mln); err != nil && ctx.Err() == nil {
+			slog.Error("dex api proxy metrics", "err", err)
+		}
+	}()
+	ln, err := oauth.DexAPIListen(*listen, oauth.DexAPIMaxConns)
+	if err != nil {
+		return err
+	}
+	slog.Info("dex api proxy ready", "listen", *listen, "upstream", *upstream)
+	if err := srv.Serve(ln); err != nil && ctx.Err() == nil {
 		return err
 	}
 	return nil

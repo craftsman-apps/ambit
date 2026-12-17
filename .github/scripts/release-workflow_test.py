@@ -356,6 +356,13 @@ def main():
     # ---- Artifact Hub metadata: only repositoryID
     check("may hold only repositoryID" in oci and "repositoryID: " in oci, "publish-oci must fail on an artifacthub-repo.yml with any key but repositoryID")
 
+    # The files themselves: one repositoryID line (a UUID) and nothing else, for each chart.
+    for chart in ("ambit", "ambit-crds"):
+        rel = f"charts/{chart}/artifacthub-repo.yml"
+        content = open(root + rel, encoding="utf-8").read()
+        check(re.fullmatch(r"repositoryID: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\n", content) is not None,
+              f"{rel} must hold only one line, repositoryID: <UUID>")
+
     # ---- a failed scan stops everything after it
     after_scan = simulate(build, {"scan": "failure"}, {})
     check(after_scan == {"stage"}, f"jobs of release-build.yml that run after a failed scan: {sorted(after_scan - {'stage'})}")

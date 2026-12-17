@@ -35,7 +35,7 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 	grant, _ := in.Session.Extra["ambit_grant"].(string)
 	email, _ := in.Session.Extra["email"].(string)
 	person, _ := in.Session.Extra["ambit_person"].(string) // "" for a grant made before the claim existed
-	refused := func(reason string, status int) { // the person, the agent and the grant are in the request
+	refused := func(reason string, status int) {           // the person, the agent and the grant are in the request
 		s.refuse(refusal.Event{Area: refusal.OAuthToken, Reason: reason, Actor: email, Agent: agent, Grant: grant, Client: in.Request.ClientID, Status: status})
 		w.WriteHeader(status)
 	}

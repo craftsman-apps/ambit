@@ -304,8 +304,8 @@ func (b *fakeBackend) Active(_ context.Context, agent, grant string, scope []str
 
 type fakeDeny struct {
 	off, held, stopA, stopG map[string]bool
-	err               error
-	rotated           time.Time
+	err                     error
+	rotated                 time.Time
 }
 
 func (d *fakeDeny) Offboarded(e string) (bool, error) { return d.off[e] || d.held[e], d.err }

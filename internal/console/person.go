@@ -159,7 +159,7 @@ func sameDay(a, b time.Time) bool {
 
 // bindDecision is the binding rule (the table of docs/oauth.md) as a function of the record: it reads nothing else and writes
 // nothing. boot is the bootstrap admin of Dex's local connector: bound like everyone, never held.
-func bindDecision(o Owner, exists bool, source, hash string, boot bool, now time.Time) bindAct {
+func bindDecision(o Owner, exists bool, source, subject, hash string, boot bool, now time.Time) bindAct {
 	if exists && o.Held != nil && !boot {
 		return actHeld
 	}
@@ -170,10 +170,13 @@ func bindDecision(o Owner, exists bool, source, hash string, boot bool, now time
 		if idn.Source != source {
 			continue
 		}
+		// The hash is the comparison. A record that still has the account ID in clear (not erased) also matches by it: after a rotation of
+		// the session key the hash of an unchanged account is another one, and the write of the touch below stores the new hash.
+		same := idn.SubjectHash == hash || (idn.Subject != "" && idn.Subject == subject)
 		switch {
-		case idn.SubjectHash == hash && sameDay(idn.Last, now):
+		case same && idn.SubjectHash == hash && sameDay(idn.Last, now):
 			return actAllow
-		case idn.SubjectHash == hash:
+		case same:
 			return actTouch
 		case boot:
 			return actBoot
@@ -207,7 +210,7 @@ func (s *KeyService) BindPerson(ctx context.Context, email string, id SignInIden
 	hash := s.subjectHash(id.Source, id.Subject)
 	boot := id.Source == bootstrapSource && email == BootstrapEmail
 	if o, err := s.owner(ctx, email); err == nil && o.Kind == "" {
-		switch act := bindDecision(o, true, id.Source, hash, boot, s.now()); act {
+		switch act := bindDecision(o, true, id.Source, id.Subject, hash, boot, s.now()); act {
 		case actAllow:
 			return o.Person, nil
 		case actHeld:
@@ -215,8 +218,13 @@ func (s *KeyService) BindPerson(ctx context.Context, email string, id SignInIden
 		case actTouch: // the day's first sign-in writes the time; when it cannot be written the sign-in still counts
 			p, err := s.bindWrite(ctx, email, id, hash, boot, via)
 			if err != nil && !errors.Is(err, ErrAddressReused) && !errors.Is(err, ErrAddressHeld) {
-				slog.Warn("sign-in: the time of the sign-in was not written", "email", email, "err", err)
-				return o.Person, nil
+				// a fresh read must still accept the account: a decision may have replaced it since the first read
+				if cur, rerr := s.owner(ctx, email); rerr == nil && cur.Kind == "" {
+					if a := bindDecision(cur, true, id.Source, id.Subject, hash, boot, s.now()); a == actAllow || a == actTouch {
+						slog.Warn("sign-in: the time of the sign-in was not written", "email", email, "err", err)
+						return cur.Person, nil
+					}
+				}
 			}
 			return p, err
 		}
@@ -238,7 +246,7 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 	var first bool
 	var former string
 	o, _, err := s.changeOwner(ctx, email, errOwnerUnlabelled, func(o *Owner, exists bool) (bool, error) {
-		act = bindDecision(*o, exists, id.Source, hash, boot, now)
+		act = bindDecision(*o, exists, id.Source, id.Subject, hash, boot, now)
 		switch act {
 		case actBind:
 			person, err := newPersonID()
@@ -260,8 +268,9 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 					continue
 				}
 				if act == actBoot { // the chart gave the bootstrap admin a new userID: it replaces the identity of its source
-					o.Identities[i].Subject, o.Identities[i].SubjectHash = id.Subject, hash
+					o.Identities[i].Subject = id.Subject
 				}
+				o.Identities[i].SubjectHash = hash // the same account under a new key (rotation of the session key): the hash is renewed
 				o.Identities[i].Last = now
 			}
 		case actHold:

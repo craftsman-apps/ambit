@@ -353,6 +353,8 @@ at the console with Dex and at a platform through `ambit-auth` at the same OIDC 
 (a console sign-in only). Ambit keeps only a keyed hash of the account ID (HMAC-SHA256 with a key derived from the console's session key) for the comparison; the raw ID
 is in the person record and in the held list that an admin sees, and nowhere else (not in History, logs or metrics).
 
+**Rotating the session key.** The hash of an account depends on the console's session key. After a rotation, the next sign-in of an account that is already bound is let in by the account ID that its record still has, and the record gets the new hash. A record whose account ID was erased (only the hash is left) cannot be compared after a rotation: that address is held at its next sign-in, and an admin decides.
+
 **Accounts that differ by application.** Some identity providers give each application registration its own account ID for one person (pairwise `sub`; Microsoft Entra ID does it when the registrations differ). If Dex and `ambit-auth` are two registrations, the person is two accounts and the second sign-in holds the address. Register both as one application, or use an account ID that is the same in both.
 
 **Connectors that cannot tell two accounts apart.** Ambit compares the account ID that the connector gives. These settings make the account ID the email address, so two

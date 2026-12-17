@@ -1286,3 +1286,25 @@ func TestOAuthAPIHeldRecordWithoutListEntry(t *testing.T) {
 		t.Fatalf("a held address is offered %v", got)
 	}
 }
+
+// U2: after a rotation of the session key the hash of an unchanged account is another one. The record still has the account ID, so the
+// account is let in and its hash is renewed; another account is still held.
+func TestBindSurvivesARotationOfTheSessionKey(t *testing.T) {
+	s, _ := personSvc(t)
+	ctx := context.Background()
+	p := mustBind(t, s, userEmail, signIn1(srcAcme, "u-1"))
+	old := ownerOf(t, s, userEmail).Identities[0].SubjectHash
+	s.PersonKey = PersonIdentityKey([]byte("another-session-key-0123456789ab"))
+	if s.subjectHash(srcAcme, "u-1") == old {
+		t.Fatal("the key did not change the hash")
+	}
+	if got := mustBind(t, s, userEmail, signIn1(srcAcme, "u-1")); got != p {
+		t.Fatalf("person %q, want %q", got, p)
+	}
+	if h := ownerOf(t, s, userEmail).Identities[0].SubjectHash; h != s.subjectHash(srcAcme, "u-1") {
+		t.Fatalf("the hash was not renewed: %q", h)
+	}
+	if _, err := s.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-2"), ViaConsole); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("another account: %v", err)
+	}
+}

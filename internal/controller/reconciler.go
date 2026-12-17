@@ -970,8 +970,8 @@ func (r *Reconciler) offboarding(ctx context.Context) (*unstructured.Unstructure
 	// reconcile fails until the list is fixed (the console writes it; an edit by hand can break it).
 	if raw := cm.Data["held"]; raw != "" {
 		var l []string
-		if err := json.Unmarshal([]byte(raw), &l); err != nil {
-			return nil, fmt.Errorf("%s: data.held is not a JSON list of email addresses: %w", OffboardedConfigMap, err)
+		if err := json.Unmarshal([]byte(raw), &l); err != nil || l == nil { // "null" is no list either
+			return nil, fmt.Errorf("%s: data.held is not a JSON list of email addresses (%v)", OffboardedConfigMap, err)
 		}
 	}
 	emails, rejected := OffboardedEmails(&cm)

@@ -127,3 +127,13 @@ func TestMalformedHeldListFailsTheOffboardingStep(t *testing.T) {
 		t.Fatalf("policy %v, err %v", p, err)
 	}
 }
+
+// The JSON value null is no list of held addresses either: the step fails and no policy without them is made.
+func TestNullHeldListFailsTheOffboardingStep(t *testing.T) {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: "ambit-system", UID: "uid-cm"},
+		Data: map[string]string{"emails": `["gone@example.com"]`, "held": `null`}}
+	r := &Reconciler{Live: fake.NewClientBuilder().WithObjects(cm).Build(), Namespace: "ambit-system", Route: RouteRef{Name: "ambit-llm"}}
+	if p, err := r.offboarding(t.Context()); err == nil || p != nil {
+		t.Fatalf("policy %v, err %v", p, err)
+	}
+}

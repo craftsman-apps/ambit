@@ -1618,6 +1618,7 @@ want_issuers() { # want_issuers <name> <connectors json> <expected env value or 
 }
 want_issuers "oidc without userIDKey" '[{"id":"okta","name":"Okta","type":"oidc","config":{"issuer":"https://acme.okta.test"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
 want_issuers "oidc with userIDKey sub" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test","userIDKey":"sub"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+want_issuers "oidc with issuerAlias" '[{"id":"okta","type":"oidc","config":{"issuer":"https://disco.okta.test","issuerAlias":"https://acme.okta.test"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
 want_issuers "oidc with userIDKey email" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test","userIDKey":"email"}}]' ''
 want_issuers "oidc with a secret reference as issuer" '[{"id":"okta","type":"oidc","config":{"issuer":"$ISSUER"}}]' ''
 want_issuers "github" '[{"id":"gh","type":"github","config":{"clientID":"x"}}]' ''

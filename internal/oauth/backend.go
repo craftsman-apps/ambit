@@ -234,7 +234,7 @@ func (d *ConfigDeny) Refresh(ctx context.Context) error {
 	held := map[string]bool{}
 	if s := od["held"]; s != "" {
 		var l []string
-		if err := json.Unmarshal([]byte(s), &l); err != nil {
+		if err := json.Unmarshal([]byte(s), &l); err != nil || l == nil {
 			return errors.New("the list of held addresses is unreadable") // fail closed: the last good lists go stale
 		}
 		for _, e := range l {

@@ -4,8 +4,10 @@
 # Usage: KUBECONFIG=<your own file> test/sa-token-secrets.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source test/lib-attack.sh
 [ -n "${KUBECONFIG:-}" ] || { echo "set KUBECONFIG to the test cluster's own file"; exit 1; }
-fail() { echo "FAIL sa-token-secrets: $1"; exit 1; }
+fail() { echo "FAIL sa-token-secrets: $1$(_at_ids_suffix)"; _at_record fail "$1" "${BASH_SOURCE[1]:-$0}" || true; exit 1; }
+pass() { echo "PASS $1$(_at_ids_suffix)"; _at_record pass "$1" "${BASH_SOURCE[1]:-$0}" || exit 1; }
 ctx=$(kubectl config current-context)
 case "$ctx" in kind-ambit|"") fail "context '$ctx': run on a cluster of your own, never the shared kind-ambit" ;; esac
 ! kubectl get validatingadmissionpolicy ambit-sa-token-secrets >/dev/null 2>&1 || fail "ambit-sa-token-secrets exists; use a cluster without Ambit"
@@ -30,6 +32,7 @@ helm template ambit charts/ambit -n $ns -f deploy/quickstart.yaml --show-only te
   uv run --no-project --with pyyaml python -c "import sys,yaml
 print(yaml.safe_dump_all([d for d in yaml.safe_load_all(sys.stdin) if d and d['metadata']['name']=='ambit-sa-token-secrets']))" | kubectl apply -f - >/dev/null
 sleep 5 # the policy takes a moment to be enforced
+at_case_where sa-token-secrets AT-GHSA-gxp4-cchx-qcpx
 tok() { printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  annotations: { kubernetes.io/service-account.name: w8-writer }\ntype: kubernetes.io/service-account-token\n' "$1"; }
 msg='service accounts may not create or change service-account token Secrets in the Ambit namespaces'
 for sa in $ns:w8-writer $ns:w8-second kube-system:w8-kube; do
@@ -54,4 +57,4 @@ kubectl -n $ns --as=system:serviceaccount:kube-system:generic-garbage-collector 
 # Not refused: other Secrets by a service account, a token Secret outside Ambit's namespaces.
 printf 'apiVersion: v1\nkind: Secret\nmetadata: { name: plain-by-sa }\nstringData: { k: v }\n' | kubectl -n $ns --as=system:serviceaccount:$ns:w8-second create -f - >/dev/null || fail "a service account must still create an ordinary Secret"
 tok tok-by-sa | kubectl -n $other --as=system:serviceaccount:$ns:w8-second create -f - >/dev/null || fail "a token Secret outside Ambit's namespaces is not this policy's business"
-echo "PASS sa-token-secrets: service accounts are refused for token Secrets in Ambit's namespaces; ordinary Secrets and people are not affected"
+pass "sa-token-secrets: service accounts are refused for token Secrets in Ambit's namespaces; ordinary Secrets and people are not affected"

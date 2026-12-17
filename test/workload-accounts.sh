@@ -21,11 +21,14 @@ IMG=${WA_IMAGE:-ambit-console:dev}
 MCP_IMG=ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949
 AMBIT=${WA_AMBIT:-bin/ambit}
 G=ambitproject.dev
-fail() { echo "FAIL workload-accounts: $*" >&2
+source test/lib-attack.sh
+fail() {
+  echo "FAIL workload-accounts: $*$(_at_ids_suffix)" >&2
+  _at_record fail "$*" "${BASH_SOURCE[1]:-$0}" || true
   if [[ -n ${KUBECONFIG:-} ]]; then kubectl get pods -A >&2 || true; kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 25 >&2 || true
     kubectl -n "$NS" logs -l toolhive=true --all-containers --prefix --tail=15 >&2 2>/dev/null || true; fi
   exit 1; }
-pass() { echo "PASS: $*"; }
+pass() { echo "PASS: $*$(_at_ids_suffix)"; _at_record pass "$*" "${BASH_SOURCE[1]:-$0}" || exit 1; }
 CREATED=""
 cleanup() { if [[ -n $CREATED ]]; then kind delete cluster --name "$CREATED" --kubeconfig "$W/kubeconfig" >/dev/null 2>&1 || true; fi; rm -rf "$W"; }
 trap cleanup EXIT
@@ -195,6 +198,7 @@ YAML
   # The operator's own writes, as server-side dry-runs with its service account: a Deployment that takes ambit-console-keys as an environment
   # variable, as a Secret volume and as a projected source, and a service account with it as an image pull Secret, are refused; the same
   # with a Secret of the test's own passes. (The objects that ask for them are refused earlier, by policy 8: see the end-to-end part below.)
+  at_case_where "7a-7f" AT-GHSA-w773-vx2j-c5gr
   local op="$NS:toolhive-operator" m7w="may not use a Secret that Ambit uses itself"
   dep7() { # dep7 NAME POD-SPEC-EXTRA CONTAINER-EXTRA
     echo "{apiVersion: apps/v1, kind: Deployment, metadata: {name: $1}, spec: {selector: {matchLabels: {app: $1}}, template: {metadata: {labels: {app: $1}}, spec: {$2 containers: [{name: c, image: busybox $3}]}}}}"; }
@@ -286,6 +290,7 @@ rules:
 YAML
   kubectl -n "$NS" create rolebinding wa-th-field --role=wa-th-field --user=wa-field-person --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   [[ $(kubectl -n "$NS" auth can-i get secrets --as=wa-field-person 2>&1 || true) == no ]] || fail "$t 8: the test person can read Secrets"
+  at_case_where "8a-8o" AT-GHSA-w773-vx2j-c5gr
   local m7="may not set spec.sessionStorage.passwordRef" th='ambit-toolhive-secret-refs'
   local pw=', sessionStorage: {provider: redis, address: "collector.example.com:6379", passwordRef: {name: wa-sec-token, key: token}}'
   wait_for 60 '! kubectl --as=wa-field-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s0 "$pw")" >/dev/null 2>&1' || fail "$t 8: the policy $th does not refuse after 60 s"
@@ -327,6 +332,7 @@ YAML
   fi
 
   # 3 · workloads that run as the account of a component
+  at_case_where "3a-3w" AT-SECRET-04
   local m3="may not create or change a workload that runs as the account of an Ambit component"
   for sa in "${comp[@]}"; do
     refused "$t 3a toolhive-operator: Deployment as $sa" "$m3" as "$NS:toolhive-operator" -n "$NS" create -f - <<<"$(workload Deployment "wa-d-$sa" "$sa")"
@@ -365,6 +371,7 @@ YAML
   pass "$t 3: no service account of Ambit's namespaces starts a workload as a component's account; people, other namespaces and unchanged accounts pass"
 
   # 4 · Pod Security: no component starts a privileged or hostPath pod. The Deployment is accepted; its pod is not.
+  at_case_where "4c-4f" AT-SECRET-04
   local priv='serviceAccountName: default, containers: [{name: c, image: busybox, command: [sleep, "1"], securityContext: {privileged: true}}]'
   local hostp='serviceAccountName: default, containers: [{name: c, image: busybox, command: [sleep, "1"], volumeMounts: [{name: h, mountPath: /h}]}], volumes: [{name: h, hostPath: {path: /etc}}]'
   local spec
@@ -384,6 +391,7 @@ YAML
   pass "$t 4: privileged, hostNetwork and hostPath pods are refused by Pod Security (baseline); an ordinary pod is not"
 
   # 5 · host settings in the workloads that Ambit's accounts make: refused by the policy itself, with or without the namespace label.
+  at_case_where "5g-5h" AT-SECRET-04
   local m5="may not start a pod with a privileged container, a host namespace, a host path, a host port or an added capability"
   dep() { echo "{apiVersion: apps/v1, kind: Deployment, metadata: {name: wa-hs}, spec: {replicas: 0, selector: {matchLabels: {app: wa-hs}}, template: {metadata: {labels: {app: wa-hs}}, spec: {nodeSelector: {wa-test: never}, $1}}}}"; }
   local plain='serviceAccountName: wa-own-account, containers: [{name: c, image: busybox, command: [sleep, "1"]}]'
@@ -685,6 +693,7 @@ YAML
   local ip pip own other c
   other="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-stdio,toolhive=true"
   for s in http sse; do
+    at_case_where mcp_network AT-GHSA-26p7-8458-rq2q
     [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-$s -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the $s server does not admit its port"
     ip=$(kubectl -n "$NS" get pod -l app=wa-net-$s,toolhive=true -o jsonpath='{.items[0].status.podIP}')
     pip=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-$s -o jsonpath='{.items[0].status.podIP}')

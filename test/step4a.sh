@@ -99,6 +99,7 @@ gens=$(kubectl -n "$NS" get "servers.$G" -o jsonpath='{range .items[*]}{.metadat
 [[ -z "$(tr -d '1 ' <<<"$gens")" ]] || fail "9 controller changed a Server's spec (generations: $gens)"
 pass "9 MCPServer owned by its Server; shared backend and policy owned by every Server; no Argo CD metadata"
 
+at_case AT-GHSA-26p7-8458-rq2q
 # 10 · only the gateway reaches MCP servers. The same probe with the gateway's label is the control:
 # it must get an HTTP answer, so the blocked case is the NetworkPolicy and not DNS or the image.
 # probe NAME [LABELS]: HTTP status from a pod calling the ToolHive proxy directly. Runs to completion and
@@ -121,6 +122,7 @@ blocked=$(probe mcp-probe)
 [[ "$blocked" == 000 ]] || fail "10 direct request to the ToolHive proxy was not blocked (HTTP $blocked)"
 pass "10 direct request from a non-gateway pod blocked (timeout); same request with the gateway label answered (HTTP $allowed)"
 
+at_case AT-SUPPLY-01
 # 11 · digest pinning is enforced by the API server, and deleting a Server removes its pods and tools
 if kubectl -n "$NS" apply -f - >/dev/null 2>"$W/err" <<YAML
 apiVersion: $G/v1alpha1

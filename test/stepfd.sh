@@ -308,6 +308,7 @@ wait_for 150 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=100000"' ||
 
 # --- 9 · public/private separation: every MCP method on the public route (a front-door server `time`, a private server
 # `everything`; the owner may use both)
+at_case AT-GHSA-xc9f-qph6-mm88 AT-SESSION-01
 priv() { # priv JSON [curl args]: one request in the private session $PRSID; the answer's JSON is in $W/privj
   command curl -s -o "$W/priv" -w '%{http_code}' -X POST "$MCP" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -H "x-api-key: $K5" ${PRSID:+-H "Mcp-Session-Id: $PRSID"} -d "$1" "${@:2}"
@@ -391,6 +392,7 @@ priv '{"jsonrpc":"2.0","id":50,"method":"tools/list"}' >/dev/null; [[ "$(names "
 pass "9 public route: tools/list shows only the front-door server ($PUBTOOLS); every other method refused or without a private server's data:$R; forged headers (the router's too, which the record does not show) and a private session id had no effect; the private route keeps both servers"
 
 # --- 10 · Ready says why a server is marked but not served; only front-door pods accept the public Gateway
+at_case AT-NET-02
 kubectl -n "$NS" apply -f - >/dev/null <<EOF
 apiVersion: $G/v1alpha1
 kind: Server

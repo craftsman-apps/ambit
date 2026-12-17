@@ -93,6 +93,7 @@ done
 [[ "$(cat "$W/api")" != *minsu.kim* ]] || fail "2 the Audit API holds personal data"
 pass "2 one masking record (call ID, person, count of at least 4, no personal data); the Audit API shows the count on the call"
 
+at_case AT-INJ-01
 # 3 · injection reject withholds the result: the record names the reason, never the text
 kubectl -n "$NS" set env deploy/ambit-guard 'AMBIT_INJECTION_GUARD={"mode":"reject","builtins":true}' >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-guard --timeout=180s >/dev/null

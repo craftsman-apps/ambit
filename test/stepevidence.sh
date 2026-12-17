@@ -67,6 +67,7 @@ out=$(kubectl -n "$NS" exec "$CH_POD" -- sh -c "cd /tmp && env AMBIT_TEST_CLICKH
 grep -q -- "--- PASS: TestEvidenceOnClickHouse" <<<"$out" && grep -q -- "--- PASS: TestOffboardingEvidenceOnClickHouse" <<<"$out" && grep -q -- "--- PASS: TestAccessEvidenceOnClickHouse" <<<"$out" && grep -q -- "--- PASS: TestCaptureEvidenceOnClickHouse" <<<"$out" || fail "1 tests did not run: $(tail -5 <<<"$out")"
 pass "1 export queries on ClickHouse $(ch 'SELECT version()'): only gateway records, count matches, one-person filter, offboarding grace and accepted statuses, snapshot lookup, $(grep -o 'retention [^ ]* from [a-z]*' <<<"$out" || true)"
 
+at_case AT-AUDIT-04
 # 2 · a closed period [from, to) around two requests: user09's model call and a wrong key
 from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 sleep 1
@@ -242,6 +243,7 @@ atv=$(uv run --no-project python -c "import csv,io,json,sys,zipfile;z=zipfile.Zi
 [[ "$(command curl -s -b "$W/jar" -o /dev/null -w '%{http_code}' "$BASE/api/evidence/access.zip?date=$today&at=2000-01-01T00:00:00Z")" == 400 ]] || fail "5 an at outside the date was not refused with 400"
 kubectl -n "$NS" delete "accessrules.$G" evidence-snapshot --ignore-not-found >/dev/null
 pass "5 access export: grants.csv equals the AccessRules (rules version $v1); after a change the day lists $v1 and $v2; at=$at gives $v1; an at outside the date is refused"
+at_case AT-AUDIT-02
 # 6 · refused sign-ins and console requests: each refusal is one record with the person and the reason (#566)
 [[ $(command curl -s -o /dev/null -w '%{http_code}' "$BASE/api/admin/keys") == 401 ]] || fail "6 a request without a session was not answered 401"
 sign_in keycloak user10 user10-test-pass
@@ -282,6 +284,7 @@ assert any(r["area"] == "cli-sign-in" and r["reason"] == "wrong-code" for r in r
 PY
 pass "6 refusal records with person and reason: no session (401, address), a viewer (403, role, route), an offboarded person's console sign-in, a wrong CLI code; none has a jwt.email, a key or a code; refusals.csv has all of them"
 
+at_case AT-GHSA-9m8v-xj79-xq8w
 # 7 · the collector's OTLP port takes records from Ambit's own senders only (the chart's NetworkPolicy ambit-otel-collector, whose
 #     list test/chart.sh checks against every workload that sends records): a pod without a sender's label times out (curl exit 28,
 #     no HTTP answer); a pod with the label of each sender gets an HTTP answer from the collector (any status: it is not a gRPC call).
@@ -309,6 +312,7 @@ for label in app.kubernetes.io/name=ambit-auth app.kubernetes.io/name=ambit-cons
   [[ "$got" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "7 a pod with the label $label got no HTTP answer from the collector's OTLP port: '$got'"
 done
 pass "7 the collector's OTLP port: a pod without a sender's label times out; a pod with the label of the guard, the console, the controller, ambit-auth or the gateway gets an answer"
+at_case AT-AUDIT-03
 # 8 · a CA Secret of the OTLP export that is not usable does not stop the collector (#883). The export goes to the API server's TLS port
 #     (https://kubernetes.default.svc:443), which every cluster has: it answers 401 or 403 to the records, so the export always fails, and the
 #     reason in the collector's log tells whether the CA was used ("unknown authority": not; an HTTP error: yes).

@@ -163,6 +163,7 @@ hp=$(call_hash "$(token user11)")
 [[ "$hp" == "not listed" ]] || fail "3b user11 has no grant, but the image server was not withheld: '$hp'"
 pass "3b image server: env, Secret and args reached the container; tools read through its proxy; user01 -> '${ha%% *}'; user09 -> '${hm%% *}' (different tokens); no grant -> withheld"
 
+at_case AT-SECRET-01
 # 4 · the broker is reachable only from the gateway; grants are not readable in the Secrets
 probe() {
   kubectl -n "$NS" delete pod "$1" --ignore-not-found >/dev/null

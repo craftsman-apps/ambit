@@ -184,6 +184,7 @@ for raw in "$S1" "$S2a" "$S2b" "$S3" "$S4" "$SLONG" "$MS1" "$MS2" "$PO1" "$PO2" 
   n=$(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND position(concat(toString(Body), toString(ResourceAttributes), toString(ScopeAttributes), toString(LogAttributes), ServiceName, SeverityText, TraceId, SpanId), '$raw') > 0")
   [[ "$n" == 0 ]] || fail "1d the raw session text '${raw:0:40}' is in $n record(s)"
 done
+at_case AT-GHSA-mj8f-242h-54r4
 # The gateway's own log line (its pod log) holds the same 16-hex hashes and none of the raw session text. The line is written when
 # the request ends, so the lines of the calls above are there; the gateway keeps no raw ID in a field of its own (mcp.session.id).
 gwlog() { kubectl -n "$NS" logs -l gateway.networking.k8s.io/gateway-name=ambit --tail=-1 --max-log-requests=10 2>&1; }
@@ -198,6 +199,7 @@ pass "1d the gateway's pod log: the hashes of the two MCP sessions and of the ag
 # No record is lost: the 4 tool calls and the 6 model calls with a Content-Length are each recorded once (the chunked call was found above).
 [[ $(ch "SELECT countIf(LogAttributes['gen_ai.tool.name'] = 'get_current_time') FROM otel.otel_logs WHERE Timestamp >= '$since1d'") -ge 4 ]] || fail "1d records of the tool calls are missing"
 [[ $(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND LogAttributes['ambit.request_bytes'] IN ('$(len 310)','$(len 311)','$(len 312)','$(len 313)','$(len 314)','$(len 315)')") == 6 ]] || fail "1d a model call of this step has no record, or more than one"
+at_case AT-GHSA-7mrw-8675-rpcj
 pass "1d session fields: 16-hex hashes of the client session and of the MCP session (same in one session, different in two, both when both are sent), none for a call without an ID, a short ID or one with other characters; a header sent twice gave the hash of its first value; a chunked request has no ambit.request_bytes; no raw text in any record"
 
 # 2 · the period filter works; only admins may search

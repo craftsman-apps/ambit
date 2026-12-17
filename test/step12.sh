@@ -57,6 +57,7 @@ kubectl -n "$NS" delete modelrouters.ambitproject.dev auto-ml >/dev/null; kubect
 [[ "$code" == 400 && "$reason" == DefaultNotAllowed ]] && grep -q virtual_model_no_matching_target "$W/r" || fail "4 user01, router allowed, default not: $code, reason $reason, $(cat "$W/r")"
 pass "4 access: a user who may not use a route's model gets the default; a user who may not use the router, or may use it but not its default, gets 400 virtual_model_no_matching_target (the router reports DefaultNotAllowed)"
 
+at_case AT-GHSA-xc9f-qph6-mm88
 # 5 · a client cannot send the routing label: the Gateway removes it before anything reads it
 [[ "$(answered "$M" "$(msg 'hello')" "" 'x-ambit-route: coding')" == "200 mock/unpriced" ]] && ! grep -q 'x-ambit-route=' "$W/r" || fail "5 x-ambit-route reached the provider: $(cat "$W/r")"
 [[ "$(answered "$M" "$(msg 'hello')" "" 'x-ambit-classifier-input-tokens: 999999')" == "200 mock/unpriced" ]] && ! grep -q 'x-ambit-classifier-input-tokens=' "$W/r" || fail "5 x-ambit-classifier-input-tokens reached the provider: $(cat "$W/r")"

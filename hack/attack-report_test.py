@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Tests for hack/attack-report.py: the join rules, the item statuses (a Go-only item is never tested), N for the
+four lists, the file's metadata and every registry error (exit 1). Uses small made-up registries in temporary
+directories, no cluster and no network."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+SCRIPT = os.path.join(HERE, "attack-report.py")
+
+
+def write_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=2)
+
+
+def list_entry(iid, title, **kw):
+    d = {"id": iid, "title": title}
+    d.update(kw)
+    return d
+
+
+def base_lists():
+    return {
+        "schema": "ambit.attack-lists/v1",
+        "lists": {
+            "owasp-agentic": {
+                "name": "OWASP Top 10 for Agentic Applications", "version": "2026", "date": "2025-12-09",
+                "source": "https://example.test/agentic",
+                "items": [
+                    list_entry("A1", "Tested One", in_reach="one", not_in_reach="not one"),
+                    list_entry("A2", "Out Of Scope Two", reason="outside a gateway"),
+                    list_entry("A3", "Tested Three", in_reach="three", not_in_reach="not three"),
+                    list_entry("A4", "Tested Four", in_reach="four", not_in_reach="not four"),
+                    list_entry("A5", "Go Only Five", in_reach="five", not_in_reach="not five"),
+                ],
+            },
+            "owasp-mcp": {
+                "name": "OWASP MCP Top 10", "version": "v0.1 (2025, beta)", "date": "2026-07-29",
+                "commit": "165fe0f78ef104459237b4a8e0f6e78db9b02391", "source": "https://example.test/mcp",
+                "items": [list_entry("M1", "MCP One", in_reach="m", not_in_reach="not m")],
+            },
+            "owasp-llm": {
+                "name": "OWASP Top 10 for LLM Applications", "version": "2026", "date": "2026-10-27",
+                "source": "https://example.test/llm",
+                "items": [list_entry("L1", "LLM One", in_reach="l", not_in_reach="not l")],
+            },
+            "mitre-atlas": {
+                "name": "MITRE ATLAS", "version": "v2026.11", "date": "2026-11-27",
+                "commit": "1d789c03d4a76db50bad63c0cd7a1a7e79e23e0e", "source": "https://example.test/atlas",
+                "items": [
+                    list_entry("AML.T0001", "Atlas One", in_reach="a", not_in_reach="not a"),
+                    list_entry("AML.T0002", "Atlas Two", reason="outside a gateway too"),
+                ],
+            },
+        },
+        "gaps": {"owasp-agentic": {"A1": ["#333"]}, "owasp-mcp": {"M1": ["FX14"]}},
+    }
+
+
+def base_cases():
+    return {
+        "schema": "ambit.attack-cases/v1",
+        "cases": [
+            {"id": "AT-A1", "title": "A one", "lists": ["A1", "M1"], "atlas": ["AML.T0001"], "kind": "tag",
+             "where": ["test/stepa.sh#1"], "package": "AP7", "advisories": [], "after": None},
+            {"id": "AT-A3", "title": "A three", "lists": ["A3"], "atlas": [], "kind": "new",
+             "where": ["test/stepa.sh#2"], "package": "AP7", "advisories": [], "after": None},
+            {"id": "AT-A4", "title": "A four", "lists": ["A4"], "atlas": [], "kind": "tag",
+             "where": ["test/stepa.sh#3"], "package": "AP7", "advisories": [], "after": None},
+            {"id": "AT-GO", "title": "Go only", "lists": ["A5"], "atlas": [], "kind": "go",
+             "where": ["internal/x/x_test.go:TestGo"], "package": "AP7", "advisories": [], "after": None},
+            {"id": "AT-GHSA-aaaa-bbbb-cccc", "title": "Advisory case", "lists": ["L1"], "atlas": [], "kind": "tag",
+             "where": ["test/stepa.sh#4"], "package": "AP7", "advisories": ["GHSA-aaaa-bbbb-cccc"], "after": None},
+        ],
+    }
+
+
+def base_advisories():
+    return {"schema": "ambit.attack-advisories/v1", "advisories": ["GHSA-aaaa-bbbb-cccc"]}
+
+
+def base_stepa():
+    return """#!/usr/bin/env bash
+at_case AT-A1
+pass "1 one"
+at_case AT-A3
+pass "2 two"
+at_case AT-A4
+pass "3 three"
+at_case AT-GHSA-aaaa-bbbb-cccc
+pass "4 four"
+"""
+
+
+def base_go():
+    return "package x\n\nfunc TestGo(t *testing.T) {}\n"
+
+
+class Fixture:
+    def __init__(self):
+        self.dir = tempfile.mkdtemp(prefix="attack-report-test-")
+        self.cases = base_cases()
+        self.lists = base_lists()
+        self.advisories = base_advisories()
+        self.stepa = base_stepa()
+        self.go = base_go()
+        self.records = []
+
+    def close(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def write(self):
+        root = os.path.join(self.dir, "repo")
+        for rel, text in (("test/stepa.sh", self.stepa), ("internal/x/x_test.go", self.go)):
+            path = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        write_json(os.path.join(root, "test/attack/cases.json"), self.cases)
+        write_json(os.path.join(root, "test/attack/lists.json"), self.lists)
+        write_json(os.path.join(root, "test/attack/advisories.json"), self.advisories)
+        rdir = os.path.join(self.dir, "records")
+        shutil.rmtree(rdir, ignore_errors=True)
+        os.makedirs(rdir)
+        by_job = {}
+        for rec in self.records:
+            by_job.setdefault(rec.get("job", "e2e-a"), []).append(rec)
+        for job, recs in by_job.items():
+            with open(os.path.join(rdir, job + ".jsonl"), "w", encoding="utf-8") as f:
+                for r in recs:
+                    f.write(json.dumps({"id": r["id"], "where": r["where"], "result": r["result"], "job": r.get("job", "e2e-a")}) + "\n")
+        self.paths = {
+            "root": root,
+            "records": rdir,
+            "out": os.path.join(self.dir, "out/attack-results.json"),
+        }
+        return self.paths
+
+    def run(self):
+        p = self.write()
+        cmd = [sys.executable, "-I", SCRIPT,
+               "--records", p["records"], "--out", p["out"],
+               "--cases", os.path.join(p["root"], "test/attack/cases.json"),
+               "--lists", os.path.join(p["root"], "test/attack/lists.json"),
+               "--advisories", os.path.join(p["root"], "test/attack/advisories.json"),
+               "--test-root", p["root"],
+               "--version", "0.9.0", "--commit", "0123456789abcdef0123456789abcdef01234567",
+               "--run-id", "42", "--run-url", "https://example.test/runs/42",
+               "--started", "2027-01-10T08:00:00Z", "--finished", "2027-01-10T08:41:00Z", "--runner", "test runner"]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        doc = None
+        if r.returncode == 0 and os.path.exists(p["out"]):
+            doc = json.load(open(p["out"], encoding="utf-8"))
+        return r, doc
+
+    def add_passing_records(self, skip=()):
+        for cid, where in (("AT-A1", "test/stepa.sh#1"), ("AT-A3", "test/stepa.sh#2"),
+                           ("AT-A4", "test/stepa.sh#3"), ("AT-GO", "internal/x/x_test.go:TestGo"),
+                           ("AT-GHSA-aaaa-bbbb-cccc", "test/stepa.sh#4")):
+            if cid in skip:
+                continue
+            job = "go" if cid == "AT-GO" else "e2e-a"
+            self.records.append({"id": cid, "where": where, "result": "pass", "job": job})
+
+
+def item(doc, lid, iid):
+    for it in doc["items"]:
+        if it["list"] == lid and it["id"] == iid:
+            return it
+    raise AssertionError(f"item {lid}/{iid} missing")
+
+
+def case(doc, cid):
+    for c in doc["cases"]:
+        if c["id"] == cid:
+            return c
+    raise AssertionError(f"case {cid} missing")
+
+
+def check_all_pass():
+    f = Fixture()
+    try:
+        f.add_passing_records()
+        r, doc = f.run()
+        assert r.returncode == 0, r.stderr
+        assert doc["schema"] == "ambit.attack-results/v1", doc["schema"]
+        assert doc["ambit"] == {"version": "0.9.0", "commit": "0123456789abcdef0123456789abcdef01234567"}
+        assert doc["run"]["id"] == "42" and doc["run"]["runner"] == "test runner" and doc["run"]["url"] == "https://example.test/runs/42"
+        assert doc["lists"]["owasp-agentic"]["version"] == "2026" and doc["lists"]["owasp-agentic"]["date"] == "2025-12-09"
+        assert doc["lists"]["owasp-mcp"]["commit"] == "165fe0f78ef104459237b4a8e0f6e78db9b02391"
+        assert all(c["result"] == "pass" for c in doc["cases"]), doc["cases"]
+        assert case(doc, "AT-A1")["checks"] == [{"where": "test/stepa.sh#1", "result": "pass", "job": "e2e-a"}]
+        assert item(doc, "owasp-agentic", "A1")["status"] == "tested"
+        assert item(doc, "owasp-agentic", "A1")["gaps"] == ["#333"]
+        assert item(doc, "owasp-mcp", "M1")["gaps"] == ["FX14"]
+        assert item(doc, "owasp-agentic", "A2")["status"] == "out_of_scope"
+        assert item(doc, "owasp-agentic", "A2")["reason"] == "outside a gateway"
+        assert item(doc, "owasp-agentic", "A2")["cases"] == []
+        # A Go-only item is never tested, even when its Go test passed.
+        assert item(doc, "owasp-agentic", "A5")["status"] == "not_run", item(doc, "owasp-agentic", "A5")
+        assert item(doc, "owasp-agentic", "A5")["status"] != "tested"
+        assert item(doc, "owasp-mcp", "M1")["status"] == "tested"
+        assert item(doc, "owasp-llm", "L1")["status"] == "tested"
+        assert item(doc, "mitre-atlas", "AML.T0001")["status"] == "tested"
+        assert item(doc, "mitre-atlas", "AML.T0002")["status"] == "out_of_scope"
+        assert doc["summary"] == {
+            "owasp-agentic": {"tested": 3, "out_of_scope": 1, "failed": 0, "not_run": 1, "total": 5},
+            "owasp-mcp": {"tested": 1, "out_of_scope": 0, "failed": 0, "not_run": 0, "total": 1},
+            "owasp-llm": {"tested": 1, "out_of_scope": 0, "failed": 0, "not_run": 0, "total": 1},
+            "mitre-atlas": {"tested": 1, "out_of_scope": 1, "failed": 0, "not_run": 0, "total": 2},
+        }, doc["summary"]
+        assert "3/5" in r.stdout, r.stdout
+    finally:
+        f.close()
+
+
+def check_one_fail():
+    f = Fixture()
+    try:
+        f.add_passing_records()
+        f.records.append({"id": "AT-A3", "where": "test/stepa.sh#2", "result": "fail", "job": "e2e-a"})
+        r, doc = f.run()
+        assert r.returncode == 0, r.stderr
+        assert case(doc, "AT-A3")["result"] == "fail", case(doc, "AT-A3")
+        assert item(doc, "owasp-agentic", "A3")["status"] == "failed"
+        assert item(doc, "owasp-agentic", "A1")["status"] == "tested"
+        assert doc["summary"]["owasp-agentic"] == {"tested": 2, "out_of_scope": 1, "failed": 1, "not_run": 1, "total": 5}, doc["summary"]
+    finally:
+        f.close()
+
+
+def check_missing_record():
+    f = Fixture()
+    try:
+        f.add_passing_records(skip=("AT-A4",))
+        r, doc = f.run()
+        assert r.returncode == 0, r.stderr
+        c = case(doc, "AT-A4")
+        assert c["result"] == "not_run" and "test/stepa.sh#3" in c.get("reason", ""), c
+        assert c["checks"] == []
+        assert item(doc, "owasp-agentic", "A4")["status"] == "not_run"
+        assert item(doc, "owasp-agentic", "A1")["status"] == "tested"
+        assert doc["summary"]["owasp-agentic"]["not_run"] == 2, doc["summary"]
+        # Also when another check of the same case did run and passed.
+        f2 = Fixture()
+        try:
+            # Give AT-A1 a second where check in the same file and leave its record out.
+            f2.cases["cases"][0]["where"] = ["test/stepa.sh#1", "test/stepa.sh#5"]
+            f2.stepa += 'at_case AT-A1\npass "5 five"\n'
+            f2.add_passing_records()
+            r2, doc2 = f2.run()
+            assert r2.returncode == 0, r2.stderr
+            c2 = case(doc2, "AT-A1")
+            assert c2["result"] == "not_run" and "test/stepa.sh#5" in c2.get("reason", ""), c2
+            assert c2["checks"] == [{"where": "test/stepa.sh#1", "result": "pass", "job": "e2e-a"}], c2["checks"]
+        finally:
+            f2.close()
+    finally:
+        f.close()
+
+
+def expect_error(name, mutate, want):
+    f = Fixture()
+    try:
+        f.add_passing_records()
+        mutate(f)
+        r, doc = f.run()
+        assert r.returncode == 1, f"{name}: exit {r.returncode}, want 1; stdout={r.stdout}"
+        assert doc is None, f"{name}: wrote a result file"
+        out = r.stderr + r.stdout
+        assert "registry error" in out and want in out, f"{name}: output lacks {want!r}: {out}"
+        print(f"ok   {name} refused: {out.strip().splitlines()[0]}")
+    finally:
+        f.close()
+
+
+def check_registry_errors():
+    def item_no_cases_or_reason(f):
+        f.lists["lists"]["owasp-agentic"]["items"].append(
+            list_entry("A9", "Nothing", in_reach="x", not_in_reach="y"))
+
+    def out_of_scope_with_cases(f):
+        f.cases["cases"][3]["list"] = None  # unchanged; modify the next case to list the out-of-scope item
+        f.cases["cases"][0]["lists"].append("A2")
+
+    def case_no_check(f):
+        f.cases["cases"].append({"id": "AT-ORPHAN", "title": "Orphan", "lists": [], "atlas": [], "kind": "new",
+                                 "where": ["test/stepa.sh#9"], "package": "AP7", "advisories": [], "after": None})
+
+    def unknown_list_item(f):
+        f.cases["cases"][0]["lists"].append("Z99")
+
+    def unknown_atlas_item(f):
+        f.cases["cases"][0]["atlas"].append("AML.T9999")
+
+    def advisory_without_case(f):
+        f.cases["cases"][4]["advisories"] = []
+        f.cases["cases"][4]["id"] = "AT-AREA-01"
+
+    def tagged_not_in_cases(f):
+        f.stepa += 'at_case AT-UNKNOWN\npass "8 eight"\n'
+
+    def record_unknown_case(f):
+        f.records.append({"id": "AT-NO-SUCH", "where": "test/stepa.sh#1", "result": "pass", "job": "e2e-a"})
+
+    def record_unknown_where(f):
+        f.records.append({"id": "AT-A1", "where": "test/stepa.sh#77", "result": "pass", "job": "e2e-a"})
+
+    def out_of_scope_item_with_cases(f):
+        f.lists["lists"]["owasp-agentic"]["items"][1]["reason"] = "outside"
+        f.cases["cases"][0]["lists"].append("A2")
+
+    def advisory_without_case_clean(f):
+        f.advisories["advisories"].append("GHSA-dddd-eeee-ffff")
+        # the case still exists for aaaa; the new advisory has no case
+
+    for name, mutate, want in (
+        ("item with neither cases nor a reason", item_no_cases_or_reason, "has neither cases nor a reason"),
+        ("out-of-scope item with cases", out_of_scope_item_with_cases, "out-of-scope item"),
+        ("case ID with no check in any test file", case_no_check, "has no check in any test file"),
+        ("case with an unknown list item", unknown_list_item, "does not exist"),
+        ("case with an unknown ATLAS technique", unknown_atlas_item, "does not exist"),
+        ("published advisory without a case", advisory_without_case_clean, "published advisory GHSA-dddd-eeee-ffff has no case"),
+        ("case ID tagged in a test file but not in cases.json", tagged_not_in_cases, "is tagged in"),
+        ("record for an unknown case ID", record_unknown_case, "unknown case ID"),
+        ("record for an unknown where", record_unknown_where, "not in its where list"),
+    ):
+        expect_error(name, mutate, want)
+
+
+def main():
+    check_all_pass()
+    print("ok   all records pass: N and the item statuses are computed; a Go-only item is never tested")
+    check_one_fail()
+    print("ok   a failing check makes the case and its item fail and lowers N")
+    check_missing_record()
+    print("ok   a missing record gives not_run with the missing check in reason")
+    check_registry_errors()
+    print("PASS attack-report_test")
+
+
+if __name__ == "__main__":
+    main()

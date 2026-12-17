@@ -136,6 +136,7 @@ c=$(smart "$M" "card 4111 1111 1111 1111 in my python code")
 [[ $(classifier) == "$n" ]] || fail "2 router: the classifier got a refused prompt ($n -> $(classifier) requests, last '$(classifier text)')"
 [[ $(smart "$M" "fix my python code") == "200 mock/echo" && $(classifier) == $((n + 1)) ]] || fail "2 router, no match after the refusals: $(cat "$W/llm")"
 pass "2 router: a prompt the guard refuses (pattern, built-in, webhook) never reaches the classifier ($n requests before and after); the person gets the guard's JSON refusal; a prompt that does not match is classified and routed"
+at_case AT-INJ-04
 pass "2 reject: 403 with the message, also streamed and on /v1/messages and /v1/responses; the model got none ($before -> $after); others pass; embeddings not checked; the webhook refuses its own"
 
 # 2b · issue #319: the webhook Service in another namespace (llm.promptGuard.webhook.namespace). The gateway calls it
@@ -247,6 +248,7 @@ wait_for 120 "[[ \$(smart '$M' 'ECHO fix my python code GUARD-TEST-23') == '200 
   fail "6 router, audit: $(cat "$W/llm"); the classifier got '$(classifier text)'"
 pass "6 router, audit: the classifier gets the prompt unchanged, as the model does"
 
+at_case AT-AUDIT-02
 # 7 · the Audit page (records reach ClickHouse within about a minute)
 sign_in keycloak user10 user10-test-pass || fail "7 sign in as user10"
 # counts: reject, audit, mask, allow among user09's records since the step started; and whether any holds a test marker.

@@ -107,6 +107,8 @@ jobs:
           python3 test/attack/results_test.py
           python3 test/attack/registry_test.py
           python3 test/attack/registry_validator_test.py
+      - name: The attack results join checks the registry, joins the JSONL records, counts N and writes attack-results.json
+        run: python3 -I hack/attack-report_test.py
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests
         run: |
           python3 test/ap9_report_test.py
@@ -486,6 +488,7 @@ jobs:
         env:
           OPENROUTER_USE_KEY: "1"  # the repository secret above (free models only); a local run needs this variable to use a key file (#924)
           AMBIT_SKIP_ARGO: "1"  # step 12's Argo CD check needs the GitHub App of step 4c, which CI does not have
+          AMBIT_ATTACK_JOB: "e2e-${{ matrix.part.name }}"
           # step 10's soak: samples 15 s apart (metrics-server refreshes every 15 s) from 90 s to about 150 s: 5 samples,
           # the growth check needs 4; 300 s locally.
           # The otel collector's memory climbs from 34 to about 50 MiB in the first 45 to 60 s of traffic (buffers
@@ -546,6 +549,11 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "diagnostics-${{ matrix.part.name }}", path: diagnostics, retention-days: 7, if-no-files-found: ignore }
+      # The attack-test records of this part (AMBIT_ATTACK_DIR is set by the release run of ci.yml; empty elsewhere).
+      - name: Attack test records
+        if: ${{ always() && env.AMBIT_ATTACK_DIR != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "attack-e2e-${{ matrix.part.name }}", path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
 
   # Spec 9.2: the CLI is built and unit-tested on all three systems, so Windows-only code (paths, the PowerShell
   # example, the install script) is compiled and tested on Windows. arm64 builds ship untested (docs say so).
@@ -757,7 +765,12 @@ jobs:
       - name: test/workload-accounts.sh (0.7.1 upgraded, fresh install, refusals, MCP server, router, restarts)
         env:
           WA_ARCHIVES: "${{ runner.temp }}/images.tar ${{ runner.temp }}/thirdparty/agentgateway.tar"
+          AMBIT_ATTACK_JOB: cli-install
         run: test/workload-accounts.sh  # prints the cluster's pods itself on a failure
+      - name: Attack test records
+        if: ${{ always() && env.AMBIT_ATTACK_DIR != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: attack-cli-install, path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
 
   # Spec D2 3.1.1: the files of ambit init --gitops argocd on Argo CD on kind; the console must become Ready. The
   # repository is served from the runner, so no GitHub repository or App is needed. Release charts and images.
@@ -869,12 +882,18 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: test/sa-token-secrets.sh and test/notify-secret.sh (admission policies on a cluster without Ambit)
+        env:
+          AMBIT_ATTACK_JOB: cli-partial
         run: |
           export KUBECONFIG="$RUNNER_TEMP/policy.kubeconfig"
           kind create cluster --name ambit-policy --wait 120s
           trap 'kind delete cluster --name ambit-policy' EXIT
           test/sa-token-secrets.sh
           test/notify-secret.sh
+      - name: Attack test records
+        if: ${{ always() && env.AMBIT_ATTACK_DIR != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: attack-cli-partial, path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
 
   # The release configuration still builds: GoReleaser checks .goreleaser.yaml and builds every archive without
   # publishing; it writes no Homebrew file (the formula comes from scripts/homebrew, Task 17); the linux amd64

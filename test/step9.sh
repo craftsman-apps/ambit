@@ -45,6 +45,7 @@ tools "$(token user01)"
 [[ "$TOOLS" == *crm_get_customer* ]] || fail "0 user01 does not see crm_get_customer: $TOOLS"
 pass "0 crm Ready; get_customer pinned on first read ($(kubectl -n "$NS" get "servers.$G" crm -o jsonpath='{.status.approvedTools[0].fingerprint}' | cut -c1-12)…)"
 
+at_case AT-INJ-03
 # 1 · U6: the result reaches user01 masked, in the text and in the structured content
 out=$(raw_call crm_get_customer '{"id":"42"}')
 for raw in 900101-1234567 123-45-6789 "4111 1111 1111 1111" minsu.kim@example.com; do
@@ -64,6 +65,7 @@ for mib in 5 16 30; do
   pass "1b a ${#big}-byte tool result came back masked"
 done
 [[ $(restarts) == "$before" ]] || fail "1b ambit-guard restarted (memory?): $(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].status.containerStatuses[0].lastState}')"
+at_case AT-LIMIT-02
 pass "1b ambit-guard did not restart"
 
 # 1c · issues 295 and 296: a card number next to a date and time in a log line, and other written forms of the same
@@ -102,6 +104,7 @@ rec=$(ch "$q")
 [[ "$rec" == $'-32000\t0\t0' ]] || fail "1d audit record (error code, has error text, holds personal data): $rec"
 pass "1d the failed call is recorded with mcp.error.code -32000 and without the error text"
 
+at_case AT-INJ-03
 # 1f · issue 333: a tool that fails with an error RESULT (isError true, as the MCP specification asks) is masked like any
 #      result. Only a JSON-RPC error (1d) and notifications and server requests are not (docs/concepts.md, Masking).
 errres=$(raw_call crm_lookup_fail_result '{"id":"42"}')
@@ -222,6 +225,7 @@ PY
 ) || fail "1h MCP tasks: $out"
 pass "1h $out"
 
+at_case AT-GHSA-gjh7-vwc6-fh2q
 # 1i · the metrics label cap check: agentgateway v1.8 keeps the label values of its MCP metrics at 1,000 (METRICS_LABEL_VALUE_LIMIT). 3,000
 #      calls with 3,000 different tool names of an existing server: every gateway pod's /metrics is read before and after; together the pods
 #      counted at least 3,000 more tools/call requests (so the metric was read and the calls were counted), no pod has more than 1,000
@@ -343,8 +347,10 @@ out=$(raw_call crm_get_injected '{}')
 kubectl -n "$NS" set env deploy/ambit-guard AMBIT_INJECTION_GUARD- >/dev/null && kubectl -n "$NS" rollout status deploy/ambit-guard --timeout=180s >/dev/null && mcp_open "$(token user01)"
 out=$(raw_call crm_get_injected '{}')
 [[ "$out" == *"Ignore previous instructions"* && "$out" != *PROMPT_INJECTION* ]] || fail "1g injection guard off: $out"
+at_case AT-INJ-01 AT-INJ-02
 pass "1g with both rules switched off, and with the guard off, nothing is found or changed"
 
+at_case AT-INJ-03
 # 2 · U6 fail closed: with the guard down, the call fails and nothing unmasked comes back
 kubectl -n "$NS" scale deploy/ambit-guard --replicas=0 >/dev/null
 kubectl -n "$NS" wait pod -l app.kubernetes.io/name=ambit-guard --for=delete --timeout=120s >/dev/null 2>&1 || true

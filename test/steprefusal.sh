@@ -54,6 +54,7 @@ as_admin
 [[ $(api POST /api/test/keys/reset-limits '{}') == 204 ]] || fail "0 reset-limits hook: $(cat "$W/api")"
 A=$(token user01); M=$(token user09)   # user01: group eng; user09: group ml-research
 
+at_case AT-AUDIT-02
 # 1 · no key and no token: no-credentials
 [[ $(ask mock/echo) == 403 ]] || fail "1 a request with no credentials: $(head -c 300 "$W/llm")"
 as_admin
@@ -61,6 +62,7 @@ wait_for 120 'has_call "refusal=no-credentials" "True"' || fail "1 no record wit
 [[ $(field 'sum(1 for c in d["calls"] if c["refusal"]=="no-credentials" and c["status"]=="403")') -ge 1 ]] || fail "1 the record: $(head -c 600 "$W/api")"
 pass "1 a request with no key and no token: 403, recorded as no-credentials"
 
+at_case AT-AUDIT-02
 # 2 · a key that is not valid: invalid-key, and the record keeps the first 10 characters of the key, never more
 RND=$(openssl rand -hex 22); FAKE="ambit_${RND:0:43}"; PFX=${FAKE:0:10}   # 49 characters, as a real key
 [[ $(ask mock/echo -H "x-api-key: $FAKE") =~ ^40[13]$ ]] || fail "2 a made-up key: $(head -c 300 "$W/llm")"

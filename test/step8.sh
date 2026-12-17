@@ -53,6 +53,7 @@ day=$(( $(date -u +%s) / 86400 * 86400 ))
 # wait_used N: user01's request counter reaches N (an answer is counted a moment after it arrives)
 wait_used() { local v; for _ in $(seq 1 30); do v=$(kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "ambit-llm_group_eng_user_user01@example.com_$day" 2>/dev/null | tr -d '\r'); [[ "$v" == "$1" ]] && return 0; sleep 1; done; fail "$2: user01's count $v, want $1"; }
 
+at_case AT-LIMIT-01
 # 1 · A3: user01's third request of the day is refused by the gateway; user09 (not in eng) is not counted
 r1=$(outcome "$A"); wait_used 1 "1 first answer"; r2=$(outcome "$A"); wait_used 2 "1 second answer"; r3=$(outcome "$A")
 [[ "$r1" == passed* && "$r2" == passed* && "$r3" == blocked ]] || fail "1 user01: $r1, $r2, $r3 (want passed, passed, blocked)"
@@ -307,6 +308,7 @@ route_ask "$M" r18 '{"model":"auto","stream":true,"messages":[{"role":"user","co
 sleep 5
 [[ "$(spent)" == "$s0" ]] || fail "18 a cut-off routed stream was charged: $(( $(spent) - ${s0:-0} ))"
 pass "18 a routed stream cut off before its token counts is not charged (same as a direct one)"
+at_case AT-GHSA-xc9f-qph6-mm88
 # 19 · while a dollar cap exists (its route policy has a transformation), a client's x-ambit-route is still removed
 #      ("python" routes to the priced mock-echo; the default, mock-unpriced, is refused to the capped group)
 c=$(command curl -s -o "$W/r19" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' -H 'x-ambit-route: coding' \
@@ -402,6 +404,7 @@ kubectl -n "$NS" rollout restart deploy/ambit-valkey >/dev/null; kubectl -n "$NS
 g3=""; for _ in $(seq 1 20); do g3=$(ask_m "$M" mock/echo g3); [[ "$g3" == 200 ]] && break; sleep 2; done
 [[ "$g1/$g2/$g3" == "200/429/200" ]] || fail "20g Valkey restart: $g1/$g2/$g3 (want 200/429/200)"
 kubectl -n "$NS" delete "budgets.$G" ml --ignore-not-found >/dev/null
+at_case_where 20 AT-LIMIT-01
 pass "20g a Valkey restart forgets the minute's count: $g1, $g2, then $g3 after the restart"
 
 done_step 8

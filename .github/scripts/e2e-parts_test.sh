@@ -17,7 +17,7 @@ check "two parts, in matrix order" "a e" "e a"
 check "a repeated part runs once" "f" "f f"
 check "the three parts of the OAuth step" "g1 g2 g3" "g3 g1 g2"
 steps=$(./e2e-parts.sh refusal | jq -r '.[0].steps')
-if [ "$steps" = "refusal attack1" ]; then echo "ok   the refusal part runs refusal and attack1"; else echo "FAIL the refusal part steps: want 'refusal attack1', got '$steps'"; fails=$((fails + 1)); fi
+if [ "$steps" = "refusal attack1 attack2" ]; then echo "ok   the refusal part runs refusal, attack1 and attack2"; else echo "FAIL the refusal part steps: want 'refusal attack1 attack2', got '$steps'"; fails=$((fails + 1)); fi
 rc=0; ./e2e-parts.sh "z" >/dev/null 2>&1 || rc=$?
 if [ "$rc" != 0 ]; then echo "ok   an unknown part is an error"; else echo "FAIL an unknown part gave exit 0"; fails=$((fails + 1)); fi
 rc=0; ./e2e-parts.sh "g" >/dev/null 2>&1 || rc=$?

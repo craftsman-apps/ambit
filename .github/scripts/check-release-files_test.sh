@@ -15,7 +15,9 @@ f=$(basename "$3"); mode=online; case "$*" in *--bundle*) mode=offline ;; esac
 echo "$f $mode" >> "$W/calls"
 case "$*" in *"--signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml"*) ;; *) echo "wrong signer: $*" >&2; exit 1 ;; esac
 case "$*" in *"--source-ref refs/tags/v0.9.0"*) ;; *) echo "wrong source ref: $*" >&2; exit 1 ;; esac
+name=$f; [ "$f" = "${SWAPPED:-}" ] && name=other-file.txt
 [ "$f" = "${BAD:-}" ] && { [ "$mode" = online ] || [ -n "${BAD_OFFLINE:-}" ]; } && { echo "no attestation for $f" >&2; exit 1; }
+printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"x"}}]}}}]\n' "$name"
 exit 0
 EOF2
 chmod +x "$W/bin/gh"
@@ -52,6 +54,7 @@ make_dir "$D"; echo tampered > "$D/ambit_linux_arm64.tar.gz"; run "$D" v$V; want
 make_dir "$D"; grep -v 'ambit_linux_arm64.tar.gz.sbom.json' "$D/checksums.txt" > "$W/c"; cp "$W/c" "$D/checksums.txt"; run "$D" v$V; want "checksums.txt without the line of an SBOM fails" 1
 make_dir "$D"; BAD=quickstart.yaml run "$D" v$V; want "a file with no attestation fails" 1
 make_dir "$D"; BAD=ambit_linux_amd64.tar.gz BAD_OFFLINE=1 run "$D" v$V; want "a .sigstore.json that does not verify fails" 1
+make_dir "$D"; SWAPPED=crds.yaml run "$D" v$V; want "a file whose attestation names another file fails" 1
 make_dir "$D"; run "$D" v0.9.1; want "another tag (the source ref differs) fails" 1
 run "$D"; want "a missing tag argument fails" 1
 [[ $fails == 0 ]] && echo "PASS check-release-files_test" || exit 1

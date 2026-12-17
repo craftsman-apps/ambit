@@ -311,7 +311,8 @@ jobs:
           for f in release-files/*; do [ -s "release-bundles/$(basename "$f").sigstore.json" ] || { echo "::error::no .sigstore.json for $f"; exit 1; }; done
           # A re-run after a failure replaces the draft of the earlier attempt; a published release is never touched.
           listing=$(gh api --paginate "repos/$GH_REPO/releases")
-          for id in $(printf '%s\n' "$listing" | jq -r --arg tag "$GITHUB_REF_NAME" '.[] | select(.draft and .tag_name == $tag) | .id'); do
+          ids=$(printf '%s\n' "$listing" | jq -r --arg tag "$GITHUB_REF_NAME" '.[] | select(.draft and .tag_name == $tag) | .id')
+          for id in $ids; do
             gh api -X DELETE "repos/$GH_REPO/releases/$id"
           done
           # A tag with a '-' (v0.2.0-rc.1) is a prerelease: marked so on GitHub, and not sent to Homebrew or npm.

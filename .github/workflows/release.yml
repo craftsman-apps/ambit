@@ -64,20 +64,20 @@ jobs:
       # signed by release-build.yml on this tag. The script has a test: .github/scripts/check-release-files_test.sh.
       - name: Every release file has an SBOM where needed, a .sigstore.json and build provenance
         run: .github/scripts/check-release-files.sh rel "$GITHUB_REF_NAME"
-      # By the digests that the build workflow pushed (not the tags, which can move after the release). A re-run checks the
+      # By the digests that the build workflow pushed, and the public version tag must point to the same digest. A re-run checks the
       # same image and charts. With no digest the step fails; it never falls back to a tag. The scripts have tests:
       # .github/scripts/check-image_test.sh and check-chart_test.sh.
       - name: Hash of the verified files (publish-release publishes only a draft with these files)
         id: hash
         run: .github/scripts/draft-release.sh hash rel | sed 's/^/files=/' >> "$GITHUB_OUTPUT"
       - name: The image has an SBOM, build provenance, an attestation and a signature in the registry
-        env: { DIGEST: "${{ needs.build.outputs.digest }}" }
-        run: .github/scripts/check-image.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/ambit-console" "$DIGEST"
+        env: { DIGEST: "${{ needs.build.outputs.digest }}", VERSION: "${{ needs.build.outputs.version }}" }
+        run: .github/scripts/check-image.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/ambit-console" "$DIGEST" "$VERSION"
       - name: The charts have an attestation and a signature in the registry
-        env: { AMBIT: "${{ needs.build.outputs.chart-ambit-digest }}", CRDS: "${{ needs.build.outputs.chart-crds-digest }}" }
+        env: { AMBIT: "${{ needs.build.outputs.chart-ambit-digest }}", CRDS: "${{ needs.build.outputs.chart-crds-digest }}", VERSION: "${{ needs.build.outputs.version }}" }
         run: |
-          .github/scripts/check-chart.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts/ambit" "$AMBIT"
-          .github/scripts/check-chart.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts/ambit-crds" "$CRDS"
+          .github/scripts/check-chart.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts/ambit" "$AMBIT" "$VERSION"
+          .github/scripts/check-chart.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts/ambit-crds" "$CRDS" "$VERSION"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !contains(github.ref_name, '-') }}
         with: { node-version: 26 }

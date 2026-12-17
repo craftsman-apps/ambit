@@ -54,7 +54,7 @@ check "ci.yml" "$ALL" .github/workflows/ci.yml
 check "this script" "$ALL" .github/scripts/changes.sh
 check "release.yml" "" .github/workflows/release.yml
 check "release-build.yml" "" .github/workflows/release-build.yml
-check "release check scripts and their tests" "build" .github/scripts/check-image.sh .github/scripts/check-chart_test.sh .github/scripts/check-release-files.sh .github/scripts/draft-release.sh
+check "release check scripts and their tests" "build" .github/scripts/check-image.sh .github/scripts/check-chart_test.sh .github/scripts/check-release-files.sh .github/scripts/draft-release.sh .github/scripts/oci-digest.sh
 check "scorecard.yml" "" .github/workflows/scorecard.yml
 check "unknown top-level file" "$ALL" README.md newtool.toml
 check "new top-level directory" "$ALL" tools/gen/main.go

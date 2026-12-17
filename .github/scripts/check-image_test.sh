@@ -8,7 +8,7 @@ W=$(mktemp -d) || exit 1; trap 'rm -rf "$W"' EXIT
 mkdir "$W/bin"
 GOOD=sha256:$(printf 'a%.0s' {1..64}); MOVED=sha256:$(printf 'b%.0s' {1..64})
 REPO=ghcr.io/craftsman-apps/ambit-console
-export GOOD W
+export GOOD MOVED W
 # The registry: only $GOOD has records and a signature. Every reference the script uses is logged to $W/refs.
 cat > "$W/bin/docker" <<'EOF2'
 #!/bin/sh
@@ -28,6 +28,16 @@ echo "${3#oci://}" >> "$W/refs"
 case "$*" in *"--signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml"*) ;; *) echo "wrong signer: $*" >&2; exit 1 ;; esac
 [ "$3" = "oci://$REPO@$GOOD" ] || { echo "no attestation for $3" >&2; exit 1; }
 EOF2
+# curl: the registry token and the manifest headers. The tag 0.9.0 points to $GOOD; the tag moved-tag to $MOVED.
+cat > "$W/bin/curl" <<'EOF2'
+#!/bin/sh
+case "$*" in
+  *"/token?"*) echo '{"token":"t"}' ;;
+  *"/manifests/0.9.0") printf 'HTTP/2 200\r\ndocker-content-digest: %s\r\n' "$GOOD" ;;
+  *"/manifests/moved-tag") printf 'HTTP/2 200\r\ndocker-content-digest: %s\r\n' "$MOVED" ;;
+  *) exit 22 ;;
+esac
+EOF2
 chmod +x "$W/bin"/*
 export REPO
 
@@ -42,6 +52,9 @@ grep -qv "@$GOOD" "$W/refs" && { echo "FAIL a reference without the digest was u
 mv "$W/bin/gh" "$W/bin/gh.ok"; printf '#!/bin/sh\necho "no attestation" >&2\nexit 1\n' > "$W/bin/gh"; chmod +x "$W/bin/gh"
 run "$REPO" "$GOOD"; want "a missing attestation fails" 1
 mv "$W/bin/gh.ok" "$W/bin/gh"
+run "$REPO" "$GOOD" 0.9.0; want "the tag that points to the digest passes" 0
+run "$REPO" "$GOOD" moved-tag; want "a tag that points to another digest fails" 1
+run "$REPO" "$GOOD" no-such-tag; want "a tag that is not in the registry fails" 1
 run "$REPO" "$MOVED"; want "another digest (the tag moved) fails" 1
 run "$REPO" ""; want "an empty digest fails" 1
 [ ! -s "$W/refs" ] || { echo "FAIL an empty digest still called the registry: $(cat "$W/refs")"; fails=$((fails + 1)); }

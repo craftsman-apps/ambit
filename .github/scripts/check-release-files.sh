@@ -34,10 +34,15 @@ done
 if command -v sha256sum > /dev/null; then sum=(sha256sum --check --strict); else sum=(shasum -a 256 --check --strict); fi
 (cd "$dir" && "${sum[@]}" checksums.txt > /dev/null) || { echo "::error::a file does not match checksums.txt"; exit 1; }
 
+# verify <file> [more gh arguments]: the attestation verifies AND one of its subjects has the name of the file, so a file
+# cannot pass under another file's name (one attestation covers all files).
+verify() {
+  local f=$1 out; shift
+  out=$(gh attestation verify "$dir/$f" "$@" --repo "$repo" --signer-workflow "$signer" --source-ref "refs/tags/$tag" --format json) || return 1
+  printf '%s' "$out" | jq -e --arg n "$f" 'any(.[]; any((.verificationResult.statement.subject // [])[]; .name == $n))' > /dev/null
+}
 for f in "${files[@]}"; do
-  gh attestation verify "$dir/$f" --repo "$repo" --signer-workflow "$signer" --source-ref "refs/tags/$tag" > /dev/null \
-    || { echo "::error::$f has no build provenance from $signer on $tag"; exit 1; }
-  gh attestation verify "$dir/$f" --bundle "$dir/$f.sigstore.json" --repo "$repo" --signer-workflow "$signer" --source-ref "refs/tags/$tag" > /dev/null \
-    || { echo "::error::$f.sigstore.json does not verify $f against $signer on $tag"; exit 1; }
+  verify "$f" || { echo "::error::$f has no build provenance from $signer on $tag, or the attestation names another file"; exit 1; }
+  verify "$f" --bundle "$dir/$f.sigstore.json" || { echo "::error::$f.sigstore.json does not verify $f against $signer on $tag"; exit 1; }
 done
 echo "ok: ${#files[@]} files, each with an SBOM where needed, a verified .sigstore.json and build provenance from $signer on $tag"

@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # The release check of a Helm chart in the registry (release.yml, job supply-chain-check): the cosign signature and the
-# build-provenance attestation of the chart the build workflow pushed. Usage: check-chart.sh <chart repository> <digest>,
+# build-provenance attestation of the chart the build workflow pushed. Usage: check-chart.sh <chart repository> <digest> [<tag>],
 # for example check-chart.sh ghcr.io/craftsman-apps/charts/ambit sha256:<64 hex digits>.
-# The chart is found by its digest, never by its tag. An empty or malformed digest fails; there is no fallback to the tag.
+# The chart is found by its digest, never by its tag. With <tag>, the public version tag must also point to that digest. An empty or malformed digest fails; there is no fallback to the tag.
 set -euo pipefail
-repo=${1:?usage: check-chart.sh <chart repository> <digest>}
+repo=${1:?usage: check-chart.sh <chart repository> <digest> [<tag>]}
 digest=${2:-}
+tag=${3:-}
 if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "::error::the build workflow gave no valid digest for $repo ('$digest'); the chart is not checked by tag"
   exit 1
 fi
 ref="$repo@$digest"
+if [ -n "$tag" ]; then
+  got=$("$(dirname "$0")/oci-digest.sh" "$repo" "$tag") || exit 1
+  [ "$got" = "$digest" ] || { echo "::error::$repo:$tag points to $got, not to the verified $digest"; exit 1; }
+fi
 cosign verify "$ref" \
   --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release-build\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null \

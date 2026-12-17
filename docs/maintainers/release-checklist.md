@@ -110,7 +110,7 @@ packages of 0.5.0, 0.6.0, 0.7.0 and 0.7.1.
 A new package (a new platform) cannot use trusted publishing for its first publish; a maintainer publishes it once by hand (`npm publish --access public` with two-factor sign-in), then adds the trusted publisher.
 
 If a job before `publish-release` fails, the release stays a draft and is not the latest (the draft is published, and marked as the
-latest, only after every check), so `install.sh` and `install.ps1` keep installing the previous release. Re-run the failed jobs.
+latest, only after every check), so `install.sh` and `install.ps1` keep installing the previous release. Re-run all jobs (see step 5).
 If you published a draft by hand, mark it with `gh release edit <tag> --latest`.
 
 To publish a homepage or docs fix between releases, push a site tag: `git tag site-2026-10-20 <commit>` then

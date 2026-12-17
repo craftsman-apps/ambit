@@ -25,24 +25,29 @@ if [ "$(printf '%s\n' "$ids" | wc -l)" -ne 1 ]; then echo "::error::more than on
 read -r id draft <<< "$ids"
 if [ "$draft" != true ]; then echo "::error::the release $tag is already published"; exit 1; fi
 
-download() { # <dir>
+# The assets of the draft as "<id> <name>" lines.
+list_assets() { gh api "repos/$repo/releases/$id" --jq '.assets[] | select(.state == "uploaded") | "\(.id) \(.name)"'; }
+download() { # <dir> <listing>
   mkdir -p "$1"
-  gh api "repos/$repo/releases/$id" --jq '.assets[] | select(.state == "uploaded") | "\(.id) \(.name)"' | while read -r aid name; do
+  while read -r aid name; do
     gh api -H "Accept: application/octet-stream" "repos/$repo/releases/assets/$aid" > "$1/$name"
-  done
+  done <<< "$2"
 }
 
 case "$cmd" in
-download) download "${3:?the folder}" ;;
+download) download "${3:?the folder}" "$(list_assets)" ;;
 publish)
   highest=${3:-}
   want=${4:?the hash of the verified files}
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  download "$tmp"
+  before=$(list_assets)
+  download "$tmp" "$before"
   n=$(find "$tmp" -type f | wc -l)
   [ "$n" -eq "$expected_assets" ] || { echo "::error::the draft $tag has $n of $expected_assets files; not publishing it"; exit 1; }
   got=$(hash_dir "$tmp")
   [ "$got" = "$want" ] || { echo "::error::the files of the draft $tag changed after they were verified ($got, verified $want); not publishing it"; exit 1; }
+  # No asset was added, renamed or replaced while the files were downloaded and hashed.
+  [ "$(list_assets)" = "$before" ] || { echo "::error::the assets of the draft $tag changed while they were checked; not publishing it"; exit 1; }
   latest=false
   case "$tag" in *-*) ;; *) [ "$highest" = true ] && latest=true ;; esac
   gh api -X PATCH "repos/$repo/releases/$id" -F draft=false -f make_latest="$latest" --jq '"published " + .html_url'

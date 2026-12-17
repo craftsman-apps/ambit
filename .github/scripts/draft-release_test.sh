@@ -15,11 +15,16 @@ case "$*" in
   *"--paginate"*) echo "${RELEASES:-[]}" ;;
   *"-X PATCH"*) echo "published" ;;
   *"octet-stream"*) last=${*: -1}; echo "content of ${last##*/}" ;;
-  *".assets[]"*) for i in $(seq 1 "${NASSETS:-36}"); do echo "$i f$i"; done ;;
+  *".assets[]"*)
+    n=$(cat "$W/lists" 2> /dev/null || echo 0); echo $((n + 1)) > "$W/lists"
+    for i in $(seq 1 "${NASSETS:-36}"); do
+      # CHANGE_AFTER=1: the second listing has one asset under another name.
+      if [ -n "${CHANGE_AFTER:-}" ] && [ "$n" -ge 1 ] && [ "$i" = 3 ]; then echo "$i renamed"; else echo "$i f$i"; fi
+    done ;;
 esac
 EOF2
 chmod +x "$W/bin/gh"
-run() { : > "$W/calls"; PATH="$W/bin:$PATH" .github/scripts/draft-release.sh "$@" > "$W/out" 2>&1; }
+run() { : > "$W/calls"; rm -f "$W/lists"; PATH="$W/bin:$PATH" .github/scripts/draft-release.sh "$@" > "$W/out" 2>&1; }
 want() { local rc=$?; [ "$rc" = "$2" ] && echo "ok   $1" || { echo "FAIL $1: exit $rc, want $2"; cat "$W/out"; fails=$((fails + 1)); }; }
 rel() { printf '{"id":%s,"draft":%s,"tag_name":"%s"}' "$1" "$2" "$3"; }
 DRAFT="[$(rel 7 true v0.9.0),$(rel 3 false v0.8.2)]"
@@ -47,6 +52,8 @@ grep -q "make_latest=false" "$W/calls" || { echo "FAIL a prerelease must not be 
 RELEASES="$DRAFT" NASSETS=35 run publish v0.9.0 true "$HASH"; want "a draft with a missing file is not published" 1
 grep -q "PATCH" "$W/calls" && { echo "FAIL the incomplete draft was published"; fails=$((fails + 1)); }
 RELEASES="$DRAFT" run publish v0.9.0 true "$(printf 'e%.0s' {1..64})"; want "a draft that changed after the check is not published" 1
+grep -q "PATCH" "$W/calls" && { echo "FAIL the changed draft was published"; fails=$((fails + 1)); }
+RELEASES="$DRAFT" CHANGE_AFTER=1 run publish v0.9.0 true "$HASH"; want "an asset renamed during the check stops the publication" 1
 grep -q "PATCH" "$W/calls" && { echo "FAIL the changed draft was published"; fails=$((fails + 1)); }
 RELEASES="$DRAFT" run publish v0.9.0 true; want "publish without the verified hash fails" 1
 RELEASES="$DRAFT" run publish v0.8.2 true "$HASH"; want "a published release is not published again" 1

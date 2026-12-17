@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,22 +36,35 @@ const tokenContentType = "application/x-www-form-urlencoded"
 // methods none and client_secret_basic, so a request that carries a client assertion (client_assertion, client_assertion_type)
 // or a grant assertion (assertion) is refused here: Hydra would parse that JWT before it looks up the client, and a crafted one
 // costs it a lot of work. A revoke request whose token is a JWS that carries a key in its header (jwk) is refused for the same
-// reason. The body is limited. Everything else on those two paths is passed on unchanged (the body bytes, the query and the
+// reason. The body is limited, and so is the number of requests in progress (frontMaxInFlight: more get 503). On /oauth2/token only the
+// grants of Grants are passed on. Everything else on those two paths is passed on unchanged (the body bytes, the query and the
 // headers that the OAuth endpoints use: Authorization, Accept and User-Agent; Content-Type is sent as a fixed value, see tokenContentType), and so is Hydra's answer. Every other request (the health endpoints for the kubelet,
 // the key set of the Gateway's token check, ambit-auth's authorize front) is passed on as it is, without the baggage header; any other request
 // answers 404.
 //
-// Each refusal is recorded like ambit-auth's refusals (area oauth-token): the reason, the caller's address as the Gateway wrote
-// it, and the OAuth client ID when the request names one. Never the token, the assertion or any other value of the request.
+// A request to /oauth2/auth is checked here again the way ambit-auth checks it (CheckAuthorize), with the same answer: what ambit-auth
+// would refuse never reaches Hydra from another caller that can reach this port.
+//
+// Each refusal is recorded like ambit-auth's refusals (area oauth-token, oauth-authorize, or oauth-limit for a request over the limit
+// in progress): the reason, the caller's address as the Gateway wrote it, and the OAuth client ID when the request names one. Never
+// the token, the assertion or any other value of the request. The record writes the one log line of the refusal.
 type PublicFront struct {
 	Hydra    *url.URL // Hydra's public API in this pod (loopback)
+	Resource string   // the one MCP URL that a token is for (ambit-auth's AMBIT_AUTH_RESOURCE): the check of /oauth2/auth needs it
 	Refusals *refusal.Recorder
 	Log      *slog.Logger // nil: slog.Default()
 	Client   *http.Client // nil: a client with a 15 second timeout that does not follow redirects
+	// MaxInFlight is the most requests that are served at once (the health endpoints are not counted); 0 is frontMaxInFlight.
+	MaxInFlight int
 
-	once  sync.Once
-	proxy *httputil.ReverseProxy
+	once     sync.Once
+	proxy    *httputil.ReverseProxy
+	inFlight chan struct{}
 }
+
+// frontMaxInFlight is the default of PublicFront.MaxInFlight. A request holds at most its body (32 KiB) and a few goroutines, so 128
+// of them stay far below the container's 64Mi, and a token exchange of 50 ms still allows more than 2,000 a second.
+const frontMaxInFlight = 128
 
 func (f *PublicFront) log() *slog.Logger {
 	if f.Log != nil {
@@ -61,6 +76,7 @@ func (f *PublicFront) log() *slog.Logger {
 // Handler is the front's HTTP handler.
 func (f *PublicFront) Handler() http.Handler {
 	f.once.Do(func() {
+		f.inFlight = make(chan struct{}, cmp.Or(f.MaxInFlight, frontMaxInFlight))
 		if f.Client == nil {
 			f.Client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		}
@@ -88,8 +104,31 @@ func (f *PublicFront) Handler() http.Handler {
 // so a list of what is checked would be a list of spellings; a list of what passes is not.
 var passed = map[string]bool{"/health/ready": true, "/health/alive": true, "/.well-known/jwks.json": true, "/oauth2/auth": true}
 
+// refuse answers a request that the front does not pass on, and records it (the record writes the pod log line, too: one line for
+// each refusal). Without a recorder (tests) the front writes the line itself.
+func (f *PublicFront) refuse(w http.ResponseWriter, r *http.Request, ev refusal.Event, oauthCode, msg string) {
+	ev.Reason = strings.ReplaceAll(ev.Reason, "_", "-")
+	ev.Source, _ = ClientKeyBits(r, 64)
+	if f.Refusals != nil {
+		f.Refusals.Refused(ev)
+	} else {
+		f.log().Info("refused", "area", ev.Area, "reason", ev.Reason, "client", ev.Client, "source", ev.Source, "status", ev.Status)
+	}
+	oauthError(w, ev.Status, oauthCode, msg)
+}
+
 func (f *PublicFront) serve(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	if path != "/health/ready" && path != "/health/alive" { // the probes of the kubelet and the Gateway are always answered
+		select {
+		case f.inFlight <- struct{}{}:
+			defer func() { <-f.inFlight }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			f.refuse(w, r, refusal.Event{Area: refusal.OAuthLimit, Reason: "in-progress", Status: http.StatusServiceUnavailable}, "temporarily_unavailable", "the server is busy")
+			return
+		}
+	}
 	// the token and revoke paths with any number of trailing slashes (and no other spelling) are what Hydra routes to its handlers
 	switch strings.TrimRight(path, "/") {
 	case "/oauth2/token", "/oauth2/revoke":
@@ -105,6 +144,12 @@ func (f *PublicFront) serve(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		if path == "/oauth2/auth" {
+			if reason, msg := CheckAuthorize(r.URL.Query(), f.Resource); reason != "" {
+				f.refuse(w, r, refusal.Event{Area: refusal.OAuthAuthorize, Reason: reason, Status: http.StatusBadRequest}, "invalid_request", msg)
+				return
+			}
+		}
 		f.proxy.ServeHTTP(w, r)
 	}
 }
@@ -112,12 +157,7 @@ func (f *PublicFront) serve(w http.ResponseWriter, r *http.Request) {
 func (f *PublicFront) token(w http.ResponseWriter, r *http.Request) {
 	var client string
 	refuse := func(status int, reason, msg string) {
-		f.log().Info("token request refused", "reason", reason, "path", r.URL.Path)
-		key, _ := ClientKeyBits(r, 64)
-		if f.Refusals != nil {
-			f.Refusals.Refused(refusal.Event{Area: refusal.OAuthToken, Reason: strings.ReplaceAll(reason, "_", "-"), Source: key, Client: client, Status: status})
-		}
-		oauthError(w, status, "invalid_request", msg)
+		f.refuse(w, r, refusal.Event{Area: refusal.OAuthToken, Reason: reason, Client: client, Status: status}, "invalid_request", msg)
 	}
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != tokenContentType {
 		refuse(http.StatusBadRequest, "content_type", "the request must be application/x-www-form-urlencoded")
@@ -222,6 +262,12 @@ func checkTokenRequest(path, rawQuery string, body []byte) (string, string) {
 					return "jwk_header", "the token is not one that this server issued"
 				}
 			}
+		}
+	}
+	if path == "/oauth2/token" {
+		// Hydra reads the grant from the body: exactly one value there, and none in the query that a reader with another rule could use
+		if g := form["grant_type"]; len(g) != 1 || query.Has("grant_type") || !slices.Contains(Grants, g[0]) {
+			return "grant_type", "grant_type must be one of: " + strings.Join(Grants, ", ")
 		}
 	}
 	return "", ""

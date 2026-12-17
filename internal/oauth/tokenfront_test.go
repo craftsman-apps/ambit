@@ -1,15 +1,21 @@
 package oauth
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/craftsman-apps/ambit/internal/refusal"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 )
 
 const formType = "application/x-www-form-urlencoded"
@@ -35,7 +41,7 @@ func (e *env) token(method, path, ctype, body string, hdr map[string]string) *ht
 	}
 	w := httptest.NewRecorder()
 	u, _ := url.Parse(e.hsrv.URL)
-	(&PublicFront{Hydra: u, Refusals: e.srv.Refusals}).Handler().ServeHTTP(w, r) // e.srv.Refusals: set by e.records()
+	(&PublicFront{Hydra: u, Resource: resource, Refusals: e.srv.Refusals}).Handler().ServeHTTP(w, r) // e.srv.Refusals: set by e.records()
 	return w
 }
 
@@ -114,7 +120,7 @@ func TestTokenFrontSendsAFixedContentType(t *testing.T) {
 		r.Header["Content-Type"] = []string{formType + "; charset=utf-8", "text/plain"}
 		u, _ := url.Parse(e.hsrv.URL)
 		w := httptest.NewRecorder()
-		(&PublicFront{Hydra: u, Refusals: e.srv.Refusals}).Handler().ServeHTTP(w, r)
+		(&PublicFront{Hydra: u, Resource: resource, Refusals: e.srv.Refusals}).Handler().ServeHTTP(w, r)
 		if w.Code != 200 {
 			t.Fatalf("got %d: %q", w.Code, w.Body.String())
 		}
@@ -217,7 +223,7 @@ func TestTokenFrontBodyLimit(t *testing.T) {
 func TestPublicFrontPassesOnlyTheListed(t *testing.T) {
 	e := newEnv(t)
 	u, _ := url.Parse(e.hsrv.URL)
-	front := (&PublicFront{Hydra: u}).Handler()
+	front := (&PublicFront{Hydra: u, Resource: resource}).Handler()
 	for _, p := range []string{"/health/ready", "/health/alive", "/.well-known/jwks.json"} {
 		r := httptest.NewRequest("GET", p+"?x=1", nil)
 		r.Header.Set("Baggage", "k=v")
@@ -232,8 +238,9 @@ func TestPublicFrontPassesOnlyTheListed(t *testing.T) {
 	}
 	// ambit-auth's authorize front: a GET with its query, and Hydra's redirect and cookies come back as they are
 	w := httptest.NewRecorder()
-	front.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/auth?client_id=c1&state=s", nil))
-	if w.Code != 302 || e.hydra.lastAuth != "client_id=c1&state=s" {
+	authQuery := strings.TrimPrefix(validAuthPath(""), "/oauth2/auth?")
+	front.ServeHTTP(w, httptest.NewRequest("GET", validAuthPath(""), nil))
+	if w.Code != 302 || e.hydra.lastAuth != authQuery {
 		t.Errorf("/oauth2/auth: %d, Hydra got %q", w.Code, e.hydra.lastAuth)
 	}
 	e.hydra.tokenCalls = 0
@@ -338,6 +345,225 @@ func TestJWSWithKey(t *testing.T) {
 	} {
 		if got := jwsWithKey(tok); got != want {
 			t.Errorf("jwsWithKey(%.40q) = %v, want %v", tok, got, want)
+		}
+	}
+}
+
+// #908: on /oauth2/token only the grants that Ambit uses pass (the list Grants); every other grant, none, and more than one are refused
+// before Hydra, with a record.
+func TestTokenFrontPassesOnlyTheGrantsOfAmbit(t *testing.T) {
+	for _, g := range Grants {
+		e := newEnv(t)
+		if w := e.token("POST", "/oauth2/token", formType, "grant_type="+g+"&client_id=c1&code=ory_ac_a.b", nil); w.Code != 200 || e.hydra.tokenCalls != 1 {
+			t.Errorf("grant %s: HTTP %d, %d Hydra calls", g, w.Code, e.hydra.tokenCalls)
+		}
+	}
+	if fmt.Sprint(Grants) != "[authorization_code refresh_token]" {
+		t.Fatalf("Grants is %v: the metadata and the registration use it, and a change is a change of the public API", Grants)
+	}
+	for _, tc := range []struct{ name, path, body string }{
+		{"client_credentials", "/oauth2/token", "grant_type=client_credentials&client_id=c1"},
+		{"password", "/oauth2/token", "grant_type=password&username=a&password=b&client_id=c1"},
+		{"implicit", "/oauth2/token", "grant_type=implicit&client_id=c1"},
+		{"device code", "/oauth2/token", "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=x&client_id=c1"},
+		{"token exchange", "/oauth2/token", "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token=x"},
+		{"no grant", "/oauth2/token", "client_id=c1&code=x"},
+		{"an empty grant", "/oauth2/token", "grant_type=&client_id=c1"},
+		{"another letter case", "/oauth2/token", "grant_type=Authorization_Code&client_id=c1"},
+		{"a space after the name", "/oauth2/token", "grant_type=refresh_token%20&refresh_token=x"},
+		{"a made-up grant", "/oauth2/token", "grant_type=x"},
+		{"two grants, the second not allowed", "/oauth2/token", "grant_type=refresh_token&grant_type=password&refresh_token=x"},
+		{"two grants, the first not allowed", "/oauth2/token", "grant_type=password&grant_type=refresh_token&refresh_token=x"},
+		{"the same grant twice", "/oauth2/token", "grant_type=refresh_token&grant_type=refresh_token&refresh_token=x"},
+		{"a grant in the query only", "/oauth2/token?grant_type=refresh_token", "refresh_token=x"},
+		{"a second grant in the query", "/oauth2/token?grant_type=password", "grant_type=refresh_token&refresh_token=x"},
+		{"with the path spelled with a slash", "/oauth2/token/", "grant_type=client_credentials"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			got := e.records()
+			w := e.token("POST", tc.path, formType, tc.body, nil)
+			if w.Code != 400 || !strings.Contains(w.Body.String(), `"error":"invalid_request"`) || e.hydra.tokenCalls != 0 {
+				t.Fatalf("HTTP %d %q, %d Hydra calls", w.Code, w.Body.String(), e.hydra.tokenCalls)
+			}
+			wantRecord(t, got, map[string]string{"ambit.refusal.area": refusal.OAuthToken, "ambit.refusal": "grant-type", "ambit.refusal.status": "400"})
+		})
+	}
+	// the revoke endpoint has no grant
+	e := newEnv(t)
+	if w := e.token("POST", "/oauth2/revoke", formType, "token=ory_rt_a.b&client_id=c1", nil); w.Code != 200 {
+		t.Errorf("revoke: HTTP %d", w.Code)
+	}
+}
+
+// #908: a request to /oauth2/auth that ambit-auth refuses is refused by the front with the same status and body, before Hydra, and with a
+// record of the same area and reason.
+func TestPublicFrontChecksAuthorizeLikeAmbitAuth(t *testing.T) {
+	q := func(mod func(url.Values)) string {
+		v, _ := url.ParseQuery(strings.TrimPrefix(validAuthPath(""), "/oauth2/auth?"))
+		mod(v)
+		return "/oauth2/auth?" + v.Encode()
+	}
+	for name, target := range map[string]string{
+		"a repeated parameter": q(func(v url.Values) { v.Add("state", "other") }),
+		"a request object":     q(func(v url.Values) { v.Set("request", "x.y.z") }),
+		"a request URI":        q(func(v url.Values) { v.Set("request_uri", "https://evil.example/r") }),
+		"id_token_hint":        q(func(v url.Values) { v.Set("id_token_hint", "x.y.z") }),
+		"response_type token":  q(func(v url.Values) { v.Set("response_type", "token") }),
+		"no PKCE":              q(func(v url.Values) { v.Del("code_challenge"); v.Del("code_challenge_method") }),
+		"PKCE plain":           q(func(v url.Values) { v.Set("code_challenge_method", "plain") }),
+		"response_mode":        q(func(v url.Values) { v.Set("response_mode", "fragment") }),
+		"no client":            q(func(v url.Values) { v.Del("client_id") }),
+		"no redirect address":  q(func(v url.Values) { v.Del("redirect_uri") }),
+		"another resource":     q(func(v url.Values) { v.Set("resource", "https://evil.example/mcp") }),
+		"two resources":        q(func(v url.Values) { v.Add("resource", resource) }),
+		"no resource":          q(func(v url.Values) { v.Del("resource") }),
+		"a scope of another":   q(func(v url.Values) { v.Set("scope", "mcp admin") }),
+		"no query":             "/oauth2/auth",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			u, _ := url.Parse(e.hsrv.URL)
+			frontRecords := e.records()
+			front := (&PublicFront{Hydra: u, Resource: resource, Refusals: e.srv.Refusals}).Handler()
+			r := httptest.NewRequest("GET", target, nil)
+			r.Header.Set(ClientAddrHeader, "203.0.113.7")
+			fw := httptest.NewRecorder()
+			front.ServeHTTP(fw, r)
+			if e.hydra.lastAuth != "" {
+				t.Fatalf("the front passed the request to Hydra: %q", e.hydra.lastAuth)
+			}
+			// the same request to ambit-auth
+			authRecords := e.records()
+			aw := e.browser().do("GET", target, nil, nil)
+			if aw.Code != 400 || fw.Code != aw.Code || fw.Body.String() != aw.Body.String() {
+				t.Fatalf("ambit-auth: %d %q, front: %d %q", aw.Code, aw.Body.String(), fw.Code, fw.Body.String())
+			}
+			f, a := (*frontRecords)[0], (*authRecords)[0]
+			for _, k := range []string{"ambit.refusal.area", "ambit.refusal", "ambit.refusal.status", "ambit.refusal.source"} {
+				if f[k] != a[k] || f[k] == "" {
+					t.Errorf("%s: front %q, ambit-auth %q", k, f[k], a[k])
+				}
+			}
+			if f["ambit.refusal.area"] != refusal.OAuthAuthorize {
+				t.Errorf("area %q", f["ambit.refusal.area"])
+			}
+		})
+	}
+	// the other direction: what ambit-auth passes on (it sends the checked query, with the scope added) passes the front
+	e := newEnv(t)
+	got := e.records()
+	u, _ := url.Parse(e.hsrv.URL)
+	front := (&PublicFront{Hydra: u, Resource: resource, Refusals: e.srv.Refusals}).Handler()
+	for _, extra := range []string{"", "&login_verifier=abc", "&consent_verifier=abc", "&prompt=none&nonce=n"} {
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, httptest.NewRequest("GET", validAuthPath(extra), nil))
+		if w.Code != 302 {
+			t.Errorf("a request that ambit-auth passes on (%q): HTTP %d", extra, w.Code)
+		}
+	}
+	if len(*got) != 0 {
+		t.Errorf("records for requests that passed: %v", *got)
+	}
+}
+
+// #908: more requests in progress than the limit get 503, are not passed on, and are counted in a record; the health checks are always
+// answered; and the slots are free again when the requests end.
+func TestPublicFrontLimitsTheRequestsInProgress(t *testing.T) {
+	release := make(chan struct{})
+	entered := make(chan struct{}, 8)
+	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/jwks.json" {
+			entered <- struct{}{}
+			<-release
+		}
+		w.WriteHeader(200)
+	}))
+	defer hydra.Close()
+	u, _ := url.Parse(hydra.URL)
+	var mu sync.Mutex
+	var recs []map[string]string
+	rec := &refusal.Recorder{Send: func(r *logspb.LogRecord) {
+		m := map[string]string{}
+		for _, kv := range r.Attributes {
+			m[kv.Key] = kv.Value.GetStringValue()
+		}
+		mu.Lock()
+		recs = append(recs, m)
+		mu.Unlock()
+	}}
+	front := (&PublicFront{Hydra: u, Resource: resource, Refusals: rec, MaxInFlight: 2}).Handler()
+	do := func(method, path, ctype, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", ctype)
+		r.Header.Set(ClientAddrHeader, "203.0.113.7")
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, r)
+		return w
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); do("GET", "/.well-known/jwks.json", "", "") }()
+	}
+	<-entered
+	<-entered // both slots are in use
+	for _, tc := range [][3]string{{"POST", "/oauth2/token", "grant_type=refresh_token&refresh_token=x"}, {"POST", "/oauth2/revoke", "token=x"}, {"GET", validAuthPath(""), ""}, {"GET", "/.well-known/jwks.json", ""}} {
+		w := do(tc[0], tc[1], formType, tc[2])
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "temporarily_unavailable") {
+			t.Errorf("%s %s over the limit: HTTP %d %q", tc[0], tc[1], w.Code, w.Body.String())
+		}
+	}
+	for _, p := range []string{"/health/ready", "/health/alive"} {
+		if w := do("GET", p, "", ""); w.Code != 200 {
+			t.Errorf("%s while the limit is reached: HTTP %d", p, w.Code)
+		}
+	}
+	mu.Lock()
+	n := len(recs)
+	first := recs[0]
+	mu.Unlock()
+	if n != 4 || first["ambit.refusal.area"] != refusal.OAuthLimit || first["ambit.refusal"] != "in-progress" || first["ambit.refusal.status"] != "503" || first["ambit.refusal.source"] != "203.0.113.7" {
+		t.Errorf("%d records, the first %v", n, first)
+	}
+	close(release)
+	wg.Wait()
+	if w := do("POST", "/oauth2/revoke", formType, "token=x"); w.Code != 200 {
+		t.Errorf("after the requests ended: HTTP %d, want the slots free again", w.Code)
+	}
+}
+
+// #908: each refusal is one log line, whichever way it is recorded; the line names the area and the reason, never the request.
+func TestPublicFrontWritesOneLogLinePerRefusal(t *testing.T) {
+	e := newEnv(t)
+	u, _ := url.Parse(e.hsrv.URL)
+	for _, withRecorder := range []bool{true, false} {
+		var buf bytes.Buffer
+		lg := slog.New(slog.NewTextHandler(&buf, nil))
+		f := &PublicFront{Hydra: u, Resource: resource, Log: lg}
+		if withRecorder {
+			f.Refusals = &refusal.Recorder{Log: lg, Now: func() time.Time { return e.now }}
+		}
+		h := f.Handler()
+		n := 0
+		for _, tc := range [][3]string{
+			{"POST", "/oauth2/token", "grant_type=password&password=topsecret-value"},
+			{"POST", "/oauth2/token", "grant_type=refresh_token&client_assertion=eyJabc.def.ghi"},
+			{"POST", "/oauth2/revoke", "token=" + jws(map[string]any{"jwk": 1})},
+			{"GET", "/oauth2/auth?response_type=token", ""},
+		} {
+			r := httptest.NewRequest(tc[0], tc[1], strings.NewReader(tc[2]))
+			r.Header.Set("Content-Type", formType)
+			r.Header.Set(ClientAddrHeader, "203.0.113.7")
+			h.ServeHTTP(httptest.NewRecorder(), r)
+			n++
+		}
+		lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+		if len(lines) != n {
+			t.Errorf("recorder %v: %d log lines for %d refusals:\n%s", withRecorder, len(lines), n, buf.String())
+		}
+		if strings.Contains(buf.String(), "topsecret") || strings.Contains(buf.String(), "eyJ") {
+			t.Errorf("a log line repeats the request:\n%s", buf.String())
 		}
 	}
 }

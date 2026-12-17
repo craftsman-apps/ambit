@@ -60,12 +60,16 @@ jobs:
             || { echo "::error::release-build.yml runs only for a tag push (refs/tags/v*) in craftsman-apps/ambit (repository '$REPO', event '$EVENT', ref '$REF')"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
-      # The tag must be on a commit of main (a commit that went through the merge queue). The tag rule that blocks other
-      # tags is a repository setting.
-      - name: The tagged commit is on main
+      # The tag must be on a commit of main (it went through the merge queue), or on the release branch of the tag's own
+      # line (v0.8.3 on release-0.8, for a security patch release). No other branch is accepted. The tag rule that blocks
+      # other tags is a repository setting.
+      - name: The tagged commit is on main or on the release branch of its line
         run: |
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
-            || { echo "::error::$GITHUB_REF_NAME is not on main; releases are made from commits of main only"; exit 1; }
+          line="release-$(printf '%s' "${GITHUB_REF_NAME#v}" | cut -d. -f1,2)"
+          if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then exit 0; fi
+          if git rev-parse --verify --quiet "refs/remotes/origin/$line" > /dev/null && git merge-base --is-ancestor "$GITHUB_SHA" "origin/$line"; then exit 0; fi
+          echo "::error::$GITHUB_REF_NAME is not on main or on the branch $line; releases are made from commits of those branches only"
+          exit 1
       # No Go build cache (cache: false): other workflows write that cache, and a build must not read what another job wrote.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod, cache: false }
@@ -82,7 +86,7 @@ jobs:
           fi
           case "$out" in *"HTTP 404"*) ;; *) echo "$out"; exit 1 ;; esac
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with: { version: v4.3.0 }
+        with: { version: v4.3.3 }
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
@@ -238,7 +242,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with: { version: v4.3.0 }
+        with: { version: v4.3.3 }
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
@@ -309,7 +313,7 @@ jobs:
         run: |
           for c in ambit-crds ambit; do
             if [ ! -s "charts/$c/artifacthub-repo.yml" ]; then echo "::notice::charts/$c/artifacthub-repo.yml does not exist: no Artifact Hub metadata pushed for $c"; continue; fi
-            if grep -v -E '^(repositoryID: [0-9a-f-]+|#.*)?$' "charts/$c/artifacthub-repo.yml" | grep -q .; then
+            if grep -v -E '^(repositoryID: [0-9a-f-]+)?$' "charts/$c/artifacthub-repo.yml" | grep -q .; then
               echo "::error::charts/$c/artifacthub-repo.yml may hold only repositoryID (no owners, names or e-mail addresses)"; exit 1
             fi
             grep -q '^repositoryID: ' "charts/$c/artifacthub-repo.yml" || { echo "::error::charts/$c/artifacthub-repo.yml has no repositoryID"; exit 1; }

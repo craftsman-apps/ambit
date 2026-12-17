@@ -94,7 +94,7 @@ deploys nothing.
    After `publish-release`, re-run only the failed channel jobs; a re-run of the whole workflow fails at its
    first job, because the release is already published.
    Artifact Hub reads the charts from the registry: `publish-oci` pushes `charts/<chart>/artifacthub-repo.yml` to the tag
-   `artifacthub.io` of each chart (the file holds only the `repositoryID` of the verified publisher: no owners, names or e-mail addresses).
+   `artifacthub.io` of each chart (the file holds only the `repositoryID` line of the verified publisher: no owners, names, e-mail addresses or comments).
 
 ## npm trusted publishing (#148)
 

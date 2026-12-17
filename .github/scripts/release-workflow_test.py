@@ -296,7 +296,12 @@ def main():
           and "github.repository }}" in guard and "github.event_name }}" in guard and "github.ref }}" in guard and "exit 1" in guard,
           "the first step of stage must fail unless the repository is craftsman-apps/ambit, the event is push and the ref is refs/tags/v*")
     check("${{" not in re.sub(r"env: \{[^\n]*\}", "", guard), "the guard must read the github context through env, not inline in the script")
-    check("git merge-base --is-ancestor \"$GITHUB_SHA\" origin/main" in stage, "stage must fail unless the tagged commit is on main")
+    check("name: The tagged commit is on main or on the release branch of its line" in stage
+          and 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in stage
+          and 'git merge-base --is-ancestor "$GITHUB_SHA" "origin/$line"' in stage
+          and 'line="release-$(printf \'%s\' "${GITHUB_REF_NAME#v}" | cut -d. -f1,2)"' in stage
+          and "origin/release-" not in stage,
+          "stage must fail unless the tagged commit is on main or on the release branch of the tag's own line (release-<major>.<minor>), and on no other branch")
 
     def closure(job, seen=None):
         seen = set() if seen is None else seen

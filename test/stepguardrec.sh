@@ -57,7 +57,7 @@ START=$(date -u +"%Y-%m-%dT%H:%M:%SZ"); since=$(date -u +"%Y-%m-%d %H:%M:%S"); s
 pass "0 evidence on; rule guardrec-echo, crm and the guard are ready"
 
 # 1 · an argument limit refuses the call; the person and the guard's reason are in the record
-at_case AT-SCOPE-06
+at_case_where 1 AT-SCOPE-06
 mcp_open "$A"
 for m in "my secret plan" "SECRET again"; do
   bad=$(call everything_echo "{\"message\":\"$m\"}")

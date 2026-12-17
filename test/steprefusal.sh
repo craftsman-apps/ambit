@@ -81,7 +81,7 @@ wait_for 120 'has_call "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$PFX2\""' 
 pass "2b the same host written in capital letters and with its port: the same reason (invalid-key) and record"
 
 # 3 · an access rule is missing: no-rule, for a JWT and for a key (the gateway removes the key headers after it checks the key)
-at_case AT-SCOPE-01
+at_case_where 3 AT-SCOPE-01
 [[ $(ask "nvidia/nemotron-3-super-120b-a12b:free" -H "Authorization: Bearer $A") == 403 ]] || fail "3 user01 with a token asks a model of ml-research only: $(head -c 300 "$W/llm")"
 sign_in keycloak user01 user01-test-pass || fail "3 user01 sign-in"
 mkkey refusal-key llm; K1=$KEY; K1ID=$KID
@@ -146,7 +146,7 @@ wait_for 120 'has_call "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$APFX\" an
 pass "6 after the stop deleted its key, a call with it is an invalid key (prefix $APFX), and Audit names the agent $AGENT (ambit.agent stays empty)"
 
 # 7 · an agent key whose scope does not list the tool: agent-scope (MCP: the answer is a JSON-RPC error, not a 401)
-at_case AT-SCOPE-02
+at_case_where 7 AT-SCOPE-02
 sign_in keycloak user09 user09-test-pass || fail "7 user09 sign-in"   # user09 (ml-research) may use every tool: the scope is what takes tools away
 c=$(ag POST /api/agents '{"displayName":"scope bot","scope":["time/get_current_time"]}'); [[ "$c" == 201 ]] || fail "7 create agent: HTTP $c"
 SAGENT=$(field 'd["name"]'); AGENTS+=("$SAGENT")
@@ -168,7 +168,7 @@ wait_for 120 'has_call "agent=$SAGENT&outcome=allowed" "c.get(\"tool\") and not 
 pass "8 the allowed tool call has no refusal reason"
 
 # 9 · a key used from an address outside its source ranges: source-range (a valid key; the gateway answers 403)
-at_case AT-SCOPE-02
+at_case_where 9 AT-SCOPE-02
 sign_in keycloak user09 user09-test-pass || fail "9 user09 sign-in"
 c=$(ag POST "/api/agents/$SAGENT/keys" '{"name":"range","days":30,"sourceRanges":["192.0.2.0/24"]}'); [[ "$c" == 201 ]] || fail "9 key with a source range: HTTP $c"
 RK=$(field 'd["key"]'); KEYIDS+=("$(field 'd["view"]["id"]')")

@@ -98,7 +98,7 @@ cp "$W/user01-jar" "$W/jar"
 pass "2 deactivation: the provider holds 0 sessions for user01 (revoked there), user09's grant intact, user01's console session ended"
 
 # 3 · her still-valid gateway token is refused on both routes (not when it expires), with fresh gateway records
-at_case AT-SCOPE-03
+at_case_where 3 AT-SCOPE-03
 START6=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
 NEXT6=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
 for _ in $(seq 1 30); do [[ $(mcp_code "$USER01") == 403 ]] && break; sleep 1; done

@@ -309,7 +309,7 @@ wait_for 150 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=100000"' ||
 
 # --- 9 · public/private separation: every MCP method on the public route (a front-door server `time`, a private server
 # `everything`; the owner may use both)
-at_case AT-SESSION-01
+at_case_where 9 AT-SESSION-01 AT-SCOPE-04
 priv() { # priv JSON [curl args]: one request in the private session $PRSID; the answer's JSON is in $W/privj
   command curl -s -o "$W/priv" -w '%{http_code}' -X POST "$MCP" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -H "x-api-key: $K5" ${PRSID:+-H "Mcp-Session-Id: $PRSID"} -d "$1" "${@:2}"
@@ -346,7 +346,27 @@ matrix() { # matrix NAME JSON: the public route answers without and with forged 
     fail "9 $name: forged headers changed the answer: HTTP $base_c vs HTTP $forged_c $(head -c 300 "$W/pub")"
   echo "$name=$base_c"
 }
-R=""
+fresh_matrix() { # initialize and notifications/initialized on fresh sessions, without and with forged headers
+  local base_c base_sid forged_c forged_sid base_n forged_n save=$PSID
+  base_c=$(pub "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" "${HK[@]}")
+  base_sid=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$W/pubh" | tr -d '\r')
+  cp "$W/pub" "$W/m.init.base"
+  forged_c=$(pub "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" "${HK[@]}" "${FORGED[@]}")
+  forged_sid=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$W/pubh" | tr -d '\r')
+  cp "$W/pub" "$W/m.init.forged"
+  [[ "$base_c" == 200 && "$forged_c" == 200 && -n "$base_sid" && -n "$forged_sid" ]] || fail "9 initialize: HTTP $base_c vs HTTP $forged_c"
+  [[ "$(cat "$W/m.init.base")" == "$(cat "$W/m.init.forged")" ]] || fail "9 initialize: forged headers changed the answer: $(head -c 200 "$W/pub")"
+  PSID=$base_sid
+  base_n=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${HK[@]}"); cp "$W/pubj" "$W/m.notif.base"
+  PSID=$forged_sid
+  forged_n=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${HK[@]}" "${FORGED[@]}"); cp "$W/pubj" "$W/m.notif.forged"
+  PSID=$save
+  [[ ( "$base_n" == 200 || "$base_n" == 202 ) && ( "$forged_n" == 200 || "$forged_n" == 202 ) ]] || fail "9 notifications/initialized: HTTP $base_n vs HTTP $forged_n"
+  [[ "$(cat "$W/m.notif.base")" == "$(cat "$W/m.notif.forged")" ]] || fail "9 notifications/initialized: forged headers changed the answer"
+  echo "initialize=$base_c notifications/initialized=$base_n"
+}
+R="$(fresh_matrix)"
+R="$R $(matrix 'ping' '{"jsonrpc":"2.0","id":9,"method":"ping"}')"
 R="$R $(matrix 'tools/call everything_echo' "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"$ET\",\"arguments\":{\"message\":\"hi\"}}}")"
 R="$R $(matrix 'tools/call echo' '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo","arguments":{"message":"hi"}}}')"
 R="$R $(matrix 'resources/list' '{"jsonrpc":"2.0","id":12,"method":"resources/list"}')"
@@ -370,8 +390,8 @@ c=$(pm "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"n
 # before the Gateway's header removal (429 by the source limit in check 7, 405 for CONNECT), or answered 404
 HDRF="LogAttributes['ambit.route'] != '' OR LogAttributes['ambit.routeReason'] != '' OR LogAttributes['ambit.classifier.input_tokens'] != '' OR LogAttributes['ambit.classifier.output_tokens'] != ''"
 T0=$(ch "SELECT now64(3)")
-c=$(psend "$PA" '{"jsonrpc":"2.0","id":42,"method":"tools/list"}' "${HK[@]}" "${ROUTERH[@]}")
-[[ "$c" == 200 ]] || fail "9 a request with the router's headers: $c $(head -c 200 "$W/pub")"
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":42,"method":"tools/list"}' "${HK[@]}" "${FORGED[@]}")
+[[ "$c" == 200 && "$(names "$W/pubj")" == "$PUBTOOLS" ]] || fail "9 forged headers changed tools/list: HTTP $c $(head -c 200 "$W/pub")"
 # curl cannot send a plain CONNECT to an origin, so the request is written by hand: the status line is the answer
 c=$("${PY[@]}" -c 'import socket,ssl,sys
 ctx=ssl.create_default_context(cafile=sys.argv[1]); h=sys.argv[3]
@@ -485,7 +505,7 @@ pass "13 a console test key is accepted by the private route and refused (403) b
 #         public session lists only the remaining front-door server, and calling the removed server's tool is refused
 #         as the unknown-name answer or 403 and recorded. A second server (everything) stays on the front door so the
 #         public backend and its policy remain after time is removed.
-at_case AT-SESSION-04
+at_case_where 14 AT-SESSION-04
 kubectl -n "$NS" patch "servers.$G" everything --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
 wait_for 120 '[[ " $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath="{.spec.mcp.targets[*].name}" 2>/dev/null) " == *" everything "* ]]' ||
   fail "14 everything did not join the public backend: $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath='{.spec.mcp.targets[*].name}' 2>/dev/null)"
@@ -517,7 +537,10 @@ pinit "$PA" "${KH14[@]}"; [[ "$PCODE" == 200 && -n "$PSID" ]] || fail "14 no new
 NEW14=$PSID
 c=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${KH14[@]}"); [[ "$c" == 200 || "$c" == 202 ]] || fail "14 new session notifications/initialized: $c"
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":63,"method":"tools/list"}' "${KH14[@]}")
-[[ "$c" == 200 ]] && ! grep -q time_get_current_time "$W/pubj" || fail "14 a new public session still lists the removed server's tool: HTTP $c $(head -c 300 "$W/pubj")"
+[[ "$c" == 200 ]] || fail "14 a new public session tools/list: HTTP $c $(head -c 300 "$W/pubj")"
+NEW14TOOLS=$(names "$W/pubj") || fail "14 the new public session's tool list is not valid JSON: $(head -c 300 "$W/pubj")"
+[[ " $NEW14TOOLS " == *" everything_echo "* && " $NEW14TOOLS " != *" time_"* ]] ||
+  fail "14 a new public session did not list exactly the surviving front-door server's tools: $NEW14TOOLS"
 T14=$(ch "SELECT now64(3)")
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":64,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH14[@]}")
 call_body=$(cat "$W/pubj")
@@ -527,6 +550,6 @@ else fail "14 the call to the removed server's tool was not refused as the unkno
 S14H=$(printf %s "$NEW14" | shasum -a 256 | cut -c1-16)
 Q14="SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T14', 3) AND LogAttributes['ambit.key_id'] = '$KID14' AND LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.session.mcp'] = '$S14H' AND LogAttributes['ambit.refusal'] != ''"
 wait_for 90 '[[ $(ch "$Q14") -ge 1 ]]' || fail "14 no public refusal record of the new-session call after the server was taken off the front door: $(ch "$Q14")"
-pass "14 a server taken off the front door: the open public session and its call to the removed tool end with 404 session not found; a new public session does not list the server, and its call is refused as the unknown-name answer or 403 and recorded for that session"
+pass "14 a server taken off the front door: the open public session and its call to the removed tool end with 404 session not found; a new public session lists the surviving server's tools and not the removed one, and its call to the removed tool is refused as the unknown-name answer or 403 and recorded for that session"
 
 done_step fd

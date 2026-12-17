@@ -109,7 +109,7 @@ ids=" $(uv run --no-project python -c 'import json,sys;print(" ".join(m["id"] fo
 pass "1d GET /v1/models with a key lists only the models its owner may use"
 
 # 2 · refused: no credential, wrong key, broken JWT, wrong-scope key, valid JWT + wrong key
-at_case AT-SIGNIN-01
+at_case_where 2 AT-SIGNIN-01
 START2=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
 NEXT2=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
 audit2() { api GET "/api/audit?$1&from=$START2&to=$NEXT2&limit=200&protocol=false"; }
@@ -195,7 +195,7 @@ pass "5 audit records the key's requests as the owner, with the key id and no su
 pass "11 GET /api/settings/keys: $(cat "$W/api")"
 
 # 6 · offboarding: keytest's key is refused at once (block list) and deleted (SCIM, as in step 6)
-at_case AT-SCOPE-03
+at_case_where 6 AT-SCOPE-03
 sign_in keycloak keytest keytest-test-pass
 mkkey keytest-laptop llm; AK=$KEY; AKID=$KID; AKPFX=${AK:0:10}
 START6=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
@@ -305,7 +305,7 @@ pass "8c a console test key with one tool: lists and answers only that tool, ano
 
 # 10 · mixed credentials: user09's key in x-api-key plus user01's JWT in Authorization is served as user09
 #      (docs/api-keys.md: when a key is present, only the key counts and a token sent alongside is ignored)
-at_case AT-SCOPE-04
+at_case_where 10 AT-SCOPE-04
 sign_in keycloak user09 user09-test-pass
 mkkey user09-llm llm; ML=$KEY; ML_ID=$KID
 START10=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)

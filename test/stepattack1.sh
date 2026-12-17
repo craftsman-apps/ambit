@@ -17,13 +17,15 @@ PATCH_ON='{"Operations":[{"op":"replace","path":"active","value":true}]}'
 PATCH_OFF='{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"Replace","path":"active","value":"False"}]}'
 SCIM_TOKEN=""; FIXTURE_ID=""; FIXTURE=""; FIXTURE_EMAIL=""; FIXTURE_PASS=""; KC_ADMIN=""
 budgets() { local i; for i in $(seq 1 17); do printf 'attack1-limit-%02d ' "$i"; done; }
-prune_offboarded_fixture() { # remove only this run's fixture identity and its session marker from the shared list
-  kubectl -n "$NS" get configmap ambit-offboarded -o json > "$W/offboarded.json" 2>/dev/null || return 0
-  uv run --no-project python - "$W/offboarded.json" "$FIXTURE_EMAIL" "$W/offboarded.patch" <<'PY2' || return 0
+prune_offboarded_fixture() { # remove only this run's fixture identity and its session marker with a version guard
+  local attempt err=""
+  for attempt in 1 2 3 4 5; do
+    kubectl -n "$NS" get configmap ambit-offboarded -o json > "$W/offboarded.json" 2>/dev/null || return 0
+    if ! uv run --no-project python - "$W/offboarded.json" "$FIXTURE_EMAIL" "$W/offboarded.patch" <<'PY2'
 import json, sys
-d = json.load(open(sys.argv[1])); email = sys.argv[2]; data = d.get("data") or {}
+d = json.load(open(sys.argv[1])); email = sys.argv[2].lower(); data = d.get("data") or {}
 emails = json.loads(data.get("emails") or "[]")
-kept = [e for e in emails if e.lower() != email.lower()]
+kept = [e for e in emails if e.lower() != email]
 changed = len(kept) != len(emails)
 out = {}
 if changed: out["emails"] = json.dumps(kept)
@@ -32,29 +34,58 @@ if raw:
     try: marks = json.loads(raw)
     except Exception: marks = {}
     n = len(marks)
-    marks = {k: v for k, v in marks.items() if k.lower() != email.lower()}
+    marks = {k: v for k, v in marks.items() if k.lower() != email}
     if len(marks) != n:
         out["sessionsBefore"] = json.dumps(marks); changed = True
 if changed:
-    json.dump({"data": out}, open(sys.argv[3], "w"))
+    json.dump({"metadata": {"resourceVersion": d["metadata"]["resourceVersion"]}, "data": out}, open(sys.argv[3], "w"))
+else:
+    open(sys.argv[3], "w").write("")
 PY2
-  [[ -s "$W/offboarded.patch" ]] && kubectl -n "$NS" patch configmap ambit-offboarded --type merge --patch-file "$W/offboarded.patch" >/dev/null 2>&1 || true
+    then return 1; fi
+    [[ -s "$W/offboarded.patch" ]] || return 0
+    if err=$(kubectl -n "$NS" patch configmap ambit-offboarded --type merge --patch-file "$W/offboarded.patch" 2>&1); then
+      if kubectl -n "$NS" get configmap ambit-offboarded -o json > "$W/offboarded.verify" 2>/dev/null &&
+         uv run --no-project python - "$W/offboarded.verify" "$FIXTURE_EMAIL" <<'PY3'
+import json, sys
+d = json.load(open(sys.argv[1])); email = sys.argv[2].lower(); data = d.get("data") or {}
+emails = json.loads(data.get("emails") or "[]")
+raw = data.get("sessionsBefore")
+marks = json.loads(raw) if raw else {}
+assert all(e.lower() != email for e in emails), emails
+assert all(k.lower() != email for k in marks), marks
+PY3
+      then return 0; fi
+    fi
+    sleep 0.2
+  done
+  echo "cleanup: the fixture identity is still in configmap ambit-offboarded: $err" >&2
+  return 1
 }
 cleanup() {
+  local failed=0
   kubectl -n "$NS" delete "budgets.$G" $(budgets) --ignore-not-found >/dev/null 2>&1 || true
   if [[ -n "$FIXTURE_ID" && -n "$SCIM_TOKEN" ]]; then
     scim PATCH "/Users/$FIXTURE_ID" "$PATCH_ON" >/dev/null 2>&1 || true
     scim DELETE "/Users/$FIXTURE_ID" >/dev/null 2>&1 || true
+    if [[ $(scim GET "/Users/$FIXTURE_ID") != 404 ]]; then echo "cleanup: the SCIM fixture user was not deleted" >&2; failed=1; fi
   fi
-  [[ -n "$FIXTURE_EMAIL" ]] && prune_offboarded_fixture
+  if [[ -n "$FIXTURE_EMAIL" ]]; then
+    prune_offboarded_fixture || failed=1
+  fi
   if [[ -n "$KC_ADMIN" && -n "$FIXTURE" ]]; then
     kc_uid=$(command curl -s -H "Authorization: Bearer $KC_ADMIN" "$KC/admin/realms/acme/users?username=$FIXTURE&exact=true" | uv run --no-project python -c 'import json,sys
 u=json.load(sys.stdin); print(u[0]["id"] if u else "")' 2>/dev/null || true)
     [[ -z "$kc_uid" ]] || command curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $KC_ADMIN" "$KC/admin/realms/acme/users/$kc_uid" >/dev/null 2>&1 || true
+    kc_left=$(command curl -s -H "Authorization: Bearer $KC_ADMIN" "$KC/admin/realms/acme/users?username=$FIXTURE&exact=true" | uv run --no-project python -c 'import json,sys
+u=json.load(sys.stdin); print(len(u))' 2>/dev/null || echo 1)
+    if [[ "$kc_left" != 0 ]]; then echo "cleanup: the Keycloak fixture user was not deleted" >&2; failed=1; fi
   fi
   kubectl -n "$NS" delete -f test/protection/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
+  return $failed
 }
-trap 'rc=$?; cleanup; on_exit $rc' EXIT
+trap 'rc=$?; cleanup || rc=1; on_exit $rc' EXIT
+
 
 ensure_llm_setup "$NS"
 PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
@@ -79,7 +110,7 @@ d=json.load(sys.stdin); c=[x for x in d.get("status",{}).get("conditions",[]) if
 print((c[0]["status"]+" "+c[0]["reason"]) if c else "none")'; }
 
 # vv6c · offboarding is applied first in every controller pass: it stays enforced when the Budgets use all 16 gateway limits.
-at_case AT-GHSA-vv6c-pjgf-8qv8
+at_case_where vv6c AT-GHSA-vv6c-pjgf-8qv8
 kubectl -n "$NS" delete "budgets.$G" $(budgets) --ignore-not-found >/dev/null 2>&1 || true
 {
   for i in $(seq 1 16); do
@@ -133,7 +164,7 @@ pass "vv6c 17 group limits: the 17th Budget is Ready=False TooManyLimits; offboa
 kubectl -n "$NS" delete "budgets.$G" $(budgets) --ignore-not-found >/dev/null
 
 # session-02 · a session ID used by another person gives that person only their own rights.
-at_case AT-SESSION-02
+at_case_where session-02 AT-SESSION-02
 kubectl -n "$NS" apply -f test/protection/objects.yaml >/dev/null
 kubectl -n "$NS" rollout status deploy/crm --timeout=180s >/dev/null
 kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned --timeout=120s >/dev/null || fail "session-02 crm tools not pinned"

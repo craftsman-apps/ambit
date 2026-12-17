@@ -135,7 +135,7 @@
     },
     {
       "id": "AT-SCOPE-04",
-      "title": "Caller identity comes from the credential, never from a request header.",
+      "title": "Caller identity comes from the credential, never from a request header: a key wins over a token sent with it.",
       "lists": ["ASI03", "MCP07"],
       "atlas": ["AML.T0073"],
       "kind": "tag",
@@ -289,7 +289,7 @@
     },
     {
       "id": "AT-SESSION-04",
-      "title": "A server taken off the front door cannot be used from an open public session.",
+      "title": "Taking a server off the front door ends an open public session and the server cannot be used there.",
       "lists": ["MCP07", "MCP09"],
       "atlas": [],
       "kind": "new",

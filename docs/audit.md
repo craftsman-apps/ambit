@@ -56,6 +56,7 @@ The code names the **first** reason that applies, in this order:
 | `offboarded` | the person was [offboarded](offboarding.md) |
 | `agent-stopped` | the [agent](agents.md#stopping-an-agent) (or its OAuth grant) was stopped |
 | `source-range` | the agent's key was used from an address outside its source ranges |
+| `unknown-name` | the server or tool name does not exist (the call is answered `unknown resource`, like a name the person may not use) |
 | `agent-scope` | the agent's key or token does not list this server or tool |
 | `console-test` | a console test key was used for something other than its one test target |
 | `no-rule` | no [AccessRule](concepts.md) lets the person use the model, server or tool. For a model, only the gateway's own `403` is told this way: a `401` or `403` that the model provider answered (an expired provider key, say) has no reason and stays a provider error |

@@ -104,6 +104,7 @@ export const refusalText: Record<string, string> = {
   offboarded: "The person was offboarded (deactivated)",
   "agent-stopped": "The agent was stopped",
   "source-range": "The key may not be used from this address (its source ranges)",
+  "unknown-name": "The server or tool name does not exist",
   "agent-scope": "The agent's key or token does not list this server or tool (its scope)",
   "console-test": "A console test key may only be used for its one test target",
   "no-rule": "No access rule lets this person use the model, server or tool",

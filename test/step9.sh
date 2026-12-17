@@ -247,8 +247,11 @@ c = http.client.HTTPConnection(u.hostname, u.port, timeout=30); bad = 0
 for i in range(3000):
     b = json.dumps({"jsonrpc": "2.0", "id": i + 100, "method": "tools/call", "params": {"name": f"time_nosuch_{i}", "arguments": {}}})
     c.request("POST", u.path, b, {"Authorization": "Bearer " + tok, "Mcp-Session-Id": sid, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
-    r = c.getresponse(); r.read()
-    bad += r.status != 200  # the guard answers an unknown tool with a JSON-RPC error in a 200; a 401, 429 or 5xx would mean the name was not looked at
+    r = c.getresponse(); body = r.read()
+    # Issue 949: the guard defers an unknown tool to the access check, which answers HTTP 400 with the JSON-RPC error
+    # -32602 "unknown resource". A 200 (served or the old refusal), 401, 429 or 5xx would mean the name was not looked at.
+    if r.status != 400 or b'"code":-32602' not in body or b'"message":"unknown resource"' not in body:
+        bad += 1
 print(bad)
 PY
 )
@@ -261,7 +264,7 @@ if grew < 3000: print("ERR the gateway pods counted %d more tools/call requests 
 elif most < 1: print("ERR no resource label in the metrics of any pod")
 elif most > 1000: print("ERR a gateway pod counts %d different resource labels (cap 1000)" % most)
 else: print("OK %d %d" % (grew, most))')
-[[ "$bad" == 0 ]] || fail "1i $bad of 3000 calls with an unknown tool name were not answered 200"
+[[ "$bad" == 0 ]] || fail "1i $bad of 3000 calls with an unknown tool name were not answered 400 with -32602 unknown resource"
 [[ "$cap" == OK* ]] || fail "1i $cap"
 [[ "$(restarts)" == "$before" ]] || fail "1i a pod restarted: $before -> $(restarts)"
 [[ $(call time_get_current_time '{"timezone":"UTC"}') == ok* ]] || fail "1i the gateway did not answer after 3000 unknown tool names"

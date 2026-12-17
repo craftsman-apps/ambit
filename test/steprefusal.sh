@@ -167,4 +167,18 @@ as_admin
 wait_for 120 'has_call "refusal=source-range&agent=$SAGENT" "True"' || fail "9 no source-range record: $(head -c 1000 "$W/api")"
 pass "9 a key used from outside its source ranges: 403, recorded as source-range"
 
+# 10 · unknown MCP names (#949): an unknown server (the chart's response transformation) and an unknown tool of an
+#      allowed server (the guard defers it to the access check) are refused with the denied-tool answer and recorded
+#      as unknown-name, in the Audit API and counted as refused.
+tools "$A"
+r=$(call nosuchserver_x '{}'); [[ "$r" == "error unknown resource" ]] || fail "10 an unknown server is not answered 'error unknown resource': $r"
+tools "$M"
+r=$(call time_nosuch '{}'); [[ "$r" == "error unknown resource" ]] || fail "10 an unknown tool of an allowed server is not answered 'error unknown resource': $r"
+as_admin
+wait_for 120 'has_call "refusal=unknown-name&email=user01@example.com&outcome=refused" "c.get(\"status\")==\"400\""' ||
+  fail "10 no unknown-name refused record of the unknown server (HTTP 400): $(head -c 1000 "$W/api")"
+wait_for 120 'has_call "refusal=unknown-name&email=user09@example.com&outcome=refused" "c.get(\"status\")==\"400\""' ||
+  fail "10 no unknown-name refused record of the unknown tool: $(head -c 1000 "$W/api")"
+pass "10 an unknown server and an unknown tool of an allowed server: refused as 'unknown resource', recorded as unknown-name"
+
 done_step refusal

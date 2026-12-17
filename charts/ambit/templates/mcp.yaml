@@ -36,6 +36,41 @@ spec:
 {{- end }}
 {{- if .Values.mcp.enabled }}
 ---
+# A name that does not resolve (an unknown server, or no delimiter in the name) is answered by agentgateway with its
+# own error (HTTP 500 JSON-RPC -32603 on older protocol versions, HTTP 400 -32602 "invalid request parameters: ..." on
+# 2026-07-28), which differs from the answer to a name the caller may not use (HTTP 400 JSON-RPC -32602 "unknown
+# resource"). Issue 949: give both the same answer. The request part remembers the request id; the response part changes
+# the error to the access check's answer when the gateway reports "unknown service" or "invalid resource name".
+# The condition matches only a request whose name did not resolve (the parsed target is absent); a resolved call
+# keeps its own answer. The status and body evaluate to null when the error is another one, so nothing changes then.
+# ":status" takes an unsigned number (uint), not a string: a string value is ignored and the status stays 500.
+{{- $unknownHit := `has(metadata.ambit_unknown_id) && proxy.error != null && (proxy.error.message.contains("unknown service") || proxy.error.message.contains("invalid resource name"))` }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: ambit-mcp-unknown-names
+spec:
+  targetRefs:
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-mcp }
+    {{- if (.Values.frontDoor | default dict).enabled }}
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-mcp-public }
+    {{- end }}
+  traffic:
+    transformation:
+      conditional:
+        - condition: {{ `mcp.methodName in ["tools/call", "prompts/get", "resources/read", "resources/subscribe", "resources/unsubscribe"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource)` | quote }}
+          policy:
+            request:
+              metadata:
+                ambit_unknown_id: {{ `json(request.body).id` | quote }}
+            response:
+              set:
+                - name: ":status"
+                  value: {{ printf `%s ? uint(400) : null` $unknownHit | quote }}
+              body: {{ printf `%s ? {"jsonrpc": "2.0", "id": metadata.ambit_unknown_id, "error": {"code": -32602, "message": "unknown resource"}} : null` $unknownHit | quote }}
+{{- end }}
+{{- if .Values.mcp.enabled }}
+---
 # MCP servers run third-party code. ToolHive makes two kinds of pods for an image server: the proxy pod and the pod that
 # runs the image (labels app and toolhive; no app.kubernetes.io/name: the admission policy ambit-mcpserver-proxy-accounts
 # does not let a proxy set it). This policy admits no pod to the pods that run an image. The network policy of each Server,

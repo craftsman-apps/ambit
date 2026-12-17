@@ -109,15 +109,138 @@ print(" ".join(sorted(set(out))))' "$NS")
 [[ -z "$orphans" ]] || fail "C7 NetworkPolicy selectors match no running pod (labels changed?): $orphans"
 pass "C7 every NetworkPolicy selector matches running pods"
 
-# C8 · MCP tool names stay <server>_<tool>, and a tool a person may not use is answered "unknown resource"
-#      whether or not the person may use its server. The aim of issue 949 is one answer for an unknown server name, an unknown
-#      tool and a denied tool; this check asserts the denied tool.
+# C8 · MCP tool names stay <server>_<tool>; an unknown server, an unknown tool and a tool a person may not use get one
+#      answer (issue 949): HTTP 400, content-type application/json, JSON-RPC -32602 "unknown resource" with the exact
+#      request id. Checked with raw HTTP in one session per person, at the same id as a denied tool, for
+#      tools/call, prompts/get, resources/read, resources/subscribe and resources/unsubscribe, on protocol versions
+#      2024-11-05, 2025-11-25 and 2026-07-28; an allowed call is not rewritten.
 tools "$A"
 [[ " $TOOLS " == *" time_get_current_time "* ]] || fail "C8 user01's tools/list lost the <server>_<tool> names: $TOOLS"
-r=$(call time_convert_time '{"source_timezone":"UTC","time":"12:00","target_timezone":"UTC"}')   # denied: eng may use only get_current_time
-rs=$(call everything_echo '{}')                                                                  # denied: eng may not use the server at all
-[[ "$r" == "error unknown resource" && "$rs" == "$r" ]] || fail "C8 a denied tool is not answered 'unknown resource' on a server of the person and on one that is not: '$r' / '$rs'"
-pass "C8 tool names <server>_<tool>; a denied tool is answered '${r#error }' on a server of the person and on one that is not"
+out=$(MCP_URL="$MCP" A="$A" M="$M" uv run --no-project python - <<'PY'
+import http.client, json, os, urllib.parse
+
+u = urllib.parse.urlparse(os.environ["MCP_URL"])
+A, M = os.environ["A"], os.environ["M"]
+ACCEPT = "application/json, text/event-stream"
+CONVERT = {"source_timezone": "UTC", "time": "12:00", "target_timezone": "UTC"}
+PV = "2026-07-28"
+META = {"io.modelcontextprotocol/protocolVersion": PV,
+        "io.modelcontextprotocol/clientInfo": {"name": "contracts", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {}}
+
+def send(token, headers, body):
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=30)
+    h = {"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": ACCEPT}
+    h.update(headers)
+    c.request("POST", u.path, json.dumps(body, separators=(",", ":")).encode(), h)
+    r = c.getresponse()
+    data = r.read()
+    st, hdrs = r.status, {k.lower(): v for k, v in r.getheaders()}
+    c.close()
+    return st, hdrs, data
+
+def open_session(token, pv):
+    st, h, data = send(token, {}, {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": pv, "capabilities": {}, "clientInfo": {"name": "contracts", "version": "1"}}})
+    if st != 200 or "mcp-session-id" not in h:
+        raise SystemExit(f"initialize {pv} answered HTTP {st}: {data[:200]!r}")
+    sid = h["mcp-session-id"]
+    send(token, {"Mcp-Session-Id": sid}, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+    return {"Mcp-Session-Id": sid}
+
+def expected(rid):
+    return json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "unknown resource"}},
+                      separators=(",", ":"), ensure_ascii=False).encode()
+
+def check(label, res, rid, ref=None):
+    st, h, data = res
+    want = expected(rid)
+    if st != 400:
+        raise SystemExit(f"{label}: HTTP {st}, want 400; body {data[:300]!r}")
+    ct = h.get("content-type", "").split(";")[0].strip().lower()
+    if ct != "application/json":
+        raise SystemExit(f"{label}: content-type {h.get('content-type')!r}, want application/json")
+    if h.get("content-length") != str(len(data)):
+        raise SystemExit(f"{label}: content-length {h.get('content-length')!r}, want {len(data)}")
+    if data != want:
+        raise SystemExit(f"{label}: body {data[:300]!r}, want {want[:300]!r}")
+    if ref is not None and data != ref:
+        raise SystemExit(f"{label}: body differs from the denied-tool answer for the same id: {data[:200]!r} vs {ref[:200]!r}")
+    return data
+
+def legacy(token, hdrs, rid, method, params, label, ref=None):
+    return check(label, send(token, hdrs, {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}), rid, ref)
+
+def modern(token, rid, method, params, name, label, ref=None):
+    p = dict(params)
+    p["_meta"] = META
+    hdrs = {"MCP-Protocol-Version": PV, "MCP-Method": method, "Mcp-Name": name}
+    return check(label, send(token, hdrs, {"jsonrpc": "2.0", "id": rid, "method": method, "params": p}), rid, ref)
+
+def raw_ok(token, hdrs, body, label):
+    st, h, data = send(token, hdrs, body)
+    if st != 200 or b'"result"' not in data:
+        raise SystemExit(f"{label}: HTTP {st} {data[:200]!r}")
+    return data
+
+def removed(method, label):
+    # 2026-07-28 removed resources/subscribe and resources/unsubscribe: 404 method not found, not an unknown-name answer.
+    hdrs = {"MCP-Protocol-Version": PV, "MCP-Method": method, "Mcp-Name": "nosuchserver+x"}
+    body = {"jsonrpc": "2.0", "id": 41, "method": method, "params": {"uri": "nosuchserver+x", "_meta": META}}
+    st, h, data = send(A, hdrs, body)
+    want = json.dumps({"jsonrpc": "2.0", "id": 41, "error": {"code": -32601, "message": f"method not found: {method}"}},
+                      separators=(",", ":"), ensure_ascii=False).encode()
+    if st != 404 or h.get("content-type", "").split(";")[0].strip().lower() != "application/json" or data != want:
+        raise SystemExit(f"{label}: HTTP {st} {data[:300]!r}, want 404 {want[:300]!r}")
+
+a = open_session(A, "2025-11-25")
+m = open_session(M, "2025-11-25")
+a_old = open_session(A, "2024-11-05")
+
+# The reference answer: a tool the person may not use, on a server the person may use.
+denied = {"name": "time_convert_time", "arguments": CONVERT}
+ref = legacy(A, a, 41, "tools/call", denied, "denied tool")
+# An allowed call is served normally (the policy must not rewrite a resolved, allowed name).
+raw_ok(M, m, {"jsonrpc": "2.0", "id": 42, "method": "tools/call",
+              "params": {"name": "time_convert_time", "arguments": CONVERT}}, "allowed tool")
+legacy(A, a, 41, "tools/call", {"name": "everything_echo", "arguments": {}}, "denied server", ref=ref)
+legacy(A, a, 41, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "unknown server", ref=ref)
+legacy(A, a, 41, "tools/call", {"name": "nosuchname", "arguments": {}}, "unknown name without a delimiter", ref=ref)
+legacy(A, a, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "unknown tool on a server of the person", ref=ref)
+# user09 (ml-research) may use every tool of time: only the guard can turn an unknown tool name into this answer.
+legacy(M, m, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "unknown tool of an allowed server", ref=ref)
+legacy(M, m, 41, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "unknown server of an allowed person", ref=ref)
+legacy(A, a, 41, "prompts/get", {"name": "nosuchserver_p", "arguments": {}}, "unknown prompt server", ref=ref)
+legacy(A, a, 41, "resources/read", {"uri": "nosuchserver+x"}, "unknown resource server", ref=ref)
+legacy(A, a, 41, "resources/subscribe", {"uri": "nosuchserver+x"}, "subscribe unknown resource server", ref=ref)
+legacy(A, a, 41, "resources/unsubscribe", {"uri": "nosuchserver+x"}, "unsubscribe unknown resource server", ref=ref)
+# The exact id comes back, also as a string and as 0.
+for rid in ("req-9", 0):
+    r = legacy(A, a, rid, "tools/call", denied, f"denied tool, id {rid!r}")
+    legacy(A, a, rid, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, f"unknown server, id {rid!r}", ref=r)
+    legacy(M, m, rid, "tools/call", {"name": "time_nosuch", "arguments": {}}, f"unknown tool, id {rid!r}", ref=r)
+# 2024-11-05: the same answer as on 2025-11-25 (before, the gateway's error differed by protocol version).
+ref_old = legacy(A, a_old, 41, "tools/call", denied, "2024-11-05 denied tool")
+if ref_old != ref:
+    raise SystemExit(f"2024-11-05 denied tool differs from 2025-11-25: {ref_old[:200]!r} vs {ref[:200]!r}")
+legacy(A, a_old, 41, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "2024-11-05 unknown server", ref=ref)
+# 2026-07-28: no session; standard headers; the same answer for every method.
+ref_mod = modern(A, 41, "tools/call", denied, "time_convert_time", "2026-07-28 denied tool")
+if ref_mod != ref:
+    raise SystemExit(f"2026-07-28 denied tool differs from 2025-11-25: {ref_mod[:200]!r} vs {ref[:200]!r}")
+modern(A, 41, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "nosuchserver_x", "2026-07-28 unknown server", ref=ref)
+modern(A, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "time_nosuch", "2026-07-28 unknown tool", ref=ref)
+modern(M, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "time_nosuch", "2026-07-28 unknown tool of an allowed server", ref=ref)
+modern(A, 41, "prompts/get", {"name": "nosuchserver_p", "arguments": {}}, "nosuchserver_p", "2026-07-28 unknown prompt server", ref=ref)
+modern(A, 41, "resources/read", {"uri": "nosuchserver+x"}, "nosuchserver+x", "2026-07-28 unknown resource server", ref=ref)
+removed("resources/subscribe", "2026-07-28 removed subscribe")
+removed("resources/unsubscribe", "2026-07-28 removed unsubscribe")
+raw_ok(M, {"MCP-Protocol-Version": PV, "MCP-Method": "tools/call", "Mcp-Name": "time_convert_time"},
+       {"jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": {"name": "time_convert_time", "arguments": CONVERT, "_meta": META}}, "2026-07-28 allowed tool")
+print("ok")
+PY
+) || fail "C8 $out"
+pass "C8 tool names <server>_<tool>; an unknown server, an unknown tool and a denied tool get the same HTTP 400 application/json -32602 'unknown resource' with the exact id, on every protocol version tested"
 
 # C9 · a model a person may not use is refused with 403 (per-model rules on AgentgatewayModel).
 c=$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $A" -H 'Content-Type: application/json' \

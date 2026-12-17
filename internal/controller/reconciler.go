@@ -510,7 +510,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		res.Objects = append(res.Objects, p)
 	}
 
-	// Last: after audit-only mode and every other step, so that no mode and no later step removes the test-key clause.
+	// Last: after audit-only mode and every other step, so that no mode and no later step removes the unknown-tool or
+	// test-key clauses.
+	AddUnknownToolClause(res.Objects)
 	AddConsoleTestClause(res.Objects)
 	AddConsoleTestLLMClause(res.Objects)
 

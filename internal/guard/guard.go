@@ -97,6 +97,17 @@ func deny(reason string) *extmcp.McpRequestResult {
 // any other guard check (issue 941). PERMISSION_DENIED makes the gateway record it like every other guard refusal.
 const taskRefusal = "MCP tasks are not supported by this gateway yet; call the tool without the task parameter."
 
+// deferUnknownTool passes an unknown tool name to the gateway's access check with an empty name and no
+// arguments, and sets the metadata the access policy checks (issue 949). It has no call ID: the call is refused.
+func (g *Guard) deferUnknownTool(server, tool string) *extmcp.McpRequestResult {
+	slog.Warn("guard: unknown tool deferred to the access check", "server", server, "tool", tool)
+	md, _ := structpb.NewStruct(map[string]any{"unknownTool": "1"})
+	return &extmcp.McpRequestResult{
+		Result:   &extmcp.McpRequestResult_Mutated{Mutated: []byte(`{"name":"","arguments":{}}`)},
+		Metadata: md,
+	}
+}
+
 // split returns the server and its own tool name for a (possibly prefixed) client-visible name.
 func split(name string, services []string) (server, tool string) {
 	for _, s := range services {
@@ -139,6 +150,14 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 		server, tool = req.ServiceNames[0], p.Name
 	}
 	if approved, current, pinned := g.Pins.Pins(ctx, server); pinned {
+		_, inApproved := approved[tool]
+		_, inCurrent := current[tool]
+		// A name in neither map, when at least one map has tools, does not exist. Leave the refusal to the
+		// gateway's access check (issue 949): it answers "unknown resource" like a denied tool. The guard
+		// clears the name and arguments so a policy that misses the unknownTool metadata cannot call a tool.
+		if !inApproved && !inCurrent && (len(approved) > 0 || len(current) > 0) {
+			return g.deferUnknownTool(server, tool), nil
+		}
 		if fp, ok := approved[tool]; !ok || current[tool] != fp {
 			slog.Warn("guard: refused unapproved tool", "server", server, "tool", tool)
 			if len(approved) == 0 {

@@ -35,7 +35,8 @@ func refusalCatalog(t *testing.T, enforce bool) RefusalInput {
 var refusalEnv = func() *cel.Env {
 	env, err := cel.NewEnv(ext.Strings(), library.CIDR(), cel.Variable("request", cel.DynType), cel.Variable("response", cel.DynType),
 		cel.Variable("jwt", cel.DynType), cel.Variable("apiKey", cel.DynType), cel.Variable("mcp", cel.DynType), cel.Variable("llm", cel.DynType),
-		cel.Variable("source", cel.DynType), cel.Variable("guardrails", cel.DynType), cel.Variable("metadata", cel.DynType))
+		cel.Variable("source", cel.DynType), cel.Variable("guardrails", cel.DynType), cel.Variable("metadata", cel.DynType),
+		cel.Variable("mcpGuardrails", cel.DynType), cel.Variable("proxy", cel.DynType))
 	if err != nil {
 		panic(err)
 	}
@@ -55,6 +56,10 @@ type req struct {
 	isLLMRequest bool // the request reached the model router: the model is in the request metadata
 	provider     bool // the model provider answered (a 401 or 403 of its own): the gateway bound llm; else a 401 or 403 left it null
 	guardRejects bool // the prompt guard rejected the request
+	unknownTool  bool // the guard marked an unknown tool (mcpGuardrails.unknownTool = "1")
+	unknownID    any  // request metadata ambit_unknown_id (the chart's transformation)
+	proxyError   string
+	nilMetadata  bool
 }
 
 func (r req) eval(t *testing.T, expr string) string {
@@ -68,10 +73,16 @@ func (r req) eval(t *testing.T, expr string) string {
 		t.Fatal(err)
 	}
 	// As the gateway binds them: llm and guardrails are null (not empty) when the request did not get that far or no guard ran.
-	var llm, guardrails any
+	var llm, guardrails, mcpGuardrails, proxy any
 	var mcp any // null when the request did not reach the MCP stage
 	if r.tool != nil {
 		mcp = map[string]any{"tool": map[string]any{"target": r.tool[0], "name": r.tool[1]}}
+	}
+	if r.unknownTool {
+		mcpGuardrails = map[string]any{"unknownTool": "1"}
+	}
+	if r.proxyError != "" {
+		proxy = map[string]any{"error": map[string]any{"reason": "MCP", "message": r.proxyError}}
 	}
 	metadata := map[string]any{}
 	if r.isLLMRequest && r.model != "" {
@@ -79,6 +90,9 @@ func (r req) eval(t *testing.T, expr string) string {
 		if r.code < 400 || r.provider {
 			llm = map[string]any{"requestModel": r.model}
 		}
+	}
+	if r.unknownID != nil {
+		metadata["ambit_unknown_id"] = r.unknownID
 	}
 	if r.guardRejects {
 		guardrails = []any{map[string]any{"phase": "request", "guard": "regex", "action": "reject"}}
@@ -93,9 +107,14 @@ func (r req) eval(t *testing.T, expr string) string {
 	if headers == nil {
 		headers = map[string]any{}
 	}
+	var metadataValue any = metadata
+	if r.nilMetadata {
+		metadataValue = nil
+	}
 	v, _, err := prg.Eval(map[string]any{
 		"request":  map[string]any{"host": r.host, "headers": headers, "startTime": types.Timestamp{Time: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
-		"response": map[string]any{"code": r.code}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm, "guardrails": guardrails, "metadata": metadata,
+		"response": map[string]any{"code": r.code}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm, "guardrails": guardrails,
+		"metadata": metadataValue, "mcpGuardrails": mcpGuardrails, "proxy": proxy,
 		"source": map[string]any{"address": cmpDefault(r.sourceAddr, "10.1.2.3")}})
 	if err != nil {
 		return "ERROR: " + err.Error() // agentgateway leaves an attribute out when its expression fails
@@ -208,6 +227,15 @@ func TestRefusalReasonsOfToolCalls(t *testing.T) {
 		{"an allowed call", call(200, personKey("a@example.com", "ml"), "time", "now"), ""},
 		{"tools/list", call(200, personKey("a@example.com", "ml")), ""},
 		{"a tool no rule grants (a JSON-RPC error, status 200)", call(200, personKey("a@example.com", "sales"), "time", "now"), "no-rule"},
+		{"a tool the guard marked unknown (before no-rule)", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "sales"), tool: []string{"time", "now"}, unknownTool: true}, "unknown-name"},
+		{"an unknown tool of an allowed server", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "ml"), tool: []string{"time", "nosuch"}, unknownTool: true}, "unknown-name"},
+		{"an unknown server, legacy error text", req{host: "mcp.example.com", code: 500, key: personKey("a@example.com", "ml"), unknownID: "4", proxyError: "mcp: failed to send message: invalid request: unknown service nosuchserver"}, "unknown-name"},
+		{"an unknown server, modern error text", req{host: "mcp.example.com", code: 400, key: personKey("a@example.com", "ml"), unknownID: "4", proxyError: "mcp: invalid request parameters: unknown service nosuchserver"}, "unknown-name"},
+		{"a name without a delimiter", req{host: "mcp.example.com", code: 500, key: personKey("a@example.com", "ml"), unknownID: "4", proxyError: "mcp: failed to send message: invalid request: invalid resource name"}, "unknown-name"},
+		{"an unknown-name marker with another proxy error is no reason", req{host: "mcp.example.com", code: 400, key: personKey("a@example.com", "ml"), tool: []string{"time", "now"}, unknownID: "4", proxyError: "mcp: session not found"}, ""},
+		{"metadata without proxy.error is null-safe", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "sales"), tool: []string{"time", "now"}, unknownID: "4"}, "no-rule"},
+		{"proxy.error without metadata is null-safe", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "sales"), tool: []string{"time", "now"}, proxyError: "mcp: failed to send message: invalid request: unknown service nosuchserver"}, "no-rule"},
+		{"no metadata variable is null-safe", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "sales"), tool: []string{"time", "now"}, nilMetadata: true}, "no-rule"},
 		{"the other tool of a per-tool grant", call(200, personKey("a@example.com", "eng"), "time", "zone"), "no-rule"},
 		{"a tool outside the agent's scope", call(200, agent("time/zone"), "time", "now"), "agent-scope"},
 		{"a tool inside the agent's scope", call(200, agent("time"), "time", "now"), ""},
@@ -235,6 +263,8 @@ func TestRefusalInAuditOnlyMode(t *testing.T) {
 		want string
 	}{
 		{"a tool no rule grants is served", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "sales"), tool: []string{"time", "now"}}, ""},
+		{"an unknown tool is refused in audit-only mode", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "ml"), tool: []string{"time", "nosuch"}, unknownTool: true}, "unknown-name"},
+		{"an unknown server is refused in audit-only mode", req{host: "mcp.example.com", code: 400, key: personKey("a@example.com", "ml"), unknownID: "4", proxyError: "mcp: invalid request parameters: unknown service nosuchserver"}, "unknown-name"},
 		{"a model no rule grants is served", req{host: "llm.example.com", code: 200, key: personKey("a@example.com", "sales"), isLLMRequest: true, model: "x/secret"}, ""},
 		{"a refusal with no other reason", req{host: "llm.example.com", code: 403, headers: secretKey, key: personKey("a@example.com", "sales"), isLLMRequest: true, model: "x/secret"}, "denied"},
 		{"the agent's scope is still enforced", req{host: "mcp.example.com", code: 200, tool: []string{"time", "now"},
@@ -261,6 +291,7 @@ func TestRefusalOnTheFrontDoor(t *testing.T) {
 		want string
 	}{
 		{"an allowed call", req{host: "mcp-public.example.com", code: 200, key: key, tool: []string{"time", "now"}}, ""},
+		{"an unknown server on the front door", req{host: "mcp-public.example.com", code: 400, key: key, unknownID: "4", proxyError: "mcp: invalid request parameters: unknown service nosuchserver"}, "unknown-name"},
 		{"a wrong key", req{host: "mcp-public.example.com", code: 403, headers: secretKey}, "invalid-key"},
 		{"the private MCP host is not this Gateway's", req{host: "mcp.example.com", code: 403, headers: secretKey}, ""},
 		{"a sign-in host request", req{host: "auth.example.com", code: 403}, ""},

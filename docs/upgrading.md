@@ -116,6 +116,14 @@ No Helm value changes. MCP tasks are not supported yet. The gateway removes the 
 runs the call normally (it is masked and answers synchronously; no task is created). The task methods `tasks/get`,
 `tasks/result`, `tasks/cancel` and `tasks/list` are refused.
 
+## To the release with one answer for MCP names that cannot be used (0.9.0)
+
+No Helm value changes. MCP: one answer for names that cannot be used. A `tools/call` to a server or tool that does not
+exist, and a `prompts/get` or `resources/read` to a server that does not exist, now get the same answer as a call to a
+tool the person may not use: HTTP 400 with the JSON-RPC error `-32602` "unknown resource". Before, such a call got HTTP
+500 with `-32603`, or a tool result with `isError: true`. A client or script that checked for those answers should check
+for `-32602` instead. Audit shows these calls as refused, with the new reason `unknown-name`.
+
 ## To the release where Sessions keeps the token subject and issuer (0.9.0)
 
 Only with `evidence.enabled` on (it is on by default since 0.9.0). Nothing to do, and no Helm value changes. **The Sessions table `ambit_steps_v1` gets two new columns, `subject` and `issuer` (`String`), and a small person-row fill runs at each start.**

@@ -28,6 +28,7 @@ import (
 //	offboarded       the person was deactivated (ambit-offboarded)
 //	agent-stopped    the agent or grant is on the stop list
 //	source-range     the agent key may not be used from this address
+//	unknown-name     the server or tool name does not resolve, and the call is refused like a denied tool
 //	agent-scope      the agent's credential does not list the server or tool
 //	console-test     a console test key outside its one target
 //	no-rule          no AccessRule lets the person use the model, server or tool
@@ -40,7 +41,7 @@ const (
 )
 
 // RefusalCodes are the codes of ambit.refusal: the Audit filter takes one of them.
-var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "agent-stopped", "source-range", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
+var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "agent-stopped", "source-range", "unknown-name", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
 
 // RefusalHosts are the host names whose 401 and 403 answers are the gateway's own refusals: the LLM host, the MCP host and
 // the front door's. The console, its sign-in and the test identity provider share the Gateway and answer 401 and 403 too;
@@ -207,6 +208,11 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 		add(hot+" && ("+identity.ValidKey+") && apiKey.email.endsWith("+strconv.Quote(identity.ServiceDomain)+")", "denied")
 	}
 	// An MCP call the access policy refuses is a JSON-RPC error with no 401 or 403: the expression decides, not the status.
+	// Unknown names are refused in every mode (also audit-only): the guard marks an unknown tool, and the gateway's error
+	// for a name that does not resolve is rewritten by the chart's response transformation to the denied-tool answer.
+	add(mcp+" && mcp != null && has(mcp.tool) && mcpGuardrails != null && has(mcpGuardrails.unknownTool)", "unknown-name")
+	add(mcp+" && metadata != null && has(metadata.ambit_unknown_id) && proxy != null && has(proxy.error) && proxy.error != null && "+
+		`(proxy.error.message.contains("unknown service") || proxy.error.message.contains("invalid resource name"))`, "unknown-name")
 	add(mcp+" && mcp != null && has(mcp.tool) && !("+in.MCPScope+")", "agent-scope")
 	add(mcp+" && mcp != null && has(mcp.tool) && !("+identity.ConsoleTestMCPScope+")", "console-test")
 	if in.Enforce {

@@ -131,12 +131,99 @@ func main() {
 				StructuredContent: json.RawMessage(`{"card19":4111111111111111110,"big":12345678901234567890}`)}, nil
 		})
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true})
+	// dynamicTools, when not nil, is the JSON array of tool definitions that POST /admin/tools set: /mcp then
+	// answers the MCP requests itself from that list, so a test can serve any definitions (changed, duplicate,
+	// too large, an annotation key in another letter case, or none) and its tools/list bytes stay as written.
+	var dynMu sync.RWMutex
+	var dynamicTools []byte
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", h)
+	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dynMu.RLock()
+		tools := dynamicTools
+		dynMu.RUnlock()
+		if tools == nil {
+			h.ServeHTTP(w, r)
+			return
+		}
+		dynamicMCP(w, r, tools)
+	}))
 	mux.HandleFunc("POST /admin/description", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
 		add(string(b))
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST /admin/tools", func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		if err != nil {
+			http.Error(w, "cannot read the tool list", http.StatusBadRequest)
+			return
+		}
+		var list []json.RawMessage
+		if json.Unmarshal(b, &list) != nil {
+			http.Error(w, "want a JSON array of tool definitions", http.StatusBadRequest)
+			return
+		}
+		dynMu.Lock()
+		dynamicTools = b
+		dynMu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
 	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+
+// dynamicMCP answers the MCP JSON-RPC requests the tests send against the tool list that POST /admin/tools set
+// (test only). It keeps the request id as sent and passes the tools array through unchanged.
+func dynamicMCP(w http.ResponseWriter, r *http.Request, tools []byte) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	var req struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	if err != nil || json.Unmarshal(body, &req) != nil {
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}})
+		return
+	}
+	if len(req.ID) == 0 { // a notification: notifications/initialized and the like
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	switch req.Method {
+	case "initialize":
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.ProtocolVersion == "" {
+			p.ProtocolVersion = "2025-11-25"
+		}
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+			"protocolVersion": p.ProtocolVersion,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "crm", "version": "1"},
+		}})
+	case "ping":
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
+	case "tools/list":
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": json.RawMessage(tools)}})
+	case "tools/call":
+		var p struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+			"content": []any{map[string]any{"type": "text", "text": "called " + p.Name}},
+		}})
+	default:
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
+	}
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
 }

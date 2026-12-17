@@ -72,6 +72,7 @@ type KeyService struct {
 
 	mu         sync.Mutex
 	term       context.Context // live while this console holds the key Lease; read and written only under mu
+	onLeader   func(context.Context)
 	created    map[string][]time.Time
 	testLimits testLimits // presses of the console test buttons (testkey.go)
 	seq        uint64     // orders events recorded within the same second
@@ -113,7 +114,22 @@ func (s *KeyService) StartTerm(lead context.Context) error {
 	}
 	s.recordSettings(lead)
 	s.setTerm(lead)
+	if s.onLeader != nil {
+		go s.onLeader(lead)
+	}
 	return nil
+}
+
+// SetOnLeader sets the work that runs when this console holds the key Lease (every term); when the console already holds it,
+// the work starts at once with the current term. The work stops when the term ends.
+func (s *KeyService) SetOnLeader(fn func(context.Context)) {
+	s.mu.Lock()
+	s.onLeader = fn
+	term := s.term
+	s.mu.Unlock()
+	if fn != nil && term != nil && term.Err() == nil {
+		go fn(term)
+	}
 }
 
 // recordSettings records a settings-changed event when the settings differ from the last recorded ones.

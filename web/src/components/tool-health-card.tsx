@@ -9,7 +9,7 @@ import { daysWords, isSmall, maxCalls, percent, rowSearch, safeNames, shareScale
 // number has a bar and its exact number as text. Refused is pale red and failed is pale amber, and both are also written as words. A row opens the
 // sessions that had a failed call to the tool. Tool and server names come from the API and are shown as text.
 
-const PEOPLE = "People with at least one failed call to this tool in these days, counted by email (or by the token's subject when a call has no email, no agent and no key). Most refused counts people by the same rule.";
+const PEOPLE = "People with at least one failed call to this tool in these days, counted by email, or by the token's subject when a call has no email. Most refused counts people by the same rule.";
 
 export function ToolHealthCard({ st }: { st: ListState }) {
   const res = useToolHealth(st, true);

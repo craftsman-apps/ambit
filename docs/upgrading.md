@@ -40,7 +40,14 @@ After `ambit upgrade` (or `ambit update`), run `ambit connect <tool> --url <llm 
 
 ### Rolling back an install made with Helm 4
 
-A release installed with Helm 4 uses server-side apply (field manager `helm`). `ambit upgrade` applies the charts client-side (like Helm 3, field manager `ambit`), so the fields that the upgrade changes are owned by `ambit`. A plain `helm rollback ambit <revision> -n <namespace>` on Helm 4 then stops with field conflicts on those fields (for example the images of the Deployments and the ClickHouse memory limit) and leaves a mix of the two versions: some objects are back on the previous release and some still run the new one. To roll back such an install, run `helm rollback ambit <revision> -n <namespace> --wait --force-conflicts`, then the same for `ambit-crds`. The `--force-conflicts` flag lets the server-side apply of Helm 4 take over the fields that the CLI wrote; the objects belong to the release, so the rollback takes them back to the previous release's values. An install whose release was written client-side (Helm 3, or `ambit install`) rolls back without the flag. On Helm 3 the rollback can stop before that with `invalid ownership metadata` on the handled resource `ambit-access-log` (the same controller-written policy). This is different from [Rolling back to an earlier chart](#rolling-back-to-an-earlier-chart): there the object is the access-log policy that `ambit-controller` writes and does not belong to the release, so its steps come before `helm rollback` and the rollback itself must not be forced over the controller's fields; after the steps, retry the plain `helm rollback` (on Helm 3 and on Helm 4).
+A release installed with Helm 4 uses server-side apply (field manager `helm`). `ambit upgrade` applies the charts client-side (like Helm 3, field manager `ambit`), so the fields that the upgrade changes are owned by `ambit`. A plain `helm rollback ambit <revision> -n <namespace>` on Helm 4 then stops with field conflicts on those fields (for example the images of the Deployments and the ClickHouse memory limit) and leaves a mix of the two versions: some objects are back on the previous release and some still run the new one. `--force-conflicts` takes over the fields that changed, but it does not remove the fields that the new chart added and only the upgrade wrote (in 0.9.0, for example, the `dex-api` container of the Dex pod and the console's token volume and environment variable): the previous console and Dex then do not start. To roll back such an install, roll back client-side, so that Helm computes the three-way merge from the installed release's manifest to the previous release's manifest and removes those fields too:
+
+```sh
+helm rollback ambit <revision> -n <namespace> --wait --server-side=false
+helm rollback ambit-crds <revision> -n <namespace> --wait --server-side=false
+```
+
+An install whose release was written client-side (Helm 3, or `ambit install`) rolls back without the flag. The rollback can stop with `invalid ownership metadata` on the handled resource `ambit-access-log` (the controller-written policy); then follow the controller steps and retry the plain rollback (see below). This is different from [Rolling back to an earlier chart](#rolling-back-to-an-earlier-chart): there the object is the access-log policy that `ambit-controller` writes and does not belong to the release, so its steps come before `helm rollback` and the rollback itself must not be forced over the controller's fields; after the steps, retry the plain `helm rollback` (on Helm 3 and on Helm 4).
 
 Which values stay:
 
@@ -109,6 +116,21 @@ Without `--reuse-values`, `-f` replaces all values: your other settings would go
 the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
+
+## To the release that binds each email address to one account (0.9.0)
+
+No Helm value to set. The console learns the issuer of each OIDC connector from `sso.connectors` (the environment variable `AMBIT_DEX_CONNECTOR_ISSUERS` is rendered by the chart) and starts as before.
+
+- **The first sign-in after the upgrade binds the address.** Each address gets a person ID at its first sign-in (console, `ambit key create` or a platform at the sign-in host), with the account that signs in. The keys that exist
+  are marked as that person's. An address that has not signed in again has no person ID, and its keys work as before. Sessions and tokens made before the upgrade have no person ID: they keep working
+  until they end, and the person signs in again to make a key once the address is bound.
+- **Change of a registration or a connector ID.** The account of a console sign-in is the OIDC `issuer` and the account ID that Dex's connector gives. If you change the app registration at your identity provider
+  in a way that changes account IDs, or change the `id` of a connector that is not in the map above, **every address that signs in afterwards is held** (see [One address, one account](oauth.md#one-address-one-account)). Before you do that, plan to decide all held addresses at once:
+  `POST /api/people/{email}/resolve` with `"decision": "same-person-all-of-source"` and `"confirm"` set to the source. A connector whose account ID is the email address (see the list in [One address, one account](oauth.md#one-address-one-account)) never holds an address.
+- **Held addresses are refused.** An address that is held is refused by the Gateways (reason `address-held`), the sign-in and the token hook until an admin decides. The key `held` of the ConfigMap `ambit-offboarded` lists the addresses; the console writes it.
+- **Accounts that differ by application.** Some identity providers give a different account ID (`sub`) to each application registration (Microsoft Entra ID does this when the registrations differ). If Dex and `ambit-auth` use two registrations of one provider, the same person has two account IDs and the second sign-in holds the address. Register Dex and `ambit-auth` as **one** application, or use an account ID that is the same in both (a persistent one that you choose), before the upgrade.
+- **Rollback.** `helm rollback` to 0.8.x works. The 0.8.x gateway policy does not refuse a held address, so **decide the held addresses first**. The older console ignores the new fields of the owner records and keys, and a write by it can drop them. After a new upgrade, the first sign-in of each address binds it again, and the keys that carry the person of a lost binding are marked as the new binding's person. OAuth tokens that were made with the first binding carry its person ID; they stop working at their next refresh and the person connects the platform again.
+- **Deciding without app connections.** With the app connections feature off (no `AMBIT_GRANTS_NAMESPACE`), the decision "a new person" cannot revoke app grants that an earlier run of the feature left in its namespace. Turn the feature on before you decide such an address.
 
 ## To the release where MCP tasks are not supported yet (0.9.0)
 
@@ -806,15 +828,15 @@ attributes (`ambit.agent`, `ambit.agent_mode`, `ambit.agent_owner_at_issue`, `am
 ### Rolling back to an earlier chart
 
 The earlier chart contains an `ambit-access-log` object. Helm cannot take over the object that the controller wrote
-(Helm 3 refuses with "invalid ownership metadata"; Helm 4 stops with a field conflict with the manager
-`ambit-controller`), and the running controller writes the policy again within a second of a delete. Run these steps
-in this order:
+(Helm 3 refuses with "invalid ownership metadata"; Helm 4's server-side rollback stops with a field conflict with the
+manager `ambit-controller`), and the running controller writes the policy again within a second of a delete. Run these
+steps in this order:
 
 ```sh
 kubectl scale deployment -n ambit-system ambit-controller --replicas=0
 kubectl wait --for=delete pod -n ambit-system -l app.kubernetes.io/name=ambit-controller --timeout=120s
 kubectl delete agentgatewaypolicy -n ambit-system ambit-access-log
-helm rollback ambit <revision> -n ambit-system
+helm rollback ambit <revision> -n ambit-system   # on Helm 4 add --wait --server-side=false (see above)
 ```
 
 The rollback brings the old chart's controller back. The wait in the second command matters: a controller pod that is

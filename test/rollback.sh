@@ -15,14 +15,14 @@
 #      again, that the controller owns the immutable previous-release fields again (with separate diagnostic
 #      snapshots per attempt), that the live CRDs are compatible with the previous release (description-only changes
 #      such as ToolHive 0.80.0 are compatible; missing or structurally changed CRDs are not), that otel_logs is
-#      readable, and that the pre-upgrade audit record is still stored. Each rollback first tries the plain command.
-#      On Helm 4 a Helm-installed release upgraded by the client-side CLI stops plain helm rollback with field
-#      conflicts; the script classifies the conflict: controller access-log policy conflicts follow the documented
-#      controller steps (stop the controller, wait for its pod, delete the policy) and retry plain; only conflicts
-#      with release field managers (helm, ambit, ambit-cli) are retried with --force-conflicts; other conflicts are
-#      not forced. Every controller step is checked: a failed scale, wait or delete aborts before the next step,
-#      delete or retry. On Helm 3 the invalid ownership metadata error on the controller-written access-log policy
-#      runs the same controller steps and retries the plain rollback (never forced). The live CRDs are compared with
+#      readable, and that the pre-upgrade audit record is still stored. Each rollback runs helm rollback client-side
+#      on Helm 4 (--server-side=false): the three-way merge from the current release manifest to the previous one
+#      removes fields the new chart added and the client-side CLI owns (a server-side rollback with --force-conflicts
+#      leaves those fields, such as the 0.9.0 Dex sidecar container, so the previous pods do not start). On Helm 3
+#      the invalid ownership metadata error on the controller-written access-log policy runs the documented
+#      controller steps (stop the controller, wait for its pod, delete the policy) and retries the plain rollback;
+#      the same steps run when Helm reports that error on Helm 4. Every controller step is checked: a failed scale,
+#      wait or delete aborts before the next step, delete or retry. The live CRDs are compared with
 #      the previous-release snapshot and the expected CRDs (dependency CRDs in crds.yaml plus the ambit-crds chart);
 #      a failed or empty snapshot is invalid, never an empty baseline. otel_logs readability is retried up to
 #      CHECK_TIMEOUT: a missing table/column is a confirmed incompatibility, a timeout/connection failure is
@@ -609,10 +609,9 @@ else
   done
 fi
 
-# --- roll back: ambit first, then ambit-crds (reverse of the upgrade order). Plain rollback first; on Helm 4 field
-# conflicts are classified: controller access-log policy conflicts follow the documented controller steps, only
-# release-owned conflicts are retried with --force-conflicts, and the immutable previous-release controller fields
-# are checked after the rollback.
+# --- roll back: ambit first, then ambit-crds (reverse of the upgrade order). Client-side on Helm 4; an invalid
+# ownership metadata error on the controller-written access-log policy runs the documented controller steps and
+# retries. The immutable previous-release controller fields are checked after the rollback.
 if [[ "$up_rc" == 0 || "$up_rc" == 3 ]]; then
   echo "=== rollback to previous release v$PREVIOUS: helm rollback ambit $PREV_AMBIT_REV, then ambit-crds $PREV_CRDS_REV"
   RB_START=$(ap9_epoch)

@@ -331,7 +331,7 @@ func (c *CaptureWindows) Sweep(ctx context.Context) (next time.Time, err error) 
 		case !now.Before(w.Spec.End.Time):
 			state = v1.CaptureEnded
 		case slices.Contains(offboarded, w.Spec.StartedBy):
-			state, why = v1.CaptureStopped, "the admin who started the window was offboarded"
+			state, why = v1.CaptureStopped, "the admin who started the window was offboarded or is held"
 		default:
 			if next.IsZero() || w.Spec.End.Time.Before(next) {
 				next = w.Spec.End.Time
@@ -361,7 +361,8 @@ func (c *CaptureWindows) Sweep(ctx context.Context) (next time.Time, err error) 
 	return next, errors.Join(errs...)
 }
 
-// offboarded is the lower-case emails the SCIM receiver has deactivated (ambit-offboarded).
+// offboarded is the lower-case emails the SCIM receiver has deactivated (ambit-offboarded), and the held addresses (key held:
+// they wait for an admin's decision, so a window of theirs stops like an offboarded admin's).
 func (c *CaptureWindows) offboarded(ctx context.Context) []string {
 	var cm corev1.ConfigMap
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: OffboardedConfigMap}, &cm); err != nil {
@@ -369,10 +370,49 @@ func (c *CaptureWindows) offboarded(ctx context.Context) []string {
 	}
 	var emails []string
 	_ = json.Unmarshal([]byte(cm.Data["emails"]), &emails)
+	held, _ := readHeldList(&cm)
+	emails = append(emails, held...)
 	for i, e := range emails {
 		emails[i] = strings.ToLower(strings.TrimSpace(e))
 	}
 	return emails
+}
+
+// WindowsNaming returns the Active windows whose scope names the address among its people.
+func (c *CaptureWindows) WindowsNaming(ctx context.Context, email string) ([]v1.CaptureWindow, error) {
+	all, err := c.Windows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []v1.CaptureWindow
+	for _, w := range all {
+		if w.Status.State != v1.CaptureActive {
+			continue
+		}
+		if slices.ContainsFunc(w.Spec.Scope.People, func(p string) bool { return strings.EqualFold(strings.TrimSpace(p), email) }) {
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
+// EndNaming ends the Active windows that name the address (the path of an admin's "end window"). It is safe to repeat.
+func (c *CaptureWindows) EndNaming(ctx context.Context, email, by, why string) (int, error) {
+	ws, err := c.WindowsNaming(ctx, email)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, w := range ws {
+		switch err := c.Stop(ctx, w.Name, by, why); {
+		case err == nil:
+			n++
+		case !errors.Is(err, ErrNotActive):
+			errs = append(errs, err)
+		}
+	}
+	return n, errors.Join(errs...)
 }
 
 // captureRetry is the wait after the failed-th failure in a row (0 is the first): 5 s, doubling, up to 5 minutes.

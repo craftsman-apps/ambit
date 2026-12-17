@@ -532,36 +532,42 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 	mux.HandleFunc("GET /api/capture/windows/{name}/download", usePost)
 
 	mux.HandleFunc("POST /api/capture/password", post(func(w http.ResponseWriter, r *http.Request, s Session) {
-		noStore(w)
-		if !s.Bootstrap || cc.Password == nil {
-			writeErr(w, http.StatusBadRequest, "Only the local admin types a password again. Other admins sign in again.")
-			return
-		}
-		var in struct {
-			Password string `json:"password"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil {
-			writeErr(w, http.StatusBadRequest, `send {"password": "..."}`)
-			return
-		}
-		ok, retry, err := cc.Password.Verify(r.Context(), in.Password)
-		in.Password = ""
-		switch {
-		case err != nil:
-			slog.Error("capture: the password step could not check the password") // no password, and no error text that could quote it
-			writeErr(w, http.StatusBadGateway, "The password could not be checked. Try again.")
-		case retry > 0:
-			noteRefused(r.Context(), refusal.ConsoleSignIn, "password-step-limit", "") // a try inside the lock-out is a refusal too
-			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many wrong passwords. Try again in " + humanUntil(retry) + ".", "code": "too-many"})
-		case !ok:
-			noteRefused(r.Context(), refusal.ConsoleSignIn, "wrong-password", "") // one refusal record for each wrong try, like the other sign-in refusals
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "The password is not right.", "code": "wrong-password"})
-		default:
-			auth.Sessions.SetPassword(s.ID, auth.clock())
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "freshUntil": rfc(auth.clock().Add(StepUpWindow))})
-		}
+		passwordStep(w, r, s, auth, cc.Password)
 	}))
+}
+
+// passwordStep is the answer to "the local admin types the password again" (POST /api/capture/password and /api/people/password): the
+// password is checked at once, never logged or kept, and a right one makes the session fresh for the next 5 minutes.
+func passwordStep(w http.ResponseWriter, r *http.Request, s Session, auth *Auth, pw *PasswordStep) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.Bootstrap || pw == nil {
+		writeErr(w, http.StatusBadRequest, "Only the local admin types a password again. Other admins sign in again.")
+		return
+	}
+	var in struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, `send {"password": "..."}`)
+		return
+	}
+	ok, retry, err := pw.Verify(r.Context(), in.Password)
+	in.Password = ""
+	switch {
+	case err != nil:
+		slog.Error("capture: the password step could not check the password") // no password, and no error text that could quote it
+		writeErr(w, http.StatusBadGateway, "The password could not be checked. Try again.")
+	case retry > 0:
+		noteRefused(r.Context(), refusal.ConsoleSignIn, "password-step-limit", "") // a try inside the lock-out is a refusal too
+		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many wrong passwords. Try again in " + humanUntil(retry) + ".", "code": "too-many"})
+	case !ok:
+		noteRefused(r.Context(), refusal.ConsoleSignIn, "wrong-password", "") // one refusal record for each wrong try, like the other sign-in refusals
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "The password is not right.", "code": "wrong-password"})
+	default:
+		auth.Sessions.SetPassword(s.ID, auth.clock())
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "freshUntil": rfc(auth.clock().Add(StepUpWindow))})
+	}
 }
 
 // access says what the admin's session has proved.

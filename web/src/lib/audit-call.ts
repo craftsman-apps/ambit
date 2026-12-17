@@ -102,6 +102,7 @@ export const refusalText: Record<string, string> = {
   "invalid-key": "The key was not valid: it is unknown, deleted, revoked or expired",
   "no-credentials": "The request had no key and no valid token",
   offboarded: "The person was offboarded (deactivated)",
+  "address-held": "The email address belonged to another account before, and an admin has not yet confirmed who holds it now",
   "agent-stopped": "The agent was stopped",
   "source-range": "The key may not be used from this address (its source ranges)",
   "unknown-name": "The server or tool name does not exist",

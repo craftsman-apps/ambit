@@ -343,10 +343,11 @@ func TestRefusalRecordsNoRequestContent(t *testing.T) {
 	}
 }
 
-// agentgateway v1.8 routes a host written in capital letters to the same route as the lower case name: the host test must be
-// true for both, and false for another name.
+// agentgateway v1.8 routes a host written in capital letters to the same route as the lower case name, and sets destination.hostname to the
+// normalized name: the host test must be true for every spelling of the configured host (and of a configured name in capital letters),
+// and false for another name.
 func TestHostIsIgnoresCase(t *testing.T) {
-	env, err := cel.NewEnv(ext.Strings(), cel.Variable("request", cel.DynType))
+	env, err := cel.NewEnv(ext.Strings(), cel.Variable("destination", cel.DynType))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +370,7 @@ func TestHostIsIgnoresCase(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, _, err := prg.Eval(map[string]any{"request": map[string]any{"host": tc.host}})
+		out, _, err := prg.Eval(map[string]any{"destination": map[string]any{"hostname": normalizedHost(tc.host)}})
 		if err != nil {
 			t.Fatalf("%s vs %s: %v", tc.configured, tc.host, err)
 		}

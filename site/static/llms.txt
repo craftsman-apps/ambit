@@ -1,6 +1,6 @@
 # Ambit (ambitproject.dev)
 
-> Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (on by default) and a kill switch (experimental).
+> Ambit is an open-source enterprise AI gateway stack for Kubernetes: agentgateway for model and MCP traffic, ToolHive for MCP servers, Dex for company sign-in, Valkey for budgets and ClickHouse for audit. Give each agent an owner, allowed tools, an audit trail (on by default) and a kill switch (experimental). No paid edition. You can read and change every part.
 
 Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between releases. Licence: Apache-2.0. Ambit runs only in your own Kubernetes cluster; there is no hosted service. It is built on agentgateway and ToolHive. It has no SOC 2 report or ISO certificate; the compliance page is a mapping of features to controls, not a certificate.
 

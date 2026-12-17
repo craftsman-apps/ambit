@@ -20,6 +20,24 @@ metadata:
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ .Release.Namespace }}-ambit-dex }
 subjects: [{ kind: ServiceAccount, name: ambit-dex, namespace: {{ .Release.Namespace }} }]
 ---
+# The proxy dex-api checks the console's token (TokenReview), and nothing more of the authentication API. Always rendered: Dex is
+# always installed (the console's TokenReview binding exists only with OAuth sign-in).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-ambit-dex-tokenreview
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-ambit-dex-tokenreview
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ .Release.Namespace }}-ambit-dex-tokenreview }
+subjects: [{ kind: ServiceAccount, name: ambit-dex, namespace: {{ .Release.Namespace }} }]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

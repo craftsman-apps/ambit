@@ -1,0 +1,62 @@
+{
+  "version": "0.9.0",
+  "checkedAt": "2026-12-15",
+  "marks": [
+    {
+      "id": "scorecard",
+      "label": "OpenSSF Scorecard",
+      "value": "Score 6.0 / 10",
+      "detail": "Live score from scorecard.dev, with each check's score.",
+      "href": "/proven#scorecard"
+    },
+    {
+      "id": "bestpractices",
+      "label": "OpenSSF Best Practices",
+      "value": "Passing, Baseline 1",
+      "detail": "Passing level and Baseline 1; every answer is public on bestpractices.dev.",
+      "href": "/proven#bestpractices"
+    },
+    {
+      "id": "slsa",
+      "label": "SLSA",
+      "value": "Build L3",
+      "detail": "SLSA Build level 3 provenance for release files.",
+      "href": "/proven#slsa"
+    },
+    {
+      "id": "sigstore",
+      "label": "Sigstore signatures",
+      "value": "Image",
+      "detail": "The console image is signed with cosign; CLI files carry build attestations.",
+      "href": "/proven#sigstore"
+    },
+    {
+      "id": "trivy",
+      "label": "Trivy, every image",
+      "value": "0 that affect Ambit",
+      "detail": "Every Critical and High finding fixed or explained in a reviewed VEX file.",
+      "href": "/proven#trivy"
+    },
+    {
+      "id": "govulncheck",
+      "label": "govulncheck",
+      "value": "0 reachable",
+      "detail": "Go code: no reachable vulnerability in the functions Ambit calls.",
+      "href": "/proven#govulncheck"
+    },
+    {
+      "id": "kubescape",
+      "label": "Kubescape NSA/CISA",
+      "value": "Score 82 %",
+      "detail": "NSA/CISA score, with every failed control explained.",
+      "href": "/proven#kubescape"
+    },
+    {
+      "id": "owasp-agentic",
+      "label": "OWASP Agentic Top 10",
+      "value": "0 of 10 tested",
+      "detail": "OWASP Top 10 for Agentic Applications (2026): risks tested with attack cases.",
+      "href": "/proven#ai"
+    }
+  ]
+}

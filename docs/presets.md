@@ -235,7 +235,7 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
 | github | GitHub | api.githubcopilot.com | yes |  | 2026-10-07 |
 | linear | Linear | mcp.linear.app | yes |  | 2026-10-07 |
 | asana | Asana | mcp.asana.com | yes |  | 2026-10-07 |
-| monday | monday.com | mcp.monday.com | yes |  | 2026-10-07 |
+| monday | monday.com | mcp.monday.com | yes |  | not now (see below) |
 | airtable | Airtable | mcp.airtable.com | no |  | 2026-10-07 |
 | box | Box | mcp.box.com | yes |  | not yet |
 | dropbox | Dropbox | mcp.dropbox.com | no |  | 2026-10-07 |
@@ -308,8 +308,9 @@ every tool list and tool call, check these things first.
 
 Databricks and PagerDuty passed the live check on 2026-10-07, but are not offered in the console since 0.3.0: their
 test accounts stopped working (the Databricks trial ended; PagerDuty refuses the test account's token), so they could
-not be checked again before the release. A `Server` you already made from either preset is not changed. They come
-back when they pass the live check again.
+not be checked again before the release. monday.com passed on 2026-10-07 and is not offered since 0.9.0 for the same
+reason: the trial of its test account ended. A `Server` you already made from one of these presets is not changed. They
+come back when they pass the live check again.
 
 PayPal is not in the initial list: its MCP server accepts only clients that register themselves (dynamic client
 registration), which Ambit adds in phase 2.

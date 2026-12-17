@@ -5,21 +5,21 @@ import Layout from '@theme/Layout';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import '../css/home.css';
 import Sprite from '../components/home/Sprite';
-import HomeSections from '../components/home/HomeSections';
+import HomeSections, {type StackVersions} from '../components/home/HomeSections';
 import {attach} from '../components/home/behavior';
 
-// The title and description say what Ambit is in the words people search ("MCP gateway", "LLM gateway"). The headline
-// stays "The enterprise control proxy for AI agents" (docs/maintainers/tagline.md lists every place that must change together).
-const TITLE = 'Open-source MCP gateway for AI agents on Kubernetes';
-const DESCRIPTION = 'Open-source MCP and LLM gateway for Kubernetes. Each agent gets an owner, allowed tools, an audit trail (off by default) and a kill switch (experimental).';
-// The same sentence as the paragraph under the headline (HomeSections.tsx). Structured data must match the page text.
-const DEFINITION = 'Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (off by default) and a kill switch (experimental).';
+// The title and description keep the phrase "enterprise AI gateway". The headline stays
+// "The AI gateway stack for enterprises. Assembled, tested and security-reviewed."
+const TITLE = 'Open-source enterprise AI gateway stack for Kubernetes';
+const DESCRIPTION = 'Ambit is an open-source enterprise AI gateway stack for Kubernetes: agentgateway, ToolHive, Dex, Valkey and ClickHouse, assembled, tested and security-reviewed. Give each agent an owner, allowed tools, an audit trail, and a kill switch. No paid edition.';
+// The same sentences as the definition paragraph and sub-line under the headline (HomeSections.tsx). Structured data must match the page text.
+const DEFINITION = 'Ambit is an open-source enterprise AI gateway stack for Kubernetes. It installs and joins agentgateway for model and MCP traffic, ToolHive for MCP servers, Dex for company sign-in, Valkey for budgets and ClickHouse for audit. Give each agent an owner, allowed tools, an audit trail (on by default) and a kill switch (experimental). No paid edition.';
 const SITE = 'https://ambitproject.dev';
 const REPO = 'https://github.com/craftsman-apps/ambit';
 const NAME = 'Ambit (ambitproject.dev)';
 
 export default function Home(): ReactNode {
-  const {version, released} = useDocusaurusContext().siteConfig.customFields as {version: string; released: string};
+  const {version, released, stack} = useDocusaurusContext().siteConfig.customFields as {version: string; released: string; stack: StackVersions};
   const root = useRef<HTMLElement>(null);
   useEffect(() => (root.current ? attach(root.current) : undefined), []);
   // No ratings or reviews: there are none. The version comes from CHANGELOG.md, like the text on the page.
@@ -57,7 +57,7 @@ export default function Home(): ReactNode {
       </Head>
       <main className="ah" ref={root}>
         <Sprite />
-        <HomeSections version={version} released={released} />
+        <HomeSections version={version} released={released} stack={stack} />
       </main>
     </Layout>
   );

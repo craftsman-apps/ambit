@@ -1,17 +1,41 @@
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
-import {readFileSync} from 'node:fs';
+import {readFileSync, readdirSync} from 'node:fs';
 import {latestRelease, latestReleaseDate} from './scripts/check-install-version.mjs';
+
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The homepage stack table shows the version each part is pinned to in the charts of this build, so it cannot go out of date.
+function stackVersions() {
+  const chart = read('../charts/ambit/Chart.yaml');
+  const values = read('../charts/ambit/values.yaml');
+  const dep = (name: string) => chart.match(new RegExp(`- name: ${escapeRe(name)}\\n\\s+version: (\\S+)`))?.[1] ?? '';
+  const tag = (repo: string) => values.match(new RegExp(`${escapeRe(repo)}:([^@\\s]+)`))?.[1] ?? '';
+  const dex = values.match(/repository: ghcr\.io\/dexidp\/dex\n\s+tag: ([^@\s]+)/)?.[1] ?? '';
+  const gatewayApiFile = readdirSync(new URL('../deploy/crds/', import.meta.url)).find((f) => /^gateway-api-standard-v\d/.test(f)) ?? '';
+  return {
+    agentgateway: dep('agentgateway'),
+    toolhive: dep('toolhive-operator'),
+    dex,
+    hydra: tag('oryd/hydra'),
+    ratelimit: tag('envoyproxy/ratelimit'),
+    valkey: tag('valkey/valkey'),
+    otel: tag('otel/opentelemetry-collector-contrib'),
+    clickhouse: tag('clickhouse/clickhouse-server'),
+    gatewayApi: gatewayApiFile.replace(/^gateway-api-standard-/, '').replace(/\.yaml$/, ''),
+  };
+}
 
 const config: Config = {
   title: 'Ambit',
-  tagline: 'The enterprise control proxy for AI agents.',
+  tagline: 'The AI gateway stack for enterprises. Assembled, tested and security-reviewed.',
   url: 'https://ambitproject.dev',
   baseUrl: '/',
   trailingSlash: false,
   favicon: 'brand/ambit-icon.svg',
   // The homepage shows the newest released version and its date. CHANGELOG.md gets its "## x.y.z (date)" heading in the release PR.
-  customFields: (cl => ({version: latestRelease(cl), released: latestReleaseDate(cl)}))(
+  customFields: (cl => ({version: latestRelease(cl), released: latestReleaseDate(cl), stack: stackVersions()}))(
     readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8')),
   organizationName: 'craftsman-apps',
   projectName: 'ambit',
@@ -55,7 +79,7 @@ const config: Config = {
   themeConfig: {
     image: 'img/ambit-social.png',
     metadata: [
-      {name: 'description', content: 'Open-source MCP and LLM gateway for Kubernetes. Each agent gets an owner, allowed tools, an audit trail (on by default) and a kill switch (experimental).'},
+      {name: 'description', content: 'Ambit is an open-source enterprise AI gateway stack for Kubernetes: agentgateway, ToolHive, Dex, Valkey and ClickHouse, assembled, tested and security-reviewed. Give each agent an owner, allowed tools, an audit trail, and a kill switch. No paid edition.'},
       {property: 'og:type', content: 'website'},
       {property: 'og:site_name', content: 'Ambit (ambitproject.dev)'},
     ],
@@ -98,7 +122,7 @@ const config: Config = {
           {label: 'License (Apache-2.0)', href: 'https://github.com/craftsman-apps/ambit/blob/main/LICENSE'},
         ]},
       ],
-      copyright: 'The enterprise control proxy for AI agents. Ambit is Alpha software. Apache-2.0.',
+      copyright: 'The AI gateway stack for enterprises. Ambit is Alpha software. Apache-2.0.',
     },
   } satisfies Preset.ThemeConfig,
 };

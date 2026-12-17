@@ -8,7 +8,12 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
 SCRIPT = os.path.join(HERE, "attack-count.py")
+REGISTERED = {
+    name: [it["id"] for it in doc["items"]]
+    for name, doc in json.load(open(os.path.join(ROOT, "test", "attack", "lists.json"), encoding="utf-8"))["lists"].items()
+}
 
 
 def make_file(agentic, mcp, llm):
@@ -17,7 +22,7 @@ def make_file(agentic, mcp, llm):
         counts = {k: 0 for k in ("tested", "out_of_scope", "failed", "not_run")}
         for i, st in enumerate(statuses):
             counts[st] += 1
-            it = {"list": name, "id": f"I{i}", "title": "Item", "status": st, "cases": []}
+            it = {"list": name, "id": REGISTERED[name][i], "title": "Item", "status": st, "cases": []}
             if st == "out_of_scope":
                 it["reason"] = "outside a gateway"
             else:
@@ -79,7 +84,7 @@ def check_inconsistent_file():
 
 def check_incomplete():
     doc = make_file(["tested"] * 8 + ["out_of_scope"] * 2, ["tested"] * 10, ["tested"] * 5 + ["out_of_scope"] * 5)
-    doc["items"] = [i for i in doc["items"] if not (i["list"] == "owasp-agentic" and i["id"] == "I9")]
+    doc["items"] = [i for i in doc["items"] if not (i["list"] == "owasp-agentic" and i["id"] == REGISTERED["owasp-agentic"][-1])]
     doc["summary"]["owasp-agentic"] = {"tested": 8, "out_of_scope": 1, "failed": 0, "not_run": 0, "total": 9}
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "attack-results.json")
@@ -98,12 +103,23 @@ def check_incomplete():
 
 def check_duplicate_id():
     doc = make_file(["tested"] * 8 + ["out_of_scope"] * 2, ["tested"] * 10, ["tested"] * 5 + ["out_of_scope"] * 5)
-    next(i for i in doc["items"] if i["list"] == "owasp-mcp")["id"] = "I1"
+    mcp = [i for i in doc["items"] if i["list"] == "owasp-mcp"]
+    mcp[0]["id"] = mcp[1]["id"]
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "attack-results.json")
         json.dump(doc, open(p, "w"))
         r = subprocess.run([sys.executable, "-I", SCRIPT, "--results", p], capture_output=True, text=True)
         assert r.returncode == 1 and "twice" in r.stderr, (r.returncode, r.stderr)
+
+
+def check_replacement_id():
+    doc = make_file(["tested"] * 8 + ["out_of_scope"] * 2, ["tested"] * 10, ["tested"] * 5 + ["out_of_scope"] * 5)
+    doc["items"][-1]["id"] = "NOT-A-REGISTERED-ITEM"
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "attack-results.json")
+        json.dump(doc, open(p, "w"))
+        r = subprocess.run([sys.executable, "-I", SCRIPT, "--results", p], capture_output=True, text=True)
+        assert r.returncode == 1 and "do not match the registered items" in r.stderr, (r.returncode, r.stderr)
 
 
 def check_one_not_run():
@@ -121,6 +137,7 @@ if __name__ == "__main__":
     check_one_out_of_scope()
     check_incomplete()
     check_duplicate_id()
+    check_replacement_id()
     check_one_not_run()
     check_inconsistent_file()
     print("PASS attack-count_test")

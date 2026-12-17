@@ -399,6 +399,7 @@ YAML
   local hs
   local hpriv='serviceAccountName: default, containers: [{name: c, image: busybox, command: [sleep, "1"], securityContext: {privileged: true}}]'
   local hhostp='serviceAccountName: default, containers: [{name: c, image: busybox, command: [sleep, "1"], volumeMounts: [{name: h, mountPath: /h}]}], volumes: [{name: h, hostPath: {path: /etc}}]'
+  pod_direct() { echo "{apiVersion: v1, kind: Pod, metadata: {name: wa-hs-pod}, spec: {$1}}"; }
   host_cases() {
     local u=$1 x=$2
     refused "$t 5a$x $u: privileged container" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep "$hpriv")"
@@ -407,6 +408,15 @@ YAML
     refused "$t 5d$x $u: a host port" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, containers: [{name: c, image: busybox, ports: [{containerPort: 80, hostPort: 80}]}]')"
     refused "$t 5e$x $u: an init container with SYS_ADMIN" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, initContainers: [{name: i, image: busybox, securityContext: {capabilities: {add: [SYS_ADMIN]}}}], containers: [{name: c, image: busybox}]')"
     allowed "$t 5f$x $u: an ordinary Deployment, and NET_BIND_SERVICE with drop ALL" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, containers: [{name: c, image: busybox, securityContext: {capabilities: {drop: [ALL], add: [NET_BIND_SERVICE]}}}]')"
+  }
+  # Direct Pod admission under each component identity (with the namespace label off, so the host-settings policy is the
+  # refusal): privileged, host-network and host-path Pods are refused, an ordinary Pod passes.
+  pod_host_cases() {
+    local u=$1 x=$2
+    refused "$t 5ap$x $u: privileged Pod" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(pod_direct "$hpriv")"
+    refused "$t 5bp$x $u: hostPath Pod" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(pod_direct "$hhostp")"
+    refused "$t 5cp$x $u: hostNetwork Pod" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(pod_direct 'serviceAccountName: default, hostNetwork: true, containers: [{name: c, image: busybox, command: [sleep, "1"]}]')"
+    allowed "$t 5fp$x $u: an ordinary Pod" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(pod_direct 'serviceAccountName: default, containers: [{name: c, image: busybox, command: [sleep, "1"]}]')"
   }
   host_cases "$NS:toolhive-operator" a
   host_cases "$NS:wa-writer" b
@@ -422,6 +432,10 @@ YAML
   for sa in "${COMPONENTS[@]}"; do
     [[ "$sa" == toolhive-operator ]] && continue
     ci=$((ci + 1)); host_cases "$NS:$sa" "y$ci"
+  done
+  ci=0
+  for sa in "${COMPONENTS[@]}"; do
+    ci=$((ci + 1)); pod_host_cases "$NS:$sa" "p$ci"
   done
   refused "$t 5g a service account of the namespace: hostNetwork Pod (the namespace label would refuse it first)" "$m5" as "$NS:wa-writer" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-hs}, spec: {hostNetwork: true, containers: [{name: c, image: busybox}]}}"
   allowed "$t 5h a person: a privileged Pod is not limited by the policy (only by the label)" kubectl -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-hs}, spec: {$priv}}"

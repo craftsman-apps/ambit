@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for hack/attack-go.sh with a fake `go test -json`: a pass writes pass records; a failing test writes fail
 # records and still exits 0; a skip, a missing test event and a package that fails before the test are not_run (no
-# record) and exit 1; a package that fails after named pass events is an infrastructure failure (fail records, exit 1).
+# record) and exit 1; a package that fails after named pass events, or exits nonzero with a truncated event stream, is
+# an infrastructure failure (the otherwise-passing checks are unconfirmed not_run, no records, exit 1).
 # No Go build, cluster or network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -26,11 +27,13 @@ for i, t in enumerate(tests):
         ev(Action="skip", Package=pkg, Test=t)
     elif mode == "testfail" and i == 0:
         ev(Action="fail", Package=pkg, Test=t)
-    elif mode in ("pass", "testfail", "pkgfail"):
+    elif mode in ("pass", "testfail", "pkgfail", "truncated"):
         ev(Action="pass", Package=pkg, Test=t)
 if mode == "buildfail":
     ev(Action="build-fail", Package=pkg)
     ev(Action="fail", Package=pkg)
+    sys.exit(1)
+if mode == "truncated":
     sys.exit(1)
 if mode in ("testfail", "pkgfail"):
     ev(Action="fail", Package=pkg)
@@ -67,11 +70,10 @@ check missing 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRe
   'attack-go: 0 passed, 0 failed, 13 not run'
 check buildfail 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package failed before the test ran (build error or missing test))' \
   'attack-go: package infrastructure failure'
-check pkgfail 1 13 'FAIL internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package failed after the test passed)' \
-  'attack-go: 0 passed, 13 failed, 0 not run' 'attack-go: package infrastructure failure'
-python3 - "$work/pkgfail/go.jsonl" <<'PY'
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1])]
-assert len(rows) == 13 and all(r["result"] == "fail" for r in rows), rows
-PY
+check pkgfail 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package failed after the test passed)' \
+  'attack-go: 0 passed, 0 failed, 13 not run' 'attack-go: package infrastructure failure'
+[[ ! -s "$work/pkgfail/go.jsonl" ]] || { echo "FAIL pkgfail: unexpected records"; cat "$work/pkgfail/go.jsonl"; exit 1; }
+check truncated 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package exited nonzero after the test passed)' \
+  'attack-go: 0 passed, 0 failed, 13 not run' 'attack-go: package infrastructure failure'
+[[ ! -s "$work/truncated/go.jsonl" ]] || { echo "FAIL truncated: unexpected records"; cat "$work/truncated/go.jsonl"; exit 1; }
 echo "PASS attack-go_test"

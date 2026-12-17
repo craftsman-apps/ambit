@@ -95,8 +95,11 @@ for pkg, file, test, cid in specs:
     if "fail" in acts:
         result, note, infra = "fail", "the test failed", "0"
     elif "pass" in acts:
-        if rc != 0 and package_failed and not named_test_fail:
-            result, note, infra = "fail", "the package failed after the test passed", "1"
+        if (rc != 0 or package_failed) and not named_test_fail:
+            # An otherwise-passing check in an unclean package run is unconfirmed: no pass record, so its case is
+            # not_run. The package event is not needed (a truncated stream with rc != 0 is the same unclean run).
+            note = "the package failed after the test passed" if package_failed else "the package exited nonzero after the test passed"
+            result, note, infra = "not_run", note, "1"
         else:
             result, note, infra = "pass", "", "0"
     elif "skip" in acts:

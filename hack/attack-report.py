@@ -13,6 +13,11 @@ Inputs (all under the repository root unless an option says otherwise):
   --out FILE          output file (schema ambit.attack-results/v1)
   --version, --commit, --run-id, --run-url, --started, --finished, --runner
                       optional values for the file's ambit and run fields (defaults: environment, git, local)
+  --not-run-approved REASON
+                      the owner's written reason accepting not_run cases and items (empty: no approval; the
+                      reason is written on every not_run case and item as ownerApprovedNotRun)
+  --validate-registry
+                      check the registry only (no records needed) and exit 0 when it is valid
 
 Rules (design ap5 section 5):
   1. A case is fail if any of its records is fail, not_run if a check of its where list has no record (reason names
@@ -363,12 +368,16 @@ def metadata(args, lists_doc):
         return os.environ.get(name, "")
 
     version = args.version or env("AMBIT_VERSION") or "dev"
-    commit = args.commit or env("GITHUB_SHA")
+    # An explicit candidate commit wins; without one, use the checked-out commit before GITHUB_SHA (which is the
+    # workflow dispatch revision, not necessarily the checked-out release candidate).
+    commit = args.commit
     if not commit:
         try:
             commit = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             commit = ""
+    if not commit:
+        commit = env("GITHUB_SHA")
     run_id = args.run_id or env("GITHUB_RUN_ID") or "local"
     run_url = args.run_url
     if not run_url and env("GITHUB_SERVER_URL") and env("GITHUB_REPOSITORY") and env("GITHUB_RUN_ID"):
@@ -441,6 +450,8 @@ def build_report(args):
         }
         if result == "not_run":
             entry["reason"] = "no record for: " + ", ".join(missing)
+            if args.not_run_approved:
+                entry["ownerApprovedNotRun"] = args.not_run_approved
         case_out.append(entry)
 
     items_out = []
@@ -469,6 +480,8 @@ def build_report(args):
                 entry = {"list": name, "id": iid, "title": it["title"], "status": status,
                          "cases": list(mapped), "in_reach": it["in_reach"], "not_in_reach": it["not_in_reach"],
                          "gaps": list(gaps.get(name, {}).get(iid, []))}
+                if status == "not_run" and args.not_run_approved:
+                    entry["ownerApprovedNotRun"] = args.not_run_approved
             counts[status] += 1
             items_out.append(entry)
         summary[name] = counts
@@ -484,8 +497,8 @@ def build_report(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--records", required=True)
-    p.add_argument("--out", required=True)
+    p.add_argument("--records", default="")
+    p.add_argument("--out", default="")
     p.add_argument("--cases", default=os.path.join(ROOT, "test", "attack", "cases.json"))
     p.add_argument("--lists", default=os.path.join(ROOT, "test", "attack", "lists.json"))
     p.add_argument("--advisories", default=os.path.join(ROOT, "test", "attack", "advisories.json"))
@@ -497,8 +510,18 @@ def main(argv=None):
     p.add_argument("--started", default="")
     p.add_argument("--finished", default="")
     p.add_argument("--runner", default="")
+    p.add_argument("--not-run-approved", default="")
+    p.add_argument("--validate-registry", action="store_true")
     args = p.parse_args(argv)
     try:
+        if args.validate_registry:
+            cases, lists_doc, _by_id, _items_by_list, _mapped, _gaps, published = load_registry(
+                args.cases, args.lists, args.advisories, args.test_root)
+            print(f"attack-report: registry valid: {len(cases)} cases, {len(published)} published advisories, "
+                  f"{sum(len(lists_doc['lists'][n]['items']) for n in LIST_NAMES)} list items")
+            return 0
+        if not args.records or not args.out:
+            p.error("--records and --out are required unless --validate-registry is given")
         report = build_report(args)
     except RegistryError as err:
         print(f"attack-report: registry error: {err}", file=sys.stderr)

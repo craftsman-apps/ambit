@@ -114,6 +114,15 @@ save("items-empty", lambda d: d.__setitem__("items", []))
 save("item-failed", lambda d: d["items"].append({"id": "MCP01", "status": "failed"}))
 save("item-not-run", lambda d: d["items"].append({"id": "LLM01", "status": "not_run"}))
 save("item-malformed", lambda d: d["items"].append({"status": "tested"}))
+def approved(d):
+    d["cases"][0] = {"id": "AT-A", "result": "not_run", "ownerApprovedNotRun": "owner accepted: runner unavailable"}
+    d["items"][0] = {"id": "ASI01", "status": "not_run", "ownerApprovedNotRun": "owner accepted: runner unavailable"}
+    d["summary"]["owasp-agentic"].update(tested=0, not_run=1)
+save("approved-not-run", approved)
+def only_case_approved(d):
+    approved(d)
+    d["items"][0].pop("ownerApprovedNotRun")
+save("item-not-approved", only_case_approved)
 PY
 cp "$tmp/attack/ok.json" "$d/attack-results.json"
 python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success > /dev/null || { echo "FAIL: valid attack results must pass the summary"; exit 1; }
@@ -129,5 +138,17 @@ for bad in schema no-cases case-fail case-not-run summary-failed summary-not-run
   grep -q "attack failed:" "$tmp/err" || { echo "FAIL: $bad: reason not shown"; cat "$tmp/err"; exit 1; }
 done
 echo "ok   attack results that are malformed, failed, not run or have inconsistent counts fail the summary"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then :; fi
+cp "$tmp/attack/item-not-approved.json" "$d/attack-results.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: a not_run item without its own approval must fail"; exit 1; fi
+grep -q "not run without an owner-approved not_run reason" "$tmp/err" || { echo "FAIL: unapproved item reason"; cat "$tmp/err"; exit 1; }
+cp "$tmp/attack/approved-not-run.json" "$d/attack-results.json"
+python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null || { echo "FAIL: owner-approved not_run must pass the gate"; exit 1; }
+python3 -I - "$d/summary.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["pass"] is True and s["suites"]["attack"]["status"] == "pass" and "owner's approval" in s["suites"]["attack"]["reason"], s["suites"]["attack"]
+PY
+echo "ok   a not_run case and item are accepted only with the owner-approved written reason, and failures are still refused"
 
 echo "PASS proof-runner_test"

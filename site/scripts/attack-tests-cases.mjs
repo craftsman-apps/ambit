@@ -82,7 +82,7 @@ export function checkAttackTestsPage() {
           problems.push(`case ${c.id} names a missing test file ${file}`);
         } else if (declaresCheck(readFileSync(path, 'utf8'), file, c.id, check)) {
           // declared at this check
-        } else if (c.package === 'AP7' || /^[ \t]*at_case/.test(readFileSync(path, 'utf8'))) {
+        } else if (c.package === 'AP7' || /^[ \t]*at_case/m.test(readFileSync(path, 'utf8'))) {
           problems.push(`case ${c.id} has no at_case or record for it at ${file}#${check}`);
         }
       } else if (j >= 0) {

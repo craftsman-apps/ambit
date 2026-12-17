@@ -315,7 +315,7 @@ route_ask "$M" r18 '{"model":"auto","stream":true,"messages":[{"role":"user","co
 sleep 5
 [[ "$(spent)" == "$s0" ]] || fail "18 a cut-off routed stream was charged: $(( $(spent) - ${s0:-0} ))"
 pass "18 a routed stream cut off before its token counts is not charged (same as a direct one)"
-at_case AT-GHSA-xc9f-qph6-mm88
+at_case_where 19 AT-GHSA-xc9f-qph6-mm88
 # 19 · while a dollar cap exists (its route policy has a transformation), a client's x-ambit-route is still removed
 #      ("python" routes to the priced mock-echo; the default, mock-unpriced, is refused to the capped group)
 c=$(command curl -s -o "$W/r19" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' -H 'x-ambit-route: coding' \

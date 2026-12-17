@@ -6,14 +6,18 @@
 For the three OWASP lists it prints one JSON object per list: `tested` (N), `total` (10), `out_of_scope`, `failed`,
 `not_run`, `shown` (true only when `failed` and `not_run` are 0 for the list) and the homepage `line`. The counts are
 computed from the items of the file and checked against its `summary`; a file whose counts disagree, has not exactly ten
-distinct item IDs for a list, or lacks an item ID or status is refused.
+distinct item IDs for a list, or lacks an item ID or status is refused; the IDs must be the ten registered items
+of that list in `test/attack/lists.json` (all ten, no replacement).
 `--lines` prints the homepage lines of the lists that are shown instead of the JSON object.
 Only the standard library.
 """
 
 import argparse
 import json
+import os
 import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 LISTS = (
     ("owasp-agentic", "OWASP Agentic"),
@@ -23,7 +27,24 @@ LISTS = (
 STATUSES = ("tested", "out_of_scope", "failed", "not_run")
 
 
-def counts(doc):
+def registered_ids(lists_path):
+    try:
+        doc = json.load(open(lists_path, encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise ValueError(f"cannot read the registered lists {lists_path}: {err}")
+    out = {}
+    for name, _ in LISTS:
+        src = ((doc.get("lists") or {}).get(name) or {}).get("items")
+        if not isinstance(src, list) or len(src) != 10:
+            raise ValueError(f"the registered list {name} does not have ten items")
+        ids = [it.get("id") for it in src if isinstance(it, dict)]
+        if len(ids) != 10 or len(set(ids)) != 10 or not all(isinstance(x, str) and x for x in ids):
+            raise ValueError(f"the registered list {name} has invalid or duplicate item IDs")
+        out[name] = set(ids)
+    return out
+
+
+def counts(doc, registered):
     if not isinstance(doc, dict) or doc.get("schema") != "ambit.attack-results/v1":
         raise ValueError("not an ambit.attack-results/v1 file")
     items = doc.get("items")
@@ -51,6 +72,9 @@ def counts(doc):
             total += 1
         if total != 10 or len(seen_ids) != 10:
             raise ValueError(f"{name} has {total} items with {len(seen_ids)} distinct IDs, want 10")
+        want_ids = registered[name]
+        if seen_ids != want_ids:
+            raise ValueError(f"{name} item IDs do not match the registered items: missing {sorted(want_ids - seen_ids)}, unexpected {sorted(seen_ids - want_ids)}")
         want = summary.get(name)
         if not isinstance(want, dict):
             raise ValueError(f"the summary has no {name}")
@@ -80,12 +104,13 @@ def counts(doc):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--results", required=True)
+    p.add_argument("--lists", default=os.path.join(ROOT, "test", "attack", "lists.json"))
     p.add_argument("--lines", action="store_true")
     args = p.parse_args(argv)
     try:
         with open(args.results, encoding="utf-8") as f:
             doc = json.load(f)
-        result = counts(doc)
+        result = counts(doc, registered_ids(args.lists))
     except (OSError, ValueError) as err:
         print(f"attack-count: {err}", file=sys.stderr)
         return 1

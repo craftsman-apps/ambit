@@ -269,7 +269,7 @@ PY
 ) || fail "1h MCP tasks: $out"
 pass "1h $out"
 
-at_case AT-GHSA-gjh7-vwc6-fh2q
+at_case_where 1i AT-GHSA-gjh7-vwc6-fh2q
 # 1i · the metrics label cap check: agentgateway v1.8 keeps the label values of its MCP metrics at 1,000 (METRICS_LABEL_VALUE_LIMIT). 3,000
 #      calls with 3,000 different tool names of an existing server: every gateway pod's /metrics is read before and after; together the pods
 #      counted at least 3,000 more tools/call requests (so the metric was read and the calls were counted), no pod has more than 1,000

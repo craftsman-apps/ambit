@@ -183,24 +183,35 @@ python3 - "$W/grantsecrets.json" <<'PY' || fail "4 a grant Secret is missing, is
 import base64, hashlib, json, sys
 d = json.load(open(sys.argv[1]))
 items = d.get("items", [])
-expected = {"grant-saas-" + hashlib.sha256(e.encode()).hexdigest()[:32] for e in ("user01@example.com", "user09@example.com")}
+hashes = {e: hashlib.sha256(e.encode()).hexdigest()[:32] for e in ("user01@example.com", "user09@example.com")}
+expected = {"grant-saas-" + h for h in hashes.values()}
 names = {x["metadata"]["name"] for x in items}
-assert expected <= names, ("grant Secrets", sorted(names), "want", sorted(expected))
+assert names == expected, ("grant Secrets", sorted(names), "want", sorted(expected))
+text_markers = ("user01@example.com", "user09@example.com", "at-user01", "rt-user01", "at-user09", "rt-user09", "access_token", "refresh_token", "\"email\"")
+raw_markers = tuple(m.encode() for m in text_markers)
 for x in items:
+    md = x["metadata"]
+    name = md["name"]
+    label_hash = md.get("labels", {}).get("ambitproject.dev/user")
+    assert label_hash in hashes.values() and name == "grant-saas-" + label_hash, ("grant user label", name, md.get("labels"))
+    assert md.get("labels") == {"ambitproject.dev/user": label_hash, "ambitproject.dev/connection": "saas", "app.kubernetes.io/managed-by": "ambit-console"}, md.get("labels")
+    assert not md.get("annotations"), ("grant annotations", md.get("annotations"))
+    metadata_text = json.dumps(md)
+    for marker in text_markers:
+        assert marker not in metadata_text, ("grant metadata shows", marker, name)
     assert x["type"] == "Opaque", x["type"]
-    assert "ambitproject.dev/user" in x["metadata"].get("labels", {}), x["metadata"].get("labels")
-    b64 = x.get("data", {}).get("grant")
-    assert isinstance(b64, str) and b64, ("missing grant data", x["metadata"]["name"])
+    data = x.get("data", {})
+    assert set(data) == {"grant"}, ("grant data keys", sorted(data), name)
+    b64 = data["grant"]
+    assert isinstance(b64, str) and b64, ("missing grant data", name)
     raw = base64.b64decode(b64)
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except Exception:
         parsed = None
-    assert not isinstance(parsed, (dict, list)), ("grant is plain JSON, not sealed", x["metadata"]["name"])
-    for marker in (b"user01@example.com", b"user09@example.com", b"at-user01", b"rt-user01", b"access_token", b"refresh_token", b"\"email\""):
-        assert marker not in raw, ("grant shows", marker, x["metadata"]["name"])
-    for marker in ("user01", "user09", "@example.com"):
-        assert marker not in x["metadata"]["name"], ("grant name holds plaintext", x["metadata"]["name"])
+    assert not isinstance(parsed, (dict, list)), ("grant is plain JSON, not sealed", name)
+    for marker in raw_markers:
+        assert marker not in raw, ("grant shows", marker.decode(), name)
 PY
 pass "4 broker: only gateway pods reach it (others time out); the grant Secrets exist and decode to sealed data with no readable email or token"
 

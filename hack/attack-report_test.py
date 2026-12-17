@@ -111,6 +111,7 @@ class Fixture:
         self.advisories = base_advisories()
         self.stepa = base_stepa()
         self.go = base_go()
+        self.helper = ""
         self.records = []
 
     def close(self):
@@ -118,7 +119,10 @@ class Fixture:
 
     def write(self):
         root = os.path.join(self.dir, "repo")
-        for rel, text in (("test/stepa.sh", self.stepa), ("internal/x/x_test.go", self.go)):
+        files = [("test/stepa.sh", self.stepa), ("internal/x/x_test.go", self.go)]
+        if self.helper:
+            files.append(("test/stephelper.sh", self.helper))
+        for rel, text in files:
             path = os.path.join(root, rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
@@ -143,18 +147,27 @@ class Fixture:
         }
         return self.paths
 
-    def run(self):
-        p = self.write()
+    def command(self, p, extra_args=None, env=None, include_records=True):
         cmd = [sys.executable, "-I", SCRIPT,
-               "--records", p["records"], "--out", p["out"],
                "--cases", os.path.join(p["root"], "test/attack/cases.json"),
                "--lists", os.path.join(p["root"], "test/attack/lists.json"),
                "--advisories", os.path.join(p["root"], "test/attack/advisories.json"),
-               "--test-root", p["root"],
-               "--version", "0.9.0", "--commit", "0123456789abcdef0123456789abcdef01234567",
-               "--run-id", "42", "--run-url", "https://example.test/runs/42",
-               "--started", "2027-01-10T08:00:00Z", "--finished", "2027-01-10T08:41:00Z", "--runner", "test runner"]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+               "--test-root", p["root"]]
+        if include_records:
+            cmd += ["--records", p["records"], "--out", p["out"]]
+        cmd += ["--version", "0.9.0", "--commit", "0123456789abcdef0123456789abcdef01234567",
+                "--run-id", "42", "--run-url", "https://example.test/runs/42",
+                "--started", "2027-01-10T08:00:00Z", "--finished", "2027-01-10T08:41:00Z", "--runner", "test runner"]
+        if extra_args:
+            cmd = cmd[:5] + list(extra_args) + cmd[5:]
+        e = dict(os.environ)
+        if env:
+            e.update(env)
+        return subprocess.run(cmd, capture_output=True, text=True, env=e)
+
+    def run(self, extra_args=None, env=None):
+        p = self.write()
+        r = self.command(p, extra_args=extra_args, env=env)
         doc = None
         if r.returncode == 0 and os.path.exists(p["out"]):
             doc = json.load(open(p["out"], encoding="utf-8"))
@@ -284,19 +297,119 @@ def expect_error(name, mutate, want):
 def check_helper_failure():
     f = Fixture()
     try:
-        for i, (cid, kind) in enumerate((("AT-HELP-FAIL", "new"), ("AT-HELP-PASS", "new"))):
-            f.cases["cases"].append({"id": cid, "title": cid, "lists": [], "atlas": [], "kind": kind,
-                                     "where": [f"test/stepa.sh#1{'bc'[i]}"], "package": "AP7", "advisories": [], "after": None})
-        f.stepa += ('at_case_where 1b AT-HELP-FAIL\nhfail() { fail "no MCP session: helper failed"; }\nhfail\n'
-                    'at_case_where 1c AT-HELP-PASS\npass "1c after the helper"\n')
+        f.cases["cases"].append({"id": "AT-HELP-FAIL", "title": "helper failure", "lists": [], "atlas": [], "kind": "new",
+                                 "where": ["test/stephelper.sh#1b"], "package": "AP7", "advisories": [], "after": None})
+        f.helper = ('#!/usr/bin/env bash\nset -uo pipefail\n'
+                    'source "' + os.path.join(ROOT, "test", "lib.sh") + '"\n'
+                    'hfail() { fail "no MCP session: helper failed"; }\n'
+                    'at_case_where 1b AT-HELP-FAIL\nhfail\n')
         f.add_passing_records()
-        f.records.append({"id": "AT-HELP-FAIL", "where": "test/stepa.sh#1b", "result": "fail", "job": "e2e-a"})
-        f.records.append({"id": "AT-HELP-PASS", "where": "test/stepa.sh#1c", "result": "pass", "job": "e2e-a"})
+        p = f.write()
+        # Run the real test recorder (test/lib.sh + at_case_where) and let the helper fail; it exits 1 and writes one
+        # fail record at the explicit registered location test/stephelper.sh#1b.
+        env = dict(os.environ, NS="ambit-system", KUBECONFIG=os.path.join(f.dir, "none"),
+                   BASE="http://console.localtest.me:38080", AMBIT_ALLOW_DEFAULT_PORT="1",
+                   AMBIT_ATTACK_DIR=p["records"], AMBIT_ATTACK_JOB="e2e-a")
+        env.pop("CI", None)
+        r_run = subprocess.run(["bash", "test/stephelper.sh"], cwd=p["root"], capture_output=True, text=True, env=env)
+        assert r_run.returncode == 1 and "AT-HELP-FAIL" in r_run.stdout, (r_run.returncode, r_run.stdout, r_run.stderr)
+        lines = [json.loads(l) for l in open(os.path.join(p["records"], "e2e-a.jsonl"))]
+        helper_rec = [x for x in lines if x["id"] == "AT-HELP-FAIL"]
+        assert len(helper_rec) == 1 and helper_rec[0]["where"] == "test/stephelper.sh#1b" and helper_rec[0]["result"] == "fail", helper_rec
+        r = f.command(p)
+        assert r.returncode == 0, r.stderr
+        doc = json.load(open(p["out"], encoding="utf-8"))
+        c = case(doc, "AT-HELP-FAIL")
+        assert c["result"] == "fail" and c["checks"] == [{"where": "test/stephelper.sh#1b", "result": "fail", "job": "e2e-a"}], c
+        assert item(doc, "owasp-agentic", "A5")["status"] == "not_run"
+        print("ok   a real helper failure through test/lib.sh at_case_where records at its registered check and joins as fail")
+    finally:
+        f.close()
+
+
+def check_not_run_approval():
+    f = Fixture()
+    try:
+        f.add_passing_records(skip=("AT-A4",))
         r, doc = f.run()
         assert r.returncode == 0, r.stderr
-        assert case(doc, "AT-HELP-FAIL")["result"] == "fail", case(doc, "AT-HELP-FAIL")
-        assert case(doc, "AT-HELP-PASS")["result"] == "pass", case(doc, "AT-HELP-PASS")
-        print("ok   at_case_where helper-failure and success records join at their explicit check")
+        c = case(doc, "AT-A4")
+        assert c["result"] == "not_run" and "ownerApprovedNotRun" not in c, c
+        assert "ownerApprovedNotRun" not in item(doc, "owasp-agentic", "A4"), item(doc, "owasp-agentic", "A4")
+        r, doc = f.run(extra_args=["--not-run-approved", "owner accepted: cluster unavailable"])
+        assert r.returncode == 0, r.stderr
+        assert case(doc, "AT-A4")["ownerApprovedNotRun"] == "owner accepted: cluster unavailable", case(doc, "AT-A4")
+        a4 = item(doc, "owasp-agentic", "A4")
+        assert a4["ownerApprovedNotRun"] == "owner accepted: cluster unavailable", a4
+        # Every not_run item carries the owner's reason (including the Go-only item that is never tested).
+        assert item(doc, "owasp-agentic", "A5")["ownerApprovedNotRun"] == "owner accepted: cluster unavailable"
+        # A case that passed never gets the approval field.
+        assert "ownerApprovedNotRun" not in case(doc, "AT-A1")
+        r, doc = f.run(extra_args=["--not-run-approved", "owner accepted: cluster unavailable"], env={})
+        assert r.returncode == 0, r.stderr
+        print("ok   --not-run-approved writes ownerApprovedNotRun on not_run cases and items only")
+    finally:
+        f.close()
+
+
+def check_metadata_priority():
+    f = Fixture()
+    try:
+        f.add_passing_records()
+        workflow = "a" * 40
+        candidate = "0123456789abcdef0123456789abcdef01234567"
+        r, doc = f.run(env={"GITHUB_SHA": workflow, "AMBIT_VERSION": "9.9.9"})
+        assert r.returncode == 0, r.stderr
+        assert doc["ambit"]["commit"] == candidate and doc["ambit"]["version"] == "0.9.0", doc["ambit"]
+        r, doc = f.run(env={"GITHUB_SHA": workflow})
+        assert r.returncode == 0, r.stderr
+        assert doc["ambit"]["commit"] == candidate and doc["ambit"]["version"] == "0.9.0", doc["ambit"]
+        # Without --commit the checked-out HEAD wins over GITHUB_SHA (the workflow dispatch revision).
+        p = f.write()
+        head = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        base = [sys.executable, "-I", SCRIPT, "--records", p["records"], "--out", p["out"],
+                "--cases", os.path.join(p["root"], "test/attack/cases.json"),
+                "--lists", os.path.join(p["root"], "test/attack/lists.json"),
+                "--advisories", os.path.join(p["root"], "test/attack/advisories.json"),
+                "--test-root", p["root"], "--version", "0.9.0"]
+        env = dict(os.environ, GITHUB_SHA=workflow, AMBIT_VERSION="9.9.9")
+        r2 = subprocess.run(base + ["--commit", candidate], capture_output=True, text=True, env=env)
+        assert r2.returncode == 0, r2.stderr
+        assert json.load(open(p["out"]))["ambit"]["commit"] == candidate
+        r3 = subprocess.run(base, capture_output=True, text=True, env=env)
+        assert r3.returncode == 0, r3.stderr
+        got = json.load(open(p["out"]))["ambit"]
+        assert head and got["commit"] == head and got["commit"] != workflow, got
+        assert got["version"] == "0.9.0", got
+        # Without --version, AMBIT_VERSION is the fallback.
+        base_no_version = [a for a in base if a not in ("--version", "0.9.0")]
+        r4 = subprocess.run(base_no_version, capture_output=True, text=True, env=env)
+        assert r4.returncode == 0, r4.stderr
+        assert json.load(open(p["out"]))["ambit"]["version"] == "9.9.9"
+        print("ok   explicit --commit/--version win; otherwise checked-out HEAD and GITHUB_SHA are the fallbacks")
+    finally:
+        f.close()
+
+
+def check_validate_registry():
+    f = Fixture()
+    try:
+        p = f.write()
+        r = f.command(p, extra_args=["--validate-registry"], include_records=False)
+        assert r.returncode == 0, r.stderr
+        assert "registry valid:" in r.stdout, r.stdout
+        # Registry validation needs no records or output file and fails on an invalid registry.
+        bad = Fixture()
+        try:
+            bad.write()
+            bad.cases["cases"][0]["where"] = ["test/stepa.sh#7"]
+            p2 = bad.write()
+            r2 = bad.command(p2, extra_args=["--validate-registry"], include_records=False)
+            assert r2.returncode == 1, r2.returncode
+            assert "registry error" in r2.stderr, r2.stderr
+        finally:
+            bad.close()
+        print("ok   --validate-registry accepts a valid registry and refuses an invalid one without records")
     finally:
         f.close()
 
@@ -373,6 +486,9 @@ def main():
     check_missing_record()
     print("ok   a missing record gives not_run with the missing check in reason")
     check_helper_failure()
+    check_not_run_approval()
+    check_metadata_priority()
+    check_validate_registry()
     check_registry_errors()
     print("PASS attack-report_test")
 

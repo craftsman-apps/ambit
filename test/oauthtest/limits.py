@@ -169,6 +169,15 @@ if MODE == "buckets":
     # #909: the address in a refusal record is the one the Gateway saw (here the PROXY protocol header), never the one that the caller wrote in
     # X-Ambit-Client-Address: in the records of ambit-auth (a refused sign-in request) and of the front in Hydra's pods (a refused token request)
     REAL, WRITTEN = "203.0.113.81", "198.51.100.77"
+    def clickhouse_rows(sql):
+        r = subprocess.run(KUBECTL + ["exec", "ambit-clickhouse-0", "--", "sh", "-c",
+            'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"', sql + " FORMAT TSV"],
+            capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise RuntimeError("ClickHouse query failed: " + (r.stderr.strip() or r.stdout.strip())[:300])
+        return [line.split("\t") for line in r.stdout.splitlines() if line]
+    # A fresh ClickHouse boundary before the two requests: stale refusal rows cannot satisfy this check.
+    T0 = clickhouse_rows("SELECT toString(now64(3))")[0][0]
     CLIENT_ADDR = REAL; ROUTES[(AUTH, 443)] = PORTS[0]
     spoof = {"X-Ambit-Client-Address": WRITTEN}
     st_tok = Browser().req("POST", base_url("/oauth2/token"), urllib.parse.urlencode({"grant_type": "password", "client_id": "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab", "username": "x", "password": "x"}).encode(),
@@ -193,25 +202,33 @@ if MODE == "buckets":
     check("19 no refusal record of either holds the address that the caller wrote in X-Ambit-Client-Address",
           ok_written, "the written address is in a record")
     record(["AT-AUDIT-01"], "19", ok_written)
-    def refused_count(area, reason, source=None):
-        sql = ("SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal'"
-               " AND Timestamp >= now() - INTERVAL 10 MINUTE"
-               " AND LogAttributes['ambit.refusal.area'] = '" + area + "'"
-               " AND LogAttributes['ambit.refusal'] = '" + reason + "'")
-        if source is not None:
-            sql += " AND LogAttributes['ambit.refusal.source'] = '" + source + "'"
-        sql += " FORMAT TSV"
-        out = kube("exec", "ambit-clickhouse-0", "--", "sh", "-c",
-                   'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"', sql)
-        return int(out or "0")
-    def stored_right():
-        return (refused_count("oauth-token", "grant-type", REAL) >= 1 and
-                refused_count("oauth-authorize", "pkce", REAL) >= 1 and
-                refused_count("oauth-token", "grant-type", WRITTEN) == 0 and
-                refused_count("oauth-authorize", "pkce", WRITTEN) == 0)
-    ok_stored = wait(stored_right, 60)
+    # All matching rows in one checked read: one row per request (area/reason), with the expected source and count 1.
+    want_rows = sorted([["oauth-authorize", "pkce", REAL, "1"], ["oauth-token", "grant-type", REAL, "1"]])
+    def stored_rows():
+        return sorted(clickhouse_rows(
+            "SELECT LogAttributes['ambit.refusal.area'], LogAttributes['ambit.refusal'], "
+            "LogAttributes['ambit.refusal.source'], toString(count()) "
+            "FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal' "
+            "AND Timestamp >= toDateTime64('" + T0 + "', 3) "
+            "AND ((LogAttributes['ambit.refusal.area'] = 'oauth-token' AND LogAttributes['ambit.refusal'] = 'grant-type') "
+            "OR (LogAttributes['ambit.refusal.area'] = 'oauth-authorize' AND LogAttributes['ambit.refusal'] = 'pkce')) "
+            "GROUP BY LogAttributes['ambit.refusal.area'], LogAttributes['ambit.refusal'], LogAttributes['ambit.refusal.source'] "
+            "ORDER BY LogAttributes['ambit.refusal.area'], LogAttributes['ambit.refusal'], LogAttributes['ambit.refusal.source']"))
+    last = {}
+    ok_stored = False
+    for _ in range(30):
+        try:
+            last = {"rows": stored_rows()}
+        except Exception as e:
+            last = {"error": str(e)}
+            time.sleep(2)
+            continue
+        if last["rows"] == want_rows:
+            ok_stored = True
+            break
+        time.sleep(2)
     check("19 the persisted refusal records of the token and authorize requests carry the Gateway's source address and not the written one",
-          ok_stored, "stored records do not have the right ambit.refusal.source")
+          ok_stored, f"persisted rows {last}")
     record(["AT-AUDIT-01"], "19", ok_stored)
     B = "203.0.113.50"
     claims = burst(lambda i: send(B, "signin", extra={"X-Forwarded-For": A, "X-Real-IP": A, "Forwarded": f"for={A}", "X-Ambit-Client-Address": A}), LIM["signin"] + 6)

@@ -172,7 +172,45 @@ func TestConnectStoresEachUsersOwnGrantSealed(t *testing.T) {
 	if len(secrets.Items) != 2 {
 		t.Fatalf("want the two grant Secrets, got %d", len(secrets.Items))
 	}
+	hashes := map[string]string{
+		userHash("user01@example.com"): "user01",
+		userHash("user02@example.com"): "user02",
+	}
+	if len(hashes) != 2 {
+		t.Fatalf("fixture user hashes collide")
+	}
+	wantNames := map[string]bool{
+		grantName("user01@example.com", "jira"): true,
+		grantName("user02@example.com", "jira"): true,
+	}
+	markers := []string{"user01@", "user02@", "at-user01", "at-user02", "rt-user01", "rt-user02", "access_token", "refresh_token", "\"email\""}
 	for _, s := range secrets.Items {
+		if !wantNames[s.Name] {
+			t.Fatalf("unexpected grant Secret name %s; want %v", s.Name, wantNames)
+		}
+		h, ok := hashes[s.Labels[grantUserLabel]]
+		if !ok || s.Name != "grant-jira-"+s.Labels[grantUserLabel] {
+			t.Fatalf("grant Secret %s has user label %q, want a hash of %q", s.Name, s.Labels[grantUserLabel], h)
+		}
+		if len(s.Labels) != 3 || s.Labels[grantConnLabel] != "jira" || s.Labels["app.kubernetes.io/managed-by"] != "ambit-console" {
+			t.Fatalf("grant Secret %s has labels %v", s.Name, s.Labels)
+		}
+		if len(s.Annotations) != 0 {
+			t.Fatalf("grant Secret %s has annotations %v", s.Name, s.Annotations)
+		}
+		meta, _ := json.Marshal(s.ObjectMeta)
+		for _, marker := range markers {
+			if strings.Contains(string(meta), marker) {
+				t.Fatalf("grant Secret metadata shows %q", marker)
+			}
+		}
+		if len(s.Data) != 1 {
+			keys := make([]string, 0, len(s.Data))
+			for k := range s.Data {
+				keys = append(keys, k)
+			}
+			t.Fatalf("grant Secret %s has data keys %v, want only grant", s.Name, keys)
+		}
 		raw := s.Data["grant"]
 		if len(raw) == 0 {
 			t.Fatalf("grant Secret %s has no data.grant", s.Name)
@@ -181,13 +219,10 @@ func TestConnectStoresEachUsersOwnGrantSealed(t *testing.T) {
 		if json.Unmarshal(raw, &parsed) == nil {
 			t.Fatalf("grant Secret %s holds plain JSON in data.grant, not sealed data", s.Name)
 		}
-		for _, marker := range []string{"at-user01", "rt-user01", "user01@", "access_token", "refresh_token"} {
+		for _, marker := range markers {
 			if strings.Contains(string(raw), marker) {
 				t.Fatalf("grant Secret %s shows %q in data.grant", s.Name, marker)
 			}
-		}
-		if strings.Contains(s.Name, "user01") || strings.Contains(s.Name, "user02") || strings.Contains(s.Name, "@") {
-			t.Fatalf("grant Secret %s holds a plaintext identity in its name", s.Name)
 		}
 	}
 }

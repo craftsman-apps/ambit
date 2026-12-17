@@ -142,6 +142,8 @@ jobs:
           python3 test/attack/results_test.py
           python3 test/attack/registry_test.py
           python3 test/attack/registry_validator_test.py
+      - name: The attack report validator accepts the checked-in registry (every past case location declares its case)
+        run: python3 -I hack/attack-report.py --validate-registry
       - name: The attack Go runner, results join and count read the registry, JSONL records and write attack-results.json
         run: |
           hack/attack-go_test.sh

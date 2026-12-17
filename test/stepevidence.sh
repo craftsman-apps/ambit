@@ -71,7 +71,7 @@ out=$(kubectl -n "$NS" exec "$CH_POD" -- sh -c "cd /tmp && env AMBIT_TEST_CLICKH
 grep -q -- "--- PASS: TestEvidenceOnClickHouse" <<<"$out" && grep -q -- "--- PASS: TestOffboardingEvidenceOnClickHouse" <<<"$out" && grep -q -- "--- PASS: TestAccessEvidenceOnClickHouse" <<<"$out" && grep -q -- "--- PASS: TestCaptureEvidenceOnClickHouse" <<<"$out" || fail "1 tests did not run: $(tail -5 <<<"$out")"
 pass "1 export queries on ClickHouse $(ch 'SELECT version()'): only gateway records, count matches, one-person filter, offboarding grace and accepted statuses, snapshot lookup, $(grep -o 'retention [^ ]* from [a-z]*' <<<"$out" || true)"
 
-at_case AT-AUDIT-04
+at_case_where 2 AT-AUDIT-04
 # 2 · a closed period [from, to) around two requests: user09's model call and a wrong key
 from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 sleep 1
@@ -289,8 +289,10 @@ source_nonempty="LogAttributes['ambit.refusal.source'] != '' AND LogAttributes['
 [[ $(command curl -s -o /dev/null -w '%{http_code}' "$BASE/api/admin/keys") == 401 ]] || fail "6 a request without a session was not answered 401"
 sign_in keycloak user10 user10-test-pass
 wait_refs "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-signed-in' AND LogAttributes['ambit.actor'] = '' AND $source_nonempty" 1 "request without a session"
-# The viewer's two refused requests in check 3 each have exactly one row (GET /api/evidence and the export ZIP).
-wait_refs "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-allowed' AND LogAttributes['ambit.actor'] = 'user01@example.com' AND LogAttributes['ambit.actor.role'] = 'viewer' AND LogAttributes['ambit.refusal.route'] LIKE '%/api/evidence%' AND LogAttributes['ambit.refusal.status'] = '403' AND $source_nonempty" 2 "the viewer's two refused requests"
+# The viewer's two refused requests in check 3 each have exactly one row: one per route.
+for route in 'GET /api/evidence' 'GET /api/evidence/{file}'; do
+  wait_refs "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-allowed' AND LogAttributes['ambit.actor'] = 'user01@example.com' AND LogAttributes['ambit.actor.role'] = 'viewer' AND LogAttributes['ambit.refusal.route'] = '$route' AND LogAttributes['ambit.refusal.status'] = '403' AND $source_nonempty" 1 "the viewer's refused request $route"
+done
 wait_refs "LogAttributes['ambit.refusal.area'] = 'console-sign-in' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com' AND $source_nonempty" 1 "the offboarded console sign-in"
 wrongcode="LogAttributes['ambit.refusal.area'] = 'cli-sign-in' AND LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.actor'] = 'user10@example.com' AND $source_nonempty"
 n0=$(refs "$wrongcode") # the wrong-code records with a source so far: the two lookups below add one each
@@ -321,13 +323,13 @@ one(area="console-api", reason="not-signed-in", actor="", status="401")
 one(area="console-sign-in", reason="offboarded", actor="keytest@example.com")
 wrong = [r for r in rows if r["area"] == "cli-sign-in" and r["reason"] == "wrong-code" and r["actor"] == "user10@example.com" and r["status"] == "404"]
 assert len(wrong) == 2 and len({r["time"] for r in wrong}) == 2, ("wrong-code rows", wrong)
-viewer = [r for r in rows if r["area"] == "console-api" and r["reason"] == "not-allowed" and r["actor"] == "user01@example.com" and "/api/evidence" in r["route"] and r["status"] == "403"]
-assert len(viewer) == 2 and len({r["route"] for r in viewer}) == 2, ("viewer rows", viewer)
+for route in ("GET /api/evidence", "GET /api/evidence/{file}"):
+    one(area="console-api", reason="not-allowed", actor="user01@example.com", route=route, status="403")
 assert all(r["source"] and r["source"] != "192.0.2.99" for r in rows), "refusal row without the Gateway address"
 PY
 pass "6 refusal records with person, reason and address: no session (401), the viewer's two requests (403, role, route), an offboarded person's console sign-in, two wrong CLI codes each exactly one row; none has a jwt.email, a key, a code or a response body; refusals.csv has all of them"
 
-at_case AT-GHSA-9m8v-xj79-xq8w
+at_case_where 7 AT-GHSA-9m8v-xj79-xq8w
 # 7 · the collector's OTLP port takes records from Ambit's own senders only (the chart's NetworkPolicy ambit-otel-collector, whose
 #     list test/chart.sh checks against every workload that sends records): a pod without a sender's label times out (curl exit 28,
 #     no HTTP answer); a pod with the label of each sender gets an HTTP answer from the collector (any status: it is not a gRPC call).
@@ -355,7 +357,7 @@ for label in app.kubernetes.io/name=ambit-auth app.kubernetes.io/name=ambit-cons
   [[ "$got" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "7 a pod with the label $label got no HTTP answer from the collector's OTLP port: '$got'"
 done
 pass "7 the collector's OTLP port: a pod without a sender's label times out; a pod with the label of the guard, the console, the controller, ambit-auth or the gateway gets an answer"
-at_case AT-AUDIT-03
+at_case_where 8 AT-AUDIT-03
 # 8 · a CA Secret of the OTLP export that is not usable does not stop the collector (#883). The export goes to the API server's TLS port
 #     (https://kubernetes.default.svc:443), which every cluster has: it answers 401 or 403 to the records, so the export always fails, and the
 #     reason in the collector's log tells whether the CA was used ("unknown authority": not; an HTTP error: yes).

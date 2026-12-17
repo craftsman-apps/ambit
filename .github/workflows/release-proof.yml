@@ -246,20 +246,14 @@ jobs:
         run: |
           kubectl -n ambit-system wait deploy -l gateway.networking.k8s.io/gateway-name=ambit --for=condition=Available --timeout=180s
           .github/scripts/pod-security.sh --output "$PROOF/suites/pod-security.json"
-      # The suites build their own fixtures (the test identity provider's settings, the models and rules of test/llm, the MCP servers):
-      # test/lib.sh's ensure_llm_setup, which every suite calls first, with one `helm upgrade` of the candidate chart and the test
-      # values. Contracts C8 and C9 need the fixtures before C14 would make them. That the upgrade itself keeps a working install is
-      # checked in two places that run before and apart from this helper: the Pod Security check right above, on the pods ambit upgrade
-      # made, and the after_upgrade phase of test/rollback.sh (a model call, an MCP call, an agent key, a budget, audit records).
-      - name: Test fixtures (ensure_llm_setup of test/lib.sh)
-        id: fixtures
-        if: steps.upgrade.outcome == 'success'
-        timeout-minutes: 20
-        run: bash -c 'source test/lib.sh && ensure_llm_setup ambit-system && done_step fixtures'
+      # test/contracts.sh and the suites after it build their own fixtures (test/lib.sh's ensure_llm_setup: one `helm upgrade` of the candidate
+      # chart with the test values). That the upgrade itself keeps a working install is checked before and apart from that helper:
+      # by the Pod Security check above, on the pods that ambit upgrade made, and by the after_upgrade phase of test/rollback.sh (a model
+      # call, an MCP call, an agent key, a budget, audit records).
       # C8, C9 and C14 are attack-case records (design/ap5.md): AMBIT_ATTACK_DIR makes the script write them (package AP6; without it nothing is written).
       - name: "Candidate: test/contracts.sh"
         id: contracts
-        if: steps.fixtures.outcome == 'success'
+        if: steps.upgrade.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 40
         env: { AMBIT_ATTACK_DIR: "${{ runner.temp }}/attack-contracts" }
@@ -303,7 +297,7 @@ jobs:
         env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }
         run: test/restarts.sh
       - name: "Cluster 2: diagnostics"
-        if: ${{ !cancelled() && (steps.cluster2.outcome == 'failure' || steps.install_previous2.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' || steps.contracts.outcome == 'failure' || steps.bench_candidate.outcome == 'failure' || steps.stress.outcome == 'failure' || steps.restarts.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.cluster2.outcome == 'failure' || steps.install_previous2.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.contracts.outcome == 'failure' || steps.bench_candidate.outcome == 'failure' || steps.stress.outcome == 'failure' || steps.restarts.outcome == 'failure') }}
         run: |
           kubectl get pods -A -o wide || true
           kubectl -n ambit-system get events --sort-by=.lastTimestamp | tail -60 || true
@@ -346,7 +340,7 @@ jobs:
           if-no-files-found: error
       # A step with continue-on-error shows its failure as a red mark but not as a failed job: the collect job fails the run.
       - name: A setup step failed
-        if: ${{ steps.cluster1.outcome == 'failure' || steps.cluster2.outcome == 'failure' || steps.cluster3.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.install_previous2.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' }}
+        if: ${{ steps.cluster1.outcome == 'failure' || steps.cluster2.outcome == 'failure' || steps.cluster3.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.install_previous2.outcome == 'failure' || steps.upgrade.outcome == 'failure' }}
         run: |
           echo "::error::a setup step failed (cluster, previous release or ambit upgrade); the collect job reports every suite"
           exit 1

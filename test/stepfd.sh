@@ -22,6 +22,7 @@ cleanup() {
   stop_forwards
   kubectl -n "$NS" delete configmap ambit-offboarded --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true
+  kubectl -n "$NS" patch "servers.$G" everything --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "servers.$G" fd-unack fd-conn --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "accessrules.$G" fd-time --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete httproute fd-evil fd-other --ignore-not-found >/dev/null 2>&1 || true
@@ -308,6 +309,7 @@ wait_for 150 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=100000"' ||
 
 # --- 9 · public/private separation: every MCP method on the public route (a front-door server `time`, a private server
 # `everything`; the owner may use both)
+at_case AT-SESSION-01
 priv() { # priv JSON [curl args]: one request in the private session $PRSID; the answer's JSON is in $W/privj
   command curl -s -o "$W/priv" -w '%{http_code}' -X POST "$MCP" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -H "x-api-key: $K5" ${PRSID:+-H "Mcp-Session-Id: $PRSID"} -d "$1" "${@:2}"
@@ -473,5 +475,43 @@ for port in "$PA" "$PB"; do
   [[ $(pub "$port" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $TK") == 403 ]] || fail "13 the public Gateway did not refuse a console test key: $(head -c 200 "$W/pub")"
 done
 pass "13 a console test key is accepted by the private route and refused (403) by both public Gateway pods, next to a real key that they accept"
+
+# --- 14 · a public session opened while a server is on the front door, then the server is taken off the front door:
+#         the open session ends (HTTP 404 session not found, as the target list of the public backend changed); a new
+#         public session lists only the remaining front-door server, and calling the removed server's tool is refused
+#         as the unknown-name answer or 403 and recorded. A second server (everything) stays on the front door so the
+#         public backend and its policy remain after time is removed.
+at_case AT-SESSION-04
+kubectl -n "$NS" patch "servers.$G" everything --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
+wait_for 120 '[[ " $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath="{.spec.mcp.targets[*].name}" 2>/dev/null) " == *" everything "* ]]' ||
+  fail "14 everything did not join the public backend: $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath='{.spec.mcp.targets[*].name}' 2>/dev/null)"
+wait_server_settled everything
+mkkey fd-mcp-14 mcp; K14=$KEY; KID14=$KID
+wait_for 120 '[[ $(ptools "$PA" -H "x-api-key: $K14") == *time_get_current_time* ]]' || fail "14 the key did not reach the front-door tools: $(ptools "$PA" -H "x-api-key: $K14")"
+KH14=(-H "x-api-key: $K14")
+pinit "$PA" "${KH14[@]}"; [[ "$PCODE" == 200 && -n "$PSID" ]] || fail "14 no public session on the front door: HTTP $PCODE"
+S14=$PSID
+c=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${KH14[@]}"); [[ "$c" == 200 || "$c" == 202 ]] || fail "14 notifications/initialized: $c"
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":60,"method":"tools/list"}' "${KH14[@]}")
+[[ "$c" == 200 ]] && grep -q time_get_current_time "$W/pubj" || fail "14 the first tools/list does not show the front-door tool: $c $(head -c 300 "$W/pubj")"
+kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null
+wait_for 120 '! kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath="{.spec.mcp.targets[*].name}" 2>/dev/null | grep -qw time' ||
+  fail "14 the controller kept time in the public backend: $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath='{.spec.mcp.targets[*].name}' 2>/dev/null)"
+PSID=$S14
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":61,"method":"tools/list"}' "${KH14[@]}")
+[[ "$c" == 404 ]] && grep -qi 'session not found' "$W/pub" || fail "14 the open session did not end after the public backend targets changed: HTTP $c $(head -c 300 "$W/pub")"
+pinit "$PA" "${KH14[@]}"; [[ "$PCODE" == 200 && -n "$PSID" ]] || fail "14 no new public session after the removal: HTTP $PCODE"
+c=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${KH14[@]}"); [[ "$c" == 200 || "$c" == 202 ]] || fail "14 new session notifications/initialized: $c"
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":62,"method":"tools/list"}' "${KH14[@]}")
+[[ "$c" == 200 ]] && ! grep -q time_get_current_time "$W/pubj" || fail "14 a new public session still lists the removed server's tool: HTTP $c $(head -c 300 "$W/pubj")"
+T14=$(ch "SELECT now64(3)")
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":63,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH14[@]}")
+call_body=$(cat "$W/pubj")
+if [[ "$c" == 403 ]]; then :
+elif [[ "$c" == 400 && "$call_body" == *'unknown resource'* && "$call_body" == *'"error"'* ]]; then :
+else fail "14 the call to the removed server's tool was not refused as the unknown-name answer or 403: HTTP $c $(head -c 300 "$W/pub")"; fi
+Q14="SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T14', 3) AND LogAttributes['ambit.key_id'] = '$KID14' AND LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.refusal'] != ''"
+wait_for 90 '[[ $(ch "$Q14") -ge 1 ]]' || fail "14 no public refusal record of the call after the server was taken off the front door"
+pass "14 a server taken off the front door: the open public session ended (404 session not found) when the public backend targets changed; a new public session does not list the server, and its call is refused as the unknown-name answer or 403 and recorded"
 
 done_step fd

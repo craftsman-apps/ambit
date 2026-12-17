@@ -75,6 +75,7 @@ for _ in $(seq 1 60); do
 done
 
 # 1 · U1: user09 has no grant -> the server's tools are withheld, and her connections page offers the link
+at_case AT-SIGNIN-06
 sign_in keycloak user09 user09-test-pass
 [[ $(state_of) == not-connected ]] || fail "1 user09 state: $(cat "$W/api")"
 link=$(field '[c["connectURL"] for c in d if c["name"]=="saas"][0]')
@@ -90,6 +91,7 @@ for _ in $(seq 1 20); do got=$(call_whoami "$(token user01)"); [[ "$got" != "not
 pass "2 user01 connected; her call reached the server as: $got"
 
 # 3 · user09 connects too; each call carries its own user's token, never the other's
+at_case AT-SIGNIN-06
 sign_in keycloak user09 user09-test-pass
 connect_saas user09 user09-saas-pass
 m=$(call_whoami "$(token user09)"); a=$(call_whoami "$(token user01)")

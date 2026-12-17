@@ -39,6 +39,7 @@ tools "$(token user01)"
 pass "3 user01 (eng) tools/list: $TOOLS"
 
 # 4 · allowed call works; tools outside her rule are refused, on the same server and on another
+at_case AT-SCOPE-01
 r=$(call time_get_current_time '{"timezone":"Asia/Seoul"}')
 [[ "$r" == ok*Asia/Seoul* ]] || fail "4 allowed call: $r"
 r1=$(call time_convert_time '{"source_timezone":"UTC","time":"12:00","target_timezone":"Asia/Seoul"}')
@@ -56,6 +57,7 @@ r=$(call everything_echo '{"message":"hello from user09"}')
 pass "5 user09 (ml-research) sees $n tools and calls everything_echo"
 
 # 6 · deny by default: with no rule for her group, user09 sees nothing
+at_case AT-SCOPE-01
 kubectl -n "$NS" delete "accessrules.$G" ml-research-tools >/dev/null
 wait_for "6 policy still names ml-research after the rule was deleted" '[[ $(policy_expr) != *ml-research* ]]'
 wait_for "6 user09 still sees tools: $TOOLS" 'try_tools "$(token user09)"; [[ -z "$TOOLS" ]]'

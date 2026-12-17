@@ -109,6 +109,7 @@ ids=" $(uv run --no-project python -c 'import json,sys;print(" ".join(m["id"] fo
 pass "1d GET /v1/models with a key lists only the models its owner may use"
 
 # 2 · refused: no credential, wrong key, broken JWT, wrong-scope key, valid JWT + wrong key
+at_case AT-SIGNIN-01
 TOK=$(token user01)
 # First prove a valid JWT works (after a Keycloak restart the gateway holds the old keys until the controller
 # refreshes them, every 5 minutes), so the JWT refusals below cannot pass merely because every JWT is rejected.
@@ -282,6 +283,7 @@ drop_forged_keys
 pass "8c a console test key with one tool: lists and answers only that tool, another tool of the server and a tool of another server are refused (user09's token is not), and the key is refused after its until time"
 
 # 10 · mixed credentials: user09's key in x-api-key plus user01's JWT in Authorization is served as user09
+at_case AT-SCOPE-04
 sign_in keycloak user09 user09-test-pass
 mkkey user09-llm llm; ML=$KEY; ML_ID=$KID
 wait_for 60 '[[ $(code -H "x-api-key: $ML" -H "Authorization: Bearer $(token user01)") == 200 ]]' || fail "10 mixed credentials: $(cat "$W/llm")"

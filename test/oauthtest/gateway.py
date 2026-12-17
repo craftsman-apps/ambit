@@ -19,6 +19,9 @@ KEY = os.environ["KEY"]
 TOOL = os.environ["ONE_TOOL"]
 MCP_URL = f"https://{MCP}/mcp"
 PRM = f"https://{MCP}/.well-known/oauth-protected-resource/mcp"
+C_SCOPE5 = ["AT-SCOPE-05"]
+C_SIGNIN01 = ["AT-SIGNIN-01"]
+C_SCOPE03 = ["AT-SCOPE-03"]
 
 
 def at(port):
@@ -105,21 +108,21 @@ print(f"   first token accepted everywhere after {first_ok:.0f} s", flush=True)
 # 2 · tools: exactly the consented scope, on every pod, and each call is checked
 for p in PORTS:
     st, names = tools(p, tok1["access_token"])
-    check(f"2 pod {p}: the consented server's tools, and no other server's", st == 200 and TOOL in (names or []) and all(n.startswith("time_") for n in names), (st, names))
+    check(f"2 pod {p}: the consented server's tools, and no other server's", st == 200 and TOOL in (names or []) and all(n.startswith("time_") for n in names), (st, names), cases=C_SCOPE5)
     st, data = call_tool(p, tok1["access_token"], TOOL, {"timezone": "UTC"})
-    check(f"2 pod {p}: a call of the consented tool works", st == 200 and data and "result" in data and not data["result"].get("isError"), (st, data))
+    check(f"2 pod {p}: a call of the consented tool works", st == 200 and data and "result" in data and not data["result"].get("isError"), (st, data), cases=C_SCOPE5)
 cid2, tok2 = connect("alice", (), "Claude")  # a second person-mode agent of the same person, with an empty scope
 claims2 = jwt_claims(tok2["access_token"])
-check("2 two connections of one person are two agents with two grants", claims2["ambit_agent"] != claims1["ambit_agent"] and claims2["ambit_grant"] != claims1["ambit_grant"] and claims2["ambit_scope"] == [], (claims1, claims2))
+check("2 two connections of one person are two agents with two grants", claims2["ambit_agent"] != claims1["ambit_agent"] and claims2["ambit_grant"] != claims1["ambit_grant"] and claims2["ambit_scope"] == [], (claims1, claims2), cases=C_SCOPE5)
 accepted_everywhere(tok2["access_token"], 120)
 for p in PORTS:
     st, names = tools(p, tok2["access_token"])
-    check(f"2 pod {p}: an empty scope lists no tool", st == 200 and names == [], (st, names))
+    check(f"2 pod {p}: an empty scope lists no tool", st == 200 and names == [], (st, names), cases=C_SCOPE5)
     st, data = call_tool(p, tok2["access_token"], TOOL, {"timezone": "UTC"})
     refused = st != 200 or data is None or "error" in data or data.get("result", {}).get("isError")
-    check(f"2 pod {p}: the same tool, called with an empty scope, is refused", refused, (st, data))
+    check(f"2 pod {p}: the same tool, called with an empty scope, is refused", refused, (st, data), cases=C_SCOPE5)
     st, data = call_tool(p, tok1["access_token"], "everything_echo", {"message": "x"})
-    check(f"2 pod {p}: a tool of a server that is not on the front door is not there", st != 200 or data is None or "error" in data or data.get("result", {}).get("isError"), (st, data))
+    check(f"2 pod {p}: a tool of a server that is not on the front door is not there", st != 200 or data is None or "error" in data or data.get("result", {}).get("isError"), (st, data), cases=C_SCOPE5)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3 · tokens that are not Ambit's, or not whole
@@ -138,20 +141,20 @@ bad = {"the scope changed (signature no longer fits)": tamper(good, ambit_scope=
        "not a token": "abc.def.ghi", "empty bearer": ""}
 for name, t in bad.items():
     codes = [mcp_post(pt, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, token=t or None, extra={"Authorization": "Bearer " + t} if t == "" else None)[0] for pt in PORTS]
-    check(f"3 {name}: refused with 401 on every pod", all(c == 401 for c in codes), codes)
+    check(f"3 {name}: refused with 401 on every pod", all(c == 401 for c in codes), codes, cases=C_SIGNIN01)
 # a key that is not valid goes the key way: 403, no challenge; a valid key works on the same route
 st, hd, data, t = mcp_post(PORTS[0], {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, key="ambit_" + "x" * 40)
-check("3 a wrong key is 403, not a token challenge", st == 403 and "www-authenticate" not in hd, (st, hd.get("www-authenticate")))
+check("3 a wrong key is 403, not a token challenge", st == 403 and "www-authenticate" not in hd, (st, hd.get("www-authenticate")), cases=C_SIGNIN01)
 for p in PORTS:
     st, names = tools(p, key=KEY)
-    check(f"3 pod {p}: a valid API key still works on the same route", st == 200 and TOOL in (names or []), (st, names))
+    check(f"3 pod {p}: a valid API key still works on the same route", st == 200 and TOOL in (names or []), (st, names), cases=C_SIGNIN01)
 st, hd, data, t = mcp_post(PORTS[0], {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, token=good, key="ambit_" + "x" * 40)
-check("3 a token and a wrong key together: the key rule decides (403)", st == 403, st)
+check("3 a token and a wrong key together: the key rule decides (403)", st == 403, st, cases=C_SIGNIN01)
 
 # the audience is exactly this MCP URL: a token with a VALID signature (made with Hydra's own key by the test) that lists the MCP URL and another audience is
 # refused by the rule (403), while the same claims with the MCP URL alone are accepted (200): so the refusal is the audience rule and not the signature
 MINT, JWK = os.environ.get("MINT"), os.environ.get("SIGNING_JWK")
-check("3 audience: the signer (MINT) and the signing key (SIGNING_JWK) are given: the audience checks are not skipped", bool(MINT and JWK))
+check("3 audience: the signer (MINT) and the signing key (SIGNING_JWK) are given: the audience checks are not skipped", bool(MINT and JWK), cases=C_SIGNIN01)
 if MINT and JWK:
     def mint(**over):
         h, pl, sg = good.split(".")
@@ -163,13 +166,13 @@ if MINT and JWK:
         return r.stdout.strip()
     def listed(tok): return all((lambda r: r[0] == 200 and TOOL in (r[1] or []))(tools(p, tok)) for p in PORTS)
     ctl_ok = mint(aud=[MCP_URL])
-    check("3 audience: a token made by the test with Hydra's key and the MCP URL alone, as a list of one, is accepted on every pod and lists the consented tool (the test's own tokens work)", listed(ctl_ok))
+    check("3 audience: a token made by the test with Hydra's key and the MCP URL alone, as a list of one, is accepted on every pod and lists the consented tool (the test's own tokens work)", listed(ctl_ok), cases=C_SIGNIN01)
     two = mint(aud=[MCP_URL, "https://other.example.com/mcp"])
-    check("3 audience: the same token that lists another audience as well is refused (403) on every pod", all(tools(p, two)[0] == 403 for p in PORTS), [tools(p, two)[0] for p in PORTS])
+    check("3 audience: the same token that lists another audience as well is refused (403) on every pod", all(tools(p, two)[0] == 403 for p in PORTS), [tools(p, two)[0] for p in PORTS], cases=C_SIGNIN01)
     bare = mint(aud=MCP_URL)
-    check("3 audience: the MCP URL as a single string is accepted (RFC 7519 allows it) and lists the consented tool", listed(bare))
+    check("3 audience: the MCP URL as a single string is accepted (RFC 7519 allows it) and lists the consented tool", listed(bare), cases=C_SIGNIN01)
     other = mint(aud=["https://other.example.com/mcp"])
-    check("3 audience: another audience alone is refused (401) on every pod", all(tools(p, other)[0] == 401 for p in PORTS), [tools(p, other)[0] for p in PORTS])
+    check("3 audience: another audience alone is refused (401) on every pod", all(tools(p, other)[0] == 401 for p in PORTS), [tools(p, other)[0] for p in PORTS], cases=C_SIGNIN01)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4 · offboarding: the gateway refuses the person's token at once, on every pod
@@ -186,10 +189,10 @@ def refused_everywhere(token, secs):
 kube("create", "configmap", "ambit-offboarded", "--from-literal=emails=[\"alice@acme.test\"]")
 t_off = time.time()
 seen = refused_everywhere(good, 60)
-check("4 offboarding: the person's token is refused on every pod", len(seen) == len(PORTS), seen)
+check("4 offboarding: the person's token is refused on every pod", len(seen) == len(PORTS), seen, cases=C_SCOPE03)
 print(f"   offboarding refused the token on every pod after {max(seen.values()) if seen else float('nan'):.1f} s", flush=True)
 kube("delete", "configmap", "ambit-offboarded", "--ignore-not-found")
-check("4 reactivated: the same token works again", wait(lambda: all(tools(p, good)[0] == 200 for p in PORTS), 60, 1))
+check("4 reactivated: the same token works again", wait(lambda: all(tools(p, good)[0] == 200 for p in PORTS), 60, 1), cases=C_SCOPE03)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 5 · the emergency block: every token of the sign-in host at once, keys untouched, also when Hydra is down
@@ -256,18 +259,18 @@ if STOPCTL:
     cidA, tokA = connect_wait("alice", ("time",), "StopMe")
     cidB, tokB = connect_wait("alice", ("time",), "KeepMe")
     agentA = jwt_claims(tokA["access_token"])["ambit_agent"]
-    check("7 two connections, two agents", agentA != jwt_claims(tokB["access_token"])["ambit_agent"])
-    check("7 both tokens work on every pod before the stop", accepted_everywhere(tokA["access_token"], 120) and accepted_everywhere(tokB["access_token"], 120))
+    check("7 two connections, two agents", agentA != jwt_claims(tokB["access_token"])["ambit_agent"], cases=C_SCOPE03)
+    check("7 both tokens work on every pod before the stop", accepted_everywhere(tokA["access_token"], 120) and accepted_everywhere(tokB["access_token"], 120), cases=C_SCOPE03)
     t_stop = time.time()
     code = ctl("stop", agentA)
-    check("7 the console accepts the stop request (202)", code == "202", code)
+    check("7 the console accepts the stop request (202)", code == "202", code, cases=C_SCOPE03)
     seen = {}
     while time.time() - t_stop < 120 and len(seen) < len(PORTS):
         for p in PORTS:
             if p not in seen and tools(p, tokA["access_token"])[0] in (401, 403):
                 seen[p] = time.time() - t_stop
         time.sleep(0.1)
-    check("7 stop: the stopped agent's token is refused on every pod", len(seen) == len(PORTS), seen)
+    check("7 stop: the stopped agent's token is refused on every pod", len(seen) == len(PORTS), seen, cases=C_SCOPE03)
     t_gw = max(seen.values()) if seen else float("nan")
     t_r = time.time()
     refused = False
@@ -278,10 +281,10 @@ if STOPCTL:
             break
         time.sleep(0.5)
     t_ref = time.time() - t_stop
-    check("7 stop: the refresh of the stopped agent's grant is refused", refused)
-    check("7 stop: the person's other connection still works on every pod", all(tools(p, tokB["access_token"])[0] == 200 for p in PORTS))
+    check("7 stop: the refresh of the stopped agent's grant is refused", refused, cases=C_SCOPE03)
+    check("7 stop: the person's other connection still works on every pod", all(tools(p, tokB["access_token"])[0] == 200 for p in PORTS), cases=C_SCOPE03)
     st, j = token(cidB, grant_type="refresh_token", refresh_token=tokB["refresh_token"])
-    check("7 stop: the other connection can refresh", st == 200 and j.get("access_token"), (st, j))
+    check("7 stop: the other connection can refresh", st == 200 and j.get("access_token"), (st, j), cases=C_SCOPE03)
     state, t_state = "", None
     while time.time() - t_stop < 240:
         state = ctl("state", agentA)
@@ -289,14 +292,14 @@ if STOPCTL:
             t_state = time.time() - t_stop
             break
         time.sleep(1)
-    check("7 stop: the console reports the agent stopped (every Gateway acknowledged)", state == "stopped", state)
+    check("7 stop: the console reports the agent stopped (every Gateway acknowledged)", state == "stopped", state, cases=C_SCOPE03)
     print(f"   stop measured: token refused on every pod {t_gw:.1f} s, refresh refused {t_ref:.1f} s, console says stopped {t_state if t_state is None else round(t_state, 1)} s (counted from the stop request)", flush=True)
     code = ctl("start", agentA)
-    check("7 start: refused for now (409), the retention is not over", code == "409", code)
+    check("7 start: refused for now (409), the retention is not over", code == "409", code, cases=C_SCOPE03)
     kube("rollout", "restart", "deploy/ambit-controller")
     kube("rollout", "status", "deploy/ambit-controller", "--timeout=300s")
-    check("7 after a restart of the controller the stopped agent's token is still refused on every pod", all(tools(p, tokA["access_token"])[0] in (401, 403) for p in PORTS))
-    check("7 ... and the other connection still works", all(tools(p, tokB["access_token"])[0] == 200 for p in PORTS))
+    check("7 after a restart of the controller the stopped agent's token is still refused on every pod", all(tools(p, tokA["access_token"])[0] in (401, 403) for p in PORTS), cases=C_SCOPE03)
+    check("7 ... and the other connection still works", all(tools(p, tokB["access_token"])[0] == 200 for p in PORTS), cases=C_SCOPE03)
 
 print()
 e2efail.report(fails)

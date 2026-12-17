@@ -29,6 +29,7 @@ done
 pass "1 Server time lists its tools in status: $n"
 
 # 2 · user01 (viewer) asks for a server; nothing runs yet
+at_case AT-SCOPE-07
 sign_in keycloak user01 user01-test-pass
 code=$(api POST /api/server-requests "{\"serverName\":\"time-b\",\"displayName\":\"Time, second copy\",\"image\":\"$IMAGE\",\"reason\":\"step 4b test\"}")
 [[ "$code" == 201 ]] || fail "2 request: $code $(cat "$W/api")"
@@ -42,6 +43,7 @@ code=$(api POST /api/server-requests "{\"serverName\":\"time-c\",\"image\":\"ghc
 pass "2 user01 requested time-b ($REQ); no Server yet; she cannot approve; a tag-only image is refused"
 
 # 3 · separation of duties: an approver cannot approve their own request
+at_case AT-SCOPE-07
 sign_in keycloak user11 user11-test-pass
 code=$(api POST /api/server-requests "{\"serverName\":\"time-c\",\"image\":\"$IMAGE\"}")
 [[ "$code" == 201 ]] || fail "3 user11 request: $code"
@@ -64,6 +66,7 @@ code=$(api POST "/api/server-requests/$REQ/deny" '{}')
 pass "4 user11 approved; time-b created with requested-by user01, approved-by user11, exact digest; Running with tools: $n"
 
 # 5 · approval alone grants nothing: user01 cannot see time-b's tools yet
+at_case AT-SCOPE-07
 tools "$(token user01)"
 [[ "$TOOLS" != *time-b_* ]] || fail "5 user01 sees time-b tools before any rule: $TOOLS"
 pass "5 approved server is still closed until a rule names it (user01: $TOOLS)"

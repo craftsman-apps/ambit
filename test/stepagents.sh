@@ -44,6 +44,7 @@ sign_in keycloak user09 user09-test-pass || fail "0 user09 sign-in"
 SUFFIX=$(date +%s | tail -c 7)
 
 # 1 · a person makes an agent for themselves (scope: one tool), gets a key, and the gateway shows and allows only that tool
+at_case AT-SCOPE-02
 c=$(ag POST /api/agents "{\"displayName\":\"Grok Bot $SUFFIX\",\"platform\":\"grok\",\"scope\":[\"time/get_current_time\"]}")
 [[ "$c" == 201 ]] || fail "1 create agent: HTTP $c $(cat "$W/api")"
 A1=$(field 'd["name"]'); AGENTS+=("$A1")
@@ -58,6 +59,7 @@ tools "$(token user09)"; [[ "$TOOLS" == *everything_echo* && "$TOOLS" == *time_c
 pass "1 agent $A1: tools/list = time_get_current_time, the call works, convert_time and everything_echo are refused; user09's own token still sees $TOOLS"
 
 # 2 · a scope change reaches the key (the gateway reads the key's metadata): a whole server, then nothing
+at_case AT-SCOPE-02
 [[ $(ag PATCH "/api/agents/$A1" "{\"scope\":[\"time\"],\"version\":\"$(object_version "/api/agents/$A1")\"}") == 200 ]] || fail "2 patch scope: $(cat "$W/api")"
 wait_for 60 'try_tools "$K1"; [[ "$TOOLS" == "time_convert_time time_get_current_time" ]]' || fail "2 whole server time: the agent sees $TOOLS"
 [[ $(ag PATCH "/api/agents/$A1" "{\"scope\":[],\"version\":\"$(object_version "/api/agents/$A1")\"}") == 200 ]] || fail "2 patch empty scope: $(cat "$W/api")"
@@ -73,6 +75,7 @@ wait_for 60 'try_tools "$OWN"; [[ "$TOOLS" == *everything_echo* && "$TOOLS" == *
 pass "3 user09's ordinary MCP key still sees every tool of the owner's rules"
 
 # 4 · source ranges: a key from other addresses is refused (403), one that allows any address works; bad ranges are 400
+at_case AT-SCOPE-02
 c=$(ag POST /api/agents "{\"displayName\":\"Ranges $SUFFIX\",\"platform\":\"cloudflare\",\"scope\":[\"time\"]}"); [[ "$c" == 201 ]] || fail "4 create agent: HTTP $c $(cat "$W/api")"
 A2=$(field 'd["name"]'); AGENTS+=("$A2")
 agent_key "$A2" elsewhere '["192.0.2.0/24","2001:db8::/32"]'; K4=$KEY; KEYIDS+=("$KID")
@@ -192,6 +195,7 @@ PY
 await_state() { wait_for "$3" '[[ $(agent_state '"$1"') == '"$2"' ]]'; }
 
 # 10 · the stop list alone refuses a key that is still valid: the gateway's policy is the authoritative check
+at_case AT-SCOPE-03
 sign_in keycloak user09 user09-test-pass; new_agent_key 10
 [[ $(admin_hook "/api/test/agents/$AGENT/list-only" '{"on":true}') == 204 ]] || fail "10 list-only hook: $(cat "$W/api")"
 wait_for 60 '[[ $(init_code "$K") == 403 ]]' || fail "10 a key of a listed agent was not refused by the stop policy: $(cat "$W/init")"
@@ -214,6 +218,7 @@ wait_for 90 '! kubectl -n "$NS" get agentgatewaypolicy ambit-agent-stops-1 >/dev
 pass "11 152 entries: two stop policies, both accepted, the listed agent is refused; back to one policy when the list is short"
 
 # 12 · measured: stop request to first refusal, 20 runs with keys on the private Gateway
+at_case AT-SCOPE-03
 RUNS=${STOP_RUNS:-20}; : > "$W/runs"
 for i in $(seq 1 "$RUNS"); do
   [[ $(admin_hook /api/test/keys/reset-limits '{}') == 204 ]] || fail "12.$i reset-limits"   # 10 keys per person and hour

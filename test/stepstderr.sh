@@ -6,6 +6,7 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
+at_case AT-GHSA-gjh7-vwc6-fh2q-2
 G=ambitproject.dev
 PF="" SREAD=""
 cleanup() {

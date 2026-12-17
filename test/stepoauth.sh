@@ -173,6 +173,7 @@ done
 pass "1 pod 1 started after pod 0 was Ready; both key sets hold one key; Hydra created none itself"
 
 # --- 2 · the public routes: exact paths and methods, nothing else of Hydra
+at_case AT-GHSA-8fhp-v8p4-x7gr
 PODS=($(pubpods)); [[ ${#PODS[@]} -eq 2 ]] || fail "2 want 2 public gateway pods, have: ${PODS[*]}"
 PA=$(forward "${PODS[0]}"); PB=$(forward "${PODS[1]}")
 wait_for 180 '[[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]]' || fail "2 the JWKS is not served on the sign-in host: HTTP $(auth "$PA" GET /.well-known/jwks.json) $(head -c 200 "$W/au")"
@@ -236,6 +237,7 @@ c=$(auth "$PA" GET /.well-known/jwks.json -H 'Host: console.localtest.me'); [[ "
 pass "2 on the sign-in host: JWKS (GET) reaches Hydra, token and revoke (POST) reach it through hydra-public, which refuses client assertions, assertion grants, a key in the revoked token's header, other form types and a body of 40 KB, and logs each refusal; 70 other paths, methods and path variants and other host names are 404"
 
 # the admission policy: a change of the Hydra route that opens more than the chart wrote is refused (server-side dry run)
+at_case AT-GHSA-8fhp-v8p4-x7gr
 for patch in '[{"op":"add","path":"/spec/rules/0/filters/-","value":{"type":"URLRewrite","urlRewrite":{"path":{"type":"ReplaceFullPath","replaceFullPath":"/admin/keys/hydra.jwt.access-token"}}}}]' \
   '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/port","value":4445}]' \
   '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/name","value":"ambit-hydra-admin"}]' \
@@ -260,6 +262,7 @@ kubectl -n "$NS" patch httproute ambit-auth-hydra --type json -p '[{"op":"replac
 pass "2 the route policy refuses a rewrite, a mirror, another header edit, another backend or port, an extra or a missing path, a wildcard host and another listener"
 
 # --- 3 · who may reach Hydra (NetworkPolicy), and what the admin port asks for (a token of ambit-auth or the console)
+at_case AT-GHSA-p978-pfc5-vvv2
 probe() { # probe NAME [label=value ...]: a pod that can run Python, with the given labels (PROBE_ARGS: more kubectl run arguments)
   local n=$1; shift
   kubectl -n "${PROBE_NS:-$NS}" delete pod "$n" --ignore-not-found --wait=true >/dev/null 2>&1 || true

@@ -306,8 +306,9 @@ passes. The server's proxy pod loses the label that admits the public gateway.
 ### How the separation works
 
 The controller writes **a second backend**, `ambit-mcp-public`, that contains only the servers on the front door, and its own
-access policy `ambit-mcp-public-access`. The public route names that backend. The private route names `ambit-mcp`
-(every server). No header says which door a request came through, so no header can be forged.
+access policy `ambit-mcp-public-access` and mandatory-check policy `ambit-mcp-public-refuse`. The public route names that
+backend. The private route names `ambit-mcp` (every server). No header says which door a request came through, so no header
+can be forged.
 
 | What | On the public route |
 |---|---|
@@ -357,7 +358,7 @@ What this feature adds, all of it experimental in 0.8.x:
   `FrontDoorNotAcknowledged` and `FrontDoorConnection`.
 - The objects `Gateway ambit-public`, `HTTPRoute ambit-mcp-public`, `AgentgatewayParameters ambit-public`,
   `ConfigMap ambit-ratelimit-front-door`, `ValidatingAdmissionPolicy ambit-public-routes`, the generated
-  `AgentgatewayBackend ambit-mcp-public` with its policy `ambit-mcp-public-access`, the network policy
+  `AgentgatewayBackend ambit-mcp-public` with its policies `ambit-mcp-public-access` and `ambit-mcp-public-refuse`, the network policy
   `ambit-mcp-servers-front-door` and the pod label `ambitproject.dev/front-door`, and the policies `ambit-mcp-public-auth`,
   `ambit-public-limits` and `ambit-public-access-log` (written by the controller).
 - The public route: exact path `/mcp` on `frontDoor.host`, with a key in `x-api-key` or `Authorization: Bearer ambit_...`.

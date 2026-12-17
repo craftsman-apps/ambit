@@ -34,7 +34,12 @@ type AgentInput struct {
 	Connections []string `json:"connections"`
 	GrantID     string   `json:"grantID"`
 	Groups      []string `json:"groups"` // the groups of the person's sign-in: the console checks the scope against what these allow
+	Person      string   `json:"person"` // the person ID of the sign-in (ambit_person of the login context): the console refuses one that is not current
 }
+
+// AddressReusedText is what the person and the platform are told when the address belonged to another account (the same
+// words as the console's sign-in).
+const AddressReusedText = "Sign-in refused: this email address belonged to another account before. An admin of Ambit must confirm that it now belongs to you."
 
 // Backend is the console's internal API (docs/oauth.md, "Internal API"): agent records are written by the console only.
 type Backend interface {
@@ -42,8 +47,12 @@ type Backend interface {
 	Servers(ctx context.Context, email string, groups []string) ([]ServerChoice, error)
 	CreateAgent(ctx context.Context, in AgentInput) (name string, err error)
 	// Active: the agent exists, is not stopped or being deleted, this grant is one of its grants, and the scope of the token is still within
-	// the agent's scope. A refresh is allowed only then.
-	Active(ctx context.Context, agent, grant string, scope []string) (bool, error)
+	// the agent's scope. A refresh is allowed only then. person is the token's ambit_person ("" for a grant made before it existed): the
+	// console answers false for a person that is not the address's current person, and for a held address.
+	Active(ctx context.Context, agent, grant string, scope []string, person string) (bool, error)
+	// Person binds the address to the identity provider account of this sign-in (the console's BindPerson) and returns the person ID.
+	// ErrRefused: the address belonged to another account, or is held; any other error: the console cannot say (fail closed).
+	Person(ctx context.Context, email, issuer, sub string) (string, error)
 }
 
 // ErrRefused: the console refused (for example the person has too many agents). The text is for the log; the person and
@@ -145,24 +154,40 @@ func (c *ConsoleBackend) CreateAgent(ctx context.Context, in AgentInput) (string
 	return o.Name, err
 }
 
-func (c *ConsoleBackend) Active(ctx context.Context, agent, grant string, scope []string) (bool, error) {
+func (c *ConsoleBackend) Person(ctx context.Context, email, issuer, sub string) (string, error) {
+	var o struct {
+		Person string `json:"person"`
+	}
+	if err := c.call(ctx, "POST", "/internal/oauth/v1/person", map[string]any{"email": email, "issuer": issuer, "sub": sub}, &o); err != nil {
+		return "", err
+	}
+	if o.Person == "" {
+		return "", errors.New("console: no person in the answer")
+	}
+	return o.Person, nil
+}
+
+func (c *ConsoleBackend) Active(ctx context.Context, agent, grant string, scope []string, person string) (bool, error) {
 	var o struct {
 		Active bool `json:"active"`
 	}
-	err := c.call(ctx, "POST", "/internal/oauth/v1/active", map[string]any{"agent": agent, "grant": grant, "scope": scope}, &o)
+	err := c.call(ctx, "POST", "/internal/oauth/v1/active", map[string]any{"agent": agent, "grant": grant, "scope": scope, "person": person}, &o)
 	return o.Active, err
 }
 
 // Deny is what the token hook asks: is this person offboarded, is this agent or grant stopped. Stale data is an error,
 // and the hook then refuses (fail closed): refresh waits, access tokens in use are not affected.
 type Deny interface {
+	// Offboarded is true for an address on either list: offboarded, or held until an admin decides (ambit-offboarded, key held).
 	Offboarded(email string) (bool, error)
+	// Held says which list it is: true for an address that is held and not offboarded (the reason of the refusal is address-held).
+	Held(email string) (bool, error)
 	Stopped(agent, grant string) (bool, error)
 	// RotatedAt is the time of the last emergency rotation of the signing keys (zero: none). A refresh of a grant made before it is refused.
 	RotatedAt() (time.Time, error)
 }
 
-// ConfigDeny reads the offboarding list (ConfigMap ambit-offboarded, key emails: a JSON list) and the stop list
+// ConfigDeny reads the offboarding list (ConfigMap ambit-offboarded, keys emails and held: JSON lists) and the stop list
 // (ConfigMap ambit-agent-stops, key list.json) through get, and keeps the last good answer for at most maxAge.
 type ConfigDeny struct {
 	Get    func(ctx context.Context, name string) (data map[string]string, err error)
@@ -171,6 +196,7 @@ type ConfigDeny struct {
 
 	mu      sync.RWMutex
 	off     map[string]bool
+	held    map[string]bool
 	stopped map[string]bool
 	rotated time.Time
 	at      time.Time
@@ -205,6 +231,16 @@ func (d *ConfigDeny) Refresh(ctx context.Context) error {
 			off[asciiEmail(e)] = true
 		}
 	}
+	held := map[string]bool{}
+	if s := od["held"]; s != "" {
+		var l []string
+		if err := json.Unmarshal([]byte(s), &l); err != nil || l == nil {
+			return errors.New("the list of held addresses is unreadable") // fail closed: the last good lists go stale
+		}
+		for _, e := range l {
+			held[asciiEmail(e)] = true
+		}
+	}
 	st := map[string]bool{}
 	sd, err := d.Get(ctx, StopsConfigMap)
 	if err != nil {
@@ -236,7 +272,7 @@ func (d *ConfigDeny) Refresh(ctx context.Context) error {
 		}
 	}
 	d.mu.Lock()
-	d.off, d.stopped, d.rotated, d.at = off, st, rotated, d.now()
+	d.off, d.held, d.stopped, d.rotated, d.at = off, held, st, rotated, d.now()
 	d.mu.Unlock()
 	return nil
 }
@@ -257,7 +293,18 @@ func (d *ConfigDeny) Offboarded(email string) (bool, error) {
 	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.off[asciiEmail(email)], nil
+	e := asciiEmail(email)
+	return d.off[e] || d.held[e], nil
+}
+
+func (d *ConfigDeny) Held(email string) (bool, error) {
+	if err := d.Fresh(); err != nil {
+		return false, err
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	e := asciiEmail(email)
+	return d.held[e] && !d.off[e], nil
 }
 
 func (d *ConfigDeny) Stopped(agent, grant string) (bool, error) {

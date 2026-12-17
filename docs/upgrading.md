@@ -117,6 +117,46 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release that binds each email address to one account (0.9.0)
+
+No Helm value to set. The console learns the issuer of each OIDC connector from `sso.connectors` (the environment variable `AMBIT_DEX_CONNECTOR_ISSUERS` is rendered by the chart) and starts as before.
+
+- **The first sign-in after the upgrade binds the address.** Each address gets a person ID at its first sign-in (console, `ambit key create` or a platform at the sign-in host), with the account that signs in. The keys that exist
+  are marked as that person's. An address that has not signed in again has no person ID, and its keys work as before. Sessions and tokens made before the upgrade have no person ID: they keep working
+  until they end, and the person signs in again to make a key once the address is bound.
+- **Change of a registration or a connector ID.** The account of a console sign-in is the OIDC `issuer` and the account ID that Dex's connector gives. If you change the app registration at your identity provider
+  in a way that changes account IDs, or change the `id` of a connector that is not in the map above, **every address that signs in afterwards is held** (see [One address, one account](oauth.md#one-address-one-account)). Before you do that, plan to decide all held addresses at once:
+  `POST /api/people/{email}/resolve` with `"decision": "same-person-all-of-source"` and `"confirm"` set to the source. A connector whose account ID is the email address (see the list in [One address, one account](oauth.md#one-address-one-account)) never holds an address.
+- **Held addresses are refused.** An address that is held is refused by the Gateways (reason `address-held`), the sign-in and the token hook until an admin decides. The key `held` of the ConfigMap `ambit-offboarded` lists the addresses; the console writes it.
+- **Accounts that differ by application.** Some identity providers give a different account ID (`sub`) to each application registration (Microsoft Entra ID does this when the registrations differ). If Dex and `ambit-auth` use two registrations of one provider, the same person has two account IDs and the second sign-in holds the address. Register Dex and `ambit-auth` as **one** application, or use an account ID that is the same in both (a persistent one that you choose), before the upgrade.
+- **Rollback.** `helm rollback` to 0.8.x works. The 0.8.x gateway policy does not refuse a held address, so **decide the held addresses first**. The older console ignores the new fields of the owner records and keys, and a write by it can drop them. After a new upgrade, the first sign-in of each address binds it again, and the keys that carry the person of a lost binding are marked as the new binding's person. OAuth tokens that were made with the first binding carry its person ID; they stop working at their next refresh and the person connects the platform again.
+- **Deciding without app connections.** With the app connections feature off (no `AMBIT_GRANTS_NAMESPACE`), the decision "a new person" cannot revoke app grants that an earlier run of the feature left in its namespace. Turn the feature on before you decide such an address.
+
+## To the release where MCP tasks are not supported yet (0.9.0)
+
+No Helm value changes. MCP tasks are not supported yet. The gateway removes the `task` parameter from a `tools/call` and
+runs the call normally (it is masked and answers synchronously; no task is created). The task methods `tasks/get`,
+`tasks/result`, `tasks/cancel`, `tasks/list` and `tasks/update` are refused in every access mode.
+
+## To the release with one answer for MCP names that cannot be used (0.9.0)
+
+No Helm value changes. An MCP call to a server name that does not exist (`tools/call`, `prompts/get`,
+`resources/read`, `resources/subscribe` and `resources/unsubscribe` where that protocol version has them, `tasks/get`,
+`tasks/update`, `tasks/cancel`, `completion/complete`, `skills/get`, `resources/directory/read` and
+`subscriptions/listen`), and a `tools/call` to a tool name that does not exist on a server whose tool definitions are
+pinned (the guard is on and at least one tool definition was approved or listed), get the same answer as a call to a
+tool the person may not use: HTTP 400 with the JSON-RPC error `-32602` "unknown resource" and the request id.
+
+When a tool's pin check fails (its definition changed since it was approved, it is listed but not approved, it was
+approved in the past and is no longer listed, or the server has no tool definitions read), a caller whom no AccessRule
+grants the tool to gets the same answer instead of the guard's refusal text: the guard defers the pin failure to the
+gateway's access check (issue #1088). A caller with a rule for the tool or the whole server keeps the guard's refusal
+text ("changed since it was approved" or "no approved tool definitions"). A per-person server without pins, or a server
+with no tool definitions read for a caller whose rule grants it, keeps the gateway's or server's own answer for an
+unknown tool; with the guard off, the gateway's access check decides. A client or script that checked for other answers
+to these calls should check for `-32602` instead. Audit shows unknown names as refused with the new reason `unknown-name`,
+and a deferred pin failure as `no-rule`.
+
 ## To the release where Sessions keeps the token subject and issuer (0.9.0)
 
 Only with `evidence.enabled` on (it is on by default since 0.9.0). Nothing to do, and no Helm value changes. **The Sessions table `ambit_steps_v1` gets two new columns, `subject` and `issuer` (`String`), and a small person-row fill runs at each start.**

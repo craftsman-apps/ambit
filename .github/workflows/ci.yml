@@ -136,6 +136,12 @@ jobs:
         run: test/lib-toolhive_test.sh
       - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
         run: test/lib-key_test.sh
+      - name: The attack case IDs print on PASS and FAIL lines, write one JSONL record per ID, and the registry is valid
+        run: |
+          test/lib-attack_test.sh
+          python3 test/attack/results_test.py
+          python3 test/attack/registry_test.py
+          python3 test/attack/registry_validator_test.py
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests
         run: |
           python3 test/ap9_report_test.py

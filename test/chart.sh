@@ -89,6 +89,18 @@ check 'p=one("AgentgatewayPolicy","ambit-console-client-address")["spec"]
 assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console"}], p
 t=p["traffic"]["transformation"]["request"]
 assert t=={"set":[{"name":"x-ambit-client-address","value":"string(source.address)"}]}, t' "the console route: the Gateway writes the caller address, replacing any value the caller sent"
+check 'p=one("AgentgatewayPolicy","ambit-mcp-unknown-names")["spec"]
+assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-mcp"}], p
+c=p["traffic"]["transformation"]["conditional"]
+assert len(c)==1, c
+hit="has(metadata.ambit_unknown_id) && proxy.error != null && (proxy.error.message == \"mcp: failed to send message: invalid request: invalid resource name\" || proxy.error.message.startsWith(\"mcp: failed to send message: invalid request: unknown service \") || proxy.error.message == \"mcp: invalid request parameters: invalid resource name\" || proxy.error.message.startsWith(\"mcp: invalid request parameters: unknown service \"))"
+assert c[0]["condition"]=="mcp.methodName in [\"tools/call\", \"prompts/get\", \"resources/read\", \"resources/subscribe\", \"resources/unsubscribe\", \"tasks/get\", \"tasks/update\", \"tasks/cancel\", \"completion/complete\", \"skills/get\", \"resources/directory/read\", \"subscriptions/listen\"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource) && !has(mcp.task)", c
+assert c[0]["policy"]["request"]["metadata"]=={"ambit_unknown_id":"json(request.body).id"}, c
+r=c[0]["policy"]["response"]
+assert r["set"]==[{"name":":status","value":hit+" ? uint(400) : null"}], r
+assert r["body"]==hit+" ? {\"jsonrpc\": \"2.0\", \"id\": (type(metadata.ambit_unknown_id) == double ? int(metadata.ambit_unknown_id) : metadata.ambit_unknown_id), \"error\": {\"code\": -32602, \"message\": \"unknown resource\"}} : null", r' "MCP unknown names: the response policy rewrites an unresolved name to HTTP 400 -32602 unknown resource with the request id, for every name-resolving method"
+mcp_off=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set mcp.enabled=false)
+! grep -q 'name: ambit-mcp-unknown-names' <<<"$mcp_off" || { echo "FAIL chart: mcp.enabled=false renders ambit-mcp-unknown-names"; exit 1; }
 check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]
@@ -902,9 +914,11 @@ s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])[
 assert {"name":"ambit.ingress","expression":"\"private\""} in s, s
 # Nothing rendered by the chart is a load balancer except through the gateways Parameters; no Service names the public gateway.
 assert all(x["spec"].get("type","ClusterIP")=="ClusterIP" for x in docs if x["kind"]=="Service"), [x["metadata"]["name"] for x in docs if x["kind"]=="Service" and x["spec"].get("type","ClusterIP")!="ClusterIP"]
-# The only policies aimed at the public Gateway or its route are the chart'"'"'s four; the controller adds its access-log and offboarding policies.
+# The only policies aimed at the public Gateway or its route are the chart'"'"'s five; the controller adds its access-log and offboarding policies.
 t=sorted(x["metadata"]["name"] for x in docs if x["kind"]=="AgentgatewayPolicy" and any(r["kind"] in ("Gateway","HTTPRoute") and r["name"] in ("ambit-public","ambit-mcp-public") for r in x["spec"].get("targetRefs",[])))
-assert t==["ambit-mcp-public-auth","ambit-public-limits","ambit-public-source-limit","ambit-route-headers"], t' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only four chart policies target it"
+assert t==["ambit-mcp-public-auth","ambit-mcp-unknown-names","ambit-public-limits","ambit-public-source-limit","ambit-route-headers"], t
+u=one("AgentgatewayPolicy","ambit-mcp-unknown-names")["spec"]["targetRefs"]
+assert [r["name"] for r in u]==["ambit-mcp","ambit-mcp-public"], u' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only five chart policies target it, the unknown-name policy on both MCP routes"
 check_fd 'g=one("AgentgatewayPolicy","ambit-mcp-guard")["spec"]["targetRefs"]
 assert [t["name"] for t in g]==["ambit-mcp","ambit-mcp-public"], g
 n=one("NetworkPolicy","ambit-mcp-servers-front-door")["spec"]
@@ -1610,5 +1624,21 @@ grep -q 'kind: AgentgatewayModel' <<<"$models_off" && grep -q 'agentgatewaymodel
 # A policy's cross-namespace backendRef needs a ReferenceGrant, as a route's does (AGW_BACKEND_REF_GRANT_MODE; the default asks for routes only).
 grep -A1 -E 'name: AGW_BACKEND_REF_GRANT_MODE$' <<<"$models_off" | grep -q 'value: "route-and-policy"' || { echo "FAIL chart: the agentgateway controller must run with AGW_BACKEND_REF_GRANT_MODE=route-and-policy"; exit 1; }
 ! grep -rq 'agentgatewayModels' charts/ambit/values.yaml || { echo "FAIL chart: agentgatewayModels is still in values.yaml"; exit 1; }
+# C1: the console learns the upstream issuer of each oidc connector whose Dex user ID is the provider's "sub" (AMBIT_DEX_CONNECTOR_ISSUERS), nothing else.
+issuers() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set-json "sso.connectors=$1" --show-only templates/console/deployment.yaml | sed -n 's/^ *- { name: AMBIT_DEX_CONNECTOR_ISSUERS, value: \(.*\) }$/\1/p'; }
+want_issuers() { # want_issuers <name> <connectors json> <expected env value or empty>
+  local got; got=$(issuers "$2")
+  [ "$got" = "$3" ] || { echo "FAIL chart: AMBIT_DEX_CONNECTOR_ISSUERS for $1: got '$got', want '$3'"; exit 1; }
+}
+want_issuers "oidc without userIDKey" '[{"id":"okta","name":"Okta","type":"oidc","config":{"issuer":"https://acme.okta.test"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+want_issuers "oidc with userIDKey sub" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test","userIDKey":"sub"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+want_issuers "oidc with issuerAlias" '[{"id":"okta","type":"oidc","config":{"issuer":"https://disco.okta.test","issuerAlias":"https://acme.okta.test"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+want_issuers "oidc with userIDKey email" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test","userIDKey":"email"}}]' ''
+want_issuers "oidc with a secret reference as issuer" '[{"id":"okta","type":"oidc","config":{"issuer":"$ISSUER"}}]' ''
+want_issuers "github" '[{"id":"gh","type":"github","config":{"clientID":"x"}}]' ''
+want_issuers "saml" '[{"id":"saml","type":"saml","config":{"ssoURL":"https://x.test"}}]' ''
+want_issuers "ldap" '[{"id":"ldap","type":"ldap","config":{"host":"ldap.test:636"}}]' ''
+want_issuers "a mix" '[{"id":"gh","type":"github","config":{}},{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test"}},{"id":"b","type":"oidc","config":{"issuer":"https://b.test","userIDKey":"email"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+want_issuers "no connectors" '[]' ''
 rm -f "$W2"
 echo "PASS chart"

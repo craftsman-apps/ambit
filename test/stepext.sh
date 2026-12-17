@@ -85,6 +85,12 @@ helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f tes
   --set limits.valkey.external.address=valkey.$EXT.svc:6380 --set limits.valkey.external.passwordSecret=ext-valkey \
   --set limits.valkey.external.caSecret=ext-ca --wait --timeout 5m >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-console deploy/ambit-otel-collector deploy/ambit-ratelimit --timeout=300s >/dev/null
+# The new console pod binds the first sign-in of an address (a write) only when it holds the key Lease, about 15 s after it starts (docs/api-keys.md).
+key_writer_live() {
+  local h; h=$(kubectl -n "$NS" get lease ambit-key-writer -o jsonpath='{.spec.holderIdentity}')
+  [[ -n "$h" && $(kubectl -n "$NS" get pod "$h" -o jsonpath='{.status.phase}{.metadata.deletionTimestamp}') == Running ]]
+}
+wait_for 90 key_writer_live || fail "0 the console did not take the key Lease within 90 s"
 for _ in $(seq 1 60); do
   [[ -z $(kubectl -n "$NS" get pods -o name | grep -E 'ambit-clickhouse|ambit-valkey' || true) ]] && break; sleep 2
 done

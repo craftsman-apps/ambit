@@ -131,15 +131,16 @@ func mcpBackend(name string, servers []v1.Server, access map[string]*serverAcces
 			"tcp": map[string]any{"connectTimeout": "2s"},
 		},
 	})
+	refuse := mcpRefusePolicy(name, servers[0].Namespace)
 	// agentgateway refuses an MCP backend without targets: none while no server runs (the reconciler deletes a
-	// previous one). The policy stays, so the backend never comes back before its authorization.
-	owners := []*unstructured.Unstructured{policy}
+	// previous one). The policies stay, so the backend never comes back before its authorization.
+	owners := []*unstructured.Unstructured{policy, refuse}
 	if len(targets) > 0 {
 		owners = append(owners, backend)
 	}
-	// Not controller refs: garbage-collected only when the last Server is gone. The public backend's policy has none: the
-	// garbage collector could delete it before the backend, and an MCP backend without an authorization rule allows every
-	// call (agentgateway). The reconciler deletes the backend first, then the policy.
+	// Not controller refs: garbage-collected only when the last Server is gone. The public backend's policies have none: the
+	// garbage collector could delete them before the backend, and an MCP backend without an authorization rule allows every
+	// call (agentgateway). The reconciler deletes the backend first, then the policies.
 	for _, o := range owners {
 		if o.GetKind() == "AgentgatewayBackend" || name == MCPBackendName {
 			o.SetOwnerReferences(refs)

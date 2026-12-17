@@ -13,6 +13,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -68,8 +69,10 @@ func init() {
 	}
 }
 
+// alice-new: another account (another Sub) of the same address at the same identity provider, as a person who got the address later.
 var users = map[string]user{
 	"alice":         {Email: "alice@acme.test", Sub: "u-alice", Verified: true, Groups: []string{"eng", "ml-research"}},
+	"alice-new":     {Email: "alice@acme.test", Sub: "u-alice-2", Verified: true, Groups: []string{"eng"}},
 	"bob":           {Email: "bob@acme.test", Sub: "u-bob", Verified: true, Groups: []string{"eng"}},
 	"carol":         {Email: "carol@acme.test", Sub: "u-carol", Verified: false},
 	"svcfake":       {Email: "svcfake@svc.ambit.internal", Sub: "u-svc", Verified: true},
@@ -239,6 +242,21 @@ func console() {
 		}
 		return true
 	}
+	// The person of an address (the real console binds the account of the sign-in to it): this stand-in gives every address one person ID
+	// and never holds an address. The checks of the hold run against the real console (gateway.py).
+	mux.HandleFunc("POST /internal/oauth/v1/person", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w, r) {
+			return
+		}
+		var in struct{ Email, Issuer, Sub string }
+		b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if json.Unmarshal(b, &in) != nil || in.Email == "" || in.Issuer == "" || in.Sub == "" {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		h := sha256.Sum256([]byte(strings.ToLower(in.Email)))
+		_ = json.NewEncoder(w).Encode(map[string]string{"person": "p-" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(h[:15]))})
+	})
 	mux.HandleFunc("POST /internal/oauth/v1/servers", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(w, r) {
 			return

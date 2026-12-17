@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/refusal"
@@ -33,7 +34,8 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 	agent, _ := in.Session.Extra["ambit_agent"].(string)
 	grant, _ := in.Session.Extra["ambit_grant"].(string)
 	email, _ := in.Session.Extra["email"].(string)
-	refused := func(reason string, status int) { // the person, the agent and the grant are in the request
+	person, _ := in.Session.Extra["ambit_person"].(string) // "" for a grant made before the claim existed
+	refused := func(reason string, status int) {           // the person, the agent and the grant are in the request
 		s.refuse(refusal.Event{Area: refusal.OAuthToken, Reason: reason, Actor: email, Agent: agent, Grant: grant, Client: in.Request.ClientID, Status: status})
 		w.WriteHeader(status)
 	}
@@ -62,8 +64,15 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 		res := "stopped"
 		if off {
 			res = "offboarded"
+			if held, err := s.Deny.Held(email); err != nil {
+				mHook.WithLabelValues("unreadable").Inc()
+				refused("unreadable", http.StatusServiceUnavailable)
+				return
+			} else if held {
+				res = "address-held" // waits for an admin's decision (an address that another account arrived with)
+			}
 		}
-		mHook.WithLabelValues(res).Inc()
+		mHook.WithLabelValues(strings.ReplaceAll(res, "-", "_")).Inc()
 		s.log().Info("token hook: refused", "reason", res, "agent", agent, "grant", grant, "client_id", in.Request.ClientID)
 		if res == "stopped" {
 			res = "agent-stopped" // the name the gateway uses for the same cause
@@ -115,7 +124,7 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	active, err := s.Backend.Active(r.Context(), agent, grant, scope)
+	active, err := s.Backend.Active(r.Context(), agent, grant, scope, person)
 	if err != nil {
 		mHook.WithLabelValues("agent_unreadable").Inc()
 		s.log().Error("token hook: the agent could not be checked: the request is refused", "err", err)

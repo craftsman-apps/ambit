@@ -255,7 +255,8 @@ func TestReconcilerAgainstAPIServer(t *testing.T) {
 	eventually(t, "MCPServer", func() error { _, err := get("MCPServer", "time"); return err })
 	setMCPServerReady(t, ns, "time", true)
 	eventually(t, "generated objects", func() error {
-		for _, k := range [][2]string{{"AgentgatewayModel", "gemma"}, {"MCPServer", "time"}, {"AgentgatewayBackend", MCPBackendName}, {"AgentgatewayPolicy", MCPBackendName + "-access"}} {
+		for _, k := range [][2]string{{"AgentgatewayModel", "gemma"}, {"MCPServer", "time"}, {"AgentgatewayBackend", MCPBackendName},
+			{"AgentgatewayPolicy", MCPBackendName + "-access"}, {"AgentgatewayPolicy", refusePolicyName(MCPBackendName)}} {
 			if _, err := get(k[0], k[1]); err != nil {
 				return err
 			}
@@ -268,9 +269,20 @@ func TestReconcilerAgainstAPIServer(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if e, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "backend", "mcp", "authorization", "policy", "matchExpressions"); len(e) != 1 ||
-			e[0] != `((mcp.tool.target == "time" && mcp.tool.name == "get_current_time" && `+identity.PrincipalGroups+`.exists(g, g in ["eng"])) && (`+identity.AgentScope("")+`)) && (`+identity.ConsoleTestMCPScope+`)` {
-			return fmt.Errorf("policy %v", e)
+		base := `(mcp.tool.target == "time" && mcp.tool.name == "get_current_time" && ` + identity.PrincipalGroups + `.exists(g, g in ["eng"])) && (` + identity.AgentScope("") + `)`
+		want := "(" + base + ")" + consoleTestMCPSuffix
+		if e, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "backend", "mcp", "authorization", "policy", "matchExpressions"); len(e) != 1 || e[0] != want {
+			return fmt.Errorf("policy %v, want %q", e, want)
+		}
+		r, err := get("AgentgatewayPolicy", refusePolicyName(MCPBackendName))
+		if err != nil {
+			return err
+		}
+		if action, _, _ := unstructured.NestedString(r.Object, "spec", "backend", "mcp", "authorization", "action"); action != "Require" {
+			return fmt.Errorf("refuse action %q", action)
+		}
+		if e, _, _ := unstructured.NestedStringSlice(r.Object, "spec", "backend", "mcp", "authorization", "policy", "matchExpressions"); len(e) != 2 || e[0] != unknownToolClause || e[1] != taskMethodClause {
+			return fmt.Errorf("refuse policy %v", e)
 		}
 		return nil
 	})
@@ -393,8 +405,8 @@ func TestServerURLChangedAfterBindingIsRemoved(t *testing.T) {
 	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
 		t.Fatal(err)
 	}
-	// The only Server is refused: its connection policy and the shared backend and access policy are gone.
-	for _, o := range [][2]string{{"AgentgatewayPolicy", "ambit-conn-github"}, {"AgentgatewayBackend", MCPBackendName}, {"AgentgatewayPolicy", MCPBackendName + "-access"}} {
+	// The only Server is refused: its connection policy and the shared backend, access policy and refuse policy are gone.
+	for _, o := range [][2]string{{"AgentgatewayPolicy", "ambit-conn-github"}, {"AgentgatewayBackend", MCPBackendName}, {"AgentgatewayPolicy", MCPBackendName + "-access"}, {"AgentgatewayPolicy", refusePolicyName(MCPBackendName)}} {
 		if _, err := genGet(ctx, ns, o[0], o[1]); !apierrors.IsNotFound(err) {
 			t.Fatalf("%s/%s still present: %v", o[0], o[1], err)
 		}
@@ -411,7 +423,8 @@ func TestServerURLChangedAfterBindingIsRemoved(t *testing.T) {
 	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range [][2]string{{"AgentgatewayPolicy", "ambit-conn-github"}, {"AgentgatewayBackend", MCPBackendName}} {
+	for _, o := range [][2]string{{"AgentgatewayPolicy", "ambit-conn-github"}, {"AgentgatewayBackend", MCPBackendName},
+		{"AgentgatewayPolicy", MCPBackendName + "-access"}, {"AgentgatewayPolicy", refusePolicyName(MCPBackendName)}} {
 		if _, err := genGet(ctx, ns, o[0], o[1]); err != nil {
 			t.Fatalf("%s/%s not restored: %v", o[0], o[1], err)
 		}
@@ -964,7 +977,7 @@ func TestPublicBackendFollowsTheFrontDoorMark(t *testing.T) {
 	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range [][2]string{{"AgentgatewayBackend", PublicMCPBackendName}, {"AgentgatewayPolicy", PublicMCPBackendName + "-access"}} {
+	for _, o := range [][2]string{{"AgentgatewayBackend", PublicMCPBackendName}, {"AgentgatewayPolicy", PublicMCPBackendName + "-access"}, {"AgentgatewayPolicy", refusePolicyName(PublicMCPBackendName)}} {
 		if _, err := genGet(ctx, ns, o[0], o[1]); !apierrors.IsNotFound(err) {
 			t.Errorf("%s %s stays after the last server left the front door: %v", o[0], o[1], err)
 		}

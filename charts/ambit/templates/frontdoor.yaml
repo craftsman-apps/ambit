@@ -55,6 +55,8 @@ spec:
       expression: >-
         has(object.spec.parentRefs) && object.spec.parentRefs.exists(p, p.name == "ambit-public")
   validations:
+    # A rollback to the previous release applies its ambit-mcp-public HTTPRoute while this policy is still present: admit
+    # the 0.8.x remove list (no X-Ambit-Person) as well as the list this chart writes.
     - expression: >-
         !variables.onPublic || (object.kind == "HTTPRoute" && object.metadata.name == "ambit-mcp-public" &&
         size(object.spec.parentRefs) == 1 &&
@@ -87,8 +89,11 @@ spec:
         !has(r.timeouts) && !has(r.sessionPersistence) &&
         has(r.filters) && size(r.filters) == 1 && r.filters[0].type == "RequestHeaderModifier" && has(r.filters[0].requestHeaderModifier) &&
         !has(r.filters[0].requestHeaderModifier.set) && !has(r.filters[0].requestHeaderModifier.add) &&
-        has(r.filters[0].requestHeaderModifier.remove) && size(r.filters[0].requestHeaderModifier.remove) == 4 &&
-        ["X-Ambit-User", "X-Ambit-Person", "x-api-key", "authorization"].all(h, h in r.filters[0].requestHeaderModifier.remove)))
+        has(r.filters[0].requestHeaderModifier.remove) && (
+        (size(r.filters[0].requestHeaderModifier.remove) == 4 &&
+        ["X-Ambit-User", "X-Ambit-Person", "x-api-key", "authorization"].all(h, h in r.filters[0].requestHeaderModifier.remove)) ||
+        (size(r.filters[0].requestHeaderModifier.remove) == 3 &&
+        ["X-Ambit-User", "x-api-key", "authorization"].all(h, h in r.filters[0].requestHeaderModifier.remove)))))
         || (object.kind == "HTTPRoute" && object.metadata.name == "ambit-auth-hydra" &&
         size(object.spec.parentRefs) == 1 &&
         has(object.spec.hostnames) && size(object.spec.hostnames) == 1 && !object.spec.hostnames[0].startsWith("*") &&

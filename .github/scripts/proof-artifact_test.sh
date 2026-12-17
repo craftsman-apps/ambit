@@ -24,7 +24,7 @@ import json, sys, zipfile
 z = sys.argv[1]
 for n, text in (("11", "old attempt"), ("13", "new attempt"), ("14", "expired")):
     with zipfile.ZipFile(f"{z}/{n}.zip", "w") as f:
-        f.write(__import__("pathlib").Path("/dev/null"), "placeholder") if False else f.writestr("summary.json", text)
+        f.writestr("summary.json", text)
 json.dump({"total_count": 4, "artifacts": [
     {"id": 11, "name": "ambit-proven-AAAA", "expired": False, "created_at": "2026-12-17T08:00:00Z"},
     {"id": 12, "name": "other", "expired": False, "created_at": "2026-12-17T09:00:00Z"},

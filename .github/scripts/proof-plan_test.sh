@@ -20,7 +20,7 @@ export PATH="$tmp/bin:$PATH"
 export GH_RELEASES="$tmp/releases"
 repo="$tmp/repo"; mkdir -p "$repo/.github/workflows" "$repo/.github/scripts" "$repo/test" "$repo/hack"
 cd "$repo"
-git init -q; git config user.email test@example.com; git config user.name test
+git init -q -b main; git config user.email test@example.com; git config user.name test
 cp "$root/.github/scripts/highest-tag.sh" "$root/.github/scripts/proof-plan.sh" .github/scripts/
 cat > .github/workflows/ci.yml <<'YAML'
 name: ci

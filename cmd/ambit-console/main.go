@@ -258,7 +258,12 @@ func run(ctx context.Context) error {
 	keySvc.RecordKey = console.AgentRecordKey(keys.SessionKey)
 	if addr := os.Getenv("AMBIT_OAUTH_ADDR"); addr != "" {
 		// The internal API of OAuth sign-in (docs/oauth.md): only ambit-auth's own service account token is accepted.
-		api := &console.OAuthAPI{Keys: keySvc, Client: objects, Review: objects, Namespace: ns, Audience: "ambit-console", Subject: console.OAuthSubject(ns)}
+		// TokenReviews of the guard have a client of their own: the shared one allows 5 a second, the guard's limit for one address.
+		reviews, err := client.New(reviewConfig(cfg), client.Options{Scheme: scheme})
+		if err != nil {
+			return err
+		}
+		api := &console.OAuthAPI{Keys: keySvc, Client: objects, Review: reviews, Namespace: ns, Audience: "ambit-console", Subject: console.OAuthSubject(ns)}
 		osrv := &http.Server{Addr: addr, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			if err := osrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -618,4 +623,13 @@ func run(ctx context.Context) error {
 	}
 	<-shutDone // ListenAndServe returns when Shutdown starts; wait for running requests, so their audit records are queued before the recorder closes
 	return nil
+}
+
+// reviewConfig is the API client configuration for the TokenReviews of the OAuth internal API. client-go's default is 5 requests a
+// second (burst 10), which equals the guard's limit for one source address (internal/oauth guardReviewRate): one address could use up
+// all reviews, and ambit-auth's own review (needed every 30 seconds) would wait. 50 a second (burst 100) is what ambit-auth's proxies use.
+func reviewConfig(cfg *rest.Config) *rest.Config {
+	rc := rest.CopyConfig(cfg)
+	rc.QPS, rc.Burst = 50, 100
+	return rc
 }

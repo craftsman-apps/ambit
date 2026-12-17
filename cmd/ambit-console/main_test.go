@@ -3,6 +3,8 @@ package main
 import (
 	"testing"
 
+	"k8s.io/client-go/rest"
+
 	"github.com/craftsman-apps/ambit/internal/console"
 )
 
@@ -79,5 +81,16 @@ func TestCaptureMaxItemBytesFromEnv(t *testing.T) {
 				t.Fatalf("got %d, %v", got.MaxItemBytes, err)
 			}
 		})
+	}
+}
+
+func TestReviewConfigAllowsMoreThanTheGuardsLimitForOneAddress(t *testing.T) {
+	base := &rest.Config{Host: "https://kube.example", QPS: 5, Burst: 10}
+	rc := reviewConfig(base)
+	if rc.QPS != 50 || rc.Burst != 100 || rc.Host != base.Host {
+		t.Fatalf("QPS %v, burst %v, host %q; want 50, 100, %q", rc.QPS, rc.Burst, rc.Host, base.Host)
+	}
+	if base.QPS != 5 || base.Burst != 10 {
+		t.Fatalf("the shared configuration changed: QPS %v, burst %v (the other clients keep the default)", base.QPS, base.Burst)
 	}
 }

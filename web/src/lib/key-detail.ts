@@ -143,6 +143,9 @@ const actions: Record<string, string> = {
   "agent-stopped": "Agent stop confirmed by the gateways", "agent-stop-not-confirmed": "Agent stop not confirmed by the gateways",
   "agent-start": "Agent started", "agent-orphaned": "Agent has no owner", "agent-orphan-stop": "Agent stopped: it had no owner for too long",
   "oauth-signing-key-rotation": "OAuth signing key rotated", "oauth-client-delete": "OAuth client deleted",
+  "person-bound": "Email address bound to an identity provider account", "person-linked": "Another identity provider added for the person",
+  "address-held": "Email address held: it arrived with another account", "person-resolved": "Held email address decided by an admin",
+  "repair-delete-person": "Key deleted by a repair: it belonged to an earlier person of the address",
 };
 export const actionCodes = Object.keys(actions);
 // The name of an action code in the Action filter (a cleanup deletion has three sentences in the History; the filter has one).
@@ -153,6 +156,8 @@ const reasons: Record<string, string> = {
   "settings-changed": "the console started with other Helm values", "agent-stopped": "the gateways confirmed the stop",
   "agent-stop-not-confirmed": "the gateways did not confirm the stop in time", "agent-orphan-stop": "an agent with no owner is stopped after a while",
   "agent-stop-unlisted": "the gateways' stop list has no room", refresh: "a person signed in", "offboard-delete": "the person was offboarded",
+  "person-bound": "a person signed in with this address for the first time", "person-linked": "the person signed in at another identity provider",
+  "address-held": "the address arrived with another account", "repair-delete-person": "the address belongs to another person now",
 };
 
 export type HistoryRow = { key: string; at: string; when: string; code: string; action: string; who: string; reason: string;

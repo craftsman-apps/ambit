@@ -19,6 +19,7 @@ trap 'rc=$?; cleanup; on_exit $rc' EXIT
 ensure_llm_setup "$NS"
 cleanup
 kubectl -n "$NS" wait "servers.$G" --all --for=condition=Ready --timeout=300s >/dev/null || fail "0 test servers not Ready"
+toolhive_settled "$NS" 300 || fail "0 the ToolHive proxies are still restarting"  # after a ToolHive upgrade (issue #1045)
 
 # 1 · the controller reads each running server's tools into its status (through the NetworkPolicy)
 for _ in $(seq 1 60); do
@@ -94,7 +95,7 @@ code=$(api POST "/api/server-requests/$OWN/deny" '{"comment":"duplicate of time-
 day=$(date -u +%Y-%m-%d); next=$(date -u -v+1d +%Y-%m-%d 2>/dev/null || date -u -d tomorrow +%Y-%m-%d)
 seen() { field '" ".join(sorted("%s:%s:%s:%s" % (e["action"], e["server"], e["actor"].split("@")[0], e["role"]) for e in d["events"] if e["request"] in ("'"$REQ"'", "'"$OWN"'")))'; }
 want="approve-refused:time-b:user01:viewer approve-refused:time-c:user11:approver approved:time-b:user11:approver denied:time-c:user10:admin deny-refused:time-b:user11:approver requested:time-b:user01:viewer requested:time-c:user11:approver"
-for _ in $(seq 1 30); do
+for _ in $(seq 1 60); do  # the records arrive a few seconds after the calls; wait up to 2 minutes
   [[ $(api GET "/api/audit?approvals=true&from=$day&to=$next") == 200 && $(seen) == "$want" ]] && break; sleep 2
 done
 [[ $(seen) == "$want" ]] || fail "8 audit records: $(seen) (want $want) $(head -c 600 "$W/api")"
@@ -115,7 +116,7 @@ pass "8 Audit (approvals): $want; $n otel_logs rows for $REQ, none with jwt.emai
 # 9 · issue #332: deleting the Server (here with kubectl, so no person is known) is a "removed" record of the same request
 kubectl -n "$NS" delete "servers.$G" time-b >/dev/null || fail "9 delete time-b"
 sign_in keycloak user10 user10-test-pass
-for _ in $(seq 1 30); do
+for _ in $(seq 1 60); do
   n=$(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'app-approval' AND LogAttributes['ambit.app.action'] = 'removed' AND LogAttributes['ambit.app.request'] = '$REQ' AND LogAttributes['mcp.target'] = 'time-b' AND LogAttributes['ambit.app.requested_by'] = 'user01@example.com' AND LogAttributes['ambit.app.image'] = '$IMAGE' AND LogAttributes['ambit.actor'] = '' AND LogAttributes['jwt.email'] = ''")
   [[ "$n" == 1 ]] && break; sleep 2
 done

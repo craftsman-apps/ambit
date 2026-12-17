@@ -70,6 +70,16 @@ Checked on 2026-12-16 with `helm template` (Helm 4.3.0): the chart of v0.8.2 wit
 
 The same holds for every other value that the old chart set and the new chart changed: for example `evidence.enabled` (a value that the old chart set to `false`), ClickHouse and collector images and limits, and the agentgateway namespaces. If you must use `--reuse-values`, add `--set` for each value that you want to move.
 
+## What you see while an upgrade runs
+
+Measured on a kind cluster for the move of ToolHive from 0.79.1 to 0.80.0 with `helm upgrade --wait`, in three upgrades. In each, one model call, one MCP `initialize` and one MCP `tools/call` ran every second through the upgrade, the test steps and the rollback (1,926 calls in all). In one of them, 8 more `initialize` requests ran every second (2,146). Other moves are described in their own sections below.
+
+- **Model calls.** In the three measured upgrades, all 642 model calls answered HTTP 200.
+- **The restart of the MCP proxies starts about 20 s after Helm has returned.** Helm returned 13 to 14 s after the start, when ToolHive's operator was running. The operator then restarted the proxy of every image MCP server, 18 to 20 s after that. The proxies restart together, and each took 6 to 12 s. A rollback does the same. A script that checks the MCP servers right after the upgrade must wait for it: it is over when `kubectl -n ambit-system get pods` shows each server's pod `Running` with no `Terminating` pod of any server, and each `deploy/<server>` runs the new runner image (`kubectl -n ambit-system get deploy <server> -o jsonpath='{.spec.template.spec.containers[0].image}'`).
+- **Which MCP calls fail during that restart.** An MCP session that was open before it ends: a `tools/call` in it answers HTTP 404 `Session not found` (once in the three upgrades, for a session that began a second before the restart); the client starts a new session. A request that reaches the gateway at the moment an old proxy has closed its port and the gateway still has its address answers HTTP 500 with the JSON-RPC error `-32603` `failed to send message` (the gateway's record says `Connect: Connection refused`; the request did not reach the server). In the 8-per-second run, 1 request failed in the restart of the upgrade and 3 within 2 s in the restart of the rollback; at 1 per second none failed. Ambit does not repeat a call for you: the client opens a new session and repeats the call when repeating it is safe. The 500 never ran a tool.
+- **Other 404s.** Removing an MCP server (step 4b of the test steps does it) ends the sessions that began before: the gateway answers 404 `session not found` to them (5 calls in the three runs; its log says `persisted target count 3 did not match initialized upstreams 2`).
+- **Audit records can arrive late, and none was lost.** The gateway sends a record to the collector, which writes it to ClickHouse in batches. Each of the 1,926 calls has its record, the 404 answers included, and so have the four 500 answers. The latest record was visible 5.9 s after its call (ClickHouse was read every 3 s, until 5 minutes after the last call). The Audit page and a query of `otel.otel_logs` can miss the newest seconds. A script that waits for a record should wait up to 2 minutes, as the test scripts do.
+
 ## A local install: upgrade, and change one setting
 
 A cluster that `ambit local up` made is upgraded with `--local` (whatever your current kubectl context is):
@@ -177,7 +187,7 @@ No manual step. The Dex pod starts again at the upgrade (its data is in Kubernet
 
 This release updates ToolHive (the operator and the proxy runner images) from 0.79.1 to 0.80.0. The chart templates and the roles are the same; the CRDs change only in descriptions. If you apply the CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first. `ambit upgrade` does it.
 
-- **The proxy of every image MCP server restarts once.** An open MCP session to a ToolHive-hosted server ends; the client has to start a new one.
+- **The proxy of every image MCP server restarts once.** An open MCP session to a ToolHive-hosted server ends; the client has to start a new one. The restart starts about 20 s after `helm upgrade` has returned, and one call can fail with HTTP 500 while it runs: see [What you see while an upgrade runs](#what-you-see-while-an-upgrade-runs).
 - **A request with ambiguous member names is refused.** The proxy answers HTTP 400 with the JSON-RPC error `-32600` when a JSON object holds a member name that ToolHive would read in two ways: a name that ToolHive reads as another name once letter case, `_` and `-` are ignored, a name with U+0000, or two names in one object that differ only in the letters `İ`, `ı` and `i`. Normal requests are not affected.
 
 With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the ToolHive image tags of the old release, so the operator and the proxies would stay on 0.79.1.

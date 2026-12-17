@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Tests proof-runner.py (runner.json) and proof-summary.py (summary.json) on recorded inputs.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+# --- runner.json: the fields of the spec, from the environment of a GitHub-hosted runner and /proc files
+cat > "$tmp/cpuinfo" <<'X'
+processor	: 0
+model name	: AMD EPYC 7763 64-Core Processor
+processor	: 1
+model name	: AMD EPYC 7763 64-Core Processor
+X
+printf 'MemTotal:       16373676 kB\nMemFree:         1000000 kB\n' > "$tmp/meminfo"
+RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_NAME="GitHub Actions 7" RUNNER_ENVIRONMENT=github-hosted ImageOS=ubuntu24 ImageVersion=20261201.1.0 \
+  GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1 GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=craftsman-apps/ambit \
+  PROOF_CPUINFO="$tmp/cpuinfo" PROOF_MEMINFO="$tmp/meminfo" PROOF_NPROC=4 \
+  python3 -I .github/scripts/proof-runner.py begin "$tmp/runner.json" --label ubuntu-latest
+python3 -I .github/scripts/proof-runner.py set "$tmp/runner.json" kind_version=v0.33.0 kubernetes_version=v1.37.0
+python3 -I .github/scripts/proof-runner.py end "$tmp/runner.json"
+python3 -I - "$tmp/runner.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["label"] == "ubuntu-latest" and d["measured_on"] == "a GitHub-hosted runner", d
+assert d["runner"] == {"os": "Linux", "arch": "X64", "name": "GitHub Actions 7", "environment": "github-hosted"}, d["runner"]
+assert d["image"] == {"os": "ubuntu24", "version": "20261201.1.0"}, d["image"]
+assert d["cpu"] == {"model": "AMD EPYC 7763 64-Core Processor", "count": 4}, d["cpu"]
+assert d["memory_kib"] == 16373676, d["memory_kib"]
+assert d["kind_version"] == "v0.33.0" and d["kubernetes_version"] == "v1.37.0"
+assert d["started"] and d["finished"] and d["started"] <= d["finished"], (d["started"], d["finished"])
+assert d["run"]["url"] == "https://github.com/craftsman-apps/ambit/actions/runs/123", d["run"]
+assert "same job" in d["comparison"]
+PY
+echo "ok   runner.json has the runner, image, CPU, memory, kind and Kubernetes versions and the start and end time"
+if python3 -I .github/scripts/proof-runner.py set "$tmp/runner.json" notapair 2>/dev/null; then echo "FAIL: KEY=VALUE is required"; exit 1; fi
+echo "ok   a field that is not KEY=VALUE is refused"
+
+# --- summary.json
+d="$tmp/proven"; mkdir -p "$d/bench/previous" "$d/bench/candidate" "$d/suites"
+printf 'llm-direct 10 1 1.0 2.0 3.0 300 0\nllm-direct 10 2 3.0 4.0 5.0 300 0\nllm-direct 10 3 2.0 3.0 4.0 300 1\n' > "$d/bench/previous/runs.tsv"
+printf 'llm-direct 10 1 2.0 3.0 4.0 300 0\nllm-direct 10 2 4.0 5.0 6.0 300 0\nllm-direct 10 3 3.0 4.0 5.0 300 0\nmcp-mask 50 1 9.0 10.0 11.0 1500 0\n' > "$d/bench/candidate/runs.tsv"
+for s in stress restarts rollback; do echo "{\"suite\":\"$s\",\"pass\":true,\"reason\":\"\"}" > "$d/suites/$s.json"; done
+echo '{"profile":"restricted","coverage":{"complete":true},"findings":[]}' > "$d/suites/pod-security.json"
+common=(--dir "$d" --commit aaaaaaaa --previous 0.8.3 --candidate 0.9.0 --bench-settings "RATES=10 50"
+  --outcome contracts=success --outcome pod-security=success --outcome stress=success --outcome restarts=success --outcome rollback=success
+  --outcome bench-previous=success --outcome bench-candidate=success)
+python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack="AP6 and AP7 are not merged" > /dev/null
+python3 -I - "$d/summary.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["label"] == "measured on a GitHub-hosted runner" and s["pass"] is True and s["failed"] == [], s
+assert s["suites"]["attack"] == {"status": "skipped", "reason": "AP6 and AP7 are not merged"}, s["suites"]["attack"]
+assert all(s["suites"][n]["status"] == "pass" for n in ("contracts", "pod-security", "stress", "restarts", "rollback", "bench-previous", "bench-candidate"))
+assert s["bench"]["previous"]["llm-direct@10"] == {"p50_ms": 2.0, "p95_ms": 3.0, "p99_ms": 4.0, "runs": 3, "errors": 1}, s["bench"]["previous"]
+assert s["bench"]["candidate"]["llm-direct@10"]["p50_ms"] == 3.0 and s["bench"]["candidate"]["mcp-mask@50"]["runs"] == 1
+assert s["bench"]["delta_p50_ms"] == {"llm-direct@10": 1.0}, s["bench"]["delta_p50_ms"]
+PY
+echo "ok   all suites pass: the medians of both versions, the difference, and a skipped suite that is not a failure"
+
+echo '{"suite":"stress","pass":false,"reason":"no breaking point found"}' > "$d/suites/stress.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x 2>"$tmp/err" >/dev/null; then echo "FAIL: pass=false must fail the summary"; exit 1; fi
+grep -q "stress failed: no breaking point found" "$tmp/err" || { echo "FAIL: reason not shown"; cat "$tmp/err"; exit 1; }
+echo "ok   a suite with pass=false fails the run and names its reason"
+echo '{"suite":"stress","pass":true,"reason":""}' > "$d/suites/stress.json"
+
+rm "$d/suites/restarts.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x 2>/dev/null >/dev/null; then echo "FAIL: a missing result file must fail"; exit 1; fi
+echo '{"suite":"restarts","pass":true}' > "$d/suites/restarts.json"
+echo "ok   a missing result file fails"
+
+args=("${common[@]/contracts=success/contracts=failure}")
+if python3 -I .github/scripts/proof-summary.py "${args[@]}" --skipped attack=x >/dev/null 2>&1; then echo "FAIL: a failed step must fail"; exit 1; fi
+echo "ok   a failed step fails"
+
+echo '{"profile":"restricted","coverage":{"complete":true},"findings":[{"pod":"p","rule":"r"}]}' > "$d/suites/pod-security.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null 2>&1; then echo "FAIL: an unexplained Pod Security finding must fail"; exit 1; fi
+echo "ok   a Pod Security finding that no exception explains fails"
+echo '{"profile":"restricted","coverage":{"complete":true},"findings":[]}' > "$d/suites/pod-security.json"
+
+: > "$d/bench/candidate/runs.tsv"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null 2>&1; then echo "FAIL: an empty bench result must fail"; exit 1; fi
+echo "ok   an empty bench result fails"
+echo "PASS proof-runner_test"

@@ -7,8 +7,10 @@ Reads the JSON files kept in a scan-results directory:
   grype/*.json                     Grype image reports (second opinion)
   kubescape-<render>.json          Kubescape reports (default, all)
   kubescape-expected-<render>.json expected rendered resources for each Kubescape render
-  pod-security.json                Pod Security restricted result (optional; written by the
-                                   release run, package AP8; until then recorded as "not run")
+  pod-security.json                Pod Security restricted result (written by the release run on a kind cluster,
+                                   release-proof.yml, package AP8). Optional on a pull request and on main (recorded as
+                                   "not run"); with --release a missing file, an incomplete coverage or a finding that no
+                                   exception explains is an error, so the release fails.
 
 Invalid or malformed reports are not counted as clean: they are listed under errors, the
 summary is still written, and the script exits non-zero. Step outcomes from the workflow
@@ -321,8 +323,10 @@ def kubescape_section(files, expected_dir, exceptions_path, errors):
     return {"renders": by_render, "explained": explained}
 
 
-def pod_security_section(path, errors):
+def pod_security_section(path, errors, release=False):
     if not os.path.exists(path):
+        if release:
+            errors.append(f"{path}: the Pod Security result of the release run (release-proof.yml) is missing")
         return {"status": "not run"}
     try:
         doc = scanlib.load_json(path)
@@ -353,6 +357,8 @@ def pod_security_section(path, errors):
             )
         else:
             unexplained += 1
+    if release and unexplained:
+        errors.append(f"{path}: {unexplained} Pod Security finding(s) that no exception explains")
     return {
         "status": "ran",
         "profile": doc.get("profile", "restricted"),
@@ -458,7 +464,7 @@ def main(argv=None):
     else:
         tools["kubescape"] = {"status": "not run"}
 
-    pod_section = pod_security_section(os.path.join(results, "pod-security.json"), errors)
+    pod_section = pod_security_section(os.path.join(results, "pod-security.json"), errors, args.release)
     if pod_section is not None:
         tools["podSecurity"] = pod_section
 

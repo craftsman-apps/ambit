@@ -28,6 +28,8 @@ while IFS= read -r f; do
     # Unrelated to every job here.
     docs/* | site/* | *.md | .gitignore | .github/dependabot.yml) ;;
     .github/workflows/site.yml | .github/workflows/release.yml | .github/workflows/release-build.yml | .github/workflows/codeql.yml) ;;
+    .github/workflows/release-proof.yml) ;;  # the release run (AP8): it runs only by hand and before a release tag
+    .github/scripts/proof-*) ;;  # release-proof.yml and release.yml use them; their tests run in changes-test
     .github/workflows/presets-contract.yml | .github/workflows/ci-cache.yml | .github/workflows/winget-first.yml) ;;
     .github/workflows/versions.yml | .github/workflows/scorecard.yml) ;;
     .github/scripts/highest-tag.sh | .github/scripts/highest-tag_test.sh) ;;  # release.yml; tested in changes-test

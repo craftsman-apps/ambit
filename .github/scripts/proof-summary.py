@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Write summary.json of the release run (release-proof.yml): pass or fail per suite, and the bench medians of both versions.
+
+  proof-summary.py --dir ambit-proven --commit SHA --previous 0.8.3 --candidate 0.9.0 \
+      --outcome contracts=success --outcome pod-security=success --outcome stress=success ... \
+      --skipped attack="AP6 and AP7 are not merged" --bench-settings "RATES=10 50 RUNS=3 DURATION=40s WARMUP=10s"
+
+The directory holds what the run collected:
+  runner.json                    proof-runner.py
+  bench/previous/runs.tsv        test/bench.sh OUT of the previous release   (case rate run p50 p95 p99 completed errors)
+  bench/candidate/runs.tsv       the same for the candidate
+  suites/stress.json restarts.json rollback.json     test/stress.sh, restarts.sh, rollback.sh (field `pass`)
+  suites/pod-security.json       .github/scripts/pod-security.sh (the findings that no exception explains)
+  attack-results.json            hack/attack-report.py (optional until AP6 and AP7 are merged)
+
+--outcome NAME=VALUE is the outcome of the workflow step of a suite (success, failure, cancelled, skipped); a suite that
+has a JSON file with a `pass` field also needs that field to be true. --skipped NAME=REASON records a suite that is a
+placeholder (its package is not merged) and is not counted as a failure. The script exits 1 when any suite failed.
+Only the standard library.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import os
+import statistics
+import sys
+
+LABEL = "measured on a GitHub-hosted runner"
+SUITE_FILES = {
+    "stress": "suites/stress.json",
+    "restarts": "suites/restarts.json",
+    "rollback": "suites/rollback.json",
+    "pod-security": "suites/pod-security.json",
+}
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f), None
+    except FileNotFoundError:
+        return None, "no result file"
+    except (OSError, ValueError) as err:
+        return None, f"cannot read the result file: {err}"
+
+
+def bench_medians(path):
+    """{ "case@rate": {p50, p95, p99, runs, errors} }: the median of the runs of each cell, from runs.tsv."""
+    cells = collections.defaultdict(list)
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) != 8:
+                    continue
+                case, rate, _run, p50, p95, p99, done, err = parts
+                cells[(case, int(rate))].append((float(p50), float(p95), float(p99), int(done), int(err)))
+    except (OSError, ValueError):
+        return None
+    out = {}
+    for (case, rate), rows in sorted(cells.items()):
+        out[f"{case}@{rate}"] = {
+            "p50_ms": round(statistics.median(r[0] for r in rows), 2),
+            "p95_ms": round(statistics.median(r[1] for r in rows), 2),
+            "p99_ms": round(statistics.median(r[2] for r in rows), 2),
+            "runs": len(rows),
+            "errors": sum(r[4] for r in rows),
+        }
+    return out or None
+
+
+def suite_from_file(name, directory, rel):
+    doc, problem = read_json(os.path.join(directory, rel))
+    if doc is None:
+        return {"status": "fail", "reason": problem}
+    if name == "pod-security":
+        findings = [x for x in doc.get("findings", []) if not (isinstance(x, dict) and x.get("allowed") is True and x.get("reason"))]
+        complete = isinstance(doc.get("coverage"), dict) and doc["coverage"].get("complete") is True
+        if findings or not complete:
+            return {"status": "fail", "reason": f"{len(findings)} finding(s) no exception explains" if complete else "the coverage is incomplete"}
+        return {"status": "pass", "reason": ""}
+    if doc.get("pass") is True:
+        return {"status": "pass", "reason": ""}
+    return {"status": "fail", "reason": str(doc.get("reason") or "pass is not true")}
+
+
+def attack_status(directory):
+    doc, problem = read_json(os.path.join(directory, "attack-results.json"))
+    if doc is None:
+        return {"status": "fail", "reason": problem}
+    summary = doc.get("summary")
+    if not isinstance(summary, dict) or not summary:
+        return {"status": "fail", "reason": "attack-results.json has no summary"}
+    bad = {k: v for k, v in summary.items() if isinstance(v, dict) and (v.get("failed") or v.get("not_run"))}
+    if bad:
+        return {"status": "fail", "reason": "failed or not run: " + ", ".join(sorted(bad))}
+    return {"status": "pass", "reason": ""}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--dir", required=True)
+    parser.add_argument("--commit", default="")
+    parser.add_argument("--previous", default="")
+    parser.add_argument("--candidate", default="")
+    parser.add_argument("--outcome", action="append", default=[])
+    parser.add_argument("--skipped", action="append", default=[])
+    parser.add_argument("--bench-settings", default="")
+    parser.add_argument("--out")
+    args = parser.parse_args(argv)
+
+    outcomes = dict(x.split("=", 1) for x in args.outcome)
+    skipped = dict(x.split("=", 1) for x in args.skipped)
+    suites = {}
+    for name in ("contracts", "pod-security", "stress", "restarts", "rollback", "attack", "bench-previous", "bench-candidate"):
+        if name in skipped:
+            suites[name] = {"status": "skipped", "reason": skipped[name]}
+            continue
+        outcome = outcomes.get(name)
+        if outcome != "success":
+            suites[name] = {"status": "fail", "reason": f"the step ended with: {outcome or 'no result'}"}
+            continue
+        if name in SUITE_FILES:
+            suites[name] = suite_from_file(name, args.dir, SUITE_FILES[name])
+        elif name == "attack":
+            suites[name] = attack_status(args.dir)
+        else:
+            suites[name] = {"status": "pass", "reason": ""}
+
+    bench = {"settings": args.bench_settings, "previous": None, "candidate": None, "delta_p50_ms": {}}
+    for which in ("previous", "candidate"):
+        bench[which] = bench_medians(os.path.join(args.dir, "bench", which, "runs.tsv"))
+    for key in ("bench-previous", "bench-candidate"):
+        which = key.split("-", 1)[1]
+        if suites[key]["status"] == "pass" and bench[which] is None:
+            suites[key] = {"status": "fail", "reason": "bench/%s/runs.tsv has no result" % which}
+    if bench["previous"] and bench["candidate"]:
+        for cell, new in sorted(bench["candidate"].items()):
+            old = bench["previous"].get(cell)
+            if old:
+                bench["delta_p50_ms"][cell] = round(new["p50_ms"] - old["p50_ms"], 2)
+
+    failed = sorted(name for name, s in suites.items() if s["status"] == "fail")
+    summary = {
+        "schema": "ambit.release-proof/v1",
+        "label": LABEL,
+        "commit": args.commit,
+        "previous": args.previous,
+        "candidate": args.candidate,
+        "pass": not failed,
+        "failed": failed,
+        "suites": suites,
+        "bench": bench,
+    }
+    out = args.out or os.path.join(args.dir, "summary.json")
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2, sort_keys=True)
+        f.write("\n")
+    for name in failed:
+        print(f"proof-summary: {name} failed: {suites[name]['reason']}", file=sys.stderr)
+    print(f"wrote {out}: {'pass' if not failed else 'FAIL ' + ', '.join(failed)}; {LABEL}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

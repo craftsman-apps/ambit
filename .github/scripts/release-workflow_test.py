@@ -200,9 +200,15 @@ def main():
             check(forbidden not in text, f"{name}: must not use `{forbidden}` (a published release is immutable)")
 
     # ---- release.yml only calls, checks and publishes
-    for job in ("build", "highest", "supply-chain-check", "publish-release", "cli-channels", "cli-windows"):
+    for job in ("proof", "build", "highest", "supply-chain-check", "publish-release", "cli-channels", "cli-windows"):
         check(job in rj, f"release.yml: missing job {job}")
     check("uses: ./.github/workflows/release-build.yml" in rj.get("build", ""), "release.yml: build must call release-build.yml")
+    # nothing is built before a successful release run on a GitHub-hosted runner exists for this commit (package AP8)
+    check(needs_of(rj.get("build", "")) == {"proof"}, "release.yml: build must need proof, and nothing else")
+    proof = rj.get("proof", "")
+    check(permissions_of(proof) == {"contents": "read", "actions": "read"}, "release.yml: proof must have only contents read and actions read")
+    check(".github/scripts/proof-find.sh \"$GITHUB_SHA\"" in proof, "release.yml: proof must look for the release-proof run of GITHUB_SHA")
+    check("name: release-proof" in proof and "gh run download" in proof, "release.yml: proof must take the artifact of the run into this run as release-proof")
     for forbidden in ("docker/build-push-action", "goreleaser", "attest-build-provenance", "cosign sign", "helm push",
                       "helm package", "gh release create", "imagetools create"):
         check(forbidden not in release, f"release.yml must not build, sign or attest: {forbidden}")
@@ -370,7 +376,10 @@ def main():
     check(ok == set(bj), f"with a passing scan every job of release-build.yml must run, but {sorted(set(bj) - ok)} do not")
     # The caller: `build` fails when a job in it fails; nothing that checks, publishes or announces may run.
     after_build = simulate(release, {"build": "failure"}, {"highest": {"highest": "true"}})
-    check(after_build <= {"highest"}, f"jobs of release.yml that run after a failed build: {sorted(after_build - {'highest'})}")
+    check(after_build <= {"proof", "highest"}, f"jobs of release.yml that run after a failed build: {sorted(after_build - {'proof', 'highest'})}")
+    # No successful release-proof run: nothing at all runs after the proof job (nothing is built, staged, signed or published).
+    after_proof = simulate(release, {"proof": "failure"}, {"highest": {"highest": "true"}})
+    check(after_proof == set(), f"jobs of release.yml that run after a failed proof: {sorted(after_proof)}")
     ok = simulate(release, {}, {"highest": {"highest": "true"}})
     check(ok == set(rj), f"with a passing build every job of release.yml must run, but {sorted(set(rj) - ok)} do not")
     # The check stops the release: a failed supply-chain-check keeps the draft unpublished and the channels untouched.
@@ -385,6 +394,9 @@ def main():
             check(False, f"could not inject an always() override into {job}")
         else:
             check(len(simulate(tampered, {"scan": "failure"}, {}) - {"stage"}) > 0, f"failed-scan regression missed an always() override on {job}")
+    tampered = inject_always(release, "build")
+    check(tampered != release and "build" in simulate(tampered, {"proof": "failure"}, {"highest": {"highest": "true"}}),
+          "failed-proof regression missed an always() override on build")
     for job in ("supply-chain-check", "publish-release", "cli-channels"):
         tampered = inject_always(release, job)
         if tampered == release:

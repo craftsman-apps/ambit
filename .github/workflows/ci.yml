@@ -21,10 +21,29 @@ on:
         description: 'Which e2e parts to run: "all" (the default) or a space-separated list such as "f" or "a e" (parts are listed in .github/scripts/e2e-parts.sh)'
         default: all
         type: string
+  # release-proof.yml (the release run, package AP8) calls this workflow on the release candidate commit, so that every e2e part,
+  # cli-install and cli-partial run in parallel and write their attack records (design/ap5.md section 4.4). The caller
+  # grants contents: read and actions: read, as much as the jobs below ask for. The call has no base to compare with, so
+  # every job runs, as in a manual run.
+  workflow_call:
+    inputs:
+      ref:
+        description: "The commit to test: every checkout of this workflow takes it. Empty: the commit of the event."
+        required: true
+        type: string
+      attack_dir:
+        description: "AMBIT_ATTACK_DIR for every job: the folder where the test scripts write their attack-*.jsonl records (empty: no records)"
+        required: false
+        default: ""
+        type: string
 permissions: { contents: read }
+# The group of a call is the commit it tests, so a manual run of ci.yml on the branch that the caller was started on does not cancel it.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
+env:
+  # test/lib.sh (package AP6) writes one JSONL record per attack case here; empty on every other event, and then nothing is written.
+  AMBIT_ATTACK_DIR: ${{ inputs.attack_dir }}
 
 jobs:
   changes:
@@ -41,7 +60,7 @@ jobs:
       e2e_parts: ${{ steps.parts.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0 }
       # No base (a push), or a diff that fails: an empty list, which runs every job. A merge group is compared with the
       # branch it merges into (changed-files.sh).
       - name: Which jobs does the change need?
@@ -69,16 +88,30 @@ jobs:
     uses: ./.github/workflows/scan.yml
     with:
       release: false
+      ref: ${{ inputs.ref }}
 
   # Its own job: a failure here must not skip the jobs that need `changes` (a skipped required job reports success).
   changes-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       - name: The path rules in .github/scripts/changes.sh pass their tests
         run: .github/scripts/changes_test.sh
       - name: The release workflow's highest-tag guard passes its tests
         run: .github/scripts/highest-tag_test.sh
+      # The image is pinned by digest (rhysd/actionlint 1.7.12). ci.yml has older shellcheck notes (SC2086, SC2155) that are not part
+      # of this check; the three workflows of the release path are checked with shellcheck as well.
+      - name: actionlint on the workflows of the release path
+        run: |
+          img=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          docker run --rm -v "$PWD:/repo" -w /repo "$img" -color .github/workflows/release-proof.yml .github/workflows/release.yml .github/workflows/scan.yml
+          docker run --rm -v "$PWD:/repo" -w /repo "$img" -color -ignore 'shellcheck reported issue' .github/workflows/ci.yml
+      - name: The release run's runner record, summary, previous-release lookup and attack join pass their tests
+        run: |
+          .github/scripts/proof-runner_test.sh
+          .github/scripts/proof-find_test.sh
+          .github/scripts/proof-attack-join_test.sh
       - name: The failure report of the e2e logs, and the E2E-FAIL line of the step scripts, pass their tests
         run: .github/scripts/e2e-failures_test.sh
       - name: A merge group runs the same jobs as a pull request, and the merge gate counts skipped jobs correctly
@@ -165,7 +198,7 @@ jobs:
           --health-interval 3s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0 }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -276,7 +309,7 @@ jobs:
     env: { CGO_ENABLED: "0" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0 }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -338,6 +371,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -356,6 +390,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
       # config). A background script writes the mirror file into each kind node, because the CLI and the test scripts
       # create their own clusters. Docker Hub is still the fallback.
@@ -409,6 +444,7 @@ jobs:
           df -h / | tail -1
           sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # test/stepsavings.sh and test/stepevidence.sh build the console's ClickHouse tests and run them in the ClickHouse pod.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: contains(matrix.part.steps, 'savings') || contains(matrix.part.steps, 'evidence') || contains(matrix.part.steps, 'agents')
@@ -556,6 +592,7 @@ jobs:
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
         if: env.RUN == 'true'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: env.RUN == 'true'
@@ -588,6 +625,7 @@ jobs:
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
         if: env.RUN == 'true'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: env.RUN == 'true'
@@ -615,6 +653,7 @@ jobs:
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
         if: env.RUN == 'true'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: env.RUN == 'true'
@@ -675,6 +714,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
       # config). A background script writes the mirror file into each kind node, because the CLI and the test scripts
       # create their own clusters. Docker Hub is still the fallback.
@@ -713,6 +753,7 @@ jobs:
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
       # config). A background script writes the mirror file into each kind node, because the CLI and the test scripts
       # create their own clusters. Docker Hub is still the fallback.
@@ -762,6 +803,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
       # config). A background script writes the mirror file into each kind node, because the CLI and the test scripts
       # create their own clusters. Docker Hub is still the fallback.
@@ -784,6 +826,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -834,6 +877,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
       # config). A background script writes the mirror file into each kind node, because the CLI and the test scripts
       # create their own clusters. Docker Hub is still the fallback.
@@ -879,7 +923,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0 }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       # GoReleaser names the build after the newest tag, which can be a site-* deploy tag; name it after a v* tag.
@@ -958,7 +1002,7 @@ jobs:
       QUEUE: ${{ vars.MERGE_QUEUE }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { sparse-checkout: .github/scripts }
+        with: { ref: "${{ inputs.ref }}", sparse-checkout: .github/scripts }
       # GitHub has reported a matrix job as passed when one leg was cancelled before it got a runner. The gate therefore
       # also reads the legs themselves.
       - name: The jobs of this run, leg by leg

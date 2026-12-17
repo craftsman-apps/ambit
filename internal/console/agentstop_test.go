@@ -309,6 +309,7 @@ func TestStopRetriesKeyDeletion(t *testing.T) {
 
 func TestOffboardingAgents(t *testing.T) {
 	s, clk := newAgentSvc(t)
+	s.PersonKey = testPersonKey
 	ctx := context.Background()
 	mine := mustAgent(t, s, user01("eng"), AgentInput{DisplayName: "mine"})
 	_, k, _ := s.CreateAgentKey(ctx, user01(), mine.Name, "k", 30, nil)
@@ -354,6 +355,9 @@ func TestOffboardingAgents(t *testing.T) {
 	_, _, _, _ = s.OffboardAgents(ctx, "user01@acme.com", "scim again")
 	if got, _ := s.GetAgent(ctx, m.Name); got.OrphanedAt == nil {
 		t.Fatal("not orphaned")
+	}
+	if _, err := s.BindPerson(ctx, "new@acme.com", signIn1(srcAcme, "u-new"), ViaConsole); err != nil {
+		t.Fatal(err)
 	}
 	if got, err := s.MoveAgent(ctx, adminA, m.Name, "new@acme.com"); err != nil || got.OrphanedAt != nil {
 		t.Fatalf("%+v %v", got, err)

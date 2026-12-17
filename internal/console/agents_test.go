@@ -201,7 +201,7 @@ func TestAgentLimits(t *testing.T) {
 		t.Fatalf("itself mode counts in the total: %v", err)
 	}
 	// a delete makes room again
-	mine, _ := s.AgentsOf(ctx, "user01@acme.com")
+	mine, _ := s.AgentsOf(ctx, "user01@acme.com", "")
 	if err := s.DeleteAgent(ctx, user01(), mine[0].Name); err != nil {
 		t.Fatal(err)
 	}

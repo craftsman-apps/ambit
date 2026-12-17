@@ -554,24 +554,40 @@ func (s *SCIM) remove(w http.ResponseWriter, r *http.Request) {
 // Offboard revokes every grant the user authorised at its provider, ends their console sessions,
 // blocks their gateway tokens, and writes a record. It logs one line per grant as evidence.
 func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingRecord {
-	return s.offboard(ctx, email, trigger, true)
+	return s.offboard(ctx, email, trigger, true, nil)
 }
 
 // offboard is the one list of offboarding steps (Offboard and the decision "a new person" both run it). With block false the gateway
 // block (the address in the list emails and the void mark of its sessions) is left out: a held address is refused by the gateway
 // already, and the new person who holds it next must not be blocked.
-func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool) OffboardingRecord {
+// live (nil: always) says whether the run still holds the address before each step that deletes or ends something: a "new
+// person" run that stopped for a while must not act after another run took over (L-4/R4). It returns false to stop.
+func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool, live func(step string) bool) OffboardingRecord {
 	rec := OffboardingRecord{Email: email, At: s.now(), Trigger: trigger, Grants: []GrantResult{}, CompleteSuccess: true}
 	if reserved(email, "offboard") { // nothing is changed, and nothing is retried
 		rec.CompleteSuccess = false
 		return rec
 	}
-	grants, err := s.Conns.Store.List(ctx, email)
+	stop := func(step string) bool {
+		if live == nil || live(step) {
+			return false
+		}
+		rec.CompleteSuccess = false
+		s.saveRecord(ctx, rec)
+		return true
+	}
+	if stop("grants") {
+		return rec
+	}
+	grants, err := s.Conns.Store.ListAny(ctx, email)
 	if err != nil {
 		slog.Error("offboarding: list grants", "email", email, "err", err)
 		rec.CompleteSuccess = false
 	}
 	for _, g := range grants {
+		if stop("grants") {
+			return rec
+		}
 		revoked, err := s.Conns.Revoke(ctx, g)
 		res := GrantResult{Connection: g.Connection, RevokedAtProvider: revoked}
 		if err != nil {
@@ -581,10 +597,16 @@ func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool) 
 		rec.Grants = append(rec.Grants, res)
 		slog.Info("offboarding: grant", "email", email, "connection", g.Connection, "revokedAtProvider", revoked, "err", res.Error)
 	}
+	if stop("sessions") {
+		return rec
+	}
 	if s.Sessions != nil {
 		rec.SessionsEnded = s.Sessions.RevokeUser(email)
 	}
 	if block {
+		if stop("block") {
+			return rec
+		}
 		emailOK, blockErr := s.setBlocked(ctx, email, true)
 		if emailOK {
 			rec.GatewayBlocked = true
@@ -595,6 +617,9 @@ func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool) 
 		}
 	}
 	if s.Keys != nil { // after the block, which alone already stops keys at the gateway
+		if stop("keys") {
+			return rec
+		}
 		n, err := s.Keys.OffboardKeys(ctx, email, trigger)
 		rec.KeysDeleted = n
 		if err != nil {
@@ -603,6 +628,9 @@ func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool) 
 			rec.keysUnusable = errors.Is(err, ErrBadInput)
 		}
 		// Exposure rule: the service account keys this person issued stop within serviceAccounts.exposureDays.
+		if stop("exposure") {
+			return rec
+		}
 		n, err = s.Keys.ExposeIssuedBy(ctx, email, trigger)
 		rec.KeysExposed = n
 		if err != nil {
@@ -612,6 +640,9 @@ func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool) 
 		}
 	}
 	if s.Keys != nil { // agents: stopped with the state machine, after the keys
+		if stop("agents") {
+			return rec
+		}
 		requested, stopped, orphaned, err := s.Keys.OffboardAgents(ctx, email, trigger)
 		rec.AgentsStopRequested, rec.AgentsStopped, rec.AgentsOrphaned = requested, stopped, orphaned
 		if err != nil && !errors.Is(err, ErrBadInput) {

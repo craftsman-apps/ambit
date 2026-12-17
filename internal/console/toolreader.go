@@ -25,8 +25,10 @@ import (
 type ToolReader struct {
 	Conns     *Connections
 	Namespace string
-	List      func(ctx context.Context, hc *http.Client, endpoint, transport, bearer string) ([]v1.Tool, error)
-	TTL       time.Duration
+	// Keys reads the address's current person and the migration window (the person-checked grant lookups). nil: fail closed.
+	Keys *KeyService
+	List func(ctx context.Context, hc *http.Client, endpoint, transport, bearer string) ([]v1.Tool, error)
+	TTL  time.Duration
 	// ReadBudget is how long the handler for the controller takes to answer (0: toolReadBudget).
 	ReadBudget time.Duration
 
@@ -74,6 +76,41 @@ func (t *ToolReader) bound(ctx context.Context, s *v1.Server) error {
 	return nil
 }
 
+func (t *ToolReader) keys() *KeyService {
+	if t.Keys != nil {
+		return t.Keys
+	}
+	if t.Conns != nil {
+		return t.Conns.Keys
+	}
+	return nil
+}
+
+// grantFor returns the address's grant for conn only when it counts for the address's current person (a held address has
+// none; a legacy grant counts only inside the migration window). Fail closed without the key service or on an unreadable record.
+func (t *ToolReader) grantFor(ctx context.Context, email, conn string) (*Grant, bool, error) {
+	k := t.keys()
+	if k == nil {
+		return nil, false, errors.New("the tool reader has no key service")
+	}
+	cur, held, err := k.CurrentPerson(ctx, email)
+	if err != nil {
+		return nil, false, err
+	}
+	if held {
+		return nil, true, nil
+	}
+	windowOpen, err := k.migrationWindowOpen(ctx)
+	if err != nil {
+		return nil, true, err
+	}
+	g, err := t.Conns.Store.Get(ctx, email, conn, cur, windowOpen)
+	if err != nil {
+		return nil, true, err
+	}
+	return g, true, nil
+}
+
 func (t *ToolReader) changed() {
 	t.mu.Lock()
 	t.gen++
@@ -93,12 +130,15 @@ func usableFor(g *Grant, s *v1.Server) error {
 }
 
 // editGrant changes one grant under its own lock and re-reads it there, so a renewal or revocation running
-// at the same time is neither overwritten nor undone. A grant that is gone is left alone.
-func (t *ToolReader) editGrant(ctx context.Context, email, conn string, edit func(*Grant) error) error {
+// at the same time is neither overwritten nor undone. A grant that is gone or that accept refuses is left alone.
+func (t *ToolReader) editGrant(ctx context.Context, email, conn string, accept func(*Grant) bool, edit func(*Grant) error) error {
 	defer t.Conns.lockGrant(email, conn)()
-	g, err := t.Conns.Store.Get(ctx, email, conn)
+	g, err := t.Conns.Store.GetAny(ctx, email, conn)
 	if err != nil {
 		return err
+	}
+	if g != nil && accept != nil && !accept(g) {
+		return ErrNoReader
 	}
 	if err := edit(g); err != nil || g == nil {
 		return err
@@ -106,12 +146,15 @@ func (t *ToolReader) editGrant(ctx context.Context, email, conn string, edit fun
 	return t.Conns.Store.Put(ctx, g)
 }
 
-// SetReader records email's consent for server, replacing any other reader. The API passes only the
-// signed-in admin's own email.
-func (t *ToolReader) SetReader(ctx context.Context, email, server string) error {
+// SetReader records the signed-in admin's consent for server with their own person's grant, replacing any other reader.
+func (t *ToolReader) SetReader(ctx context.Context, sess Session, server string) error {
 	t.consent.Lock()
 	defer t.consent.Unlock()
 	defer t.changed()
+	k := t.keys()
+	if k == nil {
+		return errors.New("the tool reader has no key service")
+	}
 	s, err := t.server(ctx, server)
 	if err != nil {
 		return err
@@ -119,17 +162,22 @@ func (t *ToolReader) SetReader(ctx context.Context, email, server string) error 
 	if err := t.bound(ctx, s); err != nil {
 		return err
 	}
-	g, err := t.Conns.Store.Get(ctx, email, s.Spec.Connection)
+	windowOpen, err := k.migrationWindowOpen(ctx)
+	if err != nil {
+		return err
+	}
+	g, err := t.Conns.Store.Get(ctx, sess.Email, s.Spec.Connection, sess.Person, windowOpen)
 	if err != nil {
 		return err
 	}
 	if err := usableFor(g, s); err != nil { // checked first, so a failed set does not clear the current reader
 		return err
 	}
-	if err := t.clear(ctx, s, email); err != nil {
+	if err := t.clear(ctx, s, sess.Email); err != nil {
 		return err
 	}
-	return t.editGrant(ctx, email, s.Spec.Connection, func(g *Grant) error {
+	accept := func(g *Grant) bool { return grantMatches(g, sess.Person, windowOpen) }
+	return t.editGrant(ctx, sess.Email, s.Spec.Connection, accept, func(g *Grant) error {
 		if err := usableFor(g, s); err != nil { // re-checked under the grant's lock
 			return err
 		}
@@ -154,7 +202,7 @@ func (t *ToolReader) ClearReader(ctx context.Context, server string) error {
 
 // clear removes the consent for s from every grant except keep's.
 func (t *ToolReader) clear(ctx context.Context, s *v1.Server, keep string) error {
-	grants, err := t.Conns.Store.List(ctx, "")
+	grants, err := t.Conns.Store.ListAny(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -163,7 +211,7 @@ func (t *ToolReader) clear(ctx context.Context, s *v1.Server, keep string) error
 		if listed.Connection != s.Spec.Connection || listed.Email == keep || !slices.Contains(listed.ToolReaderFor, uid) {
 			continue
 		}
-		if err := t.editGrant(ctx, listed.Email, listed.Connection, func(g *Grant) error {
+		if err := t.editGrant(ctx, listed.Email, listed.Connection, nil, func(g *Grant) error {
 			if g != nil {
 				g.ToolReaderFor = slices.DeleteFunc(g.ToolReaderFor, func(u string) bool { return u == uid })
 			}
@@ -185,7 +233,7 @@ func (t *ToolReader) Reader(ctx context.Context, server string) (string, bool, e
 }
 
 func (t *ToolReader) readerOf(ctx context.Context, s *v1.Server) (string, bool, error) {
-	grants, err := t.Conns.Store.List(ctx, "")
+	grants, err := t.Conns.Store.ListAny(ctx, "")
 	if err != nil {
 		return "", false, err
 	}
@@ -194,10 +242,24 @@ func (t *ToolReader) readerOf(ctx context.Context, s *v1.Server) (string, bool, 
 		return "", false, err
 	}
 	for _, g := range grants {
-		if g.Connection == s.Spec.Connection && slices.Contains(g.ToolReaderFor, string(s.UID)) &&
-			g.State == grantConnectedState && !off[strings.ToLower(g.Email)] {
-			return g.Email, true, nil
+		if g.Connection != s.Spec.Connection || !slices.Contains(g.ToolReaderFor, string(s.UID)) || g.State != grantConnectedState {
+			continue
 		}
+		if off[strings.ToLower(g.Email)] {
+			continue
+		}
+		// Person-checked Get: a grant that belongs to another person (or a legacy grant after the window) is no consent.
+		cur, held, err := t.grantFor(ctx, g.Email, g.Connection)
+		if err != nil {
+			return "", false, err
+		}
+		if cur == nil && !held {
+			continue
+		}
+		if cur == nil || cur.State != grantConnectedState || !slices.Contains(cur.ToolReaderFor, string(s.UID)) {
+			continue
+		}
+		return cur.Email, true, nil
 	}
 	return "", false, nil
 }
@@ -210,9 +272,17 @@ func (t *ToolReader) offboarded(ctx context.Context) (map[string]bool, error) {
 	} else if err != nil {
 		return nil, err
 	}
+	// An unreadable list is an error: a held address counts as offboarded and must not stay a reader.
 	emails, _ := controller.OffboardedEmails(&cm)
+	held, err := readHeldList(&cm)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]bool{}
 	for _, e := range emails {
+		out[e] = true
+	}
+	for _, e := range held {
 		out[e] = true
 	}
 	return out, nil
@@ -221,12 +291,24 @@ func (t *ToolReader) offboarded(ctx context.Context) (map[string]bool, error) {
 // token returns who's access token, taken from the grant only while that same grant (read under its lock)
 // still carries the consent and was issued for the server's URL. A reconnected grant carries none.
 func (t *ToolReader) token(ctx context.Context, who string, s *v1.Server) (string, *Grant, error) {
-	defer t.Conns.lockGrant(who, s.Spec.Connection)()
-	g, err := t.Conns.Store.Get(ctx, who, s.Spec.Connection)
+	k := t.keys()
+	if k == nil {
+		return "", nil, errors.New("the tool reader has no key service")
+	}
+	cur, held, err := k.CurrentPerson(ctx, who)
 	if err != nil {
 		return "", nil, err
 	}
-	if g == nil || !slices.Contains(g.ToolReaderFor, string(s.UID)) {
+	windowOpen, err := k.migrationWindowOpen(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer t.Conns.lockGrant(who, s.Spec.Connection)()
+	g, err := t.Conns.Store.GetAny(ctx, who, s.Spec.Connection)
+	if err != nil {
+		return "", nil, err
+	}
+	if g == nil || held || !grantMatches(g, cur, windowOpen) || !slices.Contains(g.ToolReaderFor, string(s.UID)) {
 		return "", nil, ErrNoReader
 	}
 	tok, g2, err := t.Conns.renewLocked(ctx, g, false)
@@ -269,13 +351,23 @@ func (e *chosenErr) Unwrap() error { return e.err }
 
 // chosen reports that an admin chose a reader for s: a grant of its connection carries the consent, connected or not, offboarded or not.
 func (t *ToolReader) chosen(ctx context.Context, s *v1.Server) (bool, error) {
-	grants, err := t.Conns.Store.List(ctx, "")
+	grants, err := t.Conns.Store.ListAny(ctx, "")
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(grants, func(g *Grant) bool {
-		return g.Connection == s.Spec.Connection && slices.Contains(g.ToolReaderFor, string(s.UID))
-	}), nil
+	for _, g := range grants {
+		if g.Connection != s.Spec.Connection || !slices.Contains(g.ToolReaderFor, string(s.UID)) {
+			continue
+		}
+		cur, _, err := t.grantFor(ctx, g.Email, g.Connection)
+		if err != nil {
+			return false, err
+		}
+		if cur != nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // read is Tools after the server was found; the caller holds the consent lock.

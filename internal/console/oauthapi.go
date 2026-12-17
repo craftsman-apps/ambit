@@ -257,6 +257,12 @@ func (a *OAuthAPI) active(w http.ResponseWriter, r *http.Request) {
 		slog.Error("oauth api: read agent", "err", err)
 		http.Error(w, "cannot read the agent", http.StatusServiceUnavailable)
 	default:
+		windowOpen, err := a.Keys.migrationWindowOpen(r.Context())
+		if err != nil {
+			slog.Error("oauth api: read the migration window", "err", err)
+			http.Error(w, "cannot read the migration window", http.StatusServiceUnavailable)
+			return
+		}
 		on := ag.State == StateActive && ag.Mode == ModePerson && containsStr(ag.Grants, in.Grant)
 		// The token's scope must still be within the agent's: a scope that was narrowed since the consent ends the refresh (the platform
 		// connects again, and the person sees what is offered). A token that was issued before stays as it is until it expires.
@@ -275,14 +281,22 @@ func (a *OAuthAPI) active(w http.ResponseWriter, r *http.Request) {
 				on = false
 			}
 		}
-		if on { // the record of the address: held (also while the list entry is not written yet), or another person's token
+		if on { // the record of the address: held (also while the list entry is not written yet), another person's token, or an agent of another person
 			cur, held, err := a.Keys.CurrentPerson(r.Context(), ag.Owner)
 			if err != nil {
 				slog.Error("oauth api: read the person", "err", err)
 				http.Error(w, "cannot read the person", http.StatusServiceUnavailable)
 				return
 			}
-			on = !held && (in.Person == "" || cur == in.Person) // a grant made before the claim existed has no person to compare
+			agentMatches := ag.OwnerPerson == "" && windowOpen || (cur != "" && ag.OwnerPerson == cur)
+			switch {
+			case held || !agentMatches:
+				on = false
+			case in.Person == "": // a grant made before the claim existed: only while the window is open, for this agent
+				on = windowOpen
+			default:
+				on = cur == in.Person
+			}
 		}
 		reply(w, http.StatusOK, map[string]bool{"active": on})
 	}

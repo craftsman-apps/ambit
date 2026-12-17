@@ -49,27 +49,27 @@ func TestReaderReadsWithOwnGrantOnly(t *testing.T) {
 	if _, err := tr.Tools(t.Context(), "jira-mcp"); !errors.Is(err, ErrNoReader) {
 		t.Fatalf("no reader yet: %v", err)
 	}
-	if err := tr.SetReader(t.Context(), "admin@example.com", "jira-mcp"); err != nil {
+	if err := tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp"); err != nil {
 		t.Fatal(err)
 	}
 	res, err := tr.Tools(t.Context(), "jira-mcp")
 	if err != nil || res.Reader != "admin@example.com" || len(res.Tools) != 1 || (*used)[0] != jiraMCP+" at-admin" {
 		t.Fatalf("res %+v err %v used %v", res, err, *used)
 	}
-	if err := tr.SetReader(t.Context(), "user06@example.com", "jira-mcp"); err != nil { // a new reader replaces the old one
+	if err := tr.SetReader(t.Context(), Session{Email: "user06@example.com"}, "jira-mcp"); err != nil { // a new reader replaces the old one
 		t.Fatal(err)
 	}
 	if who, ok, _ := tr.Reader(t.Context(), "jira-mcp"); !ok || who != "user06@example.com" {
 		t.Fatalf("reader %s", who)
 	}
-	if g, _ := tr.Conns.Store.Get(t.Context(), "admin@example.com", "jira"); len(g.ToolReaderFor) != 0 {
+	if g, _ := tr.Conns.Store.GetAny(t.Context(), "admin@example.com", "jira"); len(g.ToolReaderFor) != 0 {
 		t.Fatal("previous reader's consent kept")
 	}
 }
 
 func TestReaderNeverSendsTokenToAnotherURL(t *testing.T) {
 	tr, c, used := readerFixture(t)
-	_ = tr.SetReader(t.Context(), "admin@example.com", "jira-mcp")
+	_ = tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp")
 	_, _ = tr.Tools(t.Context(), "jira-mcp") // cached
 	var s v1.Server
 	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira-mcp"}, &s)
@@ -88,15 +88,15 @@ func TestReaderNeverSendsTokenToAnotherURL(t *testing.T) {
 
 func TestDisconnectAndOffboardingEndConsentEvenWhenCached(t *testing.T) {
 	tr, c, _ := readerFixture(t)
-	_ = tr.SetReader(t.Context(), "admin@example.com", "jira-mcp")
+	_ = tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp")
 	_, _ = tr.Tools(t.Context(), "jira-mcp") // fills the cache
-	g, _ := tr.Conns.Store.Get(t.Context(), "admin@example.com", "jira")
+	g, _ := tr.Conns.Store.GetAny(t.Context(), "admin@example.com", "jira")
 	_, _ = tr.Conns.Revoke(t.Context(), g) // the reader disconnects
 	if _, err := tr.Tools(t.Context(), "jira-mcp"); !errors.Is(err, ErrNoReader) {
 		t.Fatalf("cached list used after disconnect: %v", err)
 	}
 	connect(t, tr.Conns, testAuthOnly(), "user06@example.com", "user06")
-	_ = tr.SetReader(t.Context(), "user06@example.com", "jira-mcp")
+	_ = tr.SetReader(t.Context(), Session{Email: "user06@example.com"}, "jira-mcp")
 	_, _ = tr.Tools(t.Context(), "jira-mcp")
 	_ = c.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: testNS},
 		Data: map[string]string{"emails": `["user06@example.com"]`}}) // the format controller.OffboardedEmails reads
@@ -107,7 +107,7 @@ func TestDisconnectAndOffboardingEndConsentEvenWhenCached(t *testing.T) {
 
 func TestReconnectEndsConsent(t *testing.T) {
 	tr, _, _ := readerFixture(t)
-	_ = tr.SetReader(t.Context(), "admin@example.com", "jira-mcp")
+	_ = tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp")
 	connect(t, tr.Conns, testAuthOnly(), "admin@example.com", "admin") // a new grant carries no consent
 	if _, ok, _ := tr.Reader(t.Context(), "jira-mcp"); ok {
 		t.Fatal("consent survived a reconnect")
@@ -116,7 +116,7 @@ func TestReconnectEndsConsent(t *testing.T) {
 
 func TestConsentCannotChangeDuringARead(t *testing.T) {
 	tr, _, _ := readerFixture(t)
-	_ = tr.SetReader(t.Context(), "admin@example.com", "jira-mcp")
+	_ = tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp")
 	started, release := make(chan struct{}), make(chan struct{})
 	tr.List = func(context.Context, *http.Client, string, string, string) ([]v1.Tool, error) {
 		close(started)
@@ -149,7 +149,7 @@ func TestConsentCannotChangeDuringARead(t *testing.T) {
 
 func TestToolsHandlerReturnsNoToken(t *testing.T) {
 	tr, _, _ := readerFixture(t)
-	_ = tr.SetReader(t.Context(), "admin@example.com", "jira-mcp")
+	_ = tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp")
 	rec := httptest.NewRecorder()
 	tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
 	var body map[string]any
@@ -162,9 +162,9 @@ func TestToolsHandlerReturnsNoToken(t *testing.T) {
 // Disconnect during a read: the list read with the old grant is neither returned nor cached.
 func TestRevokeDuringAReadDiscardsTheResult(t *testing.T) {
 	tr, _, _ := readerFixture(t)
-	_ = tr.SetReader(t.Context(), "admin@example.com", "jira-mcp")
+	_ = tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp")
 	tr.List = func(context.Context, *http.Client, string, string, string) ([]v1.Tool, error) {
-		g, _ := tr.Conns.Store.Get(t.Context(), "admin@example.com", "jira")
+		g, _ := tr.Conns.Store.GetAny(t.Context(), "admin@example.com", "jira")
 		_, _ = tr.Conns.Revoke(t.Context(), g) // not blocked: the read holds no grant lock while listing
 		return []v1.Tool{{Name: "stale"}}, nil
 	}
@@ -192,7 +192,7 @@ func TestReaderConcurrentConsentChanges(t *testing.T) {
 			for range 10 {
 				switch i % 4 {
 				case 0:
-					_ = tr.SetReader(t.Context(), []string{"admin@example.com", "user06@example.com"}[i/4], "jira-mcp")
+					_ = tr.SetReader(t.Context(), Session{Email: []string{"admin@example.com", "user06@example.com"}[i/4]}, "jira-mcp")
 				case 1:
 					_ = tr.ClearReader(t.Context(), "jira-mcp")
 				case 2:
@@ -208,7 +208,7 @@ func TestReaderConcurrentConsentChanges(t *testing.T) {
 	}
 	wg.Wait()
 	// After renewals interleaved with consent changes, the final consent is still in the grant.
-	_ = tr.SetReader(t.Context(), "admin@example.com", "jira-mcp")
+	_ = tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp")
 	tr.Conns.CheckAll(t.Context(), true)
 	if who, ok, err := tr.Reader(t.Context(), "jira-mcp"); !ok || who != "admin@example.com" || err != nil {
 		t.Fatalf("consent lost by renewal: %q %v %v", who, ok, err)
@@ -220,7 +220,7 @@ func TestReconnectDuringRenewalKeepsTheNewGrant(t *testing.T) {
 	saas := newFakeSaaS(t)
 	conns, _ := connFixture(t, saas)
 	connect(t, conns, testAuthOnly(), "admin@example.com", "admin")
-	g, _ := conns.Store.Get(t.Context(), "admin@example.com", "jira")
+	g, _ := conns.Store.GetAny(t.Context(), "admin@example.com", "jira")
 	g.ToolReaderFor = []string{"uid-jira-mcp"}
 	_ = conns.Store.Put(t.Context(), g)
 	inRenew, release := make(chan struct{}), make(chan struct{})
@@ -236,7 +236,7 @@ func TestReconnectDuringRenewalKeepsTheNewGrant(t *testing.T) {
 	close(release)
 	<-renewed
 	<-reconnected
-	g, _ = conns.Store.Get(t.Context(), "admin@example.com", "jira")
+	g, _ = conns.Store.GetAny(t.Context(), "admin@example.com", "jira")
 	if g == nil || g.AccessToken != "at-admin2" || len(g.ToolReaderFor) != 0 {
 		t.Fatalf("stored grant %+v", g)
 	}
@@ -266,7 +266,7 @@ func TestToolReaderAPIErrors(t *testing.T) {
 		t.Fatalf("unknown server: %d %s", rec.Code, rec.Body)
 	}
 	// The admin has not connected the app: a user error, not a server error.
-	g, _ := tr.Conns.Store.Get(t.Context(), "admin@example.com", "jira")
+	g, _ := tr.Conns.Store.GetAny(t.Context(), "admin@example.com", "jira")
 	_, _ = tr.Conns.Revoke(t.Context(), g)
 	if rec := do(t, h, "PUT", "/api/servers/jira-mcp/tool-reader", as(a, RoleAdmin), map[string]string{}); rec.Code != http.StatusConflict ||
 		!strings.Contains(rec.Body.String(), "connect jira") {
@@ -319,7 +319,7 @@ func TestServerViewShowsReader(t *testing.T) {
 	if v := view(); v.Reader != "" || v.ToolsReadAt != nil {
 		t.Fatalf("no reader yet: %+v", v)
 	}
-	if err := tr.SetReader(t.Context(), "admin@example.com", "jira-mcp"); err != nil {
+	if err := tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp"); err != nil {
 		t.Fatal(err)
 	}
 	when := metav1.NewTime(time.Date(2026, 10, 6, 9, 0, 0, 0, time.UTC))
@@ -355,7 +355,7 @@ func TestReaderReadsImageServerThroughItsProxy(t *testing.T) {
 			endpoints = append(endpoints, endpoint+" "+bearer)
 			return []v1.Tool{{Name: "search_gmail_messages"}}, nil
 		}}
-	if err := tr.SetReader(t.Context(), "admin@example.com", "gws"); err != nil {
+	if err := tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "gws"); err != nil {
 		t.Fatal(err)
 	}
 	res, err := tr.Tools(t.Context(), "gws")
@@ -403,7 +403,7 @@ func TestToolsHandlerSaysWhenAReaderWasChosen(t *testing.T) {
 		t.Fatalf("no reader: %d %v", code, body)
 	}
 	// 2. the admin chose a reader: a read works, and the answer carries no readerChosen
-	if err := tr.SetReader(t.Context(), "admin@example.com", "jira-mcp"); err != nil {
+	if err := tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp"); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := answer(); code != 200 || body["reader"] != "admin@example.com" {
@@ -422,7 +422,7 @@ func TestToolsHandlerSaysWhenAReaderWasChosen(t *testing.T) {
 	if code != http.StatusServiceUnavailable || body["readerChosen"] != true || !strings.Contains(body["reason"].(string), "choose it as the reader again") {
 		t.Fatalf("renewal refused: %d %v", code, body)
 	}
-	if g, _ := conns.Store.Get(t.Context(), "admin@example.com", "jira"); g.State != grantBrokenState {
+	if g, _ := conns.Store.GetAny(t.Context(), "admin@example.com", "jira"); g.State != grantBrokenState {
 		t.Fatalf("grant %+v", g)
 	}
 	if code, body := answer(); code != http.StatusServiceUnavailable || body["readerChosen"] != true { // the broken grant keeps the consent
@@ -430,7 +430,7 @@ func TestToolsHandlerSaysWhenAReaderWasChosen(t *testing.T) {
 	}
 	// 5. another admin is chosen instead (the reader changed): the broken grant's consent goes, the new reader reads
 	saas.refuseRenew = false
-	if err := tr.SetReader(t.Context(), "user06@example.com", "jira-mcp"); err != nil {
+	if err := tr.SetReader(t.Context(), Session{Email: "user06@example.com"}, "jira-mcp"); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := answer(); code != 200 || body["reader"] != "user06@example.com" {
@@ -473,7 +473,7 @@ func TestToolsHandlerNotBoundWithAndWithoutAChosenReader(t *testing.T) {
 	}
 	conn.Spec.ServerURL = jiraMCP
 	_ = c.Update(t.Context(), &conn)
-	if err := tr.SetReader(t.Context(), "admin@example.com", "jira-mcp"); err != nil {
+	if err := tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp"); err != nil {
 		t.Fatal(err)
 	}
 	conn.Spec.ServerURL = "https://other.test/mcp"
@@ -489,7 +489,7 @@ func TestToolsHandlerAnswersChosenInTimeAndWithABoundedReason(t *testing.T) {
 	tr, _, _ := readerFixture(t)
 	tr.ReadBudget = 200 * time.Millisecond
 	tr.TTL = time.Nanosecond
-	if err := tr.SetReader(t.Context(), "admin@example.com", "jira-mcp"); err != nil {
+	if err := tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp"); err != nil {
 		t.Fatal(err)
 	}
 	for _, text := range []string{strings.Repeat("x", 5000), strings.Repeat("<", 700), strings.Repeat("é", 400)} {
@@ -537,7 +537,7 @@ func TestToolsHandlerSaysChosenWhenTheVendorHoldsTheReadOrTheRenewal(t *testing.
 					}
 					return []v1.Tool{{Name: "get_issue"}}, nil
 				}}
-			if err := tr.SetReader(t.Context(), "admin@example.com", "jira-mcp"); err != nil {
+			if err := tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp"); err != nil {
 				t.Fatal(err)
 			}
 			// from now on the clients fail when the context of the call is done
@@ -578,7 +578,7 @@ func TestToolsHandlerSaysChosenWhenTheVendorHoldsTheReadOrTheRenewal(t *testing.
 // and the controller (which reads at most 4 MiB) would fail on a server whose definitions are about 2 MiB.
 func TestToolsHandlerDoesNotEscapeHTML(t *testing.T) {
 	tr, _, _ := readerFixture(t)
-	_ = tr.SetReader(t.Context(), "admin@example.com", "jira-mcp")
+	_ = tr.SetReader(t.Context(), Session{Email: "admin@example.com"}, "jira-mcp")
 	tr.List = func(context.Context, *http.Client, string, string, string) ([]v1.Tool, error) {
 		return []v1.Tool{{Name: "get_issue", Definition: `{"description":"<IMPORTANT> a&b"}`}}, nil
 	}

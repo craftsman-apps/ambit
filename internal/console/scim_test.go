@@ -115,10 +115,10 @@ func TestDeactivationOffboardsEverything(t *testing.T) {
 	if len(saas.revoked) != 1 || saas.revoked[0] != "rt-user02" {
 		t.Fatalf("revoked at provider: %v", saas.revoked)
 	}
-	if g, _ := s.Conns.Store.Get(t.Context(), "user02@example.com", "jira"); g != nil {
+	if g, _ := s.Conns.Store.GetAny(t.Context(), "user02@example.com", "jira"); g != nil {
 		t.Fatal("user02's grant kept")
 	}
-	if g, _ := s.Conns.Store.Get(t.Context(), "user01@example.com", "jira"); g == nil {
+	if g, _ := s.Conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g == nil {
 		t.Fatal("user01's grant was removed too")
 	}
 	if s.Sessions.Valid("s1") || s.Sessions.Valid("s2") {

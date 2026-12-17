@@ -372,6 +372,12 @@ func TestSignInOfAnotherAccountDoesNotExtendKeys(t *testing.T) {
 	if len(after) != 1 || !after[0].Until.Equal(k.Until) {
 		t.Fatalf("keys extended: before %v after %+v", k.Until, after)
 	}
+	if after[0].Groups == nil || len(after[0].Groups) != 1 || after[0].Groups[0] != "eng" {
+		t.Fatalf("another person's sign-in changed the key's groups: %+v", after[0].Groups)
+	}
+	if o := ownerOf(t, s, userEmail); len(o.Groups) != 1 || o.Groups[0] != "eng" {
+		t.Fatalf("another person's sign-in changed the owner's groups: %+v", o.Groups)
+	}
 	if o := ownerOf(t, s, userEmail); !o.SignedIn.Before(clk.Now().Add(-time.Hour)) {
 		t.Fatalf("owner sign-in time moved: %v", o.SignedIn)
 	}
@@ -660,9 +666,7 @@ func newPeopleFix(t *testing.T) *peopleFix {
 	t.Helper()
 	_, s, saas, c := scimFixture(t)
 	s.Keys.PersonKey, s.Keys.Sessions = testPersonKey, s.Sessions
-	win, wk := captureFixture(t, nil)
-	_ = wk
-	win.Client = c
+	win, _ := captureFixture(t, nil)
 	win.Namespace = testNS
 	p := &People{Keys: s.Keys, SCIM: s, Windows: win, Conns: s.Conns, Client: c, Namespace: testNS}
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: s.Sessions}
@@ -782,6 +786,7 @@ func TestResolveSamePerson(t *testing.T) {
 func TestResolveNewPerson(t *testing.T) {
 	f := newPeopleFix(t)
 	ctx := context.Background()
+	f.keys.Agents, f.keys.RecordKey = defaultAgents, testRecordKey
 	p, k := f.hold()
 	admin := f.cookie("admin@example.com", RoleAdmin, true)
 	path := "/api/people/" + heldEmail + "/resolve"
@@ -791,8 +796,32 @@ func TestResolveNewPerson(t *testing.T) {
 	if o := ownerOf(t, f.keys, heldEmail); o.Held == nil || o.Resolving != nil {
 		t.Fatalf("a refused request changed the record: %+v", o)
 	}
-	if grants, _ := f.scim.Conns.Store.List(ctx, heldEmail); len(grants) != 1 {
+	if grants, _ := f.scim.Conns.Store.ListAny(ctx, heldEmail); len(grants) != 1 {
 		t.Fatal("no app connection to start with")
+	}
+	// L-8: the former person's session, its itself-mode agent, a capture window naming the address, and a service account key it
+	// issued (the exposure rule ends that key within serviceAccounts.exposureDays).
+	keep := Session{ID: "former-session", Email: heldEmail, Role: RoleViewer, Exp: time.Now().Add(time.Hour).Unix()}
+	f.keys.Sessions.AddSession(keep)
+	itself := Agent{Name: "former-itself", DisplayName: "former", Owner: heldEmail, OwnerPerson: p, Mode: ModeItself, Group: "ops", Platform: "other",
+		Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: time.Now()}
+	if err := f.c.Create(ctx, f.keys.record(itself)); err != nil {
+		t.Fatal(err)
+	}
+	winReq := StartRequest{Scope: v1.CaptureScope{People: []string{heldEmail}}, Start: cwNow, End: cwNow.Add(2 * time.Hour), Reason: "case", Admin: "admin@example.com"}
+	win, err := f.win.Start(ctx, winReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	sa := Owner{Email: "ci@svc.ambit.internal", Kind: KindServiceAccount}
+	if err := f.c.Create(ctx, sa.Secret(testNS)); err != nil {
+		t.Fatal(err)
+	}
+	saKey := Key{ID: "expose000001", Name: "sa key", Prefix: "ambit_expose", Email: sa.Email, Scope: ScopeLLM, Created: now,
+		Expires: now.AddDate(0, 0, 90), SignedIn: now, Ceiling: now.AddDate(0, 0, 90), Until: now.AddDate(0, 0, 90), Hash: "sha256:aa", IssuedBy: heldEmail}
+	if err := f.c.Create(ctx, saKey.Secret(testNS)); err != nil {
+		t.Fatal(err)
 	}
 
 	r := f.do("POST", path, admin, map[string]any{"decision": "new-person", "rulesChecked": true})
@@ -814,11 +843,29 @@ func TestResolveNewPerson(t *testing.T) {
 	if keys, _ := f.keys.List(ctx, heldEmail); len(keys) != 0 {
 		t.Fatalf("the former person's keys stayed: %+v (%s)", keys, k.ID)
 	}
-	if grants, _ := f.scim.Conns.Store.List(ctx, heldEmail); len(grants) != 0 {
+	if grants, _ := f.scim.Conns.Store.ListAny(ctx, heldEmail); len(grants) != 0 {
 		t.Fatalf("app connections stayed: %d", len(grants))
 	}
 	if l := heldList(t, f.keys); len(l) != 0 {
 		t.Fatalf("held list %v", l)
+	}
+	// L-8 assertions: session ended, itself-mode agent on the orphan clock, capture window stopped, issued service account key exposed.
+	if f.keys.Sessions.Valid("former-session") {
+		t.Fatal("the former person's session survived")
+	}
+	if got, _ := f.keys.GetAgent(ctx, itself.Name); got.OrphanedAt == nil {
+		t.Fatalf("the former person's itself-mode agent got no orphan clock: %+v", got)
+	}
+	var cw v1.CaptureWindow
+	if err := f.win.Client.Get(ctx, client.ObjectKey{Namespace: testNS, Name: win.Name}, &cw); err != nil {
+		t.Fatal(err)
+	}
+	if cw.Status.State == v1.CaptureActive || cw.Status.State == "" {
+		t.Fatalf("the capture window naming the address was not ended: %+v", cw.Status)
+	}
+	exposed, err := f.keys.getKey(ctx, saKey.ID)
+	if err != nil || exposed.Exposed.IsZero() || exposed.Until.After(now.AddDate(0, 0, 7)) {
+		t.Fatalf("the exposure rule did not run: %+v %v", exposed, err)
 	}
 	if blocked(t, f.c) != "" && strings.Contains(blocked(t, f.c), heldEmail) {
 		t.Fatalf("the address was left in the gateway block list: %s", blocked(t, f.c))
@@ -1011,16 +1058,16 @@ func TestCallbackBindsTheAccount(t *testing.T) {
 		t.Fatalf("session %+v", sess)
 	}
 
-	// a refused address: the sentence, a refusal record, no session
+	// a refused address: the login page with the sentence (303 to /login?error=...), a refusal record, no session
 	for name, tc := range map[string]struct {
 		err    error
 		status int
 		reason string
-		body   string
+		login  bool
 	}{
-		"another account": {ErrAddressReused, 403, "address-reused", AddressReusedText},
-		"held before":     {ErrAddressHeld, 403, "address-held", AddressReusedText},
-		"no Lease":        {ErrNotLeader, 503, "person-unavailable", SignInUnavailableText},
+		"another account": {ErrAddressReused, 303, "address-reused", true},
+		"held before":     {ErrAddressHeld, 303, "address-held", true},
+		"no Lease":        {ErrNotLeader, 503, "person-unavailable", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ts2, c2 := newTestServer(t, f)
@@ -1031,6 +1078,11 @@ func TestCallbackBindsTheAccount(t *testing.T) {
 			resp := signIn(t, ts2, c2, f, false)
 			if resp.StatusCode != tc.status {
 				t.Fatalf("status %d, want %d", resp.StatusCode, tc.status)
+			}
+			if tc.login {
+				if loc := resp.Header.Get("Location"); loc != "/login?error="+tc.reason {
+					t.Fatalf("Location %q, want the login page with the reason", loc)
+				}
 			}
 			if len(refused) != 1 || refused[0].Reason != tc.reason || refused[0].Area != refusal.ConsoleSignIn {
 				t.Fatalf("refusals %+v", refused)
@@ -1180,7 +1232,7 @@ func TestFormerAccountDoesNotLinkToTheNewPerson(t *testing.T) {
 	if _, err := s.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-2"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
 		t.Fatalf("hold: %v", err)
 	}
-	id, err := s.BeginNewPerson(ctx, userEmail, "admin@acme.com")
+	id, err := s.BeginNewPerson(ctx, userEmail, "admin@acme.com", time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1214,15 +1266,15 @@ func TestNewPersonRunsAreTiedToTheirMark(t *testing.T) {
 	if err := s.DecisionLive(ctx, userEmail, "x"); !errors.Is(err, ErrNotHeld) {
 		t.Fatalf("no run yet: %v", err)
 	}
-	first, err := s.BeginNewPerson(ctx, userEmail, "admin@acme.com")
+	first, err := s.BeginNewPerson(ctx, userEmail, "admin@acme.com", time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.BeginNewPerson(ctx, userEmail, "other@acme.com"); !errors.Is(err, ErrResolving) {
+	if _, err := s.BeginNewPerson(ctx, userEmail, "other@acme.com", time.Time{}); !errors.Is(err, ErrResolving) {
 		t.Fatalf("a second run within the window: %v", err)
 	}
 	clk.Set(clk.Now().Add(resolveWindow + time.Minute)) // the mark is old: another run takes over
-	second, err := s.BeginNewPerson(ctx, userEmail, "other@acme.com")
+	second, err := s.BeginNewPerson(ctx, userEmail, "other@acme.com", time.Time{})
 	if err != nil || second == first {
 		t.Fatalf("takeover: %q %v", second, err)
 	}

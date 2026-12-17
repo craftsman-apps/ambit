@@ -88,8 +88,18 @@ spec:
             {{- $cfg := .config | default dict }}
             {{- /* issuerAlias is the issuer that the provider's ID tokens carry (Dex checks it instead of issuer), so it is the source that ambit-auth sees. */}}
             {{- $iss := $cfg.issuerAlias | default $cfg.issuer }}
-            {{- if and (eq (.type | default "") "oidc") (kindIs "string" $iss) $iss (not (hasPrefix "$" $iss)) (or (not $cfg.userIDKey) (eq (toString $cfg.userIDKey) "sub")) }}
-            {{- $_ := set $issuers .id $iss }}
+            {{- $typ := .type | default "" }}
+            {{- if and (eq $typ "oidc") (kindIs "string" $iss) $iss (not (hasPrefix "$" $iss)) (or (not $cfg.userIDKey) (eq (toString $cfg.userIDKey) "sub")) }}
+            {{- $_ := set $issuers .id (trimSuffix "/" $iss) }}
+            {{- else if eq $typ "google" }}
+            {{- /* Dex's google connector user_id is Google's sub; its issuer is Google's. */}}
+            {{- $_ := set $issuers .id "https://accounts.google.com" }}
+            {{- else if eq $typ "microsoft" }}
+            {{- /* Dex's microsoft connector user_id is the Microsoft Graph object ID; its issuer carries the tenant (tid). */}}
+            {{- $tenant := toString ($cfg.tenant | default "common") }}
+            {{- if and $tenant (not (hasPrefix "$" $tenant)) }}
+            {{- $_ := set $issuers .id (printf "https://login.microsoftonline.com/%s/v2.0" $tenant) }}
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- if $issuers }}

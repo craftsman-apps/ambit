@@ -575,6 +575,7 @@ func TestRevokeOnlyOwnOrAdmin(t *testing.T) {
 
 func TestEventsOlderThan400DaysAreDeleted(t *testing.T) {
 	s, clk := newKeySvc(t)
+	openMigrationWindow(t, s)
 	ctx := context.Background()
 	_, _, _ = s.Create(ctx, user01(), "a", ScopeLLM, 30)
 	clk.Set(t0.AddDate(0, 0, 401))

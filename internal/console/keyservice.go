@@ -64,8 +64,11 @@ type KeyService struct {
 	Agents    AgentSettings
 	// RevokeGrants is step S3 of a stop: it revokes the agent's OAuth grants. nil: none exist (before OAuth).
 	RevokeGrants func(ctx context.Context, a Agent) error
-	stopWork     atomic.Bool // set when a stop was requested: the stop loop looks at once instead of in a minute
-	afterRepair  atomic.Pointer[func(context.Context) error]
+	// Conns is the app connections feature (nil: off); Grants is its grant store (used by the migration to stamp and retire).
+	Conns       *Connections
+	Grants      *GrantStore
+	stopWork    atomic.Bool // set when a stop was requested: the stop loop looks at once instead of in a minute
+	afterRepair atomic.Pointer[func(context.Context) error]
 	// RecordKey signs agent records (AgentRecordKey); without it no record is trusted.
 	RecordKey []byte
 	// PersonKey keys the hashes of identity provider account IDs (PersonIdentityKey).
@@ -258,7 +261,7 @@ func (s *KeyService) createLocked(ctx context.Context, sess Session, name string
 		if scope != ScopeMCP || days > s.Agents.KeyMaxDays {
 			return "", Key{}, ErrBadInput
 		}
-		if meta, err = s.agentKeyMeta(ctx, agent.name, ModePerson, email, ""); err != nil {
+		if meta, err = s.agentKeyMeta(ctx, agent.name, ModePerson, email, sess.Person, ""); err != nil {
 			return "", Key{}, err
 		}
 		meta.SourceRanges = agent.ranges
@@ -958,9 +961,18 @@ func (s *KeyService) repairOnce(ctx context.Context) (RepairReport, error) {
 // until; brings the rest in line with their owner records; and deletes events past retention. err reports a
 // failed listing (nothing was checked); objErrs the objects that could not be repaired. Call it holding s.mu.
 func (s *KeyService) repairLocked(ctx context.Context) (rep RepairReport, objErrs, err error) {
+	mig, err := s.ensureMigration(ctx) // M1: created once at the first start as Lease holder
+	if err != nil {
+		return rep, nil, err
+	}
+	now := s.now()
+	windowOpen := windowOpenAt(mig, now)
 	blocked, _, err := s.blockLists(ctx) // held addresses keep their keys: they are refused, not deleted, until an admin decides
 	if err != nil {
 		return rep, nil, err
+	}
+	if err := s.repairMigrationLocked(ctx, mig, now); err != nil { // M3 or M4; M4 runs before the key loop so its counts are its own
+		objErrs = errors.Join(objErrs, err)
 	}
 	secs, err := s.keySecrets(ctx, client.MatchingLabels{keyLabel: "true"})
 	if err != nil {
@@ -998,7 +1010,7 @@ func (s *KeyService) repairLocked(ctx context.Context) (rep RepairReport, objErr
 		// A service account's record must be of its kind and live; the block list never holds its domain (SCIM refuses it).
 		live := err == nil && o.service() == identity.IsService(email) && !o.Offboarded && !o.Deleted && (o.service() || !blocked[email])
 		if live {
-			keys, d := s.repairPersons(ctx, o, keys, &errs)
+			keys, d := s.repairPersons(ctx, o, keys, windowOpen, &errs)
 			rep.Deleted += d
 			u, d, err := s.applyOwner(ctx, o, keys, false)
 			rep.Updated += u
@@ -1023,6 +1035,12 @@ func (s *KeyService) repairLocked(ctx context.Context) (rep RepairReport, objErr
 	if err := s.repairAgentRecords(ctx); err != nil { // before the keys: a finished delete removes its keys too
 		errs = append(errs, err)
 	}
+	if err := s.repairAgentPersonsLocked(ctx); err != nil { // owners' person changed: stop or orphan an agent of an earlier person
+		errs = append(errs, err)
+	}
+	if err := s.repairGrantsLocked(ctx, windowOpen); err != nil { // app connections of another person: revoke and delete
+		errs = append(errs, err)
+	}
 	if err := s.repairAgentKeys(ctx, secs, &rep); err != nil {
 		errs = append(errs, err)
 	}
@@ -1036,7 +1054,7 @@ func (s *KeyService) repairLocked(ctx context.Context) (rep RepairReport, objErr
 // person, or an interrupted decision left them), and stamps the keys that have none when the record is bound (it finishes an
 // interrupted stamp). The keys of a record that is not bound stay as they are. It returns the keys that are left and how many it
 // deleted. Call it holding s.mu.
-func (s *KeyService) repairPersons(ctx context.Context, o Owner, keys []Key, errs *[]error) (left []Key, deleted int) {
+func (s *KeyService) repairPersons(ctx context.Context, o Owner, keys []Key, windowOpen bool, errs *[]error) (left []Key, deleted int) {
 	if o.service() || o.Person == "" {
 		return keys, 0
 	}
@@ -1055,7 +1073,7 @@ func (s *KeyService) repairPersons(ctx context.Context, o Owner, keys []Key, err
 				*errs = append(*errs, err)
 				left = append(left, k)
 			}
-		case k.Person == "":
+		case k.Person == "" && windowOpen:
 			if _, err := s.changeKey(ctx, k.ID, func(cur *Key) (keyOp, error) {
 				if cur.Person != "" {
 					return keyKeep, nil
@@ -1067,6 +1085,19 @@ func (s *KeyService) repairPersons(ctx context.Context, o Owner, keys []Key, err
 			}
 			k.Person = o.Person
 			left = append(left, k)
+		case k.Person == "": // after the window: no adoption; a legacy key of a bound record was not stamped in time, fail closed
+			_, err := s.changeKey(ctx, k.ID, func(cur *Key) (keyOp, error) {
+				if cur.Person != "" {
+					return keyKeep, nil
+				}
+				return keyDelete, nil
+			}, "legacy-retire", consoleActor)
+			if err == nil {
+				deleted++
+			} else if !apierrors.IsNotFound(err) {
+				*errs = append(*errs, err)
+				left = append(left, k)
+			}
 		default:
 			left = append(left, k)
 		}

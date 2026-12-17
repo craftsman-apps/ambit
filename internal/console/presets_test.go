@@ -44,10 +44,12 @@ func presetFixture(t *testing.T, gitops bool) *presetEnv {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = v1.AddToScheme(scheme)
-	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: MigrationConfigMap, Namespace: testNS},
+		Data: map[string]string{migrationStartKey: "2026-01-01T00:00:00Z", migrationWindowKey: "2099-01-01T00:00:00Z", migrationRetiredKey: ""}}).Build()
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
 	conns := &Connections{Client: cl, Namespace: testNS, PublicURL: "https://ambit.example.com", Codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")},
-		Store: &GrantStore{Client: cl, Namespace: "ambit-grants", Key: []byte("fedcba9876543210fedcba9876543210")}}
+		Store: &GrantStore{Client: cl, Namespace: "ambit-grants", Key: []byte("fedcba9876543210fedcba9876543210")},
+		Keys:  &KeyService{Client: cl, Namespace: testNS, Now: time.Now}}
 	unverified := crmPreset(1)
 	unverified.ID, unverified.Verified = "unverified-app", false
 	cat := &Catalog{Client: cl, Namespace: testNS, Conns: conns, PublicURL: "https://ambit.example.com", Presets: []presets.Preset{crmPreset(1), unverified}}
@@ -525,7 +527,7 @@ func TestBindKeepsGrantsIssuedBeforeIt(t *testing.T) {
 	if rec := do(t, e.h, "PUT", "/api/apps/jira/bind", e.ck, map[string]string{}); rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira")
+	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
 	if err != nil || tok != "at-user01" || g.ServerURL != "https://mcp.jira.test/mcp" {
 		t.Fatalf("a grant from before the bind must keep working: token %q grant %+v err %v", tok, g, err)
 	}

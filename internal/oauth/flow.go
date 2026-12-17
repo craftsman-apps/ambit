@@ -240,8 +240,14 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The one place that binds an address to the identity provider's account: the console's BindPerson. After every check above (a
-	// sign-in that failed one never holds an address). The issuer is the one the ID token was verified against.
-	person, err := s.Backend.Person(r.Context(), email, claims.Issuer, claims.Subject)
+	// sign-in that failed one never holds an address). The issuer is the one the ID token was verified against (normalized for
+	// trailing slashes by the console). For Microsoft Entra ID the subject is the object ID oid (the issuer carries the tenant
+	// ID tid), not the per-application sub: both applications of one tenant compare the same account (M-1b, R13).
+	subject := claims.Subject
+	if claims.OID != "" && claims.TID != "" {
+		subject = claims.OID
+	}
+	person, err := s.Backend.Person(r.Context(), email, claims.Issuer, subject)
 	var refused ErrRefused
 	switch {
 	case errors.As(err, &refused):

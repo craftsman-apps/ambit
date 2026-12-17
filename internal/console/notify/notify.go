@@ -38,6 +38,7 @@ const (
 	// "Needs you" events: something waits for an admin. Sent at once the first time in an hour, then merged (see Trigger).
 	ServerRequestWaiting Event = "server_request_waiting"
 	ServerToolsChanged   Event = "server_tools_changed"
+	AddressHeld          Event = "address_held"
 	// Capture events (sessions-design 3.7): one message each, never merged, no limit.
 	CaptureStarted    Event = "capture_started"
 	CaptureStopped    Event = "capture_stopped"
@@ -49,7 +50,7 @@ const (
 
 // AllEvents lists every event name, in the order of the docs.
 func AllEvents() []Event {
-	return []Event{ServerRequestWaiting, ServerToolsChanged, CaptureStarted, CaptureStopped, CaptureEnded, CaptureViewed, CaptureDownloaded, CaptureBulkLimit}
+	return []Event{ServerRequestWaiting, ServerToolsChanged, AddressHeld, CaptureStarted, CaptureStopped, CaptureEnded, CaptureViewed, CaptureDownloaded, CaptureBulkLimit}
 }
 
 const (

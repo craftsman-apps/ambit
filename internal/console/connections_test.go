@@ -116,8 +116,14 @@ func connFixture(t *testing.T, saas *fakeSaaS) (*Connections, client.Client) {
 			RevocationURL: saas.srv.URL + "/revoke", ClientID: "ambit", ClientSecretRef: v1.SecretRef{Name: "ambit-conn-jira"}, Scopes: []string{"read"}}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ambit-conn-jira", Namespace: "ambit-grants"}, Data: map[string][]byte{"clientSecret": []byte("conn-secret")}},
 	).Build()
+	keys := &KeyService{Client: c, Namespace: testNS, Now: time.Now, Settings: KeySettings{Enabled: true, InactivityDays: 30, MaxDays: 365},
+		Services: ServiceSettings{Enabled: true, MaxDays: 90, ExposureDays: 7}}
+	keys.PersonKey, keys.Sessions = testPersonKey, NewSessionStore()
+	if err := keys.StartTerm(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	return &Connections{Client: c, Namespace: testNS, PublicURL: "https://console.example.com", Codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")},
-		Store: &GrantStore{Client: c, Namespace: "ambit-grants", Key: []byte("fedcba9876543210fedcba9876543210")}}, c
+		Store: &GrantStore{Client: c, Namespace: "ambit-grants", Key: []byte("fedcba9876543210fedcba9876543210")}, Keys: keys}, c
 }
 
 // connect walks the flow as a browser would: start -> provider (skipped: the code is the user name) -> callback.
@@ -162,8 +168,8 @@ func TestConnectStoresEachUsersOwnGrantSealed(t *testing.T) {
 	if saas.lastVerifier == "" {
 		t.Fatal("no PKCE verifier sent")
 	}
-	ga, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira")
-	gb, _ := conns.Store.Get(t.Context(), "user02@example.com", "jira")
+	ga, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
+	gb, _ := conns.Store.GetAny(t.Context(), "user02@example.com", "jira")
 	if ga == nil || gb == nil || ga.AccessToken != "at-user01" || gb.AccessToken != "at-user02" {
 		t.Fatalf("grants %+v %+v", ga, gb)
 	}
@@ -244,6 +250,7 @@ func TestCallbackRefusesAForeignState(t *testing.T) {
 func brokerCall(t *testing.T, b *Broker, email string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest("POST", "/v1/connection/jira", nil)
 	req.Header.Set(agentHeader, "-") // the gateway always names the agent; "-": a person's own key or token
+	req.Header.Set(personHeader, "") // a legacy key/token without a person (inside the window: legacy grants count)
 	if email != "" {
 		req.Header.Set(userHeader, email)
 	}
@@ -282,17 +289,17 @@ func TestExpiredTokenIsRenewedAndAFailedRenewalMarksTheGrantBroken(t *testing.T)
 	a := testAuthOnly()
 	connect(t, conns, a, "user01@example.com", "user01")
 	conns.Now = func() time.Time { return time.Now().Add(2 * time.Hour) } // past expiry
-	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira")
+	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
 	if err != nil || tok != "renewed-user01" || g.State != grantConnectedState {
 		t.Fatalf("renew: %q %+v %v", tok, g, err)
 	}
 	saas.refuseRenew = true
 	checked, broken := conns.CheckAll(t.Context(), true)
-	g, _ = conns.Store.Get(t.Context(), "user01@example.com", "jira")
+	g, _ = conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
 	if checked != 1 || broken != 1 || g.State != grantBrokenState || !strings.Contains(g.Error, "Session not active") {
 		t.Fatalf("check: %d %d %+v", checked, broken, g)
 	}
-	if tok, _, _ := conns.Token(t.Context(), "user01@example.com", "jira"); tok != "" {
+	if tok, _, _ := conns.Token(t.Context(), "user01@example.com", "jira", ""); tok != "" {
 		t.Fatal("a broken grant still produced a token")
 	}
 }
@@ -302,12 +309,12 @@ func TestDisconnectRevokesAtTheProvider(t *testing.T) {
 	conns, _ := connFixture(t, saas)
 	a := testAuthOnly()
 	connect(t, conns, a, "user01@example.com", "user01")
-	g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira")
+	g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
 	revoked, err := conns.Revoke(t.Context(), g)
 	if err != nil || !revoked || len(saas.revoked) != 1 || saas.revoked[0] != "rt-user01" {
 		t.Fatalf("revoke: %v %v %v", revoked, err, saas.revoked)
 	}
-	if g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira"); g != nil {
+	if g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g != nil {
 		t.Fatal("grant kept after revocation")
 	}
 }
@@ -323,7 +330,7 @@ func TestRevokeRenewsAnExpiredAccessTokenFirst(t *testing.T) {
 	if err := c.Update(t.Context(), &conn); err != nil {
 		t.Fatal(err)
 	}
-	g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira")
+	g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
 	g.Expiry = time.Now().Add(-time.Hour)
 	_ = conns.Store.Put(t.Context(), g)
 
@@ -331,7 +338,7 @@ func TestRevokeRenewsAnExpiredAccessTokenFirst(t *testing.T) {
 	if err != nil || !revoked || len(saas.revoked) != 1 || saas.revoked[0] != "renewed-user01" {
 		t.Fatalf("revoke: %v %v %v", revoked, err, saas.revoked)
 	}
-	if g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira"); g != nil {
+	if g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g != nil {
 		t.Fatal("grant kept after revocation")
 	}
 	// A refusal is reported, and the grant is kept (nothing was revoked).
@@ -340,7 +347,7 @@ func TestRevokeRenewsAnExpiredAccessTokenFirst(t *testing.T) {
 	conn.Spec.RevocationURL = saas.srv.URL + "/applications/x/grant"
 	conn.Spec.ClientID = "not-ambit"
 	_ = c.Update(t.Context(), &conn)
-	g, _ = conns.Store.Get(t.Context(), "user02@example.com", "jira")
+	g, _ = conns.Store.GetAny(t.Context(), "user02@example.com", "jira")
 	if revoked, err := conns.Revoke(t.Context(), g); revoked || err == nil || !strings.Contains(err.Error(), "HTTP 404") {
 		t.Fatalf("refused revocation: %v %v", revoked, err)
 	}
@@ -360,7 +367,7 @@ func TestRevokeErrorsNeverContainTokens(t *testing.T) {
 	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn)
 	conn.Spec.RevocationURL = echo.URL + "/revoke"
 	_ = c.Update(t.Context(), &conn)
-	g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira")
+	g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
 	_, err := conns.Revoke(t.Context(), g)
 	if err == nil || strings.Contains(err.Error(), "rt-user01") || !strings.Contains(err.Error(), "[token]") {
 		t.Fatalf("error: %v", err)
@@ -466,7 +473,7 @@ func TestGrantForOldResourceIsBroken(t *testing.T) {
 	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn)
 	conn.Spec.Resource = "https://mcp.other.test/mcp"
 	_ = c.Update(t.Context(), &conn)
-	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira")
+	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
 	if err != nil || tok != "" || g == nil || g.State != grantBrokenState || !strings.Contains(g.Error, "app's server changed") {
 		t.Fatalf("token %q grant %+v err %v", tok, g, err)
 	}
@@ -484,7 +491,7 @@ func TestGrantForOldServerURLIsBroken(t *testing.T) {
 	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn)
 	conn.Spec.ServerURL = "https://mcp.elsewhere.test/mcp" // resource unchanged (empty)
 	_ = c.Update(t.Context(), &conn)
-	if tok, g, _ := conns.Token(t.Context(), "user01@example.com", "jira"); tok != "" || g.State != grantBrokenState {
+	if tok, g, _ := conns.Token(t.Context(), "user01@example.com", "jira", ""); tok != "" || g.State != grantBrokenState {
 		t.Fatalf("old grant used for a new server URL: %q %+v", tok, g)
 	}
 }
@@ -499,7 +506,7 @@ func TestRefreshTransientErrorKeepsGrant(t *testing.T) {
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	saas.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
 	expireAll(conns)
-	_, g, err := conns.Token(t.Context(), "user01@example.com", "jira")
+	_, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
 	if err == nil || g == nil || g.State != grantConnectedState {
 		t.Fatalf("grant %+v err %v", g, err)
 	}
@@ -511,10 +518,10 @@ func TestRotatedRefreshTokenIsStored(t *testing.T) {
 	conns, _ := connFixture(t, saas)
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	expireAll(conns)
-	if _, _, err := conns.Token(t.Context(), "user01@example.com", "jira"); err != nil {
+	if _, _, err := conns.Token(t.Context(), "user01@example.com", "jira", ""); err != nil {
 		t.Fatal(err)
 	}
-	g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira")
+	g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
 	if g.RefreshToken != "rt2-user01" {
 		t.Fatalf("refresh token %q", g.RefreshToken)
 	}
@@ -525,15 +532,15 @@ func TestNoRefreshTokenMeansReconnectAfterExpiry(t *testing.T) {
 	saas.noRefreshToken = true // fake issues no refresh_token at the code exchange (add this field)
 	conns, _ := connFixture(t, saas)
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
-	if tok, _, _ := conns.Token(t.Context(), "user01@example.com", "jira"); tok != "at-user01" {
+	if tok, _, _ := conns.Token(t.Context(), "user01@example.com", "jira", ""); tok != "at-user01" {
 		t.Fatalf("valid token refused: %q", tok)
 	}
 	conns.CheckAll(t.Context(), true) // a forced check must not break a still-valid grant it cannot renew
-	if g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira"); g.State != grantConnectedState {
+	if g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g.State != grantConnectedState {
 		t.Fatalf("forced check broke a valid grant: %+v", g)
 	}
 	expireAll(conns)
-	tok, g, _ := conns.Token(t.Context(), "user01@example.com", "jira")
+	tok, g, _ := conns.Token(t.Context(), "user01@example.com", "jira", "")
 	if tok != "" || g.State != grantBrokenState || !strings.Contains(g.Error, "reconnect") {
 		t.Fatalf("token %q grant %+v", tok, g)
 	}
@@ -548,7 +555,7 @@ func TestCheckAllAppliesResourceRule(t *testing.T) {
 	conn.Spec.Resource = "https://mcp.jira.test/mcp"
 	_ = c.Update(t.Context(), &conn)
 	conns.CheckAll(t.Context(), true)
-	g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira")
+	g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
 	if g.State != grantBrokenState || saas.renewed != 0 { // add a renewal counter to fakeSaaS
 		t.Fatalf("grant %+v renewals %d", g, saas.renewed)
 	}
@@ -559,15 +566,15 @@ func TestRefreshAndRevokeNeverOverlap(t *testing.T) {
 	conns, _ := connFixture(t, saas)
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	expireAll(conns)
-	g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira")
+	g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); conns.Token(t.Context(), "user01@example.com", "jira") }()
+	go func() { defer wg.Done(); conns.Token(t.Context(), "user01@example.com", "jira", "") }()
 	go func() { defer wg.Done(); conns.Revoke(t.Context(), g) }()
 	go func() { conns.CheckAll(t.Context(), true) }() // the hourly check racing the same grant
 	wg.Wait()
 	conns.CheckAll(t.Context(), true)
-	if g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira"); g != nil {
+	if g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g != nil {
 		t.Fatal("a renewal recreated the grant after it was revoked")
 	}
 }
@@ -596,10 +603,10 @@ func TestRotatedRefreshTokenSurvivesAFailedSave(t *testing.T) {
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	expireAll(conns)
 	conns.Store.Client = &failingUpdates{Client: c, n: 1}
-	if tok, _, err := conns.Token(t.Context(), "user01@example.com", "jira"); err != nil || tok != "renewed-user01" {
+	if tok, _, err := conns.Token(t.Context(), "user01@example.com", "jira", ""); err != nil || tok != "renewed-user01" {
 		t.Fatalf("token %q err %v", tok, err)
 	}
-	if g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira"); g.RefreshToken != "rt2-user01" {
+	if g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g.RefreshToken != "rt2-user01" {
 		t.Fatalf("refresh token %q", g.RefreshToken)
 	}
 }
@@ -621,7 +628,7 @@ func TestTransientErrorKeepsUsingAStillValidToken(t *testing.T) {
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	saas.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
 	conns.Now = func() time.Time { return time.Now().Add(time.Hour - 30*time.Second) } // inside the renewal minute
-	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira")
+	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
 	if err == nil || tok != "at-user01" || g.State != grantConnectedState {
 		t.Fatalf("token %q grant %+v err %v", tok, g, err)
 	}
@@ -650,7 +657,7 @@ func TestBlockedRenewalDoesNotDelayOtherUsers(t *testing.T) {
 	go func() { defer close(done); conns.CheckAll(t.Context(), true) }()
 	<-arrived
 	start := time.Now()
-	tok, _, err := conns.Token(t.Context(), "user02@example.com", "jira")
+	tok, _, err := conns.Token(t.Context(), "user02@example.com", "jira", "")
 	took := time.Since(start)
 	close(release)
 	<-done
@@ -689,8 +696,8 @@ func TestRotatedRefreshTokenIsSavedAfterTheRequestIsCancelled(t *testing.T) {
 	expireAll(conns)
 	ctx, cancel := context.WithCancel(t.Context())
 	conns.Store.Client = &cancelOnWrite{Client: c, cancel: cancel}
-	conns.Token(ctx, "user01@example.com", "jira")
-	if g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira"); g.RefreshToken != "rt2-user01" {
+	conns.Token(ctx, "user01@example.com", "jira", "")
+	if g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g.RefreshToken != "rt2-user01" {
 		t.Fatalf("refresh token %q", g.RefreshToken)
 	}
 }
@@ -707,7 +714,7 @@ func TestNonExpiringTokenWithoutRefreshTokenStaysUsable(t *testing.T) {
 	connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
 	expireAll(conns) // two hours later
 	conns.CheckAll(t.Context(), false)
-	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira")
+	tok, g, err := conns.Token(t.Context(), "user01@example.com", "jira", "")
 	if err != nil || tok != "gho_16C7e42F292c6912E7710c838347Ae178B4a" || g.State != grantConnectedState || !g.Expiry.IsZero() {
 		t.Fatalf("token %q grant %+v err %v", tok, g, err)
 	}
@@ -722,7 +729,7 @@ func TestConnectAgainReplacesAConnectedGrant(t *testing.T) {
 	if r := connect(t, conns, a, "user01@example.com", "user01-again"); r.StatusCode != http.StatusFound || !strings.HasPrefix(r.Header.Get("Location"), "/connections?connected=jira") {
 		t.Fatalf("connect again: %d %s", r.StatusCode, r.Header.Get("Location"))
 	}
-	g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira")
+	g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
 	if g == nil || g.AccessToken != "at-user01-again" || g.RefreshToken != "rt-user01-again" || g.State != grantConnectedState {
 		t.Fatalf("grant %+v", g)
 	}

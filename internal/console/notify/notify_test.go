@@ -129,6 +129,18 @@ func TestNeedsYouMessageFields(t *testing.T) {
 	}
 }
 
+func TestAddressHeldMessage(t *testing.T) {
+	r := newReceiver(t, nil)
+	n, _ := start(t, r, nil)
+	n.Trigger(AddressHeld)
+	waitFor(t, "one message", func() bool { return len(r.got()) == 1 })
+	m := r.got()[0]
+	if m.Event != AddressHeld || m.Text != "An email address is on hold because it arrived with another account. An admin must decide in Ambit." ||
+		m.Link != "https://console.example.com/settings/offboarding" || m.Actor != "" || m.Scope != "" || m.Window != "" {
+		t.Fatalf("message %+v", m)
+	}
+}
+
 func TestEveryKindMakesItsMessage(t *testing.T) {
 	r := newReceiver(t, nil)
 	n, _ := start(t, r, nil)

@@ -17,8 +17,12 @@ type agentAnswer struct {
 
 func TestAgentsAPI(t *testing.T) {
 	f, _ := saFixture(t, nil)
-	f.keys.Agents, f.keys.RecordKey = defaultAgents, testRecordKey
+	f.keys.Agents, f.keys.RecordKey, f.keys.PersonKey = defaultAgents, testRecordKey, testPersonKey
 	if err := f.keys.Client.Create(context.Background(), scopeReady()); err != nil {
+		t.Fatal(err)
+	}
+	// MoveAgent needs a bound person (U6): bind bob so the admin can give the itself-mode agent to him.
+	if _, err := f.keys.BindPerson(context.Background(), "bob@acme.com", signIn1(srcAcme, "bob-account"), ViaConsole); err != nil {
 		t.Fatal(err)
 	}
 	admin, ana, bob := f.cookie("admin@example.com", RoleAdmin), f.cookie("ana@acme.com", RoleViewer), f.cookie("bob@acme.com", RoleViewer)

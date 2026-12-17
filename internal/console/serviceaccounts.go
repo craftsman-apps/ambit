@@ -228,7 +228,7 @@ func (s *KeyService) createAccountKeyLocked(ctx context.Context, by Session, nam
 		if scope != ScopeMCP || days > s.Agents.KeyMaxDays || days > s.Settings.MaxDays || o.Agent != name {
 			return "", Key{}, ErrBadInput
 		}
-		if meta, err = s.agentKeyMeta(ctx, name, ModeItself, "", o.UID); err != nil {
+		if meta, err = s.agentKeyMeta(ctx, name, ModeItself, "", "", o.UID); err != nil {
 			return "", Key{}, err
 		}
 		meta.SourceRanges = agent.ranges

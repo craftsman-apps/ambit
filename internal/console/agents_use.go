@@ -184,8 +184,14 @@ func (c *Catalog) agentUseAnswer(w http.ResponseWriter, r *http.Request, s Sessi
 	case q.Get("agent") != "":
 		var a Agent
 		if a, err = c.Keys.GetAgent(r.Context(), q.Get("agent")); err == nil {
-			if actor, _ := identity.CanonicalEmail(s.Email); s.Role != RoleAdmin && a.Owner != actor {
-				err = ErrNoAgent // other people's agents are not confirmed
+			actor, _ := identity.CanonicalEmail(s.Email)
+			if s.Role != RoleAdmin {
+				windowOpen, werr := c.Keys.migrationWindowOpen(r.Context())
+				if werr != nil {
+					err = werr
+				} else if !agentMatchesOwner(a, actor, s.Person, windowOpen) {
+					err = ErrNoAgent // other people's agents are not confirmed
+				}
 			}
 			as = []Agent{a}
 		}
@@ -196,7 +202,7 @@ func (c *Catalog) agentUseAnswer(w http.ResponseWriter, r *http.Request, s Sessi
 		}
 		as, err = c.Keys.AllAgents(r.Context())
 	default:
-		as, err = c.Keys.AgentsOf(r.Context(), s.Email)
+		as, err = c.Keys.AgentsOf(r.Context(), s.Email, s.Person)
 	}
 	if err != nil {
 		keyErr(w, err)
@@ -219,7 +225,7 @@ func (c *Catalog) agentUseAnswer(w http.ResponseWriter, r *http.Request, s Sessi
 	// The owner is checked again after the read: an admin may have moved an agent while the read ran, and the former owner
 	// must not get calls made after the move (#574).
 	if s.Role != RoleAdmin {
-		now, err := c.Keys.AgentsOf(r.Context(), s.Email)
+		now, err := c.Keys.AgentsOf(r.Context(), s.Email, s.Person)
 		if err != nil {
 			keyErr(w, err)
 			return

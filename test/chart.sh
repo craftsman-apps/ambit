@@ -238,7 +238,7 @@ assert k['mode']=='Permissive' and k['secretSelector']['matchLabels']=={'ambitpr
 assert 'x-api-key' in k['location']['expression'], k
 a=p['authorization']; assert a['action']=='Require', a
 r=one('HTTPRoute','ambit-$g')['spec']['rules'][0]['filters'][0]['requestHeaderModifier']['remove']
-assert set(r)=={'X-Ambit-User','x-api-key','authorization'}, r" "$g gateway: keys + JWT, Require, credential headers removed"
+assert set(r)=={'X-Ambit-User','X-Ambit-Person','x-api-key','authorization'}, r" "$g gateway: keys + JWT, Require, credential headers removed"
 done
 check_qs "a=yaml.safe_load(one('ConfigMap','ambit-access-log-base')['data']['spec.yaml'])['frontend']['accessLog']['attributes']['add']
 n={x['name']:x['expression'] for x in a}
@@ -857,7 +857,7 @@ r=one("HTTPRoute","ambit-mcp-public")["spec"]
 assert r["hostnames"]==["mcp-public.localtest.me"] and len(r["rules"])==1, r
 assert r["rules"][0]["matches"]==[{"path":{"type":"Exact","value":"/mcp"}}], r
 assert r["rules"][0]["backendRefs"]==[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"ambit-mcp-public"}], r
-assert set(r["rules"][0]["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","x-api-key","authorization"}, r
+assert set(r["rules"][0]["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","X-Ambit-Person","x-api-key","authorization"}, r
 for x in docs:
   if x["kind"]=="HTTPRoute" and x["metadata"]["name"]!="ambit-mcp-public":
     assert all(p["name"]!="ambit-public" for p in x["spec"].get("parentRefs",[])), x["metadata"]["name"]
@@ -1203,7 +1203,7 @@ assert k["matches"]==[{"path":{"type":"Exact","value":"/mcp"},"headers":[{"name"
 assert o["matches"]==[{"path":{"type":"Exact","value":"/mcp"}},{"method":"GET","path":{"type":"Exact","value":"/.well-known/oauth-protected-resource/mcp"}}], o["matches"]
 for x in (k,o):
   assert x["backendRefs"]==[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"ambit-mcp-public"}], x
-  assert set(x["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","x-api-key","authorization"}, x
+  assert set(x["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","X-Ambit-Person","x-api-key","authorization"}, x
 ka=one("AgentgatewayPolicy","ambit-mcp-public-auth")["spec"]["targetRefs"]
 assert ka==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-mcp-public","sectionName":"keys"}], ka
 p=one("AgentgatewayPolicy","ambit-mcp-public-oauth")["spec"]
@@ -1640,5 +1640,30 @@ want_issuers "saml" '[{"id":"saml","type":"saml","config":{"ssoURL":"https://x.t
 want_issuers "ldap" '[{"id":"ldap","type":"ldap","config":{"host":"ldap.test:636"}}]' ''
 want_issuers "a mix" '[{"id":"gh","type":"github","config":{}},{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test"}},{"id":"b","type":"oidc","config":{"issuer":"https://b.test","userIDKey":"email"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
 want_issuers "no connectors" '[]' ''
+# M-1: a Dex google connector is the provider's Google sub at Google's issuer; a microsoft connector is the object ID at the
+# tenant's Entra issuer; an issuer with a trailing slash is normalised to one source.
+want_issuers "google" '[{"id":"g","type":"google","config":{"clientID":"x"}}]' '"{\"g\":\"https://accounts.google.com\"}"'
+want_issuers "microsoft with a tenant" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"11111111-2222-3333-4444-555555555555"}}]' '"{\"ms\":\"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0\"}"'
+want_issuers "microsoft without a tenant" '[{"id":"ms","type":"microsoft","config":{"clientID":"x"}}]' '"{\"ms\":\"https://login.microsoftonline.com/common/v2.0\"}"'
+want_issuers "oidc issuer with a trailing slash" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test/"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+# C2: X-Ambit-Person is removed from client requests on every route that removes X-Ambit-User (and from the guard's disallowed headers).
+out_orig=$out
+out="$(printf '%s\n---\n%s\n' "$out_orig" "$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/frontdoor/values.yaml -f test/oauth/values.yaml)")"
+check 'removed=[]
+bad=[]
+def walk(x):
+    if isinstance(x,dict):
+        r=x.get("remove")
+        if isinstance(r,list) and "X-Ambit-User" in r:
+            removed.append(r)
+            if "X-Ambit-Person" not in r: bad.append(r)
+        d=x.get("disallowedRequestHeaders")
+        if isinstance(d,list) and "x-ambit-user" in d and "x-ambit-person" not in d: bad.append(d)
+        for v in x.values(): walk(v)
+    elif isinstance(x,list):
+        for v in x: walk(v)
+walk(docs)
+assert len(removed)>=5 and not bad, (len(removed),bad)' "C2: X-Ambit-Person is removed where X-Ambit-User is removed"
+out=$out_orig
 rm -f "$W2"
 echo "PASS chart"

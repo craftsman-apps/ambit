@@ -384,7 +384,8 @@ func run(ctx context.Context) error {
 	var reader *console.ToolReader
 	if gns := os.Getenv("AMBIT_GRANTS_NAMESPACE"); gns != "" {
 		conns = &console.Connections{Client: objects, Namespace: ns, PublicURL: publicURL, Codec: console.Codec{Key: keys.SessionKey},
-			Store: &console.GrantStore{Client: objects, Namespace: gns, Key: keys.GrantKey}}
+			Store: &console.GrantStore{Client: objects, Namespace: gns, Key: keys.GrantKey}, Keys: keySvc}
+		keySvc.Conns, keySvc.Grants = conns, conns.Store
 		go conns.RunChecks(ctx)
 		{
 			broker := &console.Broker{Conns: conns, Agents: keySvc}
@@ -396,7 +397,7 @@ func run(ctx context.Context) error {
 			}()
 			go func() { <-ctx.Done(); bsrv.Close() }()
 			slog.Info("token broker ready", "grants", gns)
-			reader = &console.ToolReader{Conns: conns, Namespace: ns, List: controller.ListToolsAt, TTL: 10 * time.Minute}
+			reader = &console.ToolReader{Conns: conns, Namespace: ns, Keys: keySvc, List: controller.ListToolsAt, TTL: 10 * time.Minute}
 			tsrv := &http.Server{Addr: ":8083", Handler: reader.Handler(), ReadHeaderTimeout: 10 * time.Second}
 			go func() {
 				if err := tsrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -551,9 +552,6 @@ func run(ctx context.Context) error {
 		if notifier != nil {
 			captureConsole.Notify = notifier
 		}
-		if bootstrapAdmin {
-			captureConsole.Password = &console.PasswordStep{Check: console.BootstrapPasswordCheck(kube, ns)}
-		}
 		captureWindows.Record = captureConsole.RecordStart // the start is on record before the window exists
 	}
 	if appAudit != nil || notifier != nil || captureSettings.Enabled {
@@ -577,6 +575,14 @@ func run(ctx context.Context) error {
 			Valkey: console.Valkey{Addr: addr, Password: os.Getenv("AMBIT_VALKEY_PASSWORD"), TLS: tlsc}}
 	}
 	keySvc.Sessions = auth.Sessions // a hold ends the console sessions of the address
+	// One password step for capture and for the people decisions (L-2): one failure counter per 5 minutes, not two.
+	var passwordStep *console.PasswordStep
+	if bootstrapAdmin {
+		passwordStep = &console.PasswordStep{Check: console.BootstrapPasswordCheck(kube, ns)}
+	}
+	if captureConsole != nil && passwordStep != nil {
+		captureConsole.Password = passwordStep
+	}
 	var scim *console.SCIM
 	var people *console.People
 	if conns != nil {
@@ -588,13 +594,11 @@ func run(ctx context.Context) error {
 		offboarder := scim
 		peopleConns := conns
 		if offboarder == nil {
-			peopleConns = &console.Connections{Client: objects, Namespace: ns, Store: &console.GrantStore{Client: objects, Namespace: ns, Key: keys.GrantKey}}
+			peopleConns = &console.Connections{Client: objects, Namespace: ns, Store: &console.GrantStore{Client: objects, Namespace: ns, Key: keys.GrantKey}, Keys: keySvc}
 			offboarder = &console.SCIM{Client: objects, Namespace: ns, Conns: peopleConns, Sessions: auth.Sessions, Keys: keySvc}
 		}
 		people = &console.People{Keys: keySvc, SCIM: offboarder, Windows: captureWindows, Conns: peopleConns, Client: objects, Namespace: ns}
-		if bootstrapAdmin {
-			people.Password = &console.PasswordStep{Check: console.BootstrapPasswordCheck(kube, ns)}
-		}
+		people.Password = passwordStep
 		keySvc.SetAfterRepair(people.Resume)
 	}
 	catalogPresets, err := presets.All()

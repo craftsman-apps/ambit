@@ -103,7 +103,10 @@ type Owner struct {
 	Held       *PersonHeld      `json:"held,omitempty"`       // the refused account while an admin has not decided
 	Released   bool             `json:"released,omitempty"`   // set when SCIM provisions an offboarded address again: the next bind is a new person
 	Previous   []PersonPrevious `json:"previous,omitempty"`
-	Resolving  *PersonResolving `json:"resolving,omitempty"` // a "new person" decision that is running
+	// Refused are accounts (source and keyed hash only) that an admin told "not this account": their sign-ins stay refused without
+	// holding the address again or ending the current person's sessions.
+	Refused   []PersonAccount  `json:"refused,omitempty"`
+	Resolving *PersonResolving `json:"resolving,omitempty"` // a "new person" decision that is running
 	// Service accounts only. Kind never changes once written; Deleted marks a tombstone, which keeps the name taken.
 	Kind string `json:"kind,omitempty"`
 	// Agent names the itself-mode agent this account is, "" for an ordinary account: the account's keys are then made

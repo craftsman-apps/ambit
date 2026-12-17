@@ -32,6 +32,27 @@ func TestCallbackBindsThePersonAndPutsItIntoTheLoginContext(t *testing.T) {
 	}
 }
 
+// M-1b: Microsoft Entra ID compares the object ID oid (with the tenant in the issuer), not the per-application sub: two
+// registrations of one tenant with different subs are one account.
+func TestCallbackUsesEntraObjectID(t *testing.T) {
+	e := newEnv(t)
+	const iss = idpIss // the configured issuer; the tenant is part of it in a real Entra install
+	e.idp.claims["entra-app1"] = IDClaims{Issuer: iss, Subject: "pairwise-app1", OID: "oid-1", TID: "tid-1", Email: "alice@acme.test", EmailVerified: true}
+	e.idp.claims["entra-app2"] = IDClaims{Issuer: iss, Subject: "pairwise-app2", OID: "oid-1", TID: "tid-1", Email: "alice@acme.test", EmailVerified: true}
+	if w := callback(t, e, "entra-app1"); w != 302 {
+		t.Fatalf("app1: status %d", w)
+	}
+	e.hydra.addLogin("B", goodRequestURL(""))
+	b := e.browser()
+	st := e.startLogin(t, b, "B")
+	if w := b.do("GET", "/callback?code=entra-app2|"+url.QueryEscape(st)+"&state="+url.QueryEscape(st), nil, nil).Code; w != 302 {
+		t.Fatalf("app2: status %d", w)
+	}
+	if len(e.be.persons) != 2 || e.be.persons[0] != [3]string{"alice@acme.test", iss, "oid-1"} || e.be.persons[1] != [3]string{"alice@acme.test", iss, "oid-1"} {
+		t.Fatalf("Person calls: %v", e.be.persons)
+	}
+}
+
 // U7: an address that belonged to another account: the sign-in is refused with the reason address-reused and Hydra is not told to accept.
 func TestCallbackRefusesAnAddressOfAnotherAccount(t *testing.T) {
 	e := newEnv(t)

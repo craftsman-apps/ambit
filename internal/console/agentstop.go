@@ -182,7 +182,7 @@ func (s *KeyService) StopAgent(ctx context.Context, by Session, name string) (Ag
 	if err != nil {
 		return Agent{}, err
 	}
-	if !(by.Role == RoleAdmin || canManage(by, a, actor) == nil) {
+	if !(by.Role == RoleAdmin || s.canManage(ctx, by, a, actor) == nil) {
 		return Agent{}, ErrNoAgent
 	}
 	return s.stopLocked(ctx, actor, a)
@@ -429,7 +429,7 @@ func (s *KeyService) StartAgent(ctx context.Context, by Session, name string) (A
 	if err != nil {
 		return Agent{}, err
 	}
-	if !(by.Role == RoleAdmin || canManage(by, a, actor) == nil) {
+	if !(by.Role == RoleAdmin || s.canManage(ctx, by, a, actor) == nil) {
 		return Agent{}, ErrNoAgent
 	}
 	if a.State == StateActive {
@@ -602,6 +602,9 @@ func (s *KeyService) AdvanceStops(ctx context.Context) (bool, error) {
 	if l, _, err := s.stopList(ctx); err == nil {
 		more = more || len(l.Entries) > 0 // entries wait for their retention
 	} else {
+		errs = append(errs, err)
+	}
+	if err := s.repairHeld(ctx); err != nil { // the fast loop keeps key held in step with the records (L-3/R1)
 		errs = append(errs, err)
 	}
 	return more, errors.Join(errs...)

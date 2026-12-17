@@ -87,8 +87,8 @@ spec:
         !has(r.timeouts) && !has(r.sessionPersistence) &&
         has(r.filters) && size(r.filters) == 1 && r.filters[0].type == "RequestHeaderModifier" && has(r.filters[0].requestHeaderModifier) &&
         !has(r.filters[0].requestHeaderModifier.set) && !has(r.filters[0].requestHeaderModifier.add) &&
-        has(r.filters[0].requestHeaderModifier.remove) && size(r.filters[0].requestHeaderModifier.remove) == 3 &&
-        ["X-Ambit-User", "x-api-key", "authorization"].all(h, h in r.filters[0].requestHeaderModifier.remove)))
+        has(r.filters[0].requestHeaderModifier.remove) && size(r.filters[0].requestHeaderModifier.remove) == 4 &&
+        ["X-Ambit-User", "X-Ambit-Person", "x-api-key", "authorization"].all(h, h in r.filters[0].requestHeaderModifier.remove)))
         || (object.kind == "HTTPRoute" && object.metadata.name == "ambit-auth-hydra" &&
         size(object.spec.parentRefs) == 1 &&
         has(object.spec.hostnames) && size(object.spec.hostnames) == 1 && !object.spec.hostnames[0].startsWith("*") &&
@@ -250,7 +250,7 @@ spec:
       # The key must never reach an MCP server, and the token broker trusts X-Ambit-User from gateway pods only.
       filters:
         - type: RequestHeaderModifier
-          requestHeaderModifier: { remove: [X-Ambit-User, x-api-key, authorization] }
+          requestHeaderModifier: { remove: [X-Ambit-User, X-Ambit-Person, x-api-key, authorization] }
       backendRefs: [{ group: agentgateway.dev, kind: AgentgatewayBackend, name: ambit-mcp-public }]
     {{- if $oauth }}
     # OAuth: a hosted platform's token (a JWT of Ambit's sign-in host, docs/oauth.md). Without a token the answer is 401 with
@@ -262,7 +262,7 @@ spec:
         - { method: GET, path: { type: Exact, value: /.well-known/oauth-protected-resource/mcp } }
       filters:
         - type: RequestHeaderModifier
-          requestHeaderModifier: { remove: [X-Ambit-User, x-api-key, authorization] }
+          requestHeaderModifier: { remove: [X-Ambit-User, X-Ambit-Person, x-api-key, authorization] }
       backendRefs: [{ group: agentgateway.dev, kind: AgentgatewayBackend, name: ambit-mcp-public }]
     {{- end }}
 ---

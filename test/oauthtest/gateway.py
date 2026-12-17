@@ -365,6 +365,10 @@ if STOPCTL:
     cidLast, tokLast = connect_decided("alice", ("time",), "AliceAgain")
     check("8 that account signs in again, with the person ID that the address has now", jwt_claims(tokLast["access_token"]).get("ambit_person") == cl.get("ambit_person"), (jwt_claims(tokLast["access_token"]).get("ambit_person"), cl.get("ambit_person")))
 
+    # The console made the ConfigMap ambit-offboarded for the key held. Later checks (the flow checks after the upgrade of check 21) create it with
+    # "kubectl create", so the section leaves no ConfigMap behind.
+    kube("delete", "configmap", "ambit-offboarded", "--ignore-not-found")
+
 print()
 e2efail.report(fails)
 print("FAILED: " + ", ".join(fails) if fails else "all checks passed")

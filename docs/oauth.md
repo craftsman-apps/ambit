@@ -346,6 +346,8 @@ The console and Ambit's sign-in host (`ambit-auth`) share one rule, `BindPerson`
 
 The bootstrap admin of the install (`admin@ambit.local`, the local connector of Dex) is never held.
 
+The first sign-in of an address writes its record, and only the console that holds the key Lease writes. A console that has just started takes the Lease about 15 seconds after the old one stops, and in that time the first sign-in of an address that is not bound yet is answered with "try again" (503, refusal reason `person-unavailable`). Addresses that are bound already sign in as before.
+
 **The source of an account.** For a sign-in of a platform, it is the issuer of the ID token that your identity provider signed. For a console sign-in,
 it is the `issuer` of the OIDC connector in `sso.connectors` when that connector has a literal `config.issuer` and its Dex user ID is the provider's `sub`
 (the chart passes the map to the console in the environment variable `AMBIT_DEX_CONNECTOR_ISSUERS`; there is no value to set). Then one person who signs in

@@ -92,6 +92,11 @@ func deny(reason string) *extmcp.McpRequestResult {
 		Code: extmcp.AuthorizationError_PERMISSION_DENIED, Reason: reason}}}
 }
 
+// taskRefusal is the answer to a tools/call that carries the task parameter. No default server supports MCP tasks
+// yet, and the guard does not see task results or task notifications. Until it does, such a call is refused before
+// any other guard check (issue 941). PERMISSION_DENIED makes the gateway record it like every other guard refusal.
+const taskRefusal = "MCP tasks are not supported by this gateway yet; call the tool without the task parameter."
+
 // split returns the server and its own tool name for a (possibly prefixed) client-visible name.
 func split(name string, services []string) (server, tool string) {
 	for _, s := range services {
@@ -112,8 +117,9 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 		return pass(), nil
 	}
 	var p struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
+		Name      string          `json:"name"`
+		Arguments map[string]any  `json:"arguments"`
+		Task      json.RawMessage `json:"task"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(req.McpRequest))
 	dec.UseNumber() // exact numbers for argument limits
@@ -121,6 +127,11 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 		// No err in the line: a decoder's message can quote a character of the call.
 		slog.Error("guard: tool call could not be read; call refused", "server", strings.Join(req.ServiceNames, ","))
 		return deny("the tool call could not be read, so it was not checked"), nil
+	}
+	// A task parameter is refused before any other check: the guard does not cover task results or notifications yet.
+	if p.Task != nil {
+		slog.Warn("guard: refused tool call with the task parameter", "server", strings.Join(req.ServiceNames, ","))
+		return deny(taskRefusal), nil
 	}
 	// For tools/call the gateway sends the one target server and the tool's own (unprefixed) name.
 	server, tool := split(p.Name, req.ServiceNames)

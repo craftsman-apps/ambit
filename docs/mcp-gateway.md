@@ -56,6 +56,8 @@ Ambit answers the 10 questions like this. Each answer has its condition, and eac
 | 9 | SCIM offboarding ends sessions and keys, revokes app grants where the provider has a revocation address, and the export lists the calls accepted afterwards (from the audit records, so audit must be on). See [Offboard someone who leaves](guides/someone-leaves.md). |
 | 10 | Open source (Apache-2.0), self-hosted on Kubernetes only, alpha. About 1.3 ms added at the median to a model call with a personal key, at 10 requests per second on a test cluster; the method is in [Performance](performance.md). Hosted platforms are not yet tested with live accounts. |
 
+An open MCP session stops working when a `Server` is created or deleted: the next request of a session that started before gets HTTP 404 `session not found`. The client starts a new session, as the MCP specification says.
+
 ## Where Ambit does not fit
 
 - You need a hosted service. Ambit runs only in your Kubernetes cluster.

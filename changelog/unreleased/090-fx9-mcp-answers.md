@@ -1,0 +1,2 @@
+- Changed: MCP tasks are not supported yet. The gateway removes the `task` parameter from a tool call and runs the call normally; the task methods (`tasks/get`, `tasks/result`, `tasks/cancel`, `tasks/list`) are refused. See [the upgrade note](docs/upgrading.md#to-the-release-where-mcp-tasks-are-not-supported-yet-090).
+- Documented: changing the servers of the gateway ends open MCP sessions (HTTP 404 `session not found`); a client following the MCP specification starts a new session (`docs/mcp-gateway.md`, `docs/upgrading.md`).

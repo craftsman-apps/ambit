@@ -110,6 +110,12 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release where MCP tasks are not supported yet (0.9.0)
+
+No Helm value changes. MCP tasks are not supported yet. The gateway removes the `task` parameter from a `tools/call` and
+runs the call normally (it is masked and answers synchronously; no task is created). The task methods `tasks/get`,
+`tasks/result`, `tasks/cancel` and `tasks/list` are refused.
+
 ## To the release where Sessions keeps the token subject and issuer (0.9.0)
 
 Only with `evidence.enabled` on (it is on by default since 0.9.0). Nothing to do, and no Helm value changes. **The Sessions table `ambit_steps_v1` gets two new columns, `subject` and `issuer` (`String`), and a small person-row fill runs at each start.**

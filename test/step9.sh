@@ -101,24 +101,113 @@ errres=$(raw_call crm_lookup_fail_result '{"id":"42"}')
   fail "1f an error result was not masked: $errres"
 pass "1f a tool error returned as a result (isError true) came back masked"
 
-# 1h · MCP tasks (specification 2025-11-25): a tools/call that asks to run as a task still comes back through the guard, masked, and
-#      tasks/get, tasks/result, tasks/cancel and tasks/list give no tool result (agentgateway v1.8 answers them with an error). If this
-#      check ever fails, a tool result can reach the client without the guard: do not change the expected text, change the guard.
-taskcall=$(mcp_send '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"crm_get_customer","arguments":{"id":"42"},"task":{"ttl":60000}}}')
-[[ "$taskcall" == *'<NATIONAL_ID>'* && "$taskcall" != *900101-1234567* && "$taskcall" != *minsu.kim* ]] || fail "1h a task-augmented call was not masked: $taskcall"
-taskid=$(uv run --no-project python -c 'import json,sys
-try: print(json.loads(sys.argv[1])["result"]["task"]["taskId"])
-except Exception: print("")' "$taskcall")
-# "time+no-such-task" has the shape of a task ID (<server>+<id>), so agentgateway reaches Ambit's authorization with it; the others fail earlier, as a bad ID.
-for id in "${taskid:-none}" no-such-task time+no-such-task; do
-  for m in tasks/get tasks/result tasks/cancel; do
-    r=$(mcp_send "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"$m\",\"params\":{\"taskId\":\"$id\"}}")
-    [[ "$r" == *'"error"'* && "$r" != *'"result"'* && "$r" != *Minsu* && "$r" != *900101* ]] || fail "1h $m $id was not refused: $r"
-  done
-done
-r=$(mcp_send '{"jsonrpc":"2.0","id":10,"method":"tasks/list","params":{}}')
-[[ "$r" == *'"error"'* && "$r" != *'"result"'* ]] || fail "1h tasks/list was not refused: $r"
-pass "1h a task-augmented tools/call came back masked and no task was created; tasks/get, tasks/result, tasks/cancel and tasks/list were refused"
+# 1h · MCP tasks: no default server supports tasks yet. Agentgateway removes the task parameter from a tools/call and runs the
+#      call normally; the guard also refuses it if it reaches the guard (its unit test covers that). A task-augmented call must
+#      therefore be either the normal masked synchronous result or the exact approved refusal text, never a task handle
+#      (CreateTaskResult or a taskId) and never unmasked data. The gateway's initialize result must not advertise a tasks
+#      capability. Check every protocol version the gateway accepts: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 (initialize)
+#      and 2026-07-28 (server/discover and per-request _meta, no session). tasks/get, tasks/result, tasks/cancel and tasks/list
+#      stay refused. If this check ever fails, a tool result can reach the client without the guard: do not change the expected
+#      text, change the guard.
+out=$(MCP_URL="$MCP" MCP_TOKEN="$(token user01)" uv run --no-project python - <<'PY' 2>&1
+import http.client, json, os, re, sys, urllib.parse
+
+url = urllib.parse.urlparse(os.environ["MCP_URL"])
+token = os.environ["MCP_TOKEN"]
+TASK_TEXT = "MCP tasks are not supported by this gateway yet; call the tool without the task parameter."
+ACCEPT = "application/json, text/event-stream"
+
+def post(headers, payload):
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=30)
+    h = {"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": ACCEPT}
+    h.update(headers)
+    conn.request("POST", url.path, json.dumps(payload), h)
+    r = conn.getresponse()
+    raw = r.read().decode("utf-8", "replace")
+    ct = r.getheader("content-type", "")
+    hdrs = {k.lower(): v for k, v in r.getheaders()}
+    conn.close()
+    msg = None
+    if "text/event-stream" in ct:
+        for line in raw.splitlines():
+            if line.startswith("data: "):
+                try: msg = json.loads(line[6:])
+                except Exception: pass
+    else:
+        try: msg = json.loads(raw)
+        except Exception: pass
+    return r.status, ct, raw, msg, hdrs
+
+def advertises_tasks(v):
+    if isinstance(v, dict):
+        for k, x in v.items():
+            if "task" in k.lower() or advertises_tasks(x): return True
+    elif isinstance(v, list):
+        return any(advertises_tasks(x) for x in v)
+    return False
+
+def check_safe(r, where):
+    st, ct, raw, msg, hdrs = r
+    if "900101-1234567" in raw or "minsu.kim" in raw:
+        raise SystemExit(f"{where}: unmasked data in answer: {raw[:400]}")
+    if "taskId" in raw or "CreateTaskResult" in raw or re.search(r'"resultType"\s*:\s*"task"', raw):
+        raise SystemExit(f"{where}: task handle in answer: {raw[:400]}")
+    masked = "<NATIONAL_ID>" in raw and "<EMAIL>" in raw
+    refused = TASK_TEXT in raw
+    if not (masked or refused):
+        raise SystemExit(f"{where}: unexpected answer: HTTP {st} {raw[:400]}")
+    return "masked" if masked else "refusal"
+
+def check_refused(r, where):
+    st, ct, raw, msg, hdrs = r
+    if not (isinstance(msg, dict) and "error" in msg and "result" not in msg):
+        raise SystemExit(f"{where}: not refused: HTTP {st} {raw[:400]}")
+    if "900101" in raw or "minsu" in raw:
+        raise SystemExit(f"{where}: refused answer holds data: {raw[:300]}")
+
+TASK_IDS = ["none", "no-such-task", "time+no-such-task"]
+summaries = []
+for pv in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]:
+    st, ct, raw, msg, hdrs = post({}, {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": pv, "capabilities": {}, "clientInfo": {"name": "step9", "version": "1"}}})
+    if not (isinstance(msg, dict) and msg.get("result", {}).get("protocolVersion") == pv):
+        raise SystemExit(f"{pv}: initialize failed: HTTP {st} {raw[:300]}")
+    caps = msg["result"].get("capabilities", {})
+    if advertises_tasks(caps):
+        raise SystemExit(f"{pv}: gateway initialize advertises a tasks capability: {json.dumps(caps)}")
+    sid = hdrs.get("mcp-session-id", "")
+    if not sid:
+        raise SystemExit(f"{pv}: initialize gave no session id")
+    sh = {"Mcp-Session-Id": sid}
+    post(sh, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+    kind = check_safe(post(sh, {"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+        "params": {"name": "crm_get_customer", "arguments": {"id": "42"}, "task": {"ttl": 60000}}}), f"{pv} task call")
+    for tid in TASK_IDS:
+        for m in ("tasks/get", "tasks/result", "tasks/cancel"):
+            check_refused(post(sh, {"jsonrpc": "2.0", "id": 9, "method": m, "params": {"taskId": tid}}), f"{pv} {m} {tid}")
+    check_refused(post(sh, {"jsonrpc": "2.0", "id": 10, "method": "tasks/list", "params": {}}), f"{pv} tasks/list")
+    summaries.append(f"{pv}: no tasks capability, task call {kind}, tasks/* refused")
+
+pv = "2026-07-28"
+meta = {"io.modelcontextprotocol/protocolVersion": pv, "io.modelcontextprotocol/clientInfo": {"name": "step9", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {}}
+base = {"MCP-Protocol-Version": pv}
+st, ct, raw, msg, hdrs = post({**base, "MCP-Method": "server/discover"}, {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}})
+if isinstance(msg, dict) and isinstance(msg.get("result"), dict) and advertises_tasks(msg["result"].get("capabilities", {})):
+    raise SystemExit(f"{pv}: server/discover advertises a tasks capability: {json.dumps(msg['result'].get('capabilities', {}))}")
+kind = check_safe(post({**base, "MCP-Method": "tools/call", "Mcp-Name": "crm_get_customer"},
+    {"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+     "params": {"_meta": meta, "name": "crm_get_customer", "arguments": {"id": "42"}, "task": {"ttl": 60000}}}), f"{pv} task call")
+for tid in TASK_IDS:
+    for m in ("tasks/get", "tasks/cancel"):
+        check_refused(post({**base, "MCP-Method": m, "Mcp-Name": tid}, {"jsonrpc": "2.0", "id": 9, "method": m, "params": {"_meta": meta, "taskId": tid}}), f"{pv} {m} {tid}")
+    check_refused(post({**base, "MCP-Method": "tasks/result"}, {"jsonrpc": "2.0", "id": 9, "method": "tasks/result", "params": {"_meta": meta, "taskId": tid}}), f"{pv} tasks/result {tid}")
+check_refused(post({**base, "MCP-Method": "tasks/list"}, {"jsonrpc": "2.0", "id": 10, "method": "tasks/list", "params": {"_meta": meta}}), f"{pv} tasks/list")
+summaries.append(f"{pv}: task call {kind}, tasks/* refused")
+print("; ".join(summaries))
+PY
+) || fail "1h MCP tasks: $out"
+pass "1h $out"
 
 # 1i · the metrics label cap check: agentgateway v1.8 keeps the label values of its MCP metrics at 1,000 (METRICS_LABEL_VALUE_LIMIT). 3,000
 #      calls with 3,000 different tool names of an existing server: every gateway pod's /metrics is read before and after; together the pods

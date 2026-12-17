@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
-"""Test the release workflow ordering: the image is staged and the chart packaged once, the
-scan runs on the staged digest and chart archive, and publish, CLI upload/latest, channels and
-windows all depend on a passing scan (a failed scan fails the release before any of them runs).
-Includes a failed-scan regression that catches job-level if overrides such as always().
+"""Test the release workflows.
+
+release.yml calls release-build.yml (the reusable workflow that builds, signs and attests everything, SLSA Build level 3),
+checks its result, and publishes the GitHub release last (Immutable releases: every file is uploaded to a draft first).
+This test checks:
+  - the release builds, signs and attests only inside release-build.yml, and release.yml only calls, checks and publishes;
+  - no workflow grants a write permission at the top, every action is pinned by commit SHA, and the jobs that build
+    have no `id-token` (nothing that runs build steps can sign);
+  - the image is staged and the chart packaged once, the scan runs on them, and every job that publishes, signs, uploads
+    or checks waits for a passing scan (a failed scan stops them; a job-level `if: always()` is caught);
+  - the draft is the only job that creates the release, publish-release is the only job that publishes it, and
+    nothing is uploaded after it.
 """
 
 from __future__ import annotations
@@ -12,10 +20,12 @@ import sys
 
 
 def jobs_of(text):
+    """The job blocks of a workflow: the text after the top-level `jobs:` line, cut at each 2-space key."""
     lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line == "jobs:"), len(lines))
     jobs = {}
     current = None
-    for line in lines:
+    for line in lines[start + 1:]:
         match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
         if match:
             current = match.group(1)
@@ -116,131 +126,265 @@ def evaluate_condition(condition, outcomes, outputs):
     return bool(result)
 
 
-def failed_scan_runs(text):
-    """Jobs that would run when the scan fails (and everything else, except stage, depends on it)."""
+def simulate(text, forced, outputs=None):
+    """Which jobs run, when the jobs in `forced` (name -> outcome) end that way and every other job that runs succeeds."""
     _text, jobs = jobs_of(text)
-    outcomes = {}
-    outputs = {}
-    pending = set(jobs)
+    outputs = outputs or {}
+    outcomes = dict(forced)
+    pending = set(jobs) - set(forced)
     while pending:
         progressed = False
-        for name in list(pending):
-            block = jobs[name]
-            needs = needs_of(block)
+        for name in sorted(pending):
+            needs = needs_of(jobs[name])
             if any(dep in pending for dep in needs):
                 continue
             pending.remove(name)
             progressed = True
-            if name == "stage":
-                outcomes[name] = "success"
-                continue
-            if name == "scan":
-                outcomes[name] = "failure"
-                continue
             needs_ok = all(outcomes.get(dep) == "success" for dep in needs)
-            condition = if_of(block)
+            condition = if_of(jobs[name])
             if condition is None:
                 runs = needs_ok
             else:
-                if needs_ok:
-                    runs = evaluate_condition(condition, outcomes, outputs)
-                else:
-                    # A job-level if without a status override is still gated by success();
-                    # simulate the expression with needs outcomes set.
-                    runs = evaluate_condition(condition, outcomes, outputs)
+                # A job-level `if` without a status function is also gated by success() of its needs.
+                has_status = re.search(r"always\(\)|cancelled\(\)|failure\(\)", condition) is not None
+                runs = evaluate_condition(condition, outcomes, outputs) and (needs_ok or has_status)
             outcomes[name] = "success" if runs else "skipped"
         if not progressed:
-            # Cycle or unresolved need: treat the rest as skipped.
             for name in pending:
                 outcomes[name] = "skipped"
             break
     return {name for name, outcome in outcomes.items() if outcome == "success"}
 
 
-FORBIDDEN_AFTER_FAILED_SCAN = {
-    "publish",
-    "cli",
-    "supply-chain-check",
-    "cli-channels",
-    "cli-windows",
-}
+def inject_always(text, job):
+    """The workflow with `if: ${{ always() }}` on one job (a job-level status override)."""
+    def repl(match):
+        block = match.group(0)
+        if re.search(r"^    if:", block, re.M):
+            return re.sub(r"^    if:.*$", "    if: ${{ always() }}", block, count=1, flags=re.M)
+        return re.sub(r"^(    (?:runs-on|uses):.*)$", r"\1\n    if: ${{ always() }}", block, count=1, flags=re.M)
+
+    return re.sub(rf"(?ms)^  {job}:\n.*?(?=^  [A-Za-z0-9_-]+:|\Z)", repl, text, count=1)
+
+
+def permissions_of(block):
+    """The job-level permissions as a dict (flow mapping on one line), or None."""
+    match = re.search(r"^    permissions:\s*(\{.*\})\s*(?:#.*)?$", block, re.M)
+    if not match:
+        return None
+    body = match.group(1).strip("{} ")
+    return dict(x.strip().split(": ") for x in body.split(",") if x.strip())
 
 
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else ".github/workflows/release.yml"
-    text = open(path, encoding="utf-8").read()
-    _text, jobs = jobs_of(text)
+    build_path = path.replace("release.yml", "release-build.yml")
+    release = open(path, encoding="utf-8").read()
+    build = open(build_path, encoding="utf-8").read()
+    _t, rj = jobs_of(release)
+    _t, bj = jobs_of(build)
     fails = []
 
     def check(condition, message):
         if not condition:
             fails.append(message)
 
-    for job in ("stage", "scan", "publish", "cli", "supply-chain-check", "cli-channels", "cli-windows"):
-        check(job in jobs, f"missing job {job}")
+    # ---- both files: permissions and pinned actions
+    for name, text in (("release.yml", release), ("release-build.yml", build)):
+        check(re.search(r"^permissions: \{\}\s*$", text, re.M) is not None, f"{name}: workflow-level permissions must be {{}}")
+        for uses in re.findall(r"^\s+(?:-\s+)?uses:\s*(\S+)", text, re.M):
+            if uses.startswith("./"):
+                continue
+            check(re.search(r"@[0-9a-f]{40}$", uses) is not None, f"{name}: action not pinned by commit SHA: {uses}")
+        for forbidden in ("gh release upload", "--clobber", "--draft=false", "gh release edit"):
+            check(forbidden not in text, f"{name}: must not use `{forbidden}` (a published release is immutable)")
 
-    stage = jobs.get("stage", "")
+    # ---- release.yml only calls, checks and publishes
+    for job in ("build", "highest", "supply-chain-check", "publish-release", "cli-channels", "cli-windows"):
+        check(job in rj, f"release.yml: missing job {job}")
+    check("uses: ./.github/workflows/release-build.yml" in rj.get("build", ""), "release.yml: build must call release-build.yml")
+    for forbidden in ("docker/build-push-action", "goreleaser", "attest-build-provenance", "cosign sign", "helm push",
+                      "helm package", "gh release create", "imagetools create"):
+        check(forbidden not in release, f"release.yml must not build, sign or attest: {forbidden}")
+    check(needs_of(rj.get("supply-chain-check", "")) == {"build"}, "supply-chain-check must need build")
+    check({"build", "supply-chain-check"} <= needs_of(rj.get("publish-release", "")),
+          "publish-release must need build and supply-chain-check")
+    check("draft-release.sh publish" in rj.get("publish-release", ""), "publish-release must publish the draft with draft-release.sh")
+    check({"supply-chain-check", "publish-release"} <= needs_of(rj.get("cli-channels", "")),
+          "cli-channels must need supply-chain-check and publish-release")
+    check("cli-channels" in needs_of(rj.get("cli-windows", "")), "cli-windows must need cli-channels")
+    chk = rj.get("supply-chain-check", "")
+    for needle in ("draft-release.sh download", "check-release-files.sh", "check-image.sh", "check-chart.sh"):
+        check(needle in chk, f"supply-chain-check must run {needle}")
+    check("chart-ambit-digest" in chk and "chart-crds-digest" in chk, "supply-chain-check must check both charts by digest")
+    check(permissions_of(rj.get("build", "")) == {"contents": "write", "packages": "write", "id-token": "write", "attestations": "write"},
+          "the build call must grant exactly what the jobs of release-build.yml ask for")
+    for name, block in rj.items():
+        p = permissions_of(block)
+        if name != "build":
+            check(p is not None, f"release.yml: job {name} has no permissions")
+            check(p is None or "attestations" not in p, f"release.yml: job {name} must not attest")
+    check(re.search(r"signer-workflow\s+\S*/release\.yml", release) is None,
+          "no attestation may be verified against release.yml: the signer is release-build.yml")
+    check(len(re.findall(r"signer-workflow\s+\S*/release-build\.yml", release)) >= 2,
+          "cli-channels and cli-windows must verify against release-build.yml")
+
+    # ---- release-build.yml
+    for job in ("stage", "scan", "files", "attest", "publish-oci", "draft"):
+        check(job in bj, f"release-build.yml: missing job {job}")
+    stage = bj.get("stage", "")
     check("go run ./cmd/presetcheck gate" in stage, "stage must run the preset gate")
+    check(stage.index("go run ./cmd/presetcheck gate") < stage.index("docker/build-push-action@") if "go run ./cmd/presetcheck gate" in stage and "docker/build-push-action@" in stage else False,
+          "the preset gate must run before the image is built")
     check("uses: docker/build-push-action@" in stage, "stage must build the image")
     check("platforms: linux/amd64,linux/arm64" in stage, "stage must build the console for both architectures")
     check("push: true" in stage, "stage must push the staged image")
     check(":scan-${{ github.run_id }}-${{ github.run_attempt }}" in stage, "stage must use a scan staging tag")
     check("helm package" in stage, "stage must package the chart once")
     check("name: release-chart" in stage, "stage must upload the release-chart artifact")
-    for forbidden in ("gh release create", "helm push", "cosign sign", "docker buildx imagetools create"):
+    for forbidden in ("gh release create", "helm push", "cosign sign", "docker buildx imagetools create", "attest-build-provenance"):
         check(forbidden not in stage, f"stage must not do release action: {forbidden}")
 
-    scan = jobs.get("scan", "")
+    scan = bj.get("scan", "")
     check("needs: stage" in scan, "scan must need stage")
     check("uses: ./.github/workflows/scan.yml" in scan, "scan must call the reusable scan workflow")
     check("release: true" in scan, "scan must run in release mode")
     check("console_image: ghcr.io/${{ github.repository_owner }}/ambit-console@${{ needs.stage.outputs.digest }}" in scan,
           "scan must receive the staged image digest")
-    check("chart_version: ${{ needs.stage.outputs.version }}" in scan,
-          "scan must receive the packaged chart version")
+    check("chart_version: ${{ needs.stage.outputs.version }}" in scan, "scan must receive the packaged chart version")
 
-    publish = jobs.get("publish", "")
-    check(needs_of(publish) == {"stage", "scan"}, "publish must need stage and scan")
-    check("docker buildx imagetools create" in publish, "publish must promote the scanned digest")
-    check('helm push "release-chart/' in publish, "publish must push the scanned chart archive")
-    check("gh release create" in publish, "publish must create the GitHub release only after scan")
-    for forbidden in ("uses: docker/build-push-action@", "helm package"):
-        check(forbidden not in publish, f"publish must not rebuild: {forbidden}")
+    files = bj.get("files", "")
+    check("--skip=publish" in files and "goreleaser" in files, "files must run GoReleaser without publishing")
+    check("id-token" not in (permissions_of(files) or {}), "files runs build steps and must not have id-token")
+    check(len(re.findall(r"^\s+(?:-\s+)?uses: [^\n]*sbom-action/download-syft@", files, re.M)) == 1, "files must install syft once")
+    attest = bj.get("attest", "")
+    check("subject-path: \"release-files/*\"" in attest, "attest must attest every release file")
+    check(".sigstore.json" in attest and "bundle-path" in attest, "attest must write one .sigstore.json per file from the bundle")
+    check("actions/checkout" not in attest and "run: go " not in attest and "goreleaser" not in attest,
+          "attest must run no code from the repository")
+    check(permissions_of(attest) == {"contents": "read", "id-token": "write", "attestations": "write"},
+          "attest must have only contents read, id-token and attestations")
 
-    check("publish" in needs_of(jobs.get("cli", "")), "cli must need publish (after scan)")
-    check(any("gh release edit" in line and "--latest" in line for line in jobs.get("cli", "").splitlines()),
-          "cli must promote the release to latest")
-    check(needs_of(jobs.get("supply-chain-check", "")) == {"publish", "cli"},
-          "supply-chain-check must need publish and cli")
-    check("scan" in needs_of(jobs.get("cli-channels", "")), "cli-channels must need scan")
-    check("cli-channels" in needs_of(jobs.get("cli-windows", "")), "cli-windows must need cli-channels")
+    oci = bj.get("publish-oci", "")
+    check(needs_of(oci) == {"stage", "scan", "attest"}, "publish-oci must need stage, scan and attest")
+    check("docker buildx imagetools create" in oci, "publish-oci must promote the scanned digest")
+    check('helm push "release-chart/' in oci, "publish-oci must push the scanned chart archive")
+    check(len(re.findall(r"cosign sign --yes", oci)) == 3, "publish-oci must sign the image and both charts")
+    check(len(re.findall(r"uses: actions/attest-build-provenance@", oci)) == 3, "publish-oci must attest the image and both charts")
+    check(oci.count("push-to-registry: true") == 3, "every OCI attestation must be pushed to the registry")
+    check("artifacthub.io" in oci and "application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml" in oci,
+          "publish-oci must push the Artifact Hub metadata with its media type")
+    for forbidden in ("uses: docker/build-push-action@", "helm package", "goreleaser"):
+        check(forbidden not in oci, f"publish-oci must not rebuild: {forbidden}")
+    check("cosign sign --yes" in oci and oci.index("cosign sign --yes") < oci.index("docker buildx imagetools create"),
+          "publish-oci must sign the image before it gets the release tag")
+    check("needs.stage.outputs.charts" in oci and "needs.stage.outputs.charts" not in stage and "steps.pack.outputs.charts" in stage,
+          "publish-oci must check that the chart archives have the hash that stage packaged and scanned")
 
-    # Failed-scan regression: no publishing/CLI/channel job may run when scan fails.
-    runs = failed_scan_runs(text)
-    check(not (runs & FORBIDDEN_AFTER_FAILED_SCAN),
-          f"jobs run after a failed scan: {sorted(runs & FORBIDDEN_AFTER_FAILED_SCAN)}")
-    # The regression catches job-level status overrides on publishing and CLI jobs.
-    def inject_always(match):
-        block = match.group(0)
-        if re.search(r"^    if:", block, re.M):
-            return re.sub(r"^    if:.*$", "    if: ${{ always() }}", block, count=1, flags=re.M)
-        return re.sub(
-            r"^(    runs-on:.*)$", r"\1\n    if: ${{ always() }}", block, count=1, flags=re.M
-        )
+    draft = bj.get("draft", "")
+    check({"stage", "attest", "publish-oci"} <= needs_of(draft), "draft must need stage, attest and publish-oci")
+    check("gh release create" in draft and "--draft" in draft, "draft must create the release as a draft")
+    check("--latest=false" in draft, "the draft must not be the latest release")
+    check("release-bundles/*" in draft and "release-files/*" in draft, "draft must upload every file and every bundle")
+    check(sum("gh release create" in block for block in bj.values()) == 1, "only the draft job creates the release")
 
-    for job in ("publish", "cli", "cli-channels"):
-        tampered = re.sub(
-            rf"(?ms)^  {job}:\n.*?(?=^  [A-Za-z0-9_-]+:|\Z)",
-            inject_always,
-            text,
-            count=1,
-        )
-        if tampered == text:
+    # ---- only a tag push in craftsman-apps/ambit may run release-build.yml (it is reusable and public: other repositories can call it)
+    steps = re.split(r"(?m)^      - ", stage)[1:]
+    guard = steps[0] if steps else ""
+    check("name: Only a tag push in craftsman-apps/ambit may run this workflow" in guard
+          and '[ "$REPO" = craftsman-apps/ambit ]' in guard and '[ "$EVENT" = push ]' in guard and "[[ $REF == refs/tags/v* ]]" in guard
+          and "github.repository }}" in guard and "github.event_name }}" in guard and "github.ref }}" in guard and "exit 1" in guard,
+          "the first step of stage must fail unless the repository is craftsman-apps/ambit, the event is push and the ref is refs/tags/v*")
+    check("${{" not in re.sub(r"env: \{[^\n]*\}", "", guard), "the guard must read the github context through env, not inline in the script")
+    check("name: The tagged commit is on main or on the release branch of its line" in stage
+          and 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in stage
+          and 'git merge-base --is-ancestor "$GITHUB_SHA" "origin/$line"' in stage
+          and 'line="release-$(printf \'%s\' "${GITHUB_REF_NAME#v}" | cut -d. -f1,2)"' in stage
+          and "origin/release-" not in stage,
+          "stage must fail unless the tagged commit is on main or on the release branch of the tag's own line (release-<major>.<minor>), and on no other branch")
+
+    def closure(job, seen=None):
+        seen = set() if seen is None else seen
+        for dep in needs_of(bj.get(job, "")):
+            if dep not in seen:
+                seen.add(dep)
+                closure(dep, seen)
+        return seen
+
+    for job in ("files", "attest", "publish-oci", "draft"):
+        check("stage" in closure(job), f"{job} must depend on stage (the guard), directly or through other jobs")
+
+    # ---- no build cache that another job can write (SLSA Build L3: isolated builds)
+    check("actions/cache" not in build and "cache-from" not in build and "cache-to" not in build,
+          "release-build.yml must not use actions/cache or a build cache")
+    setups = re.findall(r"uses: actions/setup-go@\S+[^\n]*\n\s+with: ([^\n]*)", build)
+    check(len(setups) >= 2 and all("cache: false" in w for w in setups), "every setup-go step of release-build.yml must set cache: false")
+    check(len(re.findall(r"uses: actions/setup-go@", build)) == len(setups), "every setup-go step of release-build.yml needs a with: line with cache: false")
+    for name, text in (("release-build.yml", build), ("scan.yml", open(path.replace("release.yml", "scan.yml"), encoding="utf-8").read())):
+        helm = re.findall(r"uses: azure/setup-helm@\S+[^\n]*\n\s+with: ([^\n]*)", text)
+        check(len(helm) == len(re.findall(r"uses: azure/setup-helm@", text)) and all(re.search(r"version: v\d+\.\d+\.\d+\b", w) for w in helm),
+              f"{name}: every setup-helm step must pin an exact Helm version")
+
+    # ---- the supply-chain-check token is only on the steps that call gh
+    check(re.search(r"(?m)^    env:.*GH_TOKEN", chk) is None, "supply-chain-check must not set GH_TOKEN for the whole job")
+    check(chk.count("GH_TOKEN") >= 4, "the steps of supply-chain-check that call gh must set GH_TOKEN themselves")
+
+    # ---- every verify command checks the source: cosign (repository, trigger, exact identity), gh (--source-ref)
+    root = path.rsplit(".github/workflows/", 1)[0] or "./"
+    sources = ["docs/compliance.md", "docs/install.md", ".github/scripts/check-image.sh", ".github/scripts/check-chart.sh",
+               ".github/scripts/check-release-files.sh", ".github/workflows/release.yml", ".github/workflows/winget-first.yml"]
+    for rel in sources:
+        lines = open(root + rel, encoding="utf-8").read().splitlines()
+        for i, line in enumerate(lines):
+            m = re.search(r"(?:^|[\s{(])(cosign verify|gh attestation verify) ", line)
+            if not m or line.lstrip().startswith("#") or "`" in line:
+                continue
+            command = line
+            j = i
+            while lines[j].rstrip().endswith("\\") and j + 1 < len(lines):
+                j += 1
+                command += " " + lines[j]
+            if m.group(1) == "cosign verify":
+                check("--certificate-github-workflow-repository craftsman-apps/ambit" in command and "--certificate-github-workflow-trigger push" in command,
+                      f"{rel}:{i + 1}: cosign verify must check the source repository and the push trigger")
+                check("--certificate-identity " in command and "identity-regexp" not in command,
+                      f"{rel}:{i + 1}: cosign verify must use the exact identity, not a regexp")
+            else:
+                check("--source-ref" in command, f"{rel}:{i + 1}: gh attestation verify must check --source-ref")
+                check("--repo" in command, f"{rel}:{i + 1}: gh attestation verify must check --repo")
+
+    # ---- Artifact Hub metadata: only repositoryID
+    check("may hold only repositoryID" in oci and "repositoryID: " in oci, "publish-oci must fail on an artifacthub-repo.yml with any key but repositoryID")
+
+    # ---- a failed scan stops everything after it
+    after_scan = simulate(build, {"scan": "failure"}, {})
+    check(after_scan == {"stage"}, f"jobs of release-build.yml that run after a failed scan: {sorted(after_scan - {'stage'})}")
+    ok = simulate(build, {}, {})
+    check(ok == set(bj), f"with a passing scan every job of release-build.yml must run, but {sorted(set(bj) - ok)} do not")
+    # The caller: `build` fails when a job in it fails; nothing that checks, publishes or announces may run.
+    after_build = simulate(release, {"build": "failure"}, {"highest": {"highest": "true"}})
+    check(after_build <= {"highest"}, f"jobs of release.yml that run after a failed build: {sorted(after_build - {'highest'})}")
+    ok = simulate(release, {}, {"highest": {"highest": "true"}})
+    check(ok == set(rj), f"with a passing build every job of release.yml must run, but {sorted(set(rj) - ok)} do not")
+    # The check stops the release: a failed supply-chain-check keeps the draft unpublished and the channels untouched.
+    after_check = simulate(release, {"supply-chain-check": "failure"}, {"highest": {"highest": "true"}})
+    check(not (after_check & {"publish-release", "cli-channels", "cli-windows"}),
+          f"jobs that run after a failed supply-chain-check: {sorted(after_check & {'publish-release', 'cli-channels', 'cli-windows'})}")
+
+    # The regression: a job-level `if: always()` on a job after the scan must be caught by the simulation above.
+    for job in ("files", "attest", "publish-oci", "draft"):
+        tampered = inject_always(build, job)
+        if tampered == build:
             check(False, f"could not inject an always() override into {job}")
         else:
-            tampered_runs = failed_scan_runs(tampered)
-            check(bool(tampered_runs & FORBIDDEN_AFTER_FAILED_SCAN),
-                  f"failed-scan regression missed an always() override on {job}")
+            check(len(simulate(tampered, {"scan": "failure"}, {}) - {"stage"}) > 0, f"failed-scan regression missed an always() override on {job}")
+    for job in ("supply-chain-check", "publish-release", "cli-channels"):
+        tampered = inject_always(release, job)
+        if tampered == release:
+            check(False, f"could not inject an always() override into {job}")
+        else:
+            runs = simulate(tampered, {"build": "failure"}, {"highest": {"highest": "true"}})
+            check(job in runs, f"failed-build regression missed an always() override on {job}")
 
     if fails:
         for fail in fails:

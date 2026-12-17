@@ -112,6 +112,12 @@ jobs:
         run: .github/scripts/release-skip_test.sh
       - name: The release check looks at the image by digest, and fails without one
         run: .github/scripts/check-image_test.sh
+      - name: The release check looks at each chart by digest, and fails without a signature or an attestation
+        run: .github/scripts/check-chart_test.sh
+      - name: The release check needs every release file, its .sigstore.json and its build provenance
+        run: .github/scripts/check-release-files_test.sh
+      - name: The draft release is found by tag, published once, and the latest only for the highest stable tag
+        run: .github/scripts/draft-release_test.sh
       - name: The govulncheck gate fails on a reachable finding and lists module-only findings
         run: .github/scripts/govulncheck-gate_test.sh
       - name: The Trivy/OpenVEX gate fails on an unexplained Critical and passes a reviewed statement
@@ -122,7 +128,7 @@ jobs:
         run: .github/scripts/pod-security-gate_test.sh
       - name: The Pod Security parser evaluates every Ambit pod and fails on partial API coverage
         run: .github/scripts/pod-security-parse_test.sh
-      - name: The release workflow stages the image and chart once and depends on a passing scan
+      - name: The release workflows build and sign only in release-build.yml, stage once, and wait for a passing scan
         run: .github/scripts/release-workflow_test.sh
       - name: The scan summary JSON has each tool's counts, scores and explained findings
         run: .github/scripts/scan-summary_test.sh
@@ -295,7 +301,7 @@ jobs:
       # The image for all e2e parts, built once: Docker builds inside the e2e jobs compiled everything again (6.4 min
       # each, 2026-10-08).
       # No -trimpath: it would change Go's cache keys and compile everything again; this image is for tests only
-      # (release.yml builds the released one from the Dockerfile).
+      # (release-build.yml builds the released one from the Dockerfile).
       - name: Build the Ambit image for the e2e and cli jobs
         id: images
         run: |
@@ -881,7 +887,7 @@ jobs:
         run: |
           tag=$(git describe --tags --abbrev=0 --match 'v*') || { echo "::error::no v* tag is reachable from HEAD"; exit 1; }
           echo "GORELEASER_CURRENT_TAG=$tag" >> "$GITHUB_ENV"
-      # The `sboms:` section of .goreleaser.yaml runs syft (the same pinned version as release.yml).
+      # The `sboms:` section of .goreleaser.yaml runs syft (the same pinned version as release-build.yml).
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with: { syft-version: v1.57.2 }
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0

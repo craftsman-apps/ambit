@@ -120,6 +120,9 @@ From a flagged fix in the versions tracking issue to a tagged patch release:
    holds only the security update branches from the last release tag (for example
    `v0.8.2`), because `main` holds unreleased work. Any other update branches from
    `main`.
+   Push a security-only patch as the branch `release-<major>.<minor>` of its line
+   (for example `release-0.8` for `v0.8.3`). The release workflow accepts a tag only
+   on a commit of `main` or of the release branch of the tag's own line.
 3. **Update the pin and the CRDs.** Move the part to the upstream release that
    contains the fix in `charts/ambit/values.yaml` or `charts/ambit/Chart.yaml`,
    and update the `Makefile` versions when a chart dependency or CRD moves.
@@ -138,7 +141,7 @@ From a flagged fix in the versions tracking issue to a tagged patch release:
    touches) and make sure every change passes.
 6. **Merge and tag.** A security-only patch release that passes every release
    check is tagged without asking the owner. The patch release has its own
-   version tag on the release commit. For a release with other changes, follow
+   version tag on the release commit, on the branch `release-<major>.<minor>`. For a release with other changes, follow
    the normal release order in the release checklist.
 7. **Owner approvals and release post.** The owner still approves the
    `release-channels` environment and every advisory. The release post includes

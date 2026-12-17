@@ -486,8 +486,11 @@ kubectl -n "$NS" rollout status deploy/ambit-guard --timeout=300s >/dev/null || 
 kubectl -n "$NS" wait "servers.$G" time everything --for=condition=Ready --timeout=300s >/dev/null || fail "14 servers not Ready"
 kubectl -n "$NS" wait "servers.$G" time everything --for=condition=ToolsPinned --timeout=300s >/dev/null || fail "14 tools not pinned"
 kubectl -n "$NS" patch "servers.$G" time --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
+kubectl -n "$NS" patch "servers.$G" everything --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
 wait_for 120 "kubectl -n '$NS' get agentgatewaybackend ambit-mcp-public >/dev/null && kubectl -n '$NS' get agentgatewaypolicy ambit-mcp-public-access >/dev/null" || fail "14 no public backend"
 kubectl -n "$NS" wait agentgatewaybackend/ambit-mcp-public --for=condition=Accepted --timeout=120s >/dev/null || fail "14 public backend not accepted"
+wait_for 120 't=$(kubectl -n "'"$NS"'" get agentgatewaybackend ambit-mcp-public -o jsonpath="{.spec.mcp.targets[*].name}" 2>/dev/null); [[ " $t " == *" time "* && " $t " == *" everything "* ]]' ||
+  fail "14 the public backend does not hold both front-door servers: $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath='{.spec.mcp.targets[*].name}' 2>/dev/null)"
 accepted() { kubectl -n "$NS" get agentgatewaypolicy "$1" -o jsonpath='{.status.ancestors[*].conditions[?(@.type=="Accepted")].status}' 2>/dev/null; }
 wait_for 120 '[[ "$(accepted ambit-mcp-public-oauth)" == *True* && "$(accepted ambit-mcp-public-auth)" == *True* ]]' || fail "14 the token or key policy is not accepted: oauth '$(accepted ambit-mcp-public-oauth)' keys '$(accepted ambit-mcp-public-auth)': $(kubectl -n "$NS" get agentgatewaypolicy ambit-mcp-public-oauth ambit-mcp-public-auth -o jsonpath='{range .items[*]}{.metadata.name}: {.status.ancestors[*].conditions[*].message}{"\n"}{end}')"
 PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
@@ -496,7 +499,7 @@ mkkey oauth-key mcp; OKEY=$KEY; OKID=$KID
 # Five more keys for the bucket checks (19): a key has its own count of 60 a minute, and a check of one address uses up to 36 calls: every use of a valid key has a key of its own.
 for kl in B C D E F; do mkkey "oauth-key-$kl" mcp; eval "OKEY$kl=\$KEY"; done; KEY=$OKEY
 cleanup_keys() { for id in ${KEYIDS[@]+"${KEYIDS[@]}"}; do api DELETE "/api/keys/$id" >/dev/null 2>&1 || true; done; kubectl -n "$NS" delete "accessrules.$G" oauth-time --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true; }
+  for s in time everything; do kubectl -n "$NS" patch "servers.$G" "$s" --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true; done; }
 trap 'rc=$?; cleanup_keys; cleanup; on_exit "$rc"' EXIT
 PODS=($(pubpods)); [[ ${#PODS[@]} -eq 2 ]] || fail "14 want 2 public gateway pods, have: ${PODS[*]}"
 PA=$(forward "${PODS[0]}"); PB=$(forward "${PODS[1]}")

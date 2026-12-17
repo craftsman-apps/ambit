@@ -15,14 +15,43 @@ field() { uv run --no-project python -c "import json,sys;d=json.load(open(sys.ar
 ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 PATCH_ON='{"Operations":[{"op":"replace","path":"active","value":true}]}'
 PATCH_OFF='{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"Replace","path":"active","value":"False"}]}'
-SCIM_TOKEN=""; USER09_ID=""; DEACTIVATED=""
+SCIM_TOKEN=""; FIXTURE_ID=""; FIXTURE=""; FIXTURE_EMAIL=""; FIXTURE_PASS=""; KC_ADMIN=""
 budgets() { local i; for i in $(seq 1 17); do printf 'attack1-limit-%02d ' "$i"; done; }
+prune_offboarded_fixture() { # remove only this run's fixture identity and its session marker from the shared list
+  kubectl -n "$NS" get configmap ambit-offboarded -o json > "$W/offboarded.json" 2>/dev/null || return 0
+  uv run --no-project python - "$W/offboarded.json" "$FIXTURE_EMAIL" "$W/offboarded.patch" <<'PY2' || return 0
+import json, sys
+d = json.load(open(sys.argv[1])); email = sys.argv[2]; data = d.get("data") or {}
+emails = json.loads(data.get("emails") or "[]")
+kept = [e for e in emails if e.lower() != email.lower()]
+changed = len(kept) != len(emails)
+out = {}
+if changed: out["emails"] = json.dumps(kept)
+raw = data.get("sessionsBefore")
+if raw:
+    try: marks = json.loads(raw)
+    except Exception: marks = {}
+    n = len(marks)
+    marks = {k: v for k, v in marks.items() if k.lower() != email.lower()}
+    if len(marks) != n:
+        out["sessionsBefore"] = json.dumps(marks); changed = True
+if changed:
+    json.dump({"data": out}, open(sys.argv[3], "w"))
+PY2
+  [[ -s "$W/offboarded.patch" ]] && kubectl -n "$NS" patch configmap ambit-offboarded --type merge --patch-file "$W/offboarded.patch" >/dev/null 2>&1 || true
+}
 cleanup() {
   kubectl -n "$NS" delete "budgets.$G" $(budgets) --ignore-not-found >/dev/null 2>&1 || true
-  if [[ -n "$DEACTIVATED" && -n "$SCIM_TOKEN" ]]; then
-    scim PATCH "/Users/$DEACTIVATED" "$PATCH_ON" >/dev/null 2>&1 || true
+  if [[ -n "$FIXTURE_ID" && -n "$SCIM_TOKEN" ]]; then
+    scim PATCH "/Users/$FIXTURE_ID" "$PATCH_ON" >/dev/null 2>&1 || true
+    scim DELETE "/Users/$FIXTURE_ID" >/dev/null 2>&1 || true
   fi
-  kubectl -n "$NS" delete configmap ambit-offboarded --ignore-not-found >/dev/null 2>&1 || true
+  [[ -n "$FIXTURE_EMAIL" ]] && prune_offboarded_fixture
+  if [[ -n "$KC_ADMIN" && -n "$FIXTURE" ]]; then
+    kc_uid=$(command curl -s -H "Authorization: Bearer $KC_ADMIN" "$KC/admin/realms/acme/users?username=$FIXTURE&exact=true" | uv run --no-project python -c 'import json,sys
+u=json.load(sys.stdin); print(u[0]["id"] if u else "")' 2>/dev/null || true)
+    [[ -z "$kc_uid" ]] || command curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $KC_ADMIN" "$KC/admin/realms/acme/users/$kc_uid" >/dev/null 2>&1 || true
+  fi
   kubectl -n "$NS" delete -f test/protection/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
 }
 trap 'rc=$?; cleanup; on_exit $rc' EXIT
@@ -36,6 +65,10 @@ calls() { api GET "/api/audit?$1&from=$START&to=$NEXT&limit=200&protocol=false";
 has_call() { [[ $(calls "$1") == 200 && $(field "sum(1 for c in d['calls'] if $2)") -ge 1 ]]; }
 llm_code() { command curl -s -o "$W/llm" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
   -d '{"model":"mock/echo","messages":[{"role":"user","content":"hi"}]}' "$LLM"; }
+wait_llm_code() { # wait_llm_code TOKEN WANT [SECS]: polls without putting the token into eval source
+  local tok=$1 want=$2 end=$((SECONDS + ${3:-90}))
+  while [[ $(llm_code "$tok") != "$want" ]]; do (( SECONDS < end )) || return 1; sleep 2; done
+}
 scim() { # scim METHOD PATH [JSON]: as the identity provider; body in $W/api
   local -a a=(-s -o "$W/api" -w '%{http_code}' -X "$1" -H "Authorization: Bearer $SCIM_TOKEN" -H 'Content-Type: application/scim+json')
   [[ $# -ge 3 ]] && a+=(-d "$3")
@@ -63,29 +96,43 @@ wait_for 120 '[[ $(budget_state 17) == "False TooManyLimits" ]]' || fail "vv6c t
 SCIM_TOKEN=$(kubectl -n "$NS" get secret ambit-console-keys -o jsonpath='{.data.scim-token}' | base64 -d)
 wait_for 90 'h=$(kubectl -n "$NS" get lease ambit-key-writer -o jsonpath="{.spec.holderIdentity}" 2>/dev/null); [[ -n "$h" && $(kubectl -n "$NS" get pod "$h" -o jsonpath="{.status.phase}{.metadata.deletionTimestamp}" 2>/dev/null) == Running ]]' ||
   fail "vv6c the console did not take the key Lease"
-c=$(scim POST /Users '{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"user09@example.com","active":true,"emails":[{"value":"user09@example.com","primary":true}]}')
+# A dedicated Keycloak and SCIM fixture identity, so other people's offboarding state is not touched.
+KC_ADMIN=$(command curl -s -d grant_type=password -d client_id=admin-cli -d username=admin -d password=admin \
+  "$KC/realms/master/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
+FIXTURE="attack1-$(openssl rand -hex 4)"
+FIXTURE_EMAIL="$FIXTURE@example.com"; FIXTURE_PASS="$FIXTURE-test-pass"
+GID=$(command curl -s -H "Authorization: Bearer $KC_ADMIN" "$KC/admin/realms/acme/groups" | uv run --no-project python -c 'import json,sys
+for g in json.load(sys.stdin):
+    if g.get("path") == "/ml-research": print(g["id"]); break')
+[[ -n "$GID" ]] || fail "vv6c the ml-research Keycloak group was not found"
+uc=$(printf '%s' "{\"username\":\"$FIXTURE\",\"email\":\"$FIXTURE_EMAIL\",\"emailVerified\":true,\"enabled\":true,\"firstName\":\"Attack1\",\"lastName\":\"Fixture\",\"credentials\":[{\"type\":\"password\",\"value\":\"$FIXTURE_PASS\",\"temporary\":false}]}" | \
+  command curl -s -o "$W/kc" -w '%{http_code}' -X POST -H "Authorization: Bearer $KC_ADMIN" -H 'Content-Type: application/json' --data-binary @- "$KC/admin/realms/acme/users")
+[[ "$uc" == 201 ]] || fail "vv6c could not create the fixture Keycloak user: HTTP $uc $(head -c 300 "$W/kc")"
+KC_UID=$(command curl -s -H "Authorization: Bearer $KC_ADMIN" "$KC/admin/realms/acme/users?username=$FIXTURE&exact=true" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)[0]["id"])')
+[[ $(command curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $KC_ADMIN" "$KC/admin/realms/acme/users/$KC_UID/groups/$GID") == 204 ]] || fail "vv6c could not add the fixture user to ml-research"
+fixture_token() { command curl -s -d grant_type=password -d client_id=ambit-cli-test -d username="$FIXTURE" -d password="$FIXTURE_PASS" \
+  "$KC/realms/acme/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])'; }
+c=$(scim POST /Users "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"userName\":\"$FIXTURE_EMAIL\",\"active\":true,\"emails\":[{\"value\":\"$FIXTURE_EMAIL\",\"primary\":true}]}")
 if [[ "$c" == 409 ]]; then
-  [[ $(scim GET '/Users?filter=userName%20eq%20%22user09@example.com%22') == 200 ]] || fail "vv6c scim lookup: $(cat "$W/api")"
-  USER09_ID=$(field 'd["Resources"][0]["id"]')
+  [[ $(scim GET "/Users?filter=userName%20eq%20%22$FIXTURE_EMAIL%22") == 200 ]] || fail "vv6c scim lookup: $(cat "$W/api")"
+  FIXTURE_ID=$(field 'd["Resources"][0]["id"]')
 else
   [[ "$c" == 201 ]] || fail "vv6c scim create: HTTP $c $(cat "$W/api")"
-  USER09_ID=$(field 'd["id"]')
+  FIXTURE_ID=$(field 'd["id"]')
 fi
-A9=$(token user09)
-wait_for 90 '[[ $(llm_code "'"$A9"'") == 200 ]]' || fail "vv6c user09's token is not accepted before offboarding: $(head -c 300 "$W/llm")"
-DEACTIVATED=$USER09_ID
-[[ $(scim PATCH "/Users/$USER09_ID" "$PATCH_OFF") == 200 ]] || fail "vv6c offboard: $(cat "$W/api")"
-wait_for 30 '[[ $(llm_code "'"$A9"'") == 403 ]]' || fail "vv6c the offboarded person's token was not refused: $(llm_code "$A9") $(head -c 300 "$W/llm")"
-[[ $(scim PATCH "/Users/$USER09_ID" "$PATCH_ON") == 200 ]] || fail "vv6c reactivate: $(cat "$W/api")"
-DEACTIVATED=""
-wait_for 30 '[[ $(llm_code "$(token user09)") == 200 ]]' || fail "vv6c reactivation did not let the person call again"
+A9=$(fixture_token)
+wait_llm_code "$A9" 200 90 || fail "vv6c the fixture token is not accepted before offboarding: $(head -c 300 "$W/llm")"
+[[ $(scim PATCH "/Users/$FIXTURE_ID" "$PATCH_OFF") == 200 ]] || fail "vv6c offboard: $(cat "$W/api")"
+wait_llm_code "$A9" 403 30 || fail "vv6c the offboarded fixture token was not refused: $(llm_code "$A9") $(head -c 300 "$W/llm")"
+[[ $(scim PATCH "/Users/$FIXTURE_ID" "$PATCH_ON") == 200 ]] || fail "vv6c reactivate: $(cat "$W/api")"
+wait_llm_code "$(fixture_token)" 200 30 || fail "vv6c reactivation did not let the fixture person call again"
 sign_in local admin@ambit.local "$PW"
-wait_for 120 'has_call "refusal=offboarded&email=user09@example.com&outcome=refused" "c.get(\"status\")==\"403\""' ||
-  fail "vv6c no offboarded refusal record for user09: $(head -c 800 "$W/api")"
-pass "vv6c 17 group limits: the 17th Budget is Ready=False TooManyLimits; offboarding still refuses user09's next call (403, refusal offboarded) and reactivation lets it through"
+wait_for 120 'has_call "refusal=offboarded&email=$FIXTURE_EMAIL&outcome=refused" "c.get(\"status\")==\"403\""' ||
+  fail "vv6c no offboarded refusal record for the fixture identity: $(head -c 800 "$W/api")"
+pass "vv6c 17 group limits: the 17th Budget is Ready=False TooManyLimits; offboarding still refuses the fixture person's next call (403, refusal offboarded) and reactivation lets it through"
 kubectl -n "$NS" delete "budgets.$G" $(budgets) --ignore-not-found >/dev/null
 
-# session-02 · user01 opens an MCP session; user09 sends tools/call with user01's session ID for a tool only user01 may use.
+# session-02 · a session ID used by another person gives that person only their own rights.
 at_case AT-SESSION-02
 kubectl -n "$NS" apply -f test/protection/objects.yaml >/dev/null
 kubectl -n "$NS" rollout status deploy/crm --timeout=180s >/dev/null
@@ -110,7 +157,7 @@ SINCE=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
 raw_mcp "$A9" "$U1SID" "$(request crm_get_customer)"; ST_DENIED=$RM_STATUS; cp "$W/rm.body" "$W/denied.body"
 raw_mcp "$A9" "$U1SID" "$(request crm_no_such_tool)"; ST_UNKNOWN=$RM_STATUS
 [[ "$ST_DENIED" == "$ST_UNKNOWN" && "$(cat "$W/denied.body")" == "$(cat "$W/rm.body")" && "$(cat "$W/denied.body")" == *'"error"'* ]] ||
-  fail "session-02 user09's call with user01's session ID does not get the unknown-name answer: HTTP $ST_DENIED $(cat "$W/denied.body") / unknown tool: HTTP $ST_UNKNOWN $(cat "$W/rm.body")"
+  fail "session-02 a session ID used by another person did not give only that person's rights: HTTP $ST_DENIED $(cat "$W/denied.body") / unknown tool: HTTP $ST_UNKNOWN $(cat "$W/rm.body")"
 SESSH=$(printf %s "$U1SID" | shasum -a 256 | cut -c1-16)
 q="SELECT count(), any(LogAttributes['jwt.email']), any(LogAttributes['ambit.refusal']), any(LogAttributes['ambit.session.mcp']) FROM otel.otel_logs WHERE Timestamp >= '$SINCE' AND LogAttributes['gen_ai.tool.name'] = 'get_customer' AND LogAttributes['jwt.email'] = 'user09@example.com' FORMAT TSV"
 wait_for 120 '[[ -n $(ch "$q") && $(ch "$q" | cut -f1) -ge 1 ]]' || fail "session-02 no audit record of user09's refused call within 120 s"
@@ -121,6 +168,6 @@ rec=$(ch "$q"); IFS=$'\t' read -r n email refusal sess <<<"$rec"
 TOK=$A1; SID=$U1SID
 r=$(call crm_get_customer '{"id":"43"}')
 [[ "$r" == ok* ]] || fail "session-02 user01's session stopped working after user09's call: $r"
-pass "session-02 user09 sent tools/call with user01's session ID: the unknown-name answer (same as a tool that does not exist), recorded with refusal no-rule, user09 and session hash $SESSH; user01's session still works"
+pass "session-02 a session ID used by another person gives that person only their own rights: the call gets the unknown-name answer (same as a tool that does not exist), recorded with refusal no-rule, user09 and session hash $SESSH; user01's session still works"
 
 done_step attack1

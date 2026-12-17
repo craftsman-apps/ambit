@@ -89,8 +89,8 @@ rendered() {
 # AMBIT_ATTACK_DIR is set, one JSON-Lines record per ID is appended to $AMBIT_ATTACK_DIR/<AMBIT_ATTACK_JOB or local>.jsonl:
 #   {"id":"AT-...","where":"test/step9.sh#3","result":"pass","job":"e2e-c"}
 # Without AMBIT_ATTACK_DIR nothing is written. The case IDs do not change the exit status or the E2E-FAIL line.
-AT_IDS=()
-at_case() { AT_IDS=("$@"); }
+AT_IDS=(); AT_CASE_FILE=""
+at_case() { AT_IDS=("$@"); AT_CASE_FILE=$(_at_file_of "${BASH_SOURCE[1]:-$0}"); }
 _at_ids_suffix() { [[ ${#AT_IDS[@]} -gt 0 ]] && printf ' [%s]' "${AT_IDS[*]}"; }
 _at_check_of() { local c=${1%%[ :]*}; c=${c//[^A-Za-z0-9._\/-]/_}; echo "${c:-unknown}"; }
 _at_file_of() {
@@ -108,13 +108,13 @@ _at_record() { # result message caller-file: one record per pending ID, then cle
   if [[ -n "${AMBIT_ATTACK_DIR:-}" ]]; then
     local job where id
     job=$(_at_job) || { AT_IDS=(); return 1; }
-    where="$(_at_file_of "$3")#$(_at_check_of "$2")"
+    where="${AT_CASE_FILE:-$(_at_file_of "$3")}#$(_at_check_of "$2")"
     mkdir -p "$AMBIT_ATTACK_DIR"
     for id in "${AT_IDS[@]}"; do
       jq -cn --arg id "$id" --arg where "$where" --arg result "$1" --arg job "$job" '{id:$id,where:$where,result:$result,job:$job}' >> "$AMBIT_ATTACK_DIR/$job.jsonl" || { AT_IDS=(); return 1; }
     done
   fi
-  AT_IDS=()
+  AT_IDS=(); AT_CASE_FILE=""
 }
 pass() {
   echo "PASS $1$(_at_ids_suffix)"

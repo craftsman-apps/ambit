@@ -7,6 +7,7 @@ NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 field() { uv run --no-project python -c "import json,sys;d=json.load(open(sys.argv[1]));print($1)" "$W/api"; }
 # ag METHOD PATH [JSON]: console API as the signed-in user, retried while a console takes over the key Lease (503)
 ag() { local c; for _ in $(seq 1 15); do c=$(api "$@"); [[ "$c" == 503 ]] || break; sleep 2; done; echo "$c"; }
@@ -16,6 +17,11 @@ past() { date -u -v-1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '1 hour ago
 init_code() {
   command curl -s -o "$W/init" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"stepagents","version":"1"}}}' "$MCP"
+}
+# llm_code KEY: HTTP status of one LLM call with the key; body in $W/llm
+llm_code() {
+  command curl -s -o "$W/llm" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
+    -d '{"model":"mock/echo","messages":[{"role":"user","content":"hi"}]}' "$LLM"
 }
 # agent_key AGENT KEYNAME [RANGES-JSON]: a key for the agent as the signed-in person; sets KEY and KID
 agent_key() {
@@ -197,12 +203,21 @@ await_state() { wait_for "$3" '[[ $(agent_state '"$1"') == '"$2"' ]]'; }
 # 10 · the stop list alone refuses a key that is still valid: the gateway's policy is the authoritative check
 at_case AT-SCOPE-03
 sign_in keycloak user09 user09-test-pass; new_agent_key 10
+START10=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+NEXT10=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
 [[ $(admin_hook "/api/test/agents/$AGENT/list-only" '{"on":true}') == 204 ]] || fail "10 list-only hook: $(cat "$W/api")"
 wait_for 60 '[[ $(init_code "$K") == 403 ]]' || fail "10 a key of a listed agent was not refused by the stop policy: $(cat "$W/init")"
+[[ $(llm_code "$K") == 403 ]] || fail "10 an agent key on the stop list reached the LLM route: $(cat "$W/llm")"
 kubectl -n "$NS" get secret "ambit-key-$KID" >/dev/null || fail "10 the key Secret is gone: the refusal came from the key, not from the stop policy"
+sign_in local admin@ambit.local "$PW"
+agent_stopped_routes() {
+  [[ $(api GET "/api/audit?refusal=agent-stopped&key=$KID&from=$START10&to=$NEXT10&limit=200&protocol=false") == 200 ]] || return 1
+  [[ $(field "sum(1 for c in d[\"calls\"] if c.get(\"status\")==\"403\" and c.get(\"path\")==\"/mcp\" and c.get(\"keyId\")==\"$KID\")") -ge 1 ]]
+}
+wait_for 120 agent_stopped_routes || fail "10 no agent-stopped gateway record for the key on MCP: $(head -c 1200 "$W/api")"
 [[ $(admin_hook "/api/test/agents/$AGENT/list-only" '{"on":false}') == 204 ]] || fail "10 unlist: $(cat "$W/api")"
 wait_for 90 '[[ $(init_code "$K") == 200 ]]' || fail "10 the key is not accepted again after the entry was removed"
-pass "10 the agent on the stop list: its still-valid key is refused (403) by the gateway policy; off the list it works again"
+pass "10 the agent on the stop list: its still-valid key is refused on MCP (403, recorded as agent-stopped) and on the LLM route by the gateway policy; off the list it works again"
 
 # 11 · a list of 151 entries is two policies; both are accepted and the policy still refuses
 [[ $(admin_hook /api/test/agents/stop-fill '{"n":151}') == 204 ]] || fail "11 fill hook: $(cat "$W/api")"
@@ -220,16 +235,18 @@ pass "11 152 entries: two stop policies, both accepted, the listed agent is refu
 # 12 · measured: stop request to first refusal, 20 runs with keys on the private Gateway
 at_case AT-SCOPE-03
 RUNS=${STOP_RUNS:-20}; : > "$W/runs"
+START12=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+NEXT12=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
 for i in $(seq 1 "$RUNS"); do
-  [[ $(admin_hook /api/test/keys/reset-limits '{}') == 204 ]] || fail "12.$i reset-limits"   # 10 keys per person and hour
+  [[ $(admin_hook /api/test/keys/reset-limits '{}') == 204 ]] || fail "12 iteration $i reset-limits"   # 10 keys per person and hour
   new_agent_key "12.$i"; poll "$K" "$W/poll"
-  T0=$(now_ms); c=$(ag POST "/api/agents/$AGENT/stop" '{}'); T1=$(now_ms); [[ "$c" == 202 ]] || fail "12.$i stop: HTTP $c $(cat "$W/api")"
-  await_state "$AGENT" stopped 120 || fail "12.$i the agent is not reported stopped in 120 s: $(cat "$W/api")"
+  T0=$(now_ms); c=$(ag POST "/api/agents/$AGENT/stop" '{}'); T1=$(now_ms); [[ "$c" == 202 ]] || fail "12 iteration $i stop: HTTP $c $(cat "$W/api")"
+  await_state "$AGENT" stopped 120 || fail "12 iteration $i the agent is not reported stopped in 120 s: $(cat "$W/api")"
   T2=$(now_ms); sleep 1; kill "$POLLPID" 2>/dev/null; wait "$POLLPID" 2>/dev/null || true
   read -r first acc errs < <(measure "$W/poll" "$T0")
-  [[ "$first" -ge 0 ]] || fail "12.$i the key was never refused after the stop: $(tail -3 "$W/poll")"
+  [[ "$first" -ge 0 ]] || fail "12 iteration $i the key was never refused after the stop: $(tail -3 "$W/poll")"
   echo "$first $acc $((T2 - T0)) $errs" >> "$W/runs"
-  [[ $(ag DELETE "/api/agents/$AGENT") == 204 ]] || fail "12.$i delete: $(cat "$W/api")"
+  [[ $(ag DELETE "/api/agents/$AGENT") == 204 ]] || fail "12 iteration $i delete: $(cat "$W/api")"
 done
 python3 - "$W/runs" <<'PY' | tee "$W/summary"
 import sys
@@ -242,7 +259,14 @@ e = [r[3] for r in rows]
 print("MEASURED stop request to first refusal, keys, private Gateway, %d runs: p50 %.0f ms, p95 %.0f ms, p99 %.0f ms, max %d ms; accepted calls after the request (25 ms polling): median %.0f, max %d; calls with no answer or a server error: %d; request to 'stopped': p50 %.1f s, max %.1f s"
       % (len(rows), pct(f, 50), pct(f, 95), pct(f, 99), max(f), pct(a, 50), max(a), sum(e), pct(s, 50) / 1000, max(s) / 1000))
 PY
-pass "12 $(cat "$W/summary")"
+sign_in local admin@ambit.local "$PW"
+agent_stopped_record() {
+  [[ $(api GET "/api/audit?refusal=agent-stopped&from=$START12&to=$NEXT12&limit=200&protocol=false") == 200 ]] || return 1
+  [[ $(field 'sum(1 for c in d["calls"] if c.get("status")=="403" and c.get("refusal")=="agent-stopped")') -ge 1 ]]
+}
+wait_for 120 agent_stopped_record || fail "12 no agent-stopped gateway record after the stop runs: $(head -c 800 "$W/api")"
+sign_in keycloak user09 user09-test-pass
+pass "12 $(cat "$W/summary"); agent-stopped gateway record present"
 
 # 13 · the Ambit controller is down: the key is still deleted and refused, but the stop is not confirmed until it is back
 new_agent_key 13; poll "$K" "$W/poll13"

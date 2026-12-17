@@ -39,7 +39,7 @@ wait_tools_visible() { # wait_tools_visible TOKEN SERVER_PREFIX: waits until the
   local i; for i in $(seq 1 45); do try_tools "$1"; [[ " $TOOLS " == *" $2 "* ]] && return 0; sleep 2; done; return 1
 }
 wait_tools_hidden() {
-  local i; for i in $(seq 1 45); do tools "$1"; [[ " $TOOLS " != *" $2 "* ]] && return 0; sleep 2; done; return 1
+  local i; for i in $(seq 1 45); do try_tools "$1"; [[ "$TOOLS" != "<error>" && " $TOOLS " != *" $2 "* ]] && return 0; sleep 2; done; return 1
 }
 cleanup() {
   [[ -z "${CRM_PF:-}" ]] || kill "$CRM_PF" 2>/dev/null || true
@@ -386,8 +386,14 @@ for _ in $(seq 1 20); do tools "$(token user01)"; [[ "$TOOLS" != *crm_get_custom
 kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned=false --timeout=120s >/dev/null || fail "3 controller did not flag the change"
 mcp_open "$(token user01)"
 refused=$(raw_call crm_get_customer '{"id":"42"}')
-[[ "$refused" == *"approve it again"* || "$refused" == *'"error"'* ]] && [[ "$refused" != *minsu* ]] || fail "3 call to the changed tool was not refused: $refused"
-pass "3 changed description: hidden from tools/list at once; ToolsPinned=False; direct call refused"
+[[ "$refused" == *"changed since it was approved"* && "$refused" == *"approve it again"* && "$refused" != *minsu* ]] || fail "3 call to the changed tool was not refused with the pin reason: $refused"
+A9=$(token user09); mcp_open "$A9"
+r_changed=$(raw_call crm_get_customer '{"id":"42"}'); r_unknown=$(raw_call crm_no_such_tool '{"id":"42"}')
+[[ "$r_changed" == "$r_unknown" && "$r_changed" == *'"error"'* && "$r_changed" == *"unknown resource"* ]] ||
+  fail "3 an unauthorized caller did not get the unknown-name answer: changed $r_changed / unknown $r_unknown"
+sign_in keycloak user10 user10-test-pass
+[[ $(api GET /api/servers) == 200 && $(field '[s["changedTools"] for s in d if s["name"]=="crm"][0]') == "['get_customer']" ]] || fail "3 console does not show the change: $(cat "$W/api")"
+pass "3 changed description: hidden from tools/list at once; ToolsPinned=False; an authorized caller is refused with the pin reason; an unauthorized caller gets the unknown-name answer; the console lists get_customer as changed"
 
 # 4 · an admin reviews and approves; the tool is back (still masked)
 sign_in keycloak user10 user10-test-pass
@@ -482,10 +488,11 @@ wait_for 120 '[[ "$(srv_cond crm ToolsPinned)" == "False ToolsChanged" ]]' || fa
 wait_tools_hidden "$(token user01)" crm_schema_tool || fail "3b the changed schema_tool is still listed for user01: $TOOLS"
 wait_for 120 '[[ "$(crm_changed)" == "schema_tool" ]]' || fail "3b console does not list schema_tool as changed: $(head -c 800 "$W/api")"
 [[ $(field '[any(f["name"]=="inputSchema" and f["changed"] for f in t["fields"]) for s in d if s["name"]=="crm" for t in s["toolChanges"] if t["name"]=="schema_tool"][0]') == True ]] || fail "3b the console does not show the inputSchema change: $(head -c 1200 "$W/api")"
+SINCE3B=$(date -u -v-3S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '3 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
 [[ $(api POST /api/servers/crm/approve-tools "{\"toolsVersion\":\"$TV_OLD\"}") == 409 ]] || fail "3b an approval with the tools version read before the change was accepted: $(cat "$W/api")"
 [[ "$(cat "$W/api")" == *"changed after you opened the page"* ]] || fail "3b the 409 does not say the tool definitions changed: $(cat "$W/api")"
-wait_for 90 '[[ $(api GET "/api/audit?approvals=true&from=$DAY&to=$NEXTD") == 200 && $(field "sum(1 for e in d[\"events\"] if e[\"action\"]==\"tools-approve-refused\" and e[\"server\"]==\"crm\" and e[\"reason\"]==\"the tool definitions changed after the page was read\")") -ge 1 ]]' ||
-  fail "3b the refused approval is not recorded with its reason: $(head -c 800 "$W/api")"
+wait_for 90 '[[ $(api GET "/api/audit?approvals=true&from=$SINCE3B&to=$NEXTD") == 200 && $(field "sum(1 for e in d[\"events\"] if e[\"action\"]==\"tools-approve-refused\" and e[\"server\"]==\"crm\" and e.get(\"actor\")==\"user10@example.com\" and e[\"reason\"]==\"the tool definitions changed after the page was read\")") -ge 1 ]]' ||
+  fail "3b the refused approval from this attempt is not recorded with its reason: $(head -c 800 "$W/api")"
 tools "$(token user01)"; [[ "$TOOLS" != *crm_schema_tool* ]] || fail "3b the tool is listed after the refused approval: $TOOLS"
 pass "3b only the input schema changed: schema_tool hidden and listed as changed; approving with the earlier tools version is 409 and recorded as tools-approve-refused (the tool definitions changed after the page was read)"
 
@@ -510,18 +517,22 @@ wait_tools_hidden "$(token user01)" crm_annotation_tool || fail "3c annotation_t
 tools "$(token user01)"; r=$(call crm_annotation_tool '{}'); [[ "$r" == error* ]] || fail "3c annotation_tool was callable after the annotation key case changed: $r"
 cat > "$W/tools.json" <<'JSON'
 [{"name":"dup_tool","description":"First definition.","inputSchema":{"type":"object","properties":{"a":{"type":"string"}}}},
- {"name":"dup_tool","description":"Second definition.","inputSchema":{"type":"object","properties":{"b":{"type":"number"}}}}]
+ {"name":"dup_tool","description":"Second definition.","inputSchema":{"type":"object","properties":{"b":{"type":"number"}}}},
+ {"name":"clean_tool","description":"Clean tool.","inputSchema":{"type":"object"}}]
 JSON
 [[ $(crm_set_tools "$W/tools.json") == 204 ]] || fail "3c could not set the duplicate tool list"
-wait_for 120 '[[ "$(srv_cond crm ToolsRead)" == "False DuplicateToolName" ]]' || fail "3c duplicate name not reported: $(srv_cond crm ToolsRead)"
+wait_for 120 '[[ "$(srv_cond crm ToolsRead)" == "False DuplicateToolName" && "$(srv_tool_names crm)" == "clean_tool" && "$(srv_cond crm ToolsPinned)" == "False ToolsChanged" ]]' || fail "3c duplicate name not reported or clean_tool missing: $(srv_cond crm ToolsRead) / '$(srv_tool_names crm)' / $(srv_cond crm ToolsPinned)"
 msg=$(kubectl -n "$NS" get "servers.$G" crm -o jsonpath='{.status.conditions[?(@.type=="ToolsRead")].message}')
 [[ "$msg" == *'"dup_tool"'* ]] || fail "3c the DuplicateToolName message does not name dup_tool: $msg"
 [[ "$(srv_tool_names crm)" != *dup_tool* ]] || fail "3c dup_tool is in the tool list of the status: $(srv_tool_names crm)"
 wait_tools_hidden "$(token user01)" crm_dup_tool || fail "3c dup_tool stayed listed by the gateway: $TOOLS"
+wait_for 120 '[[ "$(crm_changed)" == "clean_tool" ]]' || fail "3c the console does not list clean_tool as waiting: $(head -c 600 "$W/api")"
 api GET /api/servers >/dev/null; TV=$(field '[s["toolsVersion"] for s in d if s["name"]=="crm"][0]')
 c=$(api POST /api/servers/crm/approve-tools "{\"toolsVersion\":\"$TV\"}")
 [[ "$c" == 409 ]] || fail "3c approving a duplicate tool name was not refused with 409: HTTP $c $(cat "$W/api")"
-pass "3c the annotation key in another letter case hides the tool; a tool name listed twice with two definitions is left out (ToolsRead=False DuplicateToolName naming it) and its approval is 409"
+[[ "$(cat "$W/api")" == *"tool name twice with different definitions"* ]] || fail "3c the 409 is not the duplicate-name refusal: $(cat "$W/api")"
+[[ "$(srv_approved_names crm)" != *clean_tool* ]] || fail "3c clean_tool was approved by the refused request: $(srv_approved_names crm)"
+pass "3c the annotation key in another letter case hides the tool; a tool name listed twice with two definitions is left out (ToolsRead=False DuplicateToolName naming it) while clean_tool waits, and its approval is the duplicate-name 409"
 
 # 3d · AT-GHSA-6m72-94hc-28qh: many tools with long descriptions do not stop status updates; each description is cut at 2 KiB,
 #      the changed-tool message lists at most 50 names, and another Server's status still updates.
@@ -568,7 +579,7 @@ pass "3d 100 tools with 20000-byte descriptions: both crm and crm-next statuses 
 kubectl -n "$NS" delete "servers.$G" crm-next --ignore-not-found >/dev/null
 
 # 3e · AT-TOOL-02: a changed tool whose definition is over 32 KiB stays waiting ("too large to show") while the other changed
-#      tools are approved; a call to it gets the unknown-name answer.
+#      tools are approved; an authorized call gets the pin refusal, an unauthorized call the unknown-name answer.
 at_case AT-TOOL-02
 cat > "$W/tools.json" <<'JSON'
 [{"name":"small_tool","description":"Small tool.","inputSchema":{"type":"object"}},
@@ -602,17 +613,24 @@ BIGSIZE=$(field '[t.get("tooLarge",0) for s in d if s["name"]=="crm" for t in s[
 [[ "$BIGSIZE" -gt 32768 ]] || fail "3e big_tool is not marked too large to show: $BIGSIZE $(head -c 1200 "$W/api")"
 wait_tools_visible "$(token user01)" crm_small_tool || fail "3e the approved small_tool is not listed: $TOOLS"
 tools "$(token user01)"; [[ "$TOOLS" == *crm_small_tool* && "$TOOLS" != *crm_big_tool* ]] || fail "3e user01 tools after approval: $TOOLS"
-A9=$(token user09)
-mcp_open "$A9"
 nc_call() {
   NC_STATUS=$(command curl -s -D "$W/nc.h" -o "$W/nc.raw" -w '%{http_code}' -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -d "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":{}}}" "$MCP")
   awk '/^data: /{print substr($0, 7); next} /^\{/{print}' "$W/nc.raw" > "$W/nc.body"
 }
+# An authorized caller (user01, the session tools left open) gets the pin refusal and it is recorded.
+SINCE3E=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
 nc_call crm_big_tool; ST_BIG=$NC_STATUS; cp "$W/nc.body" "$W/nc.big"
-nc_call crm_no_such_tool; ST_NONE=$NC_STATUS
-[[ "$ST_BIG" == "$ST_NONE" && "$(cat "$W/nc.big")" == "$(cat "$W/nc.body")" && "$(cat "$W/nc.big")" == *'"error"'* ]] ||
-  fail "3e a call to the waiting tool does not get the unknown-name answer: HTTP $ST_BIG $(cat "$W/nc.big") / HTTP $ST_NONE $(cat "$W/nc.body")"
-pass "3e a tool changed to a definition over 32 KiB: the other changed tool is approved; big_tool stays waiting as too large to show ($BIGSIZE bytes); a call to it gets the unknown-name answer"
+[[ "$ST_BIG" == 200 && "$(cat "$W/nc.big")" == *"changed since it was approved"* && "$(cat "$W/nc.big")" == *"approve it again"* && "$(cat "$W/nc.big")" != *nationalId* ]] ||
+  fail "3e an authorized call to the waiting tool was not refused with the pin reason: HTTP $ST_BIG $(cat "$W/nc.big")"
+q3e="SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$SINCE3E' AND LogAttributes['gen_ai.tool.name'] = 'big_tool' AND LogAttributes['jwt.email'] = 'user01@example.com' AND LogAttributes['error'] LIKE '%changed since it was approved%'"
+wait_for 120 '[[ $(ch "$q3e") -ge 1 ]]' || fail "3e no record of the authorized pin refusal within 120 s: $(ch "$q3e")"
+# An unauthorized caller (user09, no rule for crm) gets the unknown-name answer, same as a tool that does not exist.
+A9=$(token user09); mcp_open "$A9"
+nc_call crm_big_tool; ST_BIG9=$NC_STATUS; cp "$W/nc.body" "$W/nc.big9"
+nc_call crm_no_such_tool; ST_NONE9=$NC_STATUS
+[[ "$ST_BIG9" == "$ST_NONE9" && "$(cat "$W/nc.big9")" == "$(cat "$W/nc.body")" && "$(cat "$W/nc.big9")" == *'"error"'* ]] ||
+  fail "3e an unauthorized call to the waiting tool does not get the unknown-name answer: HTTP $ST_BIG9 $(cat "$W/nc.big9") / HTTP $ST_NONE9 $(cat "$W/nc.body")"
+pass "3e a tool changed to a definition over 32 KiB: the other changed tool is approved; big_tool stays waiting as too large to show ($BIGSIZE bytes); an authorized call is refused with the pin reason and recorded, an unauthorized call gets the unknown-name answer"
 done_step 9

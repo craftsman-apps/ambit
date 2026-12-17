@@ -110,6 +110,10 @@ pass "1d GET /v1/models with a key lists only the models its owner may use"
 
 # 2 · refused: no credential, wrong key, broken JWT, wrong-scope key, valid JWT + wrong key
 at_case AT-SIGNIN-01
+START2=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+NEXT2=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
+audit2() { api GET "/api/audit?$1&from=$START2&to=$NEXT2&limit=200&protocol=false"; }
+has_call2() { [[ $(audit2 "$1") == 200 && $(field "sum(1 for c in d['calls'] if $2)") -ge 1 ]]; }
 TOK=$(token user01)
 # First prove a valid JWT works (after a Keycloak restart the gateway holds the old keys until the controller
 # refreshes them, every 5 minutes), so the JWT refusals below cannot pass merely because every JWT is rejected.
@@ -119,11 +123,16 @@ NOKEY='no Ambit key or token was sent'
 [[ $(code) == 403 ]] && grep -q "$NOKEY" "$W/llm" || fail "2 no credential: $(cat "$W/llm")"
 [[ $(code -H "Authorization: Bearer ") == 403 ]] && grep -q "$NOKEY" "$W/llm" || fail "2 an empty Bearer: $(cat "$W/llm")"
 [[ $(at /v1/messages) == 403 ]] && grep -q '"authentication_error"' "$W/llm" && grep -q "$NOKEY" "$W/llm" || fail "2 no credential on /v1/messages: $(cat "$W/llm")"
-[[ $(code -H "Authorization: Bearer ambit_wrongwrongwrongwrongwrongwrongwrongwrongwro") == 403 ]] && ! grep -q "$NOKEY" "$W/llm" || fail "2 wrong key: $(cat "$W/llm")"
+RND=$(openssl rand -hex 22); FAKE="ambit_${RND:0:43}"; PFX=${FAKE:0:10}
+[[ $(code -H "Authorization: Bearer $FAKE") == 403 ]] && ! grep -q "$NOKEY" "$W/llm" || fail "2 wrong key: $(cat "$W/llm")"
 [[ $(code -H "Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.e30.x") == 403 ]] && ! grep -q "$NOKEY" "$W/llm" || fail "2 broken JWT: $(cat "$W/llm")"
 [[ $(code -H "x-api-key: $M") == 403 ]] || fail "2 an MCP-scoped key reached the LLM gateway: $(cat "$W/llm")"
 [[ $(code -H "Authorization: Bearer $TOK" -H "x-api-key: ambit_wrong") == 403 ]] || fail "2 JWT + wrong key: $(cat "$W/llm")"
-pass "2 no credential, wrong key, broken JWT, wrong-scope key, JWT + wrong key: refused (only no credential is told the key is missing); JWT alone: allowed"
+wait_for 120 'has_call2 "refusal=no-credentials" "c.get(\"status\")==\"403\""' || fail "2 no no-credentials record: $(head -c 800 "$W/api")"
+wait_for 120 'has_call2 "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$PFX\" and c[\"identity\"]==\"invalid key\" and not c.get(\"email\")"' ||
+  fail "2 no invalid-key record with prefix $PFX: $(head -c 800 "$W/api")"
+! grep -q "${FAKE:10}" "$W/api" || fail "2 the rest of the wrong key is in the Audit answer"
+pass "2 no credential, wrong key, broken JWT, wrong-scope key, JWT + wrong key: refused (only no credential is told the key is missing); no-credentials and invalid-key with key prefix $PFX (and none of the rest of the key) are recorded; JWT alone: allowed"
 
 # 3 · expiry is checked by the gateway on every request (the test hook sets until to the past, through the console)
 [[ $(api POST "/api/test/keys/$KID_K/expire" "{\"until\":\"$(past)\"}") == 204 ]] || fail "3 expire hook: $(cat "$W/api")"
@@ -186,8 +195,11 @@ pass "5 audit records the key's requests as the owner, with the key id and no su
 pass "11 GET /api/settings/keys: $(cat "$W/api")"
 
 # 6 · offboarding: keytest's key is refused at once (block list) and deleted (SCIM, as in step 6)
+at_case AT-SCOPE-03
 sign_in keycloak keytest keytest-test-pass
-mkkey keytest-laptop llm; AK=$KEY; AKID=$KID
+mkkey keytest-laptop llm; AK=$KEY; AKID=$KID; AKPFX=${AK:0:10}
+START6=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+NEXT6=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
 wait_for 60 '[[ $(code -H "Authorization: Bearer $AK") == 200 ]]' || fail "6 keytest's key is not accepted: $(cat "$W/llm")"
 c=$(scim POST /Users '{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"keytest@example.com","active":true,"emails":[{"value":"keytest@example.com","primary":true}]}')
 if [[ "$c" == 409 ]]; then  # a rerun: the SCIM user stays after the test
@@ -202,11 +214,20 @@ DEACTIVATED=1
 wait_for 10 '[[ $(code -H "Authorization: Bearer $AK") == 403 ]]' || fail "6 an offboarded person's key still works"
 wait_for 5 '[[ $(code -H "Authorization: Bearer $(token keytest)") == 403 ]]' || fail "6 the offboarded person's JWT still works"
 ! kubectl -n "$NS" get secret "ambit-key-$AKID" >/dev/null 2>&1 || fail "6 the key Secret survived offboarding"
+sign_in local admin@ambit.local "$PW"
+offboarded_key_records() {
+  [[ $(api GET "/api/audit?refusal=offboarded&email=keytest@example.com&from=$START6&to=$NEXT6&limit=200&protocol=false") == 200 ]] || return 1
+  [[ $(field 'sum(1 for c in d["calls"] if c.get("status")=="403" and c.get("identity")=="jwt")') -ge 1 ]] || return 1
+  [[ $(api GET "/api/audit?refusal=invalid-key&from=$START6&to=$NEXT6&limit=200&protocol=false") == 200 ]] || return 1
+  [[ $(field "sum(1 for c in d[\"calls\"] if c.get(\"status\")==\"403\" and c.get(\"keyPrefix\")==\"$AKPFX\")") -ge 1 ]]
+}
+wait_for 120 offboarded_key_records || fail "6 no offboarded JWT record or invalid-key prefix record for keytest: $(head -c 1200 "$W/api")"
+! grep -q "${AK:10}" "$W/api" || fail "6 the rest of keytest's key is in the Audit answer"
 [[ $(scim PATCH "/Users/$SCIM_ID" "$PATCH_ON") == 200 ]] || fail "6 reactivate: $(cat "$W/api")"
 DEACTIVATED=""
 wait_for 30 '[[ $(code -H "Authorization: Bearer $(token keytest)") == 200 ]]' || fail "6 reactivation did not lift the block"
 sign_in keycloak keytest keytest-test-pass; mkkey keytest-again llm   # the owner flag is cleared: new keys are allowed
-pass "6 offboarding refuses the key and the JWT at once and deletes the key; reactivation allows both again"
+pass "6 offboarding refuses the key and the JWT at once (JWT recorded as offboarded, the deleted key as invalid-key with prefix $AKPFX) and deletes the key; reactivation allows both again"
 
 # 7 · requireEmail: a token without an email claim is refused by default (Keycloak user "noemail")
 NT=$(command curl -s -d grant_type=password -d client_id=ambit-cli-test -d username=noemail -d password=noemail-test-pass \
@@ -283,15 +304,21 @@ drop_forged_keys
 pass "8c a console test key with one tool: lists and answers only that tool, another tool of the server and a tool of another server are refused (user09's token is not), and the key is refused after its until time"
 
 # 10 · mixed credentials: user09's key in x-api-key plus user01's JWT in Authorization is served as user09
+#      (docs/api-keys.md: when a key is present, only the key counts and a token sent alongside is ignored)
 at_case AT-SCOPE-04
 sign_in keycloak user09 user09-test-pass
 mkkey user09-llm llm; ML=$KEY; ML_ID=$KID
-wait_for 60 '[[ $(code -H "x-api-key: $ML" -H "Authorization: Bearer $(token user01)") == 200 ]]' || fail "10 mixed credentials: $(cat "$W/llm")"
+START10=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+NEXT10=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
+wait_for 60 '[[ $(code -H "x-api-key: $ML" -H "Authorization: Bearer $(token user01)" -H "x-ambit-agent: victim" -H "x-ambit-ingress: other") == 200 ]]' || fail "10 mixed credentials: $(cat "$W/llm")"
 sign_in local admin@ambit.local "$PW"
-wait_for 90 '[[ $(keyrecs user09@example.com "$ML_ID") -ge 1 ]]' || fail "10 no audit record for user09's key: $(head -c 600 "$W/api")"
-[[ $(field 'sum(1 for c in d["calls"] if c.get("keyId")=="'"$ML_ID"'" and c.get("subject"))') == 0 ]] || fail "10 the record carries user01's subject"
-[[ $(field 'sum(1 for c in d["calls"] if c.get("email")=="user01@example.com" and c.get("keyId")=="'"$ML_ID"'")') == 0 ]] || fail "10 the record names user01"
-pass "10 key + another person's JWT: served as user09; the record has user09's email, the key id and no subject"
+mixed_request_record() {
+  [[ $(api GET "/api/audit?key=$ML_ID&from=$START10&to=$NEXT10&limit=200&protocol=false") == 200 ]] || return 1
+  [[ $(field "sum(1 for c in d[\"calls\"] if c.get(\"email\")==\"user09@example.com\" and c.get(\"keyId\")==\"$ML_ID\" and c.get(\"identity\")==\"key\" and not c.get(\"subject\") and not c.get(\"agent\") and c.get(\"ingress\",\"\") in (\"\",\"private\"))") -ge 1 ]]
+}
+wait_for 90 mixed_request_record || fail "10 no audit record of the mixed request as user09's key: $(head -c 800 "$W/api")"
+[[ $(field 'sum(1 for c in d["calls"] if c.get("email")=="user01@example.com" or c.get("subject"))') == 0 ]] || fail "10 the record carries user01's identity"
+pass "10 key + another person's JWT: key precedence serves it as user09; that request's record has user09's email, the key id, no subject or agent and no client ingress header"
 
 # 9 · budgets: one counter per person, whatever the credential
 flush() { kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }

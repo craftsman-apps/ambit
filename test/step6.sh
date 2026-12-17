@@ -97,13 +97,22 @@ cp "$W/user01-jar" "$W/jar"
 [[ $(me_status) == 401 ]] || fail "2 user01's console session still works"
 pass "2 deactivation: the provider holds 0 sessions for user01 (revoked there), user09's grant intact, user01's console session ended"
 
-# 3 · her still-valid gateway token is refused on both routes (not when it expires)
+# 3 · her still-valid gateway token is refused on both routes (not when it expires), with fresh gateway records
 at_case AT-SCOPE-03
+START6=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+NEXT6=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
 for _ in $(seq 1 30); do [[ $(mcp_code "$USER01") == 403 ]] && break; sleep 1; done
 m=$(mcp_code "$USER01"); l=$(llm_code "$USER01")
 [[ "$m" == 403 && "$l" == 403 ]] || fail "3 user01's token: MCP $m, LLM $l (want 403 both)"
 [[ $(mcp_code "$(token user09)") == 200 ]] || fail "3 user09 blocked too"
-pass "3 user01's unexpired gateway token: MCP 403, LLM 403; user09 unaffected"
+sign_in keycloak user10 user10-test-pass
+offboarded_routes() {
+  [[ $(api GET "/api/audit?refusal=offboarded&email=user01@example.com&from=$START6&to=$NEXT6&limit=200&protocol=false") == 200 ]] || return 1
+  [[ $(field 'sum(1 for c in d["calls"] if c.get("status")=="403" and c.get("path")=="/mcp")') -ge 1 ]] || return 1
+  [[ $(field 'sum(1 for c in d["calls"] if c.get("status")=="403" and c.get("path")=="/v1/chat/completions")') -ge 1 ]]
+}
+wait_for 120 offboarded_routes || fail "3 no offboarded gateway records for MCP and LLM: $(head -c 1000 "$W/api")"
+pass "3 user01's unexpired gateway token: MCP 403, LLM 403, both recorded with refusal offboarded; user09 unaffected"
 
 # 4 · the record proves it, and the log has one line per grant
 sign_in keycloak user10 user10-test-pass

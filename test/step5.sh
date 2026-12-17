@@ -14,11 +14,24 @@ CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a9
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
 state_of() { api GET /api/connections >/dev/null; field '[c["state"] for c in d if c["name"]=="saas"][0]'; }
 connect_saas() { connect_app saas "$@"; }
-call_whoami() { # call_whoami TOKEN: prints the whoami tool's answer, or "not listed"
+call_whoami() { # call_whoami TOKEN: prints the whoami tool's answer, or "not listed" after a direct call is refused
   tools "$1"
-  [[ " $TOOLS " == *" whoami_whoami "* ]] || { echo "not listed"; return; }
-  mcp_send '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whoami_whoami","arguments":{}}}' |
-    uv run --no-project python -c 'import json,sys;d=json.loads(sys.stdin.read());print(d["result"]["content"][0]["text"] if "result" in d else "error "+d["error"]["message"])'
+  local listed=1; [[ " $TOOLS " == *" whoami_whoami "* ]] || listed=0
+  mcp_open "$1"
+  local r
+  r=$(mcp_send '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whoami_whoami","arguments":{}}}' |
+    uv run --no-project python -c 'import json,sys
+raw=sys.stdin.read().strip()
+try:
+    d=json.loads(raw)
+    print(d["result"]["content"][0]["text"] if "result" in d else "error "+d.get("error",{}).get("message",""))
+except Exception:
+    print("error "+raw[:120])')
+  if (( ! listed )); then
+    if [[ "$r" == error* ]]; then echo "not listed"; else echo "not listed but answered: $r"; fi
+    return
+  fi
+  echo "$r"
 }
 call_hash() { # call_hash TOKEN: the tokenhash image server's answer (a hash of the bearer token it received), or "not listed"
   tools "$1"
@@ -79,8 +92,9 @@ at_case AT-SIGNIN-06
 sign_in keycloak user09 user09-test-pass
 [[ $(state_of) == not-connected ]] || fail "1 user09 state: $(cat "$W/api")"
 link=$(field '[c["connectURL"] for c in d if c["name"]=="saas"][0]')
+[[ -n "$link" ]] || fail "1 user09 has no connect link: $(cat "$W/api")"
 [[ $(call_whoami "$(token user09)") == "not listed" ]] || fail "1 user09 reached whoami without a grant"
-pass "1 user09 without a grant: whoami withheld; My connections offers $link"
+pass "1 user09 without a grant: whoami withheld and a direct call refused; My connections offers $link"
 
 # 2 · user01 connects with her own SaaS account; her calls carry her token
 sign_in keycloak user01 user01-test-pass
@@ -93,10 +107,14 @@ pass "2 user01 connected; her call reached the server as: $got"
 # 3 · user09 connects too; each call carries its own user's token, never the other's
 at_case AT-SIGNIN-06
 sign_in keycloak user09 user09-test-pass
+link9=$(field '[c["connectURL"] for c in d if c["name"]=="saas"][0]')
+[[ -n "$link9" ]] || fail "3 user09 has no connect link while user01 is connected: $(cat "$W/api")"
+m9=$(call_whoami "$(token user09)"); [[ "$m9" == "not listed" ]] || fail "3 user09 reached whoami before connecting: $m9"
+a0=$(call_whoami "$(token user01)"); [[ "$a0" == "user01 @ $KC/realms/saas" ]] || fail "3 user01's call changed after user09 signed in: $a0"
 connect_saas user09 user09-saas-pass
 m=$(call_whoami "$(token user09)"); a=$(call_whoami "$(token user01)")
 [[ "$m" == "user09 @ $KC/realms/saas" && "$a" == "user01 @ $KC/realms/saas" ]] || fail "3 user09=$m user01=$a"
-pass "3 user09 -> '$m'; user01 -> '$a' (no cross-user token)"
+pass "3 user09 without a grant had the connect link $link9 and a refused direct call while user01 identified as $a0; after connecting: user09 -> '$m'; user01 -> '$a' (no cross-user token)"
 
 # 3b · An image that talks HTTP, set up with env, a Secret and args, bound to its ToolHive proxy by a Connection:
 #      each person's own token reaches the container, and the tools are listed for each person. The image

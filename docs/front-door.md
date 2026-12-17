@@ -299,9 +299,10 @@ The `frontDoor` setting of a server request is never used: an approved request c
 door. Only an admin, with `kubectl`, in GitOps, or in the console later, puts a running server there.
 
 **Taking a server off the front door** (remove `frontDoor`, or remove the acknowledgment) removes it from the public backend at
-once and the public access policy refuses its tools from then on. A public session that is already open can still send the
-server the messages that open a session (the server is contacted when the session was made), until the session ends; no tool call
-passes. The server's proxy pod loses the label that admits the public gateway.
+once and the public access policy refuses its tools from then on. The target list of the public backend changes, so an open
+public MCP session ends with HTTP 404 `session not found` and the client starts a new session. A new session lists only the
+servers still on the front door, and a call to a removed server's tool is refused as the unknown-name answer or 403 and
+recorded. The server's proxy pod loses the label that admits the public gateway.
 
 ### How the separation works
 

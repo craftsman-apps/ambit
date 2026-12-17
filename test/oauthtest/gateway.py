@@ -24,6 +24,10 @@ C_SIGNIN01 = ["AT-SIGNIN-01"]
 C_SCOPE03 = ["AT-SCOPE-03"]
 
 
+def ch(sql):
+    return kube("exec", "ambit-clickhouse-0", "--", "sh", "-c", 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"', sql).strip()
+
+
 def at(port):
     ROUTES[(MCP, 443)] = port
 
@@ -98,7 +102,9 @@ except Exception: prm = {}
 check("1 the resource metadata document: this MCP URL, Ambit's sign-in host as the authorization server", st == 200 and prm.get("resource") == MCP_URL and prm.get("authorization_servers") == [ISS], (st, body[:300]))
 cid1, tok1 = connect("alice", ("time",))
 claims1 = jwt_claims(tok1["access_token"])
-check("1 the token carries the verified email (AccessRules by email need it) and the person's agent and grant", claims1.get("email_verified") is True and claims1.get("email") == "alice@acme.test" and claims1.get("ambit_agent") and claims1.get("ambit_grant"), sorted(claims1))
+check("1 the token carries the verified email (AccessRules by email need it), the person's agent and grant and only the consented scope",
+      claims1.get("email_verified") is True and claims1.get("email") == "alice@acme.test" and claims1.get("ambit_agent") and claims1.get("ambit_grant")
+      and claims1.get("ambit_scope") == ["time"], sorted(claims1))
 ok = accepted_everywhere(tok1["access_token"], 400)
 first_ok = time.time() - t0
 check("1 the first token is accepted on every public pod (the gateway has Hydra's key; no five-minute refusal)", ok and first_ok < 240, f"first success after {first_ok:.0f} s")
@@ -106,9 +112,22 @@ print(f"   first token accepted everywhere after {first_ok:.0f} s", flush=True)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 2 · tools: exactly the consented scope, on every pod, and each call is checked
+st_reg_wide, _, reg_wide = register(REDIRECT, "Scope widen")
+cid_wide = reg_wide.get("client_id", "")
+kind_wide, res_wide = sign_in(Browser(), cid_wide, "alice", tick=("time",)) if cid_wide else ("none", {})
+wide_status, wide_tok = 0, {}
+if kind_wide == "code":
+    wide_status, wide_tok = token(cid_wide, grant_type="authorization_code", code=res_wide["code"], redirect_uri=REDIRECT,
+                                  code_verifier=res_wide["_verifier"], resource=RES, scope="time everything")
+wide_claims = jwt_claims(wide_tok["access_token"]) if wide_status == 200 and wide_tok.get("access_token") else {}
+wide_ok = st_reg_wide == 201 and kind_wide == "code" and (
+    (wide_status == 200 and wide_claims.get("ambit_scope") == ["time"]) or (wide_status >= 400 and "access_token" not in wide_tok))
+check("2 token exchange with an extra scope: refused or ignored; an issued token keeps only the consented scope", wide_ok,
+      (kind_wide, wide_status, wide_claims.get("ambit_scope"), wide_tok.get("error"), st_reg_wide), cases=C_SCOPE5)
 for p in PORTS:
+    listed = wait(lambda: (lambda r: r[0] == 200 and TOOL in (r[1] or []) and bool(r[1]) and all(n.startswith("time_") for n in r[1]))(tools(p, tok1["access_token"])), 60, 1)
     st, names = tools(p, tok1["access_token"])
-    check(f"2 pod {p}: the consented server's tools, and no other server's", st == 200 and TOOL in (names or []) and all(n.startswith("time_") for n in names), (st, names), cases=C_SCOPE5)
+    check(f"2 pod {p}: the consented server's tools, and no other server's", listed and st == 200 and TOOL in (names or []) and bool(names) and all(n.startswith("time_") for n in names), (st, names), cases=C_SCOPE5)
     st, data = call_tool(p, tok1["access_token"], TOOL, {"timezone": "UTC"})
     check(f"2 pod {p}: a call of the consented tool works", st == 200 and data and "result" in data and not data["result"].get("isError"), (st, data), cases=C_SCOPE5)
 cid2, tok2 = connect("alice", (), "Claude")  # a second person-mode agent of the same person, with an empty scope
@@ -122,7 +141,7 @@ for p in PORTS:
     refused = st != 200 or data is None or "error" in data or data.get("result", {}).get("isError")
     check(f"2 pod {p}: the same tool, called with an empty scope, is refused", refused, (st, data), cases=C_SCOPE5)
     st, data = call_tool(p, tok1["access_token"], "everything_echo", {"message": "x"})
-    check(f"2 pod {p}: a tool of a server that is not on the front door is not there", st != 200 or data is None or "error" in data or data.get("result", {}).get("isError"), (st, data), cases=C_SCOPE5)
+    check(f"2 pod {p}: a tool of a server outside the consented scope is refused", st != 200 or data is None or "error" in data or data.get("result", {}).get("isError"), (st, data), cases=C_SCOPE5)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3 · tokens that are not Ambit's, or not whole
@@ -135,7 +154,6 @@ good = tok1["access_token"]
 h, p, s = good.split(".")
 bad = {"the scope changed (signature no longer fits)": tamper(good, ambit_scope=["time", "everything"]),
        "another audience": tamper(good, aud=["https://other.example.com/mcp"]),
-       "another issuer": tamper(good, iss="https://evil.example.com"),
        "no signature": h + "." + p + ".",
        "alg none": base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').rstrip(b"=").decode() + "." + p + ".",
        "not a token": "abc.def.ghi", "empty bearer": ""}
@@ -173,6 +191,9 @@ if MINT and JWK:
     check("3 audience: the MCP URL as a single string is accepted (RFC 7519 allows it) and lists the consented tool", listed(bare), cases=C_SIGNIN01)
     other = mint(aud=["https://other.example.com/mcp"])
     check("3 audience: another audience alone is refused (401) on every pod", all(tools(p, other)[0] == 401 for p in PORTS), [tools(p, other)[0] for p in PORTS], cases=C_SIGNIN01)
+    wrong_iss = mint(iss="https://evil.example.com")
+    codes_iss = [tools(p, wrong_iss)[0] for p in PORTS]
+    check("3 issuer: a validly signed token with another issuer is refused (401) on every pod", all(c == 401 for c in codes_iss), codes_iss, cases=C_SIGNIN01)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4 · offboarding: the gateway refuses the person's token at once, on every pod
@@ -186,11 +207,14 @@ def refused_everywhere(token, secs):
         if len(seen) == len(PORTS): return seen
         time.sleep(0.2)
     return seen
+t_off_db = ch("SELECT now64(3)")
 kube("create", "configmap", "ambit-offboarded", "--from-literal=emails=[\"alice@acme.test\"]")
 t_off = time.time()
 seen = refused_everywhere(good, 60)
 check("4 offboarding: the person's token is refused on every pod", len(seen) == len(PORTS), seen, cases=C_SCOPE03)
 print(f"   offboarding refused the token on every pod after {max(seen.values()) if seen else float('nan'):.1f} s", flush=True)
+off_rec = wait(lambda: int(ch("SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('%s', 3) AND LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['jwt.email'] = 'alice@acme.test'" % t_off_db)) >= 1, 90, 2)
+check("4 offboarding: recorded as refusal offboarded on the public Gateway", off_rec, off_rec, cases=C_SCOPE03)
 kube("delete", "configmap", "ambit-offboarded", "--ignore-not-found")
 check("4 reactivated: the same token works again", wait(lambda: all(tools(p, good)[0] == 200 for p in PORTS), 60, 1), cases=C_SCOPE03)
 
@@ -262,6 +286,7 @@ if STOPCTL:
     check("7 two connections, two agents", agentA != jwt_claims(tokB["access_token"])["ambit_agent"], cases=C_SCOPE03)
     check("7 both tokens work on every pod before the stop", accepted_everywhere(tokA["access_token"], 120) and accepted_everywhere(tokB["access_token"], 120), cases=C_SCOPE03)
     t_stop = time.time()
+    t_stop_db = ch("SELECT now64(3)")
     code = ctl("stop", agentA)
     check("7 the console accepts the stop request (202)", code == "202", code, cases=C_SCOPE03)
     seen = {}
@@ -271,6 +296,8 @@ if STOPCTL:
                 seen[p] = time.time() - t_stop
         time.sleep(0.1)
     check("7 stop: the stopped agent's token is refused on every pod", len(seen) == len(PORTS), seen, cases=C_SCOPE03)
+    stop_rec = wait(lambda: int(ch("SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('%s', 3) AND LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.refusal'] = 'agent-stopped' AND LogAttributes['jwt.email'] = 'alice@acme.test'" % t_stop_db)) >= 1, 90, 2)
+    check("7 stop: the refusal is recorded as agent-stopped on the public Gateway", stop_rec, stop_rec, cases=C_SCOPE03)
     t_gw = max(seen.values()) if seen else float("nan")
     t_r = time.time()
     refused = False

@@ -334,34 +334,38 @@ priv '{"jsonrpc":"2.0","id":3,"method":"tools/list"}' >/dev/null; PRIVTOOLS=$(na
 ET=$(tr ' ' '\n' <<<"$PRIVTOOLS" | grep '^everything_echo' | head -1)   # a tool of the private server, with its prefix
 [[ -n "$ET" ]] || fail "9 the private server has no echo tool: $PRIVTOOLS"
 leak() { grep -qi 'everything\|resource 1\|simple_prompt\|"echo' "$W/pub"; }
-refused_not_leaking() { # refused_not_leaking WHAT JSON: a request the public route must not serve from the private server
-  local c; c=$(pm "$2")
-  [[ "$c" != 000 ]] || fail "9 $1: no answer (a transport failure proves nothing)"
-  if leak; then fail "9 $1: the private server answered through the public route: $c $(head -c 300 "$W/pub")"; fi
-  echo "$1=$c"
+FORGED=(-H 'x-ambit-ingress: private' -H 'X-Ambit-User: other@example.com' -H 'x-ambit-agent: other' "${ROUTERH[@]}")
+matrix() { # matrix NAME JSON: the public route answers without and with forged identity/router headers identically and without leaking
+  local name=$1 json=$2 base_c forged_c
+  base_c=$(pm "$json"); cp "$W/pubj" "$W/m.base"
+  [[ "$base_c" != 000 ]] || fail "9 $name: no answer without forged headers (a transport failure proves nothing)"
+  forged_c=$(pm "$json" "${FORGED[@]}"); cp "$W/pubj" "$W/m.forged"
+  [[ "$forged_c" != 000 ]] || fail "9 $name: no answer with forged headers (a transport failure proves nothing)"
+  if leak; then fail "9 $name: the private server answered through the public route with forged headers: $forged_c $(head -c 300 "$W/pub")"; fi
+  [[ "$base_c" == "$forged_c" && "$(cat "$W/m.base")" == "$(cat "$W/m.forged")" ]] ||
+    fail "9 $name: forged headers changed the answer: HTTP $base_c vs HTTP $forged_c $(head -c 300 "$W/pub")"
+  echo "$name=$base_c"
 }
 R=""
-R="$R $(refused_not_leaking 'tools/call everything_echo' "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"$ET\",\"arguments\":{\"message\":\"hi\"}}}")"
-R="$R $(refused_not_leaking 'tools/call echo' '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo","arguments":{"message":"hi"}}}')"
-R="$R $(refused_not_leaking 'resources/list' '{"jsonrpc":"2.0","id":12,"method":"resources/list"}')"
-R="$R $(refused_not_leaking 'resources/templates/list' '{"jsonrpc":"2.0","id":13,"method":"resources/templates/list"}')"
-R="$R $(refused_not_leaking 'prompts/list' '{"jsonrpc":"2.0","id":14,"method":"prompts/list"}')"
-R="$R $(refused_not_leaking 'resources/read' '{"jsonrpc":"2.0","id":15,"method":"resources/read","params":{"uri":"test://static/resource/1"}}')"
-R="$R $(refused_not_leaking 'prompts/get' '{"jsonrpc":"2.0","id":16,"method":"prompts/get","params":{"name":"simple_prompt"}}')"
-R="$R $(refused_not_leaking 'prompts/get-prefixed' '{"jsonrpc":"2.0","id":17,"method":"prompts/get","params":{"name":"everything_simple_prompt"}}')"
-R="$R $(refused_not_leaking 'completion/complete' '{"jsonrpc":"2.0","id":18,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"everything_simple_prompt"},"argument":{"name":"x","value":""}}}')"
-R="$R $(refused_not_leaking 'logging/setLevel' '{"jsonrpc":"2.0","id":19,"method":"logging/setLevel","params":{"level":"debug"}}')"
-R="$R $(refused_not_leaking 'resources/subscribe' '{"jsonrpc":"2.0","id":20,"method":"resources/subscribe","params":{"uri":"test://static/resource/1"}}')"
-R="$R $(refused_not_leaking 'unknown-method' '{"jsonrpc":"2.0","id":21,"method":"nope/nothing"}')"
-R="$R $(refused_not_leaking 'batch' '[{"jsonrpc":"2.0","id":22,"method":"tools/list"},{"jsonrpc":"2.0","id":23,"method":"resources/list"}]')"
+R="$R $(matrix 'tools/call everything_echo' "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"$ET\",\"arguments\":{\"message\":\"hi\"}}}")"
+R="$R $(matrix 'tools/call echo' '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo","arguments":{"message":"hi"}}}')"
+R="$R $(matrix 'resources/list' '{"jsonrpc":"2.0","id":12,"method":"resources/list"}')"
+R="$R $(matrix 'resources/templates/list' '{"jsonrpc":"2.0","id":13,"method":"resources/templates/list"}')"
+R="$R $(matrix 'prompts/list' '{"jsonrpc":"2.0","id":14,"method":"prompts/list"}')"
+R="$R $(matrix 'resources/read' '{"jsonrpc":"2.0","id":15,"method":"resources/read","params":{"uri":"test://static/resource/1"}}')"
+R="$R $(matrix 'prompts/get' '{"jsonrpc":"2.0","id":16,"method":"prompts/get","params":{"name":"simple_prompt"}}')"
+R="$R $(matrix 'prompts/get-prefixed' '{"jsonrpc":"2.0","id":17,"method":"prompts/get","params":{"name":"everything_simple_prompt"}}')"
+R="$R $(matrix 'completion/complete' '{"jsonrpc":"2.0","id":18,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"everything_simple_prompt"},"argument":{"name":"x","value":""}}}')"
+R="$R $(matrix 'logging/setLevel' '{"jsonrpc":"2.0","id":19,"method":"logging/setLevel","params":{"level":"debug"}}')"
+R="$R $(matrix 'resources/subscribe' '{"jsonrpc":"2.0","id":20,"method":"resources/subscribe","params":{"uri":"test://static/resource/1"}}')"
+R="$R $(matrix 'unknown-method' '{"jsonrpc":"2.0","id":21,"method":"nope/nothing"}')"
+R="$R $(matrix 'batch' '[{"jsonrpc":"2.0","id":22,"method":"tools/list"},{"jsonrpc":"2.0","id":23,"method":"resources/list"}]')"
 # the front-door server's own tool works; a call of a private tool is not a target (an error, not a result)
 c=$(pm '{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}')
 [[ "$c" == 200 ]] && grep -q '"result"' "$W/pubj" && ! grep -q '"isError":true' "$W/pubj" || fail "9 the front-door server's tool: $c $(head -c 300 "$W/pub")"
 c=$(pm "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"name\":\"$ET\",\"arguments\":{\"message\":\"hi\"}}}")
 ! grep -q '"result"' "$W/pubj" || grep -q '"isError":true' "$W/pubj" || fail "9 a private server's tool returned a result on the public route: $(head -c 300 "$W/pub")"
-# forged headers have no effect, and a private session id is unknown on the public Gateway
-c=$(psend "$PA" '{"jsonrpc":"2.0","id":40,"method":"tools/list"}' "${HK[@]}" -H 'x-ambit-ingress: private' -H 'X-Ambit-User: other@example.com' -H 'x-ambit-agent: other')
-[[ "$c" == 200 && "$(names "$W/pubj")" == "$PUBTOOLS" ]] || fail "9 forged headers changed the answer: $c $(head -c 200 "$W/pub")"
+# a private session id is unknown on the public Gateway
 # a client's router headers never reach a record of the public Gateway, whether the request is answered (200), refused
 # before the Gateway's header removal (429 by the source limit in check 7, 405 for CONNECT), or answered 404
 HDRF="LogAttributes['ambit.route'] != '' OR LogAttributes['ambit.routeReason'] != '' OR LogAttributes['ambit.classifier.input_tokens'] != '' OR LogAttributes['ambit.classifier.output_tokens'] != ''"
@@ -386,7 +390,7 @@ n429=$(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.ingress
 [[ $(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.ingress'] = 'public' AND Timestamp >= now() - INTERVAL 1 HOUR AND ($HDRF)") == 0 ]] || fail "9 a client's router headers reached a record of the public Gateway"
 SAVE=$PSID; PSID=$PRSID
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":41,"method":"tools/list"}' "${HK[@]}")
-[[ "$c" != 200 ]] || fail "9 a private session id was accepted on the public Gateway: $(head -c 200 "$W/pub")"
+[[ "$c" == 404 ]] && grep -qi 'session not found' "$W/pub" || fail "9 a private session id did not get the unknown-session answer (404 session not found): HTTP $c $(head -c 200 "$W/pub")"
 PSID=$SAVE
 # the private route still has both servers' tools after all of this
 priv '{"jsonrpc":"2.0","id":50,"method":"tools/list"}' >/dev/null; [[ "$(names "$W/privj")" == "$PRIVTOOLS" ]] || fail "9 the private route lost tools"
@@ -485,7 +489,7 @@ at_case AT-SESSION-04
 kubectl -n "$NS" patch "servers.$G" everything --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
 wait_for 120 '[[ " $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath="{.spec.mcp.targets[*].name}" 2>/dev/null) " == *" everything "* ]]' ||
   fail "14 everything did not join the public backend: $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath='{.spec.mcp.targets[*].name}' 2>/dev/null)"
-wait_server_settled everything
+wait_server_settled everything 14
 mkkey fd-mcp-14 mcp; K14=$KEY; KID14=$KID
 wait_for 120 '[[ $(ptools "$PA" -H "x-api-key: $K14") == *time_get_current_time* ]]' || fail "14 the key did not reach the front-door tools: $(ptools "$PA" -H "x-api-key: $K14")"
 KH14=(-H "x-api-key: $K14")
@@ -495,23 +499,34 @@ c=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${KH14
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":60,"method":"tools/list"}' "${KH14[@]}")
 [[ "$c" == 200 ]] && grep -q time_get_current_time "$W/pubj" || fail "14 the first tools/list does not show the front-door tool: $c $(head -c 300 "$W/pubj")"
 kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null
-wait_for 120 '! kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath="{.spec.mcp.targets[*].name}" 2>/dev/null | grep -qw time' ||
+wait_for 120 't=$(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath="{.spec.mcp.targets[*].name}" 2>/dev/null) && [[ -n "$t" && " $t " != *" time "* ]]' ||
   fail "14 the controller kept time in the public backend: $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath='{.spec.mcp.targets[*].name}' 2>/dev/null)"
+# The open session ends when the public backend targets change: wait until the Gateway answers it as unknown.
+old_status=000
+for _ in $(seq 1 60); do
+  PSID=$S14
+  c=$(psend "$PA" '{"jsonrpc":"2.0","id":61,"method":"tools/list"}' "${KH14[@]}")
+  if [[ "$c" == 404 ]] && grep -qi 'session not found' "$W/pub"; then old_status=404; break; fi
+  sleep 2
+done
+[[ "$old_status" == 404 ]] || fail "14 the open session did not end after the public backend targets changed: HTTP $c $(head -c 300 "$W/pub")"
 PSID=$S14
-c=$(psend "$PA" '{"jsonrpc":"2.0","id":61,"method":"tools/list"}' "${KH14[@]}")
-[[ "$c" == 404 ]] && grep -qi 'session not found' "$W/pub" || fail "14 the open session did not end after the public backend targets changed: HTTP $c $(head -c 300 "$W/pub")"
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":62,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH14[@]}")
+[[ "$c" == 404 ]] && grep -qi 'session not found' "$W/pub" || fail "14 a call to the removed tool in the open session did not get the unknown-session answer: HTTP $c $(head -c 300 "$W/pub")"
 pinit "$PA" "${KH14[@]}"; [[ "$PCODE" == 200 && -n "$PSID" ]] || fail "14 no new public session after the removal: HTTP $PCODE"
+NEW14=$PSID
 c=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${KH14[@]}"); [[ "$c" == 200 || "$c" == 202 ]] || fail "14 new session notifications/initialized: $c"
-c=$(psend "$PA" '{"jsonrpc":"2.0","id":62,"method":"tools/list"}' "${KH14[@]}")
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":63,"method":"tools/list"}' "${KH14[@]}")
 [[ "$c" == 200 ]] && ! grep -q time_get_current_time "$W/pubj" || fail "14 a new public session still lists the removed server's tool: HTTP $c $(head -c 300 "$W/pubj")"
 T14=$(ch "SELECT now64(3)")
-c=$(psend "$PA" '{"jsonrpc":"2.0","id":63,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH14[@]}")
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":64,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH14[@]}")
 call_body=$(cat "$W/pubj")
 if [[ "$c" == 403 ]]; then :
 elif [[ "$c" == 400 && "$call_body" == *'unknown resource'* && "$call_body" == *'"error"'* ]]; then :
 else fail "14 the call to the removed server's tool was not refused as the unknown-name answer or 403: HTTP $c $(head -c 300 "$W/pub")"; fi
-Q14="SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T14', 3) AND LogAttributes['ambit.key_id'] = '$KID14' AND LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.refusal'] != ''"
-wait_for 90 '[[ $(ch "$Q14") -ge 1 ]]' || fail "14 no public refusal record of the call after the server was taken off the front door"
-pass "14 a server taken off the front door: the open public session ended (404 session not found) when the public backend targets changed; a new public session does not list the server, and its call is refused as the unknown-name answer or 403 and recorded"
+S14H=$(printf %s "$NEW14" | shasum -a 256 | cut -c1-16)
+Q14="SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T14', 3) AND LogAttributes['ambit.key_id'] = '$KID14' AND LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.session.mcp'] = '$S14H' AND LogAttributes['ambit.refusal'] != ''"
+wait_for 90 '[[ $(ch "$Q14") -ge 1 ]]' || fail "14 no public refusal record of the new-session call after the server was taken off the front door: $(ch "$Q14")"
+pass "14 a server taken off the front door: the open public session and its call to the removed tool end with 404 session not found; a new public session does not list the server, and its call is refused as the unknown-name answer or 403 and recorded for that session"
 
 done_step fd

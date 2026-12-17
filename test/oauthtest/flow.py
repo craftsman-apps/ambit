@@ -276,6 +276,25 @@ def wait(fn, secs=30, every=1.0):
     return False
 
 
+def auth_log_lines(since="1h"):
+    pods = kube("get", "pods", "-l", "app.kubernetes.io/name=ambit-auth", "--field-selector=status.phase=Running", "-o", "jsonpath={.items[*].metadata.name}").split()
+    lines = []
+    for p in pods:
+        lines += kube("logs", p, "--tail=-1", "--prefix=false", "--since=" + since).splitlines()
+    return lines
+
+
+def count_refusals(area, reason):
+    """How many ambit-auth pod log lines record this refusal so far; used to check a fresh record for one probe."""
+    pat_a = re.compile(r'\barea"?[=:]"?' + re.escape(area) + r'\b')
+    pat_r = re.compile(r'\breason"?[=:]"?' + re.escape(reason) + r'\b')
+    return sum(1 for l in auth_log_lines("2h") if "refused" in l and pat_a.search(l) and pat_r.search(l))
+
+
+def fresh_refusal(area, reason, before, secs=20, count=1):
+    return wait(lambda: count_refusals(area, reason) >= before + count, secs, 0.5)
+
+
 def steady():
     """ambit-auth answers through the Gateway five times in a row (one 200 can come from the one pod that is back)."""
     return all(Browser().req("GET", base_url("/.well-known/oauth-authorization-server"))[0] == 200 or time.sleep(1) for _ in range(5))
@@ -554,27 +573,42 @@ f = dict(re.findall(r'name="([a-z_]+)" value="([^"]*)"', body))
 f = {k: v.replace("&amp;", "&") for k, v in f.items() if k in ("state", "nonce", "code_challenge", "redirect_uri")}
 f.update({"user": "alice", "action": "login"})
 cont = until_verifier(bt, f"{IDP_BASE}/authorize", "POST", f)
-check("6b after the sign-in the browser goes back to /oauth2/auth with a login verifier and Ambit's signature", cont and "ambit_sig=" in cont, cont, cases=C6B)
+check("6b after the sign-in the browser goes back to /oauth2/auth with a login verifier and Ambit's signature",
+      bool(cont) and "login_verifier=" in cont and "ambit_sig=" in cont, (bool(cont), "login_verifier=" in (cont or ""), "ambit_sig=" in (cont or "")), cases=C6B)
 CHANGES = {"redirect_uri": dict(redirect_uri=REDIRECT_B), "code_challenge": dict(code_challenge=pkce()[1]), "scope": dict(scope="mcp"),
            "state": dict(state="state-other"), "an added parameter": dict(prompt="none"), "no signature": dict(ambit_sig=None)}
+n6b_before = len(console_state()["created"])
+cont_before = count_refusals("oauth-authorize", "continuation")
 for name, kw in CHANGES.items():
     s_ = bt.req("GET", changed(cont or base_url("/oauth2/auth"), **kw))[0]
     check(f"6b after the sign-in, the request with {name} changed is refused", s_ == 400, s_, cases=C6B)
+check("6b after the sign-in, each changed continuation is recorded (oauth-authorize / continuation) and makes no grant",
+      fresh_refusal("oauth-authorize", "continuation", cont_before, 20)
+      and len(console_state()["created"]) == n6b_before,
+      (count_refusals("oauth-authorize", "continuation") - cont_before, len(console_state()["created"]) == n6b_before), cases=C6B)
 st, h, body, url = bt.follow(cont or base_url("/oauth2/auth"))
-check("6b the unchanged request goes on to the consent page", urllib.parse.urlparse(url).path == "/consent" and st == 200, (st, url), cases=C6B)
+check("6b the unchanged request goes on to the consent page", urllib.parse.urlparse(url).path == "/consent" and st == 200, (st, urllib.parse.urlparse(url).path), cases=C6B)
 form = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body))
 s_, h, _ = bt.req("POST", base_url("/consent"), urllib.parse.urlencode(list(form.items()) + [("action", "allow"), ("server", "time")]).encode(),
                   {"Origin": ISS, "Content-Type": "application/x-www-form-urlencoded"})
 cont2 = urllib.parse.urljoin(base_url("/consent"), h.get("Location", ""))
-check("6b after consent the browser goes back with a consent verifier and Ambit's signature", s_ == 302 and "consent_verifier=" in cont2 and "ambit_sig=" in cont2, (s_, cont2), cases=C6B)
+check("6b after consent the browser goes back with a consent verifier and Ambit's signature",
+      s_ == 302 and "consent_verifier=" in cont2 and "ambit_sig=" in cont2, (s_, "consent_verifier=" in cont2, "ambit_sig=" in cont2), cases=C6B)
+n6b_after = len(console_state()["created"])
+cont2_before = count_refusals("oauth-authorize", "continuation")
 for name, kw in CHANGES.items():
     s_ = bt.req("GET", changed(cont2, **kw))[0]
     check(f"6b after consent, the request with {name} changed is refused", s_ == 400, s_, cases=C6B)
+check("6b after consent, each changed continuation is recorded (oauth-authorize / continuation) and makes no grant",
+      fresh_refusal("oauth-authorize", "continuation", cont2_before, 20)
+      and len(console_state()["created"]) == n6b_after,
+      (count_refusals("oauth-authorize", "continuation") - cont2_before, len(console_state()["created"]) == n6b_after), cases=C6B)
 st, h, body, url = bt.follow(cont2)
 q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-check("6b the unchanged request gives the code to the first redirect address", url.startswith(REDIRECT + "?") and "code" in q and q.get("state") == ["state-6b"], url, cases=C6B)
+check("6b the unchanged request gives the code to the first redirect address", url.startswith(REDIRECT + "?") and "code" in q and q.get("state") == ["state-6b"],
+      (url.startswith(REDIRECT + "?"), "code" in q, q.get("state") == ["state-6b"]), cases=C6B)
 st, tk = token(CIDB, grant_type="authorization_code", code=q.get("code", [""])[0], redirect_uri=REDIRECT, code_verifier=vb, resource=RES)
-check("6b the code works with the first PKCE verifier", st == 200 and tk.get("access_token"), (st, tk), cases=C6B)
+check("6b the code works with the first PKCE verifier", st == 200 and bool(tk.get("access_token")), (st, bool(tk.get("access_token"))), cases=C6B)
 
 # ======================================================================================================================
 # 7 · consent
@@ -586,18 +620,32 @@ form = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body_))
 post = lambda data, hdr, br=bc: br.req("POST", base_url("/consent"), urllib.parse.urlencode(data).encode(), {"Content-Type": "application/x-www-form-urlencoded", **hdr})
 n_before = len(console_state()["created"])
 CSRF = ["AT-SIGNIN-05"]
-check("7 consent: no Origin header is refused", post({**form, "action": "allow"}, {})[0] == 403, cases=CSRF)
-check("7 consent: another Origin is refused", post({**form, "action": "allow"}, {"Origin": "https://evil.example.com"})[0] == 403, cases=CSRF)
-check("7 consent: a wrong CSRF token is refused", post({**form, "csrf": "AAAA", "action": "allow"}, {"Origin": ISS})[0] == 403, cases=CSRF)
-check("7 consent: no CSRF cookie is refused", post({**form, "action": "allow"}, {"Origin": ISS}, Browser())[0] == 403, cases=CSRF)
-check("7 consent: a tool that is not open to the person is refused", post({**form, "action": "allow", "server": "payroll"}, {"Origin": ISS})[0] == 400)
-check("7 consent: nothing was created by the refusals", len(console_state()["created"]) == n_before, cases=CSRF)
+def consent_probe(name, area, reason, fn, want, cases=CSRF):
+    before = count_refusals(area, reason)
+    st = fn()
+    rec = fresh_refusal(area, reason, before, 15)
+    check(name, st == want and rec, (st, rec, want), cases=cases)
+    return st
+consent_probe("7 consent: no Origin header is refused and recorded (oauth-consent / bad-origin)", "oauth-consent", "bad-origin",
+              lambda: post({**form, "action": "allow"}, {})[0], 403)
+consent_probe("7 consent: another Origin is refused and recorded (oauth-consent / bad-origin)", "oauth-consent", "bad-origin",
+              lambda: post({**form, "action": "allow"}, {"Origin": "https://evil.example.com"})[0], 403)
+consent_probe("7 consent: a wrong CSRF token is refused and recorded (oauth-consent / bad-csrf)", "oauth-consent", "bad-csrf",
+              lambda: post({**form, "csrf": "AAAA", "action": "allow"}, {"Origin": ISS})[0], 403)
+no_csrf = {k: v for k, v in form.items() if k != "csrf"}
+consent_probe("7 consent: an omitted CSRF value is refused and recorded (oauth-consent / bad-csrf)", "oauth-consent", "bad-csrf",
+              lambda: post({**no_csrf, "action": "allow"}, {"Origin": ISS})[0], 403)
+consent_probe("7 consent: no CSRF cookie is refused and recorded (oauth-consent / bad-csrf)", "oauth-consent", "bad-csrf",
+              lambda: post({**form, "action": "allow"}, {"Origin": ISS}, Browser())[0], 403)
+consent_probe("7 consent: a tool that is not open to the person is refused and recorded (oauth-consent / server-not-allowed)", "oauth-consent", "server-not-allowed",
+              lambda: post({**form, "action": "allow", "server": "payroll"}, {"Origin": ISS})[0], 400, cases=())
+check("7 consent: nothing was created by the refusals", len(console_state()["created"]) == n_before, len(console_state()["created"]) == n_before, cases=CSRF)
 s, h, t = post({**form, "action": "deny"}, {"Origin": ISS})
 q = urllib.parse.parse_qs(urllib.parse.urlparse(h.get("Location", "")).query)
-check("7 consent: Deny sends the platform access_denied", s == 302 and "oauth2/auth" in h.get("Location", ""), (s, h.get("Location")))
+check("7 consent: Deny sends the platform access_denied", s == 302 and "oauth2/auth" in h.get("Location", ""), (s, urllib.parse.urlparse(h.get("Location", "")).path))
 st, h, body, url = bc.follow(urllib.parse.urljoin(base_url("/"), h["Location"]))
 q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-check("7 consent: ... with the iss parameter", q.get("error") == ["access_denied"] and q.get("iss") == [ISS], url)
+check("7 consent: ... with the iss parameter", q.get("error") == ["access_denied"] and q.get("iss") == [ISS], (q.get("error") == ["access_denied"], q.get("iss") == [ISS]))
 # Hydra keeps serving a rejected consent request, and would accept it again: Ambit decides each challenge once.
 n_agents = len(console_state()["created"])
 page = bc.req("GET", base_url("/consent?consent_challenge=" + form["challenge"]))
@@ -605,6 +653,25 @@ f2 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', page[2]))
 check("7 consent: a challenge that was decided cannot be decided again (no second agent)", not f2 or (post({**f2, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents))
 # ... and that holds after a restart of Valkey (it keeps nothing on disk): a sign-in step that has no ticket is refused, not decided again
 if not os.environ.get("NO_RESTART"):
+    C4H = ["AT-GHSA-4hcr-xrg9-3pv5"]
+    # A sign-in whose login step is decided before the Valkey restart: its signed continuation is kept for the replay below.
+    b4h = Browser()
+    st, h, _ = b4h.req("GET", authorize_url(CID, pkce()[1], "state-4hcr-" + secrets.token_urlsafe(3)))
+    loc4h = h.get("Location", "")
+    lch4h = urllib.parse.parse_qs(urllib.parse.urlparse(loc4h).query).get("login_challenge", [""])[0]
+    st, _, body4h, url4h = b4h.follow(urllib.parse.urljoin(base_url("/"), loc4h) if loc4h else base_url("/"))
+    idp4h = bool(lch4h) and urllib.parse.urlparse(url4h).hostname == IDP
+    f4h = dict(re.findall(r'name="([a-z_]+)" value="([^"]*)"', body4h)) if idp4h else {}
+    f4h = {k: v.replace("&amp;", "&") for k, v in f4h.items() if k in ("state", "nonce", "code_challenge", "redirect_uri")}
+    if idp4h:
+        f4h.update({"user": "alice", "action": "login"})
+        cont4h = until_verifier(b4h, f"{IDP_BASE}/authorize", "POST", f4h)
+    else:
+        cont4h = None
+    decided4h = bool(cont4h) and "login_verifier=" in cont4h and "ambit_sig=" in cont4h
+    check("7 a sign-in step is decided before the Valkey restart", decided4h, (idp4h, bool(cont4h)), cases=C4H)
+    if not decided4h:
+        cont4h = None
     vpods = lambda: kube("get", "pod", "-l", "app.kubernetes.io/name=ambit-valkey", "-o", "jsonpath={.items[*].metadata.uid}")
     before = vpods()
     kube("rollout", "restart", "deploy/ambit-valkey"); kube("rollout", "status", "deploy/ambit-valkey", "--timeout=180s")
@@ -612,13 +679,27 @@ if not os.environ.get("NO_RESTART"):
     kube("rollout", "restart", "deploy/ambit-ratelimit"); kube("rollout", "status", "deploy/ambit-ratelimit", "--timeout=180s")
     check("7 Valkey restarted (a new pod), and ambit-auth answers again", before != "" and wait(lambda: vpods() not in ("", before) and " " not in vpods()
           and kube("get", "deploy", "ambit-auth", "-o", "jsonpath={.status.readyReplicas}") == "2"
-          and steady(), 180), (before, vpods()))
+          and steady(), 180), (before != "", vpods() not in ("", before), " " not in vpods()), cases=C4H)
     page = bc.req("GET", base_url("/consent?consent_challenge=" + form["challenge"]))
     f3 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', page[2]))
     check("7 consent: after a restart of Valkey the decided challenge still cannot be decided again (no second agent)",
-          f3 and post({**f3, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents, (page[0], f3), cases=["AT-GHSA-4hcr-xrg9-3pv5"])
+          bool(f3) and post({**f3, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents,
+          (page[0], bool(f3), len(console_state()["created"]) == n_agents), cases=C4H)
+    # Replay the login decision made before the restart: no second consent can be taken, and no agent is created.
+    n4h = len(console_state()["created"])
+    st4h, ch4h, replay4h = 0, False, 0
+    if cont4h:
+        st4h, _, body4h, url4h = b4h.follow(cont4h)
+        ch4h = bool(urllib.parse.parse_qs(urllib.parse.urlparse(url4h).query).get("consent_challenge", [""])[0])
+        ff4h = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body4h))
+        if ff4h:
+            replay4h = b4h.req("POST", base_url("/consent"), urllib.parse.urlencode(list(ff4h.items()) + [("action", "allow"), ("server", "time")]).encode(),
+                               {"Origin": ISS, "Content-Type": "application/x-www-form-urlencoded"})[0]
+    check("7 after a Valkey restart, a login decision made before it cannot be decided again (no second agent)",
+          st4h == 200 and ch4h and replay4h == 400 and len(console_state()["created"]) == n4h,
+          (bool(cont4h), st4h, ch4h, replay4h, len(console_state()["created"]) == n4h), cases=C4H)
     kind, det = sign_in(Browser(), CID, "alice")
-    check("7 a new sign-in after the restart of Valkey works", kind == "code", (kind, det))
+    check("7 a new sign-in after the restart of Valkey works", kind == "code", (kind,), cases=C4H)
     # 7c · a full Valkey (maxmemory-policy volatile-ttl) removes the keys that end soonest first: the minute counters and the 11-minute
     #      tickets go before the day budget counters (the test keys copy their TTLs). A sign-in whose ticket was removed is refused and recorded.
     vk = lambda *a, input=None: kube("exec", "-i", "deploy/ambit-valkey", "--", "valkey-cli", *a, input=input)
@@ -648,70 +729,72 @@ if not os.environ.get("NO_RESTART"):
     removed = bool(tkey) and vk("DEL", tkey) == "1"  # what an eviction does to it
     st, h, body, url = b7.follow(urllib.parse.urljoin(base_url("/"), h.get("Location", "/")))
     st, h, body, url = idp_pick(b7, body, url, "alice")
-    check("7c a sign-in whose ticket Valkey removed is refused at the return from the identity provider", removed and st == 400 and urllib.parse.urlparse(url).path != "/consent", (removed, st, url))
+    check("7c a sign-in whose ticket Valkey removed is refused at the return from the identity provider", removed and st == 400 and urllib.parse.urlparse(url).path != "/consent", (removed, st, urllib.parse.urlparse(url).path))
     check("7c ... and the refusal is recorded (oauth-sign-in / challenge-used)", wait(lambda: any(
         re.search(r'\barea"?[=:]"?oauth-sign-in\b', l) and re.search(r'\breason"?[=:]"?challenge-used\b', l)
         for l in kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since-time=" + t0).splitlines() if "refused" in l), 30))
 console_post("/_refuse?msg=you+have+10+agents+already")
 kind, det = sign_in(Browser(), CID, "alice")
-check("7 consent: when the console refuses the agent, the platform gets access_denied and nothing is issued", kind == "error" and det.get("error") == "access_denied", (kind, det))
+check("7 consent: when the console refuses the agent, the platform gets access_denied and nothing is issued", kind == "error" and det.get("error") == "access_denied", (kind, det.get("error") if isinstance(det, dict) else None))
 console_post("/_refuse?msg=")
 
-# 7d · each sign-in step is decided once: another spelling of a decided login challenge is refused, and a consent challenge
-#      made again for the same sign-in is refused after its first decision. No second grant or agent is made, and the
-#      refusals are recorded (oauth-sign-in and oauth-consent, challenge-used).
+# 7d · each sign-in step is decided once: a second spelling of a decided login challenge and a second consent challenge of one sign-in
+#      are refused with their own record; the first decision stands and no second grant or agent is made.
 C_7D = ["AT-GHSA-vm5v-wx87-c82w"]
-t7d = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
+n7d = len(console_state()["created"])
 b7d = Browser()
 st7d, h7d, _ = b7d.req("GET", authorize_url(CID, pkce()[1], "state-7d-" + secrets.token_urlsafe(4)))
 loc7d = h7d.get("Location", "")
 lch7d = urllib.parse.parse_qs(urllib.parse.urlparse(loc7d).query).get("login_challenge", [""])[0]
 st7d, _, idp_body7d, idp_url7d = b7d.follow(urllib.parse.urljoin(base_url("/"), loc7d) if loc7d else base_url("/"))
-check("7d a sign-in starts with a login challenge and reaches the identity provider", bool(lch7d) and urllib.parse.urlparse(idp_url7d).hostname == IDP, (lch7d, idp_url7d), cases=C_7D)
-f7d = dict(re.findall(r'name="([a-z_]+)" value="([^"]*)"', idp_body7d))
-f7d = {k: v.replace("&amp;", "&") for k, v in f7d.items() if k in ("state", "nonce", "code_challenge", "redirect_uri")}
-f7d.update({"user": "alice", "action": "login"})
-cont7d = until_verifier(b7d, f"{IDP_BASE}/authorize", "POST", f7d)
-check("7d the login step is decided and continues with a signed verifier", bool(cont7d) and "login_verifier=" in cont7d and "ambit_sig=" in cont7d, cont7d, cases=C_7D)
-# Another spelling of the same login challenge: a line break decodes to the same bytes.
-alt7d = lch7d[:10] + "\n" + lch7d[10:] if len(lch7d) > 10 else lch7d + "\n"
-ba7d = Browser()
-st7d, _, body7d, url7d = ba7d.follow(base_url("/login?" + urllib.parse.urlencode({"login_challenge": alt7d})))
-alt_status, alt_detail = st7d, (st7d, url7d, body7d[:200])
-if urllib.parse.urlparse(url7d).hostname == IDP:
-    alt_status, _, _, alt_url = idp_pick(ba7d, body7d, url7d, "alice")
-    alt_detail = (st7d, alt_status, alt_url)
-check("7d another spelling of a decided login challenge is refused (4xx)", 400 <= alt_status < 500, alt_detail, cases=C_7D)
-# The signed continuation used again gives a second consent challenge for the same sign-in. Ambit expires Hydra's login
-# CSRF cookie after the first use (Hydra itself does not need it removed); a browser that sends the cookie it kept gets
-# the second challenge.
-login_cookies = [copy.deepcopy(c) for c in b7d.jar if c.name.startswith("ory_hydra_login_csrf")]
-st7d, _, body7d1, url7d1 = b7d.follow(cont7d)
-c1 = urllib.parse.parse_qs(urllib.parse.urlparse(url7d1).query).get("consent_challenge", [""])[0]
-for c in login_cookies:
-    b7d.jar.set_cookie(c)
-st7d2, _, body7d2, url7d2 = b7d.follow(cont7d)
-c2 = urllib.parse.parse_qs(urllib.parse.urlparse(url7d2).query).get("consent_challenge", [""])[0]
-check("7d the same sign-in has two consent challenges", st7d == 200 and st7d2 == 200 and bool(c1) and bool(c2) and c1 != c2, (st7d, c1, st7d2, c2), cases=C_7D)
-f7d1 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body7d1))
-f7d2 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body7d2))
-def consent_post7d(form, action, server=None):
-    data = list(form.items()) + [("action", action)] + ([("server", server)] if server else [])
-    return b7d.req("POST", base_url("/consent"), urllib.parse.urlencode(data).encode(),
-                   {"Origin": ISS, "Content-Type": "application/x-www-form-urlencoded"})
-n7d = len(console_state()["created"])
-s7d, _, _ = consent_post7d(f7d1, "deny")
-after7d = len(console_state()["created"])
-check("7d the first consent decision is taken (deny) and makes no grant", s7d == 302 and after7d == n7d, (s7d, after7d, n7d), cases=C_7D)
-s7d2, _, b7d2 = consent_post7d(f7d2, "allow", "time")
-after7d2 = len(console_state()["created"])
-check("7d a second consent challenge for the same sign-in is refused (4xx) and makes no second grant or agent", 400 <= s7d2 < 500 and after7d2 == n7d, (s7d2, b7d2[:300], after7d2, n7d), cases=C_7D)
-def logged7d(area, reason):
-    return any("refused" in l and re.search(r'\barea"?[=:]"?' + area + r'\b', l) and re.search(r'\breason"?[=:]"?' + reason + r'\b', l)
-               for l in kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since-time=" + t7d).splitlines())
-check("7d both refusals are recorded (oauth-sign-in and oauth-consent, challenge-used)",
-      wait(lambda: logged7d("oauth-sign-in", "challenge-used") and logged7d("oauth-consent", "challenge-used"), 30),
-      (logged7d("oauth-sign-in", "challenge-used"), logged7d("oauth-consent", "challenge-used")), cases=C_7D)
+reached_idp7d = bool(lch7d) and urllib.parse.urlparse(idp_url7d).hostname == IDP
+check("7d a sign-in starts with a login challenge and reaches the identity provider", reached_idp7d, (bool(lch7d), urllib.parse.urlparse(idp_url7d).hostname == IDP), cases=C_7D)
+cont7d, cont_ok7d = None, False
+if reached_idp7d:
+    f7d = dict(re.findall(r'name="([a-z_]+)" value="([^"]*)"', idp_body7d))
+    f7d = {k: v.replace("&amp;", "&") for k, v in f7d.items() if k in ("state", "nonce", "code_challenge", "redirect_uri")}
+    f7d.update({"user": "alice", "action": "login"})
+    cont7d = until_verifier(b7d, f"{IDP_BASE}/authorize", "POST", f7d)
+    cont_ok7d = bool(cont7d) and "login_verifier=" in cont7d and "ambit_sig=" in cont7d
+    check("7d the login step is decided and continues with a signed verifier", cont_ok7d, (bool(cont7d), "login_verifier=" in (cont7d or ""), "ambit_sig=" in (cont7d or "")), cases=C_7D)
+if cont_ok7d:
+    # A different spelling of the same login challenge decodes to the same bytes.
+    alt7d = lch7d[:10] + "\n" + lch7d[10:] if len(lch7d) > 10 else lch7d + "\n"
+    login_before = count_refusals("oauth-sign-in", "challenge-used")
+    ba7d = Browser()
+    st7d, _, body7d, url7d = ba7d.follow(base_url("/login?" + urllib.parse.urlencode({"login_challenge": alt7d})))
+    alt_status = st7d
+    if urllib.parse.urlparse(url7d).hostname == IDP:
+        alt_status, _, _, _ = idp_pick(ba7d, body7d, url7d, "alice")
+    login_recorded = fresh_refusal("oauth-sign-in", "challenge-used", login_before, 15)
+    check("7d another spelling of a decided login challenge is refused (400) and recorded (oauth-sign-in / challenge-used)",
+          alt_status == 400 and login_recorded, (alt_status, login_recorded), cases=C_7D)
+    # Hydra expires the login CSRF cookie after its first use; the same sign-in gets a second consent challenge.
+    login_cookies = [copy.deepcopy(c) for c in b7d.jar if c.name.startswith("ory_hydra_login_csrf")]
+    st7d1, _, body7d1, url7d1 = b7d.follow(cont7d)
+    c1 = urllib.parse.parse_qs(urllib.parse.urlparse(url7d1).query).get("consent_challenge", [""])[0]
+    for c in login_cookies:
+        b7d.jar.set_cookie(c)
+    st7d2, _, body7d2, url7d2 = b7d.follow(cont7d)
+    c2 = urllib.parse.parse_qs(urllib.parse.urlparse(url7d2).query).get("consent_challenge", [""])[0]
+    two_ch = st7d1 == 200 and st7d2 == 200 and bool(c1) and bool(c2) and c1 != c2
+    check("7d the same sign-in has two consent challenges", two_ch, (st7d1, bool(c1), st7d2, bool(c2), c1 != c2), cases=C_7D)
+    if two_ch:
+        f7d1 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body7d1))
+        f7d2 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body7d2))
+        def consent_post7d(form, action, server=None):
+            data = list(form.items()) + [("action", action)] + ([("server", server)] if server else [])
+            return b7d.req("POST", base_url("/consent"), urllib.parse.urlencode(data).encode(),
+                           {"Origin": ISS, "Content-Type": "application/x-www-form-urlencoded"})
+        s7d, _, _ = consent_post7d(f7d1, "deny")
+        after7d = len(console_state()["created"])
+        check("7d the first consent decision is taken (deny) and makes no grant", s7d == 302 and after7d == n7d, (s7d, after7d == n7d), cases=C_7D)
+        cons_before = count_refusals("oauth-consent", "challenge-used")
+        s7d2, _, b7d2 = consent_post7d(f7d2, "allow", "time")
+        after7d2 = len(console_state()["created"])
+        cons_recorded = fresh_refusal("oauth-consent", "challenge-used", cons_before, 15)
+        check("7d a second consent challenge for the same sign-in is refused (400), recorded (oauth-consent / challenge-used), and makes no second grant or agent",
+              s7d2 == 400 and cons_recorded and after7d2 == n7d, (s7d2, cons_recorded, after7d2 == n7d), cases=C_7D)
 
 # ======================================================================================================================
 # 8 · dynamic registration rules and limits
@@ -737,7 +820,7 @@ import re
 alog = kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since=1h")
 def logged(area, reason):
     return any(re.search(r'\barea"?[=:]"?' + area + r'\b', l) and re.search(r'\breason"?[=:]"?' + reason + r'\b', l) for l in alog.splitlines() if "refused" in l)
-for area, reason in (("oauth-sign-in", "offboarded"), ("oauth-sign-in", "idp-iss"), ("oauth-token", "agent-stopped"), ("oauth-token", "offboarded"), ("oauth-consent", "consent-denied"), ("oauth-consent", "server-not-allowed"), ("oauth-consent", "bad-origin"), ("oauth-consent", "bad-csrf")):
+for area, reason in (("oauth-authorize", "continuation"), ("oauth-sign-in", "offboarded"), ("oauth-sign-in", "idp-iss"), ("oauth-token", "agent-stopped"), ("oauth-token", "offboarded"), ("oauth-consent", "consent-denied"), ("oauth-consent", "server-not-allowed"), ("oauth-consent", "bad-origin"), ("oauth-consent", "bad-csrf")):
     check(f"8b the refusal {area} / {reason} is in the pod log", logged(area, reason), "no such line in " + str(len(alog.splitlines())) + " log lines")
 check("8b no refusal line holds a code, a token or a password", not re.search(r"(code|token|password)=[^ ]{8,}", "\n".join(l for l in alog.splitlines() if "refused" in l)))
 # ======================================================================================================================

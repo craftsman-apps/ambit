@@ -50,10 +50,25 @@ jobs:
       version: "${{ steps.v.outputs.version }}"
       charts: "${{ steps.pack.outputs.charts }}"
     steps:
+      # This workflow can be called from any repository (it is reusable and the repository is public), and a call from
+      # another repository would sign with the identity of this file. Every signing job needs stage, so this guard, as the
+      # first step, keeps every signature and attestation to a tag push in craftsman-apps/ambit.
+      - name: Only a tag push in craftsman-apps/ambit may run this workflow
+        env: { REPO: "${{ github.repository }}", EVENT: "${{ github.event_name }}", REF: "${{ github.ref }}" }
+        run: |
+          [ "$REPO" = craftsman-apps/ambit ] && [ "$EVENT" = push ] && [[ $REF == refs/tags/v* ]] \
+            || { echo "::error::release-build.yml runs only for a tag push (refs/tags/v*) in craftsman-apps/ambit (repository '$REPO', event '$EVENT', ref '$REF')"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0, persist-credentials: false }
+      # The tag must be on a commit of main (a commit that went through the merge queue). The tag rule that blocks other
+      # tags is a repository setting.
+      - name: The tagged commit is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main; releases are made from commits of main only"; exit 1; }
+      # No Go build cache (cache: false): other workflows write that cache, and a build must not read what another job wrote.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with: { go-version-file: go.mod }
+        with: { go-version-file: go.mod, cache: false }
       - name: Preset live results (make preset-live) are fresh and complete
         run: go run ./cmd/presetcheck gate
       # A published release cannot be changed (Immutable releases), and a full re-run would move the image tag and the
@@ -67,6 +82,7 @@ jobs:
           fi
           case "$out" in *"HTTP 404"*) ;; *) echo "$out"; exit 1 ;; esac
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with: { version: v4.3.0 }
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
@@ -98,6 +114,7 @@ jobs:
           provenance: mode=max
       - name: Package the charts once (published from this archive after the scan)
         id: pack
+        env: { VERSION: "${{ steps.v.outputs.version }}" }
         run: |
           for n in 1 2 3; do
             helm dependency build charts/ambit >/dev/null && break
@@ -106,7 +123,7 @@ jobs:
           done
           mkdir -p release-chart
           for c in ambit-crds ambit; do
-            helm package charts/$c --version "${{ steps.v.outputs.version }}" --app-version "${{ steps.v.outputs.version }}" -d release-chart
+            helm package "charts/$c" --version "$VERSION" --app-version "$VERSION" -d release-chart
           done
           ls -l release-chart
           # publish-oci pushes only archives with this hash: the archives that were scanned and no others.
@@ -134,8 +151,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
+      # No Go build cache (cache: false), as in stage: a build must not read what another job wrote.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with: { go-version-file: go.mod }
+        with: { go-version-file: go.mod, cache: false }
       # GoReleaser runs syft for the `sboms:` section of .goreleaser.yaml. Pinned like the other tools.
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with: { syft-version: v1.57.2 }
@@ -220,6 +238,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with: { version: v4.3.0 }
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
@@ -253,9 +272,9 @@ jobs:
             "ghcr.io/${{ github.repository_owner }}/ambit-console@${DIGEST}"
       - name: Push the scanned chart archives to GHCR (OCI)
         id: push
-        env: { VERSION: "${{ needs.stage.outputs.version }}" }
+        env: { VERSION: "${{ needs.stage.outputs.version }}", TOKEN: "${{ secrets.GITHUB_TOKEN }}", ACTOR: "${{ github.actor }}" }
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          printf '%s' "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
           for c in ambit-crds ambit; do
             out=$(helm push "release-chart/$c-${VERSION}.tgz" oci://ghcr.io/${{ github.repository_owner }}/charts 2>&1) || { echo "$out"; exit 1; }
             echo "$out"
@@ -281,14 +300,19 @@ jobs:
           subject-name: ghcr.io/${{ github.repository_owner }}/charts/ambit-crds
           subject-digest: ${{ steps.push.outputs.crds }}
           push-to-registry: true
-      # Artifact Hub reads artifacthub-repo.yml (the repository ID of the verified publisher and the owners) from the tag
-      # `artifacthub.io` of each chart in the registry. The file of a chart is charts/<chart>/artifacthub-repo.yml.
+      # Artifact Hub reads artifacthub-repo.yml (only the repositoryID of the verified publisher) from the tag
+      # `artifacthub.io` of each chart in the registry. The file of a chart is charts/<chart>/artifacthub-repo.yml. It
+      # may hold nothing but `repositoryID:` (the project publishes without names or e-mail addresses: no `owners:`).
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
         with: { version: 1.5.0 }
       - name: Artifact Hub metadata of each chart (tag artifacthub.io)
         run: |
           for c in ambit-crds ambit; do
             if [ ! -s "charts/$c/artifacthub-repo.yml" ]; then echo "::notice::charts/$c/artifacthub-repo.yml does not exist: no Artifact Hub metadata pushed for $c"; continue; fi
+            if grep -v -E '^(repositoryID: [0-9a-f-]+|#.*)?$' "charts/$c/artifacthub-repo.yml" | grep -q .; then
+              echo "::error::charts/$c/artifacthub-repo.yml may hold only repositoryID (no owners, names or e-mail addresses)"; exit 1
+            fi
+            grep -q '^repositoryID: ' "charts/$c/artifacthub-repo.yml" || { echo "::error::charts/$c/artifacthub-repo.yml has no repositoryID"; exit 1; }
             (cd "charts/$c" && oras push "ghcr.io/${{ github.repository_owner }}/charts/$c:artifacthub.io" \
               --config /dev/null:application/vnd.cncf.artifacthub.config.v1+yaml \
               artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml)

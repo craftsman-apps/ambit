@@ -35,7 +35,7 @@ download() { # <dir> <listing>
 }
 
 case "$cmd" in
-download) download "${3:?the folder}" "$(list_assets)" ;;
+download) listing=$(list_assets); download "${3:?the folder}" "$listing" ;;
 publish)
   highest=${3:-}
   want=${4:?the hash of the verified files}

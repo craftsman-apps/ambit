@@ -51,18 +51,20 @@ jobs:
     # contents: write only because GitHub shows a draft release to a token with write access. The job reads the draft and
     # changes nothing; its checkout keeps no token.
     permissions: { contents: write }
-    env: { GH_TOKEN: "${{ github.token }}" }
+    # GH_TOKEN is set only on the steps that call gh; setup-node, node and the other steps do not get a token that can write.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with: { cosign-release: v3.1.3 }
       - name: The files of the draft release
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: .github/scripts/draft-release.sh download "$GITHUB_REF_NAME" rel
       # Exactly the 18 expected files and one .sigstore.json for each; an SBOM for every archive and every image platform;
       # checksums.txt matches the files; build provenance of every file (online, and offline from its .sigstore.json),
       # signed by release-build.yml on this tag. The script has a test: .github/scripts/check-release-files_test.sh.
       - name: Every release file has an SBOM where needed, a .sigstore.json and build provenance
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: .github/scripts/check-release-files.sh rel "$GITHUB_REF_NAME"
       # By the digests that the build workflow pushed, and the public version tag must point to the same digest. A re-run checks the
       # same image and charts. With no digest the step fails; it never falls back to a tag. The scripts have tests:
@@ -71,10 +73,10 @@ jobs:
         id: hash
         run: .github/scripts/draft-release.sh hash rel | sed 's/^/files=/' >> "$GITHUB_OUTPUT"
       - name: The image has an SBOM, build provenance, an attestation and a signature in the registry
-        env: { DIGEST: "${{ needs.build.outputs.digest }}", VERSION: "${{ needs.build.outputs.version }}" }
+        env: { GH_TOKEN: "${{ github.token }}", DIGEST: "${{ needs.build.outputs.digest }}", VERSION: "${{ needs.build.outputs.version }}" }
         run: .github/scripts/check-image.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/ambit-console" "$DIGEST" "$VERSION"
       - name: The charts have an attestation and a signature in the registry
-        env: { AMBIT: "${{ needs.build.outputs.chart-ambit-digest }}", CRDS: "${{ needs.build.outputs.chart-crds-digest }}", VERSION: "${{ needs.build.outputs.version }}" }
+        env: { GH_TOKEN: "${{ github.token }}", AMBIT: "${{ needs.build.outputs.chart-ambit-digest }}", CRDS: "${{ needs.build.outputs.chart-crds-digest }}", VERSION: "${{ needs.build.outputs.version }}" }
         run: |
           .github/scripts/check-chart.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts/ambit" "$AMBIT" "$VERSION"
           .github/scripts/check-chart.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts/ambit-crds" "$CRDS" "$VERSION"
@@ -115,6 +117,13 @@ jobs:
     permissions: { contents: read, id-token: write }  # id-token: npm trusted publishing with provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
+      # The approval of this job can come days after the build: a newer stable tag may exist by now, and an older version
+      # must never reach the channels after a newer one.
+      - name: This tag is still the highest stable tag
+        run: |
+          git tag -l 'v*' | .github/scripts/highest-tag.sh "$GITHUB_REF_NAME" | grep -qx 'highest=true' \
+            || { echo "::error::$GITHUB_REF_NAME is not the highest stable tag any more; no channel is written"; exit 1; }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26, registry-url: "https://registry.npmjs.org" }
       - name: The release's archives and checksums.txt, as published
@@ -129,7 +138,8 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gh attestation verify rel/checksums.txt --repo craftsman-apps/ambit \
-            --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml
+            --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml \
+            --source-ref "refs/tags/$GITHUB_REF_NAME"
       # Every downloaded archive must match the release's checksums.txt before anything is published from it,
       # and all six archives (and their six SBOMs) must be there (the formula pins four, npm uses six).
       - name: The downloaded archives match checksums.txt
@@ -228,7 +238,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           gh release download $env:GITHUB_REF_NAME -p ambit_windows_amd64.zip -p checksums.txt -D rel
-          gh attestation verify rel/ambit_windows_amd64.zip --repo craftsman-apps/ambit --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml
+          gh attestation verify rel/ambit_windows_amd64.zip --repo craftsman-apps/ambit --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml --source-ref "refs/tags/$env:GITHUB_REF_NAME"
           $want = (Select-String -Path rel/checksums.txt -Pattern ' ambit_windows_amd64.zip$').Line.Split(' ')[0]
           $got = (Get-FileHash rel/ambit_windows_amd64.zip -Algorithm SHA256).Hash.ToLower()
           if ($got -ne $want) { throw "SHA-256 $got, checksums.txt says $want" }

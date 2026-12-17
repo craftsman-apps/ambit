@@ -30,6 +30,7 @@ deploys nothing.
 2. Merge every pull request for the release into `main`, including its docs.
    Run `node site/scripts/changelog-assemble.mjs 0.2.0 2026-10-20` (your version and date). It moves the files in `changelog/unreleased/` into a new section of `CHANGELOG.md` and deletes them.
    In the same PR, update the version in `docs/install-by-hand.md` and `docs/install.md`; the site build fails otherwise.
+   In `docs/install.md`, the section "Verify a download" has the version in its commands too (`0.8.2`, `v0.8.2`): replace every one.
    The homepage shows the date of that heading as the release date: use the day you push the tag, and correct the
    heading if the tag is pushed later. Also check the experimental features that the homepage names
    (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.8.x").
@@ -85,11 +86,15 @@ deploys nothing.
    (`.github/scripts/draft-release.sh publish`); it also marks the release as the latest, for the highest stable tag only.
    A published release cannot get another file, so nothing is uploaded after it. `publish-release` publishes a draft only if its
    files still have the hash of the files that `supply-chain-check` verified. If a job up to `supply-chain-check` fails, the release is
-   still a draft: use "Re-run all jobs" (it builds again, and the `draft` job deletes the old draft; "Re-run failed jobs" would reuse
-   the finished build and its draft, and the one-day artifacts can have expired). After `publish-release`, re-run only the failed
-   channel jobs; a re-run of the whole workflow fails at its first job, because the release is already published.
+   still a draft. Use "Re-run failed jobs" first: it rebuilds nothing and moves no tag. It is enough when a job failed for a
+   reason outside the build (a network error, a runner failure); the one-day artifacts must not have expired. When the draft or a
+   build output is wrong, only "Re-run all jobs" helps: it builds everything again, the `draft` job replaces the old draft, and
+   **the public version tags of the image and both charts move** to the new digests (both builds are scanned and signed, but someone
+   may have pulled the old tag). For a stable tag, prefer a new patch tag over "Re-run all jobs".
+   After `publish-release`, re-run only the failed channel jobs; a re-run of the whole workflow fails at its
+   first job, because the release is already published.
    Artifact Hub reads the charts from the registry: `publish-oci` pushes `charts/<chart>/artifacthub-repo.yml` to the tag
-   `artifacthub.io` of each chart (the file holds the repository ID of the verified publisher).
+   `artifacthub.io` of each chart (the file holds only the `repositoryID` of the verified publisher: no owners, names or e-mail addresses).
 
 ## npm trusted publishing (#148)
 
@@ -110,7 +115,7 @@ packages of 0.5.0, 0.6.0, 0.7.0 and 0.7.1.
 A new package (a new platform) cannot use trusted publishing for its first publish; a maintainer publishes it once by hand (`npm publish --access public` with two-factor sign-in), then adds the trusted publisher.
 
 If a job before `publish-release` fails, the release stays a draft and is not the latest (the draft is published, and marked as the
-latest, only after every check), so `install.sh` and `install.ps1` keep installing the previous release. Re-run all jobs (see step 5).
+latest, only after every check), so `install.sh` and `install.ps1` keep installing the previous release. Re-run the failed jobs first (step 5 says when that is not enough).
 If you published a draft by hand, mark it with `gh release edit <tag> --latest`.
 
 To publish a homepage or docs fix between releases, push a site tag: `git tag site-2026-10-20 <commit>` then

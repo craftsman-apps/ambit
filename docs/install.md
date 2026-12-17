@@ -347,7 +347,8 @@ From 0.7.1 every release carries its software bills of materials (SBOMs, SPDX JS
 
 ```sh
 gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit \
-  --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml
+  --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml \
+  --source-ref refs/tags/v0.8.2
 sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --check --ignore-missing checksums.txt
 ```
 
@@ -357,7 +358,9 @@ To check the `.sigstore.json` file of the release page instead of GitHub's attes
 
 ```sh
 cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.2 \
-  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release-build\.yml@refs/tags/v' \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.8.2 \
+  --certificate-github-workflow-repository craftsman-apps/ambit \
+  --certificate-github-workflow-trigger push \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -365,7 +368,9 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.2 \
 
 ```sh
 cosign verify ghcr.io/craftsman-apps/charts/ambit:0.8.2 \
-  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release-build\.yml@refs/tags/v' \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.8.2 \
+  --certificate-github-workflow-repository craftsman-apps/ambit \
+  --certificate-github-workflow-trigger push \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

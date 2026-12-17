@@ -288,6 +288,69 @@ def main():
     check("release-bundles/*" in draft and "release-files/*" in draft, "draft must upload every file and every bundle")
     check(sum("gh release create" in block for block in bj.values()) == 1, "only the draft job creates the release")
 
+    # ---- only a tag push in craftsman-apps/ambit may run release-build.yml (it is reusable and public: other repositories can call it)
+    steps = re.split(r"(?m)^      - ", stage)[1:]
+    guard = steps[0] if steps else ""
+    check("name: Only a tag push in craftsman-apps/ambit may run this workflow" in guard
+          and '[ "$REPO" = craftsman-apps/ambit ]' in guard and '[ "$EVENT" = push ]' in guard and "[[ $REF == refs/tags/v* ]]" in guard
+          and "github.repository }}" in guard and "github.event_name }}" in guard and "github.ref }}" in guard and "exit 1" in guard,
+          "the first step of stage must fail unless the repository is craftsman-apps/ambit, the event is push and the ref is refs/tags/v*")
+    check("${{" not in re.sub(r"env: \{[^\n]*\}", "", guard), "the guard must read the github context through env, not inline in the script")
+    check("git merge-base --is-ancestor \"$GITHUB_SHA\" origin/main" in stage, "stage must fail unless the tagged commit is on main")
+
+    def closure(job, seen=None):
+        seen = set() if seen is None else seen
+        for dep in needs_of(bj.get(job, "")):
+            if dep not in seen:
+                seen.add(dep)
+                closure(dep, seen)
+        return seen
+
+    for job in ("files", "attest", "publish-oci", "draft"):
+        check("stage" in closure(job), f"{job} must depend on stage (the guard), directly or through other jobs")
+
+    # ---- no build cache that another job can write (SLSA Build L3: isolated builds)
+    check("actions/cache" not in build and "cache-from" not in build and "cache-to" not in build,
+          "release-build.yml must not use actions/cache or a build cache")
+    setups = re.findall(r"uses: actions/setup-go@\S+[^\n]*\n\s+with: ([^\n]*)", build)
+    check(len(setups) >= 2 and all("cache: false" in w for w in setups), "every setup-go step of release-build.yml must set cache: false")
+    check(len(re.findall(r"uses: actions/setup-go@", build)) == len(setups), "every setup-go step of release-build.yml needs a with: line with cache: false")
+    for name, text in (("release-build.yml", build), ("scan.yml", open(path.replace("release.yml", "scan.yml"), encoding="utf-8").read())):
+        helm = re.findall(r"uses: azure/setup-helm@\S+[^\n]*\n\s+with: ([^\n]*)", text)
+        check(len(helm) == len(re.findall(r"uses: azure/setup-helm@", text)) and all(re.search(r"version: v\d+\.\d+\.\d+\b", w) for w in helm),
+              f"{name}: every setup-helm step must pin an exact Helm version")
+
+    # ---- the supply-chain-check token is only on the steps that call gh
+    check(re.search(r"(?m)^    env:.*GH_TOKEN", chk) is None, "supply-chain-check must not set GH_TOKEN for the whole job")
+    check(chk.count("GH_TOKEN") >= 4, "the steps of supply-chain-check that call gh must set GH_TOKEN themselves")
+
+    # ---- every verify command checks the source: cosign (repository, trigger, exact identity), gh (--source-ref)
+    root = path.rsplit(".github/workflows/", 1)[0] or "./"
+    sources = ["docs/compliance.md", "docs/install.md", ".github/scripts/check-image.sh", ".github/scripts/check-chart.sh",
+               ".github/scripts/check-release-files.sh", ".github/workflows/release.yml", ".github/workflows/winget-first.yml"]
+    for rel in sources:
+        lines = open(root + rel, encoding="utf-8").read().splitlines()
+        for i, line in enumerate(lines):
+            m = re.search(r"(?:^|[\s{(])(cosign verify|gh attestation verify) ", line)
+            if not m or line.lstrip().startswith("#") or "`" in line:
+                continue
+            command = line
+            j = i
+            while lines[j].rstrip().endswith("\\") and j + 1 < len(lines):
+                j += 1
+                command += " " + lines[j]
+            if m.group(1) == "cosign verify":
+                check("--certificate-github-workflow-repository craftsman-apps/ambit" in command and "--certificate-github-workflow-trigger push" in command,
+                      f"{rel}:{i + 1}: cosign verify must check the source repository and the push trigger")
+                check("--certificate-identity " in command and "identity-regexp" not in command,
+                      f"{rel}:{i + 1}: cosign verify must use the exact identity, not a regexp")
+            else:
+                check("--source-ref" in command, f"{rel}:{i + 1}: gh attestation verify must check --source-ref")
+                check("--repo" in command, f"{rel}:{i + 1}: gh attestation verify must check --repo")
+
+    # ---- Artifact Hub metadata: only repositoryID
+    check("may hold only repositoryID" in oci and "repositoryID: " in oci, "publish-oci must fail on an artifacthub-repo.yml with any key but repositoryID")
+
     # ---- a failed scan stops everything after it
     after_scan = simulate(build, {"scan": "failure"}, {})
     check(after_scan == {"stage"}, f"jobs of release-build.yml that run after a failed scan: {sorted(after_scan - {'stage'})}")

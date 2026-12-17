@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -166,6 +167,14 @@ func (a *OAuthAPI) servers(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"servers": []ServerChoice{}})
 		return
 	}
+	// The record of the address is the source of the hold: a hold whose list entry is not written yet (or was lost) still offers nothing.
+	if _, held, err := a.Keys.CurrentPerson(r.Context(), email); err != nil && !apierrors.IsNotFound(err) {
+		http.Error(w, "cannot read the person", http.StatusServiceUnavailable)
+		return
+	} else if held {
+		reply(w, http.StatusOK, map[string]any{"servers": []ServerChoice{}})
+		return
+	}
 	list, err := a.frontDoorServersFor(r.Context(), email, in.Groups)
 	if err != nil {
 		slog.Error("oauth api: servers", "err", err)
@@ -266,14 +275,14 @@ func (a *OAuthAPI) active(w http.ResponseWriter, r *http.Request) {
 				on = false
 			}
 		}
-		if on && in.Person != "" { // a token of an earlier holder of the address ends at its refresh
-			cur, _, err := a.Keys.CurrentPerson(r.Context(), ag.Owner)
+		if on { // the record of the address: held (also while the list entry is not written yet), or another person's token
+			cur, held, err := a.Keys.CurrentPerson(r.Context(), ag.Owner)
 			if err != nil {
 				slog.Error("oauth api: read the person", "err", err)
 				http.Error(w, "cannot read the person", http.StatusServiceUnavailable)
 				return
 			}
-			on = cur == in.Person
+			on = !held && (in.Person == "" || cur == in.Person) // a grant made before the claim existed has no person to compare
 		}
 		reply(w, http.StatusOK, map[string]bool{"active": on})
 	}

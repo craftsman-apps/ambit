@@ -353,6 +353,8 @@ at the console with Dex and at a platform through `ambit-auth` at the same OIDC 
 (a console sign-in only). Ambit keeps only a keyed hash of the account ID (HMAC-SHA256 with a key derived from the console's session key) for the comparison; the raw ID
 is in the person record and in the held list that an admin sees, and nowhere else (not in History, logs or metrics).
 
+**Accounts that differ by application.** Some identity providers give each application registration its own account ID for one person (pairwise `sub`; Microsoft Entra ID does it when the registrations differ). If Dex and `ambit-auth` are two registrations, the person is two accounts and the second sign-in holds the address. Register both as one application, or use an account ID that is the same in both.
+
 **Connectors that cannot tell two accounts apart.** Ambit compares the account ID that the connector gives. These settings make the account ID the email address, so two
 accounts with one address look like one account, and Ambit cannot hold the address: OIDC `userIDKey: email`, GitHub and GitLab `useLoginAsID: true`, LDAP
 `userSearch.idAttr: mail`, SAML with a NameID that is the email, and an authproxy whose header is the email. Use an account ID that does not change and is never reused

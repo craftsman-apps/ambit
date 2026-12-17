@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1117,5 +1118,171 @@ func TestBootstrapAdminTypesThePasswordToDecide(t *testing.T) {
 	}
 	if r := f.do("POST", path, ck, body); r.Code != http.StatusOK {
 		t.Fatalf("after the password: %d %s", r.Code, r.Body)
+	}
+}
+
+// U5: the route GET /api/keys lists the keys of the session's own person; a session with no person (made before the upgrade) sees the
+// keys that carry none, and not the keys of a person.
+func TestKeysRouteListsOnlyTheKeysOfThePerson(t *testing.T) {
+	f := newKeysFixture(t)
+	ctx := context.Background()
+	const mine, other = "p-aaaaaaaaaaaaaaaaaaaaaaaa", "p-bbbbbbbbbbbbbbbbbbbbbbbb"
+	var ids = map[string]string{}
+	for _, name := range []string{"mine", "theirs", "bare"} {
+		_, k, err := f.keys.Create(ctx, sessionOf(userEmail, ""), name, ScopeBoth, 90)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = k.ID
+	}
+	setKeyPerson(t, f.keys, ids["mine"], mine)
+	setKeyPerson(t, f.keys, ids["theirs"], other)
+	setKeyPerson(t, f.keys, ids["bare"], "")
+
+	cookie := func(person string) *http.Cookie {
+		s := Session{ID: randomString(), Email: userEmail, Role: RoleViewer, Person: person, Exp: time.Now().Add(time.Hour).Unix(), SignedIn: t0.Unix()}
+		f.auth.Sessions.AddSession(s)
+		return &http.Cookie{Name: SessionCookie, Value: f.auth.codec.Encode(s)}
+	}
+	names := func(person string) []string {
+		r := f.call(t, "GET", "/api/keys?lastUsed=false", cookie(person), nil)
+		if r.Code != 200 {
+			t.Fatalf("GET /api/keys: %d %s", r.Code, r.Body.String())
+		}
+		var body struct {
+			Keys []struct{ Name string } `json:"keys"`
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, k := range body.Keys {
+			out = append(out, k.Name)
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := names(mine); !slices.Equal(got, []string{"bare", "mine"}) {
+		t.Fatalf("the person's keys: %v", got)
+	}
+	if got := names(""); !slices.Equal(got, []string{"bare"}) {
+		t.Fatalf("a session with no person: %v", got)
+	}
+}
+
+// U9: the account of the former person does not link to the new person's record through another source: after "a new person" its
+// source and account are in `previous`, and its sign-in holds the address again.
+func TestFormerAccountDoesNotLinkToTheNewPerson(t *testing.T) {
+	s, _ := personSvc(t)
+	ctx := context.Background()
+	mustBind(t, s, userEmail, signIn1(srcAcme, "u-1"))
+	mustBind(t, s, userEmail, signIn1(srcOther, "z-1")) // a second source of the same person: linked
+	if _, err := s.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-2"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("hold: %v", err)
+	}
+	id, err := s.BeginNewPerson(ctx, userEmail, "admin@acme.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, p2, err := s.FinishNewPerson(ctx, userEmail, id); err != nil || p2 == "" {
+		t.Fatalf("finish: %q %v", p2, err)
+	}
+	o := ownerOf(t, s, userEmail)
+	if len(o.Identities) != 1 || len(o.Previous) != 1 || len(o.Previous[0].Accounts) != 2 {
+		t.Fatalf("owner %+v", o)
+	}
+	// the former person's account on the other source is not linked to the new person: the address is held
+	if _, err := s.BindPerson(ctx, userEmail, signIn1(srcOther, "z-1"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("a former account links to the new person: %v", err)
+	}
+}
+
+// U9: a "new person" run that another run has taken over does nothing more, and the groups of the former person are cleared.
+func TestNewPersonRunsAreTiedToTheirMark(t *testing.T) {
+	s, clk := personSvc(t)
+	ctx := context.Background()
+	mustBind(t, s, userEmail, signIn1(srcAcme, "u-1"))
+	if _, _, err := s.changeOwner(ctx, userEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Groups, o.SignedIn = []string{"eng"}, s.now()
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-2"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
+		t.Fatal(err)
+	}
+	if err := s.DecisionLive(ctx, userEmail, "x"); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("no run yet: %v", err)
+	}
+	first, err := s.BeginNewPerson(ctx, userEmail, "admin@acme.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BeginNewPerson(ctx, userEmail, "other@acme.com"); !errors.Is(err, ErrResolving) {
+		t.Fatalf("a second run within the window: %v", err)
+	}
+	clk.Set(clk.Now().Add(resolveWindow + time.Minute)) // the mark is old: another run takes over
+	second, err := s.BeginNewPerson(ctx, userEmail, "other@acme.com")
+	if err != nil || second == first {
+		t.Fatalf("takeover: %q %v", second, err)
+	}
+	if err := s.DecisionLive(ctx, userEmail, first); !errors.Is(err, ErrResolving) {
+		t.Fatalf("the first run is live: %v", err)
+	}
+	if _, _, err := s.FinishNewPerson(ctx, userEmail, first); !errors.Is(err, ErrResolving) {
+		t.Fatalf("the first run finished: %v", err)
+	}
+	if err := s.DecisionLive(ctx, userEmail, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.FinishNewPerson(ctx, userEmail, second); err != nil {
+		t.Fatal(err)
+	}
+	if o := ownerOf(t, s, userEmail); len(o.Groups) != 0 || !o.SignedIn.IsZero() || o.Held != nil {
+		t.Fatalf("owner %+v", o)
+	}
+}
+
+// U5: a key whose person is not the address's person, found when the address is bound for the first time (the earlier binding was
+// lost, for example by an erase), is adopted by the new binding.
+func TestFirstBindAdoptsKeysOfALostBinding(t *testing.T) {
+	s, _ := personSvc(t)
+	ctx := context.Background()
+	_, k, err := s.Create(ctx, sessionOf(userEmail, ""), "laptop", ScopeBoth, 90)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setKeyPerson(t, s, k.ID, "p-bbbbbbbbbbbbbbbbbbbbbbbb")
+	p := mustBind(t, s, userEmail, signIn1(srcAcme, "u-1"))
+	keys, _ := s.List(ctx, userEmail)
+	if len(keys) != 1 || keys[0].Person != p {
+		t.Fatalf("keys %+v", keys)
+	}
+}
+
+// U3: the OAuth API reads the owner record, not the list of held addresses: with the list entry missing (not yet written, or lost),
+// a held address is still offered no server, and its agents are not active.
+func TestOAuthAPIHeldRecordWithoutListEntry(t *testing.T) {
+	a, keys, _ := newOAuthAPI(t, oaServer("crm", true, ""), oaRule("everyone", v1.AccessRuleSpec{AllSignedIn: true, Servers: []v1.ServerAccess{{Name: "crm"}}}))
+	keys.PersonKey = testPersonKey
+	ctx := context.Background()
+	mustBind(t, keys, "alice@acme.com", signIn1(srcAcme, "u-1"))
+	if got := serversOf(t, a, "alice@acme.com"); len(got) != 1 {
+		t.Fatalf("servers %v", got)
+	}
+	if _, err := keys.BindPerson(ctx, "alice@acme.com", signIn1(srcAcme, "u-2"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
+		t.Fatal(err)
+	}
+	keys.mu.Lock()
+	err := keys.setHeldListed(ctx, "alice@acme.com", false)
+	keys.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := heldList(t, keys); len(l) != 0 {
+		t.Fatalf("held list %v", l)
+	}
+	if got := serversOf(t, a, "alice@acme.com"); len(got) != 0 {
+		t.Fatalf("a held address is offered %v", got)
 	}
 }

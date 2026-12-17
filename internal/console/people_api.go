@@ -168,10 +168,11 @@ func (p *People) Resolve(ctx context.Context, by, email string, req ResolveReque
 		if !req.RulesChecked {
 			return res, errRulesNotChecked
 		}
-		if err := p.Keys.BeginNewPerson(ctx, email, by); err != nil {
+		id, err := p.Keys.BeginNewPerson(ctx, email, by)
+		if err != nil {
 			return res, err
 		}
-		return p.runNewPerson(ctx, email, by)
+		return p.runNewPerson(ctx, email, by, id)
 	case DecisionAllSource:
 		return p.resolveSource(ctx, by, email, req.Confirm)
 	}
@@ -199,7 +200,7 @@ func (p *People) resolveSource(ctx context.Context, by, email, confirm string) (
 		if o.Held.Source != source {
 			continue
 		}
-		switch _, err := p.Keys.ResolveSame(ctx, o.Email, by); {
+		switch _, err := p.Keys.ResolveSameOf(ctx, o.Email, by, source); {
 		case err == nil:
 			res.Count++
 		case errors.Is(err, ErrNotHeld), errors.Is(err, ErrResolving):
@@ -212,15 +213,41 @@ func (p *People) resolveSource(ctx context.Context, by, email, confirm string) (
 	return res, errors.Join(errs...)
 }
 
+// agentStopWait is how long a "new person" decision waits for the gateways to confirm the stop of the former person's agents before it
+// ends the hold. The hold is what refuses the former person's tokens until then; a decision that does not see the stops confirmed in
+// this time stays held, and the repair finishes it.
+var agentStopWait, agentStopStep = 45 * time.Second, time.Second
+
 // runNewPerson runs the steps of "a new person" in order, each safe to repeat; the repair calls it again for a decision that did not
-// finish. The address stays held until step 1 has completed.
-func (p *People) runNewPerson(ctx context.Context, email, by string) (ResolveResult, error) {
+// finish. The address stays held until every step but the last has completed, and a step that deletes something runs only while this
+// run (id) is the one that holds the address.
+func (p *People) runNewPerson(ctx context.Context, email, by, id string) (ResolveResult, error) {
 	res := ResolveResult{Decision: DecisionNew}
+	live := func(step string) bool {
+		if err := p.Keys.DecisionLive(ctx, email, id); err != nil {
+			slog.Warn("decision: this run does not hold the address any more", "email", email, "step", step, "err", err)
+			res.Step = "another run of the decision has the address"
+			return false
+		}
+		return true
+	}
 	// 1. Offboard the former person with the steps of SCIM's offboarding, except the gateway block: the address is held, so the gateway
 	// refuses it all the time. Then clear the record's offboarded flag, so that the new person can make keys.
+	if !live("offboarding") {
+		return res, nil
+	}
 	rec := p.SCIM.offboard(ctx, email, triggerNewPerson, false)
 	if !rec.CompleteSuccess {
 		res.Step = "offboarding of the former person"
+		return res, nil
+	}
+	// The former person's agents are stopped when the gateways have confirmed it: until then their tokens work, and the hold refuses them.
+	if err := p.waitAgentsStopped(ctx, email); err != nil {
+		slog.Warn("decision: the agents of the former person are not confirmed stopped yet", "email", email, "err", err)
+		res.Step = "waiting for the gateways to confirm the stop of the agents"
+		return res, nil
+	}
+	if !live("reactivation") {
 		return res, nil
 	}
 	if err := p.Keys.Reactivate(ctx, email); err != nil {
@@ -230,6 +257,9 @@ func (p *People) runNewPerson(ctx context.Context, email, by string) (ResolveRes
 	}
 	// 2. End the capture windows that name the address.
 	if p.Windows != nil {
+		if !live("capture") {
+			return res, nil
+		}
 		if _, err := p.Windows.EndNaming(ctx, email, by, "the address was given to a new person"); err != nil {
 			slog.Error("decision: capture windows were not ended", "email", email, "err", err)
 			res.Step = "ending the capture windows"
@@ -237,10 +267,13 @@ func (p *People) runNewPerson(ctx context.Context, email, by string) (ResolveRes
 		}
 	}
 	// 3 and 4. A new person ID, the refused account as the only identity, and the end of the hold.
-	_, person, err := p.Keys.FinishNewPerson(ctx, email)
+	_, person, err := p.Keys.FinishNewPerson(ctx, email, id)
 	switch {
 	case errors.Is(err, ErrNotHeld): // finished by another run
 		res.Done = true
+		return res, nil
+	case errors.Is(err, ErrResolving):
+		res.Step = "another run of the decision has the address"
 		return res, nil
 	case err != nil:
 		slog.Error("decision: the new person was not written", "email", email, "err", err)
@@ -249,6 +282,35 @@ func (p *People) runNewPerson(ctx context.Context, email, by string) (ResolveRes
 	}
 	res.Person, res.Done = person, true
 	return res, nil
+}
+
+// waitAgentsStopped waits until no person-mode agent of the address is active or stopping (the stop state machine ends in stopped
+// once every gateway has the stop list), for at most agentStopWait.
+func (p *People) waitAgentsStopped(ctx context.Context, email string) error {
+	deadline := time.Now().Add(agentStopWait)
+	for {
+		agents, err := p.Keys.AgentsOf(ctx, email)
+		if err != nil {
+			return err
+		}
+		pending := 0
+		for _, a := range agents {
+			if a.Mode == ModePerson && (a.State == StateActive || a.State == StateStopping) {
+				pending++
+			}
+		}
+		if pending == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%d agents not stopped", pending)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(agentStopStep):
+		}
+	}
 }
 
 // Resume runs again the "new person" decisions that did not finish (marked resolving more than ten minutes ago). The hourly repair
@@ -261,11 +323,12 @@ func (p *People) Resume(ctx context.Context) error {
 	var errs []error
 	for _, o := range stale {
 		by := o.Resolving.By
-		if err := p.Keys.BeginNewPerson(ctx, o.Email, by); err != nil { // takes the decision over (the mark is old)
+		id, err := p.Keys.BeginNewPerson(ctx, o.Email, by) // takes the decision over (the mark is old)
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if res, err := p.runNewPerson(ctx, o.Email, by); err != nil {
+		if res, err := p.runNewPerson(ctx, o.Email, by, id); err != nil {
 			errs = append(errs, err)
 		} else if !res.Done {
 			slog.Warn("held address: the decision is not finished; the next repair tries again", "email", o.Email, "step", res.Step)

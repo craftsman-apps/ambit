@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -964,6 +965,14 @@ func (r *Reconciler) offboarding(ctx context.Context) (*unstructured.Unstructure
 	var cm corev1.ConfigMap
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: OffboardedConfigMap}, &cm); err != nil {
 		return nil, client.IgnoreNotFound(err)
+	}
+	// A held list that cannot be read must not become a policy without its addresses: the policy that is in force stays, and the
+	// reconcile fails until the list is fixed (the console writes it; an edit by hand can break it).
+	if raw := cm.Data["held"]; raw != "" {
+		var l []string
+		if err := json.Unmarshal([]byte(raw), &l); err != nil {
+			return nil, fmt.Errorf("%s: data.held is not a JSON list of email addresses: %w", OffboardedConfigMap, err)
+		}
 	}
 	emails, rejected := OffboardedEmails(&cm)
 	held, rejectedHeld := HeldEmails(&cm)

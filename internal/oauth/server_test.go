@@ -538,7 +538,7 @@ func TestCallbackRefusals(t *testing.T) {
 			}
 			if c.name == "ok" {
 				ctx := e.hydra.accepted["A"]["context"].(map[string]any)
-				if ctx["idp_iss"] != idpIss || ctx["idp_sub"] != "s1" || e.hydra.accepted["A"]["remember"] != false {
+				if ctx["idp_iss"] != idpIss || e.hydra.accepted["A"]["remember"] != false {
 					t.Fatalf("accepted with %v", e.hydra.accepted["A"])
 				}
 			}

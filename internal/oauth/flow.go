@@ -267,7 +267,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		plain(w, 503, "Sign-in is not available now. Try again in a minute.")
 		return
 	}
-	to, err := s.Hydra.AcceptLogin(r.Context(), t.Login, email, map[string]any{"groups": groups, "idp_iss": claims.Issuer, "idp_sub": claims.Subject, "ambit_person": person, "bind": bind})
+	to, err := s.Hydra.AcceptLogin(r.Context(), t.Login, email, map[string]any{"groups": groups, "idp_iss": claims.Issuer, "ambit_person": person, "bind": bind})
 	if err != nil {
 		mSignins.WithLabelValues("hydra").Inc()
 		plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")

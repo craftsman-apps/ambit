@@ -27,7 +27,7 @@ func TestCallbackBindsThePersonAndPutsItIntoTheLoginContext(t *testing.T) {
 		t.Fatalf("Person calls: %v", e.be.persons)
 	}
 	ctx := e.hydra.accepted["A"]["context"].(map[string]any)
-	if ctx["ambit_person"] != "p-alice" || ctx["idp_sub"] != "s1" {
+	if ctx["ambit_person"] != "p-alice" || ctx["idp_sub"] != nil {
 		t.Fatalf("login context: %v", ctx)
 	}
 }

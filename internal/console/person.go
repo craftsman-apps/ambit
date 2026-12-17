@@ -87,10 +87,22 @@ type PersonPrevious struct {
 	Until    time.Time `json:"until"`
 	By       string    `json:"by"`
 	Decision string    `json:"decision"`
+	// Accounts are the accounts (source and keyed hash, never the raw ID) that the former person was bound to when the address was given
+	// to a new person: a sign-in with one of them does not join the new person through a source that the new person has not used.
+	Accounts []PersonAccount `json:"accounts,omitempty"`
+}
+
+// PersonAccount is an account as the comparison knows it: the source and the keyed hash of the account ID.
+type PersonAccount struct {
+	Source      string `json:"source"`
+	SubjectHash string `json:"subjectHash"`
 }
 
 // PersonResolving marks a "new person" decision that is running; the repair finishes it.
 type PersonResolving struct {
+	// ID tells the run of a decision from another run of it: a run that stopped for a while cannot finish or repeat a decision that a
+	// later run has taken over.
+	ID       string    `json:"id,omitempty"`
 	Decision string    `json:"decision"`
 	By       string    `json:"by"`
 	At       time.Time `json:"at"`
@@ -167,6 +179,11 @@ func bindDecision(o Owner, exists bool, source, hash string, boot bool, now time
 			return actBoot
 		}
 		return actHold
+	}
+	for _, pv := range o.Previous { // an account of a former person of the address does not join the new person through another source
+		if slices.ContainsFunc(pv.Accounts, func(a PersonAccount) bool { return a.Source == source && a.SubjectHash == hash }) {
+			return actHold
+		}
 	}
 	return actLink
 }
@@ -293,7 +310,9 @@ func (s *KeyService) holdAddress(ctx context.Context, o Owner, via string) {
 	s.event(ctx, consoleActor, "address-held", "", o.Email, fmt.Sprintf("person=%s source=%s via=%s", o.Person, source, via))
 }
 
-// stampKeys writes person into the keys of the address that have none; it returns how many it stamped.
+// stampKeys writes person into the keys of the address that have none; it returns how many it stamped. The record of an address that
+// has no person yet is the first of its kind (or lost its binding, as a rollback to an older release does), so the keys that name
+// another person are the first person's too: they are stamped as well, instead of being deleted by the repair later.
 func (s *KeyService) stampKeys(ctx context.Context, email, person string) (int, error) {
 	keys, err := s.list(ctx, email)
 	if err != nil {
@@ -302,11 +321,11 @@ func (s *KeyService) stampKeys(ctx context.Context, email, person string) (int, 
 	n := 0
 	var errs []error
 	for _, k := range keys {
-		if k.Person != "" {
+		if k.Person == person {
 			continue
 		}
 		op, err := s.changeKey(ctx, k.ID, func(cur *Key) (keyOp, error) {
-			if cur.Person != "" {
+			if cur.Person == person {
 				return keyKeep, nil
 			}
 			cur.Person = person
@@ -463,6 +482,12 @@ var (
 // ResolveSame is the decision "the same person": the refused account replaces the known account of its source; the person ID stays;
 // the hold ends. It returns the person ID. Safe to repeat: an address that is not held answers ErrNotHeld.
 func (s *KeyService) ResolveSame(ctx context.Context, email, by string) (string, error) {
+	return s.ResolveSameOf(ctx, email, by, "")
+}
+
+// ResolveSameOf is ResolveSame for a hold of the given source only ("": any): a decision that an admin made for the holds they saw
+// does not decide another hold of the address that was opened since.
+func (s *KeyService) ResolveSameOf(ctx context.Context, email, by, source string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx, cancel, err := s.opCtx(ctx)
@@ -470,10 +495,10 @@ func (s *KeyService) ResolveSame(ctx context.Context, email, by string) (string,
 		return "", err
 	}
 	defer cancel()
-	return s.resolveSameLocked(ctx, email, by, "same-person")
+	return s.resolveSameLocked(ctx, email, by, "same-person", source)
 }
 
-func (s *KeyService) resolveSameLocked(ctx context.Context, email, by, decision string) (string, error) {
+func (s *KeyService) resolveSameLocked(ctx context.Context, email, by, decision, source string) (string, error) {
 	email, ok := identity.CanonicalEmail(email)
 	if !ok {
 		return "", ErrBadInput
@@ -485,6 +510,8 @@ func (s *KeyService) resolveSameLocked(ctx context.Context, email, by, decision 
 			return false, ErrNotHeld
 		case o.Resolving != nil && now.Sub(o.Resolving.At) < resolveWindow:
 			return false, ErrResolving
+		case source != "" && o.Held.Source != source:
+			return false, ErrNotHeld // another hold than the one that was decided
 		}
 		h := o.Held
 		replaced := false
@@ -510,16 +537,25 @@ func (s *KeyService) resolveSameLocked(ctx context.Context, email, by, decision 
 	return o.Person, nil
 }
 
-// BeginNewPerson marks the address as being decided ("resolving") and returns the former person ID. The address must be held. A
-// decision that was marked more than resolveWindow ago (a run that did not finish) is taken over by this one.
-func (s *KeyService) BeginNewPerson(ctx context.Context, email, by string) error {
+// BeginNewPerson marks the address as being decided ("resolving") and returns the ID of this run. The address must be held. A
+// decision that was marked more than resolveWindow ago (a run that did not finish) is taken over by this one; the earlier run
+// cannot do a step after that (Live), and cannot finish the decision (FinishNewPerson).
+func (s *KeyService) BeginNewPerson(ctx context.Context, email, by string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx, cancel, err := s.opCtx(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer cancel()
+	email, ok := identity.CanonicalEmail(email)
+	if !ok {
+		return "", ErrBadInput
+	}
+	id, err := newPersonID()
+	if err != nil {
+		return "", err
+	}
 	now := s.now()
 	_, _, err = s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
 		switch {
@@ -528,16 +564,38 @@ func (s *KeyService) BeginNewPerson(ctx context.Context, email, by string) error
 		case o.Resolving != nil && now.Sub(o.Resolving.At) < resolveWindow:
 			return false, ErrResolving
 		}
-		o.Resolving = &PersonResolving{Decision: "new-person", By: by, At: now}
+		o.Resolving = &PersonResolving{ID: id, Decision: "new-person", By: by, At: now}
 		return true, nil
 	})
-	return err
+	return id, err
+}
+
+// DecisionLive says whether run id of a "new person" decision is still the one that holds the address: the address is held and
+// marked with this run. A run checks it before each step that deletes something, so a run that stopped for a while does nothing to
+// what a later run, or the new person, has made since.
+func (s *KeyService) DecisionLive(ctx context.Context, email, id string) error {
+	email, ok := identity.CanonicalEmail(email)
+	if !ok {
+		return ErrBadInput
+	}
+	o, err := s.owner(ctx, email)
+	switch {
+	case apierrors.IsNotFound(err):
+		return ErrNotHeld
+	case err != nil:
+		return err
+	case o.Held == nil || o.Resolving == nil:
+		return ErrNotHeld
+	case o.Resolving.ID != id:
+		return ErrResolving
+	}
+	return nil
 }
 
 // FinishNewPerson is steps 3 and 4 of "a new person", in one write: a new person ID, generation + 1, the refused account as the
 // only identity, the former person ID in previous, and the hold ends. The caller has completed the offboarding of the former person
 // (step 1) and ended the capture windows (step 2). Safe to repeat: an address that is not being decided answers ErrNotHeld.
-func (s *KeyService) FinishNewPerson(ctx context.Context, email string) (former, person string, err error) {
+func (s *KeyService) FinishNewPerson(ctx context.Context, email, id string) (former, person string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx, cancel, err := s.opCtx(ctx)
@@ -551,14 +609,22 @@ func (s *KeyService) FinishNewPerson(ctx context.Context, email string) (former,
 		if !exists || o.Held == nil || o.Resolving == nil {
 			return false, ErrNotHeld
 		}
-		id, err := newPersonID()
+		if o.Resolving.ID != id { // another run of the decision has taken over
+			return false, ErrResolving
+		}
+		newID, err := newPersonID()
 		if err != nil {
 			return false, err
 		}
 		by, former = o.Resolving.By, o.Person
-		o.Previous = append(o.Previous, PersonPrevious{Person: o.Person, Until: now, By: by, Decision: "new-person"})
+		prev := PersonPrevious{Person: o.Person, Until: now, By: by, Decision: "new-person"}
+		for _, idn := range o.Identities {
+			prev.Accounts = append(prev.Accounts, PersonAccount{Source: idn.Source, SubjectHash: idn.SubjectHash})
+		}
+		o.Previous = append(o.Previous, prev)
 		h := o.Held
-		o.Person, o.Generation, o.BoundAt = id, o.Generation+1, now
+		o.Person, o.Generation, o.BoundAt = newID, o.Generation+1, now
+		o.Groups, o.SignedIn = nil, time.Time{} // the groups of the former person are not the new person's: the next sign-in writes them
 		o.Identities = []PersonIdentity{{Source: h.Source, Subject: h.Subject, SubjectHash: h.SubjectHash, First: now, Last: now}}
 		o.Held, o.Resolving, o.Released = nil, nil, false
 		return true, nil

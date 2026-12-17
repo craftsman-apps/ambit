@@ -581,7 +581,17 @@ func run(ctx context.Context) error {
 	var people *console.People
 	if conns != nil {
 		scim = &console.SCIM{Client: objects, Namespace: ns, Token: keys.SCIMToken, Conns: conns, Sessions: auth.Sessions, Keys: keySvc}
-		people = &console.People{Keys: keySvc, SCIM: scim, Windows: captureWindows, Conns: conns, Client: objects, Namespace: ns}
+	}
+	if keySvc != nil {
+		// The decision on a held address must work without the app connections feature too: its offboarding then has no grants to
+		// revoke, and writes its record in the namespace of the console.
+		offboarder := scim
+		peopleConns := conns
+		if offboarder == nil {
+			peopleConns = &console.Connections{Client: objects, Namespace: ns, Store: &console.GrantStore{Client: objects, Namespace: ns, Key: keys.GrantKey}}
+			offboarder = &console.SCIM{Client: objects, Namespace: ns, Conns: peopleConns, Sessions: auth.Sessions, Keys: keySvc}
+		}
+		people = &console.People{Keys: keySvc, SCIM: offboarder, Windows: captureWindows, Conns: peopleConns, Client: objects, Namespace: ns}
 		if bootstrapAdmin {
 			people.Password = &console.PasswordStep{Check: console.BootstrapPasswordCheck(kube, ns)}
 		}

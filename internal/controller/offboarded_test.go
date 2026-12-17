@@ -116,3 +116,14 @@ func TestHeldAddressesAreRefusedByTheOffboardingPolicy(t *testing.T) {
 		}
 	}
 }
+
+// A list under key held that is not a JSON list of addresses fails the step: the policy in force stays, and no policy without the held
+// addresses is made.
+func TestMalformedHeldListFailsTheOffboardingStep(t *testing.T) {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: "ambit-system", UID: "uid-cm"},
+		Data: map[string]string{"emails": `["gone@example.com"]`, "held": `["held@example.com"`}}
+	r := &Reconciler{Live: fake.NewClientBuilder().WithObjects(cm).Build(), Namespace: "ambit-system", Route: RouteRef{Name: "ambit-llm"}}
+	if p, err := r.offboarding(t.Context()); err == nil || p != nil || !strings.Contains(err.Error(), "data.held") {
+		t.Fatalf("policy %v, err %v", p, err)
+	}
+}

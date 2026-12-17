@@ -329,6 +329,8 @@ if STOPCTL:
     code = ctl("resolve", "alice@acme.test", "new-person")
     check("8 the admin decides \"a new person\" (200)", code == "200", code)
     check("8 the address is no longer held", wait(lambda: "alice@acme.test" not in ctl_held(), 30), ctl("held"))
+    # the hold ends only after the stop of the former person's agents is confirmed: no moment in which the old token works again
+    check("8 right after the decision the former person's token is still refused on every pod", all(tools(p, tokSame["access_token"])[0] in (401, 403) for p in PORTS))
     agentS, state = jwt_claims(tokSame["access_token"])["ambit_agent"], ""
     for _ in range(120):
         state = ctl("state", agentS)
@@ -338,7 +340,11 @@ if STOPCTL:
     st, j = token(cidSame, grant_type="refresh_token", refresh_token=tokSame["refresh_token"])
     check("8 the former person's refresh stays refused", st in (400, 401, 403) and "access_token" not in j, (st, j))
     check("8 the former person's token stays refused on every pod", all(tools(p, tokSame["access_token"])[0] in (401, 403) for p in PORTS))
-    kind, det = sign_in(Browser(), cidNew, "alice-new", tick=("time",))
+    kind, det = "", {}
+    for _ in range(30):  # ambit-auth reads the held list every few seconds: a sign-in right after the decision may still see the old list
+        kind, det = sign_in(Browser(), cidNew, "alice-new", tick=("time",))
+        if kind == "code" or "belonged to another account" not in str(det): break
+        time.sleep(2)
     check("8 the new account signs in and consents", kind == "code", (kind, det))
     st, tokNew = exchange(cidNew, det) if kind == "code" else (0, {})
     cl = jwt_claims(tokNew["access_token"]) if st == 200 else {}
@@ -348,7 +354,15 @@ if STOPCTL:
     check("8 the former account is another account now: refused, and the address is held again", kind == "error" and det.get("error") == "access_denied" and "code" not in det, (kind, det))
     code = ctl("resolve", "alice@acme.test", "same-person")  # leave the address as the next checks expect it: bound to the account that signed in last
     check("8 the admin decides \"the same person\" for the account that was refused last (200)", code == "200", code)
-    cidLast, tokLast = connect_wait("alice", ("time",), "AliceAgain")
+    def connect_decided(*a):
+        """ambit-auth reads the held list every few seconds: a sign-in right after a decision may still see the old list."""
+        end = time.time() + 60
+        while True:
+            try: return connect_wait(*a)
+            except RuntimeError as e:
+                if "belonged to another account" not in str(e) or time.time() > end: raise
+                time.sleep(2)
+    cidLast, tokLast = connect_decided("alice", ("time",), "AliceAgain")
     check("8 that account signs in again, with the person ID that the address has now", jwt_claims(tokLast["access_token"]).get("ambit_person") == cl.get("ambit_person"), (jwt_claims(tokLast["access_token"]).get("ambit_person"), cl.get("ambit_person")))
 
 print()

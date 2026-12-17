@@ -44,7 +44,7 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 	}
 	bodyExpr := get(t, r, "body").(string)
 
-	env, err := cel.NewEnv(ext.Strings(), cel.Variable("request", cel.DynType), cel.Variable("response", cel.DynType), cel.Variable("metadata", cel.DynType))
+	env, err := cel.NewEnv(ext.Strings(), cel.Variable("request", cel.DynType), cel.Variable("response", cel.DynType), cel.Variable("metadata", cel.DynType), cel.Variable("destination", cel.DynType))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +142,15 @@ func budgetResponse(t *testing.T, docs []doc) map[string]any {
 
 // #115: a refusal for a path the LLM host does not serve becomes a 404 that names the path; known paths keep their
 // 401/403 and every other host and status is untouched. Parse-only CEL, like the Budget test.
+// destinationHostname is destination.hostname as agentgateway v1.8.1 sets it from the Host header (httpproxy.rs): no port, no trailing dot,
+// lower case. The chart reads it instead of request.host (#940); test/stepkeys.sh 1b checks on a real Gateway that it is set.
+func destinationHostname(host string) string {
+	if i := strings.LastIndex(host, ":"); i >= 0 {
+		host = host[:i]
+	}
+	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
 func TestUnknownLLMPathAnswers404(t *testing.T) {
 	r := budgetResponse(t, render(t, "--set", "llm.host=llm.example.com"))
 	flagExpr := get(t, r, "metadata", "ambitUnknownPath").(string)
@@ -197,7 +206,8 @@ func TestUnknownLLMPathAnswers404(t *testing.T) {
 		{"MCP host", "mcp.example.com", "/mcp", 403, false},
 	}
 	for _, c := range cases {
-		in := map[string]any{"request": map[string]any{"path": c.path, "host": c.host}, "response": map[string]any{"code": c.code, "headers": map[string]any{}}}
+		in := map[string]any{"request": map[string]any{"path": c.path, "host": c.host}, "destination": map[string]any{"hostname": destinationHostname(c.host)},
+			"response": map[string]any{"code": c.code, "headers": map[string]any{}}}
 		flag := eval(flagExpr, in)
 		if flag != c.want {
 			t.Errorf("%s: flag %v, want %v", c.name, flag, c.want)
@@ -240,7 +250,7 @@ func TestNoKeyRefusalSaysSo(t *testing.T) {
 		}
 		bodyExpr := get(t, r, "body").(string)
 		env, err := cel.NewEnv(ext.Strings(), cel.Variable("request", cel.DynType), cel.Variable("response", cel.DynType),
-			cel.Variable("metadata", cel.DynType), cel.Variable("jwt", cel.DynType), cel.Variable("apiKey", cel.DynType))
+			cel.Variable("metadata", cel.DynType), cel.Variable("destination", cel.DynType), cel.Variable("jwt", cel.DynType), cel.Variable("apiKey", cel.DynType))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -294,7 +304,8 @@ func TestNoKeyRefusalSaysSo(t *testing.T) {
 		for _, c := range cases {
 			name := c.name + " (limits.enabled=" + limits + ")"
 			in := map[string]any{"request": map[string]any{"path": c.path, "host": c.host, "headers": c.headers},
-				"response": map[string]any{"code": c.code, "headers": map[string]any{"content-type": "text/plain"}}, "jwt": c.jwt, "apiKey": c.apiKey}
+				"destination": map[string]any{"hostname": destinationHostname(c.host)},
+				"response":    map[string]any{"code": c.code, "headers": map[string]any{"content-type": "text/plain"}}, "jwt": c.jwt, "apiKey": c.apiKey}
 			flag := eval(flagExpr, in)
 			if flag != c.want {
 				t.Fatalf("%s: flag %v, want %v", name, flag, c.want)

@@ -18,7 +18,7 @@ def record(ids, check, ok):
     if not d or not ids:
         return
     job = os.environ.get("AMBIT_ATTACK_JOB") or "local"
-    if not JOB_RE.match(job):
+    if not JOB_RE.fullmatch(job):
         raise ValueError(f"invalid AMBIT_ATTACK_JOB {job!r}: want a file name component (letters, digits, . _ -)")
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     script = os.path.abspath(sys.argv[0])

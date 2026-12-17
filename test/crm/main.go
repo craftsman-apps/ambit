@@ -43,7 +43,10 @@ func main() {
 	log.Fatal(http.ListenAndServe(":8080", newHandler()))
 }
 
-const maxAdminToolsBody = 4 << 20
+const (
+	maxAdminToolsBody = 4 << 20
+	maxMCPBody        = 4 << 20 // the SDK's request body limit; checked before the tools/list override reads the body
+)
 
 // newHandler builds the test crm server's HTTP handler: the MCP server, POST /admin/description (the tool
 // description changes) and POST/DELETE /admin/tools (a tools/list override for the test cases).
@@ -157,8 +160,13 @@ func newHandler() http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
-		body, err := io.ReadAll(r.Body)
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPBody))
 		if err != nil {
+			var tooBig *http.MaxBytesError
+			if errors.As(err, &tooBig) {
+				http.Error(w, "the request body is too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "cannot read the request", http.StatusBadRequest)
 			return
 		}

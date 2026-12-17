@@ -38,7 +38,7 @@ try:
         results.record([], "2", True)
         assert sorted(os.listdir(d)) == ["e2e-g1.jsonl", "local.jsonl"], os.listdir(d)
         # A job name that is not one file name component is refused and writes nothing.
-        for bad in ("../escape", "a/b", "../../tmp/x", ".hidden", "a b"):
+        for bad in ("../escape", "a/b", "../../tmp/x", ".hidden", "a b", "e2e-g1\n", "e2e-g1\n../x"):
             os.environ["AMBIT_ATTACK_JOB"] = bad
             try:
                 results.record(["AT-SCOPE-05"], "2", True)

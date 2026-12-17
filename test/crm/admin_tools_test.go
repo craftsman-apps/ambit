@@ -152,6 +152,37 @@ func TestAdminToolsOverrideAndReset(t *testing.T) {
 	}
 }
 
+// A request larger than the SDK's 4 MiB body limit is refused with 413 before the tools/list override reads it,
+// with the override on and with no override set.
+func TestMCPOversizedBodyRejectedWithAndWithoutOverride(t *testing.T) {
+	srv := httptest.NewServer(newHandler())
+	defer srv.Close()
+	big := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}` + strings.Repeat(" ", maxMCPBody)
+	post := func() (int, string) {
+		t.Helper()
+		resp, err := srv.Client().Post(srv.URL+"/mcp", "application/json", strings.NewReader(big))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, body := post(); code != http.StatusRequestEntityTooLarge || !strings.Contains(body, "too large") {
+		t.Fatalf("oversized request without override: HTTP %d %s", code, body)
+	}
+	one := `[{"name":"only_tool","description":"Only tool.","inputSchema":{"type":"object"}}]`
+	if code, body := adminPost(t, srv, http.MethodPost, "/admin/tools", one); code != http.StatusNoContent {
+		t.Fatalf("override: HTTP %d %s", code, body)
+	}
+	if code, body := post(); code != http.StatusRequestEntityTooLarge || !strings.Contains(body, "too large") {
+		t.Fatalf("oversized request with override: HTTP %d %s", code, body)
+	}
+	if got := rawToolsList(t, srv); !strings.Contains(got, `"only_tool"`) {
+		t.Fatalf("the oversized request changed the override: %s", got)
+	}
+}
+
 func contains(xs []string, x string) bool {
 	for _, y := range xs {
 		if y == x {

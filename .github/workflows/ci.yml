@@ -106,6 +106,7 @@ jobs:
           test/lib-attack_test.sh
           python3 test/attack/results_test.py
           python3 test/attack/registry_test.py
+          python3 test/attack/registry_validator_test.py
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests
         run: |
           python3 test/ap9_report_test.py

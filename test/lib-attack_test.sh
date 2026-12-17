@@ -5,7 +5,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fails=0
-dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+dir=$(mktemp -d) || exit 1; trap 'rm -rf "$dir"' EXIT
 export NS=ambit-system KUBECONFIG=$dir/none BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1
 unset AMBIT_ATTACK_DIR AMBIT_ATTACK_JOB
 

@@ -9,8 +9,11 @@ import sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(os.path.dirname(here))
-cases = json.load(open(os.path.join(here, "cases.json"), encoding="utf-8"))
-lists = json.load(open(os.path.join(here, "lists.json"), encoding="utf-8"))
+cases_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "cases.json")
+lists_path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(here, "lists.json")
+root = sys.argv[3] if len(sys.argv) > 3 else root
+cases = json.load(open(cases_path, encoding="utf-8"))
+lists = json.load(open(lists_path, encoding="utf-8"))
 errs = []
 GHSA_RE = re.compile(r"^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$")
 CHECK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -80,6 +83,8 @@ def check_where(cid, w):
             err(f"case {cid} names a Go test file that does not exist: {f!r}")
         if not TEST_RE.match(test):
             err(f"case {cid} has a malformed Go test name {test!r} in {w!r}")
+        elif os.path.isfile(os.path.join(root, f)) and not re.search(r"(?m)^func " + re.escape(test) + r"\(", open(os.path.join(root, f), encoding="utf-8").read()):
+            err(f"case {cid} names Go test {test} which is not declared in {f}")
 
 
 cs = cases.get("cases")

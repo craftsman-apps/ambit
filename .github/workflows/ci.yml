@@ -97,6 +97,8 @@ jobs:
         run: test/lib-kindnode_test.sh
       - name: test/upgrade.sh refuses the steps that cannot run inside it, before any cluster call
         run: test/upgrade-steps_test.sh
+      - name: The step scripts wait for ToolHive's restart of the MCP proxies, with a bound, and count the failed requests of an upgrade
+        run: test/lib-toolhive_test.sh
       - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
         run: test/lib-key_test.sh
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests
@@ -221,7 +223,9 @@ jobs:
         run: |
           set -o pipefail
           curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS capture_counters_test'
-          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse TestCaptureStoreOnClickHouse TestCaptureEraseOnClickHouse TestCaptureErasureFollowUpsOnClickHouse TestCaptureDeleteRowsOverTheDropLimitOnClickHouse"
+          curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS steps_test'
+          curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS tool_health'
+          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse TestCaptureStoreOnClickHouse TestCaptureEraseOnClickHouse TestCaptureEraseStepsDeletesBySubject TestCaptureErasureFollowUpsOnClickHouse TestCaptureDeleteRowsOverTheDropLimitOnClickHouse TestStepsTableOfThe081DDLGetsSubject TestStepsTableOfAnOlderConsoleGetsTheNewColumns TestStepsSubjectFillPersonRowsOnly TestStepsSubjectFillCoversWholeTable TestStepsSubjectFillFillsRowsWrittenLater TestStepsSubjectFillRunsTwiceAtOnce TestStepsSubjectFillWithLateViewRecord TestStepsSubjectFillTombstones TestStepsSubjectFillTombstoneDeleteRunsAfterUpdateFailure TestStepsTombstonesNeedStateTable TestStepsFindErasedSubjectsWithoutSessionsTable TestStepsTombstonesSaltChanged TestStepsSubjectFillPersonFromActorWithoutRaw TestStepsSubjectFillNoSensitiveInQueryLog TestStepsBackfillCopyErasedDuringResume TestStepsEraseLegacySubjectOnlyAgentRow TestStepsEraseSubjectMatchOnlyWithoutEmail TestStepsEraseRowWithoutIssuerMatched TestStepsErasePersonActorIssuer TestStepsEraseLegacyRawKeyIssuer TestStepsEraseAmbiguousRawKey TestStepsEraseAmbiguousKeyTwoPeople TestStepsEraseUnicodeEmail TestStepsEraseSubjectOnlyPersonActor TestStepsEraseEmptyIssuerMatchesAnyIssuer TestStepsEraseManySubjectsInBatches TestCardsCountPeopleByOneRule"
           go test -count=1 -v -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/console | tee /tmp/clickhouse-tests.log
           for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
       - name: Result compression saves tokens (offline tokenizer)

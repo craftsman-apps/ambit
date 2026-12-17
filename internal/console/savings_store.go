@@ -182,8 +182,7 @@ func (a *Audit) runSummaries(ctx context.Context, db execer, days, callDays int,
 		if err == nil {
 			slog.Info("usage and savings summaries ready", "retentionDays", days, "callsRetentionDays", callDays)
 			if a.DB != nil {
-				go a.runStepsBackfill(ctx, callDays, time.Minute) // the one-time copy of the last 30 days into ambit_steps_v1
-				go a.EnforceRetention(ctx, days, callDays)        // removes the rows older than the retention, in the background (retention_store.go)
+				go a.EnforceRetention(ctx, days, callDays) // removes the rows older than the retention, in the background (retention_store.go)
 			}
 			return
 		}

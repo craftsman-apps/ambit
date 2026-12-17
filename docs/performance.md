@@ -192,7 +192,46 @@ The CSV of a list takes 1 query for the sessions and 50 or more for the sums (20
 
 How the sessions are cut (`sessionsSQL` in `steps_api.go`): the first version used window functions and held 560 MiB for 7 days; the chart's ClickHouse stopped it. The second counted the cuts of each actor in an array that every step carries: 80 MiB for 7 days, but 620 MiB for 30 days of `cron-agent` (the array is copied to each step; memory grows with the steps times the cuts). The lists by actor now find the cut of a step with an ASOF join against one row for each cut (120 MiB for the same 30 days, 1.7 s). That join was slower for the lists by `server`, `tool` and `provider` (33,000 partitions with a few cuts each: 19 s and 1.3 GiB against 5 s and 385 MiB), so they kept the array until 0.8.0, when they changed to the two queries above (the cuts of a partition are found in an array of its times, which is not copied to the steps); they are at most 7 days. If you change the list query, run the test again.
 
-**The one-time copy** (`BackfillSteps`, the first start after the upgrade) took 16 s for the 7,722,000 records of the seed, 2 s for 1,000,000 calls, so about 1 minute for the 30 days at 1,000,000 calls a day (`TestStepsBackfillCost`; the limit of the test is 30 minutes). It runs in the background, two threads, one day at a time. The 30 days stay.
+**The one-time copy** (`BackfillSteps`, the first start after the upgrade) took 16 s for the 7,722,000 records of the seed, 2 s for 1,000,000 calls, so about 1 minute for the 30 days at 1,000,000 calls a day (`TestStepsBackfillCost`; the limit of the test is 30 minutes). It runs in the background, two threads, one day at a time, after a 2-minute wait. The 30 days stay. Measured again for 0.9.0 on the Mac mini M1 with `subject` and `issuer` selected: 24 s for the same seed (3 s for 1,000,000 rows, 1 minute 34 seconds for 30 days of 1,000,000 calls a day).
+
+**The token subject and issuer columns and the person-row fill (0.9.0, issue 945).** The `subject` and `issuer` columns are new in 0.9.0 (`String`, `LogAttributes['jwt.sub']` and `LogAttributes['ambit.token_issuer']`). They are filled by the view for new calls; the Sessions list queries do not select them. At each start on the leader, the person-row fill runs one deterministic `ALTER TABLE ambit_steps_v1 UPDATE subject = actor WHERE subject = '' AND email = '' AND actor_kind = 'person'` over the whole table (the table TTL bounds it), with no `otel_logs` lookup, no watermark and no temporary table (see [Audit](audit.md#where-sessions-are-stored)). `TestSessionsQueryCost` was run before (main `c1feade0`, table without `subject`) and after (this change's schema with `subject` and `issuer` on the same seed; the columns were filled for 7,000,000 of the 7,724,880 steps in that earlier run, and the list queries do not select them): 7 days of 1,000,000 calls a day, the 2,000-step session, the 6-day session and the 720,000 steps of `cron-agent`, in the same local Docker container of ClickHouse 26.3.77.6 on the Mac mini M1, `limit=200`, median of 3 runs (the first cold). This machine is slower than the reference above: in both runs some 7-day lists take 6 to 12 s, over the 8 s limit, and the test exits 1 for those limits in both runs; compare the two columns of this table. No list was more than 10 % slower (the largest list change was +5.2 %); the replays stayed between 83 and 98 ms (limit 300 ms). On a synthetic table of 7,724,880 person rows with no email (every row needing the fill; the seed has none), `TestStepsSubjectFillCost` cleared `subject` and `issuer` on every row and timed the fill: 2 seconds on this machine (3 seconds for the whole test), about 0.3 seconds for 1,000,000 rows and about 7 seconds for 30 days of 1,000,000 calls a day in that worst case. The fill starts at once (no 2-minute wait).
+
+**Erasure of one person (0.9.0, issue 945).** On the seed of [Sessions list and replay](#sessions-list-and-replay) (7,724,880 rows; 7 days of 1,000,000 calls plus the 720,000 steps of `cron-agent`) with one no-credentials refusal row on the first and on the last day (2 legacy Sessions rows with no email, no subject and `actor_kind = 'agent'`, so the legacy path runs over their 7-day time range), `TestStepsEraseCost` takes the person with the most calls, `cron@example.com` (720,000 rows), and runs `FindErasedIdentity` then `EraseSteps`: the lookup took 271 ms and the deterministic `DELETE` of that person's 720,000 rows 6.05 s, 6.32 s in total on the Mac mini M1. That is about 0.8 s for 1,000,000 calls, or about 4 minutes 59 seconds for 365 days of 1,000,000 calls a day, under the 10-minute timeout of an erasure. The lookup compares the email exactly for ASCII addresses (the gateway logs `trim().lowerAscii()`), so ClickHouse uses the bloom filter of the attribute values; a non-ASCII address compares with `lowerUTF8` on both sides. The legacy key scan takes candidates only from the person's raw calls with no email and runs only when the Sessions table has legacy rows (`email = ''`, `subject = ''`, `actor_kind = 'agent'`), limited to their time range. The erasure deletes and the fill's tombstone deletes run in bounded batches of at most 100 values per statement, match in Go (no salt in SQL), and use no temporary tables.
+
+| Case | Before | After | Change |
+|---|---|---|---|
+| list 24h by agent-run | 1.207 s | 1.104 s | -8.5 % |
+| list 24h by person | 0.715 s | 0.693 s | -3.1 % |
+| list 24h by agent | 1.409 s | 1.049 s | -25.6 % |
+| list 24h by key | 1.064 s | 0.963 s | -9.5 % |
+| list 24h by client-session | 1.165 s | 1.053 s | -9.6 % |
+| list 24h by provider | 1.267 s | 1.015 s | -19.9 % |
+| list 24h by server | 1.234 s | 1.010 s | -18.2 % |
+| list 24h by tool | 1.234 s | 1.181 s | -4.3 % |
+| list 7d by agent-run | 9.593 s | 9.527 s | -0.7 % |
+| list 7d by person | 7.298 s | 6.409 s | -12.2 % |
+| list 7d by agent | 11.749 s | 10.423 s | -11.3 % |
+| list 7d by key | 11.018 s | 9.766 s | -11.4 % |
+| list 7d by client-session | 10.089 s | 9.615 s | -4.7 % |
+| list 7d by provider | 7.392 s | 7.780 s | +5.2 % |
+| list 7d by server | 8.404 s | 7.300 s | -13.1 % |
+| list 7d by tool | 7.619 s | 7.620 s | +0.0 % |
+| list 30d by agent-run | 11.413 s | 11.761 s | +3.0 % |
+| list 30d by person | 8.064 s | 7.540 s | -6.5 % |
+| list 30d by agent | 13.550 s | 12.185 s | -10.1 % |
+| list 30d by key | 13.209 s | 10.818 s | -18.1 % |
+| list 30d by client-session | 11.575 s | 10.685 s | -7.7 % |
+| list 7d by provider, search | 2.204 s | 2.143 s | -2.8 % |
+| list 7d by provider, step filters | 2.048 s | 1.687 s | -17.6 % |
+| list 7d by provider, csv | 5.660 s | 5.469 s | -3.4 % |
+| list 7d by server, search | 2.074 s | 2.016 s | -2.8 % |
+| list 7d by server, step filters | 1.535 s | 1.515 s | -1.3 % |
+| list 7d by server, csv | 5.395 s | 5.294 s | -1.9 % |
+| list 7d by tool, search | 2.746 s | 2.692 s | -2.0 % |
+| list 7d by tool, step filters | 2.223 s | 2.215 s | -0.4 % |
+| list 7d by tool, csv | 6.654 s | 6.771 s | +1.8 % |
+| replay of 2,000 steps | 0.116 s | 0.083 s | -28.4 % |
+| replay of a session 6 days old | 0.086 s | 0.098 s | +14.0 % |
 
 **The Most refused card** (package P4, `TestMostRefusedQueryCost`) cuts all the sessions of its period like the list by `agent-run`, and the Sessions page asks for it on every load. Measured on the same seed (7,722,880 steps: 1,000,000 calls a day for 7 days and the cron agent for 30 days), in a ClickHouse container of 1,536 MiB (measured at 1,536 MiB, the limit before 0.9.0), on a laptop with 4 CPUs, median of 3 runs of the whole request (two queries: the refusals of each row, and their sessions):
 
@@ -236,7 +275,7 @@ So the stop is real and rare (1 stopped request in 3 runs), and the cause is wha
 
 The total time for the three exports is about the same (the last one ends a few seconds later), and the other person's list is twice as fast. No request failed in either case, and no request was seen to wait for a connection (this was not measured directly). So the console does not need more connections; it runs **one such export at a time** (`wideExports` in `steps_api.go`): a second export waits for the first, and stops waiting when its request ends. A list that needs only one detail query (every page of the JSON list, and a CSV of fewer than 200 sessions) does not wait. The highest memory was not lower with one export at a time in this measurement (the other person's lists ran more often in the same time); it was under 700 MiB in both cases.
 
-Repeat it (a few GB of disk, about 10 minutes for the seed): with a ClickHouse as above and `AMBIT_SAVINGS_BENCH=1`, run `go test ./internal/console -run TestSessionsQueryCost -v` (it seeds the database `steps_bench`) and then, on the seeded database, `AMBIT_STEPS_BENCH_SEEDED=1 go test ./internal/console -run TestStepsBackfillCost -v`; `test/stepsavings.sh` runs it in the cluster's ClickHouse pod with `SAVINGS_BENCH=1`. `AMBIT_STEPS_BENCH_PER_DAY` sets the calls a day. The test prints `MEMORY` (the memory of the server when it starts), `QUERYLOG` (the memory of each query, with the memory of the server before the request and its highest), `EXPORTS` (three exports at once, with 3 slots and with 1) and `STOPPED` (the requests that did not answer 200, and the queries that ClickHouse stopped at its memory limit); run it three times, with a restart of ClickHouse before each run, to count the stops.
+Repeat it (a few GB of disk, about 10 minutes for the seed): with a ClickHouse as above and `AMBIT_SAVINGS_BENCH=1`, run `go test ./internal/console -run TestSessionsQueryCost -v` (it seeds the database `steps_bench`) and then, on the seeded database, `AMBIT_STEPS_BENCH_SEEDED=1 go test ./internal/console -run TestStepsBackfillCost -v`; on the same seeded database `AMBIT_STEPS_BENCH_SEEDED=1 go test ./internal/console -run TestStepsSubjectFillCost -v` clears `subject` and `issuer` and measures the person-row fill over the whole table; `AMBIT_STEPS_BENCH_SEEDED=1 go test ./internal/console -run TestStepsEraseCost -v` measures `FindErasedIdentity` and `EraseSteps` on one person of the seed; `test/stepsavings.sh` runs the bench tests in the cluster's ClickHouse pod with `SAVINGS_BENCH=1`. `AMBIT_STEPS_BENCH_PER_DAY` sets the calls a day. The test prints `MEMORY` (the memory of the server when it starts), `QUERYLOG` (the memory of each query, with the memory of the server before the request and its highest), `EXPORTS` (three exports at once, with 3 slots and with 1) and `STOPPED` (the requests that did not answer 200, and the queries that ClickHouse stopped at its memory limit); run it three times, with a restart of ClickHouse before each run, to count the stops.
 
 ## Content download (capture)
 

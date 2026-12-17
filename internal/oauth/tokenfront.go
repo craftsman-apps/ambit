@@ -71,6 +71,9 @@ const frontMaxInFlight = 128
 // them must not let a caller of port 4444 pile up requests without end.
 const frontMaxProbes = 16
 
+// frontBodyTimeout is the time a token or revoke request has to send its body (32 KiB at most).
+const frontBodyTimeout = 5 * time.Second
+
 func (f *PublicFront) log() *slog.Logger {
 	if f.Log != nil {
 		return f.Log
@@ -87,6 +90,9 @@ func (f *PublicFront) Handler() http.Handler {
 			f.Client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		}
 		f.proxy = &httputil.ReverseProxy{
+			// Hydra is on the pod's loopback address: a Hydra that does not send its headers in 15 s (the time of the token client) is stuck,
+			// and the request must not keep its place.
+			Transport: &http.Transport{IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 15 * time.Second},
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(f.Hydra)
 				pr.Out.Header.Del("Baggage")
@@ -125,6 +131,21 @@ func (f *PublicFront) refuse(w http.ResponseWriter, r *http.Request, ev refusal.
 
 func (f *PublicFront) serve(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	tokenPath := strings.TrimRight(path, "/") // the token and revoke paths with any number of trailing slashes (and no other spelling) are what Hydra routes to its handlers
+	isToken := tokenPath == "/oauth2/token" || tokenPath == "/oauth2/revoke"
+	if isToken && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "use POST")
+		return
+	}
+	// The body of a token or revoke request is read before the request takes a place, and within a few seconds: a caller that sends it
+	// slowly holds a goroutine of its own, not one of the places that the other callers need. (The body is 32 KiB at most.)
+	var body []byte
+	var bodyErr error
+	if isToken {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(frontBodyTimeout))
+		body, bodyErr = io.ReadAll(http.MaxBytesReader(w, r.Body, tokenBodyMax))
+	}
 	places := f.inFlight
 	if path == "/health/ready" || path == "/health/alive" {
 		places = f.probes // the probes of the kubelet and the Gateway are answered whatever the other requests do
@@ -137,36 +158,31 @@ func (f *PublicFront) serve(w http.ResponseWriter, r *http.Request) {
 		f.refuse(w, r, refusal.Event{Area: refusal.OAuthLimit, Reason: "in-progress", Status: http.StatusServiceUnavailable}, "temporarily_unavailable", "the server is busy")
 		return
 	}
-	// the token and revoke paths with any number of trailing slashes (and no other spelling) are what Hydra routes to its handlers
-	switch strings.TrimRight(path, "/") {
-	case "/oauth2/token", "/oauth2/revoke":
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "use POST")
-			return
-		}
-		r.URL.Path, r.URL.RawPath = strings.TrimRight(path, "/"), ""
-		f.token(w, r)
-	default:
-		if !passed[path] || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
-			http.NotFound(w, r)
-			return
-		}
-		if path == "/oauth2/auth" {
-			if reason, msg := CheckAuthorize(r.URL.Query(), f.Resource); reason != "" {
-				f.refuse(w, r, refusal.Event{Area: refusal.OAuthAuthorize, Reason: reason, Status: http.StatusBadRequest}, "invalid_request", msg)
-				return
-			}
-		}
-		// These are GET and HEAD requests with no body. Hydra reads the form fields of a body too (a multipart body can carry parameters
-		// that the check above did not see), so a body is not passed on.
-		r.Body, r.ContentLength, r.TransferEncoding = http.NoBody, 0, nil
-		r.Header.Del("Content-Type")
-		f.proxy.ServeHTTP(w, r)
+	if isToken {
+		r.URL.Path, r.URL.RawPath = tokenPath, ""
+		f.token(w, r, body, bodyErr)
+		return
 	}
+	if !passed[path] || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		http.NotFound(w, r)
+		return
+	}
+	if path == "/oauth2/auth" {
+		if reason, msg := CheckAuthorize(r.URL.Query(), f.Resource); reason != "" {
+			f.refuse(w, r, refusal.Event{Area: refusal.OAuthAuthorize, Reason: reason, Status: http.StatusBadRequest}, "invalid_request", msg)
+			return
+		}
+	}
+	// These are GET and HEAD requests with no body. Hydra reads the form fields of a body too (a multipart body can carry parameters
+	// that the check above did not see), so a body is not passed on. The client address that ambit-auth sends to this front is for the
+	// record of a refusal only: Hydra does not get it.
+	r.Body, r.ContentLength, r.TransferEncoding = http.NoBody, 0, nil
+	r.Header.Del("Content-Type")
+	r.Header.Del(ClientAddrHeader)
+	f.proxy.ServeHTTP(w, r)
 }
 
-func (f *PublicFront) token(w http.ResponseWriter, r *http.Request) {
+func (f *PublicFront) token(w http.ResponseWriter, r *http.Request, body []byte, bodyErr error) {
 	var client string
 	refuse := func(status int, reason, msg string) {
 		f.refuse(w, r, refusal.Event{Area: refusal.OAuthToken, Reason: reason, Client: client, Status: status}, "invalid_request", msg)
@@ -175,8 +191,7 @@ func (f *PublicFront) token(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, "content_type", "the request must be application/x-www-form-urlencoded")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, tokenBodyMax))
-	if err != nil {
+	if err := bodyErr; err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			refuse(http.StatusRequestEntityTooLarge, "body_size", "the request is too large")

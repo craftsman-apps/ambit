@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -574,11 +575,12 @@ func TestPublicFrontWritesOneLogLinePerRefusal(t *testing.T) {
 func TestPublicFrontDropsTheBodyOfPassedRequests(t *testing.T) {
 	var got struct {
 		body, ctype, cl, te string
-		query               string
+		query, addr         string
 	}
 	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		got.body, got.ctype, got.cl, got.te, got.query = string(b), r.Header.Get("Content-Type"), r.Header.Get("Content-Length"), strings.Join(r.TransferEncoding, ","), r.URL.RawQuery
+		got.addr = r.Header.Get(ClientAddrHeader)
 		w.WriteHeader(200)
 	}))
 	defer hydra.Close()
@@ -588,8 +590,12 @@ func TestPublicFrontDropsTheBodyOfPassedRequests(t *testing.T) {
 		got.body, got.ctype = "x", "x"
 		r := httptest.NewRequest("GET", path, strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"id_token_hint\"\r\n\r\nx.y.z\r\n--b--\r\n"))
 		r.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+		r.Header.Set(ClientAddrHeader, "203.0.113.7")
 		w := httptest.NewRecorder()
 		front.ServeHTTP(w, r)
+		if got.addr != "" {
+			t.Errorf("%s: Hydra got the client address %q", path, got.addr)
+		}
 		if w.Code != 200 || got.body != "" || got.ctype != "" || (got.cl != "" && got.cl != "0") {
 			t.Errorf("%s: HTTP %d, Hydra got body %q, Content-Type %q, Content-Length %q", path, w.Code, got.body, got.ctype, got.cl)
 		}
@@ -663,5 +669,32 @@ func TestAuthorizeSendsTheClientAddressToHydrasFront(t *testing.T) {
 	e.hydra.authLoc = "https://auth.example.com/login?login_challenge=x"
 	if w := e.browser().do("GET", validAuthPath(""), nil, nil); w.Code >= 500 || e.hydra.authAddr != "203.0.113.7" {
 		t.Fatalf("HTTP %d, Hydra's front got the address %q", w.Code, e.hydra.authAddr)
+	}
+}
+
+// A caller that sends the body of a token request slowly does not take one of the places of the other callers: the body is read before
+// the request takes a place, and within frontBodyTimeout.
+func TestPublicFrontSlowBodiesDoNotTakeThePlaces(t *testing.T) {
+	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	defer hydra.Close()
+	u, _ := url.Parse(hydra.URL)
+	front := httptest.NewServer((&PublicFront{Hydra: u, Resource: resource, MaxInFlight: 1}).Handler())
+	defer front.Close()
+	for i := 0; i < 5; i++ { // more slow callers than places
+		c, err := net.Dial("tcp", front.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		fmt.Fprintf(c, "POST /oauth2/token HTTP/1.1\r\nHost: x\r\nContent-Type: %s\r\nContent-Length: 40\r\n\r\ngrant_type=", formType) // the rest of the body never comes
+	}
+	time.Sleep(100 * time.Millisecond)
+	res, err := http.Get(front.URL + "/.well-known/jwks.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Errorf("a request while 5 bodies are slow: HTTP %d, want 200", res.StatusCode)
 	}
 }

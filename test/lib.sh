@@ -275,37 +275,44 @@ mcp_ready() {
   kubectl -n "$1" wait agentgatewaybackend/ambit-mcp --for=condition=Accepted --timeout=60s >/dev/null || fail "MCP backend not accepted"
 }
 # toolhive_settled NS [SECS]: ToolHive's operator has finished restarting what it owns for the image MCP servers: every Server that has
-# an image has its proxy Deployment, which runs the operator's runner image (TOOLHIVE_RUNNER_IMAGE) and is rolled out, and every server
-# StatefulSet is rolled out. After a `helm upgrade` that moves ToolHive, the operator starts that restart about 20 s after Helm has
-# returned (measured on kind, issue #1045), so `helm --wait` and the rollout of Ambit's own Deployments are over before it begins; a
-# check that runs then meets the restart. Bounded: 1 (and a message on stderr) after SECS seconds, default 300. 0 at once when there is
-# no operator (mcp.enabled false). 1 at once when kubectl cannot be read or the operator does not name its runner image: never a silent pass.
+# an image has its proxy Deployment, which runs the operator's runner image (TOOLHIVE_RUNNER_IMAGE) and is rolled out, every server
+# StatefulSet is rolled out, and no pod of them is still terminating (an old proxy that is shutting down still takes requests that the
+# gateway sends to its old address: this is when the HTTP 500 of issue #1045 happens). After a `helm upgrade` that moves ToolHive, the
+# operator starts that restart about 20 s after Helm has returned (measured on kind), so `helm --wait` and the rollout of Ambit's own
+# Deployments are over before it begins; a check that runs then meets the restart. Bounded: 1 (and a message on stderr) after SECS
+# seconds, default 300. 0 at once when there is no operator (mcp.enabled false). 1 at once when kubectl cannot be read or the operator
+# does not name its runner image: never a silent pass. Sets TOOLHIVE_RESTART_FROM to the Unix time of the poll before the one that first saw
+# a proxy on the new image (the restart began after it), or leaves it empty when the first poll already saw one (it began earlier).
 toolhive_settled() {
-  local ns=$1 secs=${2:-300} end op want servers pending
-  end=$((SECONDS + secs))
+  local ns=$1 secs=${2:-300} end op want servers pending nnew first=1 prev last=
+  end=$((SECONDS + secs)); TOOLHIVE_RESTART_FROM=
   op=$(kubectl --request-timeout=20s -n "$ns" get deploy -l app.kubernetes.io/name=toolhive-operator -o jsonpath='{.items[*].metadata.name}') ||
     { echo "toolhive_settled: kubectl cannot list the ToolHive operator" >&2; return 1; }
   op=${op%% *}
   [[ -n "$op" ]] || return 0
   want=$(kubectl --request-timeout=20s -n "$ns" get deploy "$op" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="TOOLHIVE_RUNNER_IMAGE")].value}') || want=
   [[ -n "$want" ]] || { echo "toolhive_settled: the operator $op has no env TOOLHIVE_RUNNER_IMAGE" >&2; return 1; }
-  servers=$(kubectl --request-timeout=20s -n "$ns" get servers.ambitproject.dev -o jsonpath='{range .items[?(@.spec.image)]}{.metadata.name}{" "}{end}' 2>/dev/null) || servers=
   while :; do
-    pending=$( (kubectl --request-timeout=20s -n "$ns" get deploy,statefulset -o json 2>/dev/null || echo "") | python3 -c '
+    prev=$(date -u +%s)
+    # The Servers that have an image are read in every round: a failed read is "not settled", never an empty list.
+    servers=$(kubectl --request-timeout=20s -n "$ns" get servers.ambitproject.dev -o jsonpath='{range .items[?(@.spec.image)]}{.metadata.name}{" "}{end}' 2>/dev/null) || servers="servers-lookup-failed"
+    pending=$( (kubectl --request-timeout=20s -n "$ns" get deploy,statefulset,pods -o json 2>/dev/null || echo "") | python3 -c '
 import json, sys
 want, servers = sys.argv[1], sys.argv[2].split()
 try:
     items = json.load(sys.stdin)["items"]
 except Exception:
-    print("kubectl-failed"); sys.exit()
-out, proxies = [], set()
+    print("kubectl-failed|0"); sys.exit()
+out, proxies, owned, new = [], set(), set(), 0
 for o in items:
-    if not any(r.get("kind") == "MCPServer" for r in o["metadata"].get("ownerReferences", [])):
+    if o["kind"] == "Pod" or not any(r.get("kind") == "MCPServer" for r in o["metadata"].get("ownerReferences", [])):
         continue
     s, sp, name = o.get("status", {}), o["spec"], o["metadata"]["name"]
     n = sp.get("replicas", 1)
+    owned.add(name)
     if o["kind"] == "Deployment":
         proxies.add(name)
+        new += sp["template"]["spec"]["containers"][0]["image"] == want
     if s.get("observedGeneration") != o["metadata"].get("generation"):
         out.append(name)
     elif o["kind"] == "Deployment":
@@ -313,12 +320,31 @@ for o in items:
             out.append(name)
     elif s.get("currentRevision") != s.get("updateRevision") or s.get("readyReplicas", 0) != n:
         out.append(name)
+# a pod of a proxy (<deployment>-<hash>-<id>) or of a server (<statefulset>-<n>) that is still shutting down
+for o in items:
+    if o["kind"] == "Pod" and o["metadata"].get("deletionTimestamp") and any(o["metadata"]["name"].startswith(w + "-") for w in owned):
+        out.append(o["metadata"]["name"] + "(terminating)")
 out += [x + "(no proxy yet)" for x in servers if x not in proxies]
-print(" ".join(out))' "$want" "$servers") || pending="check-failed"
-    [[ -z "$pending" ]] && return 0
-    (( SECONDS < end )) || { echo "ToolHive is still restarting these after $secs s: $pending" >&2; return 1; }
+print(" ".join(out) + "|" + str(new))' "$want" "$servers") || pending="check-failed|0"
+    nnew=${pending##*|}; pending=${pending%|*}
+    if [[ -z "$TOOLHIVE_RESTART_FROM" && "$nnew" =~ ^[0-9]+$ ]] && (( nnew > 0 )) && (( first == 0 )); then TOOLHIVE_RESTART_FROM=$last; fi
+    [[ -z "$pending" && "$servers" != *servers-lookup-failed* ]] && return 0
+    (( SECONDS < end )) || { echo "ToolHive is still restarting these after $secs s: $pending$([[ "$servers" == *servers-lookup-failed* ]] && echo " (the Servers could not be read)")" >&2; return 1; }
+    first=0; last=$prev
     sleep 2
   done
+}
+# toolhive_candidate_values TGZ: a values file (on stdout) that gives the operator, the proxy runner and vmcp the images that the ToolHive chart
+# TGZ ships. The Ambit chart pins these three images itself (values.yaml, toolhive-operator.operator.*), so a candidate chart alone would
+# keep the old ones and the upgrade would move nothing but the chart. 1 (and a message on stderr) when one of them is not in the chart.
+toolhive_candidate_values() {
+  local k v out=$'toolhive-operator:\n  operator:\n'
+  for k in image toolhiveRunnerImage vmcpImage; do
+    v=$(tar -xzOf "$1" toolhive-operator/values.yaml 2>/dev/null | sed -n "s/^  $k: *\([^ #]*\).*/\1/p" | head -1)
+    [[ -n "$v" ]] || { echo "toolhive_candidate_values: no operator.$k in $1" >&2; return 1; }
+    out+="    $k: $v"$'\n'
+  done
+  printf %s "$out"
 }
 # upgrade_bad_counts FILE FROM TO: FILE has one line "<unix time> <HTTP status>" for every request that failed (test/upgrade.sh).
 # Prints "<failed from FROM to TO> <failed at any other time>".

@@ -139,7 +139,12 @@ PY
     else
       command helm template toolhive-operator-crds oci://ghcr.io/stacklok/toolhive/toolhive-operator-crds --version "$VER" > "$CAND/crds/toolhive.yaml"
     fi
-    CAND_CHART="$CAND/chart" ;;
+    CAND_CHART="$CAND/chart"
+    if [[ "$COMP" == toolhive ]]; then  # the Ambit chart pins the three ToolHive images: the candidate runs the images of its own chart
+      { cat "$CAND/replicas.yaml"; toolhive_candidate_values "$CAND/chart/charts/toolhive-operator-$VER.tgz"; } > "$CAND/toolhive-values.yaml" ||
+        fail "the candidate ToolHive chart $VER does not name its images"
+      CAND_VALUES="$CAND/toolhive-values.yaml"
+    fi ;;
   clickhouse|collector|ratelimit|valkey|dex)
     key=evidence.clickhouse.image
     [[ "$COMP" == collector ]] && key=evidence.collector.image
@@ -211,16 +216,19 @@ pins=$(kubectl -n "$NS" get "servers.$G" -o jsonpath='{range .items[*]}{.metadat
 note "state         recorded: user01's call at $t0, budget count $count, user09's open MCP session, tool pins ($pins)"
 
 # 3 · upgrade in place under steady MCP traffic
-# The body has a length that no other request of the steps has (the gateway logs it as ambit.request_bytes): the audit check below counts
-# the records of this traffic by it.
+# Every request carries its own session ID (the header that agents send; the gateway logs it as ambit.session.client, the first 16
+# characters of its SHA-256): the audit check below finds the record of each request that answered 200 by it. The body has a length
+# that no other request of the steps has (the gateway logs it as ambit.request_bytes): the failed requests are counted by it.
 traffic_body='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"upgrade-traffic-for-the-audit-check","version":"1"}}}'
-: > "$CAND/bad"  # "<unix time> <HTTP status>" of every failed request; 000: no answer at all
-( ok=0; bad=0; tok=$(token user09); tt=$SECONDS
+: > "$CAND/bad"; : > "$CAND/sent"  # bad: "<unix time> <HTTP status>" of every failed request, 000: no answer at all. sent: the ID hash of every request that answered 200
+( ok=0; bad=0; tok=$(token user09) || tok=; tt=$SECONDS
   while [[ ! -f "$CAND/stop" ]]; do
-    (( SECONDS - tt > 60 )) && { tok=$(token user09); tt=$SECONDS; }
-    c=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
+    # a token that cannot be renewed stays: the requests then fail with 401 and are counted, the traffic does not end
+    (( SECONDS - tt > 60 )) && { new=$(token user09) && tok=$new; tt=$SECONDS; }
+    sess=$(uuidgen | tr 'A-Z' 'a-z')
+    c=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' -H "x-claude-code-session-id: $sess" \
       -H 'Accept: application/json, text/event-stream' -d "$traffic_body" "$MCP") || c=000  # a refused connection or a timeout is a failed request, not the end of the traffic
-    if [[ "$c" == 200 ]]; then ok=$((ok + 1)); else bad=$((bad + 1)); echo "$(date -u +%s) $c" >> "$CAND/bad"; fi
+    if [[ "$c" == 200 ]]; then ok=$((ok + 1)); printf %s "$sess" | shasum -a 256 | cut -c1-16 >> "$CAND/sent"; else bad=$((bad + 1)); echo "$(date -u +%s) $c" >> "$CAND/bad"; fi
     sleep 0.3
   done
   echo "$ok $bad" > "$CAND/traffic" ) &
@@ -244,31 +252,39 @@ gateway_ready  # a new session lists the tools five times in a row, after the re
 sleep 5; touch "$CAND/stop"; wait "$traffic"; traffic=""
 read -r ok bad < "$CAND/traffic"
 # Only a ToolHive move restarts the proxies; for any other component every failed request counts.
-# The window runs from the return of Helm to the end of the restart (checked every 2 s, plus 3 s): a failure before it counts.
-if [[ "$COMP" == toolhive ]]; then read -r in_restart elsewhere < <(upgrade_bad_counts "$CAND/bad" "$up0" "$((up1 + 3))"); else in_restart=0; elsewhere=$bad; fi
+# The window runs from the poll before the one that first saw a proxy on the new image (TOOLHIVE_RESTART_FROM; from the return of Helm
+# when the restart had begun before the first poll) to the end of the restart, plus 3 s: a failure outside it counts.
+if [[ "$COMP" == toolhive ]]; then read -r in_restart elsewhere < <(upgrade_bad_counts "$CAND/bad" "${TOOLHIVE_RESTART_FROM:-$up0}" "$((up1 + 3))"); else in_restart=0; elsewhere=$bad; fi
 codes=$(cut -d' ' -f2 "$CAND/bad" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')
-if [[ "$bad" == 0 ]]; then note "upgrade       PASS  $ok requests during the upgrade, 0 failed; the proxies finished restarting $((up1 - up0)) s after the upgrade began"
+if [[ "$bad" == 0 ]]; then note "upgrade       PASS  $ok requests during the upgrade, 0 failed; Helm returned $((up0 - up_begin)) s after the start, the proxies finished restarting $((up1 - up0)) s later"
 elif (( elsewhere == 0 && in_restart <= RESTART_FAILURES_MAX )); then
-  note "upgrade       PASS  $ok requests during the upgrade, $in_restart failed while the proxies restarted ($codes; expected, docs/upgrading.md), 0 at other times; the restart ended $((up1 - up0)) s after the upgrade began"
+  note "upgrade       PASS  $ok requests during the upgrade, $in_restart failed while the proxies restarted ($codes; expected, docs/upgrading.md), 0 at other times; Helm returned $((up0 - up_begin)) s after the start, the proxies finished restarting $((up1 - up0)) s later"
 else failed=$((failed + 1)); note "upgrade       FAIL  $ok requests, $bad failed ($codes): $in_restart while the proxies restarted (at most $RESTART_FAILURES_MAX), $elsewhere at other times"; fi
 
-# 3a · every request of that traffic that reached a gateway has an audit record, also the failed ones: wait up to 2 minutes for them
-reached=$(( ok + $(awk '$2 != "000"' "$CAND/bad" | wc -l) )); recs=0
+# 3a · every request of that traffic that reached a gateway has an audit record, also the failed ones: wait up to 2 minutes for them.
+#      Each request that answered 200 is found by its own ID; a failed one (no ID is certain) by the length of the body and its status.
+failed_reached=$(awk '$2 != "000"' "$CAND/bad" | wc -l | tr -d ' '); got_ok=0; got_bad=0
+ids=$(sed "s/.*/'&'/" "$CAND/sent" | paste -sd, -); ids=${ids:-"''"}
 for _ in $(seq 1 60); do
-  recs=$(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['jwt.email'] = 'user09@example.com' AND LogAttributes['mcp.method.name'] = 'initialize' AND LogAttributes['ambit.request_bytes'] = '${#traffic_body}' AND Timestamp >= now() - INTERVAL $(( $(date -u +%s) - up_begin + 60 )) SECOND" 2>/dev/null || echo 0)
-  [[ "$recs" =~ ^[0-9]+$ ]] || recs=0
-  (( recs >= reached )) && break; sleep 2
+  since_s="Timestamp >= now() - INTERVAL $(( $(date -u +%s) - up_begin + 60 )) SECOND AND LogAttributes['jwt.email'] = 'user09@example.com'"
+  got_ok=$(ch "SELECT count(DISTINCT LogAttributes['ambit.session.client']) FROM otel.otel_logs WHERE $since_s AND LogAttributes['ambit.session.client'] IN ($ids)" 2>/dev/null || echo 0)
+  got_bad=$(ch "SELECT count() FROM otel.otel_logs WHERE $since_s AND LogAttributes['ambit.request_bytes'] = '${#traffic_body}' AND LogAttributes['http.response.status_code'] != '200'" 2>/dev/null || echo 0)
+  [[ "$got_ok" =~ ^[0-9]+$ ]] || got_ok=0; [[ "$got_bad" =~ ^[0-9]+$ ]] || got_bad=0
+  (( got_ok >= ok && got_bad >= failed_reached )) && break; sleep 2
 done
-if (( recs >= reached )); then note "audit         PASS  $recs records for the $reached requests of the traffic that reached a gateway"
-else failed=$((failed + 1)); note "audit         FAIL  $recs records for the $reached requests of the traffic that reached a gateway, after 2 minutes"; fi
+if (( got_ok >= ok && got_bad >= failed_reached )); then note "audit         PASS  $got_ok of $ok requests that answered 200 have their record (found by their own ID), $got_bad of $failed_reached failed ones"
+else failed=$((failed + 1)); note "audit         FAIL  after 2 minutes: $got_ok records for $ok requests that answered 200 (by their own ID), $got_bad for $failed_reached failed ones"; fi
 
 # 3b · the state from before the upgrade still works
 state=()
 SID=$sid; TOK=$(token user09)  # a fresh token for the same person; the session is what is checked
-# A ToolHive move restarts the proxies, which ends the open MCP sessions (docs/upgrading.md): there the session is reported, not
-# required. Before the script waited for the restart, this check ran before it began (about 30 s after the upgrade started).
-r=$(mcp_send '{"jsonrpc":"2.0","id":7,"method":"tools/list"}' | head -c 200)
-if [[ "$COMP" == toolhive ]]; then session_note="the open MCP session $([[ "$r" == *'"tools"'* ]] && echo "still answers" || echo "ended with the proxy restart (expected; the answer: ${r:0:60})")"
+# A ToolHive move restarts the proxies, which ends the open MCP sessions (docs/upgrading.md): there the session may answer or be
+# gone ("session not found"); any other answer fails. Before the script waited for the restart, this check ran before it began.
+r=$(mcp_send '{"jsonrpc":"2.0","id":7,"method":"tools/list"}'); r=${r:0:200}
+if [[ "$COMP" == toolhive ]]; then
+  if [[ "$r" == *'"tools"'* ]]; then session_note="the open MCP session still answers"
+  elif grep -qi 'session not found' <<<"$r"; then session_note="the open MCP session ended with the proxy restart (expected)"
+  else session_note="the open MCP session"; state+=("user09's open MCP session answered neither with tools nor with 'session not found': ${r:-no response}"); fi
 else
   session_note="session"
   [[ "$r" == *'"tools"'* ]] || state+=("user09's open MCP session no longer answers: ${r:-no response}")

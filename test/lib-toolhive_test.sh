@@ -40,6 +40,8 @@ deploy() {
 statefulset() {
   printf '{"kind":"StatefulSet","metadata":{"name":"%s","generation":1,"ownerReferences":[{"kind":"MCPServer"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"currentRevision":"%s","updateRevision":"%s","readyReplicas":%s}}' "$1" "$2" "$3" "$4"
 }
+# pod NAME [terminating] -> one Pod
+pod() { printf '{"kind":"Pod","metadata":{"name":"%s"%s,"ownerReferences":[{"kind":"ReplicaSet"}]},"spec":{},"status":{}}' "$1" "${2:+,\"deletionTimestamp\":\"2026-12-17T00:00:00Z\"}"; }
 list() { # list N ITEM... -> fixture N
   local n=$1; shift; local IFS=,; printf '{"items":[%s]}' "$*" > "$FAKE/list.$n"
 }
@@ -48,7 +50,7 @@ run() {
   rm -f "$FAKE/n"
   ( export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; source test/lib.sh; FINISHED=1
     sleep() { command sleep 0.2; }
-    toolhive_settled "$NS" "$1" ) >"$stub/out" 2>"$stub/err"
+    toolhive_settled "$NS" "$1"; r=$?; echo "$TOOLHIVE_RESTART_FROM" > "$stub/from"; exit $r ) >"$stub/out" 2>"$stub/err"
   rc=$?; err=$(cat "$stub/err")
 }
 # reset [RUNNER IMAGE [OPERATOR NAME [SERVERS WITH AN IMAGE]]]: an empty argument is empty
@@ -91,6 +93,23 @@ run 20; want_rc "proxy appears" 0
 # 6c · kubectl cannot be read: an error at once, never "no operator"
 reset; echo toolhive-operator > "$FAKE/fail"; list 1; run 5; want_rc "operator lookup fails" 1; want_err "operator lookup fails" "cannot list"
 
+# 6d · an old proxy pod that is still terminating (the Deployment already counts only the new pod) is not settled; an unrelated pod is ignored
+reset; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer)" "$(pod time-56b74dd9d4-abcde terminating)" "$(pod ambit-console-1 terminating)"; list 2 "$(deploy time "$NEW" 1 1 1 MCPServer)" "$(pod time-7b455dccc9-xyz12)"
+run 20; want_rc "terminating pod" 0
+[[ $(cat "$FAKE/n") == 2 ]] || { echo "FAIL terminating pod: kubectl was asked $(cat "$FAKE/n") times, want 2"; fails=$((fails + 1)); }
+reset; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer)" "$(pod time-56b74dd9d4-abcde terminating)"; run 1; want_rc "terminating pod stays" 1; want_err "terminating pod stays" "time-56b74dd9d4-abcde(terminating)"
+
+# 6e · the list of Servers cannot be read: not settled, with a message that says so (never an empty list)
+reset; echo servers.ambitproject.dev > "$FAKE/fail"; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer)"; run 1; want_rc "servers lookup fails" 1; want_err "servers lookup fails" "Servers could not be read"
+
+# 6f · TOOLHIVE_RESTART_FROM: set when a later poll first sees the new image; empty when the first poll already sees it
+reset; list 1 "$(deploy time "$OLD" 1 1 1 MCPServer)"; list 2 "$(deploy time "$OLD" 1 1 1 MCPServer)"; list 3 "$(deploy time "$NEW" 1 1 0 MCPServer)"; list 4 "$(deploy time "$NEW" 1 1 1 MCPServer)"
+t0=$(date -u +%s); run 30; want_rc "restart seen" 0
+from=$(cat "$stub/from")
+[[ "$from" =~ ^[0-9]+$ && "$from" -ge "$t0" && "$from" -le $(date -u +%s) ]] || { echo "FAIL restart seen: TOOLHIVE_RESTART_FROM is '$from', want a time from $t0 to now"; fails=$((fails + 1)); }
+reset; list 1 "$(deploy time "$NEW" 1 1 1 MCPServer)"; run 5; want_rc "restart over before the first poll" 0
+[[ -z "$(cat "$stub/from")" ]] || { echo "FAIL restart over before the first poll: TOOLHIVE_RESTART_FROM is '$(cat "$stub/from")', want empty"; fails=$((fails + 1)); }
+
 # 7 · the bound: a proxy that never gets the new image fails after SECS seconds and names it
 reset; list 1 "$(deploy time "$OLD" 1 1 1 MCPServer)" "$(deploy everything "$NEW" 1 1 1 MCPServer)"
 start=$SECONDS; run 2; want_rc "bound" 1; want_err "bound" "after 2 s: time"
@@ -105,5 +124,30 @@ got=$(export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; 
 [[ "$got" == "2 2" ]] || { echo "FAIL upgrade_bad_counts: '$got', want '2 2'"; fails=$((fails + 1)); }
 got=$(export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; source test/lib.sh; FINISHED=1; upgrade_bad_counts "$stub/missing" 100 110)
 [[ "$got" == "0 0" ]] || { echo "FAIL upgrade_bad_counts without a file: '$got', want '0 0'"; fails=$((fails + 1)); }
+
+# 10 · toolhive_candidate_values: the three images of the candidate chart (a chart tgz with a values.yaml, as helm packs it)
+chart=$stub/chart; mkdir -p "$chart/toolhive-operator"
+cat > "$chart/toolhive-operator/values.yaml" <<'EOF'
+# -- Container image for the operator.
+operator:
+  # -- Number of replicas
+  replicaCount: 1
+  image: ghcr.io/stacklok/toolhive/operator:v0.81.0
+  imagePullPolicy: IfNotPresent
+  # -- Container image for ToolHive proxy runners created by the operator.
+  toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.81.0 # the runner
+  vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.81.0
+registryAPI:
+  image: ghcr.io/stacklok/thv-registry-api:v1.5.4
+EOF
+tar -czf "$stub/th.tgz" -C "$chart" toolhive-operator
+got=$(export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; source test/lib.sh; FINISHED=1; toolhive_candidate_values "$stub/th.tgz")
+want=$'toolhive-operator:\n  operator:\n    image: ghcr.io/stacklok/toolhive/operator:v0.81.0\n    toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.81.0\n    vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.81.0'
+[[ "$got" == "$want" ]] || { echo "FAIL toolhive_candidate_values: got '$got'"; fails=$((fails + 1)); }
+sed -i.bak '/vmcpImage/d' "$chart/toolhive-operator/values.yaml"; tar -czf "$stub/th2.tgz" -C "$chart" toolhive-operator
+got=$(export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; source test/lib.sh; FINISHED=1; toolhive_candidate_values "$stub/th2.tgz" 2>&1 >/dev/null)
+[[ "$got" == *vmcpImage* ]] || { echo "FAIL toolhive_candidate_values without vmcpImage: '$got'"; fails=$((fails + 1)); }
+got=$(export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; source test/lib.sh; FINISHED=1; toolhive_candidate_values "$stub/th2.tgz" >/dev/null 2>&1; echo "$?")
+[[ "$got" == 1 ]] || { echo "FAIL toolhive_candidate_values without vmcpImage: exit $got, want 1"; fails=$((fails + 1)); }
 
 [[ $fails == 0 ]] && echo "PASS lib-toolhive_test" || exit 1

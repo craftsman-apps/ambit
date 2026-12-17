@@ -35,7 +35,34 @@ deploys nothing.
    heading if the tag is pushed later. Also check the experimental features that the homepage names
    (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.8.x").
    The site Releases section (one page per version) is generated from `CHANGELOG.md` (without "Unreleased") and appears at the next `v*` or `site-*` tag.
-3. Push the tag on that commit: `git tag v0.2.0 <commit>` then `git push origin v0.2.0`. The `release` workflow
+3. Run the release run, then push the tag on that commit. The release run measures the commit on a kind cluster on a
+   GitHub-hosted runner, together with the previous release on the same runner (package AP8, `.github/workflows/release-proof.yml`).
+   Start it before you ask for the tag, with the full 40-character commit ID (a short ID or a branch name is refused):
+
+   ```sh
+   gh workflow run release-proof.yml -f ref=<the full commit ID of the release commit>
+   gh run watch   # choose the run; it takes about 3.5 hours
+   ```
+
+   `previous` is the highest stable `v*` tag that is not on the release commit (`-f previous=v0.8.3` names another one; on a
+   `release-X.Y` branch it is the highest published tag of that line, and a tag on the candidate commit itself is refused).
+   Start the run on `main` or on the release branch of the tag's line (`v0.9.0` and `v0.9.0-rc.1` use `release-0.9`), while the
+   release commit is the newest commit there: the release workflow counts only a run started on that branch whose workflow file
+   is the one the release commit contains.
+   The run installs the previous release from its published charts and image, measures it with `test/bench.sh`, then on a new
+   cluster installs the previous release again, runs `ambit upgrade` to the commit (the upgrade a customer makes), and runs
+   `test/contracts.sh`, the Pod Security check, `test/bench.sh` with the same settings, the breaking-point and restart suites, and
+   (on a third cluster) the rollback to the previous release. In parallel it calls `ci.yml` on the commit for the attack tests
+   (skipped, with a notice, while their files are not in the commit). The run fails when any suite fails. Read the
+   job summary and download the artifact `ambit-proven-<commit>`: `summary.json` (pass or fail per suite; the medians of both
+   versions; the label "measured on a GitHub-hosted runner"), `runner.json` (runner label, image, CPU, memory, kind and
+   Kubernetes versions, start and end time), `bench/previous` and `bench/candidate` (`runs.tsv` and `summary.md`) and `suites/`
+   (`stress.json`, `restarts.json`, `rollback.json`, `pod-security.json`; with the attack tests also `attack-results.json`).
+   The artifact is kept 90 days. Do not push the tag when the run failed: fix the cause, and run it again on the new commit.
+   The `release` workflow stops before it builds anything when no successful run exists for the tagged commit (job `proof`
+   of `release.yml`), and takes the artifact into the release run for the release report (package AP10).
+
+   Push the tag on that commit: `git tag v0.2.0 <commit>` then `git push origin v0.2.0`. The `release` workflow
    publishes the image, the charts and the CLI; the `site` workflow deploys ambitproject.dev from the same commit.
    A prerelease tag (`v0.2.0-rc.1`) publishes to GitHub only and does not deploy the site.
    The `release` workflow calls the reusable workflow `.github/workflows/release-build.yml`, which makes
@@ -55,9 +82,10 @@ deploys nothing.
    those entries after approval, and the file stays empty on `main` otherwise. The JSON results,
    `releaseExceptions` and `scan-summary.json` are in the run's `scan-results` artifact for the release
    report. The release
-   run on a kind cluster (package AP8) also runs the Pod Security restricted check
-   (`.github/scripts/pod-security.sh`) and its `pod-security.json` goes into `scan-results` before the
-   summary is written; until then the summary records Pod Security as "not run".
+   run on a kind cluster (step 3 above) also runs the Pod Security restricted check
+   (`.github/scripts/pod-security.sh`) on the upgraded candidate. Its `pod-security.json` goes into `scan-results` before the
+   summary is written, and `scan-summary.py --release` fails the release when the file is missing or a pod and rule
+   in it have no reviewed exception.
 4. Approve the `cli-channels` job (Homebrew, npm, Scoop and winget) after the checksum check passes. Before it
    writes any channel, the job proves with `gh attestation verify` that `checksums.txt` was made by this repository's
    release workflow. Only the highest stable tag reaches the channels: a re-run of an older tag's workflow is not

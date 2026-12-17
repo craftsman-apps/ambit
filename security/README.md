@@ -158,8 +158,8 @@ workloads pass `restricted` (the agentgateway controller and gateway pod seccomp
 set by the chart). The check runs once after the default install in e2e part `a` of `ci.yml`, so
 it covers the pods of that e2e install (pods that ToolHive starts later in the step scripts, and
 the front-door and OAuth pods that are not in part `a` values, are not part of that run). The
-release run (package AP8) calls `.github/scripts/pod-security.sh --output
-scan-results/pod-security.json`. Pods that are not Ambit pods (for example the test identity
+release run on a kind cluster (`release-proof.yml`) calls `.github/scripts/pod-security.sh --output
+suites/pod-security.json`. Pods that are not Ambit pods (for example the test identity
 provider in the e2e namespace) are evaluated only for the API-warning cross-check, not reported
 as findings.
 
@@ -179,7 +179,7 @@ skipped step, missing report or summary error. `scan-results` artifact:
 | `grype/NN-name-linux-<arch>.json` | `.github/scripts/scan-targets.sh grype` (`grype -o json`) | One Grype JSON report per image and platform (second opinion; not VEX-filtered). |
 | `kubescape-default.json`, `kubescape-all.json` | `.github/scripts/kubescape-scan.sh` (`kubescape scan framework nsa,mitre ... --format json`) | Kubescape report for the default values and for `test/scan/values-all.yaml`; both NSA and MITRE frameworks must be present with non-empty controls. Each has `summaryDetails.frameworks[].score` and `complianceScore` per framework. |
 | `kubescape-expected-default.json`, `kubescape-expected-all.json` | `.github/scripts/kubescape-scan.sh` (`chart-images-parse.py resources`) | The rendered resources (Deployment, StatefulSet, DaemonSet, Job, CronJob, Pod, ServiceAccount, ConfigMap, NetworkPolicy, Namespace) each Kubescape report must cover. |
-| `pod-security.json` | `.github/scripts/pod-security.sh` (release run, package AP8) | Pod Security findings with `coverage`, `allowed` and `reason` after the exceptions were applied. |
+| `pod-security.json` | `.github/scripts/pod-security.sh` (release run, `release-proof.yml`) | Pod Security findings with `coverage`, `allowed` and `reason` after the exceptions were applied. |
 | `scan-summary.json` | `.github/scripts/scan-summary.py` | The short summary for the release report (package AP10). |
 
 The chart archive is packaged once and the same archive is passed to the image inventory and
@@ -238,7 +238,7 @@ tools                one object per tool:
     explained            array of {render, controlID, controlName, severity, resource, reason}
     status               "not run" when there is no Kubescape report
   podSecurity            always present
-    status               "not run" until the release run (package AP8) writes pod-security.json, then "ran"
+    status               "not run" without pod-security.json (an error in a release), then "ran"
     profile              restricted
     namespaces           checked namespaces (when ran)
     findings             (pod, rule) findings before exceptions (when ran)
@@ -246,10 +246,9 @@ tools                one object per tool:
     explained            array of {namespace, pod, rule, reason}
 ```
 
-The release run (package AP8) writes `scan-results/pod-security.json` and runs
-`.github/scripts/scan-summary.py --results-dir scan-results --vex security/ambit.openvex.json
---exceptions security/kubescape-exceptions.json --release-exceptions security/release-exceptions.json
---targets-file scan-results/targets.txt --out scan-results/scan-summary.json` again so
-the summary includes Pod Security, or package AP10 reads `pod-security.json` beside the summary.
-Until AP8 adds that producer the summary records `podSecurity.status: "not run"` and does not
-fail on its absence.
+The release run on a kind cluster (`.github/workflows/release-proof.yml`, started before the tag) runs
+`.github/scripts/pod-security.sh` on the upgraded candidate and keeps `suites/pod-security.json` in its artifact. The job `proof`
+of `release.yml` takes that artifact into the release run, and `scan.yml` (release mode) copies the file to
+`scan-results/pod-security.json` before `scan-summary.py` writes the summary. With `--release` the summary fails when the file is
+missing, when its coverage is incomplete or when a finding has no reviewed exception; on a pull request and on `main` the
+summary records `podSecurity.status: "not run"` and does not fail on its absence.

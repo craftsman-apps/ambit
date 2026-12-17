@@ -105,15 +105,44 @@ def suite_from_file(name, directory, rel):
 
 
 def attack_status(directory):
+    """The attack results (hack/attack-report.py, schema ambit.attack-results/v1): every case passed, every list item is tested
+    or out of scope, and the per-list counts say failed 0 and not run 0. A file without cases, items or a valid summary is
+    not a pass."""
     doc, problem = read_json(os.path.join(directory, "attack-results.json"))
     if doc is None:
         return {"status": "fail", "reason": problem}
+    if doc.get("schema") != "ambit.attack-results/v1":
+        return {"status": "fail", "reason": f"attack-results.json has schema {doc.get('schema')!r}, not 'ambit.attack-results/v1'"}
+    cases = doc.get("cases")
+    if not isinstance(cases, list) or not cases:
+        return {"status": "fail", "reason": "attack-results.json has no cases"}
+    bad = []
+    for case in cases:
+        if not isinstance(case, dict) or not isinstance(case.get("id"), str) or not case["id"] or case.get("result") not in ("pass", "fail", "not_run"):
+            return {"status": "fail", "reason": "attack-results.json has a malformed case"}
+        if case["result"] != "pass":
+            bad.append(f"{case['id']}: {case['result']}")
+    items = doc.get("items")
+    if not isinstance(items, list) or not items:
+        return {"status": "fail", "reason": "attack-results.json has no items"}
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"] or item.get("status") not in ("tested", "out_of_scope", "failed", "not_run"):
+            return {"status": "fail", "reason": "attack-results.json has a malformed item"}
+        if item["status"] in ("failed", "not_run"):
+            bad.append(f"{item['id']}: {item['status']}")
     summary = doc.get("summary")
     if not isinstance(summary, dict) or not summary:
         return {"status": "fail", "reason": "attack-results.json has no summary"}
-    bad = {k: v for k, v in summary.items() if isinstance(v, dict) and (v.get("failed") or v.get("not_run"))}
+    for name, counts in summary.items():
+        if not isinstance(counts, dict) or any(not isinstance(counts.get(k), int) or isinstance(counts.get(k), bool)
+                                               for k in ("tested", "out_of_scope", "failed", "not_run", "total")):
+            return {"status": "fail", "reason": f"attack-results.json summary.{name} lacks tested, out_of_scope, failed, not_run and total"}
+        if counts["total"] != counts["tested"] + counts["out_of_scope"] + counts["failed"] + counts["not_run"]:
+            return {"status": "fail", "reason": f"attack-results.json summary.{name}: the counts do not add up to total"}
+        if counts["failed"] or counts["not_run"]:
+            bad.append(f"{name} (failed {counts['failed']}, not run {counts['not_run']})")
     if bad:
-        return {"status": "fail", "reason": "failed or not run: " + ", ".join(sorted(bad))}
+        return {"status": "fail", "reason": "failed or not run: " + ", ".join(bad)}
     return {"status": "pass", "reason": ""}
 
 

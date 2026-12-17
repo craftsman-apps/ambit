@@ -207,8 +207,9 @@ def main():
     check(needs_of(rj.get("build", "")) == {"proof"}, "release.yml: build must need proof, and nothing else")
     proof = rj.get("proof", "")
     check(permissions_of(proof) == {"contents": "read", "actions": "read"}, "release.yml: proof must have only contents read and actions read")
-    check(".github/scripts/proof-find.sh \"$GITHUB_SHA\"" in proof, "release.yml: proof must look for the release-proof run of GITHUB_SHA")
-    check("name: release-proof" in proof and "gh run download" in proof, "release.yml: proof must take the artifact of the run into this run as release-proof")
+    check(".github/scripts/proof-find.sh \"$GITHUB_SHA\" \"$GITHUB_REF_NAME\"" in proof, "release.yml: proof must look for the release-proof run of GITHUB_SHA on main or the release branch of the tag's line")
+    check("name: release-proof" in proof and ".github/scripts/proof-artifact.sh \"$RUN\" \"ambit-proven-$GITHUB_SHA\" release-proof" in proof,
+          "release.yml: proof must take the newest artifact of the run into this run as release-proof")
     for forbidden in ("docker/build-push-action", "goreleaser", "attest-build-provenance", "cosign sign", "helm push",
                       "helm package", "gh release create", "imagetools create"):
         check(forbidden not in release, f"release.yml must not build, sign or attest: {forbidden}")

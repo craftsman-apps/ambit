@@ -25,18 +25,19 @@ jobs:
     permissions: { contents: read, actions: read }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { sparse-checkout: .github/scripts, persist-credentials: false }
+        with: { sparse-checkout: .github, persist-credentials: false }
       - name: A successful release-proof run exists for this commit
         id: find
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
-          run=$(.github/scripts/proof-find.sh "$GITHUB_SHA")
+          run=$(.github/scripts/proof-find.sh "$GITHUB_SHA" "$GITHUB_REF_NAME")
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "release-proof run $run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
       - name: Its artifact is for this commit, passed, and says where it was measured
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", RUN: "${{ steps.find.outputs.run }}" }
         run: |
-          gh run download "$RUN" --name "ambit-proven-$GITHUB_SHA" --dir release-proof
+          # On a re-run of the proof workflow the newest artifact of that name is the latest attempt (proof-artifact.sh).
+          .github/scripts/proof-artifact.sh "$RUN" "ambit-proven-$GITHUB_SHA" release-proof
           jq -e --arg sha "$GITHUB_SHA" '.pass == true and .commit == $sha and .label == "measured on a GitHub-hosted runner"' release-proof/summary.json \
             || { echo "::error::summary.json of release-proof run $RUN is not a pass for $GITHUB_SHA"; exit 1; }
           [ -s release-proof/runner.json ] && [ -s release-proof/suites/pod-security.json ] \

@@ -89,4 +89,45 @@ printf 'llm-direct 10 1 2.0 3.0 4.0 300 0\nllm-direct 10 2 4.0 5.0 6.0 300 0\nll
 if python3 -I .github/scripts/proof-summary.py "${common[@]}" --rates "10 50" --skipped attack=x >/dev/null 2>"$tmp/err"; then echo "FAIL: a missing rate must fail"; exit 1; fi
 grep -q "llm-direct@50 has 0 of 3 runs" "$tmp/err" || { echo "FAIL: missing rate reason"; cat "$tmp/err"; exit 1; }
 echo "ok   a version with fewer runs than RUNS, or without a rate, fails its bench suite"
+# attack-results.json (packages AP6 and AP7): a pass needs the schema, cases, items and per-list counts with no failure and no not-run
+mkdir -p "$tmp/attack"
+python3 -I - "$tmp/attack" <<'PY'
+import copy, json, os, sys
+base = {
+    "schema": "ambit.attack-results/v1",
+    "cases": [{"id": "AT-A", "result": "pass"}],
+    "items": [{"id": "ASI01", "status": "tested"}, {"id": "ASI06", "status": "out_of_scope"}],
+    "summary": {"owasp-agentic": {"tested": 1, "out_of_scope": 1, "failed": 0, "not_run": 0, "total": 2}},
+}
+def save(name, change):
+    d = copy.deepcopy(base); change(d); json.dump(d, open(os.path.join(sys.argv[1], name + ".json"), "w"))
+save("ok", lambda d: None)
+save("schema", lambda d: d.__setitem__("schema", "other"))
+save("no-cases", lambda d: d.__setitem__("cases", []))
+save("case-fail", lambda d: d["cases"].append({"id": "AT-B", "result": "fail"}))
+save("case-not-run", lambda d: d["cases"].append({"id": "AT-B", "result": "not_run"}))
+save("summary-failed", lambda d: d["summary"]["owasp-agentic"].update(failed=1, out_of_scope=0))
+save("summary-not-run", lambda d: d["summary"]["owasp-agentic"].update(not_run=1, tested=0))
+save("summary-key", lambda d: d["summary"]["owasp-agentic"].pop("total"))
+save("summary-sum", lambda d: d["summary"]["owasp-agentic"].update(total=9))
+save("items-empty", lambda d: d.__setitem__("items", []))
+save("item-failed", lambda d: d["items"].append({"id": "MCP01", "status": "failed"}))
+save("item-not-run", lambda d: d["items"].append({"id": "LLM01", "status": "not_run"}))
+save("item-malformed", lambda d: d["items"].append({"status": "tested"}))
+PY
+cp "$tmp/attack/ok.json" "$d/attack-results.json"
+python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success > /dev/null || { echo "FAIL: valid attack results must pass the summary"; exit 1; }
+python3 -I - "$d/summary.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["pass"] is True and s["suites"]["attack"] == {"status": "pass", "reason": ""}, s["suites"]["attack"]
+PY
+echo "ok   valid attack results (schema, cases, items and clean counts) pass the summary"
+for bad in schema no-cases case-fail case-not-run summary-failed summary-not-run summary-key summary-sum items-empty item-failed item-not-run item-malformed; do
+  cp "$tmp/attack/$bad.json" "$d/attack-results.json"
+  if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: attack results $bad must fail the summary"; exit 1; fi
+  grep -q "attack failed:" "$tmp/err" || { echo "FAIL: $bad: reason not shown"; cat "$tmp/err"; exit 1; }
+done
+echo "ok   attack results that are malformed, failed, not run or have inconsistent counts fail the summary"
+
 echo "PASS proof-runner_test"

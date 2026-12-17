@@ -44,7 +44,11 @@ deploys nothing.
    gh run watch   # choose the run; it takes about 3.5 hours
    ```
 
-   `previous` is the highest stable `v*` tag that is not on the release commit (`-f previous=v0.8.3` names another one).
+   `previous` is the highest stable `v*` tag that is not on the release commit (`-f previous=v0.8.3` names another one; on a
+   `release-X.Y` branch it is the highest published tag of that line, and a tag on the candidate commit itself is refused).
+   Start the run on `main` or on the release branch of the tag's line (`v0.9.0` and `v0.9.0-rc.1` use `release-0.9`), while the
+   release commit is the newest commit there: the release workflow counts only a run started on that branch whose workflow file
+   is the one the release commit contains.
    The run installs the previous release from its published charts and image, measures it with `test/bench.sh`, then on a new
    cluster installs the previous release again, runs `ambit upgrade` to the commit (the upgrade a customer makes), and runs
    `test/contracts.sh`, the Pod Security check, `test/bench.sh` with the same settings, the breaking-point and restart suites, and

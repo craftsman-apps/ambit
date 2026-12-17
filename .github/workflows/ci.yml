@@ -107,10 +107,12 @@ jobs:
           img=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           docker run --rm -v "$PWD:/repo" -w /repo "$img" -color .github/workflows/release-proof.yml .github/workflows/release.yml .github/workflows/scan.yml
           docker run --rm -v "$PWD:/repo" -w /repo "$img" -color -ignore 'shellcheck reported issue' .github/workflows/ci.yml
-      - name: The release run's runner record, summary, previous-release lookup and attack join pass their tests
+      - name: The release run's plan, runner record, summary, previous-release lookup, artifact download and attack join pass their tests
         run: |
+          .github/scripts/proof-plan_test.sh
           .github/scripts/proof-runner_test.sh
           .github/scripts/proof-find_test.sh
+          .github/scripts/proof-artifact_test.sh
           .github/scripts/proof-attack-join_test.sh
       - name: The failure report of the e2e logs, and the E2E-FAIL line of the step scripts, pass their tests
         run: .github/scripts/e2e-failures_test.sh
@@ -1006,10 +1008,11 @@ jobs:
       # GitHub has reported a matrix job as passed when one leg was cancelled before it got a runner. The gate therefore
       # also reads the legs themselves.
       - name: The jobs of this run, leg by leg
-        # Called by release-proof.yml, every job of this workflow has the caller's job as a prefix ("attack-tests / e2e (a)"): without it the
-        # names are those that merge-gate.sh looks for.
+        # Called as a reusable workflow (release-proof.yml, or a workflow that calls it), every job of this workflow has the callers'
+        # job IDs as prefixes ("attack-tests / e2e (a)", "proof / attack-tests / e2e (a)"): without them the names are those
+        # that merge-gate.sh looks for.
         env: { CALLED: "${{ inputs.ref != '' && 'true' || '' }}" }
-        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate --jq '.jobs[] | (.name | if env.CALLED == "true" then sub("^[^ ]+ / "; "") else . end) + "|\(.conclusion)"' > "$RUNNER_TEMP/jobs.txt"
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate --jq '.jobs[] | (.name | if env.CALLED == "true" then sub("^(.* / )?"; "") else . end) + "|\(.conclusion)"' > "$RUNNER_TEMP/jobs.txt"
       - name: Every job that must run ran and passed
         env: { JOBS_FILE: "${{ runner.temp }}/jobs.txt" }
         run: .github/scripts/merge-gate.sh

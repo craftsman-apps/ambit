@@ -97,6 +97,14 @@ grep -q 'R_CLI_UNIT_MACOS: ${{ needs.cli-unit-macos.result }}' ../workflows/ci.y
 # ci.yml: the scan runs as a reusable workflow on pull requests and merge groups, and the gate waits for it
 grep -q 'uses: ./.github/workflows/scan.yml' ../workflows/ci.yml && echo "ok   ci.yml: the scan job calls the reusable scan workflow" || { echo "FAIL ci.yml scan job"; fails=$((fails + 1)); }
 grep -q 'R_SCAN: ${{ needs.scan.result }}' ../workflows/ci.yml && awk '/^  merge-gate:/{f=1} f&&/^    needs: .*scan,/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: the gate needs scan and gets its result" || { echo "FAIL ci.yml gate does not use scan"; fails=$((fails + 1)); }
+# ci.yml: called as a reusable workflow, the caller prefix is stripped from job names at every level of nesting
+filter=$(grep -F -- '--jq' ../workflows/ci.yml | grep -F 'jobs.txt' | sed -E "s/.*--jq '([^']*)'.*/\1/")
+if [ -z "$filter" ]; then echo "FAIL: ci.yml gate jq filter not found"; fails=$((fails + 1)); fi
+recorded=$(printf '%s\n' '{"jobs":[{"name":"proof / attack-tests / e2e (a)","conclusion":"success"},{"name":"ci-call / cli-unit (ubuntu-latest)","conclusion":"success"},{"name":"merge-gate","conclusion":"success"}]}' | CALLED=true jq -r "$filter")
+want=$(printf '%s\n' 'e2e (a)|success' 'cli-unit (ubuntu-latest)|success' 'merge-gate|success')
+[ "$recorded" = "$want" ] && echo "ok   ci.yml: called by another workflow, job names lose every caller prefix (nested calls too)" || { echo "FAIL: prefixes: $recorded"; fails=$((fails + 1)); }
+recorded=$(printf '%s\n' '{"jobs":[{"name":"e2e (a)","conclusion":"success"}]}' | CALLED= jq -r "$filter")
+[ "$recorded" = 'e2e (a)|success' ] && echo "ok   ci.yml: not called, job names stay as they are" || { echo "FAIL: direct names: $recorded"; fails=$((fails + 1)); }
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

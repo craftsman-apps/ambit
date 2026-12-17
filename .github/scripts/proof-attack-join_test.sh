@@ -5,7 +5,8 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/hack" "$tmp/.github/scripts" "$tmp/rec/attack-e2e-a" "$tmp/rec/attack-release-contracts" "$tmp/rec/attack-cli-install"
+mkdir -p "$tmp/hack" "$tmp/test/attack" "$tmp/.github/scripts" "$tmp/rec/attack-e2e-a" "$tmp/rec/attack-release-contracts" "$tmp/rec/attack-cli-install"
+echo '{"cases":[]}' > "$tmp/test/attack/cases.json"
 cp "$root/.github/scripts/proof-attack-join.sh" "$tmp/.github/scripts/"
 cat > "$tmp/hack/attack-go.sh" <<'X'
 #!/usr/bin/env bash
@@ -32,12 +33,30 @@ echo "ok   the records of every job, of the contracts run and of the Go tests ar
 
 # records of the contracts run alone: the call of ci.yml uploaded nothing
 rm -rf "$tmp/rec/attack-e2e-a" "$tmp/rec/attack-cli-install"
-if (cd "$tmp" && .github/scripts/proof-attack-join.sh rec out >/dev/null 2>&1); then echo "FAIL: records of one artifact only must fail"; exit 1; fi
+if err=$(cd "$tmp" && .github/scripts/proof-attack-join.sh rec out 2>&1); then echo "FAIL: records of one artifact only must fail"; exit 1; fi
+[[ "$err" == *"the call of ci.yml wrote no attack-"* ]] || { echo "FAIL: message: $err"; exit 1; }
 echo "ok   records of the contracts run alone (nothing from the call of ci.yml) fail the join"
+# records of the call of ci.yml alone (the contracts artifact missing or empty): two job artifacts are not enough
+mkdir -p "$tmp/rec/attack-e2e-a" "$tmp/rec/attack-cli-install"
+echo '{"id":"AT-A","result":"pass"}' > "$tmp/rec/attack-e2e-a/e2e-a.jsonl"
+echo '{"id":"AT-I","result":"pass"}' > "$tmp/rec/attack-cli-install/cli-install.jsonl"
+rm -rf "$tmp/rec/attack-release-contracts"
+if err=$(cd "$tmp" && .github/scripts/proof-attack-join.sh rec out 2>&1); then echo "FAIL: missing contracts records must fail"; exit 1; fi
+[[ "$err" == *"the contracts run on the upgraded cluster wrote no attack-"* ]] || { echo "FAIL: message: $err"; exit 1; }
+mkdir -p "$tmp/rec/attack-release-contracts"
+if err=$(cd "$tmp" && .github/scripts/proof-attack-join.sh rec out 2>&1); then echo "FAIL: an empty contracts artifact must fail"; exit 1; fi
+echo "ok   missing or empty records of the contracts run fail the join, also when job artifacts exist"
 rm -rf "$tmp/rec" "$tmp/out"; mkdir -p "$tmp/rec"
 if (cd "$tmp" && .github/scripts/proof-attack-join.sh rec out >/dev/null 2>&1); then echo "FAIL: no record must fail"; exit 1; fi
 echo "ok   no record of any job fails the join"
 rm -f "$tmp/hack/attack-report.py"
+mkdir -p "$tmp/rec/attack-release-contracts" "$tmp/rec/attack-e2e-a"
+echo '{"id":"AT-C8","result":"pass"}' > "$tmp/rec/attack-release-contracts/contracts.jsonl"
+echo '{"id":"AT-A","result":"pass"}' > "$tmp/rec/attack-e2e-a/e2e-a.jsonl"
 if (cd "$tmp" && .github/scripts/proof-attack-join.sh rec out >/dev/null 2>&1); then echo "FAIL: a missing report script must fail"; exit 1; fi
 echo "ok   a missing hack/attack-report.py fails the join"
+rm -f "$tmp/test/attack/cases.json"
+printf 'pass\n' > "$tmp/hack/attack-report.py"
+if (cd "$tmp" && .github/scripts/proof-attack-join.sh rec out >/dev/null 2>&1); then echo "FAIL: a missing case registry must fail"; exit 1; fi
+echo "ok   a missing test/attack/cases.json fails the join"
 echo "PASS proof-attack-join_test"

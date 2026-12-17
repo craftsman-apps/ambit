@@ -41,6 +41,8 @@ type People struct {
 	// Client reads the AccessRules that name an address in users.
 	Client    client.Reader
 	Namespace string
+	// Password checks the local admin's password again (the step-up of the bootstrap admin, which has no sign-in at an identity provider); nil: it is off.
+	Password *PasswordStep
 }
 
 // HeldView is one held address as the admin sees it. Subjects are the only raw account IDs that leave the person record.
@@ -291,6 +293,9 @@ func (c *Catalog) registerPeople(mux *http.ServeMux, auth *Auth, read func(func(
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"held": held})
 	}))
+	mux.HandleFunc("POST /api/people/password", allow("only admins can decide on a held address", func(w http.ResponseWriter, r *http.Request, s Session) {
+		passwordStep(w, r, s, auth, p.Password)
+	}, RoleAdmin))
 	mux.HandleFunc("POST /api/people/{email}/resolve", allow("only admins can decide on a held address", func(w http.ResponseWriter, r *http.Request, s Session) {
 		w.Header().Set("Cache-Control", "no-store")
 		if _, ok := c.needFresh(w, s, auth); !ok { // the same step-up as capture

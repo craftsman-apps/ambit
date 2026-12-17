@@ -1086,3 +1086,36 @@ func TestCallbackOffboardedAddressDoesNotBind(t *testing.T) {
 		t.Fatal("an offboarded address reached the bind")
 	}
 }
+
+// U9: the local admin has no sign-in at an identity provider: it types its password again to decide (as for capture).
+func TestBootstrapAdminTypesThePasswordToDecide(t *testing.T) {
+	f := newPeopleFix(t)
+	f.people.Password = &PasswordStep{Check: func(_ context.Context, pw string) (bool, error) { return pw == "right-password", nil }}
+	f.hold()
+	s := Session{ID: randomString(), Sub: "boot", Email: BootstrapEmail, Role: RoleAdmin, Bootstrap: true, Exp: time.Now().Add(time.Hour).Unix()}
+	f.auth.Sessions.Add(s.ID, s.Email, s.Exp)
+	ck := &http.Cookie{Name: SessionCookie, Value: f.auth.codec.Encode(s)}
+	path := "/api/people/" + heldEmail + "/resolve"
+	body := map[string]any{"decision": "same-person"}
+	var e map[string]string
+	r := f.do("POST", path, ck, body)
+	_ = json.Unmarshal(r.Body.Bytes(), &e)
+	if r.Code != http.StatusForbidden || e["code"] != "password-step" {
+		t.Fatalf("before the password: %d %s", r.Code, r.Body)
+	}
+	if r := f.do("POST", "/api/people/password", ck, map[string]string{"password": "wrong"}); r.Code != http.StatusForbidden {
+		t.Fatalf("wrong password: %d", r.Code)
+	}
+	if r := f.do("POST", "/api/people/password", f.cookie("viewer@example.com", RoleViewer, true), map[string]string{"password": "right-password"}); r.Code != http.StatusForbidden {
+		t.Fatalf("non-admin: %d", r.Code)
+	}
+	if r := f.do("POST", "/api/people/password", f.cookie("admin@example.com", RoleAdmin, true), map[string]string{"password": "right-password"}); r.Code != http.StatusBadRequest {
+		t.Fatalf("an admin of an identity provider has no password to type: %d", r.Code)
+	}
+	if r := f.do("POST", "/api/people/password", ck, map[string]string{"password": "right-password"}); r.Code != http.StatusOK {
+		t.Fatalf("right password: %d %s", r.Code, r.Body)
+	}
+	if r := f.do("POST", path, ck, body); r.Code != http.StatusOK {
+		t.Fatalf("after the password: %d %s", r.Code, r.Body)
+	}
+}

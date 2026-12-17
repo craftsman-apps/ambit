@@ -582,6 +582,9 @@ func run(ctx context.Context) error {
 	if conns != nil {
 		scim = &console.SCIM{Client: objects, Namespace: ns, Token: keys.SCIMToken, Conns: conns, Sessions: auth.Sessions, Keys: keySvc}
 		people = &console.People{Keys: keySvc, SCIM: scim, Windows: captureWindows, Conns: conns, Client: objects, Namespace: ns}
+		if bootstrapAdmin {
+			people.Password = &console.PasswordStep{Check: console.BootstrapPasswordCheck(kube, ns)}
+		}
 		keySvc.SetAfterRepair(people.Resume)
 	}
 	catalogPresets, err := presets.All()

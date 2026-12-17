@@ -3,8 +3,8 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-17T00:00:00Z",
-  "version": 3,
+  "timestamp": "2026-12-17T05:45:19Z",
+  "version": 4,
   "statements": [
     {
       "vulnerability": {
@@ -483,8 +483,9 @@
           "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "Go standard library finding in the agentgateway controller; triage before the 0.9.0 release."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller decodes JSON only from the Kubernetes API, from key sets at addresses that Ambit's settings or the cluster operator set, and from configuration feedback of Ambit's gateways, whose xDS port the network policy ambit-agentgateway-controller opens only to Ambit's gateway, controller and console pods."
     },
     {
       "vulnerability": {
@@ -495,8 +496,9 @@
           "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "Go standard library finding in the agentgateway controller; triage before the 0.9.0 release."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller decodes JSON only from the Kubernetes API, from key sets at addresses that Ambit's settings or the cluster operator set, and from configuration feedback of Ambit's gateways, whose xDS port the network policy ambit-agentgateway-controller opens only to Ambit's gateway, controller and console pods."
     },
     {
       "vulnerability": {
@@ -1125,8 +1127,8 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "Go standard library finding in Dex; triage before the 0.9.0 release."
+      "status": "affected",
+      "action_statement": "Only Dex's user info and token introspection paths decode JSON from a request; Ambit's Gateway does not route them and the ambit-dex network policy admits only Ambit's own pods. Ambit moves to the first Dex release built with Go 1.27.5 or later (tracked in https://github.com/craftsman-apps/ambit/issues/1085)."
     },
     {
       "vulnerability": {
@@ -1137,8 +1139,8 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "Go standard library finding in Dex; triage before the 0.9.0 release."
+      "status": "affected",
+      "action_statement": "Only Dex's user info and token introspection paths decode JSON from a request; Ambit's Gateway does not route them and the ambit-dex network policy admits only Ambit's own pods. Ambit moves to the first Dex release built with Go 1.27.5 or later (tracked in https://github.com/craftsman-apps/ambit/issues/1085)."
     },
     {
       "vulnerability": {
@@ -3255,8 +3257,9 @@
           "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "Go standard library finding in the ToolHive registry API; triage before the 0.9.0 release."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
     },
     {
       "vulnerability": {
@@ -3267,8 +3270,9 @@
           "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "Go standard library finding in the ToolHive registry API; triage before the 0.9.0 release."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
     },
     {
       "vulnerability": {

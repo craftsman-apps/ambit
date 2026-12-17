@@ -568,6 +568,102 @@ func TestStepsBackfillCost(t *testing.T) {
 	}
 }
 
+// TestStepsSubjectFillCost measures the person-row subject fill (BackfillStepSubjects) on the database that
+// TestSessionsQueryCost seeded (AMBIT_STEPS_BENCH_SEEDED=1): it clears the subject column of every row (the shape of a table
+// from before 0.9.0) and times the fill over the whole table. It fills only person rows with no email (subject = actor),
+// and deletes tombstoned rows; there is no otel_logs lookup.
+func TestStepsSubjectFillCost(t *testing.T) {
+	if os.Getenv("AMBIT_SAVINGS_BENCH") != "1" || os.Getenv("AMBIT_STEPS_BENCH_SEEDED") != "1" {
+		t.Skip("AMBIT_SAVINGS_BENCH and AMBIT_STEPS_BENCH_SEEDED are not 1")
+	}
+	ctx := context.Background()
+	a := OpenAudit(ClickHouse{Addr: os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR"), User: os.Getenv("AMBIT_TEST_CLICKHOUSE_USER"), Password: os.Getenv("AMBIT_TEST_CLICKHOUSE_PASSWORD"), Database: "steps_bench"})
+	t.Cleanup(func() { a.DB.Close() })
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" UPDATE subject = '', issuer = '' WHERE 1 SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
+		t.Fatal(err)
+	}
+	var total uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := a.BackfillStepSubjects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(start)
+	var filled, withIssuer uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(subject != ''), countIf(issuer != '') FROM "+stepsTable).Scan(&filled, &withIssuer); err != nil {
+		t.Fatal(err)
+	}
+	perMillion := time.Duration(float64(took) / float64(max(total, 1)) * 1e6)
+	t.Logf("RESULT person subject fill: %d rows (%d with a subject, %d with an issuer) in %v: %v for 1 million rows; 30 days of 1 million calls: %v", total, filled, withIssuer, took.Round(time.Second), perMillion.Round(time.Second), (30 * perMillion).Round(time.Second))
+}
+
+// TestStepsEraseCost measures FindErasedIdentity and EraseSteps for one person on the database that
+// TestSessionsQueryCost seeded (AMBIT_STEPS_BENCH_SEEDED=1). It takes the person with the most calls in the seed.
+func TestStepsEraseCost(t *testing.T) {
+	if os.Getenv("AMBIT_SAVINGS_BENCH") != "1" || os.Getenv("AMBIT_STEPS_BENCH_SEEDED") != "1" {
+		t.Skip("AMBIT_SAVINGS_BENCH and AMBIT_STEPS_BENCH_SEEDED are not 1")
+	}
+	ctx := context.Background()
+	a := OpenAudit(ClickHouse{Addr: os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR"), User: os.Getenv("AMBIT_TEST_CLICKHOUSE_USER"), Password: os.Getenv("AMBIT_TEST_CLICKHOUSE_PASSWORD"), Database: "steps_bench"})
+	t.Cleanup(func() { a.DB.Close() })
+	// One no-credentials refusal row on the first and on the last day of the seed: these are legacy rows (no email, no
+	// subject, actor_kind agent) so the erasure takes the legacy path.
+	var refusalRows uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE tool = 'no-creds-refusal'").Scan(&refusalRows); err != nil {
+		t.Fatal(err)
+	}
+	if refusalRows == 0 {
+		now := time.Now().UTC()
+		attrs := with(gwMCP("crm", "no-creds-refusal", "tools/call", "", "403", nil), rec{"ambit.agent": "ghost-agent", "ambit.refusal": "no-rule"})
+		insertLog(t, a, now.Add(-7*24*time.Hour).Add(time.Hour), attrs)
+		insertLog(t, a, now.Add(-time.Hour), attrs)
+	}
+	var rows, total, legacy uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE email = '' AND subject = '' AND actor_kind = 'agent'").Scan(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy < 2 {
+		t.Fatalf("legacy rows: %d, want at least 2 (the refusal rows on the first and last day)", legacy)
+	}
+	var email string
+	if err := a.DB.QueryRowContext(ctx, "SELECT email FROM "+stepsTable+" WHERE email != '' GROUP BY email ORDER BY count() DESC LIMIT 1").Scan(&email); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE email = ?", email).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	store := ClickHouseCaptureStore{DB: a.DB}
+	start := time.Now()
+	id, err := store.FindErasedIdentity(ctx, email)
+	found := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	deleted, err := store.EraseSteps(ctx, email, id)
+	erased := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != rows {
+		t.Fatalf("EraseSteps deleted %d rows, want %d", deleted, rows)
+	}
+	totalTime := found + erased
+	perMillion := time.Duration(float64(totalTime) / float64(max(total, 1)) * 1e6)
+	t.Logf("RESULT erase: %d rows of %q out of %d (with %d legacy rows on the first and last day) in %v (lookup %v, delete %v): %v for 1 million calls; 365 days of 1 million calls: %v", deleted, email, total, legacy, totalTime.Round(time.Millisecond), found.Round(time.Millisecond), erased.Round(time.Millisecond), perMillion.Round(time.Millisecond), (365 * perMillion).Round(time.Second))
+}
+
 // TestMostRefusedQueryCost measures the Most refused card (package P4) on the database that TestSessionsQueryCost seeded
 // (AMBIT_STEPS_BENCH_SEEDED=1): its two queries for 7 and 30 days, three runs each (the first is cold), with the memory and the rows
 // read of each query from system.query_log. The card runs on every load of the Sessions page, next to the list. It cuts all the

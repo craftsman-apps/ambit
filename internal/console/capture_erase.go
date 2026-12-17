@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/craftsman-apps/ambit/internal/capture"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 )
@@ -54,8 +55,63 @@ type CaptureEraseStore interface {
 	// EraseLate deletes again the rows of erased people (hex subject hashes) that ClickHouse stored after their erasure, and says for each person
 	// that had such rows how many there were and how many are left. A person whose rows are being deleted by an unfinished DELETE is left to it.
 	EraseLate(ctx context.Context, hashes []string) ([]LateErasure, error)
-	// EraseSteps deletes the person's rows in the Sessions table (ambit_steps_v1) and returns how many there were.
-	EraseSteps(ctx context.Context, email string) (uint64, error)
+	// FindErasedIdentity returns the token (issuer, subject) pairs and the legacy raw-call keys (keys that map to exactly
+	// one raw call) found for the email in ambit_steps_v1 (when it exists) and in all retained otel_logs, even when the
+	// Sessions table does not exist yet.
+	FindErasedIdentity(ctx context.Context, email string) (ErasedIdentity, error)
+	// EraseSteps deletes the person's rows in the Sessions table (ambit_steps_v1) for the email, the pairs and the legacy
+	// keys found for the person, and returns how many there were.
+	EraseSteps(ctx context.Context, email string, identity ErasedIdentity) (uint64, error)
+	// AddSubjectTombstones stores the salt fingerprint and the salted hashes of the erased subjects (pairs, every subject,
+	// and subjects without a known issuer) before the delete, so the sweep and the creation copy delete rows of those
+	// subjects even when otel_logs no longer holds the email rows. It fails when the state table does not exist or when
+	// tombstones exist with another salt fingerprint.
+	AddSubjectTombstones(ctx context.Context, saltFingerprint string, pairHashes, subjectHashes, anyHashes []string) error
+}
+
+// ErasedSubject is a token subject found at an erasure, with its token issuer ("" when the record has none or it is unknown).
+type ErasedSubject struct {
+	Subject string
+	Issuer  string
+}
+
+// ErasedKey is the hashed identifying columns of one raw call (sipHash128 of stepsKeyCols) and its token issuer.
+type ErasedKey struct {
+	Key    string
+	Issuer string
+}
+
+// ErasedIdentity is what an erasure finds about the person before deleting any Sessions row: the token (issuer, subject)
+// pairs and the legacy raw-call keys that map to exactly one raw call.
+type ErasedIdentity struct {
+	Subjects   []ErasedSubject
+	LegacyKeys []ErasedKey
+}
+
+// isASCII says whether v has only bytes below 128.
+func isASCII(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if v[i] >= 128 {
+			return false
+		}
+	}
+	return true
+}
+
+// emailComparison is the SQL comparison of a string column or attribute expression with the email parameter. An ASCII
+// address (what the gateway logs, trim().lowerAscii()) compares exactly so ClickHouse can use its indexes (the bloom
+// filter on attribute values in otel_logs, the (actor, ts) sort key in Sessions); a non-ASCII address compares with
+// lowerUTF8 on both sides.
+func emailComparison(col, email string) string {
+	if isASCII(email) {
+		return col + " = {email:String}"
+	}
+	return "lowerUTF8(" + col + ") = lowerUTF8({email:String})"
+}
+
+// stepsNanoTimeSQL is a time.Time as a ClickHouse DateTime64(9, 'UTC') literal (9 digits always).
+func stepsNanoTimeSQL(t time.Time) string {
+	return "toDateTime64('" + t.UTC().Format("2006-01-02 15:04:05.000000000") + "', 9, 'UTC')"
 }
 
 // CaptureErase erases one person from capture (keys design A: one key pair per window, so a person's rows are told apart by the subject
@@ -147,11 +203,13 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 		}
 		return nil, ErrCaptureNeverOn
 	}
-	hash, err := e.Keys.SubjectHash(ctx, email)
-	noCapture := errors.Is(err, ErrCaptureNoSalt) // nothing was ever captured: only the Sessions rows and the statements are left to do
-	if err != nil && !noCapture {
+	// Every erasure makes sure capture has an install salt (even when no capture window was ever opened) and writes the
+	// erased mark, so nothing of the person is stored or copied back later.
+	salt, err := e.Keys.EnsureSalt(ctx)
+	if err != nil {
 		return nil, err
 	}
+	hash := capture.SubjectHash(salt, email)
 	now := time.Now
 	if e.Now != nil {
 		now = e.Now
@@ -165,62 +223,166 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	if err != nil {
 		return nil, err
 	}
-	if !noCapture {
-		if !e.begin(hash) {
-			return nil, ErrErasureRunning
-		}
-		defer e.end(hash)
+	if !e.begin(hash) {
+		return nil, ErrErasureRunning
 	}
+	defer e.end(hash)
 	var prev string // the note of an earlier erasure that did not finish: it stays when this one does not start
-	if !noCapture {
-		var err error
-		if prev, err = e.Keys.ReplaceErasing(ctx, hash, id); err != nil {
-			return nil, fmt.Errorf("note the erasure: %w", err)
-		}
+	if prev, err = e.Keys.ReplaceErasing(ctx, hash, id); err != nil {
+		return nil, fmt.Errorf("note the erasure: %w", err)
 	}
 	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofEraseStarted, Actor: admin, SubjectHash: hash, Reason: reason, EraseID: id}); err != nil {
-		if !noCapture {
-			if cerr := e.Keys.RestoreErasing(context.WithoutCancel(ctx), hash, id, prev); cerr != nil {
-				slog.Warn("capture: the note of an erasure that did not start could not be put back (the next start finishes it)", "err", cerr)
-			}
+		if cerr := e.Keys.RestoreErasing(context.WithoutCancel(ctx), hash, id, prev); cerr != nil {
+			slog.Warn("capture: the note of an erasure that did not start could not be put back (the next start finishes it)", "err", cerr)
 		}
 		return nil, err
 	}
 	// From here on the erasure goes on when the browser leaves: a half-finished erasure would leave the marker and the rows.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 	defer cancel()
-	var before, after uint64
-	if !noCapture {
-		if err := e.Keys.MarkErased(ctx, hash); err != nil {
-			return nil, fmt.Errorf("mark the person as erased: %w", err)
-		}
-		time.Sleep(e.Settle)
-		if before, after, err = e.Store.EraseSubject(ctx, hash); err != nil {
-			return nil, err
-		}
-		if after != 0 {
-			return nil, fmt.Errorf("%d rows of the person are still in the capture table after the deletion; ask again", after)
+	if err := e.Keys.MarkErased(ctx, hash); err != nil {
+		return nil, fmt.Errorf("mark the person as erased: %w", err)
+	}
+	time.Sleep(e.Settle)
+	before, after, err := e.Store.EraseSubject(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	if after != 0 {
+		return nil, fmt.Errorf("%d rows of the person are still in the capture table after the deletion; ask again", after)
+	}
+	// The pairs, legacy keys and tombstones are found and stored BEFORE the Sessions DELETE: a failed tombstone write must
+	// not lose the link between the email and the subject (the tombstones are what the sweep and the creation copy use later).
+	identity, err := e.Store.FindErasedIdentity(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	pairHashes, subjectHashes, anyHashes := subjectTombstoneHashes(salt, identity.Subjects)
+	if len(pairHashes)+len(subjectHashes)+len(anyHashes) > 0 {
+		if err := e.Store.AddSubjectTombstones(ctx, captureSaltFingerprint(salt), pairHashes, subjectHashes, anyHashes); err != nil {
+			return nil, fmt.Errorf("store the subject tombstones of the erasure: %w", err)
 		}
 	}
-	steps, err := e.Store.EraseSteps(ctx, email)
+	steps, err := e.Store.EraseSteps(ctx, email, identity)
 	if err != nil {
 		return nil, err
 	}
 	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: admin, SubjectHash: hash, Reason: reason, RowsBefore: before, RowsAfter: after, EraseID: id}); err != nil {
 		return nil, err
 	}
-	if !noCapture {
-		if err := e.Keys.ClearErasing(ctx, hash, id); err != nil { // the erasure is done: a key that stays is removed at the next start
-			slog.Warn("capture: the note of a finished erasure could not be removed", "err", err)
-		}
+	if err := e.Keys.ClearErasing(ctx, hash, id); err != nil { // the erasure is done: a key that stays is removed at the next start
+		slog.Warn("capture: the note of a finished erasure could not be removed", "err", err)
 	}
 	db := chIdentifier(e.Database)
-	return &EraseResult{CaptureRows: before, SessionRows: steps, Statements: []string{
-		"ALTER TABLE " + db + ".otel_logs DELETE WHERE LogAttributes['jwt.email'] = '" + email + "';",
-		"ALTER TABLE " + db + ".ambit_calls_daily_v3 DELETE WHERE email = '" + email + "';",
-	}, Note: "Run the statements as an admin of the ClickHouse: they remove the person from the audit records and the usage summary, which Ambit does not delete from by itself " +
-		"(docs/offboarding.md). A call that has no email, only the token's subject, is found by LogAttributes['jwt.sub'] and subject. Calls that were in a window stay in the " +
-		"customer's own ClickHouse backups until the backups expire. The Sessions backfill runs once, when the table is made, so it cannot bring erased rows back (unless the Sessions table is dropped and made again: then run the otel_logs statement first)."}, nil
+	statements := eraseStatements(db, email, identity.Subjects)
+	return &EraseResult{CaptureRows: before, SessionRows: steps, Statements: statements, Note: "Run the statements as an admin of the ClickHouse: they remove the person from the audit records and the usage summary, which Ambit does not delete from by itself " +
+		"(docs/offboarding.md). A call that has no email, only the token's subject, is found by LogAttributes['jwt.sub'] and subject; the statements include the token subjects and issuers found for the person. Calls that were in a window stay in the " +
+		"customer's own ClickHouse backups until the backups expire. The Sessions copy deletes erased rows after each copied day and each person-row fill pass deletes tombstoned subjects; the person-row fill never adds a row. A call made after the erasure is recorded again, so offboarding comes first."}, nil
+}
+
+// subjectTombstoneHashes splits the subjects found at an erasure into salted hashes: pairs with an issuer, every subject
+// (for rows whose issuer is empty: cannot tell), and subjects whose erased pair had an empty issuer (match any issuer).
+func subjectTombstoneHashes(salt []byte, subjects []ErasedSubject) (pairHashes, subjectHashes, anyHashes []string) {
+	pseen, sseen, aseen := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, s := range subjects {
+		if s.Subject == "" {
+			continue
+		}
+		h := subjectTombstoneHash(salt, s.Subject)
+		if !sseen[h] {
+			sseen[h] = true
+			subjectHashes = append(subjectHashes, h)
+		}
+		if s.Issuer == "" {
+			if !aseen[h] {
+				aseen[h] = true
+				anyHashes = append(anyHashes, h)
+			}
+		} else {
+			ph := subjectTombstonePairHash(salt, s.Subject, s.Issuer)
+			if !pseen[ph] {
+				pseen[ph] = true
+				pairHashes = append(pairHashes, ph)
+			}
+		}
+	}
+	sort.Strings(pairHashes)
+	sort.Strings(subjectHashes)
+	sort.Strings(anyHashes)
+	return
+}
+
+// sqlQuote is a string in a ClickHouse SQL statement (an erasure statement that an admin runs).
+func sqlQuote(v string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(v) + "'"
+}
+
+// eraseStatements are the two statements for the stores the console does not delete by itself. They are issuer-aware and
+// compare the email with lowerUTF8 on both sides; the subjects branch matches only rows with no email.
+func eraseStatements(db, email string, subjects []ErasedSubject) []string {
+	seenPair := map[ErasedSubject]bool{}
+	var pairs []ErasedSubject
+	seenSub := map[string]bool{}
+	var subs []string
+	for _, s := range subjects {
+		if s.Subject == "" {
+			continue
+		}
+		if !seenPair[s] {
+			seenPair[s] = true
+			pairs = append(pairs, s)
+		}
+		if s.Issuer == "" && !seenSub[s.Subject] {
+			seenSub[s.Subject] = true
+			subs = append(subs, s.Subject)
+		}
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].Subject != pairs[j].Subject {
+			return pairs[i].Subject < pairs[j].Subject
+		}
+		return pairs[i].Issuer < pairs[j].Issuer
+	})
+	sort.Strings(subs)
+	otel := "ALTER TABLE " + db + ".otel_logs DELETE WHERE lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8(" + sqlQuote(email) + ")"
+	if len(pairs) > 0 {
+		parts := make([]string, 0, len(pairs))
+		for _, p := range pairs {
+			if p.Issuer == "" {
+				parts = append(parts, "(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = "+sqlQuote(p.Subject)+")")
+			} else {
+				// A record with an empty issuer (before 0.6.0) means "cannot tell", so it matches by subject alone, like a row
+				// with an empty issuer in the Sessions table.
+				parts = append(parts, "(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = "+sqlQuote(p.Subject)+" AND (LogAttributes['ambit.token_issuer'] = '' OR LogAttributes['ambit.token_issuer'] = "+sqlQuote(p.Issuer)+"))")
+			}
+		}
+		otel += " OR (" + strings.Join(parts, " OR ") + ")"
+	}
+	calls := "ALTER TABLE " + db + ".ambit_calls_daily_v3 DELETE WHERE lowerUTF8(email) = lowerUTF8(" + sqlQuote(email) + ")"
+	// The Usage summary table has no issuer column: a subject row with no email is matched by subject.
+	if len(pairs) > 0 {
+		all := map[string]bool{}
+		var list []string
+		for _, p := range pairs {
+			if !all[p.Subject] {
+				all[p.Subject] = true
+				list = append(list, p.Subject)
+			}
+		}
+		for _, s := range subs {
+			if !all[s] {
+				all[s] = true
+				list = append(list, s)
+			}
+		}
+		sort.Strings(list)
+		q := make([]string, len(list))
+		for i, v := range list {
+			q[i] = sqlQuote(v)
+		}
+		calls += " OR (email = '' AND subject IN (" + strings.Join(q, ", ") + "))"
+	}
+	return []string{otel + ";", calls + ";"}
 }
 
 // chIdentifier is a database name for a statement: "otel" when none is set, and in backticks when it is not a plain name.
@@ -596,18 +758,559 @@ func (s ClickHouseCaptureStore) mutationRunning(ctx context.Context, table, need
 	return n > 0, err
 }
 
-func (s ClickHouseCaptureStore) EraseSteps(ctx context.Context, email string) (uint64, error) {
+func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFingerprint string, pairHashes, subjectHashes, anyHashes []string) error {
+	var exists uint64
+	if err := s.row(ctx, &exists, "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?", stepsState); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return fmt.Errorf("the Sessions state table %s does not exist: cannot store the subject tombstones of the erasure", stepsState)
+	}
+	if len(pairHashes)+len(subjectHashes)+len(anyHashes) == 0 {
+		return nil
+	}
+	qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}))
+	if saltFingerprint != "" {
+		rows, err := s.DB.QueryContext(ctx, "SELECT argMax(value, at) FROM "+stepsState+" WHERE key = ?", stateTombstoneSalt)
+		if err != nil {
+			return fmt.Errorf("read the capture salt fingerprint of the subject tombstones: %w", err)
+		}
+		var fp string
+		if rows.Next() {
+			if err := rows.Scan(&fp); err != nil {
+				rows.Close()
+				return err
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if fp != "" && fp != saltFingerprint {
+			return saltChangedError(fp, saltFingerprint)
+		}
+		if fp == "" {
+			if _, err := s.DB.ExecContext(qctx, "INSERT INTO "+stepsState+" (key, value, at) VALUES (?, ?, now64(3, 'UTC'))", stateTombstoneSalt, saltFingerprint); err != nil {
+				return fmt.Errorf("store the capture salt fingerprint: %w", err)
+			}
+		}
+	}
+	keys := make([]string, 0, len(pairHashes)+len(subjectHashes)+len(anyHashes))
+	for _, h := range pairHashes {
+		keys = append(keys, stateTombstonePair+h)
+	}
+	for _, h := range subjectHashes {
+		keys = append(keys, stateTombstoneSubject+h)
+	}
+	for _, h := range anyHashes {
+		keys = append(keys, stateTombstoneAny+h)
+	}
+	for _, batch := range boundedChunks(keys, 100) {
+		qc := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}),
+			clickhouse.WithParameters(clickhouse.Parameters{"keys": arrayLiteral(batch)}))
+		if _, err := s.DB.ExecContext(qc, "INSERT INTO "+stepsState+" (key, value, at) SELECT arrayJoin({keys:Array(String)}), '1', now64(3, 'UTC')"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// FindErasedIdentity finds the token (issuer, subject) pairs of the person in the Sessions table (when it exists and has
+// the columns) and in all retained otel_logs, even when the Sessions table does not exist yet. If the Sessions table has
+// rows with no email and an empty subject (legacy rows), the same otel_logs scan also reads the raw calls of the person
+// by email; the key scan for raw calls without an email is limited to the time range of those legacy rows, and skipped
+// when there are none. A key is returned only when it maps to exactly one raw call in the whole otel_logs (of any
+// person, with or without a subject). The comparisons of the email use an exact equality for ASCII addresses (the
+// gateway logs trim().lowerAscii()) so the bloom filter of the attribute values can be used; non-ASCII addresses use
+// lowerUTF8 on both sides. The SELECT lookups run with query logging off.
+func (s ClickHouseCaptureStore) FindErasedIdentity(ctx context.Context, email string) (ErasedIdentity, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	var out ErasedIdentity
+	qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}),
+		clickhouse.WithParameters(clickhouse.Parameters{"email": chString(email)}))
+	seen := map[ErasedSubject]bool{}
+	add := func(sub, issuer string) {
+		if sub == "" {
+			return
+		}
+		p := ErasedSubject{Subject: sub, Issuer: issuer}
+		if !seen[p] {
+			seen[p] = true
+			out.Subjects = append(out.Subjects, p)
+		}
+	}
+	var tables, hasSubject, hasIssuer uint64
+	if err := s.row(ctx, &tables, "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?", stepsTable); err != nil {
+		return out, err
+	}
+	legacyExists := false
+	var legacyLo, legacyHi time.Time
+	if tables > 0 {
+		if err := s.row(ctx, &hasSubject, "SELECT count() FROM system.columns WHERE database = currentDatabase() AND table = ? AND name = 'subject'", stepsTable); err != nil {
+			return out, err
+		}
+		if err := s.row(ctx, &hasIssuer, "SELECT count() FROM system.columns WHERE database = currentDatabase() AND table = ? AND name = 'issuer'", stepsTable); err != nil {
+			return out, err
+		}
+		if hasSubject > 0 {
+			issuerCol := "''"
+			if hasIssuer > 0 {
+				issuerCol = "issuer"
+			}
+			rows, err := s.DB.QueryContext(qctx, "SELECT DISTINCT subject, "+issuerCol+" FROM "+stepsTable+
+				" WHERE ("+emailComparison("email", email)+" OR "+emailComparison("actor", email)+") AND subject != ''")
+			if err != nil {
+				return out, fmt.Errorf("read the subjects of the person in Sessions: %w", err)
+			}
+			for rows.Next() {
+				var sub, issuer string
+				if err := rows.Scan(&sub, &issuer); err != nil {
+					rows.Close()
+					return out, err
+				}
+				add(sub, issuer)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return out, err
+			}
+		}
+		legacyWhere := "email = '' AND actor_kind = 'agent'"
+		if hasSubject > 0 {
+			legacyWhere += " AND subject = ''"
+		}
+		var count uint64
+		var lo, hi time.Time
+		rows, err := s.DB.QueryContext(ctx, "SELECT count(), min(ts), max(ts) FROM "+stepsTable+" WHERE "+legacyWhere)
+		if err != nil {
+			return out, fmt.Errorf("read the range of the legacy Sessions rows: %w", err)
+		}
+		if rows.Next() {
+			if err := rows.Scan(&count, &lo, &hi); err != nil {
+				rows.Close()
+				return out, err
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return out, err
+		}
+		if count > 0 {
+			legacyExists = true
+			legacyLo, legacyHi = lo.UTC(), hi.UTC()
+		}
+	}
+	type candidate struct {
+		ts time.Time
+	}
+	candidates := map[string]candidate{}
+	// The email scan reads the token subjects of the person; legacy keys come only from the person's raw calls with no
+	// email (a call with an email has that email in its Sessions row since 0.8.0, so it is not a legacy row).
+	rows, err := s.DB.QueryContext(qctx, "SELECT DISTINCT subject, issuer FROM ("+stepsSelect(" AND "+emailComparison("LogAttributes['jwt.email']", email))+") WHERE subject != ''")
+	if err != nil {
+		return out, fmt.Errorf("read the subjects of the person in the audit records: %w", err)
+	}
+	for rows.Next() {
+		var sub, iss string
+		if err := rows.Scan(&sub, &iss); err != nil {
+			rows.Close()
+			return out, err
+		}
+		add(sub, iss)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	if legacyExists {
+		wildSet, allSet, pairSet := map[string]bool{}, map[string]bool{}, map[ErasedSubject]bool{}
+		for _, p := range out.Subjects {
+			if p.Subject == "" {
+				continue
+			}
+			allSet[p.Subject] = true
+			if p.Issuer == "" {
+				wildSet[p.Subject] = true
+			} else {
+				pairSet[p] = true
+			}
+		}
+		var pairs []ErasedSubject
+		pairSubSet := map[string]bool{}
+		for p := range pairSet {
+			if !wildSet[p.Subject] {
+				pairs = append(pairs, p)
+				pairSubSet[p.Subject] = true
+			}
+		}
+		sort.Slice(pairs, func(i, j int) bool {
+			if pairs[i].Subject != pairs[j].Subject {
+				return pairs[i].Subject < pairs[j].Subject
+			}
+			return pairs[i].Issuer < pairs[j].Issuer
+		})
+		var wildSubs, pairSubs []string
+		for s := range wildSet {
+			wildSubs = append(wildSubs, s)
+		}
+		for s := range pairSubSet {
+			pairSubs = append(pairSubs, s)
+		}
+		sort.Strings(wildSubs)
+		sort.Strings(pairSubs)
+		timeWhere := " AND LogAttributes['jwt.email'] = '' AND Timestamp >= " + stepsNanoTimeSQL(legacyLo) + " AND Timestamp <= " + stepsNanoTimeSQL(legacyHi)
+		scan := func(cond string, params clickhouse.Parameters) error {
+			p := clickhouse.Parameters{}
+			for k, v := range params {
+				p[k] = v
+			}
+			qc := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}), clickhouse.WithParameters(p))
+			q := "SELECT lower(hex(sipHash128(" + stepsKeyCols + "))) AS k, issuer, ts FROM (" + stepsSelect(timeWhere+" AND ("+cond+")") + ")"
+			rows, err := s.DB.QueryContext(qc, q)
+			if err != nil {
+				return fmt.Errorf("read the raw calls of the person without an email: %w", err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var k, iss string
+				var ts time.Time
+				if err := rows.Scan(&k, &iss, &ts); err != nil {
+					return err
+				}
+				if _, ok := candidates[k]; !ok {
+					candidates[k] = candidate{ts: ts.UTC()}
+				}
+			}
+			return rows.Err()
+		}
+		for _, batch := range boundedChunks(wildSubs, 100) {
+			if err := scan("has({ws:Array(String)}, LogAttributes['jwt.sub'])", clickhouse.Parameters{"ws": arrayLiteral(batch)}); err != nil {
+				return out, err
+			}
+		}
+		for _, batch := range boundedChunks(pairs, 100) {
+			ps := make([]string, len(batch))
+			pi := make([]string, len(batch))
+			for i, p := range batch {
+				ps[i], pi[i] = p.Subject, p.Issuer
+			}
+			if err := scan("arrayExists((ss, ii) -> ss = LogAttributes['jwt.sub'] AND ii = LogAttributes['ambit.token_issuer'], {ps:Array(String)}, {pi:Array(String)})",
+				clickhouse.Parameters{"ps": arrayLiteral(ps), "pi": arrayLiteral(pi)}); err != nil {
+				return out, err
+			}
+		}
+		for _, batch := range boundedChunks(pairSubs, 100) {
+			if err := scan("LogAttributes['ambit.token_issuer'] = '' AND has({ps:Array(String)}, LogAttributes['jwt.sub'])",
+				clickhouse.Parameters{"ps": arrayLiteral(batch)}); err != nil {
+				return out, err
+			}
+		}
+		if len(candidates) > 0 {
+			keys := make([]string, 0, len(candidates))
+			for k := range candidates {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			belongs := func(rawEmail, rawSub, rawIss string) bool {
+				if rawEmail != "" {
+					if isASCII(email) {
+						return rawEmail == email
+					}
+					return strings.ToLower(rawEmail) == email
+				}
+				if rawSub == "" {
+					return false
+				}
+				if wildSet[rawSub] {
+					return true
+				}
+				if rawIss == "" {
+					return allSet[rawSub]
+				}
+				return pairSet[ErasedSubject{Subject: rawSub, Issuer: rawIss}]
+			}
+			type keyState struct {
+				total     int
+				allBelong bool
+				issuers   map[string]bool
+			}
+			states := map[string]*keyState{}
+			for _, batch := range boundedChunks(keys, 100) {
+				tSet := map[time.Time]bool{}
+				for _, k := range batch {
+					tSet[candidates[k].ts.UTC()] = true
+				}
+				var tsLits, dateLits []string
+				dates := map[string]bool{}
+				buckets := map[string]bool{}
+				for t := range tSet {
+					tsLits = append(tsLits, stepsNanoTimeSQL(t))
+					dates[t.Format("2006-01-02")] = true
+					buckets[t.Truncate(5*time.Minute).Format("2006-01-02 15:04:05")] = true
+				}
+				sort.Strings(tsLits)
+				bKeys := make([]string, 0, len(buckets))
+				for b := range buckets {
+					bKeys = append(bKeys, b)
+				}
+				sort.Strings(bKeys)
+				var bucketLits []string
+				for _, b := range bKeys {
+					bucketLits = append(bucketLits, "toDateTime('"+b+"', 'UTC')")
+				}
+				dKeys := make([]string, 0, len(dates))
+				for d := range dates {
+					dKeys = append(dKeys, d)
+				}
+				sort.Strings(dKeys)
+				for _, d := range dKeys {
+					dateLits = append(dateLits, "toDate('"+d+"')")
+				}
+				filter := " AND Timestamp IN (" + strings.Join(tsLits, ", ") + ") AND toStartOfFiveMinutes(Timestamp) IN (" + strings.Join(bucketLits, ", ") + ") AND toDate(Timestamp) IN (" + strings.Join(dateLits, ", ") + ")"
+				qc := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}),
+					clickhouse.WithParameters(clickhouse.Parameters{"keys": arrayLiteral(batch)}))
+				q := "SELECT k, email, subject, issuer FROM (SELECT lower(hex(sipHash128(" + stepsKeyCols + "))) AS k, email, subject, issuer FROM (" + stepsSelect(filter) + ")) WHERE has({keys:Array(String)}, k)"
+				rows, err := s.DB.QueryContext(qc, q)
+				if err != nil {
+					return out, fmt.Errorf("read the raw calls with the keys of the person: %w", err)
+				}
+				for rows.Next() {
+					var k, rawEmail, rawSub, rawIss string
+					if err := rows.Scan(&k, &rawEmail, &rawSub, &rawIss); err != nil {
+						rows.Close()
+						return out, err
+					}
+					st := states[k]
+					if st == nil {
+						st = &keyState{allBelong: true, issuers: map[string]bool{}}
+						states[k] = st
+					}
+					st.total++
+					if belongs(rawEmail, rawSub, rawIss) {
+						st.issuers[rawIss] = true
+					} else {
+						st.allBelong = false
+					}
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
+					return out, err
+				}
+			}
+			for _, k := range keys {
+				st := states[k]
+				if st == nil || st.total == 0 || !st.allBelong {
+					continue
+				}
+				issuers := make([]string, 0, len(st.issuers))
+				for iss := range st.issuers {
+					issuers = append(issuers, iss)
+				}
+				sort.Strings(issuers)
+				for _, iss := range issuers {
+					out.LegacyKeys = append(out.LegacyKeys, ErasedKey{Key: k, Issuer: iss})
+				}
+			}
+		}
+	}
+	sort.Slice(out.Subjects, func(i, j int) bool {
+		if out.Subjects[i].Subject != out.Subjects[j].Subject {
+			return out.Subjects[i].Subject < out.Subjects[j].Subject
+		}
+		return out.Subjects[i].Issuer < out.Subjects[j].Issuer
+	})
+	return out, nil
+}
+
+// eraseStepsBeforeDelete is a test hook called before each Sessions DELETE of EraseSteps (nil in production).
+var eraseStepsBeforeDelete func(where string) error
+
+// EraseSteps deletes the person's rows in ambit_steps_v1 with deterministic DELETEs (no temporary table or Join map; safe
+// on Replicated tables), in batches of at most 100 values per statement, with server-side parameter arrays. The SELECT
+// lookups run with query logging off; the DELETEs keep ClickHouse's normal logging. It matches: the email or actor equal
+// to the email; rows with no email whose (issuer, subject) pair is in the pairs found (a subject whose erased pair had an
+// empty issuer matches on no-email rows whatever the issuer; a row with an empty issuer means "cannot tell" and matches
+// the subject); a person-actor row with empty subject by actor under the same issuer rule; and a legacy row with no email
+// and empty subject by the unambiguous raw-call keys of the identity (only when the row's issuer matches or is empty).
+// Rows deleted by an earlier statement are not counted again, so the count is the number of rows deleted.
+func (s ClickHouseCaptureStore) EraseSteps(ctx context.Context, email string, identity ErasedIdentity) (uint64, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
 	var exists uint64
 	if err := s.row(ctx, &exists, "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?", stepsTable); err != nil || exists == 0 {
 		return 0, err // no Sessions table: nothing to delete
 	}
 	var n uint64
-	const where = " WHERE email = ? OR actor = ?"
-	if err := s.row(ctx, &n, "SELECT count() FROM "+stepsTable+where, email, email); err != nil {
+	hasSubject := false
+	if err := s.row(ctx, &n, "SELECT count() FROM system.columns WHERE database = currentDatabase() AND table = ? AND name = 'subject'", stepsTable); err != nil {
 		return 0, err
 	}
-	if _, err := s.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" DELETE"+where+" SETTINGS mutations_sync = 2", email, email); err != nil {
-		return 0, fmt.Errorf("delete the Sessions rows of the person: %w", err)
+	hasSubject = n > 0
+	hasIssuer := false
+	if err := s.row(ctx, &n, "SELECT count() FROM system.columns WHERE database = currentDatabase() AND table = ? AND name = 'issuer'", stepsTable); err != nil {
+		return 0, err
 	}
-	return n, nil
+	hasIssuer = n > 0
+	wildSet, allSet, pairSet := map[string]bool{}, map[string]bool{}, map[ErasedSubject]bool{}
+	for _, p := range identity.Subjects {
+		if p.Subject == "" {
+			continue
+		}
+		allSet[p.Subject] = true
+		if p.Issuer == "" {
+			wildSet[p.Subject] = true
+		} else {
+			pairSet[p] = true
+		}
+	}
+	var pairs []ErasedSubject
+	pairSubSet := map[string]bool{}
+	for p := range pairSet {
+		if !wildSet[p.Subject] {
+			pairs = append(pairs, p)
+			pairSubSet[p.Subject] = true
+		}
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].Subject != pairs[j].Subject {
+			return pairs[i].Subject < pairs[j].Subject
+		}
+		return pairs[i].Issuer < pairs[j].Issuer
+	})
+	var allSubs, wildSubs, pairSubs []string
+	for s := range allSet {
+		allSubs = append(allSubs, s)
+	}
+	for s := range wildSet {
+		wildSubs = append(wildSubs, s)
+	}
+	for s := range pairSubSet {
+		pairSubs = append(pairSubs, s)
+	}
+	sort.Strings(allSubs)
+	sort.Strings(wildSubs)
+	sort.Strings(pairSubs)
+	var total uint64
+	del := func(where string, params clickhouse.Parameters) error {
+		p := clickhouse.Parameters{"email": chString(email)}
+		for k, v := range params {
+			p[k] = v
+		}
+		selCtx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}), clickhouse.WithParameters(p))
+		var cnt uint64
+		if err := s.row(selCtx, &cnt, "SELECT count() FROM "+stepsTable+" WHERE "+where); err != nil {
+			return err
+		}
+		if cnt == 0 {
+			return nil
+		}
+		if eraseStepsBeforeDelete != nil {
+			if err := eraseStepsBeforeDelete(where); err != nil {
+				return err
+			}
+		}
+		execCtx := clickhouse.Context(ctx, clickhouse.WithParameters(p))
+		if _, err := s.DB.ExecContext(execCtx, "ALTER TABLE "+stepsTable+" DELETE WHERE "+where+" SETTINGS mutations_sync = 2"); err != nil {
+			return fmt.Errorf("delete the Sessions rows of the person: %w", err)
+		}
+		total += cnt
+		return nil
+	}
+	if err := del(emailComparison("email", email)+" OR "+emailComparison("actor", email), nil); err != nil {
+		return 0, err
+	}
+	subjectMatchBatches := func(base string, field string, subs []string) error {
+		for _, batch := range boundedChunks(subs, 100) {
+			if err := del(base+" AND has({t:Array(String)}, "+field+")", clickhouse.Parameters{"t": arrayLiteral(batch)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	pairMatchBatches := func(base string, field string) error {
+		for _, batch := range boundedChunks(pairs, 100) {
+			ps := make([]string, len(batch))
+			pi := make([]string, len(batch))
+			for i, p := range batch {
+				ps[i], pi[i] = p.Subject, p.Issuer
+			}
+			where := base + " AND issuer != '' AND arrayExists((ss, ii) -> ss = " + field + " AND ii = issuer, {ps:Array(String)}, {pi:Array(String)})"
+			if err := del(where, clickhouse.Parameters{"ps": arrayLiteral(ps), "pi": arrayLiteral(pi)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if hasSubject {
+		if hasIssuer {
+			if err := subjectMatchBatches("email = ''", "subject", wildSubs); err != nil {
+				return 0, err
+			}
+			if err := pairMatchBatches("email = '' AND subject != ''", "subject"); err != nil {
+				return 0, err
+			}
+			if err := subjectMatchBatches("email = '' AND issuer = ''", "subject", allSubs); err != nil {
+				return 0, err
+			}
+			actorBase := "email = '' AND actor_kind = 'person' AND subject = ''"
+			if err := subjectMatchBatches(actorBase, "actor", wildSubs); err != nil {
+				return 0, err
+			}
+			if err := pairMatchBatches(actorBase, "actor"); err != nil {
+				return 0, err
+			}
+			if err := subjectMatchBatches(actorBase+" AND issuer = ''", "actor", allSubs); err != nil {
+				return 0, err
+			}
+		} else {
+			if err := subjectMatchBatches("email = ''", "subject", allSubs); err != nil {
+				return 0, err
+			}
+			actorBase := "email = '' AND actor_kind = 'person' AND subject = ''"
+			if err := subjectMatchBatches(actorBase, "actor", allSubs); err != nil {
+				return 0, err
+			}
+		}
+	} else {
+		actorBase := "email = '' AND actor_kind = 'person'"
+		if hasIssuer {
+			if err := subjectMatchBatches(actorBase, "actor", wildSubs); err != nil {
+				return 0, err
+			}
+			if err := pairMatchBatches(actorBase, "actor"); err != nil {
+				return 0, err
+			}
+			if err := subjectMatchBatches(actorBase+" AND issuer = ''", "actor", allSubs); err != nil {
+				return 0, err
+			}
+		} else {
+			if err := subjectMatchBatches(actorBase, "actor", allSubs); err != nil {
+				return 0, err
+			}
+		}
+	}
+	// Legacy rows with no email and an empty subject: the keys that map to exactly one raw call, computed by
+	// FindErasedIdentity, in bounded batches.
+	keyExpr := "lower(hex(sipHash128(" + stepsKeyCols + ")))"
+	for start := 0; start < len(identity.LegacyKeys); start += 100 {
+		end := min(start+100, len(identity.LegacyKeys))
+		batch := identity.LegacyKeys[start:end]
+		kb := make([]string, len(batch))
+		ib := make([]string, len(batch))
+		for i, k := range batch {
+			kb[i], ib[i] = k.Key, k.Issuer
+		}
+		params := clickhouse.Parameters{"keys": arrayLiteral(kb), "ki": arrayLiteral(ib)}
+		base := "email = '' AND actor_kind = 'agent'"
+		if hasSubject {
+			base += " AND subject = ''"
+		}
+		where := base + " AND has({keys:Array(String)}, " + keyExpr + ")"
+		if hasIssuer {
+			where = base + " AND arrayExists((kk, ii) -> kk = " + keyExpr + " AND (issuer = '' OR ii = '' OR issuer = ii), {keys:Array(String)}, {ki:Array(String)})"
+		}
+		if err := del(where, params); err != nil {
+			return 0, err
+		}
+	}
+	return total, nil
 }

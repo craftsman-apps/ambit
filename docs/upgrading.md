@@ -110,6 +110,19 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release that binds each email address to one account (0.9.0)
+
+No Helm value to set. The console learns the issuer of each OIDC connector from `sso.connectors` (the environment variable `AMBIT_DEX_CONNECTOR_ISSUERS` is rendered by the chart) and starts as before.
+
+- **The first sign-in after the upgrade binds the address.** Each address gets a person ID at its first sign-in (console, `ambit key create` or a platform at the sign-in host), with the account that signs in. The keys that exist
+  are marked as that person's. An address that has not signed in again has no person ID, and its keys work as before. Sessions and tokens made before the upgrade have no person ID: they keep working
+  until they end, and the person signs in again to make a key once the address is bound.
+- **Change of a registration or a connector ID.** The account of a console sign-in is the OIDC `issuer` and the account ID that Dex's connector gives. If you change the app registration at your identity provider
+  in a way that changes account IDs, or change the `id` of a connector that is not in the map above, **every address that signs in afterwards is held** (see [One address, one account](oauth.md#one-address-one-account)). Before you do that, plan to decide all held addresses at once:
+  `POST /api/people/{email}/resolve` with `"decision": "same-person-all-of-source"` and `"confirm"` set to the source. A connector whose account ID is the email address (see the list in [One address, one account](oauth.md#one-address-one-account)) never holds an address.
+- **Held addresses are refused.** An address that is held is refused by the Gateways (reason `address-held`), the sign-in and the token hook until an admin decides. The key `held` of the ConfigMap `ambit-offboarded` lists the addresses; the console writes it.
+- **Rollback.** `helm rollback` to 0.8.x works. The older console ignores the new fields of the owner records and keys, and the key `held`. The 0.8.x gateway policy then does not refuse a held address: decide the held addresses first.
+
 ## To the release where Sessions keeps the token subject and issuer (0.9.0)
 
 Only with `evidence.enabled` on (it is on by default since 0.9.0). Nothing to do, and no Helm value changes. **The Sessions table `ambit_steps_v1` gets two new columns, `subject` and `issuer` (`String`), and a small person-row fill runs at each start.**

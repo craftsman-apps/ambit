@@ -1,3 +1,9 @@
+---
+title: "Notifications: webhook messages from Ambit"
+sidebar_label: Notifications
+description: Ambit posts a short webhook message to one channel when something waits for an admin, and for capture events when capture is on; off by default.
+---
+
 # Notifications
 
 Ambit can post a short message to one channel when something waits for an admin, and (when capture is on) when a capture

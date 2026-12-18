@@ -279,6 +279,8 @@ These limits come from the current release. Tell your auditor about the ones tha
 
 ## Supply chain
 
+Ambit runs attack tests on every release and maps them to the OWASP Top 10 lists for agentic applications, MCP and LLM applications and to MITRE ATLAS, with the counting rule, the cases and the known accepted limits: see [Attack tests and the OWASP mapping](attack-tests.md).
+
 For every release, `.github/workflows/release.yml` calls the reusable workflow `.github/workflows/release-build.yml`. That workflow builds the console image `ghcr.io/craftsman-apps/ambit-console` (for `linux/amd64` and `linux/arm64`), packages both Helm charts, builds the CLI archives, and signs and attests all of it. Everything runs on GitHub-hosted runners.
 
 **From 0.9.0 every file of a release, the console image and both Helm charts have build provenance at SLSA Build level 3 and a Sigstore signature.** Build level 3 means that the provenance is made by the build platform, not by the build steps: the signing and attestation steps run in `release-build.yml`, in jobs that run no build step, so a change to the calling workflow cannot change what is signed, and the certificate names `release-build.yml` as the signer. The signatures are keyless: they are bound to that workflow's GitHub identity and recorded in Sigstore's public transparency log.

@@ -30,6 +30,16 @@ on:
         required: false
         default: ""
         type: string
+      version:
+        description: "The candidate version written to attack-results.json (default: the first 12 characters of ref)"
+        required: false
+        default: ""
+        type: string
+      attack_not_run_approved:
+        description: "The owner's written reason accepting not_run attack cases (empty: no approval; missing checks fail the release proof)"
+        required: false
+        default: ""
+        type: string
   workflow_call:
     inputs:
       ref:
@@ -38,6 +48,16 @@ on:
         type: string
       previous:
         description: "The previous release tag, such as v0.8.3 (default: the highest stable v* tag that is not on the candidate commit)"
+        required: false
+        default: ""
+        type: string
+      version:
+        description: "The candidate version written to attack-results.json (default: the first 12 characters of ref)"
+        required: false
+        default: ""
+        type: string
+      attack_not_run_approved:
+        description: "The owner's written reason accepting not_run attack cases (empty: no approval; missing checks fail the release proof)"
         required: false
         default: ""
         type: string
@@ -358,7 +378,9 @@ jobs:
 
   attack-join:
     needs: [plan, measure, attack-tests]
-    if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' && needs.attack-tests.result == 'success' }}
+    # Run after failed or incomplete attack jobs too: the report must explain the run, and the gate in the join
+    # distinguishes failed checks from missing checks without an owner-approved not_run reason.
+    if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions: { contents: read }
@@ -367,15 +389,24 @@ jobs:
         with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
+      # Missing artifacts are possible after a failed/incomplete run; the join writes the report from what exists.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
         with: { pattern: "attack-*", path: records }
-      - name: The records of every job and of the contracts run, the Go attack tests, and the report
+      - name: The records that exist, the Go attack tests, the report, and the separate failure/missing gate
+        env:
+          CANDIDATE_SHA: "${{ needs.plan.outputs.sha }}"
+          CANDIDATE_VERSION: "${{ inputs.version }}"
+          ATTACK_NOT_RUN_APPROVED: "${{ inputs.attack_not_run_approved }}"
         run: |
           KUBEBUILDER_ASSETS=$(make -s envtest-assets)
           export KUBEBUILDER_ASSETS
-          .github/scripts/proof-attack-join.sh records out
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: proof-attack, path: out, retention-days: 7, if-no-files-found: error }
+          version="${CANDIDATE_VERSION:-${CANDIDATE_SHA:0:12}}"
+          .github/scripts/proof-attack-join.sh records out "$CANDIDATE_SHA" "$version" "$ATTACK_NOT_RUN_APPROVED"
+      # Publish the report even when the gate below failed: that is the run the report is meant to explain.
+      - if: ${{ always() && needs.plan.outputs.attack == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: proof-attack, path: out, retention-days: 7, if-no-files-found: warn }
 
   collect:
     needs: [plan, measure, attack-tests, attack-join]
@@ -392,7 +423,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: proof-measure, path: ambit-proven }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.attack-join.result == 'success'
+        if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' }}
+        continue-on-error: true
         with: { name: proof-attack, path: ambit-proven }
       - name: summary.json
         id: summary
@@ -408,14 +440,13 @@ jobs:
           M_BENCH_CANDIDATE: ${{ needs.measure.outputs.bench-candidate }}
           ATTACK_PLAN: ${{ needs.plan.outputs.attack }}
           ATTACK_CALL: ${{ needs.attack-tests.result }}
-          ATTACK_JOIN: ${{ needs.attack-join.result }}
         run: |
-          # The attack suite passes only when the call of ci.yml and the join both passed; the report's own summary (failed, not run) is read next.
+          # The report is the attack gate: proof-summary reads attack-results.json and fails on any failed case or item,
+          # or on not_run cases/items without an owner-approved not_run reason. A missing report fails the same way.
+          # The job result of the call of ci.yml also counts: summary.json cannot say attack passed when attack-tests
+          # failed (for example a step after the last recorded case), so its real result is passed, not success.
           attack=(--skipped "attack=packages AP6 and AP7 are not in this commit")
-          if [ "$ATTACK_PLAN" = true ]; then
-            if [ "$ATTACK_CALL" = success ] && [ "$ATTACK_JOIN" = success ]; then attack=(--outcome attack=success)
-            else attack=(--outcome "attack=$ATTACK_CALL then $ATTACK_JOIN"); fi
-          fi
+          if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi
           rc=0
           python3 -I .github/scripts/proof-summary.py --dir ambit-proven --commit "$SHA" --previous "${PREVIOUS_TAG#v}" --candidate "${SHA:0:12}" \
             --bench-settings "RATES=$BENCH_RATES RUNS=$BENCH_RUNS DURATION=$BENCH_DURATION WARMUP=$BENCH_WARMUP" --rates "$BENCH_RATES" --runs "$BENCH_RUNS" \

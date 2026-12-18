@@ -8,9 +8,9 @@
 # a newer release of another line. The previous release must not be the candidate commit itself, must exist as a tag and must
 # have a published GitHub release.
 # The attack tests run when the candidate has their files (test/attack/cases.json, hack/attack-go.sh, hack/attack-report.py and
-# AMBIT_ATTACK_DIR in test/lib.sh) AND ci.yml at the workflow revision (WORKFLOW_SHA: the commit whose ci.yml the call runs)
-# uploads their records (a step of package AP6). A candidate with the files but without that upload fails here, so the run
-# cannot pass with no attack evidence.
+# the recorder in test/lib-attack.sh, sourced by test/lib.sh) AND ci.yml at the workflow revision (WORKFLOW_SHA: the commit
+# whose ci.yml the call runs) uploads their records (a step of package AP6). A candidate with the files but without that
+# upload or with an inconsistent recorder layout fails here, so the run cannot pass with no attack evidence.
 set -euo pipefail
 ref=${REF:?REF is not set}
 previous=${PREVIOUS:-}
@@ -59,7 +59,13 @@ published "$previous" || die "previous release $previous has no published GitHub
 
 # --- attack tests (packages AP6 and AP7): the files in the candidate and the record upload in ci.yml at the workflow revision
 attack=false
-if [ -f test/attack/cases.json ] && [ -x hack/attack-go.sh ] && [ -f hack/attack-report.py ] && grep -q AMBIT_ATTACK_DIR test/lib.sh; then
+if [ -f test/attack/cases.json ] && [ -x hack/attack-go.sh ] && [ -f hack/attack-report.py ]; then
+  # The recorder of the attack results is in test/lib-attack.sh, which test/lib.sh sources; AP7 moved it out of test/lib.sh.
+  # A report tool without the recorder would run with AMBIT_ATTACK_DIR never read and report nothing: fail the plan.
+  if [ ! -f test/lib-attack.sh ] || ! grep -q 'AMBIT_ATTACK_DIR' test/lib-attack.sh ||
+     ! grep -Eq '^[[:space:]]*(source|\.)[[:space:]]+.*lib-attack\.sh' test/lib.sh; then
+    die "the candidate has the attack report tools (test/attack/cases.json, hack/attack-go.sh, hack/attack-report.py), but test/lib-attack.sh does not define AMBIT_ATTACK_DIR or test/lib.sh does not source it"
+  fi
   # ci.yml is loaded from the revision of this workflow (the caller's commit), not from the candidate checkout: both must have it.
   if git show "$workflow_sha:.github/workflows/ci.yml" 2>/dev/null | awk '
       /^  [A-Za-z0-9_-]+:/ { in_step = 0 }
@@ -72,7 +78,7 @@ if [ -f test/attack/cases.json ] && [ -x hack/attack-go.sh ] && [ -f hack/attack
     die "the candidate has the attack tests (test/attack/cases.json), but ci.yml at the workflow commit $workflow_sha has no step that uploads their records (package AP6)"
   fi
 else
-  note "Attack tests skipped: this commit has no test/attack/cases.json, hack/attack-go.sh, hack/attack-report.py or AMBIT_ATTACK_DIR in test/lib.sh (packages AP6 and AP7 are not merged)."
+  note "Attack tests skipped: this commit has no test/attack/cases.json, hack/attack-go.sh or hack/attack-report.py (packages AP6 and AP7 are not merged)."
 fi
 
 echo "sha=$ref" >> "$out"

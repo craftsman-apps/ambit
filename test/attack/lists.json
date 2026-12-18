@@ -382,7 +382,7 @@
           "id": "AML.T0110.000",
           "title": "AI Agent Tool Poisoning: Definition and Instructions",
           "in_reach": "tool definitions pinned, changed tools hidden and approvals bound to what was read",
-          "not_in_reach": "a poisoned definition an admin approves, and a definition too large to show approved by a status patch"
+          "not_in_reach": "a poisoned definition an admin approves"
         },
         {
           "id": "AML.T0110.002",
@@ -482,6 +482,69 @@
           "reason": "adversary infrastructure"
         }
       ]
+    }
+  },
+  "gaps": {
+    "owasp-agentic": {
+      "ASI01": ["#82"],
+      "ASI02": ["#385"],
+      "ASI03": ["FX14"],
+      "ASI04": [],
+      "ASI05": ["#385"],
+      "ASI07": ["#82"],
+      "ASI08": [],
+      "ASI10": ["FX14"]
+    },
+    "owasp-mcp": {
+      "MCP01": [],
+      "MCP02": [],
+      "MCP03": [],
+      "MCP04": [],
+      "MCP05": ["#385"],
+      "MCP06": ["#333", "#82"],
+      "MCP07": ["#401", "#943", "FX14"],
+      "MCP08": ["FX14"],
+      "MCP09": ["#401", "#943", "FX14"],
+      "MCP10": ["#333"]
+    },
+    "owasp-llm": {
+      "LLM01": ["#82"],
+      "LLM02": ["#333"],
+      "LLM03": [],
+      "LLM06": [],
+      "LLM10": ["#385"]
+    },
+    "mitre-atlas": {
+      "AML.T0010.004": [],
+      "AML.T0010.005": [],
+      "AML.T0011.002": [],
+      "AML.T0012": [],
+      "AML.T0029": [],
+      "AML.T0034": [],
+      "AML.T0040": [],
+      "AML.T0049": [],
+      "AML.T0050": ["#385"],
+      "AML.T0051.000": ["#82"],
+      "AML.T0051.001": ["#333", "#82"],
+      "AML.T0053": [],
+      "AML.T0054": ["#82"],
+      "AML.T0055": [],
+      "AML.T0068": ["#82"],
+      "AML.T0073": [],
+      "AML.T0081": [],
+      "AML.T0083": [],
+      "AML.T0084.001": [],
+      "AML.T0086": [],
+      "AML.T0091.000": [],
+      "AML.T0098": [],
+      "AML.T0099": ["#82"],
+      "AML.T0101": ["#385"],
+      "AML.T0105": [],
+      "AML.T0106": [],
+      "AML.T0109": [],
+      "AML.T0110.000": [],
+      "AML.T0110.002": ["#333"],
+      "AML.T0132": ["FX14"]
     }
   }
 }

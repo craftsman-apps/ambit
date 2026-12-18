@@ -131,12 +131,33 @@ for c in cs:
     if c.get("after") is not None and (not isinstance(c["after"], str) or not c["after"]):
         err(f"case {cid} has an invalid after value {c['after']!r}")
 
-if len(cs) != 27:
-    err(f"AP6 cases: {len(cs)}, want 27")
-if {c.get("package") for c in cs} != {"AP6"}:
-    err("cases.json has a case outside package AP6")
+if len(cs) != 54:
+    err(f"cases: {len(cs)}, want 54 (27 AP6 and 27 AP7)")
+if {c.get("package") for c in cs} != {"AP6", "AP7"}:
+    err("cases.json has a case outside packages AP6 and AP7")
+
+# Published advisories: every one has a case, and every advisory a case names is published.
+adv = []; advisories = []
+advisories_path = os.path.join(os.path.dirname(cases_path), "advisories.json")
+if not os.path.isfile(advisories_path):
+    err("advisories.json is missing next to cases.json")
+else:
+    advisories = json.load(open(advisories_path, encoding="utf-8")).get("advisories")
+    if not isinstance(advisories, list) or not advisories:
+        err("advisories.json has no advisories array")
+        advisories = []
+    adv = advisories
+    case_advisories = {a for c in cs for a in c.get("advisories", []) if isinstance(a, str)}
+    for a in adv:
+        if a not in case_advisories:
+            err(f"published advisory {a} has no case")
+    for a in case_advisories - set(adv):
+        err(f"case names advisory {a} which is not in advisories.json")
+    for a in case_advisories:
+        if not any(c.get("id") == "AT-" + a or str(c.get("id", "")).startswith("AT-" + a + "-") for c in cs):
+            err(f"advisory {a} has no case named AT-{a}")
 
 if errs:
     print("\n".join("FAIL " + e for e in errs))
     sys.exit(1)
-print(f"PASS registry_test: {len(cs)} cases; agentic 10 (2 out of scope), mcp 10, llm 10 (5 out of scope), atlas 47 (17 out of scope)")
+print(f"PASS registry_test: {len(cs)} cases (27 AP6, 27 AP7); agentic 10 (2 out of scope), mcp 10, llm 10 (5 out of scope), atlas 47 (17 out of scope); {len(advisories)} published advisories")

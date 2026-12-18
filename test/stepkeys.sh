@@ -65,6 +65,7 @@ mkkey llm-key llm; K=$KEY; KID_K=$KID
 mkkey mcp-key mcp; M=$KEY; MID=$KID
 wait_for 60 '[[ $(code -H "Authorization: Bearer $K") == 200 ]]' || fail "0 a new key is not accepted: $(cat "$W/llm")"
 
+at_case_where 1 AT-SECRET-01
 # 1 · allowed in both headers; route filters run after authentication: the model is reached and never sees an ambit_ value
 [[ $(code -H "Authorization: Bearer $K") == 200 && $(seen_key) == False ]] || fail "1 bearer key: $(cat "$W/llm")"
 [[ $(code -H "x-api-key: $K") == 200 && $(seen_key) == False ]] || fail "1 x-api-key: $(cat "$W/llm")"

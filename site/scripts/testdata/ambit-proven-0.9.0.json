@@ -8,8 +8,8 @@
   "result": "passed with warnings",
   "blocking": [],
   "summary": {
-    "passed": 12,
-    "warned": 2,
+    "passed": 11,
+    "warned": 3,
     "failed": 0,
     "notRun": 0,
     "info": 2
@@ -235,11 +235,11 @@
       "id": "trivy",
       "group": "secure",
       "title": "Trivy image scan",
-      "status": "pass",
+      "status": "warn",
       "gate": true,
-      "value": "All explained, 46 accepted",
+      "value": "Ambit's own image: 0 Critical, 0 High",
       "summary": "Every Critical and High finding of every image the chart installs should be fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). A hit has a statement that a release accepts when it is fixed or not affected, or affected with an approved, dated release exception (security/release-exceptions.json). A hit without such a statement in an image that Ambit builds fails this check; in an upstream image it is a warning with the count. A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
-      "reason": "",
+      "reason": "46 Critical and High hits in upstream images are accepted until 2027-01-31, each with a dated exception",
       "detail": {
         "images": 26,
         "counts": {
@@ -256,6 +256,214 @@
         "explainedFindings": 350,
         "explainedDistinct": 89,
         "acceptedAffected": 46,
+        "accepted": [
+          {
+            "image": "ghcr.io/dexidp/dex",
+            "vulnerability": "CVE-2026-116587",
+            "severity": "HIGH",
+            "hits": 4,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1054"
+          },
+          {
+            "image": "ghcr.io/dexidp/dex",
+            "vulnerability": "CVE-2026-97048",
+            "severity": "HIGH",
+            "hits": 6,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1054"
+          },
+          {
+            "image": "ghcr.io/dexidp/dex",
+            "vulnerability": "CVE-2026-97049",
+            "severity": "HIGH",
+            "hits": 6,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1054"
+          },
+          {
+            "image": "ghcr.io/dexidp/dex",
+            "vulnerability": "CVE-2026-97050",
+            "severity": "HIGH",
+            "hits": 4,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1085"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-25679",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-25681",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-27136",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-39820",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-42499",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-56851",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-56852",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-56858",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-56859",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-56860",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-78661",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-81193",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1055"
+          },
+          {
+            "image": "oryd/hydra",
+            "vulnerability": "CVE-2026-97048",
+            "severity": "HIGH",
+            "hits": 2,
+            "platforms": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "until": "2027-01-31",
+            "issue": "https://github.com/craftsman-apps/ambit/issues/1056"
+          }
+        ],
+        "acceptedUntil": "2027-01-31",
+        "ownClean": true,
         "ownImage": {
           "critical": 0,
           "high": 0
@@ -1080,8 +1288,8 @@
     {
       "id": "trivy",
       "label": "Trivy, every image",
-      "value": "All explained, 46 accepted",
-      "detail": "Every Critical and High finding fixed or explained in a reviewed VEX file.",
+      "value": "Ambit's own image: 0 Critical, 0 High",
+      "detail": "The report page lists the upstream findings.",
       "href": "/proven#trivy"
     },
     {

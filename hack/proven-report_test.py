@@ -103,7 +103,7 @@ class Full(unittest.TestCase):
     def test_the_strip_has_the_eight_marks_in_order_with_the_launch_wording(self):
         got = [(m["id"], m["value"]) for m in self.report["marks"]]
         self.assertEqual(got, [("scorecard", "Score 6.6 / 10"), ("bestpractices", "Passing, Baseline 1"), ("slsa", "Build L3"),
-                               ("sigstore", "Image, CLI, charts"), ("trivy", "All explained, 46 accepted"),
+                               ("sigstore", "Image, CLI, charts"), ("trivy", "Ambit's own image: 0 Critical, 0 High"),
                                ("govulncheck", "0 reachable"), ("kubescape", "Score 89 %"), ("owasp-agentic", "8 of 10 tested")])
         self.assertLessEqual(len(self.report["marks"]), 8)
         for m in self.report["marks"]:
@@ -297,7 +297,7 @@ class Failed(unittest.TestCase):
         self.edit(os.path.join(self.scan, "scan-summary.json"), lambda d: d["tools"]["trivy"].update(remainingCriticalHigh=46))
         r, by = self.build()
         self.assertEqual(by["trivy"]["status"], "warn")
-        self.assertEqual(by["trivy"]["reason"], "46 Critical and High hits in upstream images have no statement that a release accepts yet")
+        self.assertTrue(by["trivy"]["reason"].startswith("46 Critical and High hits in upstream images have no statement that a release accepts yet"), by["trivy"]["reason"])
         self.assertEqual(by["trivy"]["detail"]["remainingCriticalHigh"], 46)
         self.assertEqual(by["trivy"]["detail"]["ownImage"], {"critical": 0, "high": 0})
         mark = next(m for m in r["marks"] if m["id"] == "trivy")
@@ -333,14 +333,29 @@ class Failed(unittest.TestCase):
         self.assertEqual((by["trivy"]["status"], by["trivy"]["detail"]["ownImage"]), ("fail", None))
         self.assertNotIn("trivy", [m["id"] for m in r["marks"]])
 
-    def test_accepted_affected_statements_are_named_and_the_value_does_not_say_none_affect_ambit(self):
+    def test_hits_accepted_only_through_dated_exceptions_warn_name_the_end_date_and_keep_the_fallback_mark(self):
+        r, by = self.build()
+        t = by["trivy"]
+        self.assertEqual((t["status"], t["value"]), ("warn", "Ambit's own image: 0 Critical, 0 High"))
+        self.assertEqual(t["reason"], "46 Critical and High hits in upstream images are accepted until 2027-01-31, each with a dated exception")
+        self.assertEqual(t["detail"]["acceptedAffected"], 46)
+        self.assertEqual(sum(row["hits"] for row in t["detail"]["accepted"]), 46)
+        row = next(x for x in t["detail"]["accepted"] if x["image"] == "ghcr.io/dexidp/dex" and x["vulnerability"] == "CVE-2026-116587")
+        self.assertEqual((row["until"], row["issue"], row["platforms"]), ("2027-01-31", "https://github.com/craftsman-apps/ambit/issues/1054", ["linux/amd64", "linux/arm64"]))
+        self.assertEqual({m["id"]: m["value"] for m in r["marks"]}["trivy"], "Ambit's own image: 0 Critical, 0 High")
+        self.assertEqual(r["blocking"], [])
+
+    def test_an_accepted_hit_in_the_image_that_ambit_builds_is_still_a_warning_but_has_no_mark(self):
         def f(d):
-            d["tools"]["trivy"]["explained"].append({"findings": 2, "image": "x@sha256:" + "1" * 64, "platform": "linux/amd64", "severity": "CRITICAL",
-                                                      "status": "affected", "vulnerability": "CVE-2026-0002", "justification": "accepted until 0.9.1"})
+            d["tools"]["trivy"]["explained"].append({"findings": 2, "image": "localhost:5000/ambit-console@sha256:" + "1" * 64, "platform": "linux/amd64", "severity": "HIGH",
+                                                      "status": "affected", "vulnerability": "CVE-2026-0002", "justification": ""})
         self.edit(os.path.join(self.scan, "scan-summary.json"), f)
         r, by = self.build()
-        self.assertEqual((by["trivy"]["status"], by["trivy"]["value"], by["trivy"]["detail"]["acceptedAffected"]), ("pass", "All explained, 48 accepted", 48))
-        self.assertEqual({m["id"]: m["value"] for m in r["marks"]}["trivy"], "All explained, 48 accepted")
+        t = by["trivy"]
+        self.assertEqual((t["status"], t["value"], t["detail"]["ownClean"]), ("warn", "48 Critical or High hits not fixed, with a statement", False))
+        self.assertIn("48 Critical and High hits in images are accepted until 2027-01-31", t["reason"])
+        self.assertNotIn("trivy", [m["id"] for m in r["marks"]])
+        self.assertEqual(r["blocking"], [])
 
     def test_with_no_affected_statement_the_value_is_the_launch_wording(self):
         def f(d):
@@ -560,7 +575,8 @@ class Failed(unittest.TestCase):
     def test_unexplained_trivy_hits_say_how_many_hits_are_left(self):
         self.edit(os.path.join(self.scan, "scan-summary.json"), lambda d: d["tools"]["trivy"].update(remainingCriticalHigh=1))
         _, by = self.build()
-        self.assertEqual((by["trivy"]["status"], by["trivy"]["reason"]), ("warn", "1 Critical and High hit in upstream images has no statement that a release accepts yet"))
+        self.assertEqual(by["trivy"]["status"], "warn")
+        self.assertTrue(by["trivy"]["reason"].startswith("1 Critical and High hit in upstream images has no statement that a release accepts yet"), by["trivy"]["reason"])
 
     def test_a_failed_supply_chain_check_fails_all_three_and_hides_their_marks(self):
         rel = release_dir(self.tmp)
@@ -586,15 +602,17 @@ class Real(unittest.TestCase):
         self.assertEqual(d["explainedFindings"] + d["remainingCriticalHigh"], d["hits"])
         self.assertEqual(d["acceptedAffected"], 46)
 
-    def test_it_passes_and_does_not_claim_that_nothing_affects_ambit(self):
-        self.assertEqual((self.by["trivy"]["status"], self.by["trivy"]["value"]), ("pass", "All explained, 46 accepted"))
-        self.assertEqual([m["value"] for m in self.report["marks"] if m["id"] == "trivy"], ["All explained, 46 accepted"])
+    def test_it_warns_and_does_not_claim_that_nothing_affects_ambit(self):
+        self.assertEqual((self.by["trivy"]["status"], self.by["trivy"]["value"]), ("warn", "Ambit's own image: 0 Critical, 0 High"))
+        self.assertEqual([m["value"] for m in self.report["marks"] if m["id"] == "trivy"], ["Ambit's own image: 0 Critical, 0 High"])
         self.assertEqual(self.report["blocking"], [])
 
 
 class Gate(unittest.TestCase):
     """The report and the release gate use the same rule and the same input: the same Trivy reports go through vex-gate.py --release and
-    scan-summary.py --release, and the summary goes into the generator. The gate passes exactly when the Trivy check passes."""
+    scan-summary.py --release, and the summary goes into the generator. The gate fails exactly when hits remain without a statement that a
+    release accepts; then the Trivy check is not "pass" either. When the gate passes, no hit remains, and the check passes or, for hits
+    accepted through dated exceptions, warns."""
 
     REPO = os.path.dirname(HERE)
     SCRIPTS = os.path.join(REPO, ".github", "scripts")
@@ -643,7 +661,9 @@ class Gate(unittest.TestCase):
     def test_an_affected_statement_with_an_approved_exception_passes_both_and_is_named_as_accepted(self):
         rc, trivy, _ = self.run_both("trivy-critical.json", self.AFFECTED, self.EXCEPTION)
         self.assertEqual(rc, 0)
-        self.assertEqual((trivy["status"], trivy["value"], trivy["detail"]["acceptedAffected"]), ("pass", "All explained, 1 accepted", 1))
+        self.assertEqual((trivy["status"], trivy["detail"]["acceptedAffected"], trivy["detail"]["remainingCriticalHigh"]), ("warn", 1, 0))
+        self.assertEqual(trivy["detail"]["accepted"][0]["until"], "2099-01-01")
+        self.assertEqual(trivy["reason"], "1 Critical and High hit in upstream images is accepted until 2099-01-01, each with a dated exception")
 
     def test_a_not_affected_statement_passes_both(self):
         rc, trivy, _ = self.run_both("trivy-critical-not-affected.json", "vex-not-affected.json", [])

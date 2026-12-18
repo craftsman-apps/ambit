@@ -303,30 +303,65 @@ def trivy_check(scan, scan_dir, raw_scan):
     ch = [e for e in explained if str(e.get("severity")).upper() in ("CRITICAL", "HIGH")]  # the counts above are Critical and High only
     explained_hits = sum(int(e.get("findings") or 0) for e in ch)
     distinct = len({e.get("vulnerability") for e in ch if e.get("vulnerability")})
-    # An explained hit is "not affected" or fixed, or an affected one that an approved release exception accepts; the last kind is named.
-    accepted = sum(int(e.get("findings") or 0) for e in ch if e.get("status") not in ("not_affected", "fixed"))
-    # Owner's launch fallback: a Critical or High hit without a statement in an image that Ambit builds fails the check; hits only in
-    # upstream images are a warning with the count. When the own image cannot be told apart (no report of it), the hits count as its own.
+    # An explained hit is "not affected" or fixed, or an affected one that an approved, dated release exception accepts. The affected ones
+    # do affect the image: they are listed (by image and vulnerability, with the end date of the exception) and never called "none".
+    exceptions = [x for x in (scan.get("releaseExceptions") or []) if isinstance(x, dict)]
+    accepted_rows = {}
+    for e in ch:
+        if e.get("status") in ("not_affected", "fixed"):
+            continue
+        digest = str(e.get("image")).partition("@")[2]
+        arch = str(e.get("platform")).rpartition("/")[2]
+        match = next((x for x in exceptions if x.get("vulnerability") == e.get("vulnerability") and (x.get("product") or {}).get("digest") == digest
+                      and (x.get("product") or {}).get("arch") == arch), {})
+        key = (str(e.get("image")).partition("@")[0], e.get("vulnerability"))
+        row = accepted_rows.setdefault(key, {"image": key[0], "vulnerability": key[1], "severity": e.get("severity"), "hits": 0, "platforms": [], "until": None, "issue": None})
+        row["hits"] += int(e.get("findings") or 0)
+        row["platforms"] = sorted(set(row["platforms"]) | {str(e.get("platform"))})
+        if match.get("review_by") and (row["until"] is None or match["review_by"] < row["until"]):
+            row["until"] = match["review_by"]
+        row["issue"] = row["issue"] or match.get("issue")
+    accepted_list = sorted(accepted_rows.values(), key=lambda r: (r["image"], r["vulnerability"]))
+    accepted = sum(r["hits"] for r in accepted_list)
+    own_accepted = sum(r["hits"] for r in accepted_list if "ambit-console" in r["image"])
+    # Owner's launch fallback: a hit without a statement in an image that Ambit builds fails the check; hits in upstream images that have
+    # no statement, or that are accepted only through a dated exception, make it a warning with the count. When the own image cannot be
+    # told apart (no report of it), hits without a statement count as its own.
     own_hits = None if own is None else own[0] + own[1]
     if problems or (remaining and own_hits != 0):
         status = "fail"
-    elif remaining:
+    elif remaining or accepted:
         status = "warn"
     else:
         status = "pass"
+    own_clean = own_hits == 0 and own_accepted == 0  # the strip may then say "Ambit's own image: 0 Critical, 0 High"
+    until = min((r["until"] for r in accepted_list if r["until"]), default=None)
     hit = f"{remaining} Critical and High {plural(remaining, 'hit')}"
     verb = "has" if remaining == 1 else "have"
+    acc = f"{accepted} Critical and High {plural(accepted, 'hit')} in {'upstream images' if not own_accepted else 'images'} {'is' if accepted == 1 else 'are'} accepted" \
+          + (f" until {until}" if until else "") + ", each with a dated exception"
     if problems:
         reason = "the scan reported errors"
     elif status == "fail" and own_hits is None:
         reason = f"{hit} {verb} no statement that a release accepts, and the image that Ambit builds has no Trivy report, so the hits count as its own"
     elif status == "fail":
         reason = f"Ambit's own image has {own_hits} Critical or High {plural(own_hits, 'hit')} without a statement that a release accepts ({hit} in all images)"
-    elif status == "warn":
-        reason = f"{hit} in upstream images {verb} no statement that a release accepts yet"
+    elif remaining:
+        reason = f"{hit} in upstream images {verb} no statement that a release accepts yet" + (f"; {acc}" if accepted else "")
+    elif accepted:
+        reason = acc
     else:
         reason = ""
-    value = {"pass": "0 that affect Ambit" if not accepted else f"All explained, {accepted} accepted", "warn": "Ambit's own image: 0 Critical, 0 High"}.get(status) or ("The scan reported errors" if problems else f"{remaining} Critical or High {plural(remaining, 'hit')} without a reviewed statement")
+    if status == "pass":
+        value = "0 that affect Ambit"
+    elif problems:
+        value = "The scan reported errors"
+    elif status == "fail":
+        value = f"{remaining} Critical or High {plural(remaining, 'hit')} without a reviewed statement"
+    elif own_clean:
+        value = "Ambit's own image: 0 Critical, 0 High"
+    else:
+        value = f"{accepted + remaining} Critical or High {plural(accepted + remaining, 'hit')} not fixed, with a statement"
     return check("trivy", "secure", title, status, value,
                  "Every Critical and High finding of every image the chart installs should be fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). "
                  "A hit has a statement that a release accepts when it is fixed or not affected, or affected with an approved, dated release exception (security/release-exceptions.json). "
@@ -335,6 +370,7 @@ def trivy_check(scan, scan_dir, raw_scan):
                  reason,
                  {"images": t.get("images"), "counts": counts, "hits": hits, "reports": t.get("images"), "remainingCriticalHigh": remaining,
                   "explainedStatements": len(ch), "explainedFindings": explained_hits, "explainedDistinct": distinct, "acceptedAffected": accepted,
+                  "accepted": accepted_list, "acceptedUntil": until, "ownClean": own_clean,
                   "ownImage": None if own is None else {"critical": own[0], "high": own[1]},
                   "grypeCounts": (((scan.get("tools") or {}).get("grype") or {}).get("counts")), "problems": problems[:5]}, raw=raw_scan)
 
@@ -598,7 +634,7 @@ def marks(by_id, attack):
         own = t["detail"].get("ownImage")
         if t["status"] == "pass":
             add("trivy", "Trivy, every image", t["value"], "Every Critical and High finding fixed or explained in a reviewed VEX file.")
-        elif t["status"] == "warn" and own and own["critical"] == 0 and own["high"] == 0:
+        elif t["status"] == "warn" and t["detail"].get("ownClean"):
             add("trivy", "Trivy, every image", "Ambit's own image: 0 Critical, 0 High", "The report page lists the upstream findings.")
     if c := ok("govulncheck"):
         add("govulncheck", "govulncheck", c["value"], "Go code: no reachable vulnerability in the functions Ambit calls.")

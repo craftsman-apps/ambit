@@ -94,7 +94,7 @@ START=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds a
 NEXT=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
 calls() { api GET "/api/audit?$1&from=$START&to=$NEXT&limit=200&protocol=false"; }
 has_call() { [[ $(calls "$1") == 200 && $(field "sum(1 for c in d['calls'] if $2)") -ge 1 ]]; }
-llm_code() { command curl -s -o "$W/llm" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
+llm_code() { command curl -s --max-time 30 -o "$W/llm" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
   -d '{"model":"mock/echo","messages":[{"role":"user","content":"hi"}]}' "$LLM"; }
 wait_llm_code() { # wait_llm_code TOKEN WANT [SECS]: polls without putting the token into eval source
   local tok=$1 want=$2 end=$((SECONDS + ${3:-90}))

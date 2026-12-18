@@ -477,7 +477,10 @@ if STOPCTL:
     # may still see the old list (address-held) until the next refresh. Retry both until the new token is issued.
     # A sign-in that reaches consent makes an agent, also when its token exchange is refused by the old list: such an attempt deletes the agent it made,
     # so the retry does not leave one more agent of the person (the console refuses the 11th: check 18 must not depend on how many agents this check leaves).
-    owned = lambda: set(filter(None, ctl("agents", "alice@acme.test").split(",")))
+    def owned():
+        r = subprocess.run([STOPCTL, "agents", "alice@acme.test"], capture_output=True, text=True, timeout=180)
+        if r.returncode != 0: raise RuntimeError("the list of agents failed: " + (r.stdout + r.stderr).strip()[-200:])
+        return set(filter(None, r.stdout.strip().splitlines()[-1].split(","))) if r.stdout.strip() else set()
     kind, det, st, tokNew = "", {}, 0, {}
     for _ in range(30):
         before = owned()

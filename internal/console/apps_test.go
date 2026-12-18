@@ -83,7 +83,7 @@ func TestAppSecretIsNotAGrantAndRemovalEndsGrants(t *testing.T) {
 	if r := do(t, h, "POST", "/api/apps", admin, in); r.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", r.Code, r.Body)
 	}
-	if _, err := conns.Store.List(t.Context(), ""); err != nil {
+	if _, err := conns.Store.ListAny(t.Context(), ""); err != nil {
 		t.Fatalf("grant list broken by the app's Secret: %v", err)
 	}
 	// A leftover secret (e.g. an app still waiting in a pull request) is not replaced.
@@ -100,19 +100,19 @@ func TestAppSecretIsNotAGrantAndRemovalEndsGrants(t *testing.T) {
 	}
 	// jira (from the fixture) has user01's grant; removing the app revokes it at the provider and forgets it.
 	connect(t, conns, a, "user01@example.com", "user01")
-	if tok, _, err := conns.Token(t.Context(), "user01@example.com", "jira"); err != nil || tok == "" {
+	if tok, _, err := connToken(t, conns, "user01@example.com", "jira"); err != nil || tok == "" {
 		t.Fatalf("token before removal: %q %v", tok, err)
 	}
 	if r := do(t, h, "DELETE", "/api/apps/jira", admin, nil); r.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", r.Code, r.Body)
 	}
-	if g, _ := conns.Store.Get(t.Context(), "user01@example.com", "jira"); g != nil {
+	if g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g != nil {
 		t.Fatal("user01's grant survived the app's removal")
 	}
 	if len(saas.revoked) != 1 || saas.revoked[0] != "rt-user01" {
 		t.Fatalf("revoked at provider: %v", saas.revoked)
 	}
-	if tok, _, _ := conns.Token(t.Context(), "user01@example.com", "jira"); tok != "" {
+	if tok, _, _ := connToken(t, conns, "user01@example.com", "jira"); tok != "" {
 		t.Fatal("a token is still handed out for a removed app")
 	}
 }

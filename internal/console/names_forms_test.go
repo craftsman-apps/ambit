@@ -139,6 +139,7 @@ func TestAgentFormsFromADisplayName(t *testing.T) {
 	if err := f.keys.Client.Create(context.Background(), scopeReady()); err != nil {
 		t.Fatal(err)
 	}
+	bindTestPerson(t, f.keys, "admin@example.com")
 	admin, ana := f.cookie("admin@example.com", RoleAdmin), f.cookie("ana@acme.com", RoleViewer)
 	itself := func(display string) (int, agentView) {
 		r := f.call(t, "POST", "/api/agents", admin, map[string]any{"displayName": display, "mode": "itself", "group": "ops"})

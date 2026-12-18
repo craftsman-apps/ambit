@@ -103,7 +103,17 @@ type Owner struct {
 	Held       *PersonHeld      `json:"held,omitempty"`       // the refused account while an admin has not decided
 	Released   bool             `json:"released,omitempty"`   // set when SCIM provisions an offboarded address again: the next bind is a new person
 	Previous   []PersonPrevious `json:"previous,omitempty"`
-	Resolving  *PersonResolving `json:"resolving,omitempty"` // a "new person" decision that is running
+	// Refused are accounts (source and keyed hash only) that an admin told "not this account": their sign-ins stay refused without
+	// holding the address again or ending the current person's sessions.
+	Refused   []PersonAccount  `json:"refused,omitempty"`
+	Resolving *PersonResolving `json:"resolving,omitempty"` // a "new person" decision that is running
+	// AdoptPerson is the person ID of a first bind inside the migration window: only that person may adopt the address's
+	// legacy keys, agents and app connections (M2 and the hourly M3 repair). "" when the binding is not eligible.
+	AdoptPerson string `json:"adoptPerson,omitempty"`
+	// LegacyStamp is the progress of adoption (M2/M3) for AdoptPerson; nil when not eligible.
+	LegacyStamp *LegacyStampState `json:"legacyStamp,omitempty"`
+	// LegacyRetire is the progress of retirement (M4) for an address whose binding is not eligible.
+	LegacyRetire *LegacyRetireState `json:"legacyRetire,omitempty"`
 	// Service accounts only. Kind never changes once written; Deleted marks a tombstone, which keeps the name taken.
 	Kind string `json:"kind,omitempty"`
 	// Agent names the itself-mode agent this account is, "" for an ordinary account: the account's keys are then made

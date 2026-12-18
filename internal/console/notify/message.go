@@ -48,6 +48,10 @@ func (n *Notifier) build(ev Event, count int, now time.Time, c CaptureEvent) Mes
 			m.Text = fmt.Sprintf("The tools of MCP servers changed %d times. The gateway hides changed tools until an admin approves them again.", count)
 		}
 		return m
+	case AddressHeld:
+		m.Text = "An email address is on hold because it arrived with another account. An admin must decide in Ambit."
+		m.Link = n.cfg.PublicURL + "/settings/offboarding"
+		return m
 	}
 	m.Actor = clean(c.Actor, 254, "")
 	m.Scope = "unknown"

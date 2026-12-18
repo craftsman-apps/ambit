@@ -28,6 +28,9 @@ type Connections struct {
 	Client    client.Client // Connection objects in Namespace
 	Namespace string
 	Store     *GrantStore // grants and Connection client secrets, in Store.Namespace
+	// Keys is the key service of the console: the migration window of the grants and accounts (nil in tests of the
+	// store alone: the window is then closed, fail closed).
+	Keys      *KeyService
 	PublicURL string
 	Codec     Codec // signs the short-lived OAuth state cookie
 	HTTP      *http.Client
@@ -59,6 +62,22 @@ func (c *Connections) now() time.Time {
 		return c.Now()
 	}
 	return time.Now()
+}
+
+func (c *Connections) windowOpen(ctx context.Context) (bool, error) {
+	if c.Keys == nil {
+		return false, nil
+	}
+	return c.Keys.migrationWindowOpen(ctx)
+}
+
+// legacyAllowed says whether legacy grants (no person) count for this bound person: the migration window is open and the
+// address's binding is the eligible first bind inside the window (M2/M3). A replacement person never uses legacy grants.
+func (c *Connections) legacyAllowed(ctx context.Context, email, person string) (bool, error) {
+	if c.Keys == nil {
+		return false, nil
+	}
+	return c.Keys.legacyAllowed(ctx, email, person)
 }
 
 func (c *Connections) connectURL(name string) string {
@@ -125,7 +144,12 @@ func (c *Connections) list(w http.ResponseWriter, r *http.Request, s Session) {
 		serverErr(w, err)
 		return
 	}
-	grants, err := c.Store.List(r.Context(), s.Email)
+	legacy, err := c.legacyAllowed(r.Context(), s.Email, s.Person)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	grants, err := c.Store.List(r.Context(), s.Email, s.Person, legacy)
 	if err != nil {
 		serverErr(w, err)
 		return
@@ -155,6 +179,11 @@ var errAppChanged = errors.New("this app changed while you were connecting; conn
 type connectState struct {
 	State, Verifier, Connection string
 	Exp                         int64
+	// The signed-in session, person and address that started the flow; the callback refuses if the session or the address
+	// changed meanwhile (another person signed in, the address was held or offboarded, the person changed).
+	Session string
+	Email   string
+	Person  string
 	// The configuration that started the flow; the callback refuses if any of it changed.
 	ConnUID  string
 	ConnGen  int64
@@ -205,7 +234,7 @@ func (c *Connections) start(w http.ResponseWriter, r *http.Request, s Session) {
 		return
 	}
 	st := connectState{State: randomString(), Verifier: oauth2.GenerateVerifier(), Connection: conn.Name, Exp: c.now().Add(10 * time.Minute).Unix(),
-		ConnUID: string(conn.UID), ConnGen: conn.Generation, SecretRV: rv}
+		Session: s.ID, Email: s.Email, Person: s.Person, ConnUID: string(conn.UID), ConnGen: conn.Generation, SecretRV: rv}
 	http.SetCookie(w, &http.Cookie{Name: connCookie, Value: c.Codec.Encode(st), Path: "/connections/", HttpOnly: true,
 		Secure: strings.HasPrefix(c.PublicURL, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: 600})
 	opts := []oauth2.AuthCodeOption{oauth2.AccessTypeOffline, oauth2.S256ChallengeOption(st.Verifier)}
@@ -231,6 +260,10 @@ func (c *Connections) callback(w http.ResponseWriter, r *http.Request, s Session
 	}
 	if err != nil || st.State == "" || st.State != r.URL.Query().Get("state") || c.now().Unix() > st.Exp {
 		http.Error(w, "this connect link expired or did not start here; start again from My connections", http.StatusBadRequest)
+		return
+	}
+	if st.Session == "" || st.Session != s.ID || st.Email == "" || st.Email != s.Email || st.Person == "" || st.Person != s.Person {
+		http.Error(w, "this connect link belongs to another sign-in; start again from My connections", http.StatusBadRequest)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: connCookie, Value: "", Path: "/connections/", HttpOnly: true,
@@ -261,14 +294,30 @@ func (c *Connections) callback(w http.ResponseWriter, r *http.Request, s Session
 		return
 	}
 	now := c.now()
-	g := &Grant{Email: s.Email, Connection: conn.Name, AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken,
+	g := &Grant{Email: st.Email, Person: st.Person, Connection: conn.Name, AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken,
 		Expiry: tok.Expiry, State: grantConnectedState, ConnectedAt: now, CheckedAt: now,
 		Resource: conn.Spec.Resource, ServerURL: conn.Spec.ServerURL}
-	unlock := c.lockGrant(g.Email, g.Connection) // a renewal holding the old grant must not save over the new one
-	err = c.Store.Put(r.Context(), g)
-	unlock()
-	if err != nil {
+	conflict := false
+	put := func() error {
+		unlock := c.lockGrant(g.Email, g.Connection) // a renewal holding the old grant must not save over the new one
+		defer unlock()
+		return c.Store.Put(r.Context(), g)
+	}
+	if c.Keys != nil {
+		still, cerr := c.Keys.WithPersonStillCurrent(r.Context(), st.Email, st.Person, put)
+		if cerr != nil {
+			serverErr(w, cerr)
+			return
+		}
+		if !still {
+			conflict = true
+		}
+	} else if err = put(); err != nil {
 		serverErr(w, err)
+		return
+	}
+	if conflict {
+		http.Error(w, "the address or its sign-in changed while you were connecting; start again from My connections", http.StatusConflict)
 		return
 	}
 	slog.Info("connection added", "connection", conn.Name, "user", s.Email)
@@ -281,16 +330,33 @@ func (c *Connections) callback(w http.ResponseWriter, r *http.Request, s Session
 // It holds the connections lock throughout and re-reads the grant, so a renewal running at the same time
 // cannot be overwritten or leave a newer token unrevoked. Errors never contain the grant's tokens.
 func (c *Connections) Revoke(ctx context.Context, g *Grant) (bool, error) {
+	revoked, _, err := c.revokeMatching(ctx, g, func(*Grant) bool { return true })
+	return revoked, err
+}
+
+// revokeMatching revokes and deletes the grant only while accept says the stored grant is still the one to end (the
+// repair of another person's grant). It returns whether the provider confirmed and whether the grant was deleted.
+func (c *Connections) revokeMatching(ctx context.Context, g *Grant, accept func(*Grant) bool) (revoked, deleted bool, err error) {
 	defer c.lockGrant(g.Email, g.Connection)()
-	if cur, err := c.Store.Get(ctx, g.Email, g.Connection); err == nil && cur != nil {
-		g = cur
+	if err := checkDecisionFence(ctx); err != nil {
+		return false, false, err
 	}
+	cur, rerr := c.Store.GetAny(ctx, g.Email, g.Connection)
+	if rerr != nil {
+		return false, false, rerr
+	}
+	if cur == nil || !accept(cur) {
+		return false, false, nil
+	}
+	g = cur
 	conn, err := c.connection(ctx, g.Connection)
-	revoked := false
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, false, fmt.Errorf("read connection %s: %w", g.Connection, err)
+	}
 	if err == nil && conn.Spec.RevocationURL != "" {
 		cfg, err := c.oauthConfig(ctx, conn)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		// Formats that send the access token need a current one: renew an expired token first. If renewal
 		// fails, the old token is sent and the provider's refusal is reported.
@@ -299,8 +365,8 @@ func (c *Connections) Revoke(ctx context.Context, g *Grant) (bool, error) {
 				g = renewed
 			}
 		}
-		fail := func(err error) (bool, error) {
-			return false, fmt.Errorf("revoke at %s: %s", conn.Spec.RevocationURL, redactTokens(err.Error(), g))
+		fail := func(err error) (bool, bool, error) {
+			return false, false, fmt.Errorf("revoke at %s: %s", conn.Spec.RevocationURL, redactTokens(err.Error(), g))
 		}
 		req, check, err := revocationRequest(ctx, conn.Spec.RevocationURL, cfg.ClientID, cfg.ClientSecret, g)
 		if err != nil {
@@ -321,11 +387,19 @@ func (c *Connections) Revoke(ctx context.Context, g *Grant) (bool, error) {
 		}
 		revoked = true
 	}
-	return revoked, c.Store.Delete(ctx, g.Email, g.Connection)
+	if err := c.Store.Delete(ctx, g.Email, g.Connection); err != nil {
+		return revoked, false, err
+	}
+	return revoked, true, nil
 }
 
 func (c *Connections) disconnect(w http.ResponseWriter, r *http.Request, s Session) {
-	g, err := c.Store.Get(r.Context(), s.Email, r.PathValue("name"))
+	legacy, err := c.legacyAllowed(r.Context(), s.Email, s.Person)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	g, err := c.Store.Get(r.Context(), s.Email, r.PathValue("name"), s.Person, legacy)
 	if err != nil {
 		serverErr(w, err)
 		return
@@ -334,22 +408,59 @@ func (c *Connections) disconnect(w http.ResponseWriter, r *http.Request, s Sessi
 		writeErr(w, http.StatusNotFound, "you have not connected "+r.PathValue("name"))
 		return
 	}
-	revoked, err := c.Revoke(r.Context(), g)
+	// Revoke the grant that was read: if the person reconnected meanwhile it is the newer grant and this request refuses.
+	// Eligibility is re-evaluated under the grant lock, and the stable revision tells a reconnect from the same grant.
+	var legacyErr error
+	revoked, deleted, err := c.revokeMatching(r.Context(), g, func(cur *Grant) bool {
+		legacyNow, lerr := c.legacyAllowed(r.Context(), s.Email, s.Person)
+		if lerr != nil {
+			legacyErr = lerr
+			return false
+		}
+		same := g.Revision != "" && cur.Revision == g.Revision
+		if g.Revision == "" || cur.Revision == "" {
+			same = cur.ConnectedAt.Equal(g.ConnectedAt)
+		}
+		return same && grantMatches(cur, s.Person, legacyNow)
+	})
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "the provider did not confirm the revocation, so the grant was kept: "+err.Error())
+		return
+	}
+	if !deleted {
+		if legacyErr != nil {
+			serverErr(w, legacyErr)
+			return
+		}
+		writeErr(w, http.StatusConflict, "this app connection changed while you were disconnecting it; reload the page")
 		return
 	}
 	slog.Info("connection removed", "connection", g.Connection, "user", s.Email, "revokedAtProvider", revoked)
 	writeJSON(w, http.StatusOK, map[string]bool{"revokedAtProvider": revoked})
 }
 
-// Token returns a valid access token for the user, refreshing it when it is close to expiry. A
-// failed refresh marks the grant broken, so the user sees "reconnect" before their agent fails again.
-func (c *Connections) Token(ctx context.Context, email, connName string) (string, *Grant, error) {
+// Token returns a valid access token for the user's person, refreshing it when it is close to expiry: only the grant of
+// person (or a legacy grant while the migration window is open) is used. A failed refresh marks the grant broken, so the
+// user sees "reconnect" before their agent fails again.
+func (c *Connections) Token(ctx context.Context, email, connName, person string) (string, *Grant, error) {
+	legacy, err := c.legacyAllowed(ctx, email, person)
+	if err != nil {
+		return "", nil, err
+	}
+	return c.token(ctx, email, connName, func(g *Grant) bool { return grantMatches(g, person, legacy) })
+}
+
+// TokenAny returns a valid access token of the address by email regardless of the grant's person (the broker's "external"
+// tokens: docs/mcp-gateway.md, until FX8d; the caller checks that the address is not held first).
+func (c *Connections) TokenAny(ctx context.Context, email, connName string) (string, *Grant, error) {
+	return c.token(ctx, email, connName, func(*Grant) bool { return true })
+}
+
+func (c *Connections) token(ctx context.Context, email, connName string, accept func(*Grant) bool) (string, *Grant, error) {
 	defer c.lockGrant(email, connName)()
-	g, err := c.Store.Get(ctx, email, connName)
-	if err != nil || g == nil {
-		return "", g, err
+	g, err := c.Store.GetAny(ctx, email, connName)
+	if err != nil || g == nil || !accept(g) {
+		return "", nil, err
 	}
 	return c.renewLocked(ctx, g, false)
 }
@@ -358,7 +469,7 @@ func (c *Connections) Token(ctx context.Context, email, connName string) (string
 // for the same resource, that serverURL: those tokens were issued while the app had that one server. It
 // holds the grants' locks throughout, so no renewal sees the bound Connection with an unbound grant.
 func (c *Connections) bindGrants(ctx context.Context, conn *v1.Connection, serverURL string, update func() error) error {
-	all, err := c.Store.List(ctx, "")
+	all, err := c.Store.ListAny(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -376,7 +487,7 @@ func (c *Connections) bindGrants(ctx context.Context, conn *v1.Connection, serve
 		return err
 	}
 	for _, listed := range grants {
-		g, err := c.Store.Get(ctx, listed.Email, listed.Connection)
+		g, err := c.Store.GetAny(ctx, listed.Email, listed.Connection)
 		if err != nil {
 			return err
 		}
@@ -491,7 +602,7 @@ func short(s string) string {
 // CheckAll renews every grant that would expire before the next check (all of them when force is
 // set), so a broken grant is found overnight rather than in the middle of a task.
 func (c *Connections) CheckAll(ctx context.Context, force bool) (checked, broken int) {
-	grants, err := c.Store.List(ctx, "")
+	grants, err := c.Store.ListAny(ctx, "")
 	if err != nil {
 		slog.Error("grant check", "err", err)
 		return 0, 0
@@ -505,7 +616,7 @@ func (c *Connections) CheckAll(ctx context.Context, force bool) (checked, broken
 // checkOne renews one grant under its own lock, so a slow provider delays only that grant.
 func (c *Connections) checkOne(ctx context.Context, listed *Grant, force bool, checked, broken *int) {
 	defer c.lockGrant(listed.Email, listed.Connection)()
-	g, err := c.Store.Get(ctx, listed.Email, listed.Connection) // re-read under the lock: it may be revoked by now
+	g, err := c.Store.GetAny(ctx, listed.Email, listed.Connection) // re-read under the lock: it may be revoked by now
 	if err != nil || g == nil {
 		return
 	}

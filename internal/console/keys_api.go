@@ -159,6 +159,18 @@ func (c *Catalog) registerKeys(mux *http.ServeMux, auth *Auth, read func(func(ht
 			}
 			w.WriteHeader(http.StatusNoContent)
 		}, RoleAdmin))
+		// Ends the 30-day adoption window now and runs the repair once (M4 retires legacy objects; O3/UP1 use it).
+		mux.HandleFunc("POST /api/test/people/window-end", allow("only admins can use test hooks", func(w http.ResponseWriter, r *http.Request, _ Session) {
+			if err := c.Keys.EndPersonMigration(r.Context()); err != nil {
+				keyErr(w, err)
+				return
+			}
+			if _, err := c.Keys.Repair(r.Context()); err != nil {
+				keyErr(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}, RoleAdmin))
 	}
 }
 

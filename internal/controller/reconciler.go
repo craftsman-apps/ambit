@@ -108,6 +108,8 @@ type Reconciler struct {
 	captureReport    *capture.State              // which windows in force are in the filter, as the last captureBlockFor saw it; nil: not computed
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
 
+	lastHeld              []string          // the last readable key held of ambit-offboarded (L-7: a broken list does not stop the reconcile)
+	lastHeldKnown         bool              // a readable held list was seen (even an empty one)
 	captureAttachRestored bool              // the check of the TLS policy was read back from ambit-capture-state (once per process)
 	captureLogged         map[string]string // windows the log said are not in the gateway's filter, with the reason: said again only when it changes
 	captureHeldLogged     string            // the reason the log gave for holding the block back because of the TLS policy: said again only when it changes
@@ -972,16 +974,25 @@ func (r *Reconciler) offboarding(ctx context.Context) (*unstructured.Unstructure
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: OffboardedConfigMap}, &cm); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
-	// A held list that cannot be read must not become a policy without its addresses: the policy that is in force stays, and the
-	// reconcile fails until the list is fixed (the console writes it; an edit by hand can break it).
+	// A held list that cannot be read must not become a policy without its addresses. Keep the last good held list for this
+	// object and go on with the others; without one, keep the policy in force (L-7: an edit by hand can break the list).
+	emails, rejected := OffboardedEmails(&cm)
+	held, rejectedHeld := HeldEmails(&cm)
+	heldValid := true
 	if raw := cm.Data["held"]; raw != "" {
 		var l []string
 		if err := json.Unmarshal([]byte(raw), &l); err != nil || l == nil { // "null" is no list either
-			return nil, fmt.Errorf("%s: data.held is not a JSON list of email addresses (%v)", OffboardedConfigMap, err)
+			log.FromContext(ctx).Error(err, "ambit-offboarded: data.held is not a JSON list of email addresses; the last good held list stays in force", "key", "held")
+			heldValid = false
+			if !r.lastHeldKnown {
+				return nil, nil // the policy in force stays as it is; the other objects are reconciled
+			}
+			held, rejectedHeld = r.lastHeld, nil
 		}
 	}
-	emails, rejected := OffboardedEmails(&cm)
-	held, rejectedHeld := HeldEmails(&cm)
+	if heldValid {
+		r.lastHeld, r.lastHeldKnown = append([]string(nil), held...), true
+	}
 	if rejected = append(rejected, rejectedHeld...); len(rejected) > 0 {
 		log.FromContext(ctx).Error(nil, "offboarded list has entries that are not plain emails; they are not blocked", "entries", rejected)
 	}

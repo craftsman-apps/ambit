@@ -137,7 +137,7 @@ spec:
                 keyId: {{ include "ambit.identity.logKeyId" . | quote }}
                 {{- end }}
               # The guard needs no credentials.
-              disallowedRequestHeaders: [authorization, cookie, x-ambit-user]
+              disallowedRequestHeaders: [authorization, cookie, x-ambit-user, x-ambit-person]
             methods:
               tools/list: Response
               tools/call: Full

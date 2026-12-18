@@ -21,7 +21,7 @@ The top of the page lists what needs you. One line is one kind of problem, with 
 | Severity | Meaning | Examples |
 |---|---|---|
 | **Fails now** | Something is not working. | A part of Ambit does not answer; a model or an MCP server is not ready; an access rule is not applied; an agent's stop is not confirmed by every gateway; one of your connections is broken |
-| **Waits for you** | Something waits for a decision. | MCP server requests (for admins and approvers); an MCP server whose tools changed; a model or app that was not added completely; an agent that lost its owner; an access change that is not active yet |
+| **Waits for you** | Something waits for a decision. | MCP server requests (for admins and approvers); an MCP server whose tools changed; held email addresses; a model or app that was not added completely; an agent that lost its owner; an access change that is not active yet |
 | **Stops soon** | A key stops within 7 days. | An agent key; a service account key; one of your own keys |
 | **Near limit** | A limit is almost reached. | A budget at 80% or more of today's limit |
 
@@ -29,7 +29,7 @@ Lines are in this order: Fails now, Waits for you, Stops soon, Near limit. Sever
 
 The list shows at most 5 lines (3 on a phone). If more lines exist, **Show all 12 · 2 more lines: 1 Stops soon, 2 Near limit** opens them in place, and **Show fewer** closes them. If only one line would be hidden, it is shown. The number next to the title (`Needs you 12`) counts problems, not lines, and the dots and badges in the menu count the same problems. When nothing needs you, the list is one line: **Nothing needs you.** If a list could not be read, the strip does not say that: it says **Some checks could not be read: …** with the names, and **Retry** reads them again.
 
-The two kinds that wait for an admin (MCP server requests and MCP servers whose tools changed) can also be sent to a team channel: see [Notifications](notifications.md).
+The three kinds that wait for an admin (MCP server requests, MCP servers whose tools changed and held addresses) can also be sent to a team channel: see [Notifications](notifications.md). A held address line names the address (for admins) and its button opens **Settings → Offboarding**.
 
 Admins also see a note at the bottom when personal keys of other people stop within 7 days. It is a count only. It is not an action for you: each owner sees a notice on every page.
 
@@ -63,6 +63,50 @@ You see your own areas: the models and MCP servers your access rules give you, y
 ![The Overview at 390 pixels wide: one column, with the chart before the cards.](assets/console/overview-phone.png)
 
 On a phone the cards are one column and show the title, the status word, the number and the link; the problems are in **Needs you**. The chart is shown with rounded totals. In the strip, in the cards and in the chart link, every button and link can be reached with the Tab key.
+
+### Held addresses
+
+![The Overview at 1280 pixels wide with a held address in the Needs you list: Waits for you, one email address is on hold for an admin's decision: alice@example.com, and the Review button.](assets/console/overview-held-light.png)
+
+![The same Overview in the dark color mode.](assets/console/overview-held-dark.png)
+
+When a sign-in arrives with an email address that already belonged to another account of the same identity provider, the address is **held** until an admin decides. On the Overview it is a **Waits for you** line (**An email address is on hold for an admin's decision**, with the addresses and a **Review** button). The line links to **Settings → Offboarding**, where the **Held addresses** section lists each held address with the identity provider, the time of the refused sign-in and a **Review** button. A notification with the text "An email address is on hold because it arrived with another account. An admin must decide in Ambit." goes to the channel set in [Notifications](notifications.md) once for each newly held address; it does not name the address.
+
+![Settings, Offboarding: the Held addresses section with two addresses and their Review buttons, above the SCIM connection and the records.](assets/console/offboarding-held-light.png)
+
+![Settings, Offboarding: one held address in the decision dialog at 1280 pixels wide: the known and refused account IDs, the known first and last sign-in, the time and way of the refused sign-in, the counts of keys, agents and app connections, links to the access rules and capture windows that name the address, and the actions "The same person", "A new person" (with the access-rules tick), "Not this account", and the bulk action for every held address of the identity provider.](assets/console/held-dialog-light.png)
+
+![The decision dialog in the dark color mode.](assets/console/held-dialog-dark.png)
+
+The dialog (a panel that opens from **Review**; Esc or **Close** closes it and returns focus to the button) shows:
+
+- the **address**, the **identity provider** (source), the **known account ID** (or **an earlier account** when only its hash is kept), the **refused account ID**, the first and last sign-in of the known account, and the time and way of the refused sign-in (console sign-in or OAuth sign-in);
+- what the address owns: **keys**, **agents** and **app connections** as counts, the **AccessRules** that name it in `users` as links, and the **capture windows** that name it as links;
+- the actions:
+  - **The same person**: the identity provider changed the account ID of the same person; the person ID, keys, agents and app connections stay.
+  - **A new person**: offboards the former person first (keys deleted, agents stopped or put on the orphan clock, app connections revoked, sessions ended, the access rules it names checked). **A new person** stays disabled until the box **I checked the access rules that name this address** is ticked.
+  - **Not this account**: refuses the refused account and keeps the current person; its later sign-ins are refused without holding the address again or ending the person's sessions again. A hold whose refused account is one of the address's earlier accounts shows a warning; "The same person" is not offered for it.
+  - **Every held address of this identity provider**: the same-person decision for every held address of the source, enabled only after the source is typed into the field to confirm. Holds whose refused account is an earlier account are skipped and the answer says so.
+
+Every action needs a sign-in of the last 5 minutes. When the console answers that the sign-in is too old, the dialog shows the reason and **Sign in again**, which goes through the sign-in and returns to the same open dialog. The bootstrap admin types its password again in the dialog (a wrong password shows its reason). Every other error is shown with its reason too. On a phone the dialog is 390 pixels wide with no sideways scroll; it works with the keyboard alone and passes WCAG AA in light and dark.
+
+![The held-address dialog on a phone (390 pixels wide).](assets/console/held-dialog-phone-light.png)
+
+![The held-address dialog on a phone in the dark color mode.](assets/console/held-dialog-phone-dark.png)
+
+![The Held addresses section on a phone (390 pixels wide).](assets/console/offboarding-held-phone-light.png)
+
+![The Held addresses section on a phone in the dark color mode.](assets/console/offboarding-held-phone-dark.png)
+
+**The sign-in refusal page.** A sign-in that is refused because the address belonged to another account lands on the login page with the sentence "Sign-in refused: this email address belonged to another account before. An admin of Ambit must confirm that it now belongs to you." in the same plain layout as the login page (light and dark, 390 pixels wide, keyboard). It names no account ID and offers **Back to sign in**.
+
+![The login page with the sign-in refusal sentence at 1280 pixels wide.](assets/console/sign-in-refused-light.png)
+
+![The sign-in refusal page in the dark color mode.](assets/console/sign-in-refused-dark.png)
+
+![The sign-in refusal page on a phone (390 pixels wide).](assets/console/sign-in-refused-phone-light.png)
+
+![The sign-in refusal page on a phone in the dark color mode.](assets/console/sign-in-refused-phone-dark.png)
 
 ## The Usage page
 

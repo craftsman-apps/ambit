@@ -745,7 +745,7 @@ func TestTokenHook(t *testing.T) {
 	if w := hook(e, sess("a1", g(time.Hour), "alice@acme.test")); w.Code != 204 {
 		t.Fatalf("refresh: %d %s", w.Code, w.Body.String())
 	}
-	// the first grant of a code exchange is not checked against the agent list: 204
+	// a code exchange of an active grant is allowed (204), of an inactive agent or held owner refused (403: L-3)
 	if w := hook(e, sess("a1", g(0), "alice@acme.test"), "authorization_code"); w.Code != 204 {
 		t.Fatalf("code grant: %d", w.Code)
 	}
@@ -753,6 +753,9 @@ func TestTokenHook(t *testing.T) {
 	e.deny.stopA["a2"], e.deny.stopG["g3"] = true, true
 	e.be.inactive["a6"] = true
 	e.deny.stopG[g(time.Hour)] = false
+	if w := hook(e, sess("a6", g(0), "alice@acme.test"), "authorization_code"); w.Code != 403 {
+		t.Fatalf("code grant of an inactive agent: %d, want 403", w.Code)
+	}
 	for name, s := range map[string]map[string]any{"agent": sess("a2", g(time.Hour), "alice@acme.test"), "grant": sess("a3", "g3", "alice@acme.test"),
 		"offboarded": sess("a4", g(time.Hour), "bob@acme.test"), "agent deleted or stopped": sess("a6", g(time.Hour), "alice@acme.test")} {
 		if w := hook(e, s); w.Code != 403 {

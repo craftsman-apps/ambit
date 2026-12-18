@@ -64,8 +64,11 @@ type KeyService struct {
 	Agents    AgentSettings
 	// RevokeGrants is step S3 of a stop: it revokes the agent's OAuth grants. nil: none exist (before OAuth).
 	RevokeGrants func(ctx context.Context, a Agent) error
-	stopWork     atomic.Bool // set when a stop was requested: the stop loop looks at once instead of in a minute
-	afterRepair  atomic.Pointer[func(context.Context) error]
+	// Conns is the app connections feature (nil: off); Grants is its grant store (used by the migration to stamp and retire).
+	Conns       *Connections
+	Grants      *GrantStore
+	stopWork    atomic.Bool // set when a stop was requested: the stop loop looks at once instead of in a minute
+	afterRepair atomic.Pointer[func(context.Context) error]
 	// RecordKey signs agent records (AgentRecordKey); without it no record is trusted.
 	RecordKey []byte
 	// PersonKey keys the hashes of identity provider account IDs (PersonIdentityKey).
@@ -81,11 +84,27 @@ type KeyService struct {
 	created    map[string][]time.Time
 	testLimits testLimits // presses of the console test buttons (testkey.go)
 	seq        uint64     // orders events recorded within the same second
+	lastExact  time.Time  // strictly increasing hold times (exactNow), under mu
 }
 
 type RepairReport struct{ Deleted, Updated int }
 
 func (s *KeyService) now() time.Time { return s.Now().UTC().Truncate(time.Second) }
+
+// exactNow is a strictly increasing real instant (nanosecond precision when the clock has it) for a hold's time, so two
+// holds of an address (including a hold that ended and came back) have different hold identifiers in the at field.
+// Call it holding s.mu.
+func (s *KeyService) exactNow() time.Time {
+	t := time.Now().UTC()
+	if s.Now != nil {
+		t = s.Now().UTC()
+	}
+	if !t.After(s.lastExact) {
+		t = s.lastExact.Add(time.Nanosecond)
+	}
+	s.lastExact = t
+	return t
+}
 
 // StartTerm begins a leadership term: under the lock it repairs every key (retrying until the listings succeed
 // or lead ends; once capped, retries repeat every 30 s) and only then, if lead is still live, records changed
@@ -258,7 +277,7 @@ func (s *KeyService) createLocked(ctx context.Context, sess Session, name string
 		if scope != ScopeMCP || days > s.Agents.KeyMaxDays {
 			return "", Key{}, ErrBadInput
 		}
-		if meta, err = s.agentKeyMeta(ctx, agent.name, ModePerson, email, ""); err != nil {
+		if meta, err = s.agentKeyMeta(ctx, agent.name, ModePerson, email, sess.Person, ""); err != nil {
 			return "", Key{}, err
 		}
 		meta.SourceRanges = agent.ranges
@@ -495,7 +514,13 @@ func (s *KeyService) changeOwnerKind(ctx context.Context, kind, email string, re
 		} else if err != nil {
 			return err
 		}
+		if err := checkDecisionFence(ctx); err != nil {
+			return err
+		}
 		write, err := rule(&o, exists)
+		if err == nil && write && o.Released { // a released record adopts nothing (SCIM release)
+			o.AdoptPerson, o.LegacyStamp = "", nil
+		}
 		out, wrote = o, false
 		if err != nil || !write {
 			return err
@@ -600,6 +625,9 @@ func (s *KeyService) changeKey(ctx context.Context, id string, rule func(k *Key)
 		if op, err = rule(&k); err != nil {
 			return err
 		}
+		if err := checkDecisionFence(ctx); err != nil {
+			return err
+		}
 		switch op {
 		case keyUpdate:
 			return s.Client.Update(ctx, k.Secret(s.Namespace))
@@ -664,6 +692,9 @@ func (s *KeyService) recompute(k *Key, o Owner, full bool) keyOp {
 			return keyKeep
 		}
 		return keyUpdate
+	}
+	if k.Person != o.Person { // a legacy key of a bound address, or a key of another person: never refreshed by this sign-in
+		return keyKeep
 	}
 	full = full || o.SignedIn.After(k.SignedIn)
 	if !o.SignedIn.Before(k.SignedIn) {
@@ -758,6 +789,9 @@ func (s *KeyService) OffboardKeys(ctx context.Context, email, trigger string) (i
 		return 0, err
 	}
 	defer cancel()
+	if err := checkDecisionFence(ctx); err != nil {
+		return 0, err
+	}
 	email, ok := identity.CanonicalEmail(email)
 	if !ok {
 		return 0, ErrBadInput
@@ -792,6 +826,59 @@ func (s *KeyService) OffboardKeys(ctx context.Context, email, trigger string) (i
 	return n, errors.Join(errs...)
 }
 
+// personStillCurrentLocked is PersonStillCurrent under s.mu.
+func (s *KeyService) personStillCurrentLocked(ctx context.Context, email, person string) (bool, error) {
+	email, ok := identity.CanonicalEmail(email)
+	if !ok || person == "" || identity.IsService(email) {
+		return false, nil
+	}
+	o, err := s.owner(ctx, email)
+	switch {
+	case apierrors.IsNotFound(err), errors.Is(err, errBadOwner), errors.Is(err, errOwnerUnlabelled):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	if o.Kind != "" || o.Person != person || o.Held != nil || o.Offboarded || o.Released {
+		return false, nil
+	}
+	if blocked, err := s.blockedEmails(ctx); err != nil {
+		return false, err
+	} else if blocked[email] {
+		return false, nil
+	}
+	return true, nil
+}
+
+// PersonStillCurrent reports, under the key lock, whether email is still bound to person, not held, not offboarded and
+// not released and the address is not on the offboarded list.
+func (s *KeyService) PersonStillCurrent(ctx context.Context, email, person string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.personStillCurrentLocked(ctx, email, person)
+}
+
+// withKeyLock runs fn while holding the key lock. SCIM offboarding re-lists grants under it after OffboardKeys, so a
+// callback that stored a grant before OffboardKeys cannot be missed.
+func (s *KeyService) withKeyLock(fn func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fn()
+}
+
+// WithPersonStillCurrent runs fn while holding the key lock, after checking that email is still bound to the current,
+// usable person. The connection callback uses it to take the grant lock and store a grant in the same order as the
+// migration (key lock, then grant lock), without a hold or offboarding slipping in between the check and the save.
+func (s *KeyService) WithPersonStillCurrent(ctx context.Context, email, person string, fn func() error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	still, err := s.personStillCurrentLocked(ctx, email, person)
+	if err != nil || !still {
+		return still, err
+	}
+	return true, fn()
+}
+
 // Reactivate clears the owner record's offboarded flag so the person may create keys again.
 func (s *KeyService) Reactivate(ctx context.Context, email string) error {
 	// Fast path without the lock (the identity provider sends active=true for every user on every sync): no
@@ -809,6 +896,9 @@ func (s *KeyService) Reactivate(ctx context.Context, email string) error {
 		return err
 	}
 	defer cancel()
+	if err := checkDecisionFence(ctx); err != nil {
+		return err
+	}
 	email, ok := identity.CanonicalEmail(email)
 	if !ok {
 		return ErrBadInput
@@ -958,9 +1048,19 @@ func (s *KeyService) repairOnce(ctx context.Context) (RepairReport, error) {
 // until; brings the rest in line with their owner records; and deletes events past retention. err reports a
 // failed listing (nothing was checked); objErrs the objects that could not be repaired. Call it holding s.mu.
 func (s *KeyService) repairLocked(ctx context.Context) (rep RepairReport, objErrs, err error) {
+	mig, err := s.ensureMigration(ctx) // M1: created once at the first start as Lease holder
+	if err != nil {
+		return rep, nil, err
+	}
+	now := s.now()
+	windowOpen := windowOpenAt(mig, now)
+	retired := !mig.RetiredAt.IsZero()
 	blocked, _, err := s.blockLists(ctx) // held addresses keep their keys: they are refused, not deleted, until an admin decides
 	if err != nil {
 		return rep, nil, err
+	}
+	if err := s.repairMigrationLocked(ctx, mig, now); err != nil { // M3 or M4; M4 runs before the key loop so its counts are its own
+		objErrs = errors.Join(objErrs, err)
 	}
 	secs, err := s.keySecrets(ctx, client.MatchingLabels{keyLabel: "true"})
 	if err != nil {
@@ -998,7 +1098,7 @@ func (s *KeyService) repairLocked(ctx context.Context) (rep RepairReport, objErr
 		// A service account's record must be of its kind and live; the block list never holds its domain (SCIM refuses it).
 		live := err == nil && o.service() == identity.IsService(email) && !o.Offboarded && !o.Deleted && (o.service() || !blocked[email])
 		if live {
-			keys, d := s.repairPersons(ctx, o, keys, &errs)
+			keys, d := s.repairPersons(ctx, o, keys, windowOpen, retired, &errs)
 			rep.Deleted += d
 			u, d, err := s.applyOwner(ctx, o, keys, false)
 			rep.Updated += u
@@ -1023,6 +1123,12 @@ func (s *KeyService) repairLocked(ctx context.Context) (rep RepairReport, objErr
 	if err := s.repairAgentRecords(ctx); err != nil { // before the keys: a finished delete removes its keys too
 		errs = append(errs, err)
 	}
+	if err := s.repairAgentPersonsLocked(ctx); err != nil { // owners' person changed: stop or orphan an agent of an earlier person
+		errs = append(errs, err)
+	}
+	if err := s.repairGrantsLocked(ctx, windowOpen, retired); err != nil { // app connections of another person: revoke and delete
+		errs = append(errs, err)
+	}
 	if err := s.repairAgentKeys(ctx, secs, &rep); err != nil {
 		errs = append(errs, err)
 	}
@@ -1036,10 +1142,11 @@ func (s *KeyService) repairLocked(ctx context.Context) (rep RepairReport, objErr
 // person, or an interrupted decision left them), and stamps the keys that have none when the record is bound (it finishes an
 // interrupted stamp). The keys of a record that is not bound stay as they are. It returns the keys that are left and how many it
 // deleted. Call it holding s.mu.
-func (s *KeyService) repairPersons(ctx context.Context, o Owner, keys []Key, errs *[]error) (left []Key, deleted int) {
-	if o.service() || o.Person == "" {
+func (s *KeyService) repairPersons(ctx context.Context, o Owner, keys []Key, windowOpen, retired bool, errs *[]error) (left []Key, deleted int) {
+	if o.service() || o.Kind != "" || o.Person == "" {
 		return keys, 0
 	}
+	adopt := o.AdoptPerson == o.Person && !o.Released && !o.Offboarded
 	for _, k := range keys {
 		switch {
 		case k.Person != "" && k.Person != o.Person:
@@ -1055,7 +1162,7 @@ func (s *KeyService) repairPersons(ctx context.Context, o Owner, keys []Key, err
 				*errs = append(*errs, err)
 				left = append(left, k)
 			}
-		case k.Person == "":
+		case k.Person == "" && windowOpen && adopt:
 			if _, err := s.changeKey(ctx, k.ID, func(cur *Key) (keyOp, error) {
 				if cur.Person != "" {
 					return keyKeep, nil
@@ -1067,6 +1174,24 @@ func (s *KeyService) repairPersons(ctx context.Context, o Owner, keys []Key, err
 			}
 			k.Person = o.Person
 			left = append(left, k)
+		case k.Person == "":
+			if !windowOpen && !retired {
+				left = append(left, k) // M4 owns the legacy key of this address until retirement finishes
+				continue
+			}
+			// A legacy key never goes to a replacement person; after retirement it fails closed too.
+			_, err := s.changeKey(ctx, k.ID, func(cur *Key) (keyOp, error) {
+				if cur.Person != "" {
+					return keyKeep, nil
+				}
+				return keyDelete, nil
+			}, "legacy-retire", consoleActor)
+			if err == nil {
+				deleted++
+			} else if !apierrors.IsNotFound(err) {
+				*errs = append(*errs, err)
+				left = append(left, k)
+			}
 		default:
 			left = append(left, k)
 		}

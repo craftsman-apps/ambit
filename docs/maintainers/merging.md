@@ -181,16 +181,20 @@ summary block. A change to one Go package takes a few minutes; the checks below 
 
 | Changed path | Check |
 |---|---|
-| a `*.go` file (and `go.mod`, `go.sum`: every package) | `go vet` and `go test -count=1` of its package; the packages whose tests read a changed data file (`charts/` and `internal/cli/checks`, `docs/presets.md` and `internal/presets`, and the others `changes.sh` names); the front end build first when the console package needs `web/dist`; the tests of a new `_test.go` file again with `-count=5`, by name |
+| a `*.go` file (`go.mod`, `go.sum`: every package) | `go vet` and `go test -count=1` of its package, with the API server binaries of the integration tests (a failed setup fails the check, because those tests would skip); `go vet` of the packages that import it; the tests of a new `_test.go` file again with `-count=5`, by name; the front end build first when the console package needs `web/dist` |
+| a file with a build tag (`dev`, `tokencheck`, `interop`) | compiled with its tag; tested with it for `dev` and `tokencheck`, as CI does |
+| a Go program with `//go:build ignore` | `go vet` of the file |
+| a data file in or under a Go package (`testdata/`, embedded files in `internal/`, `cmd/`, `api/`, `deploy/`, `kind/`) | the tests of that package; also `charts/` and `internal/cli/checks`, `docs/presets.md` and `internal/presets`, `ci.yml` and `cmd/presetcheck`, and the others `changes.sh` names |
+| `internal/console` | the ClickHouse tests of the build job, SKIP unless `AMBIT_TEST_CLICKHOUSE_ADDR` points to a ClickHouse (the same tests are skipped inside `go test` without one) |
 | `.github/scripts/`, `test/`, `security/`, `charts/` | `make ci-scripts-test`, and `python3 -I hack/attack-report.py --validate-registry` |
-| a `.sh` file | `bash -n`; a new one must be executable in git |
-| a `.sh` or workflow file that turns pipefail on | no new line that ends a pipeline in `grep -q`, `grep -m` or `head` (it fails at random under `set -o pipefail`; write `precheck-ok` on a line that is a false alarm) |
-| `.github/workflows/*.yml` | no new `run:` step that pipes into `tee`, `grep` or `head` without `shell: bash` or `set -o pipefail` (a step without `shell:` runs `bash -e` without pipefail, so a failing first command is hidden; `.github/scripts/workflow-pipes.py`); `actionlint` (SKIP with a note when it is not installed) |
+| a `.py` file with a `_test.py` next to it | that test; the attack tests for `test/attack/` |
+| a `.sh` file | `bash -n`; a script that starts with `#!` must be executable in git; no new line that ends a pipeline in `grep -q`, `grep -m` or `head` in a script that turns pipefail on (it fails at random there; write `precheck-ok` on a line that is a false alarm) |
+| `.github/workflows/*.yml` | no new `run:` step that pipes into `tee`, `grep` or `head` without `shell: bash` or `set -o pipefail` before the pipe (a step without `shell:` runs `bash -e` without pipefail, so a failing first command is hidden; `.github/scripts/workflow-pipes.py`); no npm token; `actionlint` (SKIP when it is not installed) |
 | `security/*.json` | valid JSON; `release-exceptions.json` passes the release gate's validator (dates `YYYY-MM-DD`) |
-| `charts/` | `helm lint`, a render that gives the same text twice, `test/chart.sh`, `python3 hack/versions_test.py` |
+| `charts/` | `helm lint`, a render that gives the same text twice, `test/chart.sh`, `python3 hack/versions_test.py`; the alert rules and the collector tests when their inputs change (they need Docker, and are a SKIP when it is not running) |
 | `internal/presets/` | `presetcheck lockcheck` against `origin/main` |
-| `api/` | `make generate` changes nothing; `.github/scripts/crd-versions.sh` |
-| `web/` | front end build and `npm test` |
+| `api/`, `hack/keep_crds.py`, a new `CONTROLLER_GEN_VERSION` | `make generate` changes nothing, then `.github/scripts/crd-versions.sh` |
+| `web/` | front end build and `npm test` (`npm ci` first when the lock file changed) |
 | `hack/NAME.sh` or `hack/NAME_test.sh` | `hack/NAME_test.sh` |
 
 It cannot run an e2e part. It prints the parts your change touches (from the step scripts in `.github/scripts/e2e-parts.sh`:
@@ -211,8 +215,8 @@ e2e parts this change touches: g1 g2 g3
   gh workflow run ci.yml --ref <branch> -f parts="g1 g2 g3"
 ```
 
-It runs every check even after one failed, and exits with 1 when a check failed (a SKIP is not a pass). The output of a
-failed check is printed when it fails. `make precheck PRECHECK_ARGS=--plan` lists the checks and runs nothing;
+It runs every check even after one failed, and exits with 1 when a check failed (a SKIP is not a pass). The last 40 lines of a
+failed check are printed when it fails, and the file with its whole output is named. `make precheck PRECHECK_ARGS=--plan` lists the checks and runs nothing;
 `PRECHECK_ARGS="--base origin/release"` compares with another base. When several people share one computer, run it under
 the lock you use for other heavy steps (`lockf /tmp/ambit-heavy.lock make precheck`). Its test is `hack/precheck_test.sh`
 (part of `make ci-scripts-test`).

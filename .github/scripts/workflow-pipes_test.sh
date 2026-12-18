@@ -7,12 +7,21 @@ fails=0
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 P='|'  # so that this file does not hold the text it tests for
 
-# case <name> <flagged lines, space separated; empty = none>  (the workflow is on standard input)
+# case_ <name> <flagged lines, space separated; empty = none>  (the workflow is on standard input)
+# The finder must exit 1 when it reports and 0 when it does not; a crash (exit 2 or a traceback) fails the case.
 case_() {
-  local name=$1 want=$2 got
+  local name=$1 want=$2 out rc got
   cat >"$W/w.yml"
-  got=$(python3 -I "$tool" "$W/w.yml" | sed -n 's/^[^:]*:\([0-9]*\):.*/\1/p' | tr '\n' ' ' | sed 's/ $//')
-  if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: want lines '$want', got '$got'"; fails=$((fails + 1)); fi
+  out=$(python3 -I "$tool" "$W/w.yml" 2>&1); rc=$?
+  got=$(sed -n 's/^[^:]*:\([0-9]*\):.*/\1/p' <<<"$out" | tr '\n' ' ' | sed 's/ $//')
+  local want_rc=0; [ -z "$want" ] || want_rc=1
+  if [ "$got" = "$want" ] && [ "$rc" = "$want_rc" ]; then echo "ok   $name"; else echo "FAIL $name: want lines '$want' exit $want_rc, got '$got' exit $rc: $out"; fails=$((fails + 1)); fi
+}
+# since_ <name> <flagged lines> <commit>: the finder run with --since in the repository of the test
+since_() {
+  local name=$1 want=$2 base=$3 file=$4 got
+  got=$(python3 -I "$tool" --since "$base" "$file" | sed -n 's/^[^:]*:\([0-9]*\):.*/\1/p' | tr '\n' ' ' | sed 's/ $//')
+  if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: want '$want', got '$got'"; fails=$((fails + 1)); fi
 }
 
 case_ "tee without shell: flagged" "7" <<YML
@@ -208,6 +217,138 @@ jobs:
         env: { A: b }
 YML
 
+case_ "a step written as a flow mapping: flagged" "5" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - {name: Check, run: "make check $P tee out.txt"}
+YML
+case_ "a step written as a flow mapping with shell: bash: fine" "" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - {name: Check, shell: bash, run: "make check $P tee out.txt"}
+YML
+case_ "a plain scalar on two lines: flagged" "5" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make check $P
+          tee out.txt
+YML
+case_ "set -o pipefail in a comment does not count" "5" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          # set -o pipefail
+          make check $P tee out.txt
+YML
+case_ "set +o pipefail before the pipe: flagged" "5" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          set -o pipefail
+          set +o pipefail
+          make check $P tee out.txt
+YML
+case_ "pipefail set after the pipe: flagged" "5" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          make check $P tee out.txt
+          set -o pipefail
+YML
+case_ "set -o pipefail before the pipe on the same line: fine" "" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: set -o pipefail; make check $P tee out.txt
+YML
+case_ "set -e -o pipefail: fine" "" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          set -e -o pipefail
+          make check $P tee out.txt
+YML
+case_ "defaults.run.shell: \"bash\" in quotes: fine" "" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        # the shell of every step
+        shell: "bash"
+    steps:
+      - run: make check $P tee out.txt
+YML
+case_ "defaults.run.shell: bash -e {0} has no pipefail: flagged" "8" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -e {0}
+    steps:
+      - run: make check $P tee out.txt
+YML
+case_ "a Windows job with shell: bash -e {0}: flagged" "5" <<YML
+jobs:
+  a:
+    runs-on: windows-latest
+    steps:
+      - run: make check $P tee out.txt
+        shell: bash -e {0}
+YML
+case_ "a Windows job with shell: bash: fine" "" <<YML
+jobs:
+  a:
+    runs-on: windows-latest
+    steps:
+      - run: make check $P tee out.txt
+        shell: bash
+YML
+case_ "a matrix with Linux and Windows legs and no shell: flagged" "8" <<YML
+jobs:
+  a:
+    runs-on: \${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - run: make check $P tee out.txt
+YML
+case_ "a matrix with Windows legs only: left out" "" <<YML
+jobs:
+  a:
+    runs-on: \${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, windows-2022]
+    steps:
+      - run: make check $P tee out.txt
+YML
+case_ "a pipe into tee in a comment of the script: left out" "" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          make check  # not make check $P tee out.txt
+YML
+
 # --since: only a step with an added line is reported (a git repository of its own)
 G=$W/repo; mkdir -p "$G/.github/workflows" && cd "$G" || exit 1
 git init -q . && git config user.email t@example.com && git config user.name t
@@ -225,8 +366,7 @@ cat >>.github/workflows/w.yml <<YML
       - name: New
         run: make new $P tee new.txt
 YML
-got=$(python3 -I "$tool" --since "$base" .github/workflows/w.yml | sed -n 's/^[^:]*:\([0-9]*\):.*/\1/p' | tr '\n' ' ' | sed 's/ $//')
-if [ "$got" = "8" ]; then echo "ok   --since: only the step with an added line is reported"; else echo "FAIL --since: want '8', got '$got'"; fails=$((fails + 1)); fi
+since_ "--since: only the step that is new is reported" "8" "$base" .github/workflows/w.yml
 got=$(python3 -I "$tool" .github/workflows/w.yml | sed -n 's/^[^:]*:\([0-9]*\):.*/\1/p' | tr '\n' ' ' | sed 's/ $//')
 if [ "$got" = "6 8" ]; then echo "ok   without --since: every step is reported"; else echo "FAIL without --since: want '6 8', got '$got'"; fails=$((fails + 1)); fi
 cat >.github/workflows/new.yml <<YML
@@ -236,10 +376,22 @@ jobs:
     steps:
       - run: make n $P tee n.txt
 YML
-got=$(python3 -I "$tool" --since "$base" .github/workflows/new.yml | sed -n 's/^[^:]*:\([0-9]*\):.*/\1/p')
-if [ "$got" = "5" ]; then echo "ok   --since: a file git does not know is read whole"; else echo "FAIL --since new file: want '5', got '$got'"; fails=$((fails + 1)); fi
-
-rc=0; python3 -I "$tool" "$W/w.yml" >/dev/null 2>&1 || rc=$?
+since_ "--since: a file git does not know is read whole" "5" "$base" .github/workflows/new.yml
+# A step that was safe because of shell: bash and lost it: no added line holds the pipe, but the step is new in the report.
+cat >.github/workflows/s.yml <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check
+        shell: bash
+        run: make check $P tee out.txt
+YML
+git add -A && git commit -qm second && base2=$(git rev-parse HEAD)
+sed -i.bak '/shell: bash/d' .github/workflows/s.yml && rm -f .github/workflows/s.yml.bak
+since_ "--since: removing shell: bash from a step is reported" "6" "$base2" .github/workflows/s.yml
+since_ "--since: steps that were unsafe before and are unchanged are not reported" "" "$base2" .github/workflows/w.yml
+rc=0; python3 -I "$tool" .github/workflows/s.yml >/dev/null 2>&1 || rc=$?
 [ "$rc" = 1 ] && echo "ok   exit code 1 when a step is reported" || { echo "FAIL exit code $rc"; fails=$((fails + 1)); }
 rc=0; python3 -I "$tool" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && echo "ok   no file: usage error (exit 2)" || { echo "FAIL no file exit code $rc"; fails=$((fails + 1)); }

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
 
 	"github.com/dexidp/dex/api/v2"
@@ -49,6 +50,8 @@ func valkeyACLFile(password string) string {
 	return "user default on #" + hex.EncodeToString(sum[:]) + " ~* &* +@all\n"
 }
 
+var valkeyPasswordPattern = regexp.MustCompile(`^[A-Za-z0-9]{32,}$`)
+
 // EnsureValkeyPassword creates the bundled Valkey's password once (Secret ambit-valkey, keys password and
 // users.acl), for the Valkey pod, ratelimit, ambit-auth and the console. The chart never renders it (GitOps rule 6).
 // Two consoles that start together both create it: the API server accepts one Create, and the other reads that Secret.
@@ -63,10 +66,14 @@ func EnsureValkeyPassword(ctx context.Context, kube kubernetes.Interface, ns str
 	if err != nil {
 		return "", fmt.Errorf("ambit-valkey: %w", err)
 	}
-	if len(sec.Data["password"]) == 0 {
-		return "", fmt.Errorf("ambit-valkey: Secret has no key password")
+	pw = string(sec.Data["password"])
+	if !valkeyPasswordPattern.MatchString(pw) {
+		return "", fmt.Errorf("ambit-valkey: key password must be at least 32 letters and digits; delete the Secret and restart the console to make a new one")
 	}
-	return string(sec.Data["password"]), nil
+	if string(sec.Data["users.acl"]) != valkeyACLFile(pw) {
+		return "", fmt.Errorf("ambit-valkey: key users.acl does not match key password; delete the Secret and restart the console to make a new one")
+	}
+	return pw, nil
 }
 
 type Keys struct {

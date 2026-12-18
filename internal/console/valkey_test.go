@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -208,8 +209,7 @@ func TestEnsureValkeyPasswordEnvtest(t *testing.T) {
 		t.Fatalf("an existing Secret changed: resourceVersion %s -> %s", rv, sec.ResourceVersion)
 	}
 
-	// A Secret that exists with other content is returned as it is; the console never puts its keys in it again.
-	sec.Data["users.acl"] = []byte("sentinel acl")
+	// A matching Secret with another key is returned as it is; the console never puts its keys in it again.
 	sec.Data["marker"] = []byte("keep")
 	sec, err = kube.CoreV1().Secrets(ns).Update(ctx, sec, metav1.UpdateOptions{})
 	if err != nil {
@@ -227,8 +227,30 @@ func TestEnsureValkeyPasswordEnvtest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sec.ResourceVersion != rv || string(sec.Data["users.acl"]) != "sentinel acl" || string(sec.Data["marker"]) != "keep" {
-		t.Fatalf("an existing Secret with other content changed: resourceVersion %s -> %s, data %q", rv, sec.ResourceVersion, sec.Data)
+	if sec.ResourceVersion != rv || string(sec.Data["users.acl"]) != valkeyACLFile(pws[0]) || string(sec.Data["marker"]) != "keep" {
+		t.Fatalf("an existing Secret with another key changed: resourceVersion %s -> %s, data %q", rv, sec.ResourceVersion, sec.Data)
+	}
+
+	// A Secret whose users.acl is empty, nopass or another password is refused and left as it is.
+	for i, bad := range []string{"", "user default on nopass ~* &* +@all\n", valkeyACLFile("AnotherPassword0123456789abcdefghij")} {
+		sec.Data["users.acl"] = []byte(bad)
+		sec.Data["marker"] = []byte("keep")
+		sec, err = kube.CoreV1().Secrets(ns).Update(ctx, sec, metav1.UpdateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rv = sec.ResourceVersion
+		_, err = EnsureValkeyPassword(ctx, kube, ns)
+		if err == nil || !strings.Contains(err.Error(), "users.acl") || !strings.Contains(err.Error(), "password") {
+			t.Fatalf("ACL case %d: got error %v, want a refusal that names users.acl and password", i, err)
+		}
+		sec, err = kube.CoreV1().Secrets(ns).Get(ctx, "ambit-valkey", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sec.ResourceVersion != rv || string(sec.Data["users.acl"]) != bad || string(sec.Data["marker"]) != "keep" {
+			t.Fatalf("ACL case %d: the refused Secret changed: resourceVersion %s -> %s, data %q", i, rv, sec.ResourceVersion, sec.Data)
+		}
 	}
 	list, err := kube.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=ambit-valkey"})
 	if err != nil {
@@ -236,5 +258,61 @@ func TestEnsureValkeyPasswordEnvtest(t *testing.T) {
 	}
 	if len(list.Items) != 1 {
 		t.Fatalf("found %d Secrets ambit-valkey, want 1", len(list.Items))
+	}
+}
+
+// With the fake client: a password outside the generated alphabet or shorter than 32 is refused, and the Secret is unchanged.
+func TestEnsureValkeyPasswordRefusesInvalidPassword(t *testing.T) {
+	kube := fake.NewClientset()
+	for i, bad := range []string{"", "short", strings.Repeat("a", 31), strings.Repeat("a", 40) + ":"} {
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ambit-valkey", Namespace: testNS},
+			Data: map[string][]byte{"password": []byte(bad), "users.acl": []byte("keep")}}
+		if _, err := kube.CoreV1().Secrets(testNS).Create(t.Context(), sec, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := EnsureValkeyPassword(t.Context(), kube, testNS)
+		if err == nil || !strings.Contains(err.Error(), "password must be at least 32") {
+			t.Fatalf("password case %d: got error %v, want a refusal for key password", i, err)
+		}
+		got, err := kube.CoreV1().Secrets(testNS).Get(t.Context(), "ambit-valkey", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got.Data["password"]) != bad || string(got.Data["users.acl"]) != "keep" {
+			t.Fatalf("password case %d: the refused Secret changed: %q", i, got.Data)
+		}
+		if err := kube.CoreV1().Secrets(testNS).Delete(t.Context(), "ambit-valkey", metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// With the fake client: an existing Secret whose users.acl is empty, nopass or another password is refused and unchanged.
+func TestEnsureValkeyPasswordRefusesMismatchedACL(t *testing.T) {
+	const pw = "Abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+	if !regexp.MustCompile(`^[A-Za-z0-9]{32,}$`).MatchString(pw) {
+		t.Fatal("test password must match the generated form")
+	}
+	kube := fake.NewClientset()
+	for i, bad := range []string{"", "user default on nopass ~* &* +@all\n", valkeyACLFile("AnotherPassword0123456789abcdefghij")} {
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ambit-valkey", Namespace: testNS},
+			Data: map[string][]byte{"password": []byte(pw), "users.acl": []byte(bad), "marker": []byte("keep")}}
+		if _, err := kube.CoreV1().Secrets(testNS).Create(t.Context(), sec, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := EnsureValkeyPassword(t.Context(), kube, testNS)
+		if err == nil || !strings.Contains(err.Error(), "users.acl") || !strings.Contains(err.Error(), "password") {
+			t.Fatalf("ACL case %d: got error %v, want a refusal that names users.acl and password", i, err)
+		}
+		got, err := kube.CoreV1().Secrets(testNS).Get(t.Context(), "ambit-valkey", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got.Data["users.acl"]) != bad || string(got.Data["marker"]) != "keep" {
+			t.Fatalf("ACL case %d: the refused Secret changed: %q", i, got.Data)
+		}
+		if err := kube.CoreV1().Secrets(testNS).Delete(t.Context(), "ambit-valkey", metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

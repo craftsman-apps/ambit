@@ -37,6 +37,7 @@ if [[ -n "${KIND_CLUSTER:-}" && "$PF_CTX" != "kind-$KIND_CLUSTER" ]]; then
   fail "0a preflight: KIND_CLUSTER=$KIND_CLUSTER but the current context is $PF_CTX"
 fi
 case "$HOST_PORT" in 8080|8443) fail "0a preflight: BASE uses port $HOST_PORT (the shared local port); run on your own kind cluster's host port" ;; esac
+! grep -q 'REDISCLI_AUTH="' docs/upgrading.md || fail "0 docs/upgrading.md still shows REDISCLI_AUTH in a command line"
 
 rnd() { openssl rand -hex 16; }
 # wait_ready DEPLOYMENTS...: every Deployment and StatefulSet has finished its rollout.
@@ -209,6 +210,10 @@ acl=$(kubectl -n "$NS" get secret ambit-valkey -o go-template='{{index .data "us
 hash=$(printf %s "$pwv" | shasum -a 256 | awk '{print $1}')
 [[ "$pwv" =~ ^[A-Za-z0-9]{40}$ ]] || fail "1 the password in ambit-valkey is not 40 letters or digits"
 [[ "$acl" == "user default on #$hash ~* &* +@all"* ]] || fail "1 users.acl does not hold the default user with the SHA-256 of the password: $acl"
+# The documented command in docs/upgrading.md (password on standard input) works and answers INFO server.
+docout=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d |
+  kubectl -n "$NS" exec -i deploy/ambit-valkey -- valkey-cli --askpass INFO server 2>&1 || true)
+grep -qE 'redis_version|valkey_version' <<<"$docout" || fail "1 the documented valkey-cli --askpass command failed: $(head -c 200 <<<"$docout")"
 valkey_new=$(valkey_uid)
 [[ -n "$valkey_new" && "$valkey_new" != "$valkey_old" ]] || fail "1 the bundled Valkey pod did not restart at the upgrade ($valkey_old -> $valkey_new)"
 kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-valkey -o json | python3 -c '
@@ -254,5 +259,21 @@ ratelimit_json_count "2 after the rollback" noauth
 console_budget_count "2 after the rollback" "$day" noauth
 [[ $(kubectl -n "$NS" get deploy ambit-auth -o jsonpath='{.status.readyReplicas}') == 1 ]] || fail "2 ambit-auth is not ready after the rollback"
 [[ $(kubectl -n "$NS" get deploy ambit-controller -o jsonpath='{.status.readyReplicas}') == 1 ]] || fail "2 ambit-controller is not ready after the rollback"
-pass "2 rollback to $PREV: the Valkey pod restarted again to $valkey_rolled without a password; a client without a password answers PONG; ratelimit counts a /json request, the console reads the budget count, ambit-auth is ready"
+kubectl -n "$NS" delete secret ambit-valkey >/dev/null || fail "2 could not delete Secret ambit-valkey after the rollback"
+pass "2 rollback to $PREV: the Valkey pod restarted again to $valkey_rolled without a password; a client without a password answers PONG; ratelimit counts a /json request, the console reads the budget count, ambit-auth is ready; Secret ambit-valkey deleted"
+
+# --- 3 · upgrade again after deleting Secret ambit-valkey: the console makes a new password
+helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml "${VALS[@]}" ${PORT[@]+"${PORT[@]}"} --wait --timeout 15m >/dev/null ||
+  fail "3 helm upgrade to this chart after deleting the Secret"
+wait_ready deploy/ambit-console deploy/ambit-dex deploy/ambit-controller deploy/ambit-guard deploy/ambit-ratelimit deploy/ambit-valkey deploy/ambit-auth deploy/ambit-public \
+  statefulset/ambit-clickhouse statefulset/ambit-hydra deploy/ambit-otel-collector deploy/ambit-oauth-idp deploy/ambit-oauth-console
+kubectl -n "$NS" get secret ambit-valkey >/dev/null 2>&1 || fail "3 the console did not make a new Secret ambit-valkey"
+new_pw=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d)
+new_acl=$(kubectl -n "$NS" get secret ambit-valkey -o go-template='{{index .data "users.acl"}}' | base64 -d)
+new_hash=$(printf %s "$new_pw" | shasum -a 256 | awk '{print $1}')
+[[ "$new_hash" != "$hash" ]] || fail "3 the console kept the old password after Secret ambit-valkey was deleted"
+[[ "$new_acl" == "user default on #$new_hash ~* &* +@all"* ]] || fail "3 the new users.acl does not hold the new password's SHA-256"
+out=$(valkey_cli PING 2>/dev/null | tr -d '\r' || true)
+[[ "$out" == PONG ]] || fail "3 the bundled Valkey does not answer PING with the new password"
+pass "3 upgraded again after deleting Secret ambit-valkey: the console made a new password (the SHA-256 differs from step 1's) and users.acl matches it; valkey-cli PING answers PONG"
 done_step valkey

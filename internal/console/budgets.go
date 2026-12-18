@@ -171,11 +171,11 @@ func (v Valkey) do(ctx context.Context, args ...string) (any, error) {
 	conn.SetDeadline(time.Now().Add(3 * time.Second))
 	r := bufio.NewReader(conn)
 	if v.Password != "" {
-		args := []string{"AUTH", v.Password}
+		auth := []string{"AUTH", v.Password}
 		if v.Username != "" {
-			args = []string{"AUTH", v.Username, v.Password}
+			auth = []string{"AUTH", v.Username, v.Password}
 		}
-		if _, err := respSend(conn, r, args...); err != nil {
+		if _, err := respSend(conn, r, auth...); err != nil {
 			return nil, fmt.Errorf("valkey AUTH: %w", err)
 		}
 	}

@@ -139,13 +139,13 @@ api() {
 # one command only.
 valkey_cli() {
   local pw; pw=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d)
-  kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c 'REDISCLI_AUTH="$1"; export REDISCLI_AUTH; shift; exec valkey-cli "$@"' sh "$pw" "$@"
+  printf '%s\n' "$pw" | kubectl -n "$NS" exec -i deploy/ambit-valkey -- sh -c 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec valkey-cli "$@"' sh "$@"
 }
 # valkey_sh SCRIPT: a shell command in the bundled Valkey pod with REDISCLI_AUTH set (for example a pipeline of
 # valkey-cli commands).
 valkey_sh() {
   local pw; pw=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d)
-  kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c 'REDISCLI_AUTH="$1"; export REDISCLI_AUTH; shift; sh -c "$1"' sh "$pw" "$1"
+  printf '%s\n' "$pw" | kubectl -n "$NS" exec -i deploy/ambit-valkey -- sh -c 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec sh -c "$1"' sh "$1"
 }
 # object_version PATH: the version that an edit form opened now would send, from GET PATH. It works for a rule
 # (GET /api/access-rules/NAME) and for an agent (GET /api/agents/NAME). A budget has no route of its own: read it from the list

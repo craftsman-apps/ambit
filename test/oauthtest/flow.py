@@ -762,7 +762,8 @@ if not os.environ.get("NO_RESTART"):
     def vk(*a, input=None):
         pw = base64.b64decode(kube("get", "secret", "ambit-valkey", "-o", "jsonpath={.data.password}")).decode()
         return kube("exec", "-i", "deploy/ambit-valkey", "--", "sh", "-c",
-                    'REDISCLI_AUTH="$1"; export REDISCLI_AUTH; shift; exec valkey-cli "$@"', "sh", pw, *a, input=input)
+                    'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec valkey-cli "$@"', "sh", *a,
+                    input=pw + "\n" + (input or ""))
     info = lambda key: int(re.search(rf"^{key}:(\d+)", vk("INFO", "all"), re.M).group(1))
     check("7c the bundled Valkey evicts by volatile-ttl", vk("CONFIG", "GET", "maxmemory-policy").split() == ["maxmemory-policy", "volatile-ttl"], vk("CONFIG", "GET", "maxmemory-policy"))
     old_max = vk("CONFIG", "GET", "maxmemory").split()[-1]

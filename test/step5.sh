@@ -204,22 +204,57 @@ hp=$(call_hash "$(token user11)")
 [[ "$hp" == "not listed" ]] || fail "3b user11 has no grant, but the image server was not withheld: '$hp'"
 pass "3b image server: env, Secret and args reached the container; tools read through its proxy; user01 -> '${ha%% *}'; user09 -> '${hm%% *}' (different tokens); no grant -> withheld"
 
+at_case_where 4 AT-SECRET-01
 # 4 · the broker is reachable only from the gateway; grants are not readable in the Secrets
 probe() {
   kubectl -n "$NS" delete pod "$1" --ignore-not-found >/dev/null
   kubectl -n "$NS" run "$1" --restart=Never --image="$CURL_IMAGE" ${2:+--labels="$2"} --command -- \
-    curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://ambit-console.$NS.svc:8082/v1/connection/saas" >/dev/null
+    curl -s -o /dev/null -w 'R:%{http_code} %{exitcode}' --max-time 5 "http://ambit-console.$NS.svc:8082/v1/connection/saas" >/dev/null
   # A blocked request times out, curl exits non-zero and the pod ends Failed: wait for either phase.
   for _ in $(seq 1 120); do
     [[ $(kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.phase}' 2>/dev/null) =~ ^(Succeeded|Failed)$ ]] && break; sleep 1
   done
-  kubectl -n "$NS" logs "$1" 2>/dev/null | head -c 3
+  kubectl -n "$NS" logs "$1" 2>/dev/null | tail -1
   kubectl -n "$NS" delete pod "$1" --wait=false >/dev/null
 }
 allowed=$(probe broker-probe-gw gateway.networking.k8s.io/gateway-name=ambit); blocked=$(probe broker-probe)
-[[ "$allowed" == 200 && "$blocked" == 000 ]] || fail "4 broker reachability: gateway-labelled pod $allowed (want 200), other pod $blocked (want 000)"
-kubectl -n "$GRANTS" get secret -l ambitproject.dev/connection=saas -o json | grep -q -e 'user01@acme' -e 'user09@acme' && fail "4 an email is readable in a grant Secret"
-pass "4 broker: only gateway pods reach it (others time out); grant Secrets hold no readable email or token"
+[[ "$allowed" == "R:200 0" && "$blocked" == "R:000 28" ]] || fail "4 broker reachability: gateway-labelled pod $allowed (want R:200 0), other pod $blocked (want R:000 28 timeout)"
+kubectl -n "$GRANTS" get secret -l ambitproject.dev/connection=saas -o json > "$W/grantsecrets.json" || fail "4 cannot list the grant Secrets"
+python3 - "$W/grantsecrets.json" <<'PY' || fail "4 a grant Secret is missing, is not sealed, or shows an identity or token in the clear"
+import base64, hashlib, json, sys
+d = json.load(open(sys.argv[1]))
+items = d.get("items", [])
+hashes = {e: hashlib.sha256(e.encode()).hexdigest()[:32] for e in ("user01@example.com", "user09@example.com")}
+expected = {"grant-saas-" + h for h in hashes.values()}
+names = {x["metadata"]["name"] for x in items}
+assert names == expected, ("grant Secrets", sorted(names), "want", sorted(expected))
+text_markers = ("user01@example.com", "user09@example.com", "at-user01", "rt-user01", "at-user09", "rt-user09", "access_token", "refresh_token", "\"email\"")
+raw_markers = tuple(m.encode() for m in text_markers)
+for x in items:
+    md = x["metadata"]
+    name = md["name"]
+    label_hash = md.get("labels", {}).get("ambitproject.dev/user")
+    assert label_hash in hashes.values() and name == "grant-saas-" + label_hash, ("grant user label", name, md.get("labels"))
+    assert md.get("labels") == {"ambitproject.dev/user": label_hash, "ambitproject.dev/connection": "saas", "app.kubernetes.io/managed-by": "ambit-console"}, md.get("labels")
+    assert not md.get("annotations"), ("grant annotations", md.get("annotations"))
+    metadata_text = json.dumps(md)
+    for marker in text_markers:
+        assert marker not in metadata_text, ("grant metadata shows", marker, name)
+    assert x["type"] == "Opaque", x["type"]
+    data = x.get("data", {})
+    assert set(data) == {"grant"}, ("grant data keys", sorted(data), name)
+    b64 = data["grant"]
+    assert isinstance(b64, str) and b64, ("missing grant data", name)
+    raw = base64.b64decode(b64)
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except Exception:
+        parsed = None
+    assert not isinstance(parsed, (dict, list)), ("grant is plain JSON, not sealed", name)
+    for marker in raw_markers:
+        assert marker not in raw, ("grant shows", marker.decode(), name)
+PY
+pass "4 broker: only gateway pods reach it (others time out); the grant Secrets exist and decode to sealed data with no readable email or token"
 
 # 5 · U4: user01's SaaS session ends at the provider -> the check marks her grant broken before her agent fails
 uid=$(kc_admin GET "/users?username=user01&exact=true" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)[0]["id"])')
@@ -296,11 +331,11 @@ ctl="app.kubernetes.io/name=ambit-controller"
 gw="gateway.networking.k8s.io/gateway-name=ambit"
 [[ $(pod_curl "$ctl" "http://ambit-console.$NS.svc:8083/v1/tools/whoami-p") == 200 ]] || fail "10 controller cannot reach the tools port (positive control)"
 [[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8082/healthz") == 200 ]] || fail "10 gateway cannot reach the broker (positive control)"
-[[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8083/v1/tools/whoami-p") == 000 ]] || fail "10 gateway reached the tools port"
-[[ $(pod_curl "$ctl" "http://ambit-console.$NS.svc:8082/healthz") == 000 ]] || fail "10 controller reached the broker"
+[[ $(pod_curl_result "$gw" "http://ambit-console.$NS.svc:8083/v1/tools/whoami-p") == "R:000 28" ]] || fail "10 gateway did not time out at the tools port"
+[[ $(pod_curl_result "$ctl" "http://ambit-console.$NS.svc:8082/healthz") == "R:000 28" ]] || fail "10 controller did not time out at the broker"
 # the console's main port is for the gateway only (the gateway writes the caller address that the console records)
 [[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8080/healthz") == 200 ]] || fail "10 gateway cannot reach the console's main port (positive control)"
-[[ $(pod_curl "$ctl" "http://ambit-console.$NS.svc:8080/healthz") == 000 ]] || fail "10 controller reached the console's main port"
-[[ $(pod_curl "app=probe" "http://ambit-console.$NS.svc:8080/healthz") == 000 ]] || fail "10 a probe pod reached the console's main port"
+[[ $(pod_curl_result "$ctl" "http://ambit-console.$NS.svc:8080/healthz") == "R:000 28" ]] || fail "10 controller did not time out at the console's main port"
+[[ $(pod_curl_result "app=probe" "http://ambit-console.$NS.svc:8080/healthz") == "R:000 28" ]] || fail "10 a probe pod did not time out at the console's main port"
 pass "10 network policy separates broker and tools ports, and keeps the console's main port to the gateway"
 done_step 5

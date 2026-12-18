@@ -238,7 +238,7 @@ assert k['mode']=='Permissive' and k['secretSelector']['matchLabels']=={'ambitpr
 assert 'x-api-key' in k['location']['expression'], k
 a=p['authorization']; assert a['action']=='Require', a
 r=one('HTTPRoute','ambit-$g')['spec']['rules'][0]['filters'][0]['requestHeaderModifier']['remove']
-assert set(r)=={'X-Ambit-User','x-api-key','authorization'}, r" "$g gateway: keys + JWT, Require, credential headers removed"
+assert set(r)=={'X-Ambit-User','X-Ambit-Person','x-api-key','authorization'}, r" "$g gateway: keys + JWT, Require, credential headers removed"
 done
 check_qs "a=yaml.safe_load(one('ConfigMap','ambit-access-log-base')['data']['spec.yaml'])['frontend']['accessLog']['attributes']['add']
 n={x['name']:x['expression'] for x in a}
@@ -857,7 +857,7 @@ r=one("HTTPRoute","ambit-mcp-public")["spec"]
 assert r["hostnames"]==["mcp-public.localtest.me"] and len(r["rules"])==1, r
 assert r["rules"][0]["matches"]==[{"path":{"type":"Exact","value":"/mcp"}}], r
 assert r["rules"][0]["backendRefs"]==[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"ambit-mcp-public"}], r
-assert set(r["rules"][0]["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","x-api-key","authorization"}, r
+assert set(r["rules"][0]["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","x-api-key","authorization"}, r  # the 0.8.x public list; see C2
 for x in docs:
   if x["kind"]=="HTTPRoute" and x["metadata"]["name"]!="ambit-mcp-public":
     assert all(p["name"]!="ambit-public" for p in x["spec"].get("parentRefs",[])), x["metadata"]["name"]
@@ -1203,7 +1203,7 @@ assert k["matches"]==[{"path":{"type":"Exact","value":"/mcp"},"headers":[{"name"
 assert o["matches"]==[{"path":{"type":"Exact","value":"/mcp"}},{"method":"GET","path":{"type":"Exact","value":"/.well-known/oauth-protected-resource/mcp"}}], o["matches"]
 for x in (k,o):
   assert x["backendRefs"]==[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"ambit-mcp-public"}], x
-  assert set(x["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","x-api-key","authorization"}, x
+  assert set(x["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","x-api-key","authorization"}, x  # the 0.8.x public list; see C2
 ka=one("AgentgatewayPolicy","ambit-mcp-public-auth")["spec"]["targetRefs"]
 assert ka==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-mcp-public","sectionName":"keys"}], ka
 p=one("AgentgatewayPolicy","ambit-mcp-public-oauth")["spec"]
@@ -1640,5 +1640,46 @@ want_issuers "saml" '[{"id":"saml","type":"saml","config":{"ssoURL":"https://x.t
 want_issuers "ldap" '[{"id":"ldap","type":"ldap","config":{"host":"ldap.test:636"}}]' ''
 want_issuers "a mix" '[{"id":"gh","type":"github","config":{}},{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test"}},{"id":"b","type":"oidc","config":{"issuer":"https://b.test","userIDKey":"email"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
 want_issuers "no connectors" '[]' ''
+# M-1: a Dex google connector is the provider's Google sub at Google's issuer; a microsoft connector is the object ID at the
+# tenant's Entra issuer (only a literal tenant GUID names that issuer); an oidc connector configured with userIDKey oid at
+# Entra's issuer maps to the same canonical source; an issuer with a trailing slash is normalised to one source.
+want_issuers "google" '[{"id":"g","type":"google","config":{"clientID":"x"}}]' '"{\"g\":\"https://accounts.google.com\"}"'
+want_issuers "microsoft with a tenant GUID" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"11111111-2222-3333-4444-555555555555"}}]' '"{\"ms\":\"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0\"}"'
+want_issuers "microsoft with an upper-case tenant GUID" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"}}]' '"{\"ms\":\"https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0\"}"'
+want_issuers "microsoft without a tenant" '[{"id":"ms","type":"microsoft","config":{"clientID":"x"}}]' ''
+want_issuers "microsoft with common" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"common"}}]' ''
+want_issuers "microsoft with a domain tenant" '[{"id":"ms","type":"microsoft","config":{"clientID":"x","tenant":"acme.example"}}]' ''
+want_issuers "entra oidc with oid" '[{"id":"entra","type":"oidc","config":{"issuer":"https://login.microsoftonline.com/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0","userIDKey":"oid"}}]' '"{\"entra\":\"https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0\"}"'
+want_issuers "entra oidc with oid and upper-case host" '[{"id":"entra","type":"oidc","config":{"issuer":"https://LOGIN.MICROSOFTONLINE.COM/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0","userIDKey":"oid"}}]' '"{\"entra\":\"https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0\"}"'
+want_issuers "entra oidc with sub" '[{"id":"entra","type":"oidc","config":{"issuer":"https://login.microsoftonline.com/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0"}}]' ''
+want_issuers "entra oidc with sub and upper-case host" '[{"id":"entra","type":"oidc","config":{"issuer":"https://LOGIN.MICROSOFTONLINE.COM/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0"}}]' ''
+want_issuers "oidc issuer with a trailing slash" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test/"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
+# C2: X-Ambit-Person is removed from client requests on every route that removes X-Ambit-User (and from the guard's disallowed headers).
+# Exception: the public route ambit-mcp-public keeps the 0.8.x 3-header remove list in 0.9.0 because an upgrade from 0.8.x
+# applies that HTTPRoute while the frozen 0.8.x ambit-public-routes policy, which requires this exact list, is still present;
+# the 0.9.0 policy admits both lists. Nothing on the public route reads X-Ambit-Person.
+out_orig=$out
+out="$(printf '%s\n---\n%s\n' "$out_orig" "$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/frontdoor/values.yaml -f test/oauth/values.yaml)")"
+check 'removed=[]
+bad=[]
+public_old=[]
+def walk(x, route=None):
+    if isinstance(x,dict):
+        if x.get("kind")=="HTTPRoute": route=x.get("metadata",{}).get("name")
+        r=x.get("remove")
+        if isinstance(r,list) and "X-Ambit-User" in r:
+            removed.append(r)
+            if route=="ambit-mcp-public" and "X-Ambit-Person" not in r:
+                public_old.append(r)
+                if set(r)!={"X-Ambit-User","x-api-key","authorization"}: bad.append(r)
+            elif "X-Ambit-Person" not in r: bad.append(r)
+        d=x.get("disallowedRequestHeaders")
+        if isinstance(d,list) and "x-ambit-user" in d and "x-ambit-person" not in d: bad.append(d)
+        for v in x.values(): walk(v, route)
+    elif isinstance(x,list):
+        for v in x: walk(v, route)
+walk(docs)
+assert len(removed)>=5 and len(public_old)==2 and not bad, (len(removed),len(public_old),bad)' "C2: X-Ambit-Person is removed where X-Ambit-User is removed (except the 0.8.x public route list)"
+out=$out_orig
 rm -f "$W2"
 echo "PASS chart"

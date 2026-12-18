@@ -57,6 +57,7 @@ kubectl -n "$NS" delete modelrouters.ambitproject.dev auto-ml >/dev/null; kubect
 [[ "$code" == 400 && "$reason" == DefaultNotAllowed ]] && grep -q virtual_model_no_matching_target "$W/r" || fail "4 user01, router allowed, default not: $code, reason $reason, $(cat "$W/r")"
 pass "4 access: a user who may not use a route's model gets the default; a user who may not use the router, or may use it but not its default, gets 400 virtual_model_no_matching_target (the router reports DefaultNotAllowed)"
 
+at_case_where 5-rules AT-GHSA-xc9f-qph6-mm88
 # 5 · a client cannot send the routing label: the Gateway removes it before anything reads it
 [[ "$(answered "$M" "$(msg 'hello')" "" 'x-ambit-route: coding')" == "200 mock/unpriced" ]] && ! grep -q 'x-ambit-route=' "$W/r" || fail "5 x-ambit-route reached the provider: $(cat "$W/r")"
 [[ "$(answered "$M" "$(msg 'hello')" "" 'x-ambit-classifier-input-tokens: 999999')" == "200 mock/unpriced" ]] && ! grep -q 'x-ambit-classifier-input-tokens=' "$W/r" || fail "5 x-ambit-classifier-input-tokens reached the provider: $(cat "$W/r")"
@@ -200,8 +201,35 @@ before=$(classified)
 pass "4 access (LLM): a user not allowed the target gets the default; a user not allowed the router gets 400 and causes no classifier call"
 
 # 5 · spoofed label and hash
-[[ "$(ask smart "$M" hello "x-ambit-route: coding" "x-ambit-config: $(hash_now)")" == "200 mock/unpriced" ]] && ! grep -q 'x-ambit-route=' "$W/r" || fail "5 a client-sent label and hash must not route: $(cat "$W/r")"
-pass "5 a client-sent x-ambit-route and x-ambit-config are removed at the Gateway"
+at_case_where 5-llm AT-GHSA-xc9f-qph6-mm88
+ch12() { kubectl -n "$NS" exec statefulset/ambit-clickhouse -- clickhouse-client -q "$1"; }
+CONFIG=$(hash_now)
+T0=$(ch12 "SELECT now64(3)")
+[[ "$(ask smart "$M" hello "x-ambit-route: coding" "x-ambit-route-reason: forged-reason" "x-ambit-config: $CONFIG" "x-ambit-classifier-input-tokens: 999999" "x-ambit-classifier-output-tokens: 888888")" == "200 mock/unpriced" ]] ||
+  fail "5 a client-sent label and hash must not route: $(cat "$W/r")"
+# The mock exposes every x-ambit-* header it received. The router's own headers for this request are known: the
+# classifier answered "other" (unknown-category) using 30 input and 1 output tokens, and the default route sets no route
+# or config header. No client-supplied header value may appear.
+uv run --no-project python - "$W/r" "$CONFIG" <<'PY' || fail "5 a client-sent routing/classifier header reached the provider: $(cat "$W/r")"
+import json, sys
+d = json.load(open(sys.argv[1]))
+config = sys.argv[2]
+h = (d.get("x_seen") or {}).get("ambit_headers")
+assert isinstance(h, dict), h
+want = {"x-ambit-route-reason": "unknown-category",
+        "x-ambit-classifier-input-tokens": "30", "x-ambit-classifier-output-tokens": "1"}
+assert h == want, (h, want)
+for value in h.values():
+    assert not any(m in value for m in (config, "forged-reason", "999999", "888888", "coding")), h
+PY
+# One row for this request, correlated by the ClickHouse timestamp boundary and its router fields; the forged
+# configuration marker must not appear in any record attribute or body.
+forged="position(toString(LogAttributes), '$CONFIG') = 0 AND position(toString(Body), '$CONFIG') = 0 AND position(toString(LogAttributes), 'forged-reason') = 0 AND position(toString(LogAttributes), '999999') = 0 AND position(toString(LogAttributes), '888888') = 0 AND position(toString(Body), 'forged-reason') = 0 AND position(toString(Body), '999999') = 0 AND position(toString(Body), '888888') = 0"
+qaudit="SELECT count(), countIf(LogAttributes['ambit.route'] = '' AND LogAttributes['ambit.routeReason'] = 'unknown-category' AND LogAttributes['ambit.classifier.input_tokens'] = '30' AND LogAttributes['ambit.classifier.output_tokens'] = '1' AND $forged) FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T0', 3) AND LogAttributes['jwt.email'] = 'user09@example.com' AND LogAttributes['ambit.router'] = 'smart'"
+row=""
+for _ in $(seq 1 45); do row=$(ch12 "$qaudit"); [[ "$row" == $'1\t1' ]] && break; sleep 2; done
+[[ "$row" == $'1\t1' ]] || fail "5 audit record (all, expected fields and no configuration marker): '$row'"
+pass "5 a client-sent x-ambit-route, x-ambit-route-reason, x-ambit-config, x-ambit-classifier-input-tokens and x-ambit-classifier-output-tokens do not reach the provider or the audit record (the router's own route-reason and token counts alone are forwarded, and the configuration marker is absent from the record)"
 
 # 7 · switching, configuration change, rollout and scale-down under load, key rotation, Argo CD
 fresh

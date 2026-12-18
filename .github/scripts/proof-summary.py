@@ -105,9 +105,9 @@ def suite_from_file(name, directory, rel):
 
 
 def attack_status(directory):
-    """The attack results (hack/attack-report.py, schema ambit.attack-results/v1): every case passed, every list item is tested
-    or out of scope, and the per-list counts say failed 0 and not run 0. A file without cases, items or a valid summary is
-    not a pass."""
+    """The attack results (hack/attack-report.py, schema ambit.attack-results/v1): no case or item may be failed; a
+    not_run case or item needs the owner's written approval in the results file (ownerApprovedNotRun). The per-list
+    counts must add up; not_run counts stay in the summary, so the homepage line is not shown."""
     doc, problem = read_json(os.path.join(directory, "attack-results.json"))
     if doc is None:
         return {"status": "fail", "reason": problem}
@@ -116,35 +116,52 @@ def attack_status(directory):
     cases = doc.get("cases")
     if not isinstance(cases, list) or not cases:
         return {"status": "fail", "reason": "attack-results.json has no cases"}
-    bad = []
+    failed, unapproved, approved = [], [], []
     for case in cases:
         if not isinstance(case, dict) or not isinstance(case.get("id"), str) or not case["id"] or case.get("result") not in ("pass", "fail", "not_run"):
             return {"status": "fail", "reason": "attack-results.json has a malformed case"}
-        if case["result"] != "pass":
-            bad.append(f"{case['id']}: {case['result']}")
+        if case["result"] == "fail":
+            failed.append(case["id"])
+        elif case["result"] == "not_run":
+            reason = case.get("ownerApprovedNotRun")
+            (approved if isinstance(reason, str) and reason else unapproved).append(case["id"])
     items = doc.get("items")
     if not isinstance(items, list) or not items:
         return {"status": "fail", "reason": "attack-results.json has no items"}
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"] or item.get("status") not in ("tested", "out_of_scope", "failed", "not_run"):
             return {"status": "fail", "reason": "attack-results.json has a malformed item"}
-        if item["status"] in ("failed", "not_run"):
-            bad.append(f"{item['id']}: {item['status']}")
+        if item["status"] == "failed":
+            failed.append(item["id"])
+        elif item["status"] == "not_run":
+            reason = item.get("ownerApprovedNotRun")
+            (approved if isinstance(reason, str) and reason else unapproved).append(item["id"])
     summary = doc.get("summary")
     if not isinstance(summary, dict) or not summary:
         return {"status": "fail", "reason": "attack-results.json has no summary"}
+    by_status = {s: 0 for s in ("tested", "out_of_scope", "failed", "not_run")}
+    for item in items:
+        by_status[item["status"]] += 1
+    summary_counts = {s: 0 for s in by_status}
     for name, counts in summary.items():
         if not isinstance(counts, dict) or any(not isinstance(counts.get(k), int) or isinstance(counts.get(k), bool)
                                                for k in ("tested", "out_of_scope", "failed", "not_run", "total")):
             return {"status": "fail", "reason": f"attack-results.json summary.{name} lacks tested, out_of_scope, failed, not_run and total"}
         if counts["total"] != counts["tested"] + counts["out_of_scope"] + counts["failed"] + counts["not_run"]:
             return {"status": "fail", "reason": f"attack-results.json summary.{name}: the counts do not add up to total"}
-        if counts["failed"] or counts["not_run"]:
-            bad.append(f"{name} (failed {counts['failed']}, not run {counts['not_run']})")
-    if bad:
-        return {"status": "fail", "reason": "failed or not run: " + ", ".join(bad)}
+        for s in summary_counts:
+            summary_counts[s] += counts[s]
+        if counts["failed"]:
+            failed.append(f"{name} (failed {counts['failed']})")
+    if summary_counts != by_status:
+        return {"status": "fail", "reason": f"attack-results.json summary counts {summary_counts} do not match its items {by_status}"}
+    if failed:
+        return {"status": "fail", "reason": "failed: " + ", ".join(failed)}
+    if unapproved:
+        return {"status": "fail", "reason": "not run without an owner-approved not_run reason: " + ", ".join(unapproved)}
+    if approved:
+        return {"status": "pass", "reason": "not run with the owner's approval: " + ", ".join(approved)}
     return {"status": "pass", "reason": ""}
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

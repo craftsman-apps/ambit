@@ -51,7 +51,8 @@ func newKeySvcWith(t *testing.T, f interceptor.Funcs, objs ...client.Object) (*K
 	clk := &syncClock{t: t0}
 	c := fake.NewClientBuilder().WithObjects(objs...).WithInterceptorFuncs(f).Build()
 	s := &KeyService{Client: c, Namespace: "ambit-system", Settings: KeySettings{Enabled: true, InactivityDays: 30, MaxDays: 365},
-		Services: ServiceSettings{Enabled: true, MaxDays: 90, ExposureDays: 7}, Now: clk.Now}
+		Services: ServiceSettings{Enabled: true, MaxDays: 90, ExposureDays: 7}, Now: clk.Now,
+		Grants: &GrantStore{Client: c, Namespace: "ambit-grants", Key: []byte("fedcba9876543210fedcba9876543210")}}
 	if err := s.StartTerm(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -575,6 +576,7 @@ func TestRevokeOnlyOwnOrAdmin(t *testing.T) {
 
 func TestEventsOlderThan400DaysAreDeleted(t *testing.T) {
 	s, clk := newKeySvc(t)
+	openMigrationWindow(t, s)
 	ctx := context.Background()
 	_, _, _ = s.Create(ctx, user01(), "a", ScopeLLM, 30)
 	clk.Set(t0.AddDate(0, 0, 401))
@@ -716,7 +718,7 @@ func TestKeyReadsAreLabelFiltered(t *testing.T) {
 			return
 		}
 		o := (&client.ListOptions{}).ApplyOptions(opts)
-		if o.LabelSelector == nil || !(strings.Contains(o.LabelSelector.String(), keyLabel) || strings.Contains(o.LabelSelector.String(), agentLabel)) {
+		if o.LabelSelector == nil || !(strings.Contains(o.LabelSelector.String(), keyLabel) || strings.Contains(o.LabelSelector.String(), agentLabel) || strings.Contains(o.LabelSelector.String(), grantConnLabel)) {
 			t.Errorf("unfiltered %T list (selector %v)", l, o.LabelSelector)
 		}
 	}

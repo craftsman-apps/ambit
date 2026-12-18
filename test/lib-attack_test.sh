@@ -104,4 +104,41 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 assert len(rows) == 1 and rows[0]["id"] == 'AT-X"Y' and rows[0]["where"].endswith('#1') and rows[0]["result"] == "pass", rows
 PY
 
+# 9 · at_case_where names the record's check explicitly (a check line whose first word is not the registry name)
+rm -rf "$dir/where"; mkdir -p "$dir/where"
+AMBIT_ATTACK_DIR=$dir/where AMBIT_ATTACK_JOB=wherejob run 'at_case_where 7a-7f AT-W; pass "1 after the upgrade 7: a check line with another first word"'
+[[ -f "$dir/where/wherejob.jsonl" ]] || { echo "FAIL at_case_where: wherejob.jsonl was not written"; fails=$((fails + 1)); }
+if [[ -f "$dir/where/wherejob.jsonl" ]]; then
+  python3 - "$dir/where/wherejob.jsonl" <<'PY' || { echo "FAIL at_case_where: the record is wrong: $(cat "$dir/where/wherejob.jsonl")"; fails=$((fails + 1)); }
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert len(rows) == 1 and rows[0]["id"] == "AT-W" and rows[0]["where"].endswith("#7a-7f") and rows[0]["result"] == "pass", rows
+PY
+fi
+
+# 10 · helper failure while a case is pending: at_case_where keeps the explicit file and check, so a fail() inside a
+# helper records the case at its registered location (never #no or another file), and clears the pending IDs
+rm -rf "$dir/helper"; mkdir -p "$dir/helper"
+AMBIT_ATTACK_DIR=$dir/helper AMBIT_ATTACK_JOB=helperjob run 'hfail() { fail "no MCP session: helper failed"; }; at_case_where 1b AT-W2; hfail'
+want_rc "helper fail: exit 1" 1
+if [[ -f "$dir/helper/helperjob.jsonl" ]]; then
+  python3 - "$dir/helper/helperjob.jsonl" <<'PY2' || { echo "FAIL helper fail: the record is wrong: $(cat "$dir/helper/helperjob.jsonl")"; fails=$((fails + 1)); }
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert len(rows) == 1 and rows[0]["id"] == "AT-W2" and rows[0]["where"].endswith("#1b") and rows[0]["where"].startswith("test/") and rows[0]["result"] == "fail", rows
+PY2
+else
+  echo "FAIL helper fail: helperjob.jsonl was not written"; fails=$((fails + 1))
+fi
+# without an explicit check, the failure of a helper after at_case is not left pending; a later pass still consumes nothing
+rm -rf "$dir/helper2"; mkdir -p "$dir/helper2"
+AMBIT_ATTACK_DIR=$dir/helper2 AMBIT_ATTACK_JOB=helperjob2 run 'at_case_where 1b AT-W3; echo "intermediate status"; pass "1b after helper"'
+if [[ -f "$dir/helper2/helperjob2.jsonl" ]]; then
+  python3 - "$dir/helper2/helperjob2.jsonl" <<'PY2' || { echo "FAIL intermediate: the record is wrong: $(cat "$dir/helper2/helperjob2.jsonl")"; fails=$((fails + 1)); }
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert len(rows) == 1 and rows[0]["id"] == "AT-W3" and rows[0]["where"].endswith("#1b") and rows[0]["result"] == "pass", rows
+PY2
+fi
+
 if (( fails == 0 )); then echo "PASS lib-attack: at_case prints IDs on PASS and FAIL and writes one JSONL record per ID"; else echo "$fails failed"; exit 1; fi

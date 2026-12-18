@@ -81,7 +81,7 @@ only. To remove a person's access at once, offboard them as above.
 
 If the list cannot be read and the bootstrap admin is off, nobody can sign in until it is fixed. Look at the list with
 `kubectl -n ambit-system get configmap ambit-offboarded -o yaml`: `data.emails` must be a JSON list of email addresses, for
-example `["person@example.com"]`. Fix it with `kubectl -n ambit-system edit configmap ambit-offboarded`.
+example `["person@example.com"]`. Fix it with `kubectl -n ambit-system edit configmap ambit-offboarded`. The console owns the `held` key of the same ConfigMap (the held addresses); do not edit it by hand: the repair removes entries that are not held. A hand block belongs in `emails`.
 
 ## An address that arrives with another account
 
@@ -99,24 +99,30 @@ for it, the sign-in host offers it no server, and a capture window started by th
 GET /api/people/held
 ```
 
-It answers, for each address, the identity provider (`source`), the account that was refused (`subject`) and the known account (`knownSubject`), when and by which sign-in (`via`: `console-sign-in` or
-`oauth-sign-in`), what the address owns (`keys`, `agents`, `connections`), the AccessRules that name it in `users` (`rules`) and the capture windows that name it (`windows`). These are the only places where an account ID is shown.
+It answers, for each address, the identity provider (`source`), the account that was refused (`subject`) and the known account (`knownSubject`, or `"an earlier account"` when only its hash is kept), when and by which sign-in (`via`: `console-sign-in` or
+`oauth-sign-in`), the time of the hold (`at`, RFC 3339), what the address owns (`keys`, `agents`, `connections`), the AccessRules that name it in `users` (`rules`) and the capture windows that name it (`windows`).
+`formerPerson` is `true` when the refused account is one of the address's earlier accounts (`previous[].accounts`). These are the only places where an account ID is shown.
+
+**The console.** On **Settings → Offboarding**, the **Held addresses** section lists each held address and opens the decision dialog. The dialog shows the known and refused account IDs (or "an earlier account"), the first and last sign-in of the known account, the time and way of the refused sign-in, the counts of keys, agents and app connections, links to the AccessRules and capture windows that name the address, and the actions. The Overview's **Needs you** list has the line "An email address is on hold for an admin's decision" with a link to the page. Every error is shown with its reason; a sign-in of more than 5 minutes ago sends the admin through the sign-in again and back to the dialog, and the bootstrap admin types its password again in the dialog.
 
 **Decide** (admins only, and the admin must have signed in within the last 5 minutes, as for [content capture](guides/content-capture.md#the-sign-in-of-the-last-5-minutes): a session that is older gets `403` with `code` `fresh-sign-in` and the address `stepUp` to sign in again):
 
 ```
 POST /api/people/alice@example.com/resolve
-{"decision": "same-person"}
+{"decision": "same-person", "at": "<the held view's at>"}
 ```
+
+`at` is optional and, when given, must be the time of the hold the admin saw: a hold that ended and came back is refused with `409` ("this address was held again since it was shown to you"). The dialog sends it.
 
 | Decision | Use it when | What Ambit does |
 |---|---|---|
-| `same-person` | The identity provider changed the account ID of the same person | The new account replaces the known account of that identity provider. The person ID, keys, agents and app connections stay. The hold ends |
+| `same-person` | The identity provider changed the account ID of the same person | The new account replaces the known account of that identity provider. The person ID, keys, agents and app connections stay. The hold ends. **Refused** (`409`) for a hold whose refused account is an earlier account of the address (`formerPerson: true`) |
 | `new-person` | The address now belongs to another person | Ambit first **offboards the former person** (app connections revoked, console sessions ended, keys deleted, the keys the person issued for service accounts limited by the exposure rule, agents stopped or orphaned, capture windows that name the address ended; an offboarding record with the trigger "address given to a new person", without the gateway block, because the hold already refuses the address), then writes a **new person ID**, records the former one in `previous`, and ends the hold. Send `"rulesChecked": true`: AccessRules that name the address in `users` now apply to the new person, so check them first (the held list shows them) |
-| `same-person-all-of-source` | The identity provider changed the account IDs of everyone (a new app registration, a new connector ID) | The decision `same-person` for every held address of that source. Send `"confirm"` with the source exactly as the held list shows it |
+| `not-this-account` | The refused account must not get the address (for example an earlier account of the address, or a second account the provider let someone make) | Ends the hold, keeps the person and its identities unchanged, and records the refused account's keyed hash (source and hash only, never the raw ID) in the address's `refused` list. A later sign-in with that account is refused with the same sentence, without holding the address again and without ending the current person's sessions again. The History event `person-resolved` has `decision=not-this-account` |
+| `same-person-all-of-source` | The identity provider changed the account IDs of everyone (a new app registration, while the source stays the same) | The decision `same-person` for every held address of that source. Send `"confirm"` with the source exactly as the held list shows it. Holds whose refused account is an earlier account are skipped and listed in the answer's `skipped` array |
 
-A non-admin gets `403`, an address that is not held `404`, and an address whose `new-person` decision is still running `409`. If a step of `new-person` fails, the answer is `202` with the step that failed; the address stays held and the hourly
-repair of the console runs the decision again (a decision that was begun more than 10 minutes ago). Every step can be repeated. The History records `person-resolved` with the admin who decided.
+A non-admin gets `403`, an address that is not held `404`, a running decision or a changed hold `409`. If a step of `new-person` fails, the answer is `202` with the step that failed; the address stays held and the hourly
+repair of the console runs the decision again (a decision that was begun more than 10 minutes ago; each step checks that this run still holds the address). Every step can be repeated. The History records `person-resolved` with the admin who decided. A decision on a held address needs the bootstrap admin's password step if the admin is the local bootstrap admin; other admins need a sign-in of the last 5 minutes.
 
 A person who left and came back with the same account is not held: reactivating the user (SCIM) lifts the offboarding, and the account is the one that is bound.
 

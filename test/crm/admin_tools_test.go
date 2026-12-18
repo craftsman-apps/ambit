@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -180,6 +181,41 @@ func TestMCPOversizedBodyRejectedWithAndWithoutOverride(t *testing.T) {
 	}
 	if got := rawToolsList(t, srv); !strings.Contains(got, `"only_tool"`) {
 		t.Fatalf("the oversized request changed the override: %s", got)
+	}
+}
+
+// The fixture counts every request that reaches its /mcp handler, and GET /admin/mcp-requests reads the count: a request
+// the gateway refuses before forwarding leaves the count unchanged.
+func TestAdminMCPRequestsCounter(t *testing.T) {
+	srv := httptest.NewServer(newHandler())
+	defer srv.Close()
+	read := func() string {
+		t.Helper()
+		resp, err := srv.Client().Get(srv.URL + "/admin/mcp-requests")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return strings.TrimSpace(string(b))
+	}
+	before, err := strconv.Atoi(read())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"tools/list", "tools/call"} {
+		resp, err := srv.Client().Post(srv.URL+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"`+method+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	after, err := strconv.Atoi(read())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before+2 {
+		t.Fatalf("count after two requests %d, want %d", after, before+2)
 	}
 }
 

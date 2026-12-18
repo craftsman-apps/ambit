@@ -319,7 +319,7 @@ can be forged.
 | The guard (tool pinning, argument limits, masking) | the same guard, `FailClosed` |
 | Network | of the MCP server pods, the public gateway pods reach only the pods of front-door servers (network policy `ambit-mcp-servers-front-door`, pod label `ambitproject.dev/front-door`) |
 | The console's token broker (port 8082) | closed to the public gateway pods. The console's main port (8080) admits the private Gateway's pods only (network policy `ambit-console`). Its other ports and Dex keep the network policies they had; they are not routes of `ambit-public`, but they are not closed to a pod in the cluster. Add a network policy of your own if you need that. |
-| A header such as `x-ambit-ingress`, `X-Ambit-User` or `x-ambit-agent` sent by a client | no effect; the gateway removes `X-Ambit-User`, and nothing reads the others |
+| A header such as `x-ambit-ingress`, `X-Ambit-User`, `X-Ambit-Person` or `x-ambit-agent` sent by a client | no effect; the gateway removes `X-Ambit-User` everywhere and `X-Ambit-Person` on the private routes; on the public route nothing reads `X-Ambit-Person`, and nothing reads the others |
 | An MCP session id from the private gateway | unknown on the public gateway |
 
 The e2e test `test/stepfd.sh` runs every MCP method against a front-door server and a private server that the same person

@@ -21,6 +21,7 @@ import (
 const (
 	DecisionSame      = "same-person"
 	DecisionNew       = "new-person"
+	DecisionNotThis   = "not-this-account"
 	DecisionAllSource = "same-person-all-of-source"
 
 	// triggerNewPerson is the trigger of the offboarding record that "a new person" writes.
@@ -63,6 +64,9 @@ type HeldView struct {
 	Rules        []string  `json:"rules"`   // the AccessRules that name the address in users
 	Windows      []string  `json:"windows"` // the capture windows that name the address
 	Deciding     bool      `json:"deciding"`
+	// FormerPerson is true when the refused account is one of the address's former person's accounts (previous[].accounts):
+	// same-person is refused for such a hold; not-this-account refuses it, new-person gives the address to it.
+	FormerPerson bool `json:"formerPerson"`
 }
 
 // Held lists the held addresses with what each owns.
@@ -85,7 +89,7 @@ func (p *People) Held(ctx context.Context) ([]HeldView, error) {
 func (p *People) view(ctx context.Context, o Owner) (HeldView, error) {
 	h := o.Held
 	v := HeldView{Email: o.Email, Source: h.Source, Subject: h.Subject, KnownSubject: earlierAccount, At: h.At, Via: h.Via,
-		Rules: []string{}, Windows: []string{}, Deciding: o.Resolving != nil}
+		Rules: []string{}, Windows: []string{}, Deciding: o.Resolving != nil, FormerPerson: accountInPrevious(o, h.Source, h.SubjectHash)}
 	for _, idn := range o.Identities {
 		if idn.Source == h.Source {
 			v.KnownFirst, v.KnownLast = idn.First, idn.Last
@@ -99,13 +103,13 @@ func (p *People) view(ctx context.Context, o Owner) (HeldView, error) {
 		return v, err
 	}
 	v.Keys = len(keys)
-	agents, err := p.Keys.AgentsOf(ctx, o.Email)
+	agents, err := p.Keys.agentsOwnedBy(ctx, o.Email)
 	if err != nil {
 		return v, err
 	}
 	v.Agents = len(agents)
 	if p.Conns != nil {
-		grants, err := p.Conns.Store.List(ctx, o.Email)
+		grants, err := p.Conns.Store.ListAny(ctx, o.Email)
 		if err != nil {
 			return v, err
 		}
@@ -132,11 +136,13 @@ func (p *People) view(ctx context.Context, o Owner) (HeldView, error) {
 	return v, nil
 }
 
-// ResolveRequest is the body of POST /api/people/{email}/resolve.
+// ResolveRequest is the body of POST /api/people/{email}/resolve. At (the held view's time) is optional and, when
+// given, must match the hold now: a hold that ended and came back is refused (409).
 type ResolveRequest struct {
-	Decision     string `json:"decision"`
-	RulesChecked bool   `json:"rulesChecked"`
-	Confirm      string `json:"confirm"`
+	Decision     string     `json:"decision"`
+	RulesChecked bool       `json:"rulesChecked"`
+	Confirm      string     `json:"confirm"`
+	At           *time.Time `json:"at,omitempty"`
 }
 
 // ResolveResult is the answer to a decision.
@@ -144,6 +150,9 @@ type ResolveResult struct {
 	Decision string `json:"decision"`
 	Person   string `json:"person,omitempty"` // the person ID that holds the address now
 	Count    int    `json:"count,omitempty"`  // same-person-all-of-source: the addresses decided
+	// Skipped: addresses of the source that same-person-all-of-source did not decide because their refused account is one of
+	// the address's former person's accounts.
+	Skipped []string `json:"skipped,omitempty"`
 	// Done is false when a step of "a new person" failed: the address stays held, Step names the step, and the hourly repair runs
 	// the decision again.
 	Done bool   `json:"done"`
@@ -158,30 +167,38 @@ func (p *People) Resolve(ctx context.Context, by, email string, req ResolveReque
 	if !ok {
 		return ResolveResult{}, ErrBadInput
 	}
+	holdAt := time.Time{}
+	if req.At != nil {
+		holdAt = *req.At
+	}
 	res := ResolveResult{Decision: req.Decision}
 	switch req.Decision {
 	case DecisionSame:
-		person, err := p.Keys.ResolveSame(ctx, email, by)
+		person, err := p.Keys.ResolveSame(ctx, email, by, holdAt)
+		res.Person, res.Done = person, err == nil
+		return res, err
+	case DecisionNotThis:
+		person, err := p.Keys.ResolveNotThisAccount(ctx, email, by, holdAt)
 		res.Person, res.Done = person, err == nil
 		return res, err
 	case DecisionNew:
 		if !req.RulesChecked {
 			return res, errRulesNotChecked
 		}
-		id, err := p.Keys.BeginNewPerson(ctx, email, by)
+		id, err := p.Keys.BeginNewPerson(ctx, email, by, holdAt)
 		if err != nil {
 			return res, err
 		}
 		return p.runNewPerson(ctx, email, by, id)
 	case DecisionAllSource:
-		return p.resolveSource(ctx, by, email, req.Confirm)
+		return p.resolveSource(ctx, by, email, req.Confirm, req.At)
 	}
-	return res, fmt.Errorf("%w: the decision is same-person, new-person or same-person-all-of-source", ErrBadInput)
+	return res, fmt.Errorf("%w: the decision is same-person, new-person, not-this-account or same-person-all-of-source", ErrBadInput)
 }
 
 // resolveSource is "the provider changed every account ID": the same-person decision for every held address whose refused account has
 // the same source as this one. The admin types the source to confirm.
-func (p *People) resolveSource(ctx context.Context, by, email, confirm string) (ResolveResult, error) {
+func (p *People) resolveSource(ctx context.Context, by, email, confirm string, at *time.Time) (ResolveResult, error) {
 	res := ResolveResult{Decision: DecisionAllSource}
 	held, err := p.Keys.HeldOwners(ctx)
 	if err != nil {
@@ -191,20 +208,30 @@ func (p *People) resolveSource(ctx context.Context, by, email, confirm string) (
 	if i < 0 {
 		return res, ErrNotHeld
 	}
+	if at != nil && !held[i].Held.At.Equal(*at) {
+		return res, ErrHoldChanged // the anchor hold shown in the dialog was replaced
+	}
 	source := held[i].Held.Source
 	if confirm != source {
 		return res, fmt.Errorf("%w: To decide for every held address of this source, type the source exactly: %s", ErrBadInput, source)
 	}
 	var errs []error
 	for _, o := range held {
-		if o.Held.Source != source {
+		if NormalizeSource(o.Held.Source) != NormalizeSource(source) {
 			continue
 		}
-		switch _, err := p.Keys.ResolveSameOf(ctx, o.Email, by, source); {
+		if accountInPrevious(o, o.Held.Source, o.Held.SubjectHash) {
+			res.Skipped = append(res.Skipped, o.Email) // an earlier account: same-person is not for it (not-this-account is)
+			continue
+		}
+		switch _, err := p.Keys.ResolveSameOf(ctx, o.Email, by, source, o.Held.At); {
 		case err == nil:
 			res.Count++
 		case errors.Is(err, ErrNotHeld), errors.Is(err, ErrResolving):
 			// decided meanwhile, or a "new person" decision is running on it: not this decision's
+		case errors.Is(err, ErrHoldChanged):
+			// the hold shown in the bulk snapshot was replaced since: do not decide the newer hold
+			errs = append(errs, err)
 		default:
 			errs = append(errs, err)
 		}
@@ -223,26 +250,44 @@ var agentStopWait, agentStopStep = 45 * time.Second, time.Second
 // run (id) is the one that holds the address.
 func (p *People) runNewPerson(ctx context.Context, email, by, id string) (ResolveResult, error) {
 	res := ResolveResult{Decision: DecisionNew}
+	liveLost := false
 	live := func(step string) bool {
+		if liveLost {
+			return false
+		}
 		if err := p.Keys.DecisionLive(ctx, email, id); err != nil {
 			slog.Warn("decision: this run does not hold the address any more", "email", email, "step", step, "err", err)
 			res.Step = "another run of the decision has the address"
+			liveLost = true
 			return false
 		}
 		return true
 	}
+	// Every mutation checks this fence at commit (under its own lock): a run that was superseded does nothing.
+	fenced := withDecisionFence(ctx, func() error {
+		if err := p.Keys.DecisionLive(ctx, email, id); err != nil {
+			if errors.Is(err, ErrNotHeld) || errors.Is(err, ErrResolving) {
+				return errDecisionLost
+			}
+			return err
+		}
+		return nil
+	})
 	// 1. Offboard the former person with the steps of SCIM's offboarding, except the gateway block: the address is held, so the gateway
 	// refuses it all the time. Then clear the record's offboarded flag, so that the new person can make keys.
 	if !live("offboarding") {
 		return res, nil
 	}
-	rec := p.SCIM.offboard(ctx, email, triggerNewPerson, false)
+	rec := p.SCIM.offboard(fenced, email, triggerNewPerson, false, live)
+	if liveLost {
+		return res, nil
+	}
 	if !rec.CompleteSuccess {
 		res.Step = "offboarding of the former person"
 		return res, nil
 	}
 	// The former person's agents are stopped when the gateways have confirmed it: until then their tokens work, and the hold refuses them.
-	if err := p.waitAgentsStopped(ctx, email); err != nil {
+	if err := p.waitAgentsStopped(fenced, email); err != nil {
 		slog.Warn("decision: the agents of the former person are not confirmed stopped yet", "email", email, "err", err)
 		res.Step = "waiting for the gateways to confirm the stop of the agents"
 		return res, nil
@@ -250,7 +295,7 @@ func (p *People) runNewPerson(ctx context.Context, email, by, id string) (Resolv
 	if !live("reactivation") {
 		return res, nil
 	}
-	if err := p.Keys.Reactivate(ctx, email); err != nil {
+	if err := p.Keys.Reactivate(fenced, email); err != nil {
 		slog.Error("decision: the offboarded flag was not cleared", "email", email, "err", err)
 		res.Step = "clearing the offboarded flag"
 		return res, nil
@@ -260,7 +305,7 @@ func (p *People) runNewPerson(ctx context.Context, email, by, id string) (Resolv
 		if !live("capture") {
 			return res, nil
 		}
-		if _, err := p.Windows.EndNaming(ctx, email, by, "the address was given to a new person"); err != nil {
+		if _, err := p.Windows.EndNaming(fenced, email, by, "the address was given to a new person"); err != nil {
 			slog.Error("decision: capture windows were not ended", "email", email, "err", err)
 			res.Step = "ending the capture windows"
 			return res, nil
@@ -289,7 +334,7 @@ func (p *People) runNewPerson(ctx context.Context, email, by, id string) (Resolv
 func (p *People) waitAgentsStopped(ctx context.Context, email string) error {
 	deadline := time.Now().Add(agentStopWait)
 	for {
-		agents, err := p.Keys.AgentsOf(ctx, email)
+		agents, err := p.Keys.agentsOwnedBy(ctx, email)
 		if err != nil {
 			return err
 		}
@@ -323,8 +368,17 @@ func (p *People) Resume(ctx context.Context) error {
 	var errs []error
 	for _, o := range stale {
 		by := o.Resolving.By
-		id, err := p.Keys.BeginNewPerson(ctx, o.Email, by) // takes the decision over (the mark is old)
+		oldID := o.Resolving.ID
+		var holdAt time.Time
+		if o.Held != nil {
+			holdAt = o.Held.At
+		}
+		id, err := p.Keys.TakeOverNewPerson(ctx, o.Email, oldID, holdAt) // only the same hold and the same stale run
 		if err != nil {
+			if errors.Is(err, ErrNotHeld) || errors.Is(err, ErrResolving) || errors.Is(err, ErrHoldChanged) {
+				slog.Info("decision: the stale run no longer holds this address or hold; left for the admin", "email", o.Email, "err", err)
+				continue
+			}
 			errs = append(errs, err)
 			continue
 		}
@@ -366,14 +420,14 @@ func (c *Catalog) registerPeople(mux *http.ServeMux, auth *Auth, read func(func(
 		}
 		var in ResolveRequest
 		if err := readJSON(r, &in); err != nil {
-			writeErr(w, http.StatusBadRequest, `Send {"decision": "same-person" | "new-person" | "same-person-all-of-source", "rulesChecked": true, "confirm": "<source>"}.`)
+			writeErr(w, http.StatusBadRequest, `Send {"decision": "same-person" | "new-person" | "not-this-account" | "same-person-all-of-source", "rulesChecked": true, "confirm": "<source>", "at": "<held at>"}.`)
 			return
 		}
 		res, err := p.Resolve(r.Context(), s.Email, r.PathValue("email"), in)
 		switch {
 		case errors.Is(err, ErrNotHeld):
 			writeErr(w, http.StatusNotFound, err.Error())
-		case errors.Is(err, ErrResolving):
+		case errors.Is(err, ErrHoldChanged), errors.Is(err, errFormerAccount), errors.Is(err, ErrResolving):
 			writeErr(w, http.StatusConflict, err.Error())
 		case err != nil:
 			keyErr(w, err)

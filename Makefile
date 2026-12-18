@@ -11,7 +11,7 @@ CRDS := charts/ambit-crds
 KIND_CLUSTER ?= ambit
 IMAGE ?= ambit-console:dev
 
-.PHONY: argocd-images preset-live verify-upgrade restore-pins contracts kind-up kind-down deps lint web test-go envtest-assets argocd metrics-server proto image install install-crds test test-ui test-presidio generate vendor-crds
+.PHONY: argocd-images preset-live verify-upgrade restore-pins contracts kind-up kind-down deps lint web test-go ci-scripts-test envtest-assets argocd metrics-server proto image install install-crds test test-ui test-presidio generate vendor-crds
 
 # Browser tests (Playwright) against the running kind install; needs the LLM test catalog (make test STEPS=3).
 # AMBIT_E2E_CONTEXT names the cluster for every kubectl call in the tests (web/e2e/kube.ts); they refuse to run without it.
@@ -84,6 +84,13 @@ web:
 test-go: web
 	go vet ./... && KUBEBUILDER_ASSETS="$$($(MAKE) -s envtest-assets)" go test -count=1 ./...
 
+# Script tests that need no cluster: every .github/scripts/*_test.sh and the light test/*_test.sh tests.
+# Fetches the chart dependencies when missing, because chart-images_test.sh renders and packages the chart.
+ci-scripts-test:
+	@set -e; \
+	if ! ls charts/ambit/charts/*.tgz >/dev/null 2>&1; then $(MAKE) deps; fi; \
+	for t in .github/scripts/*_test.sh test/*_test.sh; do echo "== $$t"; "$$t"; done
+
 envtest-assets:
 	@go run $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path
 
@@ -112,7 +119,7 @@ test-presidio:
 	  curl -sf http://127.0.0.1:$(PRESIDIO_PORT)/health >/dev/null && \
 	  AMBIT_PRESIDIO_TEST_URL=http://127.0.0.1:$(PRESIDIO_PORT) go test -count=1 -v -run TestPresidioRecall ./internal/guard'
 
-STEPS ?= 0 1 2 3 3b 3c 4a 4b 4c 4d 5 6 7 8 9 10 12 keys ext args fallback compress savings guardrec guard sa agents agentconn stderr evidence fd platforms rotate refusal attack1 capture oauth
+STEPS ?= 0 1 2 3 3b 3c 4a 4b 4c 4d 5 6 7 8 9 10 12 keys ext args fallback compress savings guardrec guard sa agents agentconn stderr evidence fd platforms rotate refusal attack1 attack2 capture oauth
 # make test            -> every step; make test STEPS=3b -> one step (each sets up what it needs)
 test:
 	@for s in $(STEPS); do ./test/step$$s.sh $(NS) || exit 1; done

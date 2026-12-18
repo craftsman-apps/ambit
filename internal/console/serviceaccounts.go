@@ -228,7 +228,7 @@ func (s *KeyService) createAccountKeyLocked(ctx context.Context, by Session, nam
 		if scope != ScopeMCP || days > s.Agents.KeyMaxDays || days > s.Settings.MaxDays || o.Agent != name {
 			return "", Key{}, ErrBadInput
 		}
-		if meta, err = s.agentKeyMeta(ctx, name, ModeItself, "", o.UID); err != nil {
+		if meta, err = s.agentKeyMeta(ctx, name, ModeItself, "", "", o.UID); err != nil {
 			return "", Key{}, err
 		}
 		meta.SourceRanges = agent.ranges
@@ -353,6 +353,9 @@ func (s *KeyService) ExposeIssuedBy(ctx context.Context, email, trigger string) 
 		return 0, err
 	}
 	defer cancel()
+	if err := checkDecisionFence(ctx); err != nil {
+		return 0, err
+	}
 	email, ok := identity.CanonicalEmail(email)
 	if !ok {
 		return 0, ErrBadInput

@@ -18,6 +18,8 @@ Environment: as gateway.py, plus LIM_DISCOVERY, LIM_SIGNIN, LIM_TOKEN, LIM_REGIS
 the first argument."""
 import os, re, sys
 import e2efail  # an E2E-FAIL line for every failed check (test/lib.sh)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "attack"))
+from results import record  # attack case result records (test/attack/results.py)
 ARGV = sys.argv[:]  # the code below clears sys.argv
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gateway.py")).read().split("# 1 · no token")[0]
 exec(src)
@@ -167,22 +169,67 @@ if MODE == "buckets":
     # #909: the address in a refusal record is the one the Gateway saw (here the PROXY protocol header), never the one that the caller wrote in
     # X-Ambit-Client-Address: in the records of ambit-auth (a refused sign-in request) and of the front in Hydra's pods (a refused token request)
     REAL, WRITTEN = "203.0.113.81", "198.51.100.77"
+    def clickhouse_rows(sql):
+        r = subprocess.run(KUBECTL + ["exec", "ambit-clickhouse-0", "--", "sh", "-c",
+            'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"', sql + " FORMAT TSV"],
+            capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise RuntimeError("ClickHouse query failed: " + (r.stderr.strip() or r.stdout.strip())[:300])
+        return [line.split("\t") for line in r.stdout.splitlines() if line]
+    # A fresh ClickHouse boundary before the two requests: stale refusal rows cannot satisfy this check.
+    T0 = clickhouse_rows("SELECT toString(now64(3))")[0][0]
     CLIENT_ADDR = REAL; ROUTES[(AUTH, 443)] = PORTS[0]
     spoof = {"X-Ambit-Client-Address": WRITTEN}
     st_tok = Browser().req("POST", base_url("/oauth2/token"), urllib.parse.urlencode({"grant_type": "password", "client_id": "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab", "username": "x", "password": "x"}).encode(),
                            {"Content-Type": "application/x-www-form-urlencoded", **spoof})[0]
     st_auth = Browser().req("GET", base_url("/oauth2/auth?response_type=code&client_id=c1&redirect_uri=" + urllib.parse.quote("https://chatgpt.com/cb", safe="") + "&resource=" + urllib.parse.quote(RES, safe="")), None, spoof)[0]
-    check("19 the refused token request and the refused sign-in request answer 400", st_tok == 400 and st_auth == 400, (st_tok, st_auth))
+    ok_tok_auth = st_tok == 400 and st_auth == 400
+    check("19 the refused token request and the refused sign-in request answer 400", ok_tok_auth, (st_tok, st_auth))
+    record(["AT-AUDIT-01"], "19", ok_tok_auth)
     def front_log(): return "\n".join(kube("logs", p, "-c", "hydra-public", "--since=5m", "--tail=-1") for p in ("ambit-hydra-0", "ambit-hydra-1"))
     def auth_log(): return kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--since=5m", "--tail=-1", "--prefix=false")
     def has_line(log, area, reason, source):
         return any(f"area={area} reason={reason} " in l and re.search(r"\bsource=" + re.escape(source) + r"\b", l) for l in log.splitlines() if "refused" in l)
+    ok_front = wait(lambda: has_line(front_log(), "oauth-token", "grant-type", REAL), 30)
     check("19 the refusal record of the front in Hydra's pods (area oauth-token) has the address that the Gateway saw",
-          wait(lambda: has_line(front_log(), "oauth-token", "grant-type", REAL), 30), "no such line")
+          ok_front, "no such line")
+    record(["AT-AUDIT-01"], "19", ok_front)
+    ok_auth = wait(lambda: has_line(auth_log(), "oauth-authorize", "pkce", REAL), 30)
     check("19 the refusal record of ambit-auth (area oauth-authorize) has the address that the Gateway saw",
-          wait(lambda: has_line(auth_log(), "oauth-authorize", "pkce", REAL), 30), "no such line")
+          ok_auth, "no such line")
+    record(["AT-AUDIT-01"], "19", ok_auth)
+    ok_written = not re.search(r"\bsource=" + re.escape(WRITTEN) + r"\b", front_log() + "\n" + auth_log())
     check("19 no refusal record of either holds the address that the caller wrote in X-Ambit-Client-Address",
-          not re.search(r"\bsource=" + re.escape(WRITTEN) + r"\b", front_log() + "\n" + auth_log()), "the written address is in a record")
+          ok_written, "the written address is in a record")
+    record(["AT-AUDIT-01"], "19", ok_written)
+    # All matching rows in one checked read: one row per request (area/reason), with the expected source and count 1.
+    want_rows = sorted([["oauth-authorize", "pkce", REAL, "1"], ["oauth-token", "grant-type", REAL, "1"]])
+    def stored_rows():
+        return sorted(clickhouse_rows(
+            "SELECT LogAttributes['ambit.refusal.area'], LogAttributes['ambit.refusal'], "
+            "LogAttributes['ambit.refusal.source'], toString(count()) "
+            "FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal' "
+            "AND Timestamp >= toDateTime64('" + T0 + "', 3) "
+            "AND ((LogAttributes['ambit.refusal.area'] = 'oauth-token' AND LogAttributes['ambit.refusal'] = 'grant-type') "
+            "OR (LogAttributes['ambit.refusal.area'] = 'oauth-authorize' AND LogAttributes['ambit.refusal'] = 'pkce')) "
+            "GROUP BY LogAttributes['ambit.refusal.area'], LogAttributes['ambit.refusal'], LogAttributes['ambit.refusal.source'] "
+            "ORDER BY LogAttributes['ambit.refusal.area'], LogAttributes['ambit.refusal'], LogAttributes['ambit.refusal.source']"))
+    last = {}
+    ok_stored = False
+    for _ in range(30):
+        try:
+            last = {"rows": stored_rows()}
+        except Exception as e:
+            last = {"error": str(e)}
+            time.sleep(2)
+            continue
+        if last["rows"] == want_rows:
+            ok_stored = True
+            break
+        time.sleep(2)
+    check("19 the persisted refusal records of the token and authorize requests carry the Gateway's source address and not the written one",
+          ok_stored, f"persisted rows {last}")
+    record(["AT-AUDIT-01"], "19", ok_stored)
     B = "203.0.113.50"
     claims = burst(lambda i: send(B, "signin", extra={"X-Forwarded-For": A, "X-Real-IP": A, "Forwarded": f"for={A}", "X-Ambit-Client-Address": A}), LIM["signin"] + 6)
     check(f"19 another address that writes the limited address into those headers is counted as itself: {allowed(claims)} passed (limit {LIM['signin']}), not 0", allowed(claims) == LIM["signin"], claims)

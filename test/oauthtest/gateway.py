@@ -282,7 +282,16 @@ t_off = time.time()
 seen = refused_everywhere(good, 60, (403,))
 check_4_scope03("4 offboarding: the person's token is refused with 403 on every pod", len(seen) == len(PORTS), seen)
 print(f"   offboarding refused the token on every pod after {max(seen.values()) if seen else float('nan'):.1f} s", flush=True)
-off_rec = wait(lambda: int(ch("SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('%s', 3) AND LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['jwt.email'] = 'alice@acme.test'" % t_off_db)) >= 1, 90, 2)
+off_q = ("SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('%s', 3) AND LogAttributes['ambit.ingress'] = 'public' "
+         "AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['jwt.email'] = 'alice@acme.test'") % t_off_db
+# #1112: the block and the access-log refusal list update on the same watch; send the token again while waiting so a refusal made after the block is in place is recorded.
+off_rec, off_end = False, time.time() + 90
+while time.time() < off_end:
+    if int(ch(off_q)) >= 1:
+        off_rec = True
+        break
+    tools(PORTS[0], good)
+    time.sleep(2)
 check_4_scope03("4 offboarding: recorded as refusal offboarded on the public Gateway", off_rec, off_rec)
 kube("delete", "configmap", "ambit-offboarded", "--ignore-not-found")
 check_4_scope03("4 reactivated: the same token works again", wait(lambda: all(tools(p, good)[0] == 200 for p in PORTS), 60, 1))

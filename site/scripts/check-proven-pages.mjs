@@ -4,17 +4,17 @@
 import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {decodeHtml as decode} from './check-page-meta.mjs';
 import {readReports} from './proven-lib.mjs';
 
-const decode = (s) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;/g, "'");
 
 // The problems of one built page for a version, as plain sentences.
 export function provenPageProblems(html, version) {
   const want = `Ambit Proven report: v${version}`;
   const out = [];
-  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1];
+  const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1];
   if (title === undefined || !decode(title).trim().startsWith(want)) out.push(`the title is not "${want}"`);
-  const h1 = [...html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)].map((m) => decode(m[1].replace(/<[^>]+>/g, '')).trim());
+  const h1 = [...html.matchAll(/<h1[^>]*>([^<]*)<\/h1>/gi)].map((m) => decode(m[1]).trim());
   if (h1.length !== 1 || h1[0] !== want) out.push(`the page has ${h1.length} h1, and it is not "${want}"`);
   const meta = /<meta\b[^>]*\bname="description"[^>]*>/i.exec(html)?.[0] ?? '';
   const description = decode(/\bcontent="([^"]*)"/i.exec(meta)?.[1] ?? '');

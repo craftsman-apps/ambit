@@ -471,8 +471,9 @@ jobs:
           # The job result of the call of ci.yml also counts: summary.json cannot say attack passed when attack-tests
           # failed (for example a step after the last recorded case), so its real result is passed, not success.
           attack=(--skipped "attack=packages AP6 and AP7 are not in this commit")
-          if [ "$MEASURE_ONLY" = true ]; then attack=(--skipped "attack=a measure-only run: the attack tests were not started"); fi
           if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi
+          # last: an older candidate's plan script does not know measure_only and may say attack=true, but the attack jobs did not run
+          if [ "$MEASURE_ONLY" = true ]; then attack=(--skipped "attack=a measure-only run: the attack tests were not started"); fi
           rc=0
           python3 -I .github/scripts/proof-summary.py --dir ambit-proven --commit "$SHA" --previous "${PREVIOUS_TAG#v}" --candidate "${SHA:0:12}" \
             --bench-settings "RATES=$BENCH_RATES RUNS=$BENCH_RUNS DURATION=$BENCH_DURATION WARMUP=$BENCH_WARMUP SETTLE=$BENCH_SETTLE" --rates "$BENCH_RATES" --runs "$BENCH_RUNS" \

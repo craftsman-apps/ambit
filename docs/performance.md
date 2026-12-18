@@ -75,9 +75,11 @@ the same cluster**. These numbers are **measured on a GitHub-hosted runner**. Th
 published charts and image on a kind cluster, waits until every pod is Ready and then a fixed 60 seconds, and runs `test/bench.sh`.
 Then it upgrades the same cluster to the release candidate with `ambit upgrade`, waits the same way, and runs `test/bench.sh` again
 with the same settings. Only after both benches does the candidate run the other checks (Pod Security, `test/contracts.sh`, the
-breaking-point and restart tests). Both versions run in one job, on one runner and one cluster, one right after the other, and the
-two benches differ in the release only, so a difference between them is not a difference between two computers, two clusters, or
-two amounts of earlier work. (Before 0.9.0 the candidate was measured on a second cluster, after the upgrade and the other checks;
+breaking-point and restart tests). Both versions run in one job, on one runner and one cluster, one right after the other, with the same settings and the same
+settle step, so a difference between them is not a difference between two computers or two clusters. One difference cannot be
+removed: the candidate is measured second, on a cluster that already holds the audit records that the first bench left. The direct
+baselines show whether that mattered, and the comparison is shown only when they agree (below).
+(Before 0.9.0 the candidate was measured on a second cluster, after the upgrade and the other checks;
 its direct baselines were 2.4 to 4 times worse at the 99th percentile, so the comparison was not fair.)
 
 **What is recorded about the noise.** Every run records how late the sender was (`test/load` measures from the time a request was

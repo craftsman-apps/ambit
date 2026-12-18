@@ -131,6 +131,8 @@ def main():
           and "if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' && !inputs.measure_only }}" in text,
           "the attack jobs run only when the plan says so and the run is not measure-only")
     collect = "\n".join(block(text, "  collect:", None))
+    check(collect.find('if [ "$ATTACK_PLAN" = true ]') != -1 and collect.find('if [ "$MEASURE_ONLY" = true ]') > collect.find('if [ "$ATTACK_PLAN" = true ]'),
+          "in collect, the measure-only skip of the attack suite comes after the plan's attack outcome: a plan script that does not know measure_only cannot override it")
     check("SETTLE=$BENCH_SETTLE" in collect, "summary.json records the SETTLE of the benches")
 
     for p in problems:

@@ -31,6 +31,7 @@ SUITE=${SUITE:-latency}
 if [[ $SUITE == guard ]]; then RATES=${RATES:-10}; else RATES=${RATES:-10 50 100}; fi
 RUNS=${RUNS:-3}; DURATION=${DURATION:-70s}; WARMUP=${WARMUP:-10s}; SETTLE=${SETTLE:-0}
 [[ $SETTLE =~ ^[0-9]+$ ]] || fail "SETTLE is a whole number of seconds, not $SETTLE"
+SETTLE=$((10#$SETTLE))  # 08 is eight seconds, not an octal error
 OUT=${OUT:-$W}; mkdir -p "$OUT"
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 POD=bench-load

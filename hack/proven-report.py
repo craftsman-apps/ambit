@@ -494,7 +494,7 @@ def lag_problem(cells, *keys):
         if lag is None:
             return f"the lateness of the load sender was not recorded for {key}"
         if lag > MAX_SENDER_LAG_P99_MS:
-            return f"the load sender was late by {num(lag)} ms at the 99th percentile in {key}, more than the {num(MAX_SENDER_LAG_P99_MS)} ms that a 99th percentile can bear"
+            return f"the load sender was late by {lag:g} ms at the 99th percentile in {key}, more than the {MAX_SENDER_LAG_P99_MS:g} ms that a 99th percentile can bear"
     return ""
 
 

@@ -57,7 +57,8 @@ test("admins see every key and the settings read-only", async ({ page }) => {
   await signInAsAdmin(page);
   await goTo(page, "All keys");
   await expect(page).toHaveURL(/\/settings\/keys$/);
-  await expect(page.getByText("Inactivity limit")).toBeVisible();
+  // The History table can also hold a settings-changed row whose detail repeats "Inactivity limit": read the settings panel.
+  await expect(page.getByTestId("settings-personal-keys").getByText("Inactivity limit", { exact: true })).toBeVisible();
   await expect(page.getByRole("spinbutton")).toHaveCount(0); // settings are not editable
 });
 

@@ -17,8 +17,12 @@ type agentAnswer struct {
 
 func TestAgentsAPI(t *testing.T) {
 	f, _ := saFixture(t, nil)
-	f.keys.Agents, f.keys.RecordKey = defaultAgents, testRecordKey
+	f.keys.Agents, f.keys.RecordKey, f.keys.PersonKey = defaultAgents, testRecordKey, testPersonKey
 	if err := f.keys.Client.Create(context.Background(), scopeReady()); err != nil {
+		t.Fatal(err)
+	}
+	// MoveAgent needs a bound person (U6): bind bob so the admin can give the itself-mode agent to him.
+	if _, err := f.keys.BindPerson(context.Background(), "bob@acme.com", signIn1(srcAcme, "bob-account"), ViaConsole); err != nil {
 		t.Fatal(err)
 	}
 	admin, ana, bob := f.cookie("admin@example.com", RoleAdmin), f.cookie("ana@acme.com", RoleViewer), f.cookie("bob@acme.com", RoleViewer)
@@ -106,7 +110,11 @@ func TestAgentsAPI(t *testing.T) {
 	if r := f.call(t, "PATCH", "/api/agents/"+a.Name, ana, map[string]any{"owner": "bob@acme.com", "version": a.Version}); r.Code != http.StatusBadRequest {
 		t.Errorf("a person cannot give an agent away: %d", r.Code)
 	}
-	// itself mode: admins
+	// itself mode: admins (ana must be bound to a person before an agent can be given to her)
+	if _, err := f.keys.BindPerson(context.Background(), "ana@acme.com", signIn1(srcAcme, "ana-account"), ViaConsole); err != nil {
+		t.Fatal(err)
+	}
+	ana = f.cookie("ana@acme.com", RoleViewer)
 	r = f.call(t, "POST", "/api/agents", admin, map[string]any{"displayName": "Nightly", "mode": "itself", "name": "nightly", "group": "ops", "owner": "ana@acme.com"})
 	if r.Code != http.StatusCreated || !strings.Contains(r.Body.String(), `"identity":"nightly@svc.ambit.internal"`) {
 		t.Fatalf("itself: %d %s", r.Code, r.Body)

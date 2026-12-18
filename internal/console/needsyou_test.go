@@ -13,6 +13,7 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/console/notify"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,11 +50,13 @@ func (w *webhook) messages() []notify.Message {
 	return append([]notify.Message(nil), w.got...)
 }
 
-func (w *webhook) notifier(t *testing.T) *notify.Notifier {
+func (w *webhook) notifier(t *testing.T) *notify.Notifier { return w.notifierRate(t, 1) }
+
+func (w *webhook) notifierRate(t *testing.T, rate int) *notify.Notifier {
 	t.Helper()
 	pool := x509.NewCertPool()
 	pool.AddCert(w.srv.Certificate())
-	n, err := notify.New(notify.Config{URL: w.srv.URL + w.path, PublicURL: "https://console.example.com", RootCAs: pool, AllowLoopback: true, RatePerHour: 1,
+	n, err := notify.New(notify.Config{URL: w.srv.URL + w.path, PublicURL: "https://console.example.com", RootCAs: pool, AllowLoopback: true, RatePerHour: rate,
 		Wait: func(int) time.Duration { return time.Millisecond }})
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +80,9 @@ func watchFixture(t *testing.T, objs ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := v1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1.Server{}, &v1.ServerRequest{}).Build()
@@ -160,9 +166,72 @@ func TestChangedToolsMakeOneMessageAndOnlyWhenNew(t *testing.T) {
 func TestNeedsYouReadsTheSameFactsAsTheAPI(t *testing.T) {
 	servers := []v1.Server{*changedServer("a", "f1", "f2"), *changedServer("b", "f1", "f1"), {ObjectMeta: metav1.ObjectMeta{Name: "c"}}}
 	reqs := []v1.ServerRequest{*request("r1", ""), *request("r2", "approved"), *request("r3", "denied")}
-	got := needsYou(reqs, servers)
-	if len(got.Requests) != 1 || got.Requests[0] != "r1" || len(got.ChangedTools) != 1 || !strings.HasPrefix(got.ChangedTools[0], "a:") {
+	got := needsYou(reqs, servers, []string{"z@example.com", "a@example.com"})
+	if len(got.Requests) != 1 || got.Requests[0] != "r1" || len(got.ChangedTools) != 1 || !strings.HasPrefix(got.ChangedTools[0], "a:") ||
+		len(got.Held) != 2 || got.Held[0] != "a@example.com" || got.Held[1] != "z@example.com" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// U16: Held is read from key held of ambit-offboarded; one notification per newly held address (no address in the message),
+// and none again after a console restart for an address that was already held.
+func TestHeldAddressesMakeOneNotificationAndNotAgainAfterRestart(t *testing.T) {
+	w := newWebhook(t)
+	held := func(emails ...string) *corev1.ConfigMap {
+		b, _ := json.Marshal(emails)
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: testNS}, Data: map[string]string{"held": string(b)}}
+	}
+	c := watchFixture(t, held("old@example.com"))
+	nw := &NeedsYouWatcher{Client: c, Namespace: testNS, Notify: w.notifierRate(t, 10)}
+	ctx := t.Context()
+	if err := nw.Poll(ctx); err != nil { // the first look only learns: old@ was already held before a restart
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(w.messages()) != 0 {
+		t.Fatalf("an address held before the restart was announced: %+v", w.messages())
+	}
+	// two new held addresses: one notification for each, with the exact generic text and no address
+	if err := c.Update(ctx, held("old@example.com", "one@example.com", "two@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if err := nw.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "two messages", func() bool { return len(w.messages()) == 2 })
+	for _, m := range w.messages() {
+		if m.Event != notify.AddressHeld || m.Count != 1 || m.Text != "An email address is on hold because it arrived with another account. An admin must decide in Ambit." ||
+			m.Link != "https://console.example.com/settings/offboarding" || strings.Contains(m.Text+m.Link, "one@") || strings.Contains(m.Text+m.Link, "two@") || strings.Contains(m.Text+m.Link, "old@") {
+			t.Fatalf("held message %+v", m)
+		}
+	}
+	if err := nw.Poll(ctx); err != nil { // the same addresses are not sent again
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(w.messages()) != 2 {
+		t.Fatalf("same held addresses announced again: %+v", w.messages())
+	}
+	// A restarted console (a new watcher) does not announce what already waits.
+	nw2 := &NeedsYouWatcher{Client: c, Namespace: testNS, Notify: w.notifierRate(t, 10)}
+	if err := nw2.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(w.messages()) != 2 {
+		t.Fatalf("after a restart the held addresses were announced again: %+v", w.messages())
+	}
+	// an unreadable held list: Poll answers an error and the last look stays (nothing is announced again)
+	var cm corev1.ConfigMap
+	if err := c.Get(ctx, client.ObjectKey{Namespace: testNS, Name: OffboardedConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["held"] = `["one@example.com"`
+	if err := c.Update(ctx, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if err := nw2.Poll(ctx); err == nil {
+		t.Fatal("an unreadable held list was accepted")
 	}
 }
 
@@ -205,4 +274,52 @@ func TestNilNotifierIsOff(t *testing.T) {
 	var c CaptureNotifier = n
 	c.Capture(notify.CaptureEvent{Event: notify.CaptureStarted})
 	n.Trigger(notify.ServerRequestWaiting)
+}
+
+// Codex LOW1: with the default rate (one message an hour) each newly held address gets its own generic message, not a merged
+// summary; a restarted watcher does not repeat them and still announces a later hold.
+func TestTwoHeldAddressesEachNotifyWithDefaultRateAndRestart(t *testing.T) {
+	w := newWebhook(t)
+	held := func(emails ...string) *corev1.ConfigMap {
+		b, _ := json.Marshal(emails)
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: testNS}, Data: map[string]string{"held": string(b)}}
+	}
+	c := watchFixture(t, held("old@example.com"))
+	nw := &NeedsYouWatcher{Client: c, Namespace: testNS, Notify: w.notifier(t)} // RatePerHour 1
+	ctx := t.Context()
+	if err := nw.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update(ctx, held("old@example.com", "one@example.com", "two@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if err := nw.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "two individual held messages", func() bool { return len(w.messages()) == 2 })
+	for _, m := range w.messages() {
+		if m.Event != notify.AddressHeld || m.Count != 1 || m.Text != "An email address is on hold because it arrived with another account. An admin must decide in Ambit." {
+			t.Fatalf("held message %+v", m)
+		}
+	}
+	// restart the console: the two waiting addresses are not announced again, a new one still gets its own message
+	w2 := newWebhook(t)
+	nw2 := &NeedsYouWatcher{Client: c, Namespace: testNS, Notify: w2.notifier(t)}
+	if err := nw2.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(w2.messages()) != 0 {
+		t.Fatalf("a restart announced held addresses again: %+v", w2.messages())
+	}
+	if err := c.Update(ctx, held("old@example.com", "one@example.com", "two@example.com", "three@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if err := nw2.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "one new held message after the restart", func() bool { return len(w2.messages()) == 1 })
+	if m := w2.messages()[0]; m.Event != notify.AddressHeld || m.Count != 1 {
+		t.Fatalf("message after restart %+v", m)
+	}
 }

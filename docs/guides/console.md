@@ -128,6 +128,31 @@ On **Access rules**, a click on a row opens the rule's panel: who it lets in, wh
 
 Mistakes are shown next to the field with the reason, and the button says what is still to do. A rule that is managed in Git shows the same behaviour as in the panel: read-only in direct mode, and **Save changes** opens a pull request in GitOps mode. A rule that someone deleted while you edit it keeps its form, under a banner, with **Save changes** off. The page is for admins only.
 
+## Decide on a held address
+
+When your identity provider gives an email address to another account, the sign-in is refused and the address is held. You see it in the Overview's **Needs you** list (line **An email address is on hold for an admin's decision**) and on **Settings → Offboarding**, in the **Held addresses** section.
+
+![The Overview with a held address in Needs you.](../assets/console/overview-held-light.png)
+
+1. Choose **Review** on the held address (keyboard: Tab to the button and press Enter).
+2. Read the dialog: the identity provider, the refused account ID, the known account ID (or **an earlier account** when only its hash is kept), the known first and last sign-in, the time and way of the refused sign-in, the counts of keys, agents and app connections, and the AccessRules and capture windows that name the address (links open them).
+3. Choose one action:
+   - **The same person**, when the identity provider changed the account ID of the same person. It stays off for a hold by an earlier account of the address.
+   - **A new person**, after ticking **I checked the access rules that name this address**. This offboards the former person first (keys deleted, agents stopped or put on the orphan clock, app connections revoked, sessions ended).
+   - **Not this account**, to refuse that account and keep the current person. Its later sign-ins stay refused without a new hold.
+   - **The same person for every held address of this source**, after typing the source into the field to confirm. Earlier accounts are skipped and named in the answer.
+4. If your sign-in is older than 5 minutes, the dialog shows why and offers **Sign in again**; it returns you to the same dialog. The bootstrap admin types its password again in the dialog. Every error shows its reason.
+
+![The held-address dialog in light.](../assets/console/held-dialog-light.png)
+
+![The held-address dialog in dark.](../assets/console/held-dialog-dark.png)
+
+The refused person's next sign-in shows the refusal sentence on the login page:
+
+![The login page with the sign-in refusal sentence.](../assets/console/sign-in-refused-light.png)
+
+The API and every decision are in [Offboarding](../offboarding.md#an-address-that-arrives-with-another-account).
+
 ## What the pages say when something is not normal
 
 | Situation | What you see |

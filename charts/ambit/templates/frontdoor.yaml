@@ -55,6 +55,8 @@ spec:
       expression: >-
         has(object.spec.parentRefs) && object.spec.parentRefs.exists(p, p.name == "ambit-public")
   validations:
+    # The public route keeps the 0.8.x remove list (no X-Ambit-Person) in 0.9.0 so an upgrade from 0.8.x and a rollback
+    # to it both pass the frozen 0.8.x policy or this one; the 4-header list is admitted for the later release.
     - expression: >-
         !variables.onPublic || (object.kind == "HTTPRoute" && object.metadata.name == "ambit-mcp-public" &&
         size(object.spec.parentRefs) == 1 &&
@@ -87,8 +89,11 @@ spec:
         !has(r.timeouts) && !has(r.sessionPersistence) &&
         has(r.filters) && size(r.filters) == 1 && r.filters[0].type == "RequestHeaderModifier" && has(r.filters[0].requestHeaderModifier) &&
         !has(r.filters[0].requestHeaderModifier.set) && !has(r.filters[0].requestHeaderModifier.add) &&
-        has(r.filters[0].requestHeaderModifier.remove) && size(r.filters[0].requestHeaderModifier.remove) == 3 &&
-        ["X-Ambit-User", "x-api-key", "authorization"].all(h, h in r.filters[0].requestHeaderModifier.remove)))
+        has(r.filters[0].requestHeaderModifier.remove) && (
+        (size(r.filters[0].requestHeaderModifier.remove) == 4 &&
+        ["X-Ambit-User", "X-Ambit-Person", "x-api-key", "authorization"].all(h, h in r.filters[0].requestHeaderModifier.remove)) ||
+        (size(r.filters[0].requestHeaderModifier.remove) == 3 &&
+        ["X-Ambit-User", "x-api-key", "authorization"].all(h, h in r.filters[0].requestHeaderModifier.remove)))))
         || (object.kind == "HTTPRoute" && object.metadata.name == "ambit-auth-hydra" &&
         size(object.spec.parentRefs) == 1 &&
         has(object.spec.hostnames) && size(object.spec.hostnames) == 1 && !object.spec.hostnames[0].startsWith("*") &&
@@ -248,6 +253,9 @@ spec:
       matches: [{ path: { type: Exact, value: /mcp } }]
       {{- end }}
       # The key must never reach an MCP server, and the token broker trusts X-Ambit-User from gateway pods only.
+      # The public route keeps the 0.8.x remove list (no X-Ambit-Person) in 0.9.0: an upgrade from 0.8.x applies this
+      # route while the frozen 0.8.x policy is still present, and that policy requires this exact 3-header list. Nothing
+      # on the public route reads X-Ambit-Person; a later release adds it once every cluster admits it.
       filters:
         - type: RequestHeaderModifier
           requestHeaderModifier: { remove: [X-Ambit-User, x-api-key, authorization] }

@@ -212,7 +212,8 @@ func TestStopNeedsNoSetting(t *testing.T) {
 	s, _ := newAgentSvc(t)
 	ctx := context.Background()
 	a := mustAgent(t, s, user01("eng"), AgentInput{DisplayName: "bot"})
-	n := mustAgent(t, s, adminA, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops"})
+	by := boundAdmin(t, s)
+	n := mustAgent(t, s, by, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops"})
 	_, k, _ := s.CreateAgentKey(ctx, adminA, "nightly", "k", 30, nil)
 	s.Agents.Enabled = false
 	if _, err := s.StopAgent(ctx, adminA, a.Name); err != nil {
@@ -309,10 +310,12 @@ func TestStopRetriesKeyDeletion(t *testing.T) {
 
 func TestOffboardingAgents(t *testing.T) {
 	s, clk := newAgentSvc(t)
+	s.PersonKey = testPersonKey
 	ctx := context.Background()
 	mine := mustAgent(t, s, user01("eng"), AgentInput{DisplayName: "mine"})
 	_, k, _ := s.CreateAgentKey(ctx, user01(), mine.Name, "k", 30, nil)
 	mustAgent(t, s, user01("eng"), AgentInput{DisplayName: "mine two"})
+	_ = bindTestPerson(t, s, "user01@acme.com")
 	n := mustAgent(t, s, adminA, AgentInput{DisplayName: "n", Mode: ModeItself, Name: "nightly", Group: "ops", Owner: "user01@acme.com"})
 	g := mustAgent(t, s, adminA, AgentInput{DisplayName: "g", Mode: ModeItself, Name: "grouped", Group: "ops", Owner: "group:platform"})
 	other := mustAgent(t, s, Session{Email: "user02@acme.com", SignedIn: t0.Unix()}, AgentInput{DisplayName: "theirs"})
@@ -354,6 +357,9 @@ func TestOffboardingAgents(t *testing.T) {
 	_, _, _, _ = s.OffboardAgents(ctx, "user01@acme.com", "scim again")
 	if got, _ := s.GetAgent(ctx, m.Name); got.OrphanedAt == nil {
 		t.Fatal("not orphaned")
+	}
+	if _, err := s.BindPerson(ctx, "new@acme.com", signIn1(srcAcme, "u-new"), ViaConsole); err != nil {
+		t.Fatal(err)
 	}
 	if got, err := s.MoveAgent(ctx, adminA, m.Name, "new@acme.com"); err != nil || got.OrphanedAt != nil {
 		t.Fatalf("%+v %v", got, err)

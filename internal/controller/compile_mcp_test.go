@@ -440,6 +440,9 @@ func TestConnectionPolicyNamesTheAgentFromTheCredential(t *testing.T) {
 	if h["x-ambit-agent"] != agentHeader() {
 		t.Errorf("headers %v", h)
 	}
+	if h["x-ambit-person"] != personHeader() || personHeader() != identity.PersonAttr(AgentTokenIssuer) {
+		t.Errorf("x-ambit-person header %v, want %v", h["x-ambit-person"], personHeader())
+	}
 	if allowed, _, _ := unstructured.NestedSlice(p.Object, "spec", "backend", "extAuth", "http", "allowedRequestHeaders"); len(allowed) != 0 {
 		t.Errorf("a client's headers reach the broker: %v", allowed)
 	}
@@ -487,6 +490,40 @@ func TestConnectionPolicyNamesTheAgentFromTheCredential(t *testing.T) {
 	cases["a token of another issuer naming an agent"] = credential{map[string]any{}, map[string]any{"iss": "https://dex", "ambit_agent": "chatgpt-y"}, "-"}
 	cases["a valid key and an agent token: the key decides"] = credential{map[string]any{"keyId": "k", "until": future}, map[string]any{"iss": issuer, "ambit_agent": "chatgpt-y"}, "-"}
 	run(issuer, cases)
+}
+
+// U12b: the controller's x-ambit-person expression evaluates for a key, an Ambit token and another issuer's token ("external").
+func TestPersonHeaderExpression(t *testing.T) {
+	was := AgentTokenIssuer
+	defer func() { AgentTokenIssuer = was }()
+	const issuer = "https://auth.example.com"
+	AgentTokenIssuer = issuer
+	m := cel.MapType(cel.StringType, cel.DynType)
+	env, err := cel.NewEnv(ext.Strings(), cel.Variable("jwt", m), cel.Variable("apiKey", m), cel.Variable("request", m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast, iss := env.Compile(personHeader())
+	if iss.Err() != nil {
+		t.Fatal(iss.Err())
+	}
+	prog, _ := env.Program(ast)
+	now := celtypes.Timestamp{Time: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	for name, c := range map[string]struct {
+		key, jwt map[string]any
+		want     string
+	}{
+		"key":                {map[string]any{"keyId": "k", "until": "2027-01-01T00:00:00Z", "person": "p-key"}, map[string]any{}, "p-key"},
+		"legacy key":         {map[string]any{"keyId": "k", "until": "2027-01-01T00:00:00Z"}, map[string]any{}, ""},
+		"Ambit token":        {map[string]any{}, map[string]any{"iss": issuer, "sub": "a@x.com", "ambit_person": "p-tok"}, "p-tok"},
+		"legacy Ambit token": {map[string]any{}, map[string]any{"iss": issuer, "sub": "a@x.com"}, ""},
+		"other issuer":       {map[string]any{}, map[string]any{"iss": "https://dex.example.com", "sub": "a@x.com"}, "external"},
+	} {
+		v, _, err := prog.Eval(map[string]any{"jwt": c.jwt, "apiKey": c.key, "request": map[string]any{"startTime": now}})
+		if err != nil || v.Value() != c.want {
+			t.Errorf("%s: %v %v, want %q", name, v, err, c.want)
+		}
+	}
 }
 
 func onDoor(s v1.Server) v1.Server {

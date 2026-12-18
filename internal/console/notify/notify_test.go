@@ -129,6 +129,18 @@ func TestNeedsYouMessageFields(t *testing.T) {
 	}
 }
 
+func TestAddressHeldMessage(t *testing.T) {
+	r := newReceiver(t, nil)
+	n, _ := start(t, r, nil)
+	n.Trigger(AddressHeld)
+	waitFor(t, "one message", func() bool { return len(r.got()) == 1 })
+	m := r.got()[0]
+	if m.Event != AddressHeld || m.Text != "An email address is on hold because it arrived with another account. An admin must decide in Ambit." ||
+		m.Link != "https://console.example.com/settings/offboarding" || m.Actor != "" || m.Scope != "" || m.Window != "" {
+		t.Fatalf("message %+v", m)
+	}
+}
+
 func TestEveryKindMakesItsMessage(t *testing.T) {
 	r := newReceiver(t, nil)
 	n, _ := start(t, r, nil)
@@ -820,7 +832,7 @@ func TestFromEnvReadsTheSettingsAndRefusesBadOnes(t *testing.T) {
 }
 
 func TestEventNames(t *testing.T) {
-	want := []string{"server_request_waiting", "server_tools_changed", "capture_started", "capture_stopped", "capture_ended", "capture_viewed", "capture_downloaded", "capture_bulk_limit_reached"}
+	want := []string{"server_request_waiting", "server_tools_changed", "address_held", "capture_started", "capture_stopped", "capture_ended", "capture_viewed", "capture_downloaded", "capture_bulk_limit_reached"}
 	var got []string
 	for _, e := range AllEvents() {
 		got = append(got, string(e))
@@ -853,4 +865,19 @@ func labelOf(m *dto.Metric, name string) string {
 		}
 	}
 	return ""
+}
+
+// Codex LOW1: address_held is one message per trigger, never merged or limited, even at RatePerHour 1.
+func TestAddressHeldIsNotMergedUnderTheDefaultRate(t *testing.T) {
+	r := newReceiver(t, nil)
+	n, _ := start(t, r, nil)
+	n.Trigger(AddressHeld)
+	n.Trigger(AddressHeld)
+	waitFor(t, "two held messages", func() bool { return len(r.got()) == 2 })
+	got := r.got()
+	for _, m := range got {
+		if m.Event != AddressHeld || m.Count != 1 {
+			t.Fatalf("held message %+v", m)
+		}
+	}
 }

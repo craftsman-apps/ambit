@@ -84,37 +84,34 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 	for _, g := range in.Request.GrantTypes {
 		refresh = refresh || g == "refresh_token"
 	}
-	if !refresh {
-		mHook.WithLabelValues("allowed").Inc()
-		w.WriteHeader(http.StatusNoContent)
-		return
+	if refresh {
+		// A grant made before the last emergency rotation of the signing keys is over: Hydra would sign a refreshed access token
+		// with the key ID of the grant's first token, a key that no longer exists, and the person must connect the platform again anyway.
+		rotated, err := s.Deny.RotatedAt()
+		if err != nil {
+			mHook.WithLabelValues("unreadable").Inc()
+			s.log().Error("token hook: cannot read the time of the last key rotation: the request is refused", "err", err)
+			refused("unreadable", http.StatusServiceUnavailable)
+			return
+		}
+		// (A grant made in the second of the rotation, or any second before it, is over: the time is in whole seconds.)
+		if gt, ok := GrantTime(grant); !ok || gt.After(s.now().Add(5*time.Minute)) || (!rotated.IsZero() && gt.Unix() <= rotated.Unix()) {
+			mHook.WithLabelValues("grant_before_rotation").Inc()
+			s.log().Info("token hook: the grant is older than the last key rotation: refused", "grant", grant)
+			refused("grant-before-rotation", http.StatusForbidden)
+			return
+		}
+		// A grant lives at most MaxGrantDays: the groups in the token are those of the sign-in, so this is how a group
+		// that the person lost at the identity provider stops counting.
+		if age, ok := GrantAge(grant, s.now()); !ok || (s.Cfg.MaxGrantDays > 0 && age > time.Duration(s.Cfg.MaxGrantDays)*24*time.Hour) {
+			mHook.WithLabelValues("grant_too_old").Inc()
+			s.log().Info("token hook: the grant is too old to be refreshed", "grant", grant)
+			refused("grant-too-old", http.StatusForbidden)
+			return
+		}
 	}
-	// A refresh. A grant made before the last emergency rotation of the signing keys is over: Hydra would sign a refreshed access token
-	// with the key ID of the grant's first token, a key that no longer exists, and the person must connect the platform again anyway.
-	rotated, err := s.Deny.RotatedAt()
-	if err != nil {
-		mHook.WithLabelValues("unreadable").Inc()
-		s.log().Error("token hook: cannot read the time of the last key rotation: the request is refused", "err", err)
-		refused("unreadable", http.StatusServiceUnavailable)
-		return
-	}
-	// (A grant made in the second of the rotation, or any second before it, is over: the time is in whole seconds.)
-	if gt, ok := GrantTime(grant); !ok || gt.After(s.now().Add(5*time.Minute)) || (!rotated.IsZero() && gt.Unix() <= rotated.Unix()) {
-		mHook.WithLabelValues("grant_before_rotation").Inc()
-		s.log().Info("token hook: the grant is older than the last key rotation: refused", "grant", grant)
-		refused("grant-before-rotation", http.StatusForbidden)
-		return
-	}
-	// A grant lives at most MaxGrantDays: the groups in the token are those of the sign-in, so this is how a group
-	// that the person lost at the identity provider stops counting.
-	if age, ok := GrantAge(grant, s.now()); !ok || (s.Cfg.MaxGrantDays > 0 && age > time.Duration(s.Cfg.MaxGrantDays)*24*time.Hour) {
-		mHook.WithLabelValues("grant_too_old").Inc()
-		s.log().Info("token hook: the grant is too old to be refreshed", "grant", grant)
-		refused("grant-too-old", http.StatusForbidden)
-		return
-	}
-	// The agent must exist, be active and own this grant: deleting an agent (or ending its connection) ends its refresh for
-	// good, without Hydra's help and after the stop list entry is gone.
+	// The agent must exist, be active and own this grant, and the owner must be current and not held: this is checked for a code
+	// exchange too, not only a refresh (the cached lists can lag behind a hold committed just now).
 	var scope []string // nil (no list in the token) is refused by the console; an empty consent is []
 	if l, ok := in.Session.Extra["ambit_scope"].([]any); ok {
 		scope = []string{}
@@ -138,6 +135,10 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.touchClient(r, in.Request.ClientID)
-	mHook.WithLabelValues("refreshed").Inc()
+	if refresh {
+		mHook.WithLabelValues("refreshed").Inc()
+	} else {
+		mHook.WithLabelValues("allowed").Inc()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

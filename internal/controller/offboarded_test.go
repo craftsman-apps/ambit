@@ -117,23 +117,41 @@ func TestHeldAddressesAreRefusedByTheOffboardingPolicy(t *testing.T) {
 	}
 }
 
-// A list under key held that is not a JSON list of addresses fails the step: the policy in force stays, and no policy without the held
-// addresses is made.
-func TestMalformedHeldListFailsTheOffboardingStep(t *testing.T) {
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: "ambit-system", UID: "uid-cm"},
-		Data: map[string]string{"emails": `["gone@example.com"]`, "held": `["held@example.com"`}}
-	r := &Reconciler{Live: fake.NewClientBuilder().WithObjects(cm).Build(), Namespace: "ambit-system", Route: RouteRef{Name: "ambit-llm"}}
-	if p, err := r.offboarding(t.Context()); err == nil || p != nil || !strings.Contains(err.Error(), "data.held") {
-		t.Fatalf("policy %v, err %v", p, err)
+// L-7: a list under key held that is not a JSON list of addresses does not stop the reconcile. With no last good list the
+// policy in force stays (no policy is returned); once a good held list was seen, it stays in force and the other objects go on.
+func TestMalformedHeldListKeepsThePolicyInForce(t *testing.T) {
+	for name, held := range map[string]string{"malformed": `["held@example.com"`, "null": `null`} {
+		t.Run(name, func(t *testing.T) {
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: "ambit-system", UID: "uid-cm"},
+				Data: map[string]string{"emails": `["gone@example.com"]`, "held": held}}
+			r := &Reconciler{Live: fake.NewClientBuilder().WithObjects(cm).Build(), Namespace: "ambit-system", Route: RouteRef{Name: "ambit-llm"}}
+			if p, err := r.offboarding(t.Context()); err != nil || p != nil {
+				t.Fatalf("no last good list: policy %v, err %v (the policy in force must stay and the reconcile go on)", p, err)
+			}
+		})
 	}
 }
 
-// The JSON value null is no list of held addresses either: the step fails and no policy without them is made.
-func TestNullHeldListFailsTheOffboardingStep(t *testing.T) {
+// L-7: with a last good held list, a broken one keeps that list on the policy and does not fail the reconcile.
+func TestMalformedHeldListKeepsTheLastGoodList(t *testing.T) {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: "ambit-system", UID: "uid-cm"},
-		Data: map[string]string{"emails": `["gone@example.com"]`, "held": `null`}}
-	r := &Reconciler{Live: fake.NewClientBuilder().WithObjects(cm).Build(), Namespace: "ambit-system", Route: RouteRef{Name: "ambit-llm"}}
-	if p, err := r.offboarding(t.Context()); err == nil || p != nil {
-		t.Fatalf("policy %v, err %v", p, err)
+		Data: map[string]string{"emails": `["gone@example.com"]`, "held": `["held@example.com"]`}}
+	c := fake.NewClientBuilder().WithObjects(cm).Build()
+	r := &Reconciler{Live: c, Namespace: "ambit-system", Route: RouteRef{Name: "ambit-llm"}}
+	if p, err := r.offboarding(t.Context()); err != nil || p == nil {
+		t.Fatalf("first good list: policy %v, err %v", p, err)
+	}
+	cm.Data["held"] = `["held@example.com"` // broken after the good list
+	if err := c.Update(t.Context(), cm); err != nil {
+		t.Fatal(err)
+	}
+	p, err := r.offboarding(t.Context())
+	if err != nil || p == nil {
+		t.Fatalf("after the list broke: policy %v, err %v", p, err)
+	}
+	e, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "traffic", "authorization", "policy", "matchExpressions")
+	want := `!(` + identity.Principal(true) + ` in ["gone@example.com", "held@example.com"])`
+	if len(e) == 0 || e[0] != want {
+		t.Fatalf("expressions %v, want %q", e, want)
 	}
 }

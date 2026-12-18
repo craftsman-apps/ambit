@@ -1,0 +1,47 @@
+[
+ {
+  "number": 30,
+  "rule": {
+   "id": "go/unvalidated-url-redirection",
+   "security_severity_level": "medium",
+   "severity": "warning"
+  },
+  "state": "open"
+ },
+ {
+  "number": 16,
+  "rule": {
+   "id": "CIIBestPracticesID",
+   "security_severity_level": "low",
+   "severity": "error"
+  },
+  "state": "open"
+ },
+ {
+  "number": 15,
+  "rule": {
+   "id": "MaintainedID",
+   "security_severity_level": "high",
+   "severity": "error"
+  },
+  "state": "open"
+ },
+ {
+  "number": 14,
+  "rule": {
+   "id": "CodeReviewID",
+   "security_severity_level": "high",
+   "severity": "error"
+  },
+  "state": "open"
+ },
+ {
+  "number": 12,
+  "rule": {
+   "id": "BranchProtectionID",
+   "security_severity_level": "high",
+   "severity": "error"
+  },
+  "state": "open"
+ }
+]

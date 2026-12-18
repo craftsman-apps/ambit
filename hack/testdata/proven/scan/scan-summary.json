@@ -1,0 +1,178 @@
+{
+ "commit": "9c1689a55fd4ef78398d9b9104443a8867385efe",
+ "createdAt": "2026-12-18T13:22:18Z",
+ "errors": [],
+ "images": [
+  "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+  "cr.agentgateway.dev/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695"
+ ],
+ "release": false,
+ "releaseExceptions": [],
+ "schemaVersion": 1,
+ "toolFailures": [],
+ "tools": {
+  "govulncheck": {
+   "findings": 0,
+   "moduleOnly": 0,
+   "moduleOnlyFindings": [],
+   "packageOnly": 0,
+   "packageOnlyFindings": [],
+   "reachable": 0
+  },
+  "grype": {
+   "counts": {
+    "critical": 30,
+    "high": 324,
+    "low": 86,
+    "medium": 636,
+    "negligible": 18,
+    "unknown": 10
+   },
+   "images": 25,
+   "platforms": [
+    {
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "platform": "linux/arm64"
+    }
+   ],
+   "version": "0.122.1"
+  },
+  "kubescape": {
+   "explained": [
+    {
+     "controlID": "C-0007",
+     "controlName": "Roles with delete capabilities",
+     "reason": "The agentgateway controller deletes and recreates Gateway Deployments, Services and Secrets in the release namespace.",
+     "render": "all",
+     "resource": "ambit-system/ServiceAccount/ambit-agentgateway",
+     "severity": "Medium"
+    },
+    {
+     "controlID": "C-0007",
+     "controlName": "Roles with delete capabilities",
+     "reason": "The console deletes the Secrets of app connections that admins remove, in the grants namespace only.",
+     "render": "all",
+     "resource": "ambit-system/ServiceAccount/ambit-console",
+     "severity": "Medium"
+    },
+    {
+     "controlID": "C-0007",
+     "controlName": "Roles with delete capabilities",
+     "reason": "The ToolHive operator deletes the MCP server Deployments, Services and Secrets it manages.",
+     "render": "all",
+     "resource": "ambit-system/ServiceAccount/toolhive-operator",
+     "severity": "Medium"
+    }
+   ],
+   "renders": {
+    "all": {
+     "excepted": 52,
+     "failed": 52,
+     "scores": {
+      "MITRE": {
+       "complianceScore": 89.48097,
+       "score": 11.709103,
+       "status": "failed"
+      },
+      "NSA": {
+       "complianceScore": 91.23922,
+       "score": 12.828074,
+       "status": "failed"
+      }
+     },
+     "unexplained": 0
+    },
+    "default": {
+     "excepted": 25,
+     "failed": 25,
+     "scores": {
+      "MITRE": {
+       "complianceScore": 89.21569,
+       "score": 13.627993,
+       "status": "failed"
+      },
+      "NSA": {
+       "complianceScore": 89.21211,
+       "score": 15.20548,
+       "status": "failed"
+      }
+     },
+     "unexplained": 0
+    }
+   }
+  },
+  "podSecurity": {
+   "status": "not run"
+  },
+  "trivy": {
+   "counts": {
+    "critical": 8,
+    "high": 342,
+    "low": 98,
+    "medium": 546,
+    "unknown": 18
+   },
+   "explained": [
+    {
+     "findings": 3,
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "justification": "inline_mitigations_already_exist",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-136270"
+    },
+    {
+     "findings": 3,
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "justification": "inline_mitigations_already_exist",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-136270"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2019-14993"
+    }
+   ],
+   "images": 25,
+   "platforms": [
+    {
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "platform": "linux/arm64"
+    }
+   ],
+   "remainingCriticalHigh": 0
+  }
+ },
+ "warnings": [
+  {
+   "image": "cr.agentgateway.dev/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695",
+   "platform": "linux/amd64",
+   "severity": "HIGH",
+   "source": "grype",
+   "vulnerability": "CVE-2026-136270"
+  },
+  {
+   "image": "cr.agentgateway.dev/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695",
+   "platform": "linux/amd64",
+   "severity": "HIGH",
+   "source": "grype",
+   "vulnerability": "CVE-2026-146837"
+  }
+ ]
+}

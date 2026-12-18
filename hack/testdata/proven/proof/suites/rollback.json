@@ -1,0 +1,58 @@
+{
+ "checks": [
+  {
+   "check": "model_call",
+   "detail": "HTTP 200 mock/echo",
+   "passed": true,
+   "phase": "before_upgrade",
+   "result": "passed"
+  },
+  {
+   "check": "mcp_tool_call",
+   "detail": "HTTP 200 time_get_current_time",
+   "passed": true,
+   "phase": "before_upgrade",
+   "result": "passed"
+  },
+  {
+   "check": "audit_records_arrive",
+   "detail": "model=1 mcp=1",
+   "passed": true,
+   "phase": "before_upgrade",
+   "result": "passed"
+  },
+  {
+   "check": "approved_tools_unchanged",
+   "detail": "16 approved tool pins unchanged; ToolsPinned unchanged",
+   "passed": true,
+   "phase": "before_upgrade",
+   "result": "passed"
+  }
+ ],
+ "pass": true,
+ "phases": {
+  "after_rollback": {
+   "failed_checks": [],
+   "inconclusive_checks": [],
+   "passed": true,
+   "skipped_checks": []
+  },
+  "after_upgrade": {
+   "failed_checks": [],
+   "inconclusive_checks": [],
+   "passed": true,
+   "skipped_checks": []
+  },
+  "before_upgrade": {
+   "failed_checks": [],
+   "inconclusive_checks": [],
+   "passed": true,
+   "skipped_checks": []
+  }
+ },
+ "previous": {
+  "chart_version": "0.8.3"
+ },
+ "reason": "",
+ "suite": "rollback"
+}

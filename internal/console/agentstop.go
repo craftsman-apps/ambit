@@ -667,7 +667,11 @@ func (s *KeyService) stopAgentsOf(ctx context.Context, email, trigger string) (r
 				continue
 			}
 			orphaned++
-			s.event(ctx, trigger, "agent-orphaned", "", email, fmt.Sprintf("agent=%s stops in %d days unless an admin moves it", a.Name, s.orphanDays()))
+			detail := fmt.Sprintf("agent=%s stops in %d days unless an admin moves it", a.Name, s.orphanDays())
+			if a.OwnerPerson != "" {
+				detail = fmt.Sprintf("agent=%s ownerPerson=%s stops in %d days unless an admin moves it", a.Name, a.OwnerPerson, s.orphanDays())
+			}
+			s.event(ctx, trigger, "agent-orphaned", "", email, detail)
 		}
 	}
 	return requested, stopped, orphaned, errors.Join(errs...)

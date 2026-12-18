@@ -49,7 +49,8 @@ type SCIM struct {
 	Token     string // bearer token the identity provider presents
 	Conns     *Connections
 	Sessions  *SessionStore
-	Keys      *KeyService // personal API keys; nil when the feature is off
+	Keys      *KeyService     // personal API keys; nil when the feature is off
+	Windows   *CaptureWindows // capture windows to end when a new SCIM user releases an offboarded address; nil when capture is not set up
 	Now       func() time.Time
 }
 
@@ -61,6 +62,9 @@ type SCIMUser struct {
 	ExternalID string    `json:"externalId,omitempty"`
 	Active     bool      `json:"active"`
 	Updated    time.Time `json:"updated"`
+	// ReleaseOnActivate marks a new SCIM user created inactive for an address that was offboarded: when it is activated,
+	// the owner record is released so the next sign-in binds a new person (never shown in the SCIM resource).
+	ReleaseOnActivate bool `json:"releaseOnActivate,omitempty"`
 }
 
 // GrantResult is one line of offboarding evidence.
@@ -72,7 +76,9 @@ type GrantResult struct {
 
 // OffboardingRecord proves what happened when a user was deactivated.
 type OffboardingRecord struct {
-	Email          string        `json:"email"`
+	Email string `json:"email"`
+	// Person is the random person ID of the address at the offboarding ("" when it had none). Never an identity provider account ID.
+	Person         string        `json:"person"`
 	At             time.Time     `json:"at"`
 	Trigger        string        `json:"trigger"` // "scim PATCH active=false", "scim DELETE", ...
 	Grants         []GrantResult `json:"grants"`
@@ -337,15 +343,21 @@ func (s *SCIM) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	u := &SCIMUser{ID: scimID(), UserName: b.UserName, Email: b.email(), ExternalID: b.ExternalID, Active: b.Active == nil || *b.Active}
-	if !u.Active && s.Offboard(r.Context(), u.Email, "scim POST active=false").mustRetry() {
-		scimRetry(w) // nothing saved: the identity provider's retry runs the offboarding again
-		return
-	}
-	if u.Active { // a person who was deleted (blocked, flagged offboarded) and is hired again
-		if err := s.activate(r.Context(), u.Email); err != nil {
+	if !u.Active {
+		if s.Offboard(r.Context(), u.Email, "scim POST active=false").mustRetry() {
+			scimRetry(w) // nothing saved: the identity provider's retry runs the offboarding again
+			return
+		}
+		// The create just offboarded the address; when this user is activated, it must release it (a new person).
+		u.ReleaseOnActivate = true
+	} else if off := s.wasOffboarded(r.Context(), u.Email); off { // a new user with an offboarded address is a new person: the next sign-in binds a new person
+		if err := s.activate(r.Context(), u.Email, true); err != nil {
 			scimRetry(w)
 			return
 		}
+	} else if err := s.activate(r.Context(), u.Email, false); err != nil {
+		scimRetry(w)
+		return
 	}
 	if err := s.save(r.Context(), u); err != nil {
 		slog.Error("scim: save user", "err", err)
@@ -385,8 +397,12 @@ func (s *SCIM) setActive(ctx context.Context, u *SCIMUser, active bool, trigger,
 	case active:
 		// also when the stored user was already active: an offboarding that answered 503 may have left the
 		// person blocked. Both steps are idempotent and write nothing when there is nothing to undo.
-		if err := s.activate(ctx, u.Email); err != nil {
+		release := u.ReleaseOnActivate
+		if err := s.activate(ctx, u.Email, release); err != nil {
 			return err
+		}
+		if release {
+			u.ReleaseOnActivate = false
 		}
 		if !was {
 			slog.Info("scim: user reactivated", "email", u.Email)
@@ -395,22 +411,70 @@ func (s *SCIM) setActive(ctx context.Context, u *SCIMUser, active bool, trigger,
 	return nil
 }
 
-// activate lifts the gateway block, then clears the keys "offboarded" flag. Both steps are idempotent.
-func (s *SCIM) activate(ctx context.Context, email string) error {
+// activate lifts the gateway block, then clears the keys "offboarded" flag. Both steps are idempotent. With release
+// (a new SCIM user for an offboarded address) the owner record is marked released, so the next sign-in binds a new person.
+func (s *SCIM) activate(ctx context.Context, email string, release bool) error {
 	if reserved(email, "activate") {
 		return nil
+	}
+	// Write the owner record and the held list first: while the gateway block (emails) is still there, a failed step
+	// leaves the address refused and a retry completes the rest.
+	released := release
+	if s.Keys != nil {
+		var err error
+		if release {
+			released, err = s.Keys.ReactivateForNewUser(ctx, email)
+		} else {
+			released = false
+			err = s.Keys.Reactivate(ctx, email)
+		}
+		if err != nil && !errors.Is(err, ErrBadInput) {
+			slog.Error("scim: reactivate keys", "email", email, "err", err)
+			return err
+		}
+	}
+	if released && s.Windows != nil {
+		// The same as the decision "a new person": the former person's capture windows must not capture the new person.
+		if _, err := s.Windows.EndNaming(ctx, email, consoleActor, "the address was given to a new person"); err != nil {
+			slog.Error("scim: end capture windows", "email", email, "err", err)
+			return err
+		}
 	}
 	if _, err := s.setBlocked(ctx, email, false); err != nil {
 		slog.Error("scim: unblock", "email", email, "err", err)
 		return err
 	}
+	return nil
+}
+
+// wasOffboarded says whether the address was offboarded before a new SCIM user is created for it: its owner record
+// carries the offboarded flag, or the gateway block list holds the address.
+func (s *SCIM) wasOffboarded(ctx context.Context, email string) bool {
+	who := scimEmail(email)
 	if s.Keys != nil {
-		if err := s.Keys.Reactivate(ctx, email); err != nil && !errors.Is(err, ErrBadInput) {
-			slog.Error("scim: reactivate keys", "email", email, "err", err)
-			return err
+		if c, ok := identity.CanonicalEmail(who); ok {
+			if o, err := s.Keys.owner(ctx, c); err == nil && o.Offboarded {
+				return true
+			}
 		}
 	}
-	return nil
+	var cm corev1.ConfigMap
+	if err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: OffboardedConfigMap}, &cm); err != nil {
+		if !apierrors.IsNotFound(err) {
+			slog.Warn("scim: read the offboarded list", "email", email, "err", err)
+		}
+		return false
+	}
+	var emails []string
+	if err := json.Unmarshal([]byte(cm.Data[offboardedEmailsKey]), &emails); err != nil {
+		return false
+	}
+	for _, e := range emails {
+		if scimEmail(e) == who {
+			return true
+		}
+	}
+	return false
 }
 
 var errScimRetry = errors.New("offboarding left keys behind")
@@ -437,6 +501,11 @@ func (s *SCIM) replace(w http.ResponseWriter, r *http.Request) {
 		u.Email = e
 	}
 	u.ExternalID = b.ExternalID
+	if u.Email != prev {
+		// The release flag is for the address this new user was created for; a PUT to another email does not release
+		// that address or clear a hold on it.
+		u.ReleaseOnActivate = false
+	}
 	if b.Active != nil {
 		if err := s.setActive(r.Context(), u, *b.Active, "scim PUT active=false", prev); err != nil {
 			scimRetry(w)
@@ -564,6 +633,13 @@ func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingR
 // person" run that stopped for a while must not act after another run took over (L-4/R4). It returns false to stop.
 func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool, live func(step string) bool) OffboardingRecord {
 	rec := OffboardingRecord{Email: email, At: s.now(), Trigger: trigger, Grants: []GrantResult{}, CompleteSuccess: true}
+	if s.Keys != nil {
+		if person, _, err := s.Keys.CurrentPerson(ctx, email); err != nil {
+			slog.Warn("offboarding: the person of the address was not read", "email", email, "err", err)
+		} else {
+			rec.Person = person
+		}
+	}
 	if reserved(email, "offboard") { // nothing is changed, and nothing is retried
 		rec.CompleteSuccess = false
 		return rec

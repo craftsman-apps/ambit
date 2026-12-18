@@ -153,6 +153,19 @@ The refused person's next sign-in shows the refusal sentence on the login page:
 
 The API and every decision are in [Offboarding](../offboarding.md#an-address-that-arrives-with-another-account).
 
+## Erase a person from capture
+
+1. Open **Settings → Content capture** and choose **Erase a person** (keyboard: Tab to the button and press Enter).
+2. Give the **email address of the person** and the **reason or case number**. If the address belonged to more than one person, choose "the current person (since <date>)" or "the former person (until <date>)".
+3. Read the sentence: "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash."
+4. Choose **Erase the person**. The result shows the rows deleted and the statements for an admin of ClickHouse to run. Every error shows its reason; a sign-in of more than 5 minutes offers **Sign in again**, and the bootstrap admin types the password again in the dialog.
+
+The captured content is stored per email address: erasing one person of an address that had two persons erases the captured content of both and marks the address as never captured again. The Sessions rows and the statements are limited to the chosen person and their period. The API and the exact rules are in [Offboarding](../offboarding.md#erasing-a-person-from-capture) and [Capture the content of calls](content-capture.md#erase-a-person).
+
+![The erasure dialog with the current/former choice and the one-way hash sentence.](../assets/console/erase-dialog-light.png)
+
+![The erasure dialog on a phone (390 pixels wide).](../assets/console/erase-dialog-phone-light.png)
+
 ## What the pages say when something is not normal
 
 | Situation | What you see |

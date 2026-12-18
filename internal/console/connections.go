@@ -450,10 +450,10 @@ func (c *Connections) Token(ctx context.Context, email, connName, person string)
 	return c.token(ctx, email, connName, func(g *Grant) bool { return grantMatches(g, person, legacy) })
 }
 
-// TokenAny returns a valid access token of the address by email regardless of the grant's person (the broker's "external"
-// tokens: docs/mcp-gateway.md, until FX8d; the caller checks that the address is not held first).
-func (c *Connections) TokenAny(ctx context.Context, email, connName string) (string, *Grant, error) {
-	return c.token(ctx, email, connName, func(*Grant) bool { return true })
+// TokenAny returns a valid access token of the address by email when accept approves its grant (the broker's "external"
+// tokens accept a legacy grant or one of the address's current person; the caller checks the address is not held first).
+func (c *Connections) TokenAny(ctx context.Context, email, connName string, accept func(*Grant) bool) (string, *Grant, error) {
+	return c.token(ctx, email, connName, accept)
 }
 
 func (c *Connections) token(ctx context.Context, email, connName string, accept func(*Grant) bool) (string, *Grant, error) {

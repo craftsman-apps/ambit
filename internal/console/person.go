@@ -324,7 +324,11 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 			first = o.Person == "" && !o.Released
 			former = o.Person
 			if former != "" {
-				o.Previous = append(o.Previous, PersonPrevious{Person: former, Until: now, By: "scim", Decision: "released"})
+				prev := PersonPrevious{Person: former, Until: now, By: "scim", Decision: "released"}
+				for _, idn := range o.Identities {
+					prev.Accounts = append(prev.Accounts, PersonAccount{Source: idn.Source, SubjectHash: idn.SubjectHash})
+				}
+				o.Previous = append(o.Previous, prev)
 			}
 			o.Person, o.Generation, o.BoundAt, o.Released, o.Held, o.Resolving = person, o.Generation+1, now, false, nil, nil
 			o.Identities = []PersonIdentity{{Source: NormalizeSource(id.Source), Subject: id.Subject, SubjectHash: hash, First: now, Last: now}}
@@ -463,6 +467,32 @@ func (s *KeyService) CurrentPerson(ctx context.Context, email string) (person st
 		return "", false, err
 	}
 	return o.Person, o.Held != nil, nil
+}
+
+// agentOwnerPerson is CurrentPerson for an agent: a held, released or offboarded person record has no current person
+// (the ownerPersonOf rule), and usable is false so a legacy agent does not match it either. Service-account records and
+// group owners are not person records and keep their current person ("" unless set). A missing record counts as an
+// unbound address (usable true, person ""). An unreadable record is an error (fail closed).
+func (s *KeyService) agentOwnerPerson(ctx context.Context, email string) (person string, held, usable bool, err error) {
+	if strings.HasPrefix(email, "group:") {
+		return "", false, true, nil
+	}
+	email, ok := identity.CanonicalEmail(email)
+	if !ok {
+		return "", false, false, ErrBadInput
+	}
+	o, err := s.owner(ctx, email)
+	switch {
+	case apierrors.IsNotFound(err):
+		return "", false, true, nil
+	case err != nil:
+		return "", false, false, err
+	}
+	held = o.Held != nil
+	if o.Kind == "" && (held || o.Released || o.Offboarded) {
+		return "", held, false, nil
+	}
+	return o.Person, held, true, nil
 }
 
 // readHeldList reads the held addresses (canonical emails) of ambit-offboarded. A missing ConfigMap holds nobody; an unreadable
@@ -841,6 +871,117 @@ func (s *KeyService) FinishNewPerson(ctx context.Context, email, id string) (for
 	}
 	s.event(ctx, by, "person-resolved", "", email, fmt.Sprintf("former=%s person=%s decision=new-person", former, o.Person))
 	return former, o.Person, nil
+}
+
+// PersonAt is one person of an email address and the period in which they held it. Since is zero for the first person of the
+// address; Until is zero for the current person (it holds the address until now). Subjects are the raw account IDs still
+// kept in the record for that person (current person only; empty after an erase), never serialized.
+type PersonAt struct {
+	Person   string
+	Since    time.Time
+	Until    time.Time
+	Current  bool
+	Subjects []string `json:"-"`
+}
+
+// personsOf lists every person of an owner record, oldest first, with each period.
+func personsOf(o Owner) []PersonAt {
+	out := []PersonAt{}
+	var since time.Time
+	for _, pv := range o.Previous {
+		out = append(out, PersonAt{Person: pv.Person, Since: since, Until: pv.Until})
+		since = pv.Until
+	}
+	if o.Person != "" {
+		p := PersonAt{Person: o.Person, Since: since, Current: true}
+		for _, idn := range o.Identities {
+			if idn.Subject != "" {
+				p.Subjects = append(p.Subjects, idn.Subject)
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// PeopleAt returns the persons of an address (oldest first), or none when the address has no readable person record.
+func (s *KeyService) PeopleAt(ctx context.Context, email string) ([]PersonAt, error) {
+	c, ok := identity.CanonicalEmail(email)
+	if !ok {
+		return nil, nil
+	}
+	o, err := s.owner(ctx, c)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	if o.Kind != "" {
+		return nil, nil
+	}
+	return personsOf(o), nil
+}
+
+// ClearErasedSubject removes the raw identity provider account IDs (subject) after an erasure (owner decision D6 B): from
+// every identity when person is the current person, and from a held-address dialog when the held account is one of that
+// person's current or previous accounts (the keyed SubjectHash stays, so reuse detection and the dialog still work). It is
+// safe to repeat. It does not wait for the key Lease: an erasure may reach any console replica; the owner record write is
+// version-checked and fenced by admission (only the console writes owner records).
+func (s *KeyService) ClearErasedSubject(ctx context.Context, email, person string) error {
+	email, ok := identity.CanonicalEmail(email)
+	if !ok || person == "" {
+		return ErrBadInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := checkDecisionFence(ctx); err != nil {
+		return err
+	}
+	_, _, err := s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
+		if !exists || o.Kind != "" {
+			return false, nil
+		}
+		changed := false
+		if o.Person == person {
+			for i := range o.Identities {
+				if o.Identities[i].Subject != "" {
+					o.Identities[i].Subject = ""
+					changed = true
+				}
+			}
+		}
+		if o.Held != nil && o.Held.Subject != "" {
+			matches := false
+			if o.Person == person {
+				for _, idn := range o.Identities {
+					if idn.SubjectHash == o.Held.SubjectHash {
+						matches = true
+						break
+					}
+				}
+			}
+			if !matches {
+				for _, pv := range o.Previous {
+					if pv.Person != person {
+						continue
+					}
+					for _, a := range pv.Accounts {
+						if a.SubjectHash == o.Held.SubjectHash {
+							matches = true
+							break
+						}
+					}
+				}
+			}
+			if matches {
+				o.Held.Subject = ""
+				changed = true
+			}
+		}
+		return changed, nil
+	})
+	return err
 }
 
 // HeldOwners returns the owner records that are held, by address.

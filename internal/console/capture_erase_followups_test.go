@@ -158,7 +158,7 @@ func TestSweepDeletesRowsThatAreStoredAfterTheErasure(t *testing.T) {
 	other, _ := keys.SubjectHash(ctx, "other@corp.example")
 	unfinished, _ := keys.SubjectHash(ctx, "unfinished@corp.example")
 	st.bySubject[hash] = 2
-	if _, err := e.Erase(ctx, "admin@corp.example", "dev.042@corp.example", "Case 1"); err != nil {
+	if _, err := e.Erase(ctx, "admin@corp.example", "dev.042@corp.example", "", "Case 1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := keys.MarkErased(ctx, other); err != nil { // erased before, no late rows
@@ -304,7 +304,7 @@ func TestAnErasureThatDoesNotStartPutsTheEarlierNoteBack(t *testing.T) {
 	hash, _ := keys.SubjectHash(ctx, "dev.042@corp.example")
 	interrupt(t, e, st, keys, hash, 2) // the first erasure (ID e1) stopped after its first record
 	st.failInsert = ProofEraseStarted
-	if _, err := e.Erase(ctx, "sec.lead@corp.example", "dev.042@corp.example", "Case 4411"); err == nil {
+	if _, err := e.Erase(ctx, "sec.lead@corp.example", "dev.042@corp.example", "", "Case 4411"); err == nil {
 		t.Fatal("the erasure started without its first record")
 	}
 	if notes, _ := keys.ErasingNotes(ctx); notes[hash] != "e1" {
@@ -313,7 +313,7 @@ func TestAnErasureThatDoesNotStartPutsTheEarlierNoteBack(t *testing.T) {
 	// With no earlier note, a failed start leaves none.
 	other, _ := keys.SubjectHash(ctx, "other@corp.example")
 	st.failInsert = ProofEraseStarted
-	if _, err := e.Erase(ctx, "sec.lead@corp.example", "other@corp.example", "Case 4412"); err == nil {
+	if _, err := e.Erase(ctx, "sec.lead@corp.example", "other@corp.example", "", "Case 4412"); err == nil {
 		t.Fatal("the erasure started without its first record")
 	}
 	if notes, _ := keys.ErasingNotes(ctx); len(notes) != 1 || notes[other] != "" {
@@ -360,7 +360,7 @@ func TestAnErasureThatRunsHereIsNotStartedTwiceAndNotSwept(t *testing.T) {
 	if !e.begin(hash) {
 		t.Fatal("begin")
 	}
-	if _, err := e.Erase(ctx, "admin@corp.example", "dev.042@corp.example", "Case 1"); !errors.Is(err, ErrErasureRunning) {
+	if _, err := e.Erase(ctx, "admin@corp.example", "dev.042@corp.example", "", "Case 1"); !errors.Is(err, ErrErasureRunning) {
 		t.Fatalf("%v", err)
 	}
 	if n, err := e.SweepErased(ctx); err != nil || n != 0 || st.bySubject[hash] != 5 {

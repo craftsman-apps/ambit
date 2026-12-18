@@ -287,8 +287,9 @@ func run(ctx context.Context) error {
 		}
 	}
 	// The grant store is wired before the key Lease starts: the migration retirement (M4) must see grants on its first
-	// repair and cannot race the assignment. With the app connections feature off (no AMBIT_GRANTS_NAMESPACE) M4 leaves
-	// retiredAt unwritten until a later start with the feature on can inspect and retire the legacy grants.
+	// repair and cannot race the assignment. With the app connections feature off (no AMBIT_GRANTS_NAMESPACE) M4 retires
+	// keys and agents with grants=0 and writes retiredAt; a later start with the feature on revokes leftover legacy grants
+	// in the hourly repair (legacy-window-ended).
 	gns := os.Getenv("AMBIT_GRANTS_NAMESPACE")
 	var conns *console.Connections
 	if gns != "" {
@@ -455,6 +456,7 @@ func run(ctx context.Context) error {
 		audit.AgentOwners = keySvc.AgentOwners
 		audit.KeyAgents = keySvc.AgentKeyPrefixes
 		audit.CaptureKeys = captureKeys
+		audit.People = keySvc.PeopleAt
 		audit.Prices = func(ctx context.Context) map[string]v1.ModelPrice { // by the model name clients send
 			var l v1.ModelList
 			if objects.List(ctx, &l, client.InNamespace(ns)) != nil {
@@ -537,7 +539,7 @@ func run(ctx context.Context) error {
 		}
 		captureEmit = emit
 		go (&console.CaptureExpiry{Windows: captureWindows, Keys: captureKeys, Store: store, Emit: emit, Margin: 10 * time.Minute}).Run(ctx)
-		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second, Enabled: captureSettings.Enabled, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
+		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, People: keySvc, Emit: emit, Settle: 45 * time.Second, Enabled: captureSettings.Enabled, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
 		firstTry := make(chan struct{})
 		go captureErase.RunResume(ctx, firstTry) // an erasure that the last run did not finish is finished by its hash
 		// For as long as the console runs: rows of erased people that ClickHouse stored after the erasure (a write that the receiver gave up on).
@@ -612,7 +614,7 @@ func run(ctx context.Context) error {
 	var scim *console.SCIM
 	var people *console.People
 	if conns != nil {
-		scim = &console.SCIM{Client: objects, Namespace: ns, Token: keys.SCIMToken, Conns: conns, Sessions: auth.Sessions, Keys: keySvc}
+		scim = &console.SCIM{Client: objects, Namespace: ns, Token: keys.SCIMToken, Conns: conns, Sessions: auth.Sessions, Keys: keySvc, Windows: captureWindows}
 	}
 	if keySvc != nil {
 		// The decision on a held address must work without the app connections feature too: its offboarding then has no grants to
@@ -621,7 +623,7 @@ func run(ctx context.Context) error {
 		peopleConns := conns
 		if offboarder == nil {
 			peopleConns = &console.Connections{Client: objects, Namespace: ns, Store: &console.GrantStore{Client: objects, Namespace: ns, Key: keys.GrantKey}, Keys: keySvc}
-			offboarder = &console.SCIM{Client: objects, Namespace: ns, Conns: peopleConns, Sessions: auth.Sessions, Keys: keySvc}
+			offboarder = &console.SCIM{Client: objects, Namespace: ns, Conns: peopleConns, Sessions: auth.Sessions, Keys: keySvc, Windows: captureWindows}
 		}
 		people = &console.People{Keys: keySvc, SCIM: offboarder, Windows: captureWindows, Conns: peopleConns, Client: objects, Namespace: ns}
 		people.Password = passwordStep

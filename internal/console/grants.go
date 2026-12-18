@@ -239,7 +239,11 @@ func (s *KeyService) repairGrantsLocked(ctx context.Context, windowOpen, retired
 		if legacyStale {
 			reason = "legacy-window-ended"
 		}
-		s.event(ctx, consoleActor, "grant-person-delete", "", g.Email, "connection="+g.Connection+" reason="+reason)
+		person := g.Person
+		if person == "" {
+			person = ownerPerson
+		}
+		s.event(ctx, consoleActor, "grant-person-delete", "", g.Email, "connection="+g.Connection+" reason="+reason+" person="+person)
 	}
 	return errors.Join(errs...)
 }

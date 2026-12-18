@@ -314,6 +314,8 @@ type ErasedPerson struct {
 	At          time.Time
 	// EraseID is the ID of the newest erase-started record ("" for a record of an older console).
 	EraseID string
+	// Detail is the detail of the newest erased record (ResumedDetail for a capture-only recovery proof).
+	Detail string
 	// Unfinished: in EraseRecords, the newest erase-started record has no erased record after it. In ErasedPeople, the console has a note in the
 	// ConfigMap of an erasure that it started and did not finish (the console stopped in the middle of it).
 	Unfinished bool
@@ -324,10 +326,10 @@ type ErasedPerson struct {
 // a later erased record that has none either. The audit rows expire with evidence.retention; the erased mark in the ConfigMap does not, so
 // ErasedPeople starts from the marks.
 func (s ClickHouseCaptureStore) EraseRecords(ctx context.Context) (map[string]ErasedPerson, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMaxIf(actor, time, action = ?), maxIf(time, action = ?) AS started, argMaxIf(erase_id, time, action = ?), "+
+	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMaxIf(actor, time, action = ?), maxIf(time, action = ?) AS started, argMaxIf(erase_id, time, action = ?), argMaxIf(detail, time, action = ?), "+
 		"maxIf(time, action = ? AND erase_id = '') AS legacy_finished, groupUniqArrayIf(erase_id, action = ? AND erase_id != '') AS finished_ids "+
 		"FROM "+capture.AuditTable+" WHERE action IN (?, ?) GROUP BY subject_hash HAVING countIf(action = ?) > 0",
-		ProofEraseStarted, ProofEraseStarted, ProofEraseStarted, ProofErased, ProofErased, ProofEraseStarted, ProofErased, ProofEraseStarted)
+		ProofEraseStarted, ProofEraseStarted, ProofEraseStarted, ProofErased, ProofErased, ProofErased, ProofEraseStarted, ProofErased, ProofEraseStarted)
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +339,7 @@ func (s ClickHouseCaptureStore) EraseRecords(ctx context.Context) (map[string]Er
 		var p ErasedPerson
 		var legacy time.Time
 		var ids []string
-		if err := rows.Scan(&p.SubjectHash, &p.Actor, &p.At, &p.EraseID, &legacy, &ids); err != nil {
+		if err := rows.Scan(&p.SubjectHash, &p.Actor, &p.At, &p.EraseID, &p.Detail, &legacy, &ids); err != nil {
 			return nil, err
 		}
 		p.SubjectHash = strings.ToLower(p.SubjectHash)

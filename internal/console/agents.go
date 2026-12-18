@@ -1149,6 +1149,10 @@ func (s *KeyService) repairAgentPersonsLocked(ctx context.Context) error {
 		case err != nil:
 			errs = append(errs, err)
 			continue
+		case o.Held != nil && !o.Released && !o.Offboarded:
+			continue // a hold keeps the current person: the "new person" decision stops the agents itself
+		case o.Released || o.Offboarded:
+			cur = "" // released or offboarded: no current person
 		default:
 			cur = o.Person
 		}

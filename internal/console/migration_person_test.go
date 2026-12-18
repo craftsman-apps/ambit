@@ -580,9 +580,10 @@ func TestPartialStampWritesOnePersonBoundEventWithTotals(t *testing.T) {
 	}
 }
 
-// Codex MAJOR3/MINOR1: with no grant store M4 retires keys and agents but leaves retiredAt unwritten and writes no legacy-retired
-// event; when the store is available later the same M4 finishes the grants, writes one event with all counts and retiredAt.
-func TestM4WaitsForTheGrantStoreAndPublishesOneEvent(t *testing.T) {
+// Opus L-3: with no grant store (the chart default), M4 retires keys and agents, writes the legacy-retired event with
+// grants=0 and writes retiredAt; a later start with the grant store revokes the leftover legacy grant as legacy-window-ended
+// and writes no second legacy-retired event.
+func TestM4WithoutGrantStoreWritesLegacyRetiredAndFinishesGrantsLater(t *testing.T) {
 	f := newMigrationFix(t)
 	ctx := context.Background()
 	keys := f.keys
@@ -620,25 +621,68 @@ func TestM4WaitsForTheGrantStoreAndPublishesOneEvent(t *testing.T) {
 	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g == nil {
 		t.Fatal("the grant was deleted without a grant store")
 	}
-	if f.migration(t).Data[migrationRetiredKey] != "" {
-		t.Fatal("retiredAt written although the grants could not be inspected")
+	if f.migration(t).Data[migrationRetiredKey] == "" {
+		t.Fatal("retiredAt not written without the grant store")
 	}
-	if ev := personEvents(t, keys, "legacy-retired"); len(ev) != 0 {
-		t.Fatalf("a partial legacy-retired event was written: %+v", ev)
+	ev := personEvents(t, keys, "legacy-retired")
+	if len(ev) != 1 || ev[0].Email != email || ev[0].Detail != "keys=1 agents=1 grants=0" {
+		t.Fatalf("legacy-retired events %+v", ev)
 	}
 	keys.Conns, keys.Grants = savedConns, savedGrants
 	if _, err := keys.Repair(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if g, _ := f.conns.Store.GetAny(ctx, email, "jira"); g != nil {
-		t.Fatalf("the grant survived the completed M4: %+v", g)
+		t.Fatalf("the leftover grant survived the next repair: %+v", g)
+	}
+	if ev2 := personEvents(t, keys, "legacy-retired"); len(ev2) != 1 || ev2[0].Detail != "keys=1 agents=1 grants=0" {
+		t.Fatalf("the completed grant changed the legacy-retired event: %+v", ev2)
+	}
+	if del := personEvents(t, keys, "grant-person-delete"); len(del) != 1 || !strings.Contains(del[0].Detail, "reason=legacy-window-ended") {
+		t.Fatalf("leftover legacy grant events %+v", del)
+	}
+}
+
+// Opus L-3: no grant store, window ended, one legacy key: one legacy-retired event with grants=0 and retiredAt.
+func TestM4WithoutGrantStoreRetiresOneLegacyKey(t *testing.T) {
+	f := newMigrationFix(t)
+	ctx := context.Background()
+	keys := f.keys
+	base := time.Now().UTC().Truncate(time.Second)
+	keys.Now = func() time.Time { return base }
+	const email = "no-grants-retire@example.com"
+	_, k, err := keys.Create(ctx, Session{Email: email, SignedIn: base.Unix()}, "laptop", ScopeLLM, 90)
+	if err != nil || k.Person != "" {
+		t.Fatalf("legacy key: %+v %v", k, err)
+	}
+	var cm corev1.ConfigMap
+	if err := f.c.Get(ctx, client.ObjectKey{Namespace: testNS, Name: MigrationConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data[migrationWindowKey] = base.Add(-time.Hour).Format(time.RFC3339)
+	if err := f.c.Update(ctx, &cm); err != nil {
+		t.Fatal(err)
+	}
+	keys.Now = func() time.Time { return base.Add(time.Hour) }
+	keys.Conns, keys.Grants = nil, nil
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.getKey(ctx, k.ID); !apierrors.IsNotFound(err) {
+		t.Fatalf("the key was not retired without the grant store: %v", err)
 	}
 	ev := personEvents(t, keys, "legacy-retired")
-	if len(ev) != 1 || ev[0].Email != email || !strings.Contains(ev[0].Detail, "keys=1 agents=1 grants=1") {
+	if len(ev) != 1 || ev[0].Email != email || ev[0].Detail != "keys=1 agents=0 grants=0" {
 		t.Fatalf("legacy-retired events %+v", ev)
 	}
 	if f.migration(t).Data[migrationRetiredKey] == "" {
-		t.Fatal("retiredAt not written after the grant store was available")
+		t.Fatal("retiredAt not written without the grant store")
+	}
+	if _, err := keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ev2 := personEvents(t, keys, "legacy-retired"); len(ev2) != 1 {
+		t.Fatalf("a second repair wrote another legacy-retired event: %+v", ev2)
 	}
 }
 

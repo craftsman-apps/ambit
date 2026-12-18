@@ -313,7 +313,7 @@ func TestAuditExportWithoutCapture(t *testing.T) {
 			t.Errorf("manifest lists %s", f.Name)
 		}
 	}
-	if len(files["calls.csv"]) != 9 || strings.Join(files["calls.csv"][0][len(files["calls.csv"][0])-2:], ",") != "session,capture_window" {
+	if len(files["calls.csv"]) != 9 || strings.Join(files["calls.csv"][0][len(files["calls.csv"][0])-3:], ",") != "session,capture_window,person" {
 		t.Fatalf("calls.csv %v", files["calls.csv"][0])
 	}
 }
@@ -392,7 +392,7 @@ func TestCaptureProofsSurviveALostOtelLogsCopy(t *testing.T) {
 	er.Emit, er.Now = lost, steppingClock()
 	hash, _ := keys.SubjectHash(t.Context(), "dev.042@corp.example")
 	es.bySubject[hash] = 4
-	if _, err := er.Erase(t.Context(), "admin@example.com", "dev.042@corp.example", "case 7"); err != nil {
+	if _, err := er.Erase(t.Context(), "admin@example.com", "dev.042@corp.example", "", "case 7"); err != nil {
 		t.Fatal(err)
 	}
 

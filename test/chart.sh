@@ -256,7 +256,7 @@ noemail=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.
 grep -q -- '--require-email=false' <<<"$noemail" || { echo "FAIL chart: controller flag"; exit 1; }
 check_qs "pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy'}
 # No Lease-holder check in admission: the API server's parameter cache can go stale and lock out every key write.
-assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer','ambit-access-log-fence','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-capture-state-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs'}, list(pols)
+assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer','ambit-access-log-fence','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-capture-state-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators'}, list(pols)
 assert all(('paramKind' in p)==(n=='ambit-mcpserver-secrets') for n,p in pols.items()), pols
 w=pols['ambit-keys-writer']
 assert w['failurePolicy']=='Fail', w
@@ -270,10 +270,10 @@ assert [v['expression'] for v in w['validations']]==['variables.console || varia
 assert w['validations'][0]['message']=='only the Ambit console may write personal API key objects', w
 sel=['ambitproject.dev/key','ambitproject.dev/key-owner-record','ambitproject.dev/key-event','ambitproject.dev/agent','ambitproject.dev/agent-stops','ambitproject.dev/oauth-rotation']
 bs={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding'}
-assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-access-log-fence','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-capture-state-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs'}, list(bs)
+assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-access-log-fence','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-capture-state-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators'}, list(bs)
 assert all(('paramRef' in b)==(n=='ambit-mcpserver-secrets') for n,b in bs.items()), bs
 bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name'); bs.pop('ambit-access-mode-writer'); bs.pop('ambit-access-log-fence'); bs.pop('ambit-capture-writer'); bs.pop('ambit-capture-keys-writer'); bs.pop('ambit-capture-state-writer')
-bs.pop('ambit-sa-token-secrets'); bs.pop('ambit-mcpserver-pod-settings'); bs.pop('ambit-router-scale-only'); bs.pop('ambit-component-accounts'); bs.pop('ambit-workload-host-settings'); bs.pop('ambit-mcpserver-proxy-accounts'); bs.pop('ambit-mcpserver-secrets'); bs.pop('ambit-toolhive-workload-secrets'); bs.pop('ambit-toolhive-secret-refs')
+bs.pop('ambit-sa-token-secrets'); bs.pop('ambit-mcpserver-pod-settings'); bs.pop('ambit-router-scale-only'); bs.pop('ambit-component-accounts'); bs.pop('ambit-workload-host-settings'); bs.pop('ambit-mcpserver-proxy-accounts'); bs.pop('ambit-mcpserver-secrets'); bs.pop('ambit-toolhive-workload-secrets'); bs.pop('ambit-toolhive-secret-refs'); bs.pop('ambit-workload-creators')
 for n,b in bs.items():
   i=int(n[-1])
   assert b['policyName']=='ambit-keys-writer' and b['validationActions']==['Deny'], b
@@ -353,6 +353,24 @@ for v in cluster null; do
   grep -qF 'toolhive-operator.operator.rbac.scope' <<<"$msg" && grep -qF 'Set toolhive-operator.operator.rbac.scope=namespace' <<<"$msg" || { echo "FAIL chart: the refusal of scope=$v must name the value and the fix"; exit 1; }
 done
 helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set mcp.enabled=false --set toolhive-operator.operator.rbac.scope=cluster >/dev/null || { echo "FAIL chart: without mcp.enabled the ToolHive scope is not used and must not be refused"; exit 1; }
+# The ToolHive operator may not run as the account default: ClickHouse and the collector run as default too, and would hold the operator's rights.
+for sa in '{"create":null,"name":""}' '{"create":false,"name":""}' '{"create":false,"name":"default"}'; do
+  msg=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json "toolhive-operator.operator.serviceAccount=$sa" 2>&1) && { echo "FAIL chart: toolhive-operator.operator.serviceAccount=$sa must be refused"; exit 1; }
+  grep -qF 'toolhive-operator.operator.serviceAccount: the ToolHive operator would run as the account default' <<<"$msg" && grep -qF 'Set toolhive-operator.operator.serviceAccount.create=true' <<<"$msg" && grep -qF 'toolhive-operator.operator.serviceAccount.name' <<<"$msg" || { echo "FAIL chart: the refusal of serviceAccount=$sa must name the value and the fix: $msg"; exit 1; }
+done
+# The account is the one the policies use (the subchart's fullname when it makes the account): a fullnameOverride of default reaches it too.
+msg=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'toolhive-operator.fullnameOverride="default"' --set-json 'toolhive-operator.operator.serviceAccount={"create":true,"name":""}' 2>&1) && { echo "FAIL chart: toolhive-operator.fullnameOverride=default with an account made by the subchart must be refused"; exit 1; }
+grep -qF 'toolhive-operator.operator.serviceAccount: the ToolHive operator would run as the account default' <<<"$msg" && grep -qF 'Set toolhive-operator.operator.serviceAccount.create=true' <<<"$msg" && grep -qF 'toolhive-operator.operator.serviceAccount.name' <<<"$msg" || { echo "FAIL chart: the refusal of fullnameOverride=default must name the value and the fix: $msg"; exit 1; }
+# The agentgateway controller may not run as default when the subchart makes and binds the account (create=false keeps the unbound default and stays allowed).
+for v in "--set-json agentgateway.serviceAccount={\"create\":true,\"name\":\"default\"}" "--set-json agentgateway.fullnameOverride=\"default\" --set-json agentgateway.serviceAccount={\"create\":true,\"name\":\"\"}"; do
+  # shellcheck disable=SC2086
+  msg=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml $v 2>&1) && { echo "FAIL chart: $v must be refused"; exit 1; }
+  grep -qF 'agentgateway.serviceAccount: the agentgateway controller would run as the account default' <<<"$msg" && grep -qF 'Set agentgateway.serviceAccount.name' <<<"$msg" || { echo "FAIL chart: the refusal of $v must name the value and the fix: $msg"; exit 1; }
+done
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'agentgateway.serviceAccount={"create":false,"name":""}' >/dev/null || { echo "FAIL chart: agentgateway.serviceAccount.create=false (no account, no binding) must not be refused"; exit 1; }
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'toolhive-operator.operator.serviceAccount={"create":false,"name":"th-sa"}' >/dev/null || { echo "FAIL chart: an existing account of the operator (create=false, a name) must not be refused"; exit 1; }
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'toolhive-operator.operator.serviceAccount={"create":true,"name":""}' >/dev/null || { echo "FAIL chart: an account made by the subchart must not be refused"; exit 1; }
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set mcp.enabled=false --set-json 'toolhive-operator.operator.serviceAccount={"create":null,"name":""}' >/dev/null || { echo "FAIL chart: without mcp.enabled the ToolHive account is not used and must not be refused"; exit 1; }
 # The Pod Security level of the grants namespace where lookup finds nothing (a render without a cluster, as Argo CD does): the value, default baseline.
 psl() { helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml "$@" --show-only templates/connections.yaml | sed -n 's/^ *pod-security.kubernetes.io\/enforce: //p'; }
 [ "$(psl)" = '"baseline"' ] || { echo "FAIL chart: the grants namespace's Pod Security level is baseline by default"; exit 1; }
@@ -1413,18 +1431,22 @@ MSG='refreshTokenIdleDays' refuse "no refresh life" --set oauth.refreshTokenIdle
 MSG='oauth.hydra.replicas' refuse "no Hydra pod" --set oauth.hydra.replicas=0
 MSG='agents.stopRetentionMinutes' refuse "a stop entry that does not outlive the access tokens" --set oauth.accessTokenMinutes=30 --set agents.stopRetentionMinutes=30
 MSG='agents.tokenIssuer' refuse "another agent token issuer than the sign-in host" --set agents.tokenIssuer=https://other.example.com
-# Workload accounts (docs/install.md, "Pod Security and service accounts"): eight admission policies, each with its exact
+# Workload accounts (docs/install.md, "Pod Security and service accounts"): nine admission policies, each with its exact
 # expressions; the router policy only with the router, the Secrets policy only with mcp.enabled; the grants namespace carries the Pod Security level.
 # The render comes as WA_RENDER=... before the call; it is copied and unset so that it is not in the environment of uv (a value over
 # 128 KB makes exec fail on Linux).
 wa() { local r=${WA_RENDER:-$qs}; unset WA_RENDER; uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and __import__('fnmatch').fnmatch(x['metadata']['name'],name)][0]
-pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs')}
-bnd={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs')}
+pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators')}
+bnd={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators')}
 def var(p,n): return [v['expression'] for v in pols[p]['variables'] if v['name']==n][0]
 $1" <<<"$r" || { echo "FAIL chart: $2"; exit 1; }; }
-wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs'}, list(pols)
+# Policy 9 names the same creators and namespaces as policies 3, 5 and 7, whatever the installer renames.
+WA_SAME9="for n in ('ambitSA','gatewayCreators'): assert var('ambit-workload-creators',n)==var('ambit-component-accounts',n), n
+assert var('ambit-workload-creators','operator')==var('ambit-mcpserver-proxy-accounts','operator')==var('ambit-toolhive-workload-secrets','operator')
+assert bnd['ambit-workload-creators']['matchResources']==bnd['ambit-component-accounts']['matchResources']"
+wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators'}, list(pols)
 assert set(bnd)==set(pols), list(bnd)
 for n,p in pols.items():
   assert p['failurePolicy']=='Fail' and ('paramKind' in p)==(n=='ambit-mcpserver-secrets'), n
@@ -1494,9 +1516,13 @@ assert [v['expression'] for v in x['validations'] if v is not own[0]]==[
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (variables.podSpec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(variables.claimTemplates) == 0 && !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.podMetas.all(m, m.?labels.orValue({}).all(k, k == \"app\" || k == \"toolhive\" || k.startsWith(\"toolhive-\")) && m.?labels.orValue({})[?\"app\"].orValue(\"\") == variables.server) && variables.newMetas.all(m, m.?annotations.orValue({}).all(k, k in [\"kubectl.kubernetes.io/restartedAt\", \"toolhive.stacklok.dev/mcpserver-generation\"]))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.newMetas.all(m, m.?labels.orValue({})[?\"toolhive\"].orValue(\"\") == \"true\")',
- '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || !variables.podSpec.?volumes.orValue([]).exists(v, has(v.csi) || has(v.flexVolume) || has(v.cephfs) || has(v.rbd) || has(v.iscsi) || has(v.azureFile) || has(v.cinder) || has(v.scaleIO) || has(v.storageos))',
+ '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) || has(v.projected) || has(v.secret))',
  '!variables.proxy || request.kind.kind != \"Service\" || request.operation == \"DELETE\" || (variables.svcSelector == {\"app\": variables.server} && !variables.svcExternalIPs && variables.svcType in [\"ClusterIP\", \"NodePort\"])',
  '!variables.proxy || request.kind.kind != \"Service\" || ((request.operation == \"CREATE\" || oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)) && (request.operation == \"DELETE\" || object.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)))'], x['validations']
+# D5 (#1025): an allow list of volume types, with its own message
+vol=[v for v in x['validations'] if 'volumes.orValue([]).all(v, has(v.emptyDir)' in v['expression']]
+assert len(vol)==1 and vol[0]['message']=='the StatefulSet of an MCP server may have only emptyDir, configMap, downwardAPI, projected and secret volumes', vol
+assert not [v for v in x['validations'] if 'has(v.csi)' in v['expression']]
 assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-component-accounts']['matchResources']
 q=pols['ambit-mcpserver-secrets']
 assert q['paramKind']=={'apiVersion':'toolhive.stacklok.dev/v1beta1','kind':'MCPServer'}, q['paramKind']
@@ -1522,7 +1548,10 @@ assert var('ambit-toolhive-workload-secrets','containers')=='variables.spec.cont
 assert var('ambit-toolhive-workload-secrets','account')=='request.kind.kind == \"ServiceAccount\"'
 vs=t['validations']
 assert len(vs)==2 and vs[0]['message']=='a workload that the ToolHive operator or an MCP server proxy writes may not use a Secret that Ambit uses itself', vs
-assert vs[0]['expression']=='!variables.writer || variables.account || (variables.containers.all(c, c.?env.orValue([]).all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || !(e.valueFrom.secretKeyRef.?name.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, e.valueFrom.secretKeyRef.?name.orValue(\"\").startsWith(p)))) && c.?envFrom.orValue([]).all(e, !has(e.secretRef) || !(e.secretRef.?name.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, e.secretRef.?name.orValue(\"\").startsWith(p))))) && variables.spec.?imagePullSecrets.orValue([]).all(r, !(r.?name.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, r.?name.orValue(\"\").startsWith(p)))) && variables.spec.?volumes.orValue([]).all(v, (!has(v.secret) || !(v.secret.?secretName.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, v.secret.?secretName.orValue(\"\").startsWith(p)))) && (!has(v.projected) || v.projected.?sources.orValue([]).all(s, !has(s.secret) || !(s.secret.?name.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, s.secret.?name.orValue(\"\").startsWith(p)))))))', vs[0]['expression']
+E0='!variables.writer || variables.account || (variables.containers.all(c, c.?env.orValue([]).all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || !(e.valueFrom.secretKeyRef.?name.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, e.valueFrom.secretKeyRef.?name.orValue(\"\").startsWith(p)))) && c.?envFrom.orValue([]).all(e, !has(e.secretRef) || !(e.secretRef.?name.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, e.secretRef.?name.orValue(\"\").startsWith(p))))) && variables.spec.?imagePullSecrets.orValue([]).all(r, !(r.?name.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, r.?name.orValue(\"\").startsWith(p)))) && variables.spec.?volumes.orValue([]).all(v, (!has(v.secret) || !(v.secret.?secretName.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, v.secret.?secretName.orValue(\"\").startsWith(p)))) && (!has(v.projected) || v.projected.?sources.orValue([]).all(s, !has(s.secret) || !(s.secret.?name.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, s.secret.?name.orValue(\"\").startsWith(p)))))))'
+def own(e): return '(%s in variables.ownNames || variables.ownPrefixes.exists(p, %s.startsWith(p)))'%(e,e)
+PLUG=['(!has(v.%s) || !%s)'%(t,own('v.%s.?%s.orValue(\"\")'%(t,f))) for t,f in [('csi','nodePublishSecretRef.?name'),('flexVolume','secretRef.?name'),('cephfs','secretRef.?name'),('rbd','secretRef.?name'),('iscsi','secretRef.?name'),('azureFile','secretName'),('cinder','secretRef.?name'),('scaleIO','secretRef.?name'),('storageos','secretRef.?name')]]
+assert vs[0]['expression']==E0[:-2]+' && '+' && '.join(PLUG)+'))', vs[0]['expression']
 assert vs[1]['message']=='a service account that the ToolHive operator or an MCP server proxy writes may not list a Secret that Ambit uses itself'
 assert vs[1]['expression']=='!variables.writer || !variables.account || (dyn(object).?imagePullSecrets.orValue([]).all(r, !(r.?name.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, r.?name.orValue(\"\").startsWith(p)))) && dyn(object).?secrets.orValue([]).all(r, !(r.?name.orValue(\"\") in variables.ownNames || variables.ownPrefixes.exists(p, r.?name.orValue(\"\").startsWith(p)))))', vs[1]['expression']
 assert bnd['ambit-toolhive-workload-secrets']['matchResources']==bnd['ambit-component-accounts']['matchResources']
@@ -1535,14 +1564,38 @@ assert all('Ambit does not use' in (v.get('message') or v['messageExpression']) 
 for f in ['spec.sessionStorage.passwordRef','spec.sessionStorage.tls.caCertSecretRef','spec.resourceOverrides.proxyDeployment.imagePullSecrets','spec.oidcConfigRef','spec.externalAuthConfigRef','spec.authServerRef','spec.webhookConfigRef','spec.telemetryConfigRef']:
   assert sum(1 for v in r8['validations'] if f in v.get('message',''))==1, f
 assert bnd['ambit-toolhive-secret-refs']['matchResources']==bnd['ambit-component-accounts']['matchResources']
+# 9. ambit-workload-creators: the allow list per creator (the ToolHive operator, the account of an MCP server proxy, the agentgateway controller)
+w=pols['ambit-workload-creators']
+assert w['matchConstraints']==c['matchConstraints'], w['matchConstraints']
+for n in ('ambitSA','spec','oldSpec','account','oldAccount','sameTemplate','gatewayCreators'):
+  assert var('ambit-workload-creators',n)==var('ambit-component-accounts',n), n
+for n in ('parts','operator'):
+  assert var('ambit-workload-creators',n)==var('ambit-mcpserver-proxy-accounts',n), n
+assert var('ambit-workload-creators','operator')=='\"system:serviceaccount:ambit-system:toolhive-operator\"'
+assert var('ambit-workload-creators','proxy')=='variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith(\"-proxy-runner\") && request.userInfo.username != variables.operator && !(request.userInfo.username in variables.gatewayCreators)'
+assert var('ambit-workload-creators','server')=='variables.proxy ? variables.parts[3].substring(0, size(variables.parts[3]) - 13) : \"\"'
+assert var('ambit-workload-creators','keeps')=='variables.sameTemplate && (request.kind.kind in [\"Pod\", \"Job\", \"CronJob\", \"DaemonSet\"] || dyn(object).spec.?replicas == dyn(oldObject).spec.?replicas)'
+assert var('ambit-workload-creators','name')=='object.metadata.name'
+assert [v['name'] for v in w['variables']]==['ambitSA','parts','operator','gatewayCreators','proxy','server','spec','oldSpec','account','oldAccount','sameTemplate','keeps','name'], [v['name'] for v in w['variables']]
+assert [v['expression'] for v in w['validations']]==[
+ 'request.userInfo.username != variables.operator || variables.keeps || ((request.operation == \"CREATE\" || variables.oldAccount == variables.account) && ( (request.kind.kind == \"Deployment\" && variables.account == variables.name + \"-proxy-runner\") || (request.kind.kind == \"StatefulSet\" && request.operation == \"CREATE\" && variables.account == variables.name + \"-sa\" && dyn(object).spec.?replicas.orValue(1) == 0)))',
+ '!variables.proxy || (request.kind.kind == \"StatefulSet\" && variables.name == variables.server && request.namespace == variables.parts[2] && variables.account == variables.server + \"-sa\")',
+ '!(request.userInfo.username in variables.gatewayCreators) || variables.keeps || (request.kind.kind in [\"Deployment\", \"DaemonSet\"] && variables.account == variables.name && (request.operation == \"CREATE\" || variables.oldAccount == variables.account) && !variables.account.endsWith(\"-proxy-runner\") && !variables.account.endsWith(\"-sa\"))',
+ '!variables.ambitSA || request.userInfo.username == variables.operator || (!variables.account.endsWith(\"-proxy-runner\") && !variables.oldAccount.endsWith(\"-proxy-runner\")) || (variables.account == variables.oldAccount && variables.sameTemplate)'], w['validations']
+assert [v['message'] for v in w['validations']]==[
+ 'the ToolHive operator may start only the proxy Deployment <server> as <server>-proxy-runner and the StatefulSet <server> as <server>-sa with 0 replicas',
+ 'the account of an MCP server proxy may start only the StatefulSet of its own server, in its own namespace, as <server>-sa',
+ 'the agentgateway controller may start only the workload of a gateway: a Deployment or DaemonSet that runs as the account of its own name (not one that ends in -proxy-runner or -sa)',
+ 'only the ToolHive operator may start a workload as the account of an MCP server proxy (<server>-proxy-runner)'], w['validations']
+assert bnd['ambit-workload-creators']['matchResources']==bnd['ambit-component-accounts']['matchResources']
 ns=one('Namespace','ambit-system-grants')
-assert ns['metadata']['labels']['pod-security.kubernetes.io/enforce']=='baseline', ns" "workload accounts: the eight policies, their expressions and bindings, and the grants namespace level"
-# The router policy only where the router exists; the other seven with MCP (the Secrets policy only with it).
+assert ns['metadata']['labels']['pod-security.kubernetes.io/enforce']=='baseline', ns" "workload accounts: the nine policies, their expressions and bindings, and the grants namespace level"
+# The router policy only where the router exists; the other eight with MCP (the Secrets policy only with it).
 for flag in "--set llm.enabled=false" "--set routing.router.enabled=false"; do
-  WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml $flag) wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs'} and set(bnd)==set(pols), (list(pols),list(bnd))" "workload accounts: no router policy with $flag"
+  WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml $flag) wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators'} and set(bnd)==set(pols), (list(pols),list(bnd))" "workload accounts: no router policy with $flag"
 done
-# The default render (no values file): the six policies that always apply, and neither the router policy (llm.enabled is false) nor the Secrets policy (mcp.enabled is false).
-WA_RENDER=$(helm template ambit charts/ambit -n ambit-system) wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs'}, list(pols)" "workload accounts: the default render has six policies"
+# The default render (no values file): the seven policies that always apply, and neither the router policy (llm.enabled is false) nor the Secrets policy (mcp.enabled is false).
+WA_RENDER=$(helm template ambit charts/ambit -n ambit-system) wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators'}, list(pols)" "workload accounts: the default render has seven policies"
 # Another release name, more gateway namespaces and a grants namespace that looks like a number.
 WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}' --set 'toolhive-operator.operator.rbac.allowedNamespaces={ambit-system,th2}' --set routing.router.replicas=3 --set connections.grantsNamespace=123 --set agentgateway.serviceAccount.name=agw-sa --set toolhive-operator.operator.serviceAccount.name=th-sa) wa "
 sel=bnd['ambit-component-accounts']['matchResources']['namespaceSelector']['matchExpressions'][0]['values']
@@ -1557,7 +1610,10 @@ assert json.loads(var('ambit-component-accounts','ambitSA').split('.exists')[0])
 assert pols['ambit-router-scale-only']['validations'][0]['expression'].endswith('object.spec.?replicas.orValue(0) <= 3)')
 comp=json.loads(var('ambit-component-accounts','components'))
 assert {'zz-agentgateway','agw-sa','toolhive-operator','th-sa'}<=set(comp) and 'default' not in comp, comp
-assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:agw-sa']" "workload accounts: release name, extra gateway namespaces, a numeric grants namespace and renamed subchart accounts"
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:agw-sa']
+assert var('ambit-workload-creators','operator')=='\"system:serviceaccount:ambit-system:th-sa\"' and json.loads(var('ambit-workload-creators','gatewayCreators'))==['system:serviceaccount:ambit-system:agw-sa']
+assert bnd['ambit-workload-creators']['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==sel
+$WA_SAME9" "workload accounts: release name, extra gateway namespaces, a numeric grants namespace and renamed subchart accounts"
 # With the front door the account of its gateway is protected as well; every ServiceAccount that the chart and its subcharts
 # render (with OAuth, the guard and MCP on) is in the list.
 WA_RENDER=$oa wa "assert json.loads(var('ambit-component-accounts','gatewayAccounts'))==['ambit','ambit-public']
@@ -1568,22 +1624,35 @@ assert sas<=comp, sorted(sas-comp)" "workload accounts: every rendered ServiceAc
 WA_RENDER=$(helm template my-agentgateway charts/ambit -n ambit-system -f deploy/quickstart.yaml) wa "comp=set(json.loads(var('ambit-component-accounts','components')))
 sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
 assert sas<=comp and 'my-agentgateway' in sas, sorted(sas-comp)
-assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:my-agentgateway']" "workload accounts: a release name that contains agentgateway"
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:my-agentgateway']
+assert json.loads(var('ambit-workload-creators','gatewayCreators'))==['system:serviceaccount:ambit-system:my-agentgateway']
+$WA_SAME9" "workload accounts: a release name that contains agentgateway"
+# ... and one that contains toolhive-operator: the operator's account is the one that the subchart renders
+WA_RENDER=$(helm template my-toolhive-operator charts/ambit -n ambit-system -f deploy/quickstart.yaml) wa "sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
+op=var('ambit-workload-creators','operator').strip('\"').split(':')[-1]
+assert op in sas and op.startswith('toolhive-operator'), (op, sorted(sas))
+$WA_SAME9" "workload accounts: a release name that contains toolhive-operator"
 # Without an account made by the agentgateway chart, its controller runs as "default": that account makes the gateway workloads.
 WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set agentgateway.serviceAccount.create=false) wa "comp=json.loads(var('ambit-component-accounts','components'))
 assert 'default' not in comp, comp
-assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']" "workload accounts: the agentgateway controller without its own account"
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']
+assert json.loads(var('ambit-workload-creators','gatewayCreators'))==['system:serviceaccount:ambit-system:default']
+$WA_SAME9" "workload accounts: the agentgateway controller without its own account"
 # ... the subchart reads the value as a truth value, so the text "false" keeps the account (and null removes it)
 WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-string agentgateway.serviceAccount.create=false) wa "comp=json.loads(var('ambit-component-accounts','components'))
-assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:zz-agentgateway'], var('ambit-component-accounts','gatewayCreators')" "workload accounts: the text false for agentgateway.serviceAccount.create keeps the account"
-WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json agentgateway.serviceAccount.create=null) wa "assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']" "workload accounts: agentgateway.serviceAccount.create=null removes the account"
-WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'toolhive-operator.operator.serviceAccount={"create":null,"name":""}') wa "assert var('ambit-toolhive-workload-secrets','operator')=='\"system:serviceaccount:ambit-system:default\"', var('ambit-toolhive-workload-secrets','operator')" "workload accounts: toolhive-operator.operator.serviceAccount.create=null with no name leaves the operator on the default account"
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:zz-agentgateway'], var('ambit-component-accounts','gatewayCreators')
+assert json.loads(var('ambit-workload-creators','gatewayCreators'))==['system:serviceaccount:ambit-system:zz-agentgateway']
+$WA_SAME9" "workload accounts: the text false for agentgateway.serviceAccount.create keeps the account"
+WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json agentgateway.serviceAccount.create=null) wa "assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']
+assert json.loads(var('ambit-workload-creators','gatewayCreators'))==['system:serviceaccount:ambit-system:default']
+$WA_SAME9" "workload accounts: agentgateway.serviceAccount.create=null removes the account"
 # With Capture on, its account is covered too.
 WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set capture.enabled=true --set evidence.enabled=true) wa "comp=set(json.loads(var('ambit-component-accounts','components')))
 sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
 assert 'ambit-capture' in sas and sas<=comp, sorted(sas-comp)" "workload accounts: the Capture account is protected"
 # RBAC guard for the workload account policies: only these roles write to workload, pod, namespace, token or admission APIs. A new
-# role (or new rights on one of these APIs) must be reviewed against the policies, so this test fails until the list is changed.
+# role (or new rights on one of these APIs) must be reviewed against the policies, and a new role with workload rights needs its entry in the allow
+# list of policy 9 (ambit-workload-creators) or a reason why it needs none, so this test fails until the list is changed.
 # It also sees the rights that let an account become another account or reach beyond its namespace (issue 804): impersonate on
 # users, groups and serviceaccounts, bind and escalate on roles and clusterroles, nodes/proxy, certificatesigningrequests/approval,
 # serviceaccounts create, and (#935) impersonate on uids and userextras/*, pods/exec (also the wildcard */exec), persistentvolumes create,
@@ -1591,7 +1660,7 @@ assert 'ambit-capture' in sas and sas<=comp, sorted(sas-comp)" "workload account
 # their bindings (a wildcard counts, in the API group that the right belongs to). The rules of the ToolHive operator's
 # role are pinned as a whole: a new ToolHive chart that changes them fails here until a person has read the change.
 ROLE_GUARD="W={'create','update','patch','delete','deletecollection','*'}
-RES={'pods','pods/exec','pods/ephemeralcontainers','pods/attach','serviceaccounts/token','deployments','statefulsets','daemonsets','replicasets','replicationcontrollers','jobs','cronjobs','namespaces','validatingadmissionpolicies','validatingadmissionpolicybindings','validatingwebhookconfigurations','mutatingwebhookconfigurations','mutatingadmissionpolicies','mutatingadmissionpolicybindings','*'}
+RES={'pods','pods/exec','pods/ephemeralcontainers','pods/attach','serviceaccounts/token','deployments','statefulsets','daemonsets','replicasets','replicationcontrollers','deployments/scale','statefulsets/scale','replicasets/scale','replicationcontrollers/scale','jobs','cronjobs','namespaces','apiservices','validatingadmissionpolicies','validatingadmissionpolicybindings','validatingwebhookconfigurations','mutatingwebhookconfigurations','mutatingadmissionpolicies','mutatingadmissionpolicybindings','*'}
 got={}
 for d in docs:
   if d['kind'] in ('Role','ClusterRole'):
@@ -1599,7 +1668,7 @@ for d in docs:
       v=set(r.get('verbs',[])); res=set(r.get('resources',[])); hit=sorted(res&RES)
       if hit and (v&W or 'impersonate' in v): got.setdefault(d['metadata']['name'],[]).append((sorted(v),hit,r.get('apiGroups'),r.get('resourceNames')))
 want={'agentgateway-ambit-system-deployer','toolhive-operator-manager-role','ambit-controller','ambit-dex'}
-assert set(got)==want, sorted(got)
+assert set(got)==want, ('a role with write rights on workload, pod, namespace, token or admission APIs: review it against the policies, and give it an allow list in policy 9 (ambit-workload-creators) or say why it needs none', sorted(got))
 assert got['ambit-controller']==[(['get','list','patch','watch'],['deployments'],['apps'],['ambit-router'])], got['ambit-controller']
 assert all(g[2]==['dex.coreos.com'] for g in got['ambit-dex']), got['ambit-dex']
 assert [g[1] for g in got['agentgateway-ambit-system-deployer']]==[['daemonsets','deployments']], got['agentgateway-ambit-system-deployer']
@@ -1664,11 +1733,15 @@ mutant() { printf '%s\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Clus
 for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impersonate" "''|uids|impersonate" "authentication.k8s.io|uids|impersonate" "''|'userextras/*'|impersonate" "authentication.k8s.io|userextras/scopes|impersonate" "authentication.k8s.io|'*/scopes'|impersonate" \
   "''|'*/exec'|create" "''|'*/exec'|get" "''|pods/exec|get" "''|pods/exec|create" "''|persistentvolumes|create" "''|nodes|patch" "rbac.authorization.k8s.io|rolebindings|create" "rbac.authorization.k8s.io|clusterrolebindings|create" \
   "admissionregistration.k8s.io|mutatingadmissionpolicies|create" "admissionregistration.k8s.io|mutatingadmissionpolicybindings|update" "rbac.authorization.k8s.io|roles|bind" "rbac.authorization.k8s.io|clusterroles|escalate" "''|nodes/proxy|get" "''|'*/proxy'|get" "certificates.k8s.io|'*/approval'|update" \
-  "certificates.k8s.io|certificatesigningrequests/approval|update" "''|serviceaccounts|create" "'*'|'*'|'*'" "apps|deployments|create"; do
+  "certificates.k8s.io|certificatesigningrequests/approval|update" "apiregistration.k8s.io|apiservices|create" "apps|deployments/scale|update" "apps|statefulsets/scale|patch" "''|serviceaccounts|create" "'*'|'*'|'*'" "apps|deployments|create"; do
   IFS='|' read -r g r v <<<"$m"
   if (WA_RENDER=$(mutant "$g" "$r" "$v") wa "$TH_PIN
 $ROLE_GUARD" mutant) >/dev/null 2>&1; then echo "FAIL chart: the role guard must refuse a role with $v on $r ($g)"; exit 1; fi
 done
+# A new role with workload rights fails the guard with a message that names policy 9, where its allow list belongs.
+guard_msg=$( (WA_RENDER=$(mutant apps deployments create) wa "$TH_PIN
+$ROLE_GUARD" mutant) 2>&1 || true)
+grep -qF 'ambit-workload-creators' <<<"$guard_msg" || { echo "FAIL chart: the role guard's message must name policy 9 (ambit-workload-creators): $guard_msg"; exit 1; }
 # Bindings and roles of other kinds: a binding to a built-in role, an aggregated role, a role that joins an aggregate, another ToolHive role.
 mutdoc() { printf '%s\n---\n%s\n' "$oa" "$1"; }
 sa='subjects: [{ kind: ServiceAccount, name: ambit-controller, namespace: ambit-system }]'

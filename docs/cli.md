@@ -61,7 +61,7 @@ Creates a local Ambit on a kind cluster, or repairs one that `ambit local up` cr
 
 Then run `./ambit local up --chart-dir charts --dev-load-archive console.tar`.
 
-When a pod waits for its container to start, the progress line (every 10 seconds) names the image and how long ago the pod was created, for example `waiting for ambit-clickhouse-0 (starting image clickhouse/clickhouse-server:26.3.77.6, pod created 4m10s ago)`. A large image can take minutes to download on a slow connection.
+When a pod waits for its container to start, the progress line (every 10 seconds) names the image and how long ago the pod was created, for example `waiting for ambit-clickhouse-0 (starting image clickhouse/clickhouse-server:26.3.78.119, pod created 4m10s ago)`. A large image can take minutes to download on a slow connection.
 
 The CLI uses only the kubectl context `kind-<name>` and gives back your previous current context after kind creates the cluster. It keeps an existing OpenRouter Secret on a repair unless you give a new key. Proxies: the CLI and the kind node use `HTTPS_PROXY` and `NO_PROXY` from the environment.
 

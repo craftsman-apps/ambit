@@ -42,6 +42,8 @@ permissions: { contents: read }
 # would go on although nobody needs it (it held runners for 40 minutes on the Free plan). A group per pull request cancels it. An expression
 # cannot cut the number out of the branch name, so the group is the message of the queue's commit ("Merge pull request #<n> from ..."), which is
 # the same for every build of one pull request (without a message, the branch name: the old behaviour). (.github/scripts/ci-concurrency_test.sh evaluates this expression.)
+# A cancelled run fails the required checks of its queue entry, so a mistake here fails closed: the entry leaves the queue and is queued again. Do not re-run an old queue run by hand:
+# it would cancel the run of the current entry of the same pull request.
 concurrency:
   group: ${{ github.event_name == 'merge_group' && format('ci-queue-{0}', github.event.merge_group.head_commit.message || github.event.merge_group.head_ref) || format('ci-{0}', inputs.ref || github.ref) }}
   cancel-in-progress: true

@@ -3,7 +3,9 @@ package console
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
 	"math/big"
 	"strings"
@@ -36,6 +38,33 @@ func EnsureClickHousePassword(ctx context.Context, kube kubernetes.Interface, ns
 	}
 	if err != nil {
 		return "", fmt.Errorf("ambit-clickhouse: %w", err)
+	}
+	return string(sec.Data["password"]), nil
+}
+
+// valkeyACLFile is the ACL file of the bundled Valkey: the default user stays on, with every key, channel and
+// command, and only the SHA-256 of the password (the Valkey pod never holds the plain password).
+func valkeyACLFile(password string) string {
+	sum := sha256.Sum256([]byte(password))
+	return "user default on #" + hex.EncodeToString(sum[:]) + " ~* &* +@all\n"
+}
+
+// EnsureValkeyPassword creates the bundled Valkey's password once (Secret ambit-valkey, keys password and
+// users.acl), for the Valkey pod, ratelimit, ambit-auth and the console. The chart never renders it (GitOps rule 6).
+// Two consoles that start together both create it: the API server accepts one Create, and the other reads that Secret.
+func EnsureValkeyPassword(ctx context.Context, kube kubernetes.Interface, ns string) (string, error) {
+	secrets := kube.CoreV1().Secrets(ns)
+	pw := randomPassword(40)
+	sec, err := secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ambit-valkey"},
+		Data: map[string][]byte{"password": []byte(pw), "users.acl": []byte(valkeyACLFile(pw))}}, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		sec, err = secrets.Get(ctx, "ambit-valkey", metav1.GetOptions{})
+	}
+	if err != nil {
+		return "", fmt.Errorf("ambit-valkey: %w", err)
+	}
+	if len(sec.Data["password"]) == 0 {
+		return "", fmt.Errorf("ambit-valkey: Secret has no key password")
 	}
 	return string(sec.Data["password"]), nil
 }

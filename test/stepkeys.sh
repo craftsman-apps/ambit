@@ -322,7 +322,7 @@ wait_for 90 mixed_request_record || fail "10 no audit record of the mixed reques
 pass "10 key + another person's JWT: key precedence serves it as user09; that request's record has user09's email, the key id, no subject or agent and no client ingress header"
 
 # 9 · budgets: one counter per person, whatever the credential
-flush() { kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }
+flush() { valkey_sh "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }
 kubectl -n "$NS" apply -f - >/dev/null <<EOF
 apiVersion: $G/v1alpha1
 kind: Budget
@@ -335,7 +335,7 @@ flush
 hold_for_midnight 60; day=$(( $(date -u +%s) / 86400 * 86400 ))
 b1=$(code -H "x-api-key: $ML")
 # the answer is counted a moment after it arrives
-for _ in $(seq 1 30); do [[ $(kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "ambit-llm_group_ml-research_user_user09@example.com_$day" 2>/dev/null | tr -d '\r') == 1 ]] && break; sleep 1; done
+for _ in $(seq 1 30); do [[ $(valkey_cli GET "ambit-llm_group_ml-research_user_user09@example.com_$day" 2>/dev/null | tr -d '\r') == 1 ]] && break; sleep 1; done
 b2=$(code -H "x-api-key: $ML"); b3=$(code -H "Authorization: Bearer $(token user09)")
 [[ "$b1" == 200 && "$b2" == 429 && "$b3" == 429 ]] || fail "9 user09's key then key then JWT: $b1 $b2 $b3 (want 200 429 429): $(cat "$W/llm")"
 kubectl -n "$NS" delete "budgets.$G" keys-user09 >/dev/null

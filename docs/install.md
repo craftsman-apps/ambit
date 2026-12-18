@@ -214,6 +214,8 @@ The ClickHouse user needs `CREATE TABLE`, `CREATE VIEW`, `ALTER` (`ALTER MODIFY 
 
 Valkey holds the budget counters (see [Budgets](budgets.md)). The Valkey that the chart installs has no persistence: a restart sets today's counters to zero. An external Valkey with persistence keeps them.
 
+The bundled Valkey requires a password. The console makes it once at its first start in the Secret `ambit-valkey` (keys `password` and `users.acl`). The Valkey pod mounts only `users.acl`, which holds the SHA-256 hash of the password; the ratelimit service, `ambit-auth` and the console read `password`. To run `valkey-cli` inside the Valkey pod, set `REDISCLI_AUTH` to the value of `password` for that command. With your own Valkey (`limits.valkey.external`), the chart makes no `ambit-valkey` Secret; `limits.valkey.external.passwordSecret` works as before.
+
 ## ClickHouse disk size
 
 The chart's ClickHouse keeps every call record for `evidence.retention` (default one year) on one volume, `evidence.clickhouse.storage` (default **10 Gi**). One call takes about **256 bytes** on disk: the audit record (199 B), the Sessions row (54 B) and the Usage summary (3 B), measured on 2026-12-10 ([how](performance.md#storage-per-call)). Multiply by the calls a day and the retention, then add headroom: **plan for 1.5 times the data**. ClickHouse needs free space to merge its parts, and a day's traffic can be above the average.
@@ -563,6 +565,7 @@ These are the Secrets that a `Server` may not take values from ([Presets](preset
 |---|---|
 | `ambit-initial-admin` | The password of the bootstrap admin. Delete the Secret and restart the console: it makes a new password, sets it in Dex and writes the Secret again. |
 | `ambit-clickhouse` | The password of the audit store, made once by the console and read by ClickHouse, the collector and the console. A new value needs the same change in the ClickHouse user. With your own ClickHouse (`evidence.clickhouse.external`), change it at its source and in the Secret that your values name. |
+| `ambit-valkey` | The password of the bundled Valkey, made once by the console (`password`, and `users.acl`, the ACL file that holds its SHA-256 hash) and read by the Valkey pod, the ratelimit service, `ambit-auth` and the console. To change it, update both keys and restart those pods. With your own Valkey (`limits.valkey.external`), change it at its source and in the Secret that your values name. |
 | `ambit-router-credentials` | The controller copies the key of each classifier `Model` into it. Change the key at the provider and in the Secret of the `Model`; the copy follows. |
 | `ambit-dex-config` | Made from your values by the chart. Change the values (the connector secrets) at the identity provider and in your values, then run `helm upgrade`. |
 | `kgateway-xds-cert` | The certificate of the agentgateway control plane. It renews itself (24 hours of life), and the controller asks for a renewal when it did not happen. Nothing to do. |

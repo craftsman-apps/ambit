@@ -10,6 +10,7 @@ here; internal/identity/chart_ownsecrets_test.go fails when one is missing. Keys
 {{- $vk := (((($v.limits | default dict).valkey | default dict).external) | default dict) -}}
 {{- $oa := $v.oauth | default dict -}}
 {{- $names := list
+    "ambit-valkey"
     ($v.console | default dict).caBundleSecret
     ((($v.gateway | default dict).tls) | default dict).certificateSecret
     ((($v.frontDoor | default dict).tls) | default dict).certificateSecret

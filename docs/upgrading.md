@@ -192,6 +192,21 @@ If you copy the images to your own registry, copy these digests. With Helm, use 
 
 `helm rollback` to the previous release works. It restarts the pods that run again.
 
+## To the release with a password for the bundled Valkey (0.9.0)
+
+No Helm value changes. The bundled Valkey (`limits.enabled` with no `limits.valkey.external.address`) now requires a password. The console makes it once at its first start in the Secret `ambit-valkey` (keys `password` and `users.acl`): the Valkey pod reads only `users.acl`, and the ratelimit service, `ambit-auth` and the console read `password`. An existing install moves to it with the same `helm upgrade`, with no manual step.
+
+- **The bundled Valkey restarts once.** It keeps nothing on disk, so the budget counts of the current minute and the current day start again from zero, and sign-ins in progress must start again from the platform. The other pods restart as at any chart upgrade; during the rollout the new clients use an authentication form that also works against the old Valkey. Other changes in this release that move the Valkey pod (the image update) land in the same `helm upgrade`, so the pod still restarts once.
+- **`valkey-cli` in the Valkey pod needs the password.** Set `REDISCLI_AUTH` to the value of key `password` of Secret `ambit-valkey` for each command; the pod itself does not hold the plain password:
+
+  ```sh
+  kubectl -n <namespace> exec deploy/ambit-valkey -- sh -c 'REDISCLI_AUTH="<password>" valkey-cli INFO server'
+  ```
+
+  Read the value with `kubectl -n <namespace> get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d`.
+- **With your own Valkey** (`limits.valkey.external`), nothing changes: the console makes no `ambit-valkey` Secret, and `limits.valkey.external.passwordSecret` works as before.
+- **Rollback.** `helm rollback` to 0.8.2 works: the bundled Valkey restarts again without a password, loses the budget counts of the current minute and day once more, and the 0.8.2 clients connect without authentication. Secret `ambit-valkey` stays in the namespace; delete it if you do not upgrade again.
+
 ## To the release with the audit trail on by default (0.9.0)
 
 **The audit trail turns on with this upgrade unless you set it off.** From 0.9.0 the chart's default is `evidence.enabled: true`. An install that set `evidence.enabled: false` stays off, **as long as that value reaches the upgrade**: `ambit upgrade` without `-f` and `ambit upgrade --reuse-values -f <file>` keep the stored values, but `ambit upgrade -f <file>` alone replaces all values with the file, so the file has to set `evidence.enabled: false` too. An install that never set it (every install made with the chart's defaults before 0.9.0) gets the audit trail at the upgrade: the chart starts ClickHouse and the OpenTelemetry Collector, and the gateway's access log goes to them.

@@ -759,7 +759,10 @@ if not os.environ.get("NO_RESTART"):
     check_7_4hcr("7 a new sign-in after the restart of Valkey works", kind == "code", (kind,))
     # 7c · a full Valkey (maxmemory-policy volatile-ttl) removes the keys that end soonest first: the minute counters and the 11-minute
     #      tickets go before the day budget counters (the test keys copy their TTLs). A sign-in whose ticket was removed is refused and recorded.
-    vk = lambda *a, input=None: kube("exec", "-i", "deploy/ambit-valkey", "--", "valkey-cli", *a, input=input)
+    def vk(*a, input=None):
+        pw = base64.b64decode(kube("get", "secret", "ambit-valkey", "-o", "jsonpath={.data.password}")).decode()
+        return kube("exec", "-i", "deploy/ambit-valkey", "--", "sh", "-c",
+                    'REDISCLI_AUTH="$1"; export REDISCLI_AUTH; shift; exec valkey-cli "$@"', "sh", pw, *a, input=input)
     info = lambda key: int(re.search(rf"^{key}:(\d+)", vk("INFO", "all"), re.M).group(1))
     check("7c the bundled Valkey evicts by volatile-ttl", vk("CONFIG", "GET", "maxmemory-policy").split() == ["maxmemory-policy", "volatile-ttl"], vk("CONFIG", "GET", "maxmemory-policy"))
     old_max = vk("CONFIG", "GET", "maxmemory").split()[-1]

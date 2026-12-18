@@ -84,7 +84,7 @@ form does not offer them):
   of a Secret in Ambit's namespace). Put a secret value only in a Secret. A Secret key becomes the variable; two
   variables cannot use the same Secret (use one Secret for each). Names that ToolHive sets (`TOOLHIVE_*`,
   `MCP_TRANSPORT`, `MCP_PORT`, `FASTMCP_PORT`, `MCP_HOST`) are refused. At most 16 variables. A variable may not take its value from a
-  Secret that Ambit uses itself: the Secrets that Ambit makes (`ambit-console-keys`, `ambit-initial-admin`, `ambit-clickhouse`,
+  Secret that Ambit uses itself: the Secrets that Ambit makes (`ambit-console-keys`, `ambit-initial-admin`, `ambit-clickhouse`, `ambit-valkey`,
   `ambit-router-credentials`, `ambit-dex-config`, `kgateway-xds-cert`, `ambit-session-key`, `ambit-public-session-key`, and the names that start with `ambit-capture-`, `ambit-conn-`,
   `ambit-llm-`, `ambit-key-`, `ambit-sso-` or `sh.helm.release.v1.`) and every Secret that your values name (certificates,
   database passwords, the OAuth Secrets, the GitOps key, the notification address), including the Secrets that the environment of the

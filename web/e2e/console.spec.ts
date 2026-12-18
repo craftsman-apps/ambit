@@ -391,7 +391,11 @@ test("Budgets page sets a dollar limit and shows estimated spend", async ({ page
   await expect(row.getByText("$0.00 of $50 (estimated)")).toBeVisible();
   // 3 units ($0.00003) spent: shown exactly, not as $0.00
   const key = `ambit-llm_spend_group_ui-dollars_${Math.floor(Date.now() / 86_400_000) * 86_400}`;
-  const valkey = (...a: string[]) => kubectlOn(["-n", "ambit-system", "exec", "deploy/ambit-valkey", "--", "valkey-cli", ...a]);
+  const valkey = (...a: string[]) => {
+    const pw = Buffer.from(kubectlOn(["-n", "ambit-system", "get", "secret", "ambit-valkey", "-o", "jsonpath={.data.password}"], { encoding: "utf8" }), "base64").toString();
+    return kubectlOn(["-n", "ambit-system", "exec", "deploy/ambit-valkey", "--", "sh", "-c",
+      'REDISCLI_AUTH="$1"; export REDISCLI_AUTH; shift; exec valkey-cli "$@"', "sh", pw, ...a]);
+  };
   valkey("SET", key, "3");
   try {
     await page.reload();

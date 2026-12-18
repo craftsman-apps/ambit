@@ -198,7 +198,8 @@ spec:
             {{- if .Values.limits.enabled }}
             - { name: AMBIT_VALKEY_ADDR, value: {{ include "ambit.valkey.address" . | quote }} }
             - { name: AMBIT_RATELIMIT_FAILURE_MODE, value: {{ .Values.limits.failureMode | quote }} }
-            {{- with .Values.limits.valkey.external }}{{ if .address }}
+            {{- if .Values.limits.valkey.external.address }}
+            {{- with .Values.limits.valkey.external }}
             {{- if .tls }}
             - { name: AMBIT_VALKEY_TLS, value: "true" }
             {{- end }}
@@ -209,7 +210,11 @@ spec:
             - name: AMBIT_VALKEY_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ .passwordSecret }}, key: password } }
             {{- end }}
-            {{- end }}{{ end }}
+            {{- end }}
+            {{- else }}
+            # The console creates Secret ambit-valkey at its first start and uses its value in memory.
+            - { name: AMBIT_VALKEY_BUNDLED, value: "true" }
+            {{- end }}
             {{- end }}
             {{- with .Values.gitops }}{{ if .enabled }}
             - { name: AMBIT_GITOPS_REPOSITORY, value: {{ required "gitops.repository is required (owner/name)" .repository | quote }} }

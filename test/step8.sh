@@ -24,7 +24,7 @@ idp() {
   local sel=keycloak; [[ "$1" == down ]] && sel=nothing
   kubectl -n "$NS" patch svc keycloak -p "{\"spec\":{\"selector\":{\"app.kubernetes.io/name\":\"$sel\"}}}" >/dev/null 2>&1 || true
 }
-flush() { kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }
+flush() { valkey_sh "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }
 restore() {
   kubectl -n "$NS" scale deploy/ambit-ratelimit statefulset/ambit-clickhouse --replicas=1 >/dev/null 2>&1 || true
   idp up
@@ -37,6 +37,10 @@ trap 'rc=$?; restore; on_exit $rc' EXIT
 
 ensure_llm_setup "$NS"
 kubectl -n "$NS" rollout status deploy/ambit-ratelimit deploy/ambit-valkey --timeout=180s >/dev/null
+# 0 · the bundled Valkey requires a password: a client without it gets NOAUTH.
+out=$(kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; valkey-cli PING' 2>&1 || true)
+[[ "$out" == *NOAUTH* ]] || fail "0 a Valkey client without the password was not refused: $out"
+pass "0 the bundled Valkey requires a password: valkey-cli without REDISCLI_AUTH gets NOAUTH"
 flush
 kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: $G/v1alpha1
@@ -52,7 +56,7 @@ hold_for_midnight 120   # the checks below read counters by the UTC day (#427)
 A=$(token user01); M=$(token user09)
 day=$(( $(date -u +%s) / 86400 * 86400 ))
 # wait_used N: user01's request counter reaches N (an answer is counted a moment after it arrives)
-wait_used() { local v; for _ in $(seq 1 30); do v=$(kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "ambit-llm_group_eng_user_user01@example.com_$day" 2>/dev/null | tr -d '\r'); [[ "$v" == "$1" ]] && return 0; sleep 1; done; fail "$2: user01's count $v, want $1"; }
+wait_used() { local v; for _ in $(seq 1 30); do v=$(valkey_cli GET "ambit-llm_group_eng_user_user01@example.com_$day" 2>/dev/null | tr -d '\r'); [[ "$v" == "$1" ]] && return 0; sleep 1; done; fail "$2: user01's count $v, want $1"; }
 
 at_case_where 1 AT-LIMIT-01
 # 1 · A3: user01's third request of the day is refused by the gateway; user09 (not in eng) is not counted
@@ -145,7 +149,7 @@ ask() { # ask TOKEN MODEL [CONTENT] [STREAM] [PATH]: prints the HTTP status; the
 }
 hold_for_midnight 120
 day=$(( $(date -u +%s) / 86400 * 86400 ))
-vget() { kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "$1" 2>/dev/null | tr -d '\r'; }
+vget() { valkey_cli GET "$1" 2>/dev/null | tr -d '\r'; }
 spent() { vget "ambit-llm_spend_group_ml-research_$day"; }
 user_spent() { vget "ambit-llm_spend_group_ml-research_spend_user_user09@example.com_$day"; }
 wait_spent() { for _ in $(seq 1 30); do [[ "$(spent)" == "$1" ]] && return 0; sleep 1; done; fail "$2: spend $(spent), want $1"; }
@@ -341,7 +345,7 @@ minute() { echo $(( $(date -u +%s) / 60 * 60 )); }
 # Observed once on kind (2026-11-10, not explained): a request sent in the first two seconds of a minute was refused
 # after the previous minute's limit was reached; started at second 5 it passed in every run.
 new_minute() { sleep $(( 65 - $(date -u +%s) % 60 )); }
-rpm_used() { kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "ambit-llm_rpm_group_$1_rpm_user_$2_$3" 2>/dev/null | tr -d '\r'; }
+rpm_used() { valkey_cli GET "ambit-llm_rpm_group_$1_rpm_user_$2_$3" 2>/dev/null | tr -d '\r'; }
 # ask_m TOKEN MODEL [NAME]: status of one chat request; headers and body in $W/m-NAME.h and $W/m-NAME
 ask_m() { command curl -s -D "$W/m-${3:-x}.h" -o "$W/m-${3:-x}" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $1" \
   -H 'Content-Type: application/json' -d "{\"model\":\"$2\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" "$MOCK_LLM/chat/completions"; }

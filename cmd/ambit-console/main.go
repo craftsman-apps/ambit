@@ -584,8 +584,17 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("Valkey TLS: %w", err)
 		}
-		budgets = &console.Budgets{Client: objects, Namespace: ns,
-			Valkey: console.Valkey{Addr: addr, Password: os.Getenv("AMBIT_VALKEY_PASSWORD"), TLS: tlsc}}
+		// The chart's own Valkey gets its password from the Secret the console creates once (ambit-valkey);
+		// an external Valkey keeps its own password from AMBIT_VALKEY_PASSWORD, and the one-argument AUTH.
+		vk := console.Valkey{Addr: addr, Password: os.Getenv("AMBIT_VALKEY_PASSWORD"), TLS: tlsc}
+		if os.Getenv("AMBIT_VALKEY_BUNDLED") == "true" {
+			pw, err := console.EnsureValkeyPassword(ctx, kube, ns)
+			if err != nil {
+				return err
+			}
+			vk.Username, vk.Password = "default", pw
+		}
+		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk}
 	}
 	keySvc.Sessions = auth.Sessions // a hold ends the console sessions of the address
 	// One password step for capture and for the people decisions (L-2): one failure counter per 5 minutes, not two.

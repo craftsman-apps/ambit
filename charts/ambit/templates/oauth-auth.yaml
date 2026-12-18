@@ -105,7 +105,11 @@ spec:
             - { name: AMBIT_AUTH_VALKEY_CA, value: /etc/ambit/valkey-ca/ca.crt }
             {{- end }}
             {{- end }}
-            {{- if and $valkey.address $valkey.passwordSecret }}
+            {{- if not $valkey.address }}
+            # The console makes Secret ambit-valkey at its first start; go-redis sends AUTH default <password>.
+            - name: AMBIT_AUTH_VALKEY_PASSWORD
+              valueFrom: { secretKeyRef: { name: ambit-valkey, key: password } }
+            {{- else if $valkey.passwordSecret }}
             - name: AMBIT_AUTH_VALKEY_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ $valkey.passwordSecret | quote }}, key: password } }
             {{- end }}

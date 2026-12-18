@@ -200,7 +200,7 @@ def main():
             check(forbidden not in text, f"{name}: must not use `{forbidden}` (a published release is immutable)")
 
     # ---- release.yml only calls, checks and publishes
-    for job in ("proof", "build", "highest", "supply-chain-check", "publish-release", "cli-channels", "cli-windows"):
+    for job in ("proof", "build", "highest", "supply-chain-check", "proven-report", "publish-release", "cli-channels", "cli-windows"):
         check(job in rj, f"release.yml: missing job {job}")
     check("uses: ./.github/workflows/release-build.yml" in rj.get("build", ""), "release.yml: build must call release-build.yml")
     # nothing is built before a successful release run on a GitHub-hosted runner exists for this commit (package AP8)
@@ -233,6 +233,20 @@ def main():
     check({"build", "supply-chain-check"} <= needs_of(rj.get("publish-release", "")),
           "publish-release must need build and supply-chain-check")
     check("draft-release.sh publish" in rj.get("publish-release", ""), "publish-release must publish the draft with draft-release.sh")
+    # The Ambit Proven report (package AP10) is uploaded to the draft after the supply-chain check and before the release is
+    # published, and publish-release publishes only a draft whose ambit-proven-* files are the ones that were uploaded.
+    proven = rj.get("proven-report", "")
+    check({"proof", "build", "supply-chain-check"} <= needs_of(proven), "proven-report must need proof, build and supply-chain-check")
+    check("proven-report" in needs_of(rj.get("publish-release", "")), "publish-release must need proven-report (nothing is uploaded after it)")
+    check('"$FILES" "$PROVEN"' in rj.get("publish-release", "") and "needs.proven-report.outputs.files" in rj.get("publish-release", ""),
+          "publish-release must pass the hash of the uploaded ambit-proven-* files to draft-release.sh publish")
+    check(permissions_of(proven) == {"contents": "write", "security-events": "read"}, "proven-report must have only contents write and security-events read")
+    check(re.search(r"(?m)^    env:.*GH_TOKEN", proven) is None and proven.count("GH_TOKEN") >= 3,
+          "proven-report must set GH_TOKEN on the steps that call gh, not on the job")
+    for needle in ("name: release-proof", "name: scan-results", "hack/versions.py", "hack/proven-report.py", "draft-release.sh download", "draft-release.sh upload", "draft-release.sh hash"):
+        check(needle in proven, f"proven-report must use {needle}")
+    check("attest-build-provenance" not in proven and "gh release" not in proven,
+          "proven-report must not build, attest or create a release")
     check({"supply-chain-check", "publish-release"} <= needs_of(rj.get("cli-channels", "")),
           "cli-channels must need supply-chain-check and publish-release")
     check("cli-channels" in needs_of(rj.get("cli-windows", "")), "cli-windows must need cli-channels")
@@ -401,8 +415,12 @@ def main():
     check(ok == set(rj), f"with a passing build every job of release.yml must run, but {sorted(set(rj) - ok)} do not")
     # The check stops the release: a failed supply-chain-check keeps the draft unpublished and the channels untouched.
     after_check = simulate(release, {"supply-chain-check": "failure"}, {"highest": {"highest": "true"}})
-    check(not (after_check & {"publish-release", "cli-channels", "cli-windows"}),
-          f"jobs that run after a failed supply-chain-check: {sorted(after_check & {'publish-release', 'cli-channels', 'cli-windows'})}")
+    check(not (after_check & {"proven-report", "publish-release", "cli-channels", "cli-windows"}),
+          f"jobs that run after a failed supply-chain-check: {sorted(after_check & {'proven-report', 'publish-release', 'cli-channels', 'cli-windows'})}")
+    # A failed proven-report keeps the draft unpublished and the channels untouched.
+    after_report = simulate(release, {"proven-report": "failure"}, {"highest": {"highest": "true"}})
+    check(not (after_report & {"publish-release", "cli-channels", "cli-windows"}),
+          f"jobs that run after a failed proven-report: {sorted(after_report & {'publish-release', 'cli-channels', 'cli-windows'})}")
 
     # The regression: a job-level `if: always()` on a job after the scan must be caught by the simulation above.
     for job in ("files", "attest", "publish-oci", "draft"):
@@ -414,7 +432,7 @@ def main():
     tampered = inject_always(release, "build")
     check(tampered != release and "build" in simulate(tampered, {"proof": "failure"}, {"highest": {"highest": "true"}}),
           "failed-proof regression missed an always() override on build")
-    for job in ("supply-chain-check", "publish-release", "cli-channels"):
+    for job in ("supply-chain-check", "proven-report", "publish-release", "cli-channels"):
         tampered = inject_always(release, job)
         if tampered == release:
             check(False, f"could not inject an always() override into {job}")

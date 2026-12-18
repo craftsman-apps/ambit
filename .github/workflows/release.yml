@@ -8,6 +8,7 @@ permissions: {}
 #   proof (a successful release-proof.yml run on a GitHub-hosted runner exists for this very commit; without one nothing is built)
 #     -> build (release-build.yml: stage, scan, files, attest, publish-oci, draft)
 #     -> supply-chain-check (checks the draft release, the image and both charts from the outside)
+#     -> proven-report (the Ambit Proven report of this release and its raw results, uploaded to the draft; AP10)
 #     -> publish-release (publishes the draft: the last change to a release, it is immutable after it)
 #     -> cli-channels (Homebrew, npm, Scoop, winget; needs approval) -> cli-windows.
 # Everything that builds, signs or attests is in release-build.yml (SLSA Build level 3): its certificates name that file.
@@ -132,20 +133,95 @@ jobs:
         if: ${{ !contains(github.ref_name, '-') }}
         run: node scripts/homebrew/formula.mjs --checksums rel/checksums.txt --version "${GITHUB_REF_NAME#v}" --out "$RUNNER_TEMP/ambit.rb"
 
+  # The Ambit Proven report (package AP10, hack/proven-report.py): joins the results of every check of this release (the release-proof
+  # artifact, the scan results, the versions table, the Scorecard score, the Best Practices answer, the open CodeQL alerts and
+  # the files of the draft) into ambit-proven-<version>.json, and uploads it, with the raw result files, to the DRAFT release.
+  # Immutable releases: a published release cannot get another file, so this runs after supply-chain-check and before
+  # publish-release. The ambit-proven-* files are not release files (no .sigstore.json, no attestation): publish-release
+  # publishes only a draft whose ambit-proven-* files have the hash that this job uploaded. A check whose input cannot be read is
+  # written as "not run" with the reason; a failed fetch of Scorecard, Best Practices or the versions makes a warning, not a failed release.
+  proven-report:
+    needs: [proof, build, supply-chain-check]
+    runs-on: ubuntu-latest
+    outputs: { files: "${{ steps.hash.outputs.files }}" }
+    # contents: write because GitHub shows a draft release only to a token with write access, and the files are uploaded to it;
+    # security-events: read for the open CodeQL alerts. GH_TOKEN is set only on the steps that call gh.
+    permissions: { contents: write, security-events: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-proof, path: release-proof }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: scan-results, path: scan-results }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with: { version: v4.3.3 }
+      - name: The versions of every part, against upstream (hack/versions.py)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          helm dependency build charts/ambit && python3 hack/versions.py --json versions.json \
+            || echo "::warning::hack/versions.py failed: the report shows the versions check as not run"
+      - name: The Scorecard score, the Best Practices answer and the open CodeQL alerts
+        env: { GH_TOKEN: "${{ github.token }}" }
+        # shell: bash gets -eo pipefail: a failed gh call must not leave a half-written alerts file.
+        shell: bash
+        run: |
+          curl -fsS --retry 3 -o scorecard.json "https://api.scorecard.dev/projects/github.com/${GITHUB_REPOSITORY}" \
+            || { rm -f scorecard.json; echo "::warning::the Scorecard score could not be read: the report shows it as not run"; }
+          curl -fsSL --retry 3 -o best-practices.json "https://www.bestpractices.dev/projects.json?url=https%3A%2F%2Fgithub.com%2F${GITHUB_REPOSITORY}" \
+            || { rm -f best-practices.json; echo "::warning::the Best Practices answer could not be read: the report shows it as not run"; }
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100" | jq 'add // []' > codeql-alerts.json \
+            || { rm -f codeql-alerts.json; echo "::warning::the open CodeQL alerts could not be read: the report shows them as not run"; }
+      - name: The files of the draft release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: .github/scripts/draft-release.sh download "$GITHUB_REF_NAME" rel
+      - name: Write ambit-proven-<version>.json and copy the raw results
+        env:
+          VERSION: "${{ needs.build.outputs.version }}"
+          IMAGE: "${{ needs.build.outputs.digest }}"
+          CHART_AMBIT: "${{ needs.build.outputs.chart-ambit-digest }}"
+          CHART_CRDS: "${{ needs.build.outputs.chart-crds-digest }}"
+          SUPPLY: "${{ needs.supply-chain-check.result }}"
+        run: |
+          inputs=()
+          [ -s versions.json ] && inputs+=(--versions versions.json)
+          [ -s scorecard.json ] && inputs+=(--scorecard scorecard.json)
+          [ -s best-practices.json ] && inputs+=(--best-practices best-practices.json)
+          [ -s codeql-alerts.json ] && inputs+=(--codeql codeql-alerts.json)
+          python3 -I hack/proven-report.py --version "$VERSION" --commit "$GITHUB_SHA" --date "$(date -u +%F)" \
+            --proof-dir release-proof --scan-summary scan-results/scan-summary.json --scan-dir scan-results \
+            --release-dir rel --supply-chain-result "$SUPPLY" --image-digest "$IMAGE" \
+            --chart-digest "ambit=$CHART_AMBIT" --chart-digest "ambit-crds=$CHART_CRDS" "${inputs[@]}" \
+            --raw-dir proven-assets --out "proven-assets/ambit-proven-$VERSION.json" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ambit-proven-report, path: proven-assets, retention-days: 30, if-no-files-found: error }
+      - name: Upload the report and its raw results to the draft release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: .github/scripts/draft-release.sh upload "$GITHUB_REF_NAME" proven-assets
+      - name: Hash of the uploaded files (publish-release publishes only a draft with these ambit-proven-* files)
+        id: hash
+        run: .github/scripts/draft-release.sh hash proven-assets | sed 's/^/files=/' >> "$GITHUB_OUTPUT"
+
   # Publishes the draft release: the last change to it. Immutable releases: no file can be added afterwards, so
   # everything was uploaded by the draft job and checked above. A prerelease is never the latest release. The latest
   # release is set here, in the same call, so install.sh and install.ps1 never find a latest release without its files.
   publish-release:
-    needs: [build, highest, supply-chain-check]
+    needs: [build, highest, supply-chain-check, proven-report]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: Publish the release
-        env: { GH_TOKEN: "${{ github.token }}", HIGHEST: "${{ needs.highest.outputs.highest }}", FILES: "${{ needs.supply-chain-check.outputs.files }}" }
-        # FILES is the hash of the files that supply-chain-check verified; a draft that changed since is not published.
-        run: .github/scripts/draft-release.sh publish "$GITHUB_REF_NAME" "$HIGHEST" "$FILES"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          HIGHEST: "${{ needs.highest.outputs.highest }}"
+          FILES: "${{ needs.supply-chain-check.outputs.files }}"
+          PROVEN: "${{ needs.proven-report.outputs.files }}"
+        # FILES is the hash of the files that supply-chain-check verified, PROVEN the hash of the ambit-proven-* files that
+        # proven-report uploaded; a draft that changed since is not published.
+        run: .github/scripts/draft-release.sh publish "$GITHUB_REF_NAME" "$HIGHEST" "$FILES" "$PROVEN"
 
   # Homebrew (a formula), npm, Scoop and winget. Runs in the Environment release-channels, so a maintainer approves each release first. A
   # failure here does not undo the GitHub release; both steps are safe to re-run (the job can be re-run alone).

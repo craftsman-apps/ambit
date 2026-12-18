@@ -1,0 +1,2 @@
+- Changed: ClickHouse 26.3.77.6 → 26.3.78.119, pinned by its digest; the bundled ClickHouse pod restarts once at the upgrade. See [Upgrading](docs/upgrading.md).
+- Changed: the Node.js build image of the console 26.13.1 → 26.15.1, pinned by its digest.

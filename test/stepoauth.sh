@@ -350,7 +350,13 @@ oaset --set oauth.database.dsnSecret.name=ambit-oauth-db-bad
 init_exit() { kubectl -n "$NS" get pod ambit-hydra-1 -o jsonpath='{.status.initContainerStatuses[?(@.name=="check-database")].lastState.terminated.exitCode}{.status.initContainerStatuses[?(@.name=="check-database")].state.terminated.exitCode}' 2>/dev/null; }
 wait_for 180 '[[ "$(init_exit)" == 1* ]]' || fail "5 the database check of the new pod did not fail: exit '$(init_exit)'"
 log=$(kubectl -n "$NS" logs ambit-hydra-1 -c check-database 2>&1) || true  # read first: grep -q on a pipe can end kubectl with SIGPIPE (#456)
-grep -q 'sslmode=verify-full (it says require)' <<<"$log" || fail "5 the pod's log does not name the fix: $(tail -c 300 <<<"$log")"
+if ! grep -q 'sslmode=verify-full (it says require)' <<<"$log"; then
+  # The kubelet may have restarted the failed init container since; the message is then in the previous instance's log.
+  prev=$(kubectl -n "$NS" logs ambit-hydra-1 -c check-database --previous 2>&1) || true
+  if ! grep -q 'sslmode=verify-full (it says require)' <<<"$prev"; then
+    fail "5 the pod's log does not name the fix: current: $(tail -c 150 <<<"$log"); previous: $(tail -c 150 <<<"$prev")"
+  fi
+fi
 [[ "$(hydra_ready ambit-hydra-0)" == True ]] || fail "5 pod 0 must keep serving while pod 1 is refused"
 [[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]] || fail "5 the JWKS must still be served from pod 0"
 # A StatefulSet does not replace a pod that failed its start when the template is fixed: the operator deletes it (docs/oauth.md).
@@ -527,7 +533,7 @@ wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$HAP") 2>/dev/null' || fail "14 port-f
 curl -s "http://127.0.0.1:$HAP/admin/keys/hydra.jwt.access-token" | uv run --no-project python -c 'import json,sys;json.dump(json.load(sys.stdin)["keys"][0],open(sys.argv[1],"w"))' "$W/signing.jwk" || fail "14 the signing key could not be read"
 chmod 600 "$W/signing.jwk"; go build -o "$W/oauthmint" ./test/oauthtest || fail "14 build the test signer"
 GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" \
-  MINT="$W/oauthmint" SIGNING_JWK="$W/signing.jwk" STOPCTL="$PWD/test/oauthtest/stopctl.sh" ADMIN_PW="$PW" HTTP_TIMEOUT=90 KEY="$OKEY" ONE_TOOL=time_get_current_time "${PY[@]}" test/oauthtest/gateway.py || fail "14 the gateway checks failed (see FAIL lines above)"
+  MINT="$W/oauthmint" SIGNING_JWK="$W/signing.jwk" STOPCTL="$PWD/test/oauthtest/stopctl.sh" ADMIN_PW="$PW" HTTP_TIMEOUT=90 KEY="$OKEY" KEY_ID="$OKID" ONE_TOOL=time_get_current_time "${PY[@]}" test/oauthtest/gateway.py || fail "14 the gateway checks failed (see FAIL lines above)"
 pass "14 tokens at the public Gateway"
 fi
 

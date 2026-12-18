@@ -33,6 +33,24 @@ export const stopWindow = (name: string, reason?: string) => json<{ window: Wind
 export const reachOf = (scope: Scope) => json<Reach>("POST", "/api/capture/reach", scope);
 export const sendPassword = (password: string) => json<{ ok: boolean; freshUntil: string }>("POST", "/api/capture/password", { password });
 
+export type EraseResult = { captureRows: number; sessionRows: number; statements: string[]; note: string };
+export type ErasePerson = { person: string; current: boolean; since?: string; until?: string };
+// Erase one person (FX8c). person is required only when the address belonged to more than one person.
+export const erasePerson = (b: { email: string; person?: string; reason: string }) => json<EraseResult>("POST", "/api/capture/erase", b);
+// The current and former persons of an address, from the Audit API (the same people list the Audit filter offers). Empty when the address
+// has one person or none, or when the answer cannot be read: the erasure API then still answers with its own input error.
+export async function erasePeopleOf(email: string): Promise<ErasePerson[]> {
+  if (!email.includes("@")) return [];
+  try {
+    const r = await fetch(`/api/audit?${new URLSearchParams({ email, limit: "1", offset: "0", protocol: "false" })}`, { credentials: "same-origin" });
+    if (!r.ok) return [];
+    const d = await r.json() as { people?: ErasePerson[] };
+    return Array.isArray(d.people) ? d.people : [];
+  } catch {
+    return [];
+  }
+}
+
 // The case reference and the session address go in the body of a POST and never in the URL, so that they are not in access logs, browser history or proxy logs.
 export const viewContent = (window: string, step: string, caseRef: string) =>
   json<ContentView>("POST", `/api/capture/windows/${encodeURIComponent(window)}/steps/${encodeURIComponent(step)}/content`, { case: caseRef });

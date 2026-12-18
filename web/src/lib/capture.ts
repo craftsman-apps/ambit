@@ -54,6 +54,9 @@ export const MAX_VALUES = 20;
 export const MAX_REASON = 200;
 export const HOUR = 3_600_000;
 
+// Erasure (FX8c, owner decision D6 B): the approved sentence shown in the erasure dialog and in the docs.
+export const ERASURE_TEXT = "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash.";
+
 export const stateWords: Record<string, string> = { Active: "Active", Ended: "Ended", Stopped: "Stopped", Deleted: "Deleted" };
 export const stateTone = (s: string): "ok" | undefined => (s === "Active" ? "ok" : undefined);
 // An Active window that the controller cannot apply: it records nothing, so the page must not show it as on.

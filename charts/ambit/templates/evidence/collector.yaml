@@ -167,6 +167,8 @@ data:
             - { name: jwt.groups, expression: {{ printf "(%s) ? apiKey.groups : ((%s) ? [] : (has(jwt.groups) ? jwt.groups : []))" $v $p | quote }} }
             # Overrides agentgateway's built-in jwt.sub (log.rs suppresses built-ins named here): never a JWT's subject on a key request.
             - { name: jwt.sub, expression: {{ printf "(%s) || (%s) ? \"\" : (has(jwt.sub) ? jwt.sub : \"\")" $v $p | quote }} }
+            # The random person ID (docs/audit.md): a valid key's person, or an Ambit token's ambit_person; never a JWT value on a key request.
+            - { name: ambit.person, expression: {{ include "ambit.identity.personAttr" . | quote }} }
             - { name: ambit.key_id, expression: {{ include "ambit.identity.logKeyId" . | quote }} }
             # "1" for a call made with a console test key (docs/maintainers/console-test-key.md): read from the verified key, never from a header.
             - { name: ambit.console_test, expression: {{ include "ambit.identity.consoleTestAttr" . | quote }} }

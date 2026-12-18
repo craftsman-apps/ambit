@@ -457,8 +457,8 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 			candidates[a.Owner] = true
 		}
 	}
-	st := s.grantStore()
-	pendingGrants := st == nil // no grant store can be inspected now: finish the rest, keep retiredAt unwritten and retry later
+	st := s.grantStore() // nil: no grant store is configured (the chart default), so there are no grants to retire
+	var pendingGrants bool
 	var grantErr error
 	var allGrants []*Grant
 	if st != nil {
@@ -634,7 +634,11 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 				continue
 			}
 			if !ok {
-				if err := s.event(ctx, consoleActor, "legacy-retired", "", email, fmt.Sprintf("keys=%d agents=%d grants=%d", progress.Keys, progress.Agents, progress.Grants)); err != nil {
+				detail := fmt.Sprintf("keys=%d agents=%d grants=%d", progress.Keys, progress.Agents, progress.Grants)
+				if exists && o.Person != "" {
+					detail += " person=" + o.Person
+				}
+				if err := s.event(ctx, consoleActor, "legacy-retired", "", email, detail); err != nil {
 					errs = append(errs, err)
 					continue // no retiredAt without the event: the next repair retries with the persisted counts
 				}
@@ -657,10 +661,7 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 		return err
 	}
 	if pendingGrants {
-		if grantErr != nil {
-			return grantErr // keys/agents were retired; the grant listing is retried on the next repair
-		}
-		return nil // M4 is not complete: the next repair retries once a grant store is available
+		return grantErr // keys/agents were retired; the grant listing is retried on the next repair
 	}
 	if err := s.markMigrationRetired(ctx, now); err != nil {
 		return err

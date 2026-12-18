@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/craftsman-apps/ambit/internal/capture"
 	corev1 "k8s.io/api/core/v1"
@@ -178,6 +179,47 @@ func (k *CaptureKeys) SubjectHash(ctx context.Context, email string) (string, er
 	return capture.SubjectHash(salt, strings.ToLower(strings.TrimSpace(email))), nil
 }
 
+// erasePeriod is one person's period recorded with an erasure: zero From or To is open. It is written with the erased
+// mark (and with the subject tombstones) so that a later Sessions copy or fill deletes only the erased person's rows.
+type erasePeriod struct {
+	From, To time.Time
+}
+
+// formatErasePeriod encodes a period as "from|to" with RFC 3339 nanoseconds (empty for an open bound).
+func formatErasePeriod(from, to time.Time) string {
+	f, t := "", ""
+	if !from.IsZero() {
+		f = from.UTC().Format(time.RFC3339Nano)
+	}
+	if !to.IsZero() {
+		t = to.UTC().Format(time.RFC3339Nano)
+	}
+	return f + "|" + t
+}
+
+func parseErasePeriod(s string) (erasePeriod, error) {
+	f, t, ok := strings.Cut(s, "|")
+	if !ok {
+		return erasePeriod{}, fmt.Errorf("period %q has no separator", s)
+	}
+	var p erasePeriod
+	if f != "" {
+		v, err := time.Parse(time.RFC3339Nano, f)
+		if err != nil {
+			return erasePeriod{}, fmt.Errorf("period %q: %w", s, err)
+		}
+		p.From = v.UTC()
+	}
+	if t != "" {
+		v, err := time.Parse(time.RFC3339Nano, t)
+		if err != nil {
+			return erasePeriod{}, fmt.Errorf("period %q: %w", s, err)
+		}
+		p.To = v.UTC()
+	}
+	return p, nil
+}
+
 // MarkErased tells the receiver that the person with this subject hash was erased: it stores nothing of them again. Safe to repeat.
 func (k *CaptureKeys) MarkErased(ctx context.Context, subjectHash string) error {
 	k.mu.Lock()
@@ -189,6 +231,74 @@ func (k *CaptureKeys) MarkErased(ctx context.Context, subjectHash string) error 
 		d["erased."+subjectHash] = "1"
 		return true
 	})
+}
+
+// MarkErasedPeriod is MarkErased for a person record: the mark also records the person's period, so that the Sessions
+// copy deletes only the address's rows of that period (and leaves those of another person of the address). Safe to repeat.
+func (k *CaptureKeys) MarkErasedPeriod(ctx context.Context, subjectHash string, from, to time.Time) error {
+	p := formatErasePeriod(from, to)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.editPubKeys(ctx, func(d map[string]string) bool {
+		key := "erased." + subjectHash
+		v := d[key]
+		if v == "" {
+			d[key] = "scoped:" + p
+			return true
+		}
+		if !strings.HasPrefix(v, "scoped:") { // older whole-address mark: keep it whole
+			return false
+		}
+		body := strings.TrimPrefix(v, "scoped:")
+		for _, e := range strings.Split(body, ";") {
+			if e == p {
+				return false
+			}
+		}
+		if body == "" {
+			d[key] = "scoped:" + p
+		} else {
+			d[key] = v + ";" + p
+		}
+		return true
+	})
+}
+
+// ErasedMarkScopes returns every erased mark with its periods (nil when the mark has no periods and applies to the whole
+// address, as a mark of an older console or of an erasure with no person record does).
+func (k *CaptureKeys) ErasedMarkScopes(ctx context.Context) (map[string][]erasePeriod, error) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]erasePeriod{}
+	for key, v := range cm.Data {
+		h, ok := strings.CutPrefix(key, "erased.")
+		if !ok || h == "" {
+			continue
+		}
+		if !strings.HasPrefix(v, "scoped:") {
+			out[h] = nil
+			continue
+		}
+		body := strings.TrimPrefix(v, "scoped:")
+		if body == "" {
+			return nil, fmt.Errorf("erased mark %s has no period", h)
+		}
+		var ps []erasePeriod
+		for _, item := range strings.Split(body, ";") {
+			p, err := parseErasePeriod(item)
+			if err != nil {
+				return nil, fmt.Errorf("erased mark %s: %w", h, err)
+			}
+			ps = append(ps, p)
+		}
+		out[h] = ps
+	}
+	return out, nil
 }
 
 // ErasedFilter returns a function that says whether an email address is a person who was erased from capture (it has an erased mark). The
@@ -260,18 +370,36 @@ func (k *CaptureKeys) MarkErasing(ctx context.Context, subjectHash, eraseID stri
 // ReplaceErasing is MarkErasing that also returns the note it replaced ("" when there was none; "1" is the note of an older console), so that
 // an erasure that does not start can put it back (RestoreErasing): the note of the earlier erasure is the only thing that finishes it.
 func (k *CaptureKeys) ReplaceErasing(ctx context.Context, subjectHash, eraseID string) (prev string, err error) {
+	return k.ReplaceErasingForScope(ctx, subjectHash, eraseID, "", erasePeriod{}, false)
+}
+
+// ReplaceErasingForScope is ReplaceErasing with the metadata an unfinished erasure needs when the console starts again: the
+// person whose raw account IDs are cleared when the erasure reaches its erased record, and the person record's period (so
+// the mark the restart writes is scoped and cannot delete another person's Sessions rows). scoped false: no person record.
+// The metadata stays only while the erasure is unfinished.
+func (k *CaptureKeys) ReplaceErasingForScope(ctx context.Context, subjectHash, eraseID, person string, period erasePeriod, scoped bool) (prev string, err error) {
+	value := erasingValue(eraseID)
+	if scoped {
+		value += "|" + person + "|" + formatErasePeriod(period.From, period.To)
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	err = k.editPubKeys(ctx, func(d map[string]string) bool {
 		prev = d["erasing."+subjectHash]
-		if prev == erasingValue(eraseID) {
+		if prev == value {
 			prev = ""
 			return false
 		}
-		d["erasing."+subjectHash] = erasingValue(eraseID)
+		d["erasing."+subjectHash] = value
 		return true
 	})
 	return prev, err
+}
+
+// erasingID is the erasure ID of a note value (the part before optional "|person|from|to" metadata).
+func erasingID(v string) string {
+	id, _, _ := strings.Cut(v, "|")
+	return id
 }
 
 // RestoreErasing puts back the note that ReplaceErasing replaced, but only while the note still names this erasure; with no earlier note it
@@ -280,7 +408,7 @@ func (k *CaptureKeys) RestoreErasing(ctx context.Context, subjectHash, eraseID, 
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.editPubKeys(ctx, func(d map[string]string) bool {
-		if v, ok := d["erasing."+subjectHash]; !ok || v != erasingValue(eraseID) {
+		if v, ok := d["erasing."+subjectHash]; !ok || erasingID(v) != erasingValue(eraseID) {
 			return false
 		}
 		if prev == "" {
@@ -298,7 +426,7 @@ func (k *CaptureKeys) ClearErasing(ctx context.Context, subjectHash, eraseID str
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.editPubKeys(ctx, func(d map[string]string) bool {
-		if v, ok := d["erasing."+subjectHash]; !ok || v != erasingValue(eraseID) {
+		if v, ok := d["erasing."+subjectHash]; !ok || erasingID(v) != erasingValue(eraseID) {
 			return false
 		}
 		delete(d, "erasing."+subjectHash)
@@ -325,11 +453,52 @@ func (k *CaptureKeys) ErasingNotes(ctx context.Context) (map[string]string, erro
 	out := map[string]string{}
 	for key, v := range cm.Data {
 		if h, ok := strings.CutPrefix(key, "erasing."); ok && h != "" {
-			if v == legacyErasingValue {
-				v = ""
+			id := erasingID(v)
+			if id == legacyErasingValue {
+				id = ""
 			}
-			out[h] = v
+			out[h] = id
 		}
+	}
+	return out, nil
+}
+
+// erasingNoteMeta is the metadata of an unfinished erasure note: the current person whose raw account IDs are cleared when
+// the erasure reaches its erased record ("" when none), and the person record's period when the note has one.
+type erasingNoteMeta struct {
+	Person string
+	Period erasePeriod
+	Scoped bool
+}
+
+// ErasingNoteMeta returns the metadata recorded with each unfinished erasure note.
+func (k *CaptureKeys) ErasingNoteMeta(ctx context.Context) (map[string]erasingNoteMeta, error) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]erasingNoteMeta{}
+	for key, v := range cm.Data {
+		h, ok := strings.CutPrefix(key, "erasing.")
+		if !ok || h == "" {
+			continue
+		}
+		fields := strings.Split(v, "|")
+		var m erasingNoteMeta
+		if len(fields) >= 2 {
+			m.Person = fields[1]
+		}
+		if len(fields) >= 4 {
+			p, err := parseErasePeriod(fields[2] + "|" + fields[3])
+			if err != nil {
+				return nil, fmt.Errorf("erasure note %s: %w", h, err)
+			}
+			m.Period, m.Scoped = p, true
+		}
+		out[h] = m
 	}
 	return out, nil
 }

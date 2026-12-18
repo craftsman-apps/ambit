@@ -118,13 +118,20 @@ func TestChartUsesTheSameFragments(t *testing.T) {
 	if got := attr(t, docs, "ambit.identity"); got != Kind {
 		t.Errorf("ambit.identity = %s, want Kind", got)
 	}
-	for _, n := range []string{"jwt.email", "jwt.groups", "jwt.sub", "ambit.key_id", "ambit.identity"} {
+	for _, n := range []string{"jwt.email", "jwt.groups", "jwt.sub", "ambit.person", "ambit.key_id", "ambit.identity"} {
 		e := attr(t, docs, n)
-		if n == "jwt.email" || n == "jwt.sub" || n == "ambit.identity" {
+		if n == "jwt.email" || n == "jwt.sub" || n == "ambit.person" || n == "ambit.identity" {
 			if !strings.Contains(e, ValidKey) || !strings.Contains(e, PresentedKey) {
 				t.Errorf("attribute %s lacks ValidKey or PresentedKey: %s", n, e)
 			}
 		}
+	}
+	var spec doc
+	if err := yaml.Unmarshal([]byte(get(t, find(t, docs, "ConfigMap", "ambit-access-log-base"), "data", "spec.yaml").(string)), &spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(get(t, spec, "frontend", "accessLog", "attributes", "add").([]any)); got > 64 {
+		t.Errorf("access log has %d attributes, want at most 64", got)
 	}
 	for _, verified := range []bool{true, false} {
 		d := render(t, "--set", "protection.enabled=true", "--set", "accessRules.usersRequireVerifiedEmail="+strconv.FormatBool(verified))
@@ -241,6 +248,7 @@ func TestChartAgentFragments(t *testing.T) {
 			"ambit.platform_declared":    AgentAttr("platformDeclared", "ambit_platform_declared", issuer),
 			"ambit.grant_id":             AgentAttr("", "ambit_grant", issuer),
 			"ambit.token_issuer":         TokenIssuer,
+			"ambit.person":               AccessLogPersonAttr(issuer),
 		} {
 			if got := attr(t, docs, name); got != want {
 				t.Errorf("issuer %q: %s = %s, want %s", issuer, name, got, want)

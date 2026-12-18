@@ -61,7 +61,7 @@ func TestOffboardingExport(t *testing.T) {
 	ch.after = [][][]driver.Value{{seededCall(0), seededCall(5)}}
 	e := newEvidenceFixture(t, ch)
 	withSCIM(t, e,
-		OffboardingRecord{Email: "ana@example.com", At: at, Trigger: "scim PATCH active=false", SessionsEnded: 2, GatewayBlocked: true, KeysDeleted: 1,
+		OffboardingRecord{Email: "ana@example.com", Person: "p-aaaaaaaaaaaaaaaaaaaaaaaa", At: at, Trigger: "scim PATCH active=false", SessionsEnded: 2, GatewayBlocked: true, KeysDeleted: 1,
 			Grants: []GrantResult{{Connection: "jira", RevokedAtProvider: true}, {Connection: "=github", Error: "@provider said no, \"twice\"\n"}}, CompleteSuccess: true},
 		OffboardingRecord{Email: "bob@example.com", At: at.Add(48 * time.Hour), Trigger: "-scim DELETE", GatewayBlocked: true, KeysError: "+timeout", Grants: []GrantResult{}},
 		OffboardingRecord{Email: "old@example.com", At: at.AddDate(0, -2, 0), Trigger: "scim DELETE", Grants: []GrantResult{}}, // before the period
@@ -90,8 +90,11 @@ func TestOffboardingExport(t *testing.T) {
 	if len(off) != 3 {
 		t.Fatalf("offboarding.csv %v", off)
 	}
-	want1 := []string{"ana@example.com", "2026-10-02T09:00:00Z", "scim PATCH active=false", "2", "true", "1", "0", "", "true", "2026-10-01T09:00:00Z", "0", "2026-10-02T09:01:00Z"}
-	want2 := []string{"bob@example.com", "2026-10-04T09:00:00Z", "'-scim DELETE", "0", "true", "0", "0", "'+timeout", "false", "", "2", ""}
+	if off[0][len(off[0])-1] != "person" {
+		t.Errorf("person is not the last column: %v", off[0])
+	}
+	want1 := []string{"ana@example.com", "2026-10-02T09:00:00Z", "scim PATCH active=false", "2", "true", "1", "0", "", "true", "2026-10-01T09:00:00Z", "0", "2026-10-02T09:01:00Z", "p-aaaaaaaaaaaaaaaaaaaaaaaa"}
+	want2 := []string{"bob@example.com", "2026-10-04T09:00:00Z", "'-scim DELETE", "0", "true", "0", "0", "'+timeout", "false", "", "2", "", ""}
 	if strings.Join(off[1], "|") != strings.Join(want1, "|") || strings.Join(off[2], "|") != strings.Join(want2, "|") {
 		t.Errorf("offboarding.csv\n%v\n%v", off[1], off[2])
 	}

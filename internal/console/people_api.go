@@ -88,7 +88,11 @@ func (p *People) Held(ctx context.Context) ([]HeldView, error) {
 
 func (p *People) view(ctx context.Context, o Owner) (HeldView, error) {
 	h := o.Held
-	v := HeldView{Email: o.Email, Source: h.Source, Subject: h.Subject, KnownSubject: earlierAccount, At: h.At, Via: h.Via,
+	subject := h.Subject
+	if subject == "" {
+		subject = earlierAccount
+	}
+	v := HeldView{Email: o.Email, Source: h.Source, Subject: subject, KnownSubject: earlierAccount, At: h.At, Via: h.Via,
 		Rules: []string{}, Windows: []string{}, Deciding: o.Resolving != nil, FormerPerson: accountInPrevious(o, h.Source, h.SubjectHash)}
 	for _, idn := range o.Identities {
 		if idn.Source == h.Source {

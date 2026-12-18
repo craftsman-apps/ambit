@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -62,11 +63,13 @@ type CaptureEraseStore interface {
 	// EraseSteps deletes the person's rows in the Sessions table (ambit_steps_v1) for the email, the pairs and the legacy
 	// keys found for the person, and returns how many there were.
 	EraseSteps(ctx context.Context, email string, identity ErasedIdentity) (uint64, error)
-	// AddSubjectTombstones stores the salt fingerprint and the salted hashes of the erased subjects (pairs, every subject,
-	// and subjects without a known issuer) before the delete, so the sweep and the creation copy delete rows of those
-	// subjects even when otel_logs no longer holds the email rows. It fails when the state table does not exist or when
-	// tombstones exist with another salt fingerprint.
-	AddSubjectTombstones(ctx context.Context, saltFingerprint string, pairHashes, subjectHashes, anyHashes []string) error
+	// AddSubjectTombstones stores the salt fingerprint and the salted hashes of the erased subjects before the delete, so
+	// the sweep and the creation copy delete rows of those subjects even when otel_logs no longer holds the email rows.
+	// rowSubjectHashes are the raw subjects S still in the record (they match rows with any email); pairHashes,
+	// subjectHashes and anyHashes are the pairs found in the records (they match rows with no email). scope is the erased
+	// person's period (nil: no person record, the tombstones apply to the whole table). It fails when the state table does
+	// not exist or when tombstones exist with another salt fingerprint.
+	AddSubjectTombstones(ctx context.Context, saltFingerprint string, scope *EraseScope, rowSubjectHashes, pairHashes, subjectHashes, anyHashes []string) error
 }
 
 // ErasedSubject is a token subject found at an erasure, with its token issuer ("" when the record has none or it is unknown).
@@ -86,7 +89,27 @@ type ErasedKey struct {
 type ErasedIdentity struct {
 	Subjects   []ErasedSubject
 	LegacyKeys []ErasedKey
+	// Scope is set when the address has a person record: the person chosen for the erasure, the raw subjects still in the
+	// record for that person (S), and, when the address had more than one person, that person's period. nil: an address with no
+	// person record (the 0.8.x behaviour).
+	Scope *EraseScope
 }
+
+// EraseScope is the person part of an erasure (FX8c). Multi is true when the address had more than one person: the Sessions
+// rows, the otel_logs statement and the usage summary statement are then limited to From..To and to the address, the person
+// and the raw subjects S still kept for that person. With one person the statements stay as before; From..To still bounds
+// the erased mark and the subject tombstones of a later Sessions copy or fill. From zero: no lower bound; To zero: no
+// upper bound.
+type EraseScope struct {
+	Multi    bool
+	Person   string
+	From, To time.Time
+	Subjects []string
+}
+
+// EraseKeptHashDetail is the Detail of the erased proof when the address had a person record: the identity provider account
+// IDs are replaced by their one-way hash (owner decision D6 B).
+const EraseKeptHashDetail = "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash."
 
 // isASCII says whether v has only bytes below 128.
 func isASCII(v string) bool {
@@ -119,7 +142,9 @@ func stepsNanoTimeSQL(t time.Time) string {
 type CaptureErase struct {
 	Keys  *CaptureKeys
 	Store CaptureEraseStore
-	Emit  func(*logspb.LogRecord)
+	// People reads and updates the person record of an address (nil: no person records in this process or test).
+	People *KeyService
+	Emit   func(*logspb.LogRecord)
 	// Settle is how long to wait after the marker: ambit-capture reads the marker every 5 seconds (the last one is kept when a read fails), checks
 	// it again before each write (the keys it uses are at most 20 seconds old, or it stores nothing), and it waits at most 20 seconds for an insert, so after
 	// this wait the receiver writes no row of the person any more. ClickHouse may still commit an insert that the receiver gave up: SweepErased deletes
@@ -175,9 +200,89 @@ type EraseResult struct {
 	Note       string   `json:"note"`
 }
 
-// Erase does the erasure. admin and email are lower-cased. The first record is written before anything is deleted: when it cannot be
-// written, nothing happens. Every step is safe to repeat, so an erasure that failed in the middle is finished by asking again.
-func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (*EraseResult, error) {
+// eraseTarget is the person choice of an erasure: which person of the address (when it had more than one) and the period
+// and raw subjects still in the record for that person.
+type eraseTarget struct {
+	hasRecord       bool
+	person          string
+	current         string
+	currentSelected bool
+	multi           bool
+	since, until    time.Time
+	subjects        []string
+}
+
+// sameEraseTarget says whether two resolved choices are the same person record state (the period, the persons and the raw
+// subjects still kept for the chosen person).
+func sameEraseTarget(a, b eraseTarget) bool {
+	return a.hasRecord == b.hasRecord && a.person == b.person && a.currentSelected == b.currentSelected &&
+		a.multi == b.multi && a.since.Equal(b.since) && a.until.Equal(b.until) && slices.Equal(a.subjects, b.subjects)
+}
+
+// resolveEraseTarget reads the persons of the address and resolves the admin's choice. With one person on the address (or
+// no person record) nothing changes for the admin; with more than one person, person is required and must be the current
+// person or one from previous.
+func (e *CaptureErase) resolveEraseTarget(ctx context.Context, email, person string) (eraseTarget, error) {
+	var t eraseTarget
+	person = strings.TrimSpace(person)
+	if e.People == nil {
+		if person != "" {
+			return t, inputErr("This address has no person with that ID. Leave the person empty.")
+		}
+		return t, nil
+	}
+	people, err := e.People.PeopleAt(ctx, email)
+	if err != nil {
+		return t, fmt.Errorf("read the person record of the address: %w", err)
+	}
+	if len(people) == 0 {
+		if person != "" {
+			return t, inputErr("This address has no person with that ID. Leave the person empty.")
+		}
+		return t, nil
+	}
+	t.hasRecord = true
+	current := people[len(people)-1]
+	t.current = current.Person
+	const choose = "This address belonged to more than one person. Choose the current or the former person."
+	if len(people) == 1 {
+		if person != "" && person != current.Person {
+			return t, inputErr("This address has one person. Leave the person empty or choose the current person.")
+		}
+		t.person, t.currentSelected, t.subjects = current.Person, true, append([]string(nil), current.Subjects...)
+		return t, nil
+	}
+	t.multi = true
+	if person == "" {
+		return t, inputErr(choose)
+	}
+	var chosen *PersonAt
+	for i := range people {
+		if people[i].Person == person {
+			chosen = &people[i]
+			break
+		}
+	}
+	if chosen == nil {
+		return t, inputErr("This address has no person with that ID. Choose the current or the former person.")
+	}
+	t.person, t.currentSelected, t.subjects = chosen.Person, chosen.Current, append([]string(nil), chosen.Subjects...)
+	if !chosen.Since.IsZero() {
+		t.since = chosen.Since
+	}
+	if chosen.Current {
+		t.until = time.Time{} // set to the erasure time by Erase
+	} else {
+		t.until = chosen.Until
+	}
+	return t, nil
+}
+
+// Erase does the erasure. admin and email are lower-cased. person selects the person to erase when the address had more than
+// one person (the current person or one from previous); with one person it may be empty. The first record is written before
+// anything is deleted: when it cannot be written, nothing happens. Every step is safe to repeat, so an erasure that failed in
+// the middle is finished by asking again.
+func (e *CaptureErase) Erase(ctx context.Context, admin, email, person, reason string) (*EraseResult, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	reason = strings.TrimSpace(reason)
 	if !emailForStatements.MatchString(email) {
@@ -188,6 +293,22 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	}
 	if strings.Contains(strings.ToLower(reason), email) {
 		return nil, inputErr("Do not write the person's email address in the reason: it would stay in the record of the erasure. Use a case number.")
+	}
+	now := time.Now
+	if e.Now != nil {
+		now = e.Now
+	}
+	target, err := e.resolveEraseTarget(ctx, email, person)
+	if err != nil {
+		return nil, err
+	}
+	startedAt := now()
+	if target.currentSelected {
+		target.until = startedAt.UTC()
+	}
+	var scope *EraseScope
+	if target.hasRecord {
+		scope = &EraseScope{Multi: target.multi, Person: target.person, From: target.since, To: target.until, Subjects: target.subjects}
 	}
 	if ready, err := e.Store.Ready(ctx); err != nil {
 		return nil, err
@@ -210,15 +331,13 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 		return nil, err
 	}
 	hash := capture.SubjectHash(salt, email)
-	now := time.Now
-	if e.Now != nil {
-		now = e.Now
-	}
 	admin = strings.ToLower(strings.TrimSpace(admin))
 	// Each erasure has an ID (in the key, and in both of its records), so that a record that finishes one erasure never ends another one of the
 	// same person. The order of the writes: (1) the key erasing.<hash> in the ConfigMap, (2) the record erase-started, (3) the mark erased.<hash>, (4) the
-	// deletions, (5) the record erased, (6) the key is removed. The console stopped after any of them is finished at its next start from the
-	// key (Resume); nothing is deleted before the record (2) exists, and a failed (2) puts the earlier key back (or removes it, when there was none).
+	// deletions, (5) the record erased, (6) the current person's raw account IDs are cleared, (7) the key is removed. The console stopped after any of
+	// them is finished at its next start from the key (Resume); nothing is deleted before the record (2) exists, and a failed (2) puts the earlier key
+	// back (or removes it, when there was none). The raw subjects are cleared after (5) so an erasure whose proof write failed can be asked again
+	// with the subjects still in the record; the unfinished note keeps the person ID, so a restart clears them too.
 	id, err := newEraseID()
 	if err != nil {
 		return nil, err
@@ -227,11 +346,20 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 		return nil, ErrErasureRunning
 	}
 	defer e.end(hash)
+	notePerson := ""
+	if target.hasRecord {
+		notePerson = target.person
+	}
+	var notePeriod erasePeriod
+	noteScoped := target.hasRecord
+	if noteScoped {
+		notePeriod = erasePeriod{From: target.since, To: target.until}
+	}
 	var prev string // the note of an earlier erasure that did not finish: it stays when this one does not start
-	if prev, err = e.Keys.ReplaceErasing(ctx, hash, id); err != nil {
+	if prev, err = e.Keys.ReplaceErasingForScope(ctx, hash, id, notePerson, notePeriod, noteScoped); err != nil {
 		return nil, fmt.Errorf("note the erasure: %w", err)
 	}
-	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofEraseStarted, Actor: admin, SubjectHash: hash, Reason: reason, EraseID: id}); err != nil {
+	if err := e.record(ctx, CaptureProof{Time: startedAt.UTC(), Action: ProofEraseStarted, Actor: admin, SubjectHash: hash, Reason: reason, EraseID: id}); err != nil {
 		if cerr := e.Keys.RestoreErasing(context.WithoutCancel(ctx), hash, id, prev); cerr != nil {
 			slog.Warn("capture: the note of an erasure that did not start could not be put back (the next start finishes it)", "err", cerr)
 		}
@@ -240,8 +368,14 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	// From here on the erasure goes on when the browser leaves: a half-finished erasure would leave the marker and the rows.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 	defer cancel()
-	if err := e.Keys.MarkErased(ctx, hash); err != nil {
-		return nil, fmt.Errorf("mark the person as erased: %w", err)
+	var markErr error
+	if target.hasRecord {
+		markErr = e.Keys.MarkErasedPeriod(ctx, hash, target.since, target.until)
+	} else {
+		markErr = e.Keys.MarkErased(ctx, hash)
+	}
+	if markErr != nil {
+		return nil, fmt.Errorf("mark the person as erased: %w", markErr)
 	}
 	time.Sleep(e.Settle)
 	before, after, err := e.Store.EraseSubject(ctx, hash)
@@ -251,15 +385,56 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	if after != 0 {
 		return nil, fmt.Errorf("%d rows of the person are still in the capture table after the deletion; ask again", after)
 	}
+	if e.People != nil {
+		// A sign-in or an admin decision may have changed the persons of the address while the receiver was stopping:
+		// never delete the Sessions rows with a scope that the record no longer has.
+		fresh, ferr := e.resolveEraseTarget(ctx, email, person)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if fresh.currentSelected {
+			fresh.until = startedAt.UTC()
+		}
+		if !sameEraseTarget(target, fresh) {
+			return nil, fmt.Errorf("the person record of this address changed while the erasure ran; ask again")
+		}
+	}
 	// The pairs, legacy keys and tombstones are found and stored BEFORE the Sessions DELETE: a failed tombstone write must
 	// not lose the link between the email and the subject (the tombstones are what the sweep and the creation copy use later).
-	identity, err := e.Store.FindErasedIdentity(ctx, email)
-	if err != nil {
-		return nil, err
+	var identity ErasedIdentity
+	if target.multi {
+		// An address with more than one person: only the selected person's period and the raw subjects still in the record
+		// for that person are used. The subjects found by email in the audit records may belong to the other person.
+		identity = ErasedIdentity{Scope: scope}
+	} else {
+		identity, err = e.Store.FindErasedIdentity(ctx, email)
+		if err != nil {
+			return nil, err
+		}
+		identity.Scope = scope
 	}
+	// The raw subjects still in the record (S) match rows with any email, so they are stored apart from the pairs found in
+	// the records (which match only rows with no email, as before). A later copy or fill cannot bring their rows back.
 	pairHashes, subjectHashes, anyHashes := subjectTombstoneHashes(salt, identity.Subjects)
-	if len(pairHashes)+len(subjectHashes)+len(anyHashes) > 0 {
-		if err := e.Store.AddSubjectTombstones(ctx, captureSaltFingerprint(salt), pairHashes, subjectHashes, anyHashes); err != nil {
+	seenS := map[string]bool{}
+	var rowSubjectHashes []string
+	for _, sub := range target.subjects {
+		if sub == "" {
+			continue
+		}
+		h := subjectTombstoneHash(salt, sub)
+		if !seenS[h] {
+			seenS[h] = true
+			rowSubjectHashes = append(rowSubjectHashes, h)
+		}
+	}
+	sort.Strings(rowSubjectHashes)
+	if len(rowSubjectHashes)+len(pairHashes)+len(subjectHashes)+len(anyHashes) > 0 {
+		var tombScope *EraseScope
+		if scope != nil {
+			tombScope = &EraseScope{From: scope.From, To: scope.To}
+		}
+		if err := e.Store.AddSubjectTombstones(ctx, captureSaltFingerprint(salt), tombScope, rowSubjectHashes, pairHashes, subjectHashes, anyHashes); err != nil {
 			return nil, fmt.Errorf("store the subject tombstones of the erasure: %w", err)
 		}
 	}
@@ -267,17 +442,29 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	if err != nil {
 		return nil, err
 	}
-	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: admin, SubjectHash: hash, Reason: reason, RowsBefore: before, RowsAfter: after, EraseID: id}); err != nil {
+	detail := ""
+	if target.hasRecord {
+		detail = EraseKeptHashDetail
+	}
+	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: admin, SubjectHash: hash, Reason: reason, RowsBefore: before, RowsAfter: after, Detail: detail, EraseID: id}); err != nil {
 		return nil, err
+	}
+	// D6 B: after an erase only the keyed hash of the identity provider account IDs stays in the owner record (current
+	// person's identities; and a held account of any erased person keeps only its hash in the held dialog).
+	if target.hasRecord {
+		if err := e.People.ClearErasedSubject(ctx, email, target.person); err != nil {
+			return nil, fmt.Errorf("clear the identity provider account IDs: %w", err)
+		}
 	}
 	if err := e.Keys.ClearErasing(ctx, hash, id); err != nil { // the erasure is done: a key that stays is removed at the next start
 		slog.Warn("capture: the note of a finished erasure could not be removed", "err", err)
 	}
 	db := chIdentifier(e.Database)
-	statements := eraseStatements(db, email, identity.Subjects)
+	statements := eraseStatementsFor(db, email, identity)
 	return &EraseResult{CaptureRows: before, SessionRows: steps, Statements: statements, Note: "Run the statements as an admin of the ClickHouse: they remove the person from the audit records and the usage summary, which Ambit does not delete from by itself " +
 		"(docs/offboarding.md). A call that has no email, only the token's subject, is found by LogAttributes['jwt.sub'] and subject; the statements include the token subjects and issuers found for the person. Calls that were in a window stay in the " +
-		"customer's own ClickHouse backups until the backups expire. The Sessions copy deletes erased rows after each copied day and each person-row fill pass deletes tombstoned subjects; the person-row fill never adds a row. A call made after the erasure is recorded again, so offboarding comes first."}, nil
+		"customer's own ClickHouse backups until the backups expire. The Sessions copy deletes erased rows after each copied day and each person-row fill pass deletes tombstoned subjects; the person-row fill never adds a row. A call made after the erasure is recorded again, so offboarding comes first. " +
+		"The captured content is kept per email address: erasing one person of an address erases the captured content of the whole address and marks the address as never captured again."}, nil
 }
 
 // subjectTombstoneHashes splits the subjects found at an erasure into salted hashes: pairs with an issuer, every subject
@@ -320,10 +507,20 @@ func sqlQuote(v string) string {
 // eraseStatements are the two statements for the stores the console does not delete by itself. They are issuer-aware and
 // compare the email with lowerUTF8 on both sides; the subjects branch matches only rows with no email.
 func eraseStatements(db, email string, subjects []ErasedSubject) []string {
+	return eraseStatementsFor(db, email, ErasedIdentity{Subjects: subjects})
+}
+
+// eraseStatementsFor is eraseStatements with the person scope of FX8c. With a person record the otel_logs statement also
+// matches LogAttributes['ambit.person'] and, when present, LogAttributes['jwt.sub'] IN S (S = the raw subjects still kept
+// in the record for the person); with more than one person both statements are limited to that person's period, and the
+// usage summary table is limited to the address with the UTC days of the period (the day of a change is erased for both
+// persons), without the no-email subject branch. The printed statements are for the admin to run; they are never run by
+// the console.
+func eraseStatementsFor(db, email string, identity ErasedIdentity) []string {
+	subjects := identity.Subjects
+	scope := identity.Scope
 	seenPair := map[ErasedSubject]bool{}
 	var pairs []ErasedSubject
-	seenSub := map[string]bool{}
-	var subs []string
 	for _, s := range subjects {
 		if s.Subject == "" {
 			continue
@@ -332,9 +529,17 @@ func eraseStatements(db, email string, subjects []ErasedSubject) []string {
 			seenPair[s] = true
 			pairs = append(pairs, s)
 		}
-		if s.Issuer == "" && !seenSub[s.Subject] {
-			seenSub[s.Subject] = true
-			subs = append(subs, s.Subject)
+	}
+	personID := ""
+	var sVals []string
+	if scope != nil {
+		personID = scope.Person
+		seenS := map[string]bool{}
+		for _, v := range scope.Subjects {
+			if v != "" && !seenS[v] {
+				seenS[v] = true
+				sVals = append(sVals, v)
+			}
 		}
 	}
 	sort.Slice(pairs, func(i, j int) bool {
@@ -343,8 +548,13 @@ func eraseStatements(db, email string, subjects []ErasedSubject) []string {
 		}
 		return pairs[i].Issuer < pairs[j].Issuer
 	})
-	sort.Strings(subs)
-	otel := "ALTER TABLE " + db + ".otel_logs DELETE WHERE lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8(" + sqlQuote(email) + ")"
+	sort.Strings(sVals)
+	multi := scope != nil && scope.Multi
+	otelOr := []string{}
+	if personID != "" {
+		otelOr = append(otelOr, "LogAttributes['ambit.person'] = "+sqlQuote(personID))
+	}
+	otelOr = append(otelOr, "lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8("+sqlQuote(email)+")")
 	if len(pairs) > 0 {
 		parts := make([]string, 0, len(pairs))
 		for _, p := range pairs {
@@ -356,32 +566,74 @@ func eraseStatements(db, email string, subjects []ErasedSubject) []string {
 				parts = append(parts, "(LogAttributes['jwt.email'] = '' AND LogAttributes['jwt.sub'] = "+sqlQuote(p.Subject)+" AND (LogAttributes['ambit.token_issuer'] = '' OR LogAttributes['ambit.token_issuer'] = "+sqlQuote(p.Issuer)+"))")
 			}
 		}
-		otel += " OR (" + strings.Join(parts, " OR ") + ")"
+		otelOr = append(otelOr, "("+strings.Join(parts, " OR ")+")")
 	}
-	calls := "ALTER TABLE " + db + ".ambit_calls_daily_v3 DELETE WHERE lowerUTF8(email) = lowerUTF8(" + sqlQuote(email) + ")"
-	// The Usage summary table has no issuer column: a subject row with no email is matched by subject.
-	if len(pairs) > 0 {
-		all := map[string]bool{}
-		var list []string
-		for _, p := range pairs {
-			if !all[p.Subject] {
-				all[p.Subject] = true
-				list = append(list, p.Subject)
-			}
-		}
-		for _, s := range subs {
-			if !all[s] {
-				all[s] = true
-				list = append(list, s)
-			}
-		}
-		sort.Strings(list)
-		q := make([]string, len(list))
-		for i, v := range list {
+	if scope != nil && len(sVals) > 0 {
+		q := make([]string, len(sVals))
+		for i, v := range sVals {
 			q[i] = sqlQuote(v)
 		}
-		calls += " OR (email = '' AND subject IN (" + strings.Join(q, ", ") + "))"
+		otelOr = append(otelOr, "LogAttributes['jwt.sub'] IN ("+strings.Join(q, ", ")+")")
 	}
+	var periodOtel string
+	if multi {
+		var p []string
+		if !scope.From.IsZero() {
+			p = append(p, "Timestamp >= "+stepsNanoTimeSQL(scope.From))
+		}
+		if !scope.To.IsZero() {
+			p = append(p, "Timestamp < "+stepsNanoTimeSQL(scope.To))
+		}
+		if len(p) > 0 {
+			periodOtel = strings.Join(p, " AND ")
+		}
+	}
+	otelWhere := strings.Join(otelOr, " OR ")
+	if multi && periodOtel != "" {
+		otelWhere = "(" + otelWhere + ") AND " + periodOtel
+	}
+	otel := "ALTER TABLE " + db + ".otel_logs DELETE WHERE " + otelWhere
+	callsOr := []string{"lowerUTF8(email) = lowerUTF8(" + sqlQuote(email) + ")"}
+	subjList := []string{}
+	seenCallsSub := map[string]bool{}
+	for _, p := range pairs {
+		if !seenCallsSub[p.Subject] {
+			seenCallsSub[p.Subject] = true
+			subjList = append(subjList, p.Subject)
+		}
+	}
+	if scope != nil {
+		for _, v := range scope.Subjects {
+			if v != "" && !seenCallsSub[v] {
+				seenCallsSub[v] = true
+				subjList = append(subjList, v)
+			}
+		}
+	}
+	sort.Strings(subjList)
+	if !multi && len(subjList) > 0 {
+		q := make([]string, len(subjList))
+		for i, v := range subjList {
+			q[i] = sqlQuote(v)
+		}
+		callsOr = append(callsOr, "(email = '' AND subject IN ("+strings.Join(q, ", ")+"))")
+	}
+	callsWhere := strings.Join(callsOr, " OR ")
+	callsComment := ""
+	if multi {
+		var d []string
+		if !scope.From.IsZero() {
+			d = append(d, "day >= toDate('"+scope.From.UTC().Format("2006-01-02")+"')")
+		}
+		if !scope.To.IsZero() {
+			d = append(d, "day <= toDate('"+scope.To.UTC().Format("2006-01-02")+"')")
+		}
+		if len(d) > 0 {
+			callsWhere = "(" + callsWhere + ") AND " + strings.Join(d, " AND ")
+		}
+		callsComment = "-- The day of a change is erased for both persons: the days are the UTC days of the person's period.\n"
+	}
+	calls := callsComment + "ALTER TABLE " + db + ".ambit_calls_daily_v3 DELETE WHERE " + callsWhere
 	return []string{otel + ";", calls + ";"}
 }
 
@@ -405,14 +657,20 @@ var plainName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // recovery never needs it. For each such person it sets the erased mark again, waits for the receiver, deletes the person's rows by their hash and
 // writes the record erased in the name of the console (it never copies an admin or a case from a row it read), with the ID of the erasure it
 // finishes; it removes the note only while the note still names that erasure, so an erasure that an admin started during the wait stays
-// unfinished and is finished by the next start. A person whose erased record is there already is only cleaned from the notes, so a second start
-// repeats nothing. It returns how many erasures it finished.
+// unfinished and is finished by the next start. A person whose erased record is there already finishes the clear of the current person's raw
+// account IDs and removes the note, so a second start repeats nothing. It returns how many erasures it finished.
 //
-// The person's email is not kept, so the Sessions rows and the statements of the answer are left: the erased record says so (ResumedDetail),
-// and an erasure that is asked again does them.
+// The person's email is not kept, so the Sessions rows and the statements of the answer are left (and the raw account IDs stay in the
+// owner record, so a new erasure can still print S): the erased record says so (ResumedDetail), and an erasure that is asked again does them.
+// A note whose erased record exists already finishes the clearing of the current person's raw account IDs when the console stopped
+// between that record and the clear.
 func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 	notes, err := e.Keys.ErasingNotes(ctx)
 	if err != nil || len(notes) == 0 {
+		return 0, err
+	}
+	noteMetas, err := e.Keys.ErasingNoteMeta(ctx)
+	if err != nil {
 		return 0, err
 	}
 	ready, err := e.Store.Ready(ctx)
@@ -435,7 +693,15 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 	var todo []string
 	for _, h := range hashes {
 		if p, ok := recs[h]; ok && !p.Unfinished && p.EraseID == notes[h] {
-			// The erased record is written already (the console stopped before it removed the note).
+			// The erased record is written already: the console stopped before it cleared the raw account IDs or removed the
+			// note. Clear the subjects again only after a real erased proof (a capture-only recovery proof keeps S for the
+			// Sessions rows and statements that a new erasure still has to do), then remove the note.
+			if p.Detail != ResumedDetail {
+				if err := e.finishErasedSubject(ctx, h, noteMetas[h].Person); err != nil {
+					errs = append(errs, fmt.Errorf("clear the identity provider account IDs: %w", err))
+					continue
+				}
+			}
 			if err := e.Keys.ClearErasing(ctx, h, notes[h]); err != nil {
 				errs = append(errs, err)
 			}
@@ -446,9 +712,15 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 			errs = append(errs, errors.New("an erasure of a person runs in this console; its note is tried again"))
 			continue
 		}
-		if err := e.Keys.MarkErased(ctx, h); err != nil {
+		var markErr error
+		if meta := noteMetas[h]; meta.Scoped {
+			markErr = e.Keys.MarkErasedPeriod(ctx, h, meta.Period.From, meta.Period.To)
+		} else {
+			markErr = e.Keys.MarkErased(ctx, h)
+		}
+		if markErr != nil {
 			e.end(h)
-			errs = append(errs, fmt.Errorf("mark the person as erased: %w", err))
+			errs = append(errs, fmt.Errorf("mark the person as erased: %w", markErr))
 			continue
 		}
 		todo = append(todo, h)
@@ -483,6 +755,8 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 		if err == nil {
 			err = e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: "ambit-console", SubjectHash: h, RowsBefore: before, RowsAfter: after, Detail: ResumedDetail, EraseID: id})
 		}
+		// The raw account IDs stay until a new erasure that has the email address: the Sessions rows and the statements
+		// of the answer are still to do, and S is needed for them (ResumedDetail says so).
 		if err == nil {
 			err = e.Keys.ClearErasing(ctx, h, id)
 		}
@@ -493,6 +767,33 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 		done++
 	}
 	return done, errors.Join(errs...)
+}
+
+// finishErasedSubject clears the raw identity provider account IDs of person when a restart finishes an erasure that had
+// reached the erased record (owner decision D6 B). The note names the person, not the email; the owner record is found by
+// hashing its email with the capture salt. It is a no-op when the erasure had no person to clear or cleared them already.
+func (e *CaptureErase) finishErasedSubject(ctx context.Context, captureHash, person string) error {
+	if person == "" || e.People == nil {
+		return nil
+	}
+	salt, err := e.Keys.Salt(ctx)
+	if err != nil {
+		return err
+	}
+	owners, err := e.People.ownerRecords(ctx)
+	if err != nil {
+		return err
+	}
+	for _, o := range owners {
+		if o.Kind != "" {
+			continue
+		}
+		if capture.SubjectHash(salt, strings.ToLower(strings.TrimSpace(o.Email))) != captureHash {
+			continue
+		}
+		return e.People.ClearErasedSubject(ctx, o.Email, person)
+	}
+	return nil
 }
 
 // LateErasure is a person (hex subject hash) whose rows were found in the capture table after their erasure, and deleted again.
@@ -631,13 +932,14 @@ func (c *Catalog) registerCapture(mux *http.ServeMux, allow func(string, func(ht
 		}
 		var in struct {
 			Email  string `json:"email"`
+			Person string `json:"person"`
 			Reason string `json:"reason"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil {
-			writeErr(w, http.StatusBadRequest, "send {\"email\": ..., \"reason\": ...}")
+			writeErr(w, http.StatusBadRequest, "send {\"email\": ..., \"person\": ..., \"reason\": ...} (person is only needed when the address had more than one person)")
 			return
 		}
-		res, err := c.Erase.Erase(r.Context(), s.Email, in.Email, in.Reason)
+		res, err := c.Erase.Erase(r.Context(), s.Email, in.Email, in.Person, in.Reason)
 		var bad *CaptureInputError
 		switch {
 		case errors.As(err, &bad):
@@ -758,7 +1060,7 @@ func (s ClickHouseCaptureStore) mutationRunning(ctx context.Context, table, need
 	return n > 0, err
 }
 
-func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFingerprint string, pairHashes, subjectHashes, anyHashes []string) error {
+func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFingerprint string, scope *EraseScope, rowSubjectHashes, pairHashes, subjectHashes, anyHashes []string) error {
 	var exists uint64
 	if err := s.row(ctx, &exists, "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?", stepsState); err != nil {
 		return err
@@ -766,7 +1068,7 @@ func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFi
 	if exists == 0 {
 		return fmt.Errorf("the Sessions state table %s does not exist: cannot store the subject tombstones of the erasure", stepsState)
 	}
-	if len(pairHashes)+len(subjectHashes)+len(anyHashes) == 0 {
+	if len(rowSubjectHashes)+len(pairHashes)+len(subjectHashes)+len(anyHashes) == 0 {
 		return nil
 	}
 	qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}))
@@ -795,7 +1097,10 @@ func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFi
 			}
 		}
 	}
-	keys := make([]string, 0, len(pairHashes)+len(subjectHashes)+len(anyHashes))
+	keys := make([]string, 0, len(rowSubjectHashes)+len(pairHashes)+len(subjectHashes)+len(anyHashes))
+	for _, h := range rowSubjectHashes {
+		keys = append(keys, stateTombstoneRow+h)
+	}
 	for _, h := range pairHashes {
 		keys = append(keys, stateTombstonePair+h)
 	}
@@ -805,10 +1110,14 @@ func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFi
 	for _, h := range anyHashes {
 		keys = append(keys, stateTombstoneAny+h)
 	}
+	value := "1"
+	if scope != nil {
+		value = "period:" + formatErasePeriod(scope.From, scope.To)
+	}
 	for _, batch := range boundedChunks(keys, 100) {
 		qc := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}),
-			clickhouse.WithParameters(clickhouse.Parameters{"keys": arrayLiteral(batch)}))
-		if _, err := s.DB.ExecContext(qc, "INSERT INTO "+stepsState+" (key, value, at) SELECT arrayJoin({keys:Array(String)}), '1', now64(3, 'UTC')"); err != nil {
+			clickhouse.WithParameters(clickhouse.Parameters{"keys": arrayLiteral(batch), "value": value}))
+		if _, err := s.DB.ExecContext(qc, "INSERT INTO "+stepsState+" (key, value, at) SELECT arrayJoin({keys:Array(String)}), {value:String}, now64(3, 'UTC')"); err != nil {
 			return err
 		}
 	}
@@ -1189,9 +1498,18 @@ func (s ClickHouseCaptureStore) EraseSteps(ctx context.Context, email string, id
 	sort.Strings(allSubs)
 	sort.Strings(wildSubs)
 	sort.Strings(pairSubs)
+	scope := identity.Scope
 	var total uint64
 	del := func(where string, params clickhouse.Parameters) error {
+		if scope != nil && !scope.Multi && !scope.To.IsZero() {
+			// A single person's record is cleared up to the erasure time: a call made after it (in the settling wait) is
+			// recorded again, and a new person bound meanwhile keeps its rows.
+			where = "(" + where + ") AND ts < " + stepsNanoTimeSQL(scope.To)
+		}
 		p := clickhouse.Parameters{"email": chString(email)}
+		if scope != nil {
+			p["s"] = arrayLiteral(scope.Subjects)
+		}
 		for k, v := range params {
 			p[k] = v
 		}
@@ -1215,8 +1533,39 @@ func (s ClickHouseCaptureStore) EraseSteps(ctx context.Context, email string, id
 		total += cnt
 		return nil
 	}
+	if scope != nil && scope.Multi {
+		// An address with more than one person: only the selected person's period and (email = address OR actor = address OR
+		// subject IN S). Rows of the other person outside the period, and with another raw subject, stay.
+		conds := []string{emailComparison("email", email), emailComparison("actor", email)}
+		if hasSubject && len(scope.Subjects) > 0 {
+			conds = append(conds, "has({s:Array(String)}, subject)")
+		}
+		var period []string
+		if !scope.From.IsZero() {
+			period = append(period, "ts >= "+stepsNanoTimeSQL(scope.From))
+		}
+		if !scope.To.IsZero() {
+			period = append(period, "ts < "+stepsNanoTimeSQL(scope.To))
+		}
+		where := "(" + strings.Join(conds, " OR ") + ")"
+		if len(period) > 0 {
+			where = strings.Join(period, " AND ") + " AND " + where
+		}
+		if err := del(where, nil); err != nil {
+			return 0, err
+		}
+		return total, nil
+	}
 	if err := del(emailComparison("email", email)+" OR "+emailComparison("actor", email), nil); err != nil {
 		return 0, err
+	}
+	// With one person: as before, plus subject IN S (the raw token subjects still in the record for that person, S).
+	if scope != nil && hasSubject && len(scope.Subjects) > 0 {
+		for _, batch := range boundedChunks(scope.Subjects, 100) {
+			if err := del("has({t:Array(String)}, subject)", clickhouse.Parameters{"t": arrayLiteral(batch)}); err != nil {
+				return 0, err
+			}
+		}
 	}
 	subjectMatchBatches := func(base string, field string, subs []string) error {
 		for _, batch := range boundedChunks(subs, 100) {

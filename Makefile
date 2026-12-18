@@ -11,7 +11,7 @@ CRDS := charts/ambit-crds
 KIND_CLUSTER ?= ambit
 IMAGE ?= ambit-console:dev
 
-.PHONY: argocd-images preset-live verify-upgrade restore-pins contracts kind-up kind-down deps lint web test-go ci-scripts-test envtest-assets argocd metrics-server proto image install install-crds test test-ui test-presidio generate vendor-crds
+.PHONY: argocd-images preset-live verify-upgrade restore-pins contracts kind-up kind-down deps lint web test-go precheck ci-scripts-test envtest-assets argocd metrics-server proto image install install-crds test test-ui test-presidio generate vendor-crds
 
 # Browser tests (Playwright) against the running kind install; needs the LLM test catalog (make test STEPS=3).
 # AMBIT_E2E_CONTEXT names the cluster for every kubectl call in the tests (web/e2e/kube.ts); they refuse to run without it.
@@ -84,12 +84,18 @@ web:
 test-go: web
 	go vet ./... && KUBEBUILDER_ASSETS="$$($(MAKE) -s envtest-assets)" go test -count=1 ./...
 
-# Script tests that need no cluster: every .github/scripts/*_test.sh and the light test/*_test.sh tests.
+# Local checks before you push: only what the changed files need (docs/maintainers/merging.md, "Before you push").
+# Reads the files changed against origin/main, the uncommitted changes and the new files; prints a summary and exits
+# non-zero on a failed check. PRECHECK_ARGS: for example `make precheck PRECHECK_ARGS=--plan` lists the checks only.
+precheck:
+	hack/precheck.sh $(PRECHECK_ARGS)
+
+# Script tests that need no cluster: every .github/scripts/*_test.sh, the light test/*_test.sh tests and the test of precheck.
 # Fetches the chart dependencies when missing, because chart-images_test.sh renders and packages the chart.
 ci-scripts-test:
 	@set -e; \
 	if ! ls charts/ambit/charts/*.tgz >/dev/null 2>&1; then $(MAKE) deps; fi; \
-	for t in .github/scripts/*_test.sh test/*_test.sh; do echo "== $$t"; "$$t"; done; \
+	for t in .github/scripts/*_test.sh test/*_test.sh hack/precheck_test.sh; do echo "== $$t"; "$$t"; done; \
 	echo "== test/oauthtest/refusal_test.py"; python3 test/oauthtest/refusal_test.py
 
 envtest-assets:

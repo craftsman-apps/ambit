@@ -17,6 +17,7 @@ exec(src)
 
 PORTS = [int(p) for p in os.environ["GW_PORTS"].split(",")]
 KEY = os.environ["KEY"]
+KEY_ID = os.environ.get("KEY_ID", "")
 TOOL = os.environ["ONE_TOOL"]
 MCP_URL = f"https://{MCP}/mcp"
 PRM = f"https://{MCP}/.well-known/oauth-protected-resource/mcp"
@@ -126,9 +127,14 @@ claims1 = jwt_claims(tok1["access_token"])
 check("1 the token carries the verified email (AccessRules by email need it), the person's agent and grant and only the consented scope",
       claims1.get("email_verified") is True and claims1.get("email") == "alice@acme.test" and claims1.get("ambit_agent") and claims1.get("ambit_grant")
       and claims1.get("ambit_scope") == ["time"], sorted(claims1))
+t_person = ch("SELECT now64(3)")
 ok = accepted_everywhere(tok1["access_token"], 400)
 first_ok = time.time() - t0
 check("1 the first token is accepted on every public pod (the gateway has Hydra's key; no five-minute refusal)", ok and first_ok < 240, f"first success after {first_ok:.0f} s")
+# FX8c: a call with an Ambit OAuth token is recorded in ClickHouse with ambit.person set to the token's person ID.
+pA = claims1.get("ambit_person", "")
+person_ok = wait(lambda: int(ch("SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('%s', 3) AND LogAttributes['ambit.kind'] = '' AND LogAttributes['jwt.email'] = 'alice@acme.test' AND LogAttributes['ambit.person'] = '%s'" % (t_person, pA))) >= 1, 120, 2)
+check("1 a call with an Ambit OAuth token reaches ClickHouse with ambit.person set to the token's person ID", bool(pA) and person_ok, (pA, person_ok))
 print(f"   first token accepted everywhere after {first_ok:.0f} s", flush=True)
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -311,6 +317,11 @@ applied, seen = timed_block("block")
 check("5 emergency block: every token is refused on every pod (the policy edit, no Helm run)", len(seen) == len(PORTS), seen)
 check("5 emergency block: a token of the second connection too, whatever it is", all(tools(p, tok2["access_token"])[0] in (401, 403) for p in PORTS))
 check("5 emergency block: API keys keep working on the same route", all(tools(p, key=KEY)[0] == 200 for p in PORTS))
+# FX8c: a call with a personal key reaches ClickHouse with ambit.person set to a random person ID.
+t_key_person = ch("SELECT now64(3)")
+tools(PORTS[0], key=KEY)
+key_person_ok = bool(KEY_ID) and wait(lambda: int(ch("SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('%s', 3) AND LogAttributes['ambit.kind'] = '' AND LogAttributes['ambit.key_id'] = '%s' AND match(LogAttributes['ambit.person'], '^p-[a-z2-7]{24}$')" % (t_key_person, KEY_ID))) >= 1, 120, 2)
+check("5 a call with a personal key reaches ClickHouse with ambit.person set to a person ID", key_person_ok, (KEY_ID, key_person_ok))
 print(f"   emergency block: the edit took {applied:.2f} s; refused on every pod after {max(seen.values()) if seen else float('nan'):.1f} s (counted from the end of the edit)", flush=True)
 # lift it (remove the last clause), then block again with Hydra's key endpoint down and the old key cached on the gateways
 n = len(json.loads(kube("get", POL, "-o", "json"))["spec"]["traffic"]["authorization"]["policy"]["matchExpressions"])

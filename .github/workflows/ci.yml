@@ -891,7 +891,7 @@ jobs:
           curl -fsSL "https://github.com/k3s-io/k3s/releases/download/$v/sha256sum-amd64.txt" | grep -E ' k3s$' | sha256sum --check --strict
           chmod +x k3s && sudo install k3s /usr/local/bin/k3s
           sudo sh -c 'nohup k3s server --disable traefik --write-kubeconfig-mode 644 > /tmp/k3s.log 2>&1 &'
-          for _ in $(seq 1 60); do [ -f /etc/rancher/k3s/k3s.yaml ] && [[ "$(k3s kubectl get nodes 2>/dev/null)" == *' Ready'* ]] && break; sleep 3; done
+          for _ in $(seq 1 60); do [ -f /etc/rancher/k3s/k3s.yaml ] && nodes=$(k3s kubectl get nodes 2>/dev/null) && [[ "$nodes" == *' Ready'* ]] && break; sleep 3; done
           k3s kubectl get nodes -o wide
           cp /etc/rancher/k3s/k3s.yaml "$RUNNER_TEMP/k3s.kubeconfig"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

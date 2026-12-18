@@ -6,7 +6,7 @@ const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
 
 // The live console address (AMBIT_URL or the CI cluster on port 8080) with the host name of another localtest.me service.
 function liveURL(host: string): string {
-  const url = new URL(process.env.AMBIT_URL ?? "http://console.localtest.me:8080");
+  const url = new URL((process.env.AMBIT_URL ?? "").trim() || "http://console.localtest.me:8080");
   url.hostname = `${host}.localtest.me`;
   return url.origin;
 }

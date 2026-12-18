@@ -286,7 +286,8 @@ nothing after it) gets 403 with the message "authorization failed: no Ambit key 
 send a key. Every other refusal keeps its message.
 
 1. The request has a credential. If it carries `x-api-key`, or `Authorization: Bearer ambit_...`, it presents a
-   key, and **only the key counts**. A token sent alongside is ignored.
+   key, and **only the key counts**. A token sent alongside is ignored; the audit record names the key's owner and
+   key ID, never the token's owner.
 2. The key's hash matches a stored key, and the key has the scope of this gateway.
 3. The key has not passed its end (`until`). `until` is the earlier of the chosen end date and the last
    console sign-in plus `apiKeys.inactivityDays`.

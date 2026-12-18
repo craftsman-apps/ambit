@@ -149,7 +149,7 @@ assert "ATTACK_CALL: ${{ needs.attack-tests.result }}" in step, step
 assert 'if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi' in step, step
 assert "attack=(--outcome attack=success)" not in step, step
 PY
-echo "ok   collect passes the real attack-tests result unless it succeeded, so summary.json fails when the call fails"
+echo "ok   collect passes the real attack-tests result to proof-summary, so summary.json fails when the call fails"
 for bad in schema no-cases case-fail case-not-run summary-failed summary-not-run summary-key summary-sum items-empty item-failed item-not-run item-malformed; do
   cp "$tmp/attack/$bad.json" "$d/attack-results.json"
   if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: attack results $bad must fail the summary"; exit 1; fi

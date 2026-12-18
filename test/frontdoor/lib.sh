@@ -45,11 +45,11 @@ server_pods_settled() { # SERVER: the state is "settled" and is the same 8 secon
   local a b; a=$(server_state "$1") && [[ "$a" == settled* ]] || return 1
   sleep 8; b=$(server_state "$1") && [[ "$a" == "$b" ]]
 }
-wait_server_settled() {
-  local s=$1 k="kubectl --request-timeout=20s -n $NS"
-  wait_for 180 "[[ \$($k get deploy '$s' -o jsonpath='{.spec.template.metadata.labels.ambitproject\\.dev/front-door}') == true ]]" || fail "0 the proxy Deployment of server $s has no front-door label in its pod template"
-  $k rollout status "deploy/$s" --timeout=300s >/dev/null || fail "0 the proxy of server $s did not finish its rollout"
-  wait_for 240 "server_pods_settled '$s'" || fail "0 the pods of server $s did not settle: $($k get pods --no-headers 2>&1 | awk -v s="$s-" 'index($1, s) == 1' | tr '\n' ';')"
+wait_server_settled() { # SERVER [CHECK]: CHECK is the check number of a tagged check that calls this helper
+  local s=$1 ck=${2:-0} k="kubectl --request-timeout=20s -n $NS"
+  wait_for 180 "[[ \$($k get deploy '$s' -o jsonpath='{.spec.template.metadata.labels.ambitproject\\.dev/front-door}') == true ]]" || fail "$ck the proxy Deployment of server $s has no front-door label in its pod template"
+  $k rollout status "deploy/$s" --timeout=300s >/dev/null || fail "$ck the proxy of server $s did not finish its rollout"
+  wait_for 240 "server_pods_settled '$s'" || fail "$ck the pods of server $s did not settle: $($k get pods --no-headers 2>&1 | awk -v s="$s-" 'index($1, s) == 1' | tr '\n' ';')"
 }
 # public_pods: PODS = the running public gateway pods that are not being deleted (an old pod of a rollout is still "Running")
 public_pods() {

@@ -1,3 +1,8 @@
+---
+title: Capture the content of calls
+description: Content capture is off by default. An admin turns it on for a set time; the text is masked and encrypted and kept for a short time.
+---
+
 # Capture the content of calls
 
 Ambit's audit trail never keeps what was said in a call: no prompt, no answer, no tool arguments, no tool result. **Content capture** is an opt-in exception. For a short time, and for the calls you choose, Ambit keeps the text so that an admin can read it, for example to look into a security case.

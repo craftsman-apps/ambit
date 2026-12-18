@@ -409,7 +409,7 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 	if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, nfs, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgVolumes) && !refused(err, msgSecret) {
 		t.Errorf("an NFS volume must be refused, got %v", err)
 	}
-	// Volume types that hand a Secret to a node plugin (#918) are not in the allow list of volume types: refused whatever the Secret's name,
+	// Volume types that hand a Secret to a node plugin (#918), and others outside the allow list (nfs, image), are refused whatever the Secret's name,
 	// also without an MCPServer. The server has no MCPServer, so policy 6 allows the object and only policy 5 refuses it.
 	plugin := admClient(t, cfg, "system:serviceaccount:"+admNS+":plugin-proxy-runner", "")
 	pluginCase := func(f func(*corev1.PodSpec)) *appsv1.StatefulSet {
@@ -427,6 +427,8 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		"cinder":     {Cinder: &corev1.CinderVolumeSource{VolumeID: "v"}},
 		"scaleIO":    {ScaleIO: &corev1.ScaleIOVolumeSource{Gateway: "g.example.com", System: "s", SecretRef: &corev1.LocalObjectReference{Name: "any"}, VolumeName: "v"}},
 		"storageos":  {StorageOS: &corev1.StorageOSVolumeSource{VolumeName: "v", SecretRef: &corev1.LocalObjectReference{Name: "any"}}},
+		"nfs":        {NFS: &corev1.NFSVolumeSource{Server: "nfs.example.com", Path: "/"}},
+		"image":      {Image: &corev1.ImageVolumeSource{Reference: "example.com/data:1"}},
 	}
 	for what, src := range pluginVolumes {
 		x := pluginCase(func(p *corev1.PodSpec) { p.Volumes = []corev1.Volume{volume("v", src)} })

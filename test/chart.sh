@@ -354,6 +354,16 @@ for sa in '{"create":null,"name":""}' '{"create":false,"name":""}' '{"create":fa
   msg=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json "toolhive-operator.operator.serviceAccount=$sa" 2>&1) && { echo "FAIL chart: toolhive-operator.operator.serviceAccount=$sa must be refused"; exit 1; }
   grep -qF 'toolhive-operator.operator.serviceAccount: the ToolHive operator would run as the account default' <<<"$msg" && grep -qF 'Set toolhive-operator.operator.serviceAccount.create=true' <<<"$msg" && grep -qF 'toolhive-operator.operator.serviceAccount.name' <<<"$msg" || { echo "FAIL chart: the refusal of serviceAccount=$sa must name the value and the fix: $msg"; exit 1; }
 done
+# The account is the one the policies use (the subchart's fullname when it makes the account): a fullnameOverride of default reaches it too.
+msg=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'toolhive-operator.fullnameOverride="default"' --set-json 'toolhive-operator.operator.serviceAccount={"create":true,"name":""}' 2>&1) && { echo "FAIL chart: toolhive-operator.fullnameOverride=default with an account made by the subchart must be refused"; exit 1; }
+grep -qF 'toolhive-operator.operator.serviceAccount: the ToolHive operator would run as the account default' <<<"$msg" && grep -qF 'Set toolhive-operator.operator.serviceAccount.create=true' <<<"$msg" && grep -qF 'toolhive-operator.operator.serviceAccount.name' <<<"$msg" || { echo "FAIL chart: the refusal of fullnameOverride=default must name the value and the fix: $msg"; exit 1; }
+# The agentgateway controller may not run as default when the subchart makes and binds the account (create=false keeps the unbound default and stays allowed).
+for v in "--set-json agentgateway.serviceAccount={\"create\":true,\"name\":\"default\"}" "--set-json agentgateway.fullnameOverride=\"default\" --set-json agentgateway.serviceAccount={\"create\":true,\"name\":\"\"}"; do
+  # shellcheck disable=SC2086
+  msg=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml $v 2>&1) && { echo "FAIL chart: $v must be refused"; exit 1; }
+  grep -qF 'agentgateway.serviceAccount: the agentgateway controller would run as the account default' <<<"$msg" && grep -qF 'Set agentgateway.serviceAccount.name' <<<"$msg" || { echo "FAIL chart: the refusal of $v must name the value and the fix: $msg"; exit 1; }
+done
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'agentgateway.serviceAccount={"create":false,"name":""}' >/dev/null || { echo "FAIL chart: agentgateway.serviceAccount.create=false (no account, no binding) must not be refused"; exit 1; }
 helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'toolhive-operator.operator.serviceAccount={"create":false,"name":"th-sa"}' >/dev/null || { echo "FAIL chart: an existing account of the operator (create=false, a name) must not be refused"; exit 1; }
 helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'toolhive-operator.operator.serviceAccount={"create":true,"name":""}' >/dev/null || { echo "FAIL chart: an account made by the subchart must not be refused"; exit 1; }
 helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set mcp.enabled=false --set-json 'toolhive-operator.operator.serviceAccount={"create":null,"name":""}' >/dev/null || { echo "FAIL chart: without mcp.enabled the ToolHive account is not used and must not be refused"; exit 1; }
@@ -1566,7 +1576,7 @@ assert 'ambit-capture' in sas and sas<=comp, sorted(sas-comp)" "workload account
 # their bindings (a wildcard counts, in the API group that the right belongs to). The rules of the ToolHive operator's
 # role are pinned as a whole: a new ToolHive chart that changes them fails here until a person has read the change.
 ROLE_GUARD="W={'create','update','patch','delete','deletecollection','*'}
-RES={'pods','pods/exec','pods/ephemeralcontainers','pods/attach','serviceaccounts/token','deployments','statefulsets','daemonsets','replicasets','replicationcontrollers','jobs','cronjobs','namespaces','apiservices','validatingadmissionpolicies','validatingadmissionpolicybindings','validatingwebhookconfigurations','mutatingwebhookconfigurations','mutatingadmissionpolicies','mutatingadmissionpolicybindings','*'}
+RES={'pods','pods/exec','pods/ephemeralcontainers','pods/attach','serviceaccounts/token','deployments','statefulsets','daemonsets','replicasets','replicationcontrollers','deployments/scale','statefulsets/scale','replicasets/scale','replicationcontrollers/scale','jobs','cronjobs','namespaces','apiservices','validatingadmissionpolicies','validatingadmissionpolicybindings','validatingwebhookconfigurations','mutatingwebhookconfigurations','mutatingadmissionpolicies','mutatingadmissionpolicybindings','*'}
 got={}
 for d in docs:
   if d['kind'] in ('Role','ClusterRole'):
@@ -1639,7 +1649,7 @@ mutant() { printf '%s\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Clus
 for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impersonate" "''|uids|impersonate" "authentication.k8s.io|uids|impersonate" "''|'userextras/*'|impersonate" "authentication.k8s.io|userextras/scopes|impersonate" "authentication.k8s.io|'*/scopes'|impersonate" \
   "''|'*/exec'|create" "''|'*/exec'|get" "''|pods/exec|get" "''|pods/exec|create" "''|persistentvolumes|create" "''|nodes|patch" "rbac.authorization.k8s.io|rolebindings|create" "rbac.authorization.k8s.io|clusterrolebindings|create" \
   "admissionregistration.k8s.io|mutatingadmissionpolicies|create" "admissionregistration.k8s.io|mutatingadmissionpolicybindings|update" "rbac.authorization.k8s.io|roles|bind" "rbac.authorization.k8s.io|clusterroles|escalate" "''|nodes/proxy|get" "''|'*/proxy'|get" "certificates.k8s.io|'*/approval'|update" \
-  "certificates.k8s.io|certificatesigningrequests/approval|update" "apiregistration.k8s.io|apiservices|create" "''|serviceaccounts|create" "'*'|'*'|'*'" "apps|deployments|create"; do
+  "certificates.k8s.io|certificatesigningrequests/approval|update" "apiregistration.k8s.io|apiservices|create" "apps|deployments/scale|update" "apps|statefulsets/scale|patch" "''|serviceaccounts|create" "'*'|'*'|'*'" "apps|deployments|create"; do
   IFS='|' read -r g r v <<<"$m"
   if (WA_RENDER=$(mutant "$g" "$r" "$v") wa "$TH_PIN
 $ROLE_GUARD" mutant) >/dev/null 2>&1; then echo "FAIL chart: the role guard must refuse a role with $v on $r ($g)"; exit 1; fi

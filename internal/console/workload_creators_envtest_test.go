@@ -29,10 +29,12 @@ import (
 )
 
 const (
-	wcMsgOperator = "the ToolHive operator may start only the proxy Deployment <server> as <server>-proxy-runner and the StatefulSet <server> as <server>-sa with 0 replicas"
-	wcMsgProxy    = "the account of an MCP server proxy may start only the StatefulSet of its own server, in its own namespace, as <server>-sa"
-	wcMsgGateway  = "the agentgateway controller may start only the workload of a gateway: a Deployment or DaemonSet that runs as the account of its own name (not one that ends in -proxy-runner or -sa)"
-	wcMsgOthers   = "only the ToolHive operator may start a workload as the account of an MCP server proxy (<server>-proxy-runner)"
+	// Policy 3's message: a Deployment named like its account passes policy 9 (rule 3), so only policy 3 refuses it.
+	wcMsgComponent = "may not create or change a workload that runs as the account of an Ambit component"
+	wcMsgOperator  = "the ToolHive operator may start only the proxy Deployment <server> as <server>-proxy-runner and the StatefulSet <server> as <server>-sa with 0 replicas"
+	wcMsgProxy     = "the account of an MCP server proxy may start only the StatefulSet of its own server, in its own namespace, as <server>-sa"
+	wcMsgGateway   = "the agentgateway controller may start only the workload of a gateway: a Deployment or DaemonSet that runs as the account of its own name (not one that ends in -proxy-runner or -sa)"
+	wcMsgOthers    = "only the ToolHive operator may start a workload as the account of an MCP server proxy (<server>-proxy-runner)"
 )
 
 // wcPodSpec returns the pod spec of a workload of any kind that the policy sees.
@@ -220,7 +222,7 @@ func TestAdmissionWorkloadCreatorsAllowList(t *testing.T) {
 	// The same for the other three rules, which are evaluated by the same policy; a refusal of the operator shows the policy is loaded.
 
 	// create: the user creates a workload (a server-side dry run). update: the object exists (made by the admin, who no policy limits); the
-	// user changes it with mod. want is the refusal message of policy 9 (or of policy 3 where policy 3 is the one that refuses), "" when allowed.
+	// user changes it with mod. want is the refusal message of policy 9 (or of policy 3 where policy 3 is the one that refuses: A8), "" when allowed.
 	type tc struct {
 		id, user, kind, ns, name, account string
 		replicas                          int32
@@ -294,7 +296,7 @@ func TestAdmissionWorkloadCreatorsAllowList(t *testing.T) {
 		{id: "A6 Pod as its own name", user: agw, kind: "Pod", ns: R, name: "gw", account: "gw", want: wcMsgGateway},
 		{id: "A7 change the pod template of a gateway", user: agw, kind: "Deployment", ns: R, name: "gw", existing: "gw", mod: img},
 		{id: "A7b the gateway ambit", user: agw, kind: "Deployment", ns: R, name: "ambit", account: "ambit"},
-		{id: "A8 Deployment as ambit-console", user: agw, kind: "Deployment", ns: R, name: "ambit-console", account: "ambit-console", want: "ambit-component-accounts|ambit-workload-creators"},
+		{id: "A8 Deployment as ambit-console", user: agw, kind: "Deployment", ns: R, name: "ambit-console", account: "ambit-console", want: wcMsgComponent},
 		{id: "A9 move a Deployment of another account to its own name", user: agw, kind: "Deployment", ns: R, name: "gw", existing: "foo", mod: setAccount("gw"), want: wcMsgGateway},
 		{id: "A10 a label on another Deployment", user: agw, kind: "Deployment", ns: R, name: "d", existing: "foo", mod: label},
 		// another account of the release namespace and of the grants namespace
@@ -348,7 +350,7 @@ func TestAdmissionWorkloadCreatorsAllowList(t *testing.T) {
 			if !ok {
 				t.Errorf("refused, but not with %q: %v", c.want, err)
 			}
-			if !strings.Contains(c.want, "|") && !strings.Contains(err.Error(), "ValidatingAdmissionPolicy 'ambit-workload-creators'") {
+			if c.want != wcMsgComponent && !strings.Contains(err.Error(), "ValidatingAdmissionPolicy 'ambit-workload-creators'") {
 				t.Errorf("not refused by policy ambit-workload-creators: %v", err)
 			}
 		})

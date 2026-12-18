@@ -527,7 +527,8 @@ creators() {
   done
   allowed "$t 9 A7 the controller: change the pod template of a gateway" as "$ag" -n "$NS" patch --dry-run=server deployment wa9-g1 --type=strategic -p "$img"
   allowed "$t 9 A7b the controller: the Deployment ambit as ambit (another of Ambit's namespaces: the name is free there)" as "$ag" -n "$GRANTS" create --dry-run=server -f - <<<"$(new Deployment ambit ambit)"
-  refused "$t 9 A8 the controller: Deployment as ambit-console" "may not create or change a workload that runs as the account of an Ambit component|$M9_GW" as "$ag" -n "$NS" create --dry-run=server -f - <<<"$(new Deployment wa9-new ambit-console)"
+  # (named like its account, in the grants namespace where the name is free: policy 9 allows it, so only policy 3 speaks)
+  refused "$t 9 A8 the controller: Deployment as ambit-console" "may not create or change a workload that runs as the account of an Ambit component" as "$ag" -n "$GRANTS" create --dry-run=server -f - <<<"$(new Deployment ambit-console ambit-console)"
   refused "$t 9 A9 the controller: move a Deployment of another account to its own name" "$M9_GW" as "$ag" -n "$NS" patch --dry-run=server deployment wa9-g2 --type=strategic -p '{"spec":{"template":{"spec":{"serviceAccountName":"wa9-g2"}}}}'
   allowed "$t 9 A10 the controller: a label on another Deployment" as "$ag" -n "$NS" patch --dry-run=server deployment wa9-foo --type=merge -p "$lab"
 

@@ -55,9 +55,9 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	}
 	// Oldest first: row i is i seconds after base. Names say what each one is for.
 	rows := []rec{
-		0:  llm("mock/echo", "ana@example.com", "200", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "ambit.call_id": "call-0", "ambit.person": "p-aaaaaaaaaaaaaaaaaaaaaaaa"}),
+		0:  llm("mock/echo", "ana@example.com", "200", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "ambit.call_id": "call-0", "ambit.person": "p-aaaaaaaaaaaaaaaaaaaaaaaa", "jwt.sub": "raw-person-subject"}),
 		1:  llm("mock/echo", "bob@example.com", "200", rec{"ambit.key_id": "bbbbbbbbbbbb", "ambit.identity": "key", "ambit.person": "p-bbbbbbbbbbbbbbbbbbbbbbbb"}),
-		2:  llm("gpt-4o", "ana@example.com", "403", rec{"error": "unauthorized model"}),
+		2:  llm("gpt-4o", "ana@example.com", "403", rec{"error": "unauthorized model", "jwt.sub": "raw-no-person-subject"}),
 		3:  llm("gpt-4o", "ana@example.com", "502", rec{"error": "upstream failed"}),
 		4:  llm("mock/echo", "", "200", rec{"jwt.sub": "svc", "ambit.key_id": "cccccccccccc", "ambit.identity": "service account"}),
 		5:  mcp("time", "get_current_time", "tools/call", "ana@example.com", "200", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "ambit.agent": "grok-bot", "ambit.ingress": "public", "ambit.person": "p-aaaaaaaaaaaaaaaaaaaaaaaa"}),
@@ -412,5 +412,32 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		if got := fmt.Sprint(hcalls(c.f)); got != c.want {
 			t.Errorf("%s: calls %s, want %s", name, got, c.want)
 		}
+	}
+
+	// U14: Calls masks the raw subject when the call carries a person; a call without a person keeps its subject.
+	allCalls, err := a.Calls(ctx, "", from, to, 100, CallFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawPerson, sawOther := false, false
+	for _, c := range allCalls {
+		if c.Person != "" && c.Subject != "" {
+			t.Errorf("a call with person %s still has its raw subject %q", c.Person, c.Subject)
+		}
+		if c.Time.Equal(base) {
+			sawPerson = true
+			if c.Person != "p-aaaaaaaaaaaaaaaaaaaaaaaa" || c.Subject != "" {
+				t.Errorf("person call: person %q subject %q, want the person and an empty subject", c.Person, c.Subject)
+			}
+		}
+		if c.Time.Equal(base.Add(2 * time.Second)) {
+			sawOther = true
+			if c.Person != "" || c.Subject != "raw-no-person-subject" {
+				t.Errorf("call without a person: person %q subject %q, want no person and its subject", c.Person, c.Subject)
+			}
+		}
+	}
+	if !sawPerson || !sawOther {
+		t.Fatalf("the expected rows were not returned: person %v other %v", sawPerson, sawOther)
 	}
 }

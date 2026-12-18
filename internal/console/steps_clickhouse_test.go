@@ -1624,26 +1624,27 @@ func TestStepsEraseSinglePersonRecordSubjects(t *testing.T) {
 	store := ClickHouseCaptureStore{DB: a.DB}
 	const addr = "one@example.com"
 	at := stepsT0
-	insert := func(email, subject, tool string) {
+	insert := func(ts time.Time, email, subject, tool string) {
 		t.Helper()
 		q := "INSERT INTO " + stepsTable + " (ts, actor, actor_kind, email, subject, issuer, kind, outcome, tool) VALUES (?, 'a', 'agent', ?, ?, '', 'mcp', 'ok', ?)"
-		if _, err := a.DB.ExecContext(ctx, q, at, email, subject, tool); err != nil {
+		if _, err := a.DB.ExecContext(ctx, q, ts, email, subject, tool); err != nil {
 			t.Fatal(err)
 		}
 	}
-	insert(addr, "", "one-email")
-	insert("other@example.com", "sub-s", "one-subject")
-	insert("", "sub-other", "other-subject")
-	n, err := store.EraseSteps(ctx, addr, ErasedIdentity{Scope: &EraseScope{Person: "p-one", Subjects: []string{"sub-s"}}})
+	insert(at, addr, "", "one-email")
+	insert(at, "other@example.com", "sub-s", "one-subject")
+	insert(at, "", "sub-other", "other-subject")
+	insert(at.Add(2*time.Hour), addr, "", "one-after")
+	n, err := store.EraseSteps(ctx, addr, ErasedIdentity{Scope: &EraseScope{Person: "p-one", To: at.Add(time.Hour), Subjects: []string{"sub-s"}}})
 	if err != nil || n != 2 {
 		t.Fatalf("single-person EraseSteps: %d (%v), want 2", n, err)
 	}
 	var left uint64
-	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&left); err != nil || left != 1 {
-		t.Fatalf("%d rows left (%v), want 1", left, err)
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&left); err != nil || left != 2 {
+		t.Fatalf("%d rows left (%v), want 2 (other-subject and the row after the erasure time)", left, err)
 	}
-	if got := stepsTableSubjects(t, a); len(got) != 1 || got["other-subject"] != "sub-other" {
-		t.Fatalf("remaining row: %v", got)
+	if got := stepsTableSubjects(t, a); len(got) != 2 || got["other-subject"] != "sub-other" || got["one-after"] != "" {
+		t.Fatalf("remaining rows: %v", got)
 	}
 }
 

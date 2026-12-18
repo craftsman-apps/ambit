@@ -3,7 +3,6 @@ package console
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -231,10 +230,9 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 	}
 	inside := src.insideRetention(from)
 	first, last := periodName(from, to)
-	sj, _ := json.Marshal(subjects)
 	job := &exportJob{
 		export:     "audit",
-		parameters: map[string]string{"from": from.Format(time.RFC3339Nano), "to": to.Format(time.RFC3339Nano), "email": email, "subjects": string(sj)},
+		parameters: map[string]string{"from": from.Format(time.RFC3339Nano), "to": to.Format(time.RFC3339Nano), "email": email, "subject_count": strconv.Itoa(len(subjects))},
 		sources: map[string]any{"auditRetention": src.Retention, "auditRetentionFrom": src.RetentionFrom, "oldestRecordKept": src.Oldest,
 			"periodStartsInsideRetention": inside, "accessMode": c.publishedMode(ctx)},
 		queries: map[string]string{"calls.csv": evidenceCallsSQL, "daily-counts.csv": "calls.csv rows per UTC day", "app-requests.csv": evidenceAppSQL,
@@ -257,7 +255,7 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 	job.notes = append(job.notes, capEv.notes...)
 	maps.Copy(job.queries, capEv.queries)
 	if email != "" {
-		job.notes = append(job.notes, "Limited to "+email+": calls with that jwt.email, and calls without an email whose JWT subject (parameters.subjects) was seen with that email. app-requests.csv: the events this person did or that concern their request. refusals.csv: the refusals that name this person. compression.csv, guard-records.csv and injection.csv: the records with that email (records without an email are not in them).")
+		job.notes = append(job.notes, "Limited to "+email+": calls with that jwt.email, and calls without an email whose JWT subject was seen with that email (the manifest records their count as subject_count, not the subjects). app-requests.csv: the events this person did or that concern their request. refusals.csv: the refusals that name this person. compression.csv, guard-records.csv and injection.csv: the records with that email (records without an email are not in them).")
 	}
 	if !inside {
 		oldest := "none (the table is empty)"

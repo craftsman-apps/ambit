@@ -324,7 +324,11 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 			first = o.Person == "" && !o.Released
 			former = o.Person
 			if former != "" {
-				o.Previous = append(o.Previous, PersonPrevious{Person: former, Until: now, By: "scim", Decision: "released"})
+				prev := PersonPrevious{Person: former, Until: now, By: "scim", Decision: "released"}
+				for _, idn := range o.Identities {
+					prev.Accounts = append(prev.Accounts, PersonAccount{Source: idn.Source, SubjectHash: idn.SubjectHash})
+				}
+				o.Previous = append(o.Previous, prev)
 			}
 			o.Person, o.Generation, o.BoundAt, o.Released, o.Held, o.Resolving = person, o.Generation+1, now, false, nil, nil
 			o.Identities = []PersonIdentity{{Source: NormalizeSource(id.Source), Subject: id.Subject, SubjectHash: hash, First: now, Last: now}}
@@ -893,11 +897,11 @@ func (s *KeyService) PeopleAt(ctx context.Context, email string) ([]PersonAt, er
 	return personsOf(o), nil
 }
 
-// ClearErasedSubject removes the raw identity provider account IDs (subject) from every identity of the current person after
-// an erasure (owner decision D6 B). The keyed subjectHash stays, so a later sign-in with another account is still held and the
-// reuse dialog shows "an earlier account". It writes only when the record's current person is person, and is safe to repeat.
-// It does not wait for the key Lease: an erasure may reach any console replica; the owner record write is version-checked and
-// fenced by admission (only the console writes owner records).
+// ClearErasedSubject removes the raw identity provider account IDs (subject) after an erasure (owner decision D6 B): from
+// every identity when person is the current person, and from a held-address dialog when the held account is one of that
+// person's current or previous accounts (the keyed SubjectHash stays, so reuse detection and the dialog still work). It is
+// safe to repeat. It does not wait for the key Lease: an erasure may reach any console replica; the owner record write is
+// version-checked and fenced by admission (only the console writes owner records).
 func (s *KeyService) ClearErasedSubject(ctx context.Context, email, person string) error {
 	email, ok := identity.CanonicalEmail(email)
 	if !ok || person == "" {
@@ -909,13 +913,43 @@ func (s *KeyService) ClearErasedSubject(ctx context.Context, email, person strin
 		return err
 	}
 	_, _, err := s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
-		if !exists || o.Kind != "" || o.Person != person {
+		if !exists || o.Kind != "" {
 			return false, nil
 		}
 		changed := false
-		for i := range o.Identities {
-			if o.Identities[i].Subject != "" {
-				o.Identities[i].Subject = ""
+		if o.Person == person {
+			for i := range o.Identities {
+				if o.Identities[i].Subject != "" {
+					o.Identities[i].Subject = ""
+					changed = true
+				}
+			}
+		}
+		if o.Held != nil && o.Held.Subject != "" {
+			matches := false
+			if o.Person == person {
+				for _, idn := range o.Identities {
+					if idn.SubjectHash == o.Held.SubjectHash {
+						matches = true
+						break
+					}
+				}
+			}
+			if !matches {
+				for _, pv := range o.Previous {
+					if pv.Person != person {
+						continue
+					}
+					for _, a := range pv.Accounts {
+						if a.SubjectHash == o.Held.SubjectHash {
+							matches = true
+							break
+						}
+					}
+				}
+			}
+			if matches {
+				o.Held.Subject = ""
 				changed = true
 			}
 		}

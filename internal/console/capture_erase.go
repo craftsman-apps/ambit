@@ -347,7 +347,7 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, person, reason s
 	}
 	defer e.end(hash)
 	notePerson := ""
-	if target.hasRecord && target.currentSelected {
+	if target.hasRecord {
 		notePerson = target.person
 	}
 	var notePeriod erasePeriod
@@ -449,8 +449,9 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, person, reason s
 	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: admin, SubjectHash: hash, Reason: reason, RowsBefore: before, RowsAfter: after, Detail: detail, EraseID: id}); err != nil {
 		return nil, err
 	}
-	// D6 B: after an erase only the keyed hash of the identity provider account IDs stays in the owner record (current person).
-	if target.hasRecord && target.currentSelected {
+	// D6 B: after an erase only the keyed hash of the identity provider account IDs stays in the owner record (current
+	// person's identities; and a held account of any erased person keeps only its hash in the held dialog).
+	if target.hasRecord {
 		if err := e.People.ClearErasedSubject(ctx, email, target.person); err != nil {
 			return nil, fmt.Errorf("clear the identity provider account IDs: %w", err)
 		}
@@ -693,10 +694,13 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 	for _, h := range hashes {
 		if p, ok := recs[h]; ok && !p.Unfinished && p.EraseID == notes[h] {
 			// The erased record is written already: the console stopped before it cleared the raw account IDs or removed the
-			// note. Clear the subjects again (a no-op when it was done) before removing the note.
-			if err := e.finishErasedSubject(ctx, h, noteMetas[h].Person); err != nil {
-				errs = append(errs, fmt.Errorf("clear the identity provider account IDs: %w", err))
-				continue
+			// note. Clear the subjects again only after a real erased proof (a capture-only recovery proof keeps S for the
+			// Sessions rows and statements that a new erasure still has to do), then remove the note.
+			if p.Detail != ResumedDetail {
+				if err := e.finishErasedSubject(ctx, h, noteMetas[h].Person); err != nil {
+					errs = append(errs, fmt.Errorf("clear the identity provider account IDs: %w", err))
+					continue
+				}
 			}
 			if err := e.Keys.ClearErasing(ctx, h, notes[h]); err != nil {
 				errs = append(errs, err)
@@ -781,7 +785,7 @@ func (e *CaptureErase) finishErasedSubject(ctx context.Context, captureHash, per
 		return err
 	}
 	for _, o := range owners {
-		if o.Kind != "" || o.Person != person {
+		if o.Kind != "" {
 			continue
 		}
 		if capture.SubjectHash(salt, strings.ToLower(strings.TrimSpace(o.Email))) != captureHash {

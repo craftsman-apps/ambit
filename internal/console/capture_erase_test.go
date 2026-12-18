@@ -53,6 +53,7 @@ func (e *eraseStore) EraseRecords(context.Context) (map[string]ErasedPerson, err
 		for _, p := range e.proofs {
 			if p.Action == ProofErased && padHash(p.SubjectHash) == h && p.EraseID == started.EraseID && (started.EraseID != "" || p.Time.After(started.At)) {
 				finished = true
+				started.Detail = p.Detail
 			}
 		}
 		started.Unfinished = !finished && h != noSubjectHash

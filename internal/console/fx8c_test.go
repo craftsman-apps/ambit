@@ -11,8 +11,28 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/capture"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	k8stesting "k8s.io/client-go/testing"
+	crtclient "sigs.k8s.io/controller-runtime/pkg/client"
+	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+// failOwnerUpdateClient makes owner-record updates fail while fail is true (the SCIM reactivation path must stay refused).
+type failOwnerUpdateClient struct {
+	crtclient.Client
+	fail bool
+}
+
+func (f *failOwnerUpdateClient) Update(ctx context.Context, obj crtclient.Object, opts ...crtclient.UpdateOption) error {
+	if f.fail && strings.HasPrefix(obj.GetName(), "ambit-key-owner-") {
+		return errors.New("forced owner record update failure")
+	}
+	return f.Client.Update(ctx, obj, opts...)
+}
 
 // U10: SCIM offboarding records the person ID and sets released for a new SCIM user with an offboarded address; PATCH
 // active=true of the same user keeps the person; PUT with another email keeps today's behaviour.
@@ -22,6 +42,9 @@ func TestU10_SCIMOffboardingPersonAndRelease(t *testing.T) {
 	s.Keys.PersonKey = testPersonKey
 	const email = "user02@example.com"
 	oldPerson := mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-account-u10-1"))
+	if got := mustBind(t, s.Keys, email, signIn1(srcOther, "idp-account-u10-2")); got != oldPerson {
+		t.Fatalf("the second source linked to %q, want %q", got, oldPerson)
+	}
 	if _, _, err := s.Keys.Create(ctx, Session{Email: email, Person: oldPerson, SignedIn: time.Now().Unix()}, "laptop", ScopeLLM, 90); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +109,22 @@ func TestU10_SCIMOffboardingPersonAndRelease(t *testing.T) {
 	if len(o.Identities) != 1 || o.Identities[0].Subject != "idp-account-u10-1" || o.Identities[0].SubjectHash != s.Keys.subjectHash(srcAcme, "idp-account-u10-1") {
 		t.Fatalf("new person identities: %+v", o.Identities)
 	}
+	// M-1: the released bind records the former person's account hashes; the former account on another source is held.
+	if len(o.Previous) != 1 || len(o.Previous[0].Accounts) != 2 {
+		t.Fatalf("previous accounts: %+v, want the two former account hashes", o.Previous)
+	}
+	hashes := map[string]bool{}
+	for _, a := range o.Previous[0].Accounts {
+		hashes[a.SubjectHash] = true
+	}
+	for _, acct := range []struct{ src, sub string }{{srcAcme, "idp-account-u10-1"}, {srcOther, "idp-account-u10-2"}} {
+		if !hashes[s.Keys.subjectHash(acct.src, acct.sub)] {
+			t.Errorf("previous accounts lack %s:%s: %+v", acct.src, acct.sub, o.Previous[0].Accounts)
+		}
+	}
+	if _, err := s.Keys.BindPerson(ctx, email, signIn1(srcOther, "idp-account-u10-2"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("a former account on another source linked to the new person: %v", err)
+	}
 	if keys, _ := s.Keys.ListAll(ctx); len(keys) != 0 {
 		t.Fatalf("the new person adopted a key of the former person: %+v", keys)
 	}
@@ -126,6 +165,164 @@ func TestU10_SCIMInactiveNewUserReleasesOnActivate(t *testing.T) {
 	if newPerson == oldPerson {
 		t.Fatalf("the new SCIM user kept the former person %s", oldPerson)
 	}
+}
+
+// U10 (L-1): a new SCIM user created inactive for an address that was not offboarded before the request offboards it, and
+// activating it releases the owner record so the next sign-in binds a new person.
+func TestU10_SCIMInactiveNewUserForBoundAddressReleases(t *testing.T) {
+	mux, s, _, _ := scimFixture(t)
+	ctx := context.Background()
+	s.Keys.PersonKey = testPersonKey
+	const email = "user07@example.com"
+	oldPerson := mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-active-u10"))
+	r := scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, map[string]any{"schemas": []string{scimUserSchema}, "userName": email,
+		"active": false, "emails": []any{map[string]any{"value": email, "primary": true}}})
+	if r.Code != http.StatusCreated {
+		t.Fatalf("create inactive: %d %s", r.Code, r.Body)
+	}
+	var created struct{ ID string }
+	if err := json.Unmarshal(r.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("created user: %s (%v)", r.Body, err)
+	}
+	if o := ownerOf(t, s.Keys, email); !o.Offboarded {
+		t.Fatalf("the inactive create did not offboard the bound address: %+v", o)
+	}
+	if u, err := s.load(ctx, created.ID); err != nil || !u.ReleaseOnActivate {
+		t.Fatalf("inactive create did not set the release flag: %+v %v", u, err)
+	}
+	if r := patchActive(t, mux, created.ID, true); r.Code != http.StatusOK {
+		t.Fatalf("activate: %d %s", r.Code, r.Body)
+	}
+	o := ownerOf(t, s.Keys, email)
+	if !o.Released || o.Offboarded || o.Person != oldPerson {
+		t.Fatalf("owner after activating the new user: %+v", o)
+	}
+	if newPerson := mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-active-u10")); newPerson == oldPerson {
+		t.Fatalf("the activated new SCIM user kept the former person %s", oldPerson)
+	}
+}
+
+// U10 (M-3): a SCIM PUT that renames a new inactive user does not carry ReleaseOnActivate to the new address; the new
+// address is not released and its hold stays, and the old address stays offboarded.
+func TestU10_SCIMReleaseFlagDoesNotFollowEmailChange(t *testing.T) {
+	for _, mode := range []string{"put-active", "put-inactive-then-patch"} {
+		t.Run(mode, func(t *testing.T) {
+			mux, s, _, c := scimFixture(t)
+			ctx := context.Background()
+			s.Keys.PersonKey = testPersonKey
+			const emailA, emailB = "rename-a@example.com", "rename-b@example.com"
+			mustBind(t, s.Keys, emailA, signIn1(srcAcme, "idp-rename-a"))
+			if rec := s.Offboard(ctx, emailA, "scim DELETE"); !rec.CompleteSuccess {
+				t.Fatalf("offboard A: %+v", rec)
+			}
+			pB := mustBind(t, s.Keys, emailB, signIn1(srcAcme, "idp-rename-b"))
+			if _, err := s.Keys.BindPerson(ctx, emailB, signIn1(srcAcme, "idp-rename-b2"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
+				t.Fatalf("hold B: %v", err)
+			}
+			if o := ownerOf(t, s.Keys, emailB); o.Held == nil {
+				t.Fatalf("B is not held: %+v", o)
+			}
+			foundHeld := false
+			for _, e := range heldList(t, s.Keys) {
+				if e == emailB {
+					foundHeld = true
+				}
+			}
+			if !foundHeld {
+				t.Fatalf("the held list lacks B: %v", heldList(t, s.Keys))
+			}
+			r := scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, map[string]any{"schemas": []string{scimUserSchema}, "userName": emailA,
+				"active": false, "emails": []any{map[string]any{"value": emailA, "primary": true}}})
+			if r.Code != http.StatusCreated {
+				t.Fatalf("create inactive A: %d %s", r.Code, r.Body)
+			}
+			var created struct{ ID string }
+			if err := json.Unmarshal(r.Body.Bytes(), &created); err != nil || created.ID == "" {
+				t.Fatalf("created user: %s (%v)", r.Body, err)
+			}
+			put := map[string]any{"userName": emailB, "emails": []any{map[string]any{"value": emailB, "primary": true}}}
+			if mode == "put-active" {
+				put["active"] = true
+			}
+			if r := scimDo(t, mux, "PUT", "/scim/v2/Users/"+created.ID, scimToken, put); r.Code != http.StatusOK {
+				t.Fatalf("PUT rename: %d %s", r.Code, r.Body)
+			}
+			if mode != "put-active" {
+				if r := patchActive(t, mux, created.ID, true); r.Code != http.StatusOK {
+					t.Fatalf("PATCH active=true: %d %s", r.Code, r.Body)
+				}
+			}
+			oB := ownerOf(t, s.Keys, emailB)
+			if oB.Released || oB.Held == nil || oB.Person != pB {
+				t.Fatalf("renamed user changed B: %+v", oB)
+			}
+			foundHeld = false
+			for _, e := range heldList(t, s.Keys) {
+				if e == emailB {
+					foundHeld = true
+				}
+			}
+			if !foundHeld {
+				t.Fatalf("the hold on B was cleared: %v", heldList(t, s.Keys))
+			}
+			oA := ownerOf(t, s.Keys, emailA)
+			if !oA.Offboarded {
+				t.Fatalf("A lost its offboarded state: %+v", oA)
+			}
+			if !strings.Contains(blocked(t, c), emailA) {
+				t.Fatalf("A is no longer blocked: %s", blocked(t, c))
+			}
+			if u, err := s.load(ctx, created.ID); err != nil || u.ReleaseOnActivate {
+				t.Fatalf("the release flag survived the rename: %+v %v", u, err)
+			}
+		})
+	}
+}
+
+// U10 (L-4): a failing owner-record write keeps the gateway block and the held list: the address stays refused.
+func TestU10_SCIMActivationFailsClosedOnOwnerWrite(t *testing.T) {
+	t.Run("reactivate", func(t *testing.T) {
+		mux, s, _, c := scimFixture(t)
+		s.Keys.PersonKey = testPersonKey
+		const email = "user10@example.com"
+		id := provision(t, mux, email)
+		mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-activate-u10"))
+		if r := patchActive(t, mux, id, false); r.Code != http.StatusOK {
+			t.Fatalf("deactivate: %d %s", r.Code, r.Body)
+		}
+		failing := &failOwnerUpdateClient{Client: s.Keys.Client, fail: true}
+		s.Keys.Client = failing
+		if r := patchActive(t, mux, id, true); r.Code != http.StatusServiceUnavailable {
+			t.Fatalf("activate with failing owner write: %d %s, want 503", r.Code, r.Body)
+		}
+		if !strings.Contains(blocked(t, c), email) {
+			t.Fatalf("the address is not blocked after the failed reactivation: %s", blocked(t, c))
+		}
+		if o := ownerOf(t, s.Keys, email); !o.Offboarded {
+			t.Fatalf("the owner record changed despite the failed write: %+v", o)
+		}
+	})
+	t.Run("reactivate-for-new-user", func(t *testing.T) {
+		mux, s, _, c := scimFixture(t)
+		s.Keys.PersonKey = testPersonKey
+		const email = "user11@example.com"
+		mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-activate-u10-new"))
+		if rec := s.Offboard(context.Background(), email, "scim DELETE"); !rec.CompleteSuccess {
+			t.Fatalf("offboard: %+v", rec)
+		}
+		s.Keys.Client = &failOwnerUpdateClient{Client: s.Keys.Client, fail: true}
+		r := scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, map[string]any{"schemas": []string{scimUserSchema}, "userName": email,
+			"active": true, "emails": []any{map[string]any{"value": email, "primary": true}}})
+		if r.Code != http.StatusServiceUnavailable {
+			t.Fatalf("create active with failing owner write: %d %s, want 503", r.Code, r.Body)
+		}
+		if !strings.Contains(blocked(t, c), email) {
+			t.Fatalf("the address is not blocked after the failed release: %s", blocked(t, c))
+		}
+		if o := ownerOf(t, s.Keys, email); !o.Offboarded || o.Released {
+			t.Fatalf("the owner record changed despite the failed write: %+v", o)
+		}
+	})
 }
 
 func TestU10_SCIMPatchActiveKeepsThePerson(t *testing.T) {
@@ -190,6 +387,7 @@ type peopleEraseFixture struct {
 	e                  *CaptureErase
 	st                 *eraseStore
 	keys               *CaptureKeys
+	kube               *kubefake.Clientset
 	ks                 *KeyService
 	clk                *syncClock
 	email, old, new    string
@@ -199,7 +397,7 @@ type peopleEraseFixture struct {
 
 func newPeopleEraseFixture(t *testing.T, two bool) *peopleEraseFixture {
 	t.Helper()
-	keys, _ := newKeys()
+	keys, kube := newKeys()
 	ctx := context.Background()
 	if err := keys.Provision(ctx, "cw-a"); err != nil {
 		t.Fatal(err)
@@ -208,7 +406,7 @@ func newPeopleEraseFixture(t *testing.T, two bool) *peopleEraseFixture {
 	const email = "dev.042@corp.example"
 	clk.Set(t0)
 	old := mustBind(t, ks, email, signIn1(srcAcme, "idp-old"))
-	f := &peopleEraseFixture{keys: keys, ks: ks, clk: clk, email: email, old: old, oldKey: "idp-old"}
+	f := &peopleEraseFixture{keys: keys, kube: kube, ks: ks, clk: clk, email: email, old: old, oldKey: "idp-old"}
 	if two {
 		// Release the address as SCIM create does, advance the clock, and bind the new person.
 		if _, _, err := ks.changeOwner(ctx, email, nil, func(o *Owner, _ bool) (bool, error) { o.Released = true; return true, nil }); err != nil {
@@ -470,6 +668,110 @@ func TestU13_ResumeFinishesClearingSubjects(t *testing.T) {
 	}
 	if notes, _ := f.keys.ErasingNotes(ctx); len(notes) != 0 {
 		t.Fatalf("notes after Resume: %v", notes)
+	}
+}
+
+// U13 (M-2): a capture-only recovery proof keeps the raw subjects even when ClearErasing fails and Resume runs again; the
+// note is removed on the second run.
+func TestU13_ResumeCaptureOnlyKeepsSubjectsAfterClearFailure(t *testing.T) {
+	f := newPeopleEraseFixture(t, true)
+	ctx := context.Background()
+	hash, _ := f.keys.SubjectHash(ctx, f.email)
+	if _, err := f.keys.ReplaceErasingForScope(ctx, hash, "e1", f.new, erasePeriod{From: f.t1, To: f.t2}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.keys.MarkErasedPeriod(ctx, hash, f.t1, f.t2); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.record(ctx, CaptureProof{Time: f.t2, Action: ProofEraseStarted, Actor: "admin@corp.example", SubjectHash: hash, Reason: "Case 2", EraseID: "e1"}); err != nil {
+		t.Fatal(err)
+	}
+	failed := false
+	f.kube.PrependReactor("update", "configmaps", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if !failed {
+			failed = true
+			return true, nil, errors.New("forced configmap update failure")
+		}
+		return false, nil, nil
+	})
+	if _, err := f.e.Resume(ctx); err == nil {
+		t.Fatal("the first Resume succeeded despite the forced ClearErasing failure")
+	}
+	if notes, _ := f.keys.ErasingNotes(ctx); len(notes) != 1 {
+		t.Fatalf("the note was lost after the failed ClearErasing: %v", notes)
+	}
+	o := ownerOf(t, f.ks, f.email)
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "idp-new" {
+		t.Fatalf("the failed capture-only Resume cleared S: %+v", o.Identities)
+	}
+	if _, err := f.e.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if notes, _ := f.keys.ErasingNotes(ctx); len(notes) != 0 {
+		t.Fatalf("notes after the second Resume: %v", notes)
+	}
+	o = ownerOf(t, f.ks, f.email)
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "idp-new" {
+		t.Fatalf("the second Resume cleared S after a ResumedDetail proof: %+v", o.Identities)
+	}
+}
+
+// U13 (L-3): erasing a former person clears the held dialog's raw account ID when the hold is that person's account, and
+// the view shows "an earlier account".
+func TestU13_EraseFormerPersonClearsHeldSubject(t *testing.T) {
+	keys, _ := newKeys()
+	ctx := context.Background()
+	if err := keys.Provision(ctx, "cw-a"); err != nil {
+		t.Fatal(err)
+	}
+	ks, clk := personSvc(t)
+	const email = "held-erase@example.com"
+	clk.Set(t0)
+	old := mustBind(t, ks, email, signIn1(srcAcme, "old-primary"))
+	mustBind(t, ks, email, signIn1(srcOther, "old-held"))
+	if _, _, err := ks.changeOwner(ctx, email, nil, func(o *Owner, _ bool) (bool, error) { o.Released = true; return true, nil }); err != nil {
+		t.Fatal(err)
+	}
+	t1 := t0.Add(24 * time.Hour)
+	clk.Set(t1)
+	newPerson := mustBind(t, ks, email, signIn1(srcAcme, "new-primary"))
+	if _, err := ks.BindPerson(ctx, email, signIn1(srcOther, "old-held"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("former account was not held: %v", err)
+	}
+	if o := ownerOf(t, ks, email); o.Held == nil || o.Held.Subject != "old-held" {
+		t.Fatalf("hold before erase: %+v", o.Held)
+	}
+	t2 := t1.Add(time.Hour)
+	clk.Set(t2)
+	st := &eraseStore{memStore: &memStore{rows: map[string]uint64{}}, bySubject: map[string]uint64{}, steps: map[string]uint64{}, stepsSubjects: map[string][]ErasedSubject{}}
+	hash, _ := keys.SubjectHash(ctx, email)
+	st.bySubject[hash] = 1
+	e := &CaptureErase{Keys: keys, Store: st, People: ks, Now: clk.Now}
+	if _, err := e.Erase(ctx, "admin@corp.example", email, old, "Case 5"); err != nil {
+		t.Fatal(err)
+	}
+	o := ownerOf(t, ks, email)
+	if o.Person != newPerson || o.Held == nil || o.Held.Subject != "" || o.Held.SubjectHash != ks.subjectHash(srcOther, "old-held") {
+		t.Fatalf("after erasing the former person: person %s held %+v", o.Person, o.Held)
+	}
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "new-primary" {
+		t.Fatalf("erasing the former person changed the current identities: %+v", o.Identities)
+	}
+	scheme := k8sruntime.NewScheme()
+	if err := v1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	rules := clientfake.NewClientBuilder().WithScheme(scheme).Build()
+	p := &People{Keys: ks, Client: rules, Namespace: ks.Namespace}
+	v, err := p.view(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Subject != earlierAccount || v.KnownSubject != earlierAccount || !v.FormerPerson {
+		t.Fatalf("held view: %+v, want earlierAccount for subject and knownSubject, FormerPerson", v)
 	}
 }
 

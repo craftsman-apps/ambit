@@ -899,7 +899,7 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 	// owner record, or a readable one that is not offboarded, leaves nothing to undo. It writes nothing, so it
 	// needs no term: right after a console restart the new pod waits about 15 s for the Lease.
 	if c, ok := identity.CanonicalEmail(email); ok {
-		if o, err := s.owner(ctx, c); apierrors.IsNotFound(err) || (err == nil && !o.Offboarded && (!release || (o.Released && o.Held == nil && o.Resolving == nil))) {
+		if o, err := s.owner(ctx, c); apierrors.IsNotFound(err) || (err == nil && !o.Offboarded && !release) {
 			return nil
 		}
 	}
@@ -919,13 +919,6 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 	}
 	_, oerr := s.owner(ctx, email)
 	bad := errors.Is(oerr, errBadOwner) // an unreadable record is replaced, or reactivation would fail forever
-	if release {
-		// Remove the held-address entry before the record changes, so a failed write is retried with the record still
-		// offboarded (and the fast path never skips it).
-		if err := s.setHeldListed(ctx, email, false); err != nil {
-			return err
-		}
-	}
 	owner, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
 		if !exists {
 			return false, nil
@@ -952,6 +945,13 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 			detail = "person=" + owner.Person
 		}
 		s.event(ctx, consoleActor, "reactivate", "", email, detail)
+	}
+	if err == nil && release {
+		// Only now clear the held-address entry: a failure before or here leaves the address listed (refused) and the
+		// next retry takes this path again.
+		if lerr := s.setHeldListed(ctx, email, false); lerr != nil {
+			return fmt.Errorf("remove the address from the held list: %w", lerr)
+		}
 	}
 	return err
 }

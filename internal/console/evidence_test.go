@@ -701,7 +701,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	}
 }
 
-// One person only: the email reaches the query as a parameter; the manifest names the subjects used.
+// One person only: the email reaches the query as a parameter; the manifest holds only the count of the subjects used.
 func TestAuditExportForOnePerson(t *testing.T) {
 	ch := goodCH(2)
 	ch.subjects = []string{"sub-ana"}
@@ -710,10 +710,14 @@ func TestAuditExportForOnePerson(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("%v %v", resp.StatusCode, err)
 	}
+	files := readZip(t, body)
 	var m manifest
-	_ = json.Unmarshal(readZip(t, body)["manifest.json"], &m)
-	if m.Parameters["email"] != "ana@example.com" || m.Parameters["subjects"] != `["sub-ana"]` || !strings.Contains(strings.Join(m.Notes, " "), "Limited to ana@example.com") {
+	_ = json.Unmarshal(files["manifest.json"], &m)
+	if m.Parameters["email"] != "ana@example.com" || m.Parameters["subject_count"] != "1" || !strings.Contains(strings.Join(m.Notes, " "), "Limited to ana@example.com") {
 		t.Errorf("manifest %+v", m)
+	}
+	if _, ok := m.Parameters["subjects"]; ok || strings.Contains(string(files["manifest.json"]), "sub-ana") {
+		t.Errorf("the manifest holds the raw subject list: %s", files["manifest.json"])
 	}
 }
 

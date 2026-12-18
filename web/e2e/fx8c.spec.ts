@@ -3,7 +3,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 import { signInIfLive } from "./detail-mock";
 import { capturedWorld, mockCapture, type CaptureSeen } from "./capture-mock";
 import { mockSessions } from "./sessions-mock";
-import { ERASURE_TEXT } from "../src/lib/capture";
+const APPROVED_ERASURE_TEXT = "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash.";
 
 // FX8c: the Audit filter by person, "Person" in the call detail, and the erasure dialog (current/former choice and the
 // D6 B text). Every API answer is a mock; run one file against the local Vite server Playwright starts:
@@ -134,7 +134,7 @@ test("erasure: the current/former choice and its text, keyboard, the request bod
   const { seen } = await openCapture(page, {});
   await openErase(page);
   const d = page.getByTestId("erase-dialog");
-  await expect(page.getByTestId("erase-text")).toHaveText(ERASURE_TEXT);
+  await expect(page.getByTestId("erase-text")).toHaveText(APPROVED_ERASURE_TEXT);
   await expect(page.getByTestId("erase-people")).toHaveCount(0);
   await page.getByTestId("erase-email").fill("alice@example.com");
   await expect(page.getByTestId("erase-people")).toBeVisible();
@@ -221,7 +221,7 @@ for (const scheme of ["light", "dark"] as const) {
     await openErase(page);
     await page.getByTestId("erase-email").fill("alice@example.com");
     await expect(page.getByTestId("erase-people")).toBeVisible();
-    await expect(page.getByTestId("erase-text")).toHaveText(ERASURE_TEXT);
+    await expect(page.getByTestId("erase-text")).toHaveText(APPROVED_ERASURE_TEXT);
     expect(await noSideways(page)).toBe(true);
     expect((await a11y(page)).violations).toEqual([]);
     if (dir && info.project.name === "chromium") await page.screenshot({ path: `${dir}/erase-dialog-phone-${scheme}.png` });

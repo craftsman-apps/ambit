@@ -342,14 +342,14 @@ func (s *SCIM) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	u := &SCIMUser{ID: scimID(), UserName: b.UserName, Email: b.email(), ExternalID: b.ExternalID, Active: b.Active == nil || *b.Active}
-	off := s.wasOffboarded(r.Context(), u.Email)
 	if !u.Active {
-		u.ReleaseOnActivate = off
 		if s.Offboard(r.Context(), u.Email, "scim POST active=false").mustRetry() {
 			scimRetry(w) // nothing saved: the identity provider's retry runs the offboarding again
 			return
 		}
-	} else if off { // a new user with an offboarded address is a new person: the next sign-in binds a new person
+		// The create just offboarded the address; when this user is activated, it must release it (a new person).
+		u.ReleaseOnActivate = true
+	} else if off := s.wasOffboarded(r.Context(), u.Email); off { // a new user with an offboarded address is a new person: the next sign-in binds a new person
 		if err := s.activate(r.Context(), u.Email, true); err != nil {
 			scimRetry(w)
 			return
@@ -416,10 +416,8 @@ func (s *SCIM) activate(ctx context.Context, email string, release bool) error {
 	if reserved(email, "activate") {
 		return nil
 	}
-	if _, err := s.setBlocked(ctx, email, false); err != nil {
-		slog.Error("scim: unblock", "email", email, "err", err)
-		return err
-	}
+	// Write the owner record and the held list first: while the gateway block (emails) is still there, a failed step
+	// leaves the address refused and a retry completes the rest.
 	if s.Keys != nil {
 		var err error
 		if release {
@@ -431,6 +429,10 @@ func (s *SCIM) activate(ctx context.Context, email string, release bool) error {
 			slog.Error("scim: reactivate keys", "email", email, "err", err)
 			return err
 		}
+	}
+	if _, err := s.setBlocked(ctx, email, false); err != nil {
+		slog.Error("scim: unblock", "email", email, "err", err)
+		return err
 	}
 	return nil
 }
@@ -489,6 +491,11 @@ func (s *SCIM) replace(w http.ResponseWriter, r *http.Request) {
 		u.Email = e
 	}
 	u.ExternalID = b.ExternalID
+	if u.Email != prev {
+		// The release flag is for the address this new user was created for; a PUT to another email does not release
+		// that address or clear a hold on it.
+		u.ReleaseOnActivate = false
+	}
 	if b.Active != nil {
 		if err := s.setActive(r.Context(), u, *b.Active, "scim PUT active=false", prev); err != nil {
 			scimRetry(w)

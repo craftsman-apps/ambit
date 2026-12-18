@@ -67,9 +67,20 @@ type toolHiveWorkloadFinding struct {
 }
 
 // ownSecretsOfDeployments reads AMBIT_OWN_SECRETS from the console and controller Deployments of the release namespace (the
-// list that the chart helper ambit.ownSecrets renders). A release without it gives the fixed list of api/v1alpha1.
+// list that the chart helper ambit.ownSecrets renders). A release older than that variable has none: the Secret names that
+// the console and controller pod templates use are Ambit's own then (the chart's own Secrets, without writing a second
+// list here). A release without either still gives the fixed names and prefixes of api/v1alpha1.
 func ownSecretsOfDeployments(deps []appsv1.Deployment, namespace string) []string {
 	var out []string
+	seen := map[string]bool{}
+	add := func(names ...string) {
+		for _, n := range names {
+			if n != "" && !seen[n] {
+				seen[n] = true
+				out = append(out, n)
+			}
+		}
+	}
 	for i := range deps {
 		d := &deps[i]
 		if d.Namespace != namespace || (d.Name != "ambit-console" && d.Name != "ambit-controller") {
@@ -79,10 +90,11 @@ func ownSecretsOfDeployments(deps []appsv1.Deployment, namespace string) []strin
 		for _, c := range cs {
 			for _, env := range c.Env {
 				if env.Name == "AMBIT_OWN_SECRETS" {
-					out = append(out, ambitv1alpha1.ParseOwnSecrets(env.Value)...)
+					add(ambitv1alpha1.ParseOwnSecrets(env.Value)...)
 				}
 			}
 		}
+		add(podSecretNames(&d.Spec.Template.Spec)...)
 	}
 	return out
 }
@@ -150,6 +162,34 @@ func podSecretNames(spec *corev1.PodSpec) []string {
 					add(s.Secret.Name)
 				}
 			}
+		}
+		// The volume types that hand a Secret to a node plugin, as charts/ambit/templates/_ownsecrets.tpl lists them.
+		if v.CSI != nil && v.CSI.NodePublishSecretRef != nil {
+			add(v.CSI.NodePublishSecretRef.Name)
+		}
+		if v.AzureFile != nil {
+			add(v.AzureFile.SecretName)
+		}
+		if v.FlexVolume != nil && v.FlexVolume.SecretRef != nil {
+			add(v.FlexVolume.SecretRef.Name)
+		}
+		if v.CephFS != nil && v.CephFS.SecretRef != nil {
+			add(v.CephFS.SecretRef.Name)
+		}
+		if v.RBD != nil && v.RBD.SecretRef != nil {
+			add(v.RBD.SecretRef.Name)
+		}
+		if v.ISCSI != nil && v.ISCSI.SecretRef != nil {
+			add(v.ISCSI.SecretRef.Name)
+		}
+		if v.Cinder != nil && v.Cinder.SecretRef != nil {
+			add(v.Cinder.SecretRef.Name)
+		}
+		if v.ScaleIO != nil && v.ScaleIO.SecretRef != nil {
+			add(v.ScaleIO.SecretRef.Name)
+		}
+		if v.StorageOS != nil && v.StorageOS.SecretRef != nil {
+			add(v.StorageOS.SecretRef.Name)
 		}
 	}
 	out := make([]string, 0, len(set))

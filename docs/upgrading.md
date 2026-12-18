@@ -248,8 +248,9 @@ ToolHive object that uses one of Ambit's own Secrets: its namespace, the ToolHiv
 name. `ambit upgrade` prints the same list as a warning before the question. The check needs `list` on Deployments and
 StatefulSets in all namespaces. It reads only metadata and pod templates, never Secret data, and prints no Secret value.
 A workload is listed when its pod template uses an Ambit Secret as an environment variable, `envFrom`, an image pull
-Secret, a Secret volume or a projected Secret source. H11 is a warning and does not change the exit code; without such a
-workload, or without ToolHive, it passes with no error.
+Secret, a Secret volume or a projected Secret source, or a volume type that hands a Secret to a node plugin. The Secret
+match is by name in every namespace, the same rule as the admission policy `ambit-toolhive-workload-secrets`. H11 is a
+warning and does not change the exit code; without such a workload, or without ToolHive, it passes with no error.
 
 ## To the release with ToolHive 0.80.0 (0.9.0)
 

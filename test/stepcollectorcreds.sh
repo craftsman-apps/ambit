@@ -61,6 +61,8 @@ kubectl -n "$NS" delete configmap ambit-access-log-base ambit-access-mode --igno
 # Secrets of an earlier run of this step: the previous release must start without them, as an install from 0.8.2 does.
 kubectl -n "$NS" delete secret ambit-otel-collector-token ambit-otel-collector-clickhouse --ignore-not-found >/dev/null
 kubectl -n "$NS" delete pvc -l app.kubernetes.io/name=ambit-clickhouse --ignore-not-found --wait=true >/dev/null 2>&1 || true
+# CI checks out without tags: fetch the tag of the previous release when it is missing
+git rev-parse -q --verify "v$PREV^{commit}" >/dev/null 2>&1 || git fetch -q --depth=1 origin "refs/tags/v$PREV:refs/tags/v$PREV" || fail "0a the tag v$PREV is not here and cannot be fetched"
 git show "v$PREV:charts/ambit/values-kind.yaml" > "$W/prev-values.yaml"
 command helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version "$PREV" -n "$NS" -f "$W/prev-values.yaml" \
   --set evidence.enabled=true --set console.image.repository=ghcr.io/craftsman-apps/ambit-console --set console.image.tag="$PREV" \

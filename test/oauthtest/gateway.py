@@ -485,7 +485,9 @@ if STOPCTL:
         if kind == "code":
             st, tokNew = exchange(cidNew, det)
             if st == 200 and tokNew.get("access_token"): break
-            for extra in sorted(owned() - before): ctl("delete", extra)
+            for extra in sorted(owned() - before):
+                code = ctl("delete", extra)
+                if code not in ("204", "404"): check("8 the agent of a refused attempt is deleted", False, (extra, code))
         elif "belonged to another account" not in str(det):
             break
         time.sleep(2)

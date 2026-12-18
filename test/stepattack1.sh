@@ -163,7 +163,7 @@ until has_call "refusal=offboarded&email=$FIXTURE_EMAIL&outcome=refused" "c.get(
     calls "email=$FIXTURE_EMAIL&outcome=refused" >/dev/null
     fail "vv6c no call of the offboarded fixture person was refused as offboarded within 60 s; the refusals seen: $(head -c 800 "$W/api")"
   fi
-  llm_code "$A9" >/dev/null; sleep 2
+  llm_code "$A9" >/dev/null || true; sleep 2
 done
 [[ $(scim PATCH "/Users/$FIXTURE_ID" "$PATCH_ON") == 200 ]] || fail "vv6c reactivate: $(cat "$W/api")"
 wait_llm_code "$(fixture_token)" 200 30 || fail "vv6c reactivation did not let the fixture person call again"

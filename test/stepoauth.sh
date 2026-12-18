@@ -127,9 +127,9 @@ for d in ambit-oauth-idp ambit-oauth-console; do kubectl -n "$NS" rollout status
 # A retry (the e2e runs a failed step once more): the cleanup removed the PostgreSQL servers and their Secrets, and this run made new passwords, roles and Secrets.
 # Hydra and ambit-auth of the first attempt are still there with the old ones (they read the Secrets when they start, and the chart's pod templates
 # do not change when a Secret does), so they never become ready. Restart them now; on a first run they do not exist yet.
-for w in sts/ambit-hydra deploy/ambit-auth; do
-  if kubectl -n "$NS" get "$w" >/dev/null 2>&1; then kubectl -n "$NS" rollout restart "$w" >/dev/null; fi
-done
+# (Hydra's pods are deleted, not rolled: a StatefulSet that has a pod that is not ready does not replace it by a rollout; check 5 deletes the pod too.)
+kubectl -n "$NS" delete pod -l app.kubernetes.io/name=ambit-hydra --ignore-not-found --wait=false >/dev/null
+if kubectl -n "$NS" get deploy/ambit-auth >/dev/null 2>&1; then kubectl -n "$NS" rollout restart deploy/ambit-auth >/dev/null; fi
 oaset --wait --timeout 8m
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
 kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null

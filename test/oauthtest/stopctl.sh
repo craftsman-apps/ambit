@@ -15,12 +15,13 @@ case "$1" in
   start) api POST "/api/agents/$2/start" '{}'; echo ;;
   state) api GET "/api/agents/$2" >/dev/null; python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("state",""))' "$W/api" ;;
   # agents EMAIL: the names of the person-mode agents that EMAIL owns (every state: a stopped agent counts against the limit per person too), comma separated
-  agents) api GET "/api/agents?all=true" >/dev/null; owned_agents "$2" ;;
+  agents) code=$(api GET "/api/agents?all=true"); [[ "$code" == 200 ]] || { echo "not-listed $code"; exit 1; }; owned_agents "$2" ;;
   # delete AGENT: the status of DELETE /api/agents/AGENT (204 when it is gone)
   delete) api DELETE "/api/agents/$2"; echo ;;
   # purge EMAIL: deletes every person-mode agent that EMAIL owns; prints "purged N", or the first agent that could not be deleted
-  purge) api GET "/api/agents?all=true" >/dev/null; n=0
-    for a in $(owned_agents "$2" | tr , ' '); do
+  purge) code=$(api GET "/api/agents?all=true"); [[ "$code" == 200 ]] || { echo "not-listed $code"; exit 1; }
+    names=$(owned_agents "$2"); n=0
+    for a in ${names//,/ }; do
       code=$(api DELETE "/api/agents/$a"); [[ "$code" == 204 || "$code" == 404 ]] || { echo "not-deleted $a $code"; exit 1; }
       n=$((n + 1))
     done; echo "purged $n" ;;

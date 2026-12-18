@@ -208,16 +208,24 @@ func TestBrokerChecksThePerson(t *testing.T) {
 	}
 }
 
-// U11: "external" (a token of the customer's own identity provider) behaves as before by email, unless the address is held.
+// U11: "external" (a token of the customer's own identity provider) is looked up by email for the address's current
+// person or a legacy grant, unless the address is held.
 func TestBrokerExternalTokensAreByEmailUnlessHeld(t *testing.T) {
 	saas := newFakeSaaS(t)
 	conns, c := connFixture(t, saas)
 	ctx := context.Background()
-	grantWith(t, conns, gEmail, gPersonA, "at-person-a")
+	pA := mustBind(t, conns.Keys, gEmail, signIn1(srcAcme, "u-1"))
+	grantWith(t, conns, gEmail, pA, "at-person-a")
 	b := &Broker{Conns: conns}
 	const path = "/v1/connection/jira"
 	if tok, why := brokerAsk(t, b, path, gEmail, externalPerson, "-"); tok != "Bearer at-person-a" {
 		t.Fatalf("external token: %q %q", tok, why)
+	}
+	// a legacy grant (person "") still counts
+	legacyEmail := "legacy-external@example.com"
+	grantWith(t, conns, legacyEmail, "", "at-legacy")
+	if tok, why := brokerAsk(t, b, path, legacyEmail, externalPerson, "-"); tok != "Bearer at-legacy" {
+		t.Fatalf("external token for a legacy grant: %q %q", tok, why)
 	}
 	// held address: no token
 	if err := c.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: testNS}, Data: map[string]string{"held": `["user01@example.com"]`}}); err != nil {
@@ -237,6 +245,31 @@ func TestBrokerExternalTokensAreByEmailUnlessHeld(t *testing.T) {
 	}
 	if tok, _ := brokerAsk(t, b, path, gEmail, externalPerson, "-"); tok != "" {
 		t.Fatalf("external token with an unreadable held list: %q", tok)
+	}
+}
+
+// Opus L-2: the broker's "external" branch gives no token from a former person's grant left in the store after a failed
+// provider revocation: the record was released and bound to a new person.
+func TestBrokerExternalRefusesFormerPersonsGrantAfterReleaseAndNewBind(t *testing.T) {
+	saas := newFakeSaaS(t)
+	conns, _ := connFixture(t, saas)
+	ctx := context.Background()
+	pFormer := mustBind(t, conns.Keys, gEmail, signIn1(srcAcme, "u-former"))
+	grantWith(t, conns, gEmail, pFormer, "at-former")
+	// release the record (as SCIM create active does), then bind a new person; the grant stays as the failed revocation left it
+	if _, _, err := conns.Keys.changeOwner(ctx, gEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Released = true
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pNew, err := conns.Keys.BindPerson(ctx, gEmail, signIn1(srcAcme, "u-new"), ViaOAuth)
+	if err != nil || pNew == pFormer {
+		t.Fatalf("new bind after release: %q (%v)", pNew, err)
+	}
+	b := &Broker{Conns: conns}
+	if tok, why := brokerAsk(t, b, "/v1/connection/jira", gEmail, externalPerson, "-"); tok != "" || why == "" {
+		t.Fatalf("former person's grant given to the new holder by an external token: %q %q", tok, why)
 	}
 }
 

@@ -49,7 +49,8 @@ type SCIM struct {
 	Token     string // bearer token the identity provider presents
 	Conns     *Connections
 	Sessions  *SessionStore
-	Keys      *KeyService // personal API keys; nil when the feature is off
+	Keys      *KeyService     // personal API keys; nil when the feature is off
+	Windows   *CaptureWindows // capture windows to end when a new SCIM user releases an offboarded address; nil when capture is not set up
 	Now       func() time.Time
 }
 
@@ -427,6 +428,13 @@ func (s *SCIM) activate(ctx context.Context, email string, release bool) error {
 		}
 		if err != nil && !errors.Is(err, ErrBadInput) {
 			slog.Error("scim: reactivate keys", "email", email, "err", err)
+			return err
+		}
+	}
+	if release && s.Windows != nil {
+		// The same as the decision "a new person": the former person's capture windows must not capture the new person.
+		if _, err := s.Windows.EndNaming(ctx, email, consoleActor, "the address was given to a new person"); err != nil {
+			slog.Error("scim: end capture windows", "email", email, "err", err)
 			return err
 		}
 	}

@@ -382,7 +382,7 @@ accounts with one address look like one account, and Ambit cannot hold the addre
 
 The token carries `ambit_person`. A refresh of a token whose person is no longer the person of the address is refused, and so is a consent that arrives without it.
 Tokens made before this release have no `ambit_person`; they keep working until their grants end (the console's token hook allows their refresh while the migration window is open, when the agent is legacy or stamped with the address's current person and that person is the address's eligible first-bound person; after the window they are refused). Keys and tokens of your own identity provider for the private route (`llm.jwt` and `mcp.jwt`) are
-refused while the address is held (with `requireEmail: true`, the default), but they are not compared with the recorded account: the gateway does not know the account behind them. The token broker gets `X-Ambit-Person` from the gateway: a key's `person`, an Ambit token's `ambit_person`, or `external` for one of those tokens; for `external` it gives an app connection token by email unless the address is held (a documented limit until a later release).
+refused while the address is held (with `requireEmail: true`, the default), but they are not compared with the recorded account: the gateway does not know the account behind them. The token broker gets `X-Ambit-Person` from the gateway: a key's `person`, an Ambit token's `ambit_person`, or `external` for one of those tokens; for `external` it gives an app connection token by email for the address's current person or a legacy grant unless the address is held (a documented limit until a later release; a former person's grant is not given to the new holder).
 
 ## If a signing key may be stolen
 

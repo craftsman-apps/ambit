@@ -924,6 +924,9 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 		if !exists {
 			return false, nil
 		}
+		if release && o.Resolving != nil {
+			return false, ErrResolving // a decision is running: the identity provider retries after it finishes
+		}
 		changed := false
 		offboarded := o.Offboarded || bad
 		if offboarded {

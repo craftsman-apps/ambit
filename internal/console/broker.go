@@ -188,6 +188,22 @@ func (b *Broker) currentPerson(ctx context.Context, email string) (Owner, bool, 
 	return o, true, nil
 }
 
+// externalGrantOK says whether an "external" request may use the grant: a legacy grant (person "") or a grant of the
+// address's current person (bound, not released, offboarded or held). An unreadable record is an error (fail closed).
+func (b *Broker) externalGrantOK(ctx context.Context, email string, g *Grant) (bool, error) {
+	if g == nil {
+		return false, nil
+	}
+	if g.Person == "" {
+		return true, nil
+	}
+	cur, current, err := b.currentPerson(ctx, email)
+	if err != nil {
+		return false, err
+	}
+	return current && g.Person == cur.Person, nil
+}
+
 // authorize runs the live authorization checks: the held address (owner record and list), the current person for Ambit
 // credentials, the migration eligibility and the agent's consent. The broker runs it before waiting for the grant and again
 // after the wait, before returning its bearer token.
@@ -259,7 +275,16 @@ func (b *Broker) token(w http.ResponseWriter, r *http.Request, connName string) 
 	var g *Grant
 	var err error
 	if external {
-		token, g, err = b.Conns.TokenAny(r.Context(), canonical, connName)
+		cur, current, cerr := b.currentPerson(r.Context(), canonical)
+		if cerr != nil {
+			slog.Warn("broker: owner record not readable; no token", "user", canonical, "err", cerr)
+			w.Header().Set("X-Ambit-Connect", "the console could not read the person of this address, so no token is given")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		token, g, err = b.Conns.TokenAny(r.Context(), canonical, connName, func(g *Grant) bool {
+			return g.Person == "" || (current && g.Person == cur.Person)
+		})
 	} else {
 		token, g, err = b.Conns.Token(r.Context(), canonical, connName, person)
 	}
@@ -270,6 +295,20 @@ func (b *Broker) token(w http.ResponseWriter, r *http.Request, connName string) 
 			w.Header().Set("X-Ambit-Connect", why)
 			w.WriteHeader(http.StatusOK)
 			return
+		}
+		if external {
+			ok, gerr := b.externalGrantOK(r.Context(), canonical, g)
+			if gerr != nil {
+				slog.Warn("broker: owner record not readable; no token", "user", canonical, "err", gerr)
+				w.Header().Set("X-Ambit-Connect", "the console could not read the person of this address, so no token is given")
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if !ok {
+				w.Header().Set("X-Ambit-Connect", "this app connection belongs to another person than the current holder of the address")
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 		}
 	}
 	switch {

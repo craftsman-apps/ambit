@@ -276,7 +276,7 @@ func (a *OAuthAPI) active(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if on { // the record of the address: held (also while the list entry is not written yet), another person's token, or an agent of another person
-			cur, held, err := a.Keys.CurrentPerson(r.Context(), ag.Owner)
+			cur, held, usable, err := a.Keys.agentOwnerPerson(r.Context(), ag.Owner)
 			if err != nil {
 				slog.Error("oauth api: read the person", "err", err)
 				http.Error(w, "cannot read the person", http.StatusServiceUnavailable)
@@ -297,7 +297,9 @@ func (a *OAuthAPI) active(w http.ResponseWriter, r *http.Request) {
 			agentMatches := false
 			switch {
 			case ag.OwnerPerson != "":
-				agentMatches = cur != "" && ag.OwnerPerson == cur
+				agentMatches = usable && cur != "" && ag.OwnerPerson == cur
+			case !usable: // a held, released or offboarded record has no current person
+				agentMatches = false
 			case cur == "": // the owner has not signed in since the upgrade: a legacy agent and its old grant live on the window
 				agentMatches = windowOpen
 			default:

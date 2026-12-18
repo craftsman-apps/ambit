@@ -278,6 +278,54 @@ func TestOAuthActiveRefusesAgentOfAnotherPerson(t *testing.T) {
 	}
 }
 
+// Opus L-1: a held, released or offboarded owner record has no current person for OAuth active, and the next repair stops
+// the former person's person-mode agent.
+func TestHeldReleasedOrOffboardedRecordHasNoCurrentPersonForAgents(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Owner)
+	}{
+		{"released", func(o *Owner) { o.Released = true }},
+		{"offboarded", func(o *Owner) { o.Offboarded = true }},
+		{"held", func(o *Owner) {
+			o.Held = &PersonHeld{Source: srcAcme, Subject: "u-other", SubjectHash: "h", At: time.Now().UTC(), Via: ViaConsole}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newAgentSvc(t)
+			s.PersonKey = testPersonKey
+			ctx := context.Background()
+			const alice = "alice@acme.com"
+			pA := mustBind(t, s, alice, signIn1(srcAcme, "u-a"))
+			sess := Session{Email: alice, Person: pA, SignedIn: t0.Unix()}
+			ag := mustAgent(t, s, sess, AgentInput{DisplayName: "bot", Scope: []string{}, Grant: "g-abc123-AbCdEfGhIj"})
+			if _, _, err := s.changeOwner(ctx, alice, nil, func(o *Owner, _ bool) (bool, error) {
+				tc.mutate(o)
+				return true, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			a := &OAuthAPI{Keys: s, Now: func() time.Time { return t0 }}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/internal/oauth/v1/active", strings.NewReader(`{"agent":"`+ag.Name+`","grant":"g-abc123-AbCdEfGhIj","scope":[],"person":"`+pA+`"}`))
+			a.active(rec, req)
+			if strings.Contains(rec.Body.String(), `"active":true`) {
+				t.Fatalf("active for the former person's agent on a %s record: %s", tc.name, rec.Body)
+			}
+			if _, err := s.Repair(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.GetAgent(ctx, ag.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != StateStopping && got.State != StateStopped {
+				t.Fatalf("repair left the agent of a %s record: %+v", tc.name, got)
+			}
+		})
+	}
+}
+
 // Codex MINOR2: creating an itself-mode agent for an email owner that is not bound (or a session without a person for itself)
 // is refused; a new agent never becomes a legacy record after the upgrade.
 func TestCreateItselfAgentRequiresBoundOwner(t *testing.T) {

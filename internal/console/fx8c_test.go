@@ -130,6 +130,39 @@ func TestU10_SCIMOffboardingPersonAndRelease(t *testing.T) {
 	}
 }
 
+// Opus N-2: a SCIM release (deactivate, then create) ends the capture windows that name the address, as "a new person" does.
+func TestU10_SCIMReleaseEndsCaptureWindows(t *testing.T) {
+	mux, s, _, _ := scimFixture(t)
+	ctx := context.Background()
+	s.Keys.PersonKey = testPersonKey
+	win, _ := captureFixture(t, nil)
+	win.Namespace = testNS
+	s.Windows = win
+	const email = "user08@example.com"
+	mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-account-u10-window"))
+	id := provision(t, mux, email)
+	req := goodRequest()
+	req.Scope.People = []string{email}
+	w, err := win.Start(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := patchActive(t, mux, id, false); r.Code != http.StatusOK {
+		t.Fatalf("deactivate: %d %s", r.Code, r.Body)
+	}
+	if r := scimDo(t, mux, "DELETE", "/scim/v2/Users/"+id, scimToken, nil); r.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", r.Code, r.Body)
+	}
+	if r := scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, map[string]any{"schemas": []string{scimUserSchema}, "userName": email,
+		"active": true, "emails": []any{map[string]any{"value": email, "primary": true}}}); r.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", r.Code, r.Body)
+	}
+	st := stateOf(t, win.Client, w.Name)
+	if st.State != v1.CaptureStopped || st.Stopped.By != consoleActor || !strings.Contains(st.Stopped.Why, "given to a new person") {
+		t.Fatalf("window after the SCIM release: %+v", st)
+	}
+}
+
 // U10: a new SCIM user created inactive for an offboarded address releases the owner record when it is later activated.
 func TestU10_SCIMInactiveNewUserReleasesOnActivate(t *testing.T) {
 	mux, s, _, _ := scimFixture(t)

@@ -21,7 +21,7 @@ case "${1:-}" in
     nohup test/prepull.sh > "$RUNNER_TEMP/prepull.log" 2>&1 &
     if [[ -n "${RUNNER_JSON:-}" ]]; then
       python3 -I .github/scripts/proof-runner.py set "$RUNNER_JSON" \
-        "kind_version=$(kind version | head -1)" \
+        "kind_version=$(kind version | sed -n '1p')" \
         "kubernetes_version=$(kubectl version -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["serverVersion"]["gitVersion"])')"
     fi
     ;;

@@ -16,7 +16,7 @@ if [[ -z "${CI:-}" && "${AMBIT_ALLOW_DEFAULT_PORT:-}" != 1 ]]; then
       8080|8443) echo "FAIL the address $_u uses port 8080 or 8443, the ports of a shared local Ambit. Run on a cluster of your own: set BASE=http://console.localtest.me:<its host port> (and KEYCLOAK, MCP, AMBIT_LLM_URL if you set them)."; exit 1 ;;
     esac
   done
-  if [[ -f "${BASH_SOURCE[1]:-}" ]] && grep -v '^[[:space:]]*#' "${BASH_SOURCE[1]}" | grep -Eq '(localtest\.me|localhost|127\.0\.0\.1):(8080|8443)'; then
+  if [[ -f "${BASH_SOURCE[1]:-}" ]] && grep -v '^[[:space:]]*#' "${BASH_SOURCE[1]}" | grep -E '(localtest\.me|localhost|127\.0\.0\.1):(8080|8443)' >/dev/null; then
     echo "FAIL ${BASH_SOURCE[1]} has an address on port 8080 or 8443 in its code, the ports of a shared local Ambit, and is not converted to run on a cluster of its own yet (set AMBIT_ALLOW_DEFAULT_PORT=1 only on a machine that has no other Ambit)."
     exit 1
   fi
@@ -109,7 +109,7 @@ hop() {
 follow() { local n=0; while [[ "$CODE" =~ ^30 && $n -lt 15 ]]; do hop GET "$LOC"; n=$((n+1)); done; }
 # form_action: the first <form action> on the last page, made absolute.
 form_action() {
-  local a; a=$(grep -o 'action="[^"]*"' "$W/body" | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
+  local a; a=$(grep -o 'action="[^"]*"' "$W/body" | sed -n '1p' | cut -d'"' -f2 | sed 's/&amp;/\&/g')
   [[ -z "$a" || "$a" == http* ]] && echo "$a" || echo "$BASE$a"
 }
 # sign_in CONNECTOR USER PASSWORD: Dex local form (login=) or Keycloak form (username=).
@@ -179,7 +179,7 @@ rlconfig() {
 # wait_rl NS TEXT: wait until the loaded limits contain TEXT; fail after 3 minutes (ConfigMaps reach pods in up to ~2)
 wait_rl() {
   for _ in $(seq 1 60); do [[ "$(rlconfig "$1")" == *"$2"* ]] && return 0; sleep 3; done
-  fail "ratelimit did not load '$2' (loaded: $(rlconfig "$1" | head -5 | tr '\n' ' '))"
+  fail "ratelimit did not load '$2' (loaded: $(rlconfig "$1" | sed -n '1,5p' | tr '\n' ' '))"
 }
 # ensure_llm_setup NS: Keycloak test IdP, SSO + LLM chart values, provider key Secret, test catalog.
 # Every LLM test calls this, so each can run on its own after `make install`.
@@ -348,7 +348,7 @@ print(" ".join(out) + "|" + str(new))' "$want" "$servers") || pending="check-fai
 toolhive_candidate_values() {
   local k v out=$'toolhive-operator:\n  operator:\n'
   for k in image toolhiveRunnerImage vmcpImage; do
-    v=$(tar -xzOf "$1" toolhive-operator/values.yaml 2>/dev/null | sed -n "s/^  $k: *\([^ #]*\).*/\1/p" | head -1)
+    v=$(tar -xzOf "$1" toolhive-operator/values.yaml 2>/dev/null | sed -n "s/^  $k: *\([^ #]*\).*/\1/p" | sed -n '1p')
     [[ -n "$v" ]] || { echo "toolhive_candidate_values: no operator.$k in $1" >&2; return 1; }
     out+="    $k: $v"$'\n'
   done

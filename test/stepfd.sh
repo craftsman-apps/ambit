@@ -76,7 +76,7 @@ privtools() { # the tool names the key sees on the private route
 }
 wait_for 120 '[[ "$(privtools)" == *time_get_current_time* ]]' || fail "0 the private route does not list the time server's tool for the key: '$(privtools 2>&1)'"
 # a new key is accepted within seconds; the public Gateway needs the same time
-wait_for 120 '[[ $(ptools $PA "${KH[@]}") == *time_get_current_time* ]]' || { pinit "$PA" "${KH[@]}"; fail "0 a valid key does not reach the public backend: status '$PCODE', port '$PA', curl: $(tail -c 300 "$W/pub.err"); a tool list: $(ptools "$PA" "${KH[@]}" 2>&1 | head -c 300) $(head -c 300 "$W/pubj")"; }
+wait_for 120 '[[ $(ptools $PA "${KH[@]}") == *time_get_current_time* ]]' || { pinit "$PA" "${KH[@]}"; fail "0 a valid key does not reach the public backend: status '$PCODE', port '$PA', curl: $(tail -c 300 "$W/pub.err"); a tool list: $(ptools "$PA" "${KH[@]}" 2>&1 | cut -c1-300) $(head -c 300 "$W/pubj")"; }
 pass "0 installed; two public gateway pods (${PODS[*]}); a new key lists the front-door server's tools through the public Gateway"
 
 # --- 1 · what is not served: every private path and host is 404 (or no answer) on the public port
@@ -209,7 +209,7 @@ mkkey fd-mcp-burst mcp; K4=$KEY
 mkkey fd-mcp-3 mcp; K3=$KEY
 for k in "$K4" "$K3"; do wait_for 60 '[[ $(ptools "$PA" -H "x-api-key: $k") == *time_get_current_time* ]]' || fail "7 a key of this check does not work"; done
 fdset --set frontDoor.rateLimit.perCredentialPerMinute=20 >/dev/null
-wait_for 150 'rlconfig "$NS" | grep -q "fd_credential.*requests_per_unit=20"' || fail "7 the ratelimit service did not load the key limit 20: $(rlconfig "$NS" | grep ambit-public)"
+wait_for 150 'rlconfig "$NS" | grep "fd_credential.*requests_per_unit=20" >/dev/null' || fail "7 the ratelimit service did not load the key limit 20: $(rlconfig "$NS" | grep ambit-public)"
 next_window
 read -r ok lim den other LASTOTHER <<<"$(burst 30 "$PA" -H "x-api-key: $K4")"
 (( lim >= 1 && ok >= 1 && ok <= 20 && other == 0 && den == 0 )) || fail "7 per key (limit 20 a minute): $ok ok, $lim limited, $den refused, $other other (${LASTOTHER:-}; curl: $(tail -c 200 "$W/pub.err" 2>/dev/null))"
@@ -218,14 +218,14 @@ KEY1_OK=$ok; KEY1_LIM=$lim
 [[ $(pubk "$PB" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K4") == limited ]] || fail "7 the limited key passed on the other pod (the counter is shared)"
 pass "7 per key: of 30 requests with one key, $KEY1_OK passed and $KEY1_LIM were limited in one minute (limit 20); a second key passed; the first key was limited on the other pod too (a shared counter)"
 fdset >/dev/null
-wait_for 150 'rlconfig "$NS" | grep -q "fd_credential.*requests_per_unit=600"' || fail "7 the key limit was not restored"
+wait_for 150 'rlconfig "$NS" | grep "fd_credential.*requests_per_unit=600" >/dev/null' || fail "7 the key limit was not restored"
 
 # Request headers that only ambit-router may set; a client's copies must not reach a record (checked in 9).
 ROUTERH=(-H 'x-ambit-route: forged-label' -H 'x-ambit-route-reason: forged-reason' -H 'x-ambit-config: forged' -H 'x-ambit-classifier-input-tokens: 999' -H 'x-ambit-classifier-output-tokens: 999')
 # per source: counts EVERY request of an address before authentication and before the route is matched (#390): no key, a wrong
 # key, an unknown path and a valid key all use the same counter. Over the limit the answer is 429.
 fdset --set frontDoor.rateLimit.perSourcePerMinute=30 >/dev/null
-wait_for 150 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=30"' || fail "7 the ratelimit service did not load the source limit 30: $(rlconfig "$NS" | grep ambit-public)"
+wait_for 150 'rlconfig "$NS" | grep "fd_source.*requests_per_unit=30" >/dev/null' || fail "7 the ratelimit service did not load the source limit 30: $(rlconfig "$NS" | grep ambit-public)"
 reforward  # a port-forward that sat idle may be gone
 new_window  # the source counter of this minute holds every request of the checks before: start in a new minute
 read -r nok nlim nden nother LASTOTHER <<<"$(burst 40 "$PA")"       # no key: 403 until the source is over its limit, then 429
@@ -240,7 +240,7 @@ for _ in $(seq 1 40); do c=$(pub "$PA" /nothing "${ROUTERH[@]}"); case $c in 404
 (( n404 >= 1 && n404 <= 30 && n429 >= 1 && nx == 0 )) || fail "7 unknown path (source limit 30): $n404 not found, $n429 limited, $nx other (want 404 until the limit, then 429)"
 pass "7 per source: of 40 requests for an unknown path, $n404 got 404 and $n429 were limited (429): requests the route does not match are counted too"
 fdset >/dev/null
-wait_for 150 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=100000"' || fail "7 the source limit was not restored"
+wait_for 150 'rlconfig "$NS" | grep "fd_source.*requests_per_unit=100000" >/dev/null' || fail "7 the source limit was not restored"
 
 # per pod, and the ratelimit service down: FailOpen keeps serving and the per-pod limit still applies; FailClosed refuses
 fdset --set frontDoor.rateLimit.perPodPerSecond=3 >/dev/null
@@ -289,7 +289,7 @@ fdset --set frontDoor.clientAddress=proxyProtocol --set frontDoor.rateLimit.perS
 kubectl -n "$NS" rollout status deploy/ambit-public --timeout=300s >/dev/null
 reforward
 wait_for 60 '[[ $("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /nothing --proxy 203.0.113.7) == 404 ]]' || fail "8 a request with a PROXY header is not answered: $("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /nothing --proxy 203.0.113.7)"
-wait_for 90 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=30"' || fail "8 source limit 30 not loaded"
+wait_for 90 'rlconfig "$NS" | grep "fd_source.*requests_per_unit=30" >/dev/null' || fail "8 source limit 30 not loaded"
 new_window  # all 40 requests must fall in ONE minute (the limit counts in fixed minutes): start at the beginning of one
 t0=$SECONDS
 a=0
@@ -305,7 +305,7 @@ pass "8 PROXY protocol: no header: refused; 203.0.113.7 was limited ($a of 40 re
 fdset >/dev/null
 # The ratelimit service loads the restored limit some seconds after helm returns; until then it still counts against 30 a
 # minute, and the many requests of check 9 would get 429 (seen in the merge queue, run 47420573851).
-wait_for 150 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=100000"' || fail "8 the source limit was not restored"
+wait_for 150 'rlconfig "$NS" | grep "fd_source.*requests_per_unit=100000" >/dev/null' || fail "8 the source limit was not restored"
 
 # --- 9 · public/private separation: every MCP method on the public route (a front-door server `time`, a private server
 # `everything`; the owner may use both)
@@ -331,7 +331,7 @@ c=$(pm '{"jsonrpc":"2.0","id":3,"method":"tools/list"}'); PUBTOOLS=$(names "$W/p
 priv '{"jsonrpc":"2.0","id":3,"method":"tools/list"}' >/dev/null; PRIVTOOLS=$(names "$W/privj")
 [[ "$PUBTOOLS" == *time_get_current_time* && "$PUBTOOLS" != *everything_* ]] || fail "9 tools/list on the public route: $PUBTOOLS"
 [[ "$PRIVTOOLS" == *time_get_current_time* && "$PRIVTOOLS" == *everything_* ]] || fail "9 tools/list on the private route (no regression): $PRIVTOOLS"
-ET=$(tr ' ' '\n' <<<"$PRIVTOOLS" | grep '^everything_echo' | head -1)   # a tool of the private server, with its prefix
+ET=$(tr ' ' '\n' <<<"$PRIVTOOLS" | grep '^everything_echo' | sed -n '1p')   # a tool of the private server, with its prefix
 [[ -n "$ET" ]] || fail "9 the private server has no echo tool: $PRIVTOOLS"
 leak() { grep -qi 'everything\|resource 1\|simple_prompt\|"echo' "$W/pub"; }
 FORGED=(-H 'x-ambit-ingress: private' -H 'X-Ambit-User: other@example.com' -H 'x-ambit-agent: other' "${ROUTERH[@]}")
@@ -441,7 +441,7 @@ done
 kubectl -n "$NS" delete "servers.$G" fd-unack fd-conn >/dev/null
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 PUBPOD=gateway.networking.k8s.io/gateway-name=ambit-public
-kubectl -n "$NS" get pod -l ambitproject.dev/front-door=true -o name | grep -q . || fail "10 no pod has the label ambitproject.dev/front-door"
+kubectl -n "$NS" get pod -l ambitproject.dev/front-door=true -o name | grep . >/dev/null || fail "10 no pod has the label ambitproject.dev/front-door"
 a=$(pod_curl_result "$PUBPOD" "http://mcp-time-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
 b=$(pod_curl_result "$PUBPOD" "http://mcp-everything-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
 d=$(pod_curl_result "$PUBPOD" "http://ambit-console.$NS.svc:8082/v1/connection/x")

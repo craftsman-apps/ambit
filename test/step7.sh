@@ -122,7 +122,7 @@ for c in "310 $HDR: $S1" "311" "312 $HDR: abc" "313 $HDR: not a valid id 123" "3
   if [[ -n "$rest" ]]; then IFS='|' read -ra hs <<<"$rest"; fi
   [[ $(model_call "$pad" ${hs[@]+"${hs[@]}"}) == 200 ]] || fail "1d the model call with $pad padding was not answered 200: $(head -c 200 "$W/llm")"
 done
-CHUNKED=1 model_call 316 "$HDR: $S3" | grep -qx 200 || fail "1d the chunked model call was not answered 200: $(head -c 200 "$W/llm")"
+CHUNKED=1 model_call 316 "$HDR: $S3" | grep -x 200 >/dev/null || fail "1d the chunked model call was not answered 200: $(head -c 200 "$W/llm")"
 # The client program (ambit.session.program): a fixed word that the chart chooses, from the header that carried the detected ID.
 #   pad 317 opencode (x-opencode-session-id), 318 opencode (x-session-id), 319 and 320 Codex (session-id, thread-id, with Codex's
 #   User-Agent), 321 session-id without Codex's User-Agent (the gateway ignores it: no client session, no program), 322 another
@@ -211,7 +211,7 @@ ttl=$(ch "SELECT engine_full FROM system.tables WHERE database='otel' AND name='
 [[ "$ttl" == *"TTL"*"8760"* || "$ttl" == *"TTL"*"toIntervalHour(8760)"* || "$ttl" == *"TTL"*"365"* ]] || fail "3 no one-year TTL: $ttl"
 out=$(kubectl -n "$NS" run ch-probe --rm -i --restart=Never --quiet --image="$CURL_IMAGE" --command -- curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://ambit-clickhouse:8123/ping 2>/dev/null || true)
 [[ "${out:0:3}" != 200 ]] || fail "3 a random pod reached ClickHouse"
-pass "3 otel_logs has TTL $(grep -o 'TTL[^S]*' <<<"$ttl" | head -c 60); other pods cannot reach ClickHouse"
+pass "3 otel_logs has TTL $(grep -o 'TTL[^S]*' <<<"$ttl" | cut -c1-60); other pods cannot reach ClickHouse"
 
 # 4 · A3 and requirement 17: LLM requests, tokens and cost per group per day. user09 calls the priced test
 #     model twice (once streamed); each answer carries 12 input and 3 output tokens. The check measures the

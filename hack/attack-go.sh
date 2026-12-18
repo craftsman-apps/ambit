@@ -112,7 +112,8 @@ for pkg, file, test, cid in specs:
 PY
   if [ "$rc" -ne 0 ]; then
     # Show the failing test output once, for the job log (never on a clean pass).
-    grep -E '^(--- FAIL|FAIL|panic:|# |\{"Action":"(fail|build-fail)"})' "$log" | head -20 >&2 || true
+    grep -E '^(--- FAIL|FAIL|panic:|# |\{"Action":"(fail|build-fail)"})' "$log" > "$work/fail$idx.txt" || true
+    head -20 "$work/fail$idx.txt" >&2 || true
   fi
 done <<< "$pkgs"
 

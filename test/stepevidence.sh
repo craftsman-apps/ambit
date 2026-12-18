@@ -379,7 +379,7 @@ ca_case() { # ca_case LABEL INIT_LOG_PATTERN: a restart of the collector with th
   kubectl -n "$NS" rollout status deploy/ambit-otel-collector --timeout=180s >/dev/null || fail "8 $label: the collector is not ready"
   wait_for 60 '[[ $(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector --no-headers | wc -l) -eq 1 ]]' || fail "8 $label: the old collector pod is still there"  # logs of deploy/ read one pod
   [[ $(kubectl -n "$NS" get pod "$(col_pod)" -o jsonpath='{.status.initContainerStatuses[?(@.name=="export-ca")].state.terminated.exitCode}') == 0 ]] || fail "8 $label: the init container export-ca did not end with exit code 0"
-  kubectl -n "$NS" logs deploy/ambit-otel-collector -c export-ca | grep -q -- "$want" || fail "8 $label: the log of export-ca lacks '$want': $(kubectl -n "$NS" logs deploy/ambit-otel-collector -c export-ca | head -c 400)"
+  kubectl -n "$NS" logs deploy/ambit-otel-collector -c export-ca | grep -- "$want" >/dev/null || fail "8 $label: the log of export-ca lacks '$want': $(kubectl -n "$NS" logs deploy/ambit-otel-collector -c export-ca | cut -c1-400)"
   before=$(user_calls); M=$(token user09)
   for _ in 1 2 3 4 5; do [[ $(mock "$M") == 200 ]] || fail "8 $label: a model call did not answer 200"; done
   wait_for 90 "[[ \$(user_calls) -ge $((before + 5)) ]]" || fail "8 $label: ClickHouse got $(( $(user_calls) - before )) of 5 calls"
@@ -387,7 +387,7 @@ ca_case() { # ca_case LABEL INIT_LOG_PATTERN: a restart of the collector with th
   wait_for 90 '[[ $(col_failed) -gt 0 ]]' || fail "8 $label: the failed export is not counted"
   [[ $(kubectl -n "$NS" get deploy ambit-otel-collector -o jsonpath='{.status.availableReplicas}') == 1 ]] || fail "8 $label: the collector is not available"
 }
-unknown() { kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -q "unknown authority"; }
+unknown() { kubectl -n "$NS" logs deploy/ambit-otel-collector | grep "unknown authority" >/dev/null; }
 ca_case "no Secret" "does not exist"
 # #881: the alerts AmbitAuditLogsDropped and AmbitAuditExportFailing read these names and labels. The collector of the chart writes them without
 # the suffix _total (the exporter clickhouse and the receiver otlp are the real ones; the export's own exporter is checked by test/collector-export.sh).
@@ -407,7 +407,7 @@ wait_for 60 unknown || fail "8 not PEM: the export did not fail with an unknown 
 { printf '# note \177 \302\220\n'; kubectl -n "$NS" get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}'; } > "$W/cluster-ca.crt"
 kubectl -n "$NS" create secret generic "$CASEC" --from-file=ca.crt="$W/cluster-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 ca_case "the cluster's CA with control characters before it" "using the CA of the Secret"
-wait_for 60 'kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -q -E "Forbidden|Unauthorized|Not Found|40[134]"' || fail "8 the cluster's CA: the export did not reach the API server: $(kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -i 'export' | tail -2 | cut -c1-400)"
+wait_for 60 'kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -E "Forbidden|Unauthorized|Not Found|40[134]" >/dev/null' || fail "8 the cluster's CA: the export did not reach the API server: $(kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -i 'export' | tail -2 | cut -c1-400)"
 unknown && fail "8 the cluster's CA: the export still fails with an unknown authority"
 # Audit loss while requests continue: stop ClickHouse, send calls (they must still answer), see the collector's dropped
 # records counter for the clickhouse exporter rise, and verify that the rendered critical alert fires for that rise.

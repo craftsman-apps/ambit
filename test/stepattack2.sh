@@ -335,7 +335,11 @@ kubectl -n "$NS" rollout status deploy/ambit-console deploy/ambit-dex deploy/amb
 kubectl -n "$NS" rollout status statefulset/ambit-clickhouse --timeout=300s >/dev/null || fail "net-01 ClickHouse is not ready"
 # Optional components: probe them when they are installed, and wait for them to be ready first.
 has_svc() { kubectl -n "$NS" get svc "$1" >/dev/null 2>&1; }
-svc_has_port() { kubectl -n "$NS" get svc "$1" -o jsonpath='{.spec.ports[*].port}' 2>/dev/null | tr ' ' '\n' | grep -qx "$2"; }
+svc_has_port() {
+  local ports
+  ports=$(kubectl -n "$NS" get svc "$1" -o jsonpath='{.spec.ports[*].port}' 2>/dev/null || true)
+  [[ " $ports " == *" $2 "* ]]
+}
 SERVICE_NAMES=(ambit-console ambit-dex ambit-clickhouse ambit-otel-collector ambit-valkey ambit-ratelimit ambit-guard ambit-router ambit-agentgateway mcp-time-proxy mcp-everything-proxy)
 if has_svc ambit-auth; then
   kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=240s >/dev/null || fail "net-01 ambit-auth is not ready"

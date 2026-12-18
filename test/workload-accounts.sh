@@ -381,7 +381,7 @@ YAML
     spec=$priv; [[ $i == 2 ]] && spec=$hostp
     kubectl -n "$NS" create -f - >/dev/null <<<"{apiVersion: apps/v1, kind: Deployment, metadata: {name: wa-ps$i}, spec: {replicas: 1, selector: {matchLabels: {app: wa-ps$i}}, template: {metadata: {labels: {app: wa-ps$i}}, spec: {$spec}}}}" ||
       fail "$t 4: the Deployment itself must be accepted"
-    wait_for 60 "rs_failure wa-ps$i | grep -q 'violates PodSecurity \"baseline'" || fail "$t 4: the pod of wa-ps$i was not refused by Pod Security baseline: $(rs_failure wa-ps$i)"
+    wait_for 60 "rs_failure wa-ps$i | grep 'violates PodSecurity \"baseline' >/dev/null" || fail "$t 4: the pod of wa-ps$i was not refused by Pod Security baseline: $(rs_failure wa-ps$i)"
     [[ -z $(kubectl -n "$NS" get pods -l app=wa-ps$i -o name) ]] || fail "$t 4: a pod of wa-ps$i exists"
   done
   refused "$t 4c a person: privileged pod" 'violates PodSecurity "baseline' kubectl -n "$NS" create -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-ps3}, spec: {$priv}}"
@@ -530,7 +530,7 @@ YAML
   refused "$t: the proxy account: a Service of type LoadBalancer" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {app: wa-time}, type: LoadBalancer}}"
   refused "$t: the proxy account: a Service with external IPs" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {app: wa-time}, externalIPs: [192.0.2.10]}}"
   : > "$W/empty"
-  local other_pod; other_pod=$(kubectl -n "$NS" get pods -o name | grep -v '/wa-time-' | head -n 1 | cut -d/ -f2)
+  local other_pod; other_pod=$(kubectl -n "$NS" get pods -o name | grep -v '/wa-time-' | sed -n '1p' | cut -d/ -f2)
   [[ -n $other_pod ]] || fail "$t: there is no pod to attach to"
   refused "$t: the proxy account: attach to the pod of another workload" "$at" as "$px" -n "$NS" create --raw "/api/v1/namespaces/$NS/pods/$other_pod/attach?container=x&stdin=true" -f "$W/empty"
   kubectl -n "$NS" apply -f - >/dev/null <<<"$(workload StatefulSet wa-ps-victim default)"
@@ -639,7 +639,7 @@ spec:
 YAML
     router_replicas() { kubectl -n "$NS" get deploy ambit-router -o jsonpath='{.spec.replicas}'; }
     wait_for 120 '[[ $(router_replicas) -ge 1 ]]' || fail "$t: the controller did not scale ambit-router up"
-    wait_for 180 'kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-router --no-headers | grep -q Running' || fail "$t: no ambit-router pod runs"
+    wait_for 180 'kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-router --no-headers | grep Running >/dev/null' || fail "$t: no ambit-router pod runs"
     kubectl -n "$NS" delete modelrouter.$G wa-smart --ignore-not-found >/dev/null
     wait_for 120 '[[ $(router_replicas) == 0 ]]' || fail "$t: the controller did not scale ambit-router down"
     kubectl -n "$NS" delete model.$G wa-classifier wa-default --ignore-not-found >/dev/null; kubectl -n "$NS" delete secret ambit-llm-wa --ignore-not-found >/dev/null
@@ -670,7 +670,7 @@ probe_code() { # probe_code POD LABELS URL [CURL_FORMAT]: the HTTP status (000: 
   kubectl -n "$NS" run "$pod" --restart=Never --image="$CURL_IMAGE" --labels="$labels" --command -- \
     curl -s -o /dev/null -w "$fmt" --max-time 5 "$url" >/dev/null
   wait_for 240 '[[ $(kubectl -n "$NS" get pod "$pod" -o jsonpath="{.status.phase}") =~ ^(Succeeded|Failed)$ ]]' || { kubectl -n "$NS" describe pod "$pod" >&2 || true; fail "probe pod $pod did not finish"; }
-  kubectl -n "$NS" logs "$pod" | head -c 12
+  kubectl -n "$NS" logs "$pod" | cut -c1-12
   kubectl -n "$NS" delete pod "$pod" --wait=false >/dev/null
 }
 probe_result() { # probe_result POD LABELS URL: "R:<http code> <curl exit>" of one request; R:000 28 is a timeout

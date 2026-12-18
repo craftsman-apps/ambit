@@ -350,7 +350,13 @@ oaset --set oauth.database.dsnSecret.name=ambit-oauth-db-bad
 init_exit() { kubectl -n "$NS" get pod ambit-hydra-1 -o jsonpath='{.status.initContainerStatuses[?(@.name=="check-database")].lastState.terminated.exitCode}{.status.initContainerStatuses[?(@.name=="check-database")].state.terminated.exitCode}' 2>/dev/null; }
 wait_for 180 '[[ "$(init_exit)" == 1* ]]' || fail "5 the database check of the new pod did not fail: exit '$(init_exit)'"
 log=$(kubectl -n "$NS" logs ambit-hydra-1 -c check-database 2>&1) || true  # read first: grep -q on a pipe can end kubectl with SIGPIPE (#456)
-grep -q 'sslmode=verify-full (it says require)' <<<"$log" || fail "5 the pod's log does not name the fix: $(tail -c 300 <<<"$log")"
+if ! grep -q 'sslmode=verify-full (it says require)' <<<"$log"; then
+  # The kubelet may have restarted the failed init container since; the message is then in the previous instance's log.
+  prev=$(kubectl -n "$NS" logs ambit-hydra-1 -c check-database --previous 2>&1) || true
+  if ! grep -q 'sslmode=verify-full (it says require)' <<<"$prev"; then
+    fail "5 the pod's log does not name the fix: current: $(tail -c 150 <<<"$log"); previous: $(tail -c 150 <<<"$prev")"
+  fi
+fi
 [[ "$(hydra_ready ambit-hydra-0)" == True ]] || fail "5 pod 0 must keep serving while pod 1 is refused"
 [[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]] || fail "5 the JWKS must still be served from pod 0"
 # A StatefulSet does not replace a pod that failed its start when the template is fixed: the operator deletes it (docs/oauth.md).

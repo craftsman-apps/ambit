@@ -85,9 +85,12 @@ ATTACK_DOC = "/docs/attack-tests"
 # of the 40 direct cells, so the limits accept ordinary noise and refuse a cluster that is 2 to 4 times worse.
 BASELINE_LIMITS = {"p50_ms": {"ratio": 0.10, "floor_ms": 0.2}, "p99_ms": {"ratio": 0.25, "floor_ms": 0.5}}
 # A 99th percentile is claimed only from measurements whose sender (test/load) was late by at most this at its own 99th percentile:
-# the load tool measures from the scheduled time of a request, so a late sender adds its lag to every request of the tail. 1 ms is
-# under half of the 99th percentile of the direct baselines of the five runs (2.1 to 2.8 ms for mcp-direct).
-MAX_SENDER_LAG_P99_MS = 1.0
+# the load tool measures from the scheduled time of a request, so a late sender adds its lateness to the requests of the tail. The sender
+# has a floor: in the two measure-only runs of package BF (50378248743, 50378266927; 48 cells of 3 runs each, on a quiet runner with the
+# node at 5 to 24 % CPU) the median of the three runs of every cell had a lag at the 99th percentile of 1.06 to 1.08 ms (single runs 1.0 to
+# 1.6 ms), the same for the direct baselines and for the cases. 2 ms is about twice that floor: a late wake-up of a busy node is caught, the
+# floor is not, and it is below the 99th percentile of the quietest direct baseline (2.3 ms).
+MAX_SENDER_LAG_P99_MS = 2.0
 BENCH_PAIRS = (("llm-jwt", "llm-direct"), ("llm-key", "llm-direct"), ("mcp-mask", "mcp-direct"), ("mcp-compress", "mcp-direct"))
 LISTS = (
     ("owasp-agentic", "OWASP Top 10 for Agentic Applications"),

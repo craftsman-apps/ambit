@@ -210,7 +210,7 @@ class Fair(unittest.TestCase):
                 cell.update({m: bench["previous"][key][m] for m in ("p50_ms", "p95_ms", "p99_ms")})
         for which in ("previous", "candidate"):
             for cell in bench[which].values():
-                cell.update(lag_p50_ms=0.1, lag_p99_ms=0.4, node_cpu_mean_pct=40, node_cpu_max_pct=60)
+                cell.update(lag_p50_ms=0.6, lag_p99_ms=1.1, node_cpu_mean_pct=40, node_cpu_max_pct=60)
         self.doc = doc
 
     def build(self):
@@ -226,9 +226,9 @@ class Fair(unittest.TestCase):
         row = next(x for x in c["rows"] if x["case"] == "mcp-mask" and x["rate"] == 50)
         self.assertEqual((row["previous"]["p99_ms"], row["candidate"]["p99_ms"]), (5.0, 41.9))  # 7.3 - 2.3 and 44.2 - 2.3: the same direct baseline
         self.assertNotIn("p99Reason", row)
-        self.assertIn("late by at most 1.0 ms", c["rule"])
+        self.assertIn("late by at most 2.0 ms", c["rule"])
         self.assertTrue(all(x["p99_ms"] is not None for x in by["added"]["detail"]["added"]))
-        self.assertEqual(by["added"]["detail"]["noise"]["senderLagP99Ms"]["candidate"]["llm-key@10"], 0.4)
+        self.assertEqual(by["added"]["detail"]["noise"]["senderLagP99Ms"]["candidate"]["llm-key@10"], 1.1)
 
     def test_baselines_inside_the_limits_agree(self):
         """Just inside: a median 10 % apart and a 99th percentile 25 % apart; and the floors: 0.2 ms at the median, 0.5 ms at the 99th percentile."""
@@ -272,7 +272,7 @@ class Fair(unittest.TestCase):
         self.assertIsNotNone(other["candidate"]["p99_ms"])
 
     def test_a_late_sender_of_the_direct_baseline_hides_the_99th_percentile_of_every_case_that_uses_it(self):
-        self.doc["bench"]["previous"]["llm-direct@10"]["lag_p99_ms"] = 1.5
+        self.doc["bench"]["previous"]["llm-direct@10"]["lag_p99_ms"] = 2.5
         r, _ = self.build()
         rows = {(x["case"], x["rate"]): x for x in r["comparison"]["rows"]}
         self.assertIsNone(rows[("llm-jwt", 10)]["candidate"]["p99_ms"])
@@ -280,7 +280,7 @@ class Fair(unittest.TestCase):
         self.assertIsNotNone(rows[("llm-key", 50)]["candidate"]["p99_ms"])
 
     def test_the_lag_limit_itself_is_allowed(self):
-        self.doc["bench"]["candidate"]["llm-key@10"]["lag_p99_ms"] = 1.0
+        self.doc["bench"]["candidate"]["llm-key@10"]["lag_p99_ms"] = 2.0
         r, _ = self.build()
         self.assertIsNotNone(next(x for x in r["comparison"]["rows"] if x["case"] == "llm-key" and x["rate"] == 10)["candidate"]["p99_ms"])
 

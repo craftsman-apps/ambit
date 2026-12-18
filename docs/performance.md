@@ -90,8 +90,8 @@ mock model or the test MCP server). Ambit is not in that path, so if a direct ba
 cluster was not in the same state, and the added times cannot be compared. The Ambit Proven report therefore shows the comparison of
 a baseline at a rate only when the two releases agree on it: the median is at most 10 % apart (or 0.2 ms) and the 99th percentile
 at most 25 % apart (or 0.5 ms). Otherwise the report says that the two measurements are not comparable in this run and shows the
-direct numbers of both releases. A 99th percentile is shown only when the sender was late by at most 1 ms at its own 99th percentile
-(in both cells it is made from); otherwise only the median is shown. The numbers of this release alone (the added time of each case)
+direct numbers of both releases. A 99th percentile is shown only when the sender was late by at most 2 ms at its own 99th percentile
+(in both cells it is made from; the sender's own floor is about 1.1 ms); otherwise only the median is shown. The numbers of this release alone (the added time of each case)
 are always shown. The limits come from the five release runs made before the change: the direct baselines of the two releases
 differed by 1.1 to 1.5 times at the median and by 2.4 to 4.6 times at the 99th percentile in all 20 pairs, while the three runs of
 one cell differ by 6 % at the median and 15 % at the 99th percentile (the middle value over 40 cells).

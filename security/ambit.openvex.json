@@ -3,8 +3,8 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-17T05:45:19Z",
-  "version": 4,
+  "timestamp": "2026-12-18T03:20:44Z",
+  "version": 5,
   "statements": [
     {
       "vulnerability": {
@@ -3299,6 +3299,32 @@
       "status": "not_affected",
       "justification": "vulnerable_code_not_in_execute_path",
       "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-124747"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee?repository_url=index.docker.io/valkey/valkey&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit starts this image through its entrypoint and runs only the Valkey server; no process invokes BusyBox wget, so its FTP resume code is never reached."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-124747"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee?repository_url=index.docker.io/valkey/valkey&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit starts this image through its entrypoint and runs only the Valkey server; no process invokes BusyBox wget, so its FTP resume code is never reached."
     },
     {
       "vulnerability": {

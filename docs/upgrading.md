@@ -241,6 +241,16 @@ No manual step. The Dex pod starts again at the upgrade (its data is in Kubernet
 - **No new value.** A console that starts before the new Dex works: the old Dex does not read the token.
 - **Console and Dex of the same release.** The chart upgrades both together. A console of an older release does not send the token, so it cannot start while the new Dex runs. If you set `console.image.tag` yourself, it must be 0.9.0 or later: an older image has no `dex-api-proxy` command, and the new Dex pod then does not become ready.
 
+## To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)
+
+No Helm value changes. `ambit check` has a new health check, H11. It lists each Deployment or StatefulSet made from a
+ToolHive object that uses one of Ambit's own Secrets: its namespace, the ToolHive object it was made from, and the Secret
+name. `ambit upgrade` prints the same list as a warning before the question. The check needs `list` on Deployments and
+StatefulSets in all namespaces. It reads only metadata and pod templates, never Secret data, and prints no Secret value.
+A workload is listed when its pod template uses an Ambit Secret as an environment variable, `envFrom`, an image pull
+Secret, a Secret volume or a projected Secret source. H11 is a warning and does not change the exit code; without such a
+workload, or without ToolHive, it passes with no error.
+
 ## To the release with ToolHive 0.80.0 (0.9.0)
 
 This release updates ToolHive (the operator and the proxy runner images) from 0.79.1 to 0.80.0. The chart templates and the roles are the same; the CRDs change only in descriptions. If you apply the CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first. `ambit upgrade` does it.

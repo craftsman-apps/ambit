@@ -3,35 +3,9 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-18T03:20:44Z",
-  "version": 5,
+  "timestamp": "2026-12-18T06:01:57Z",
+  "version": 6,
   "statements": [
-    {
-      "vulnerability": {
-        "name": "CVE-2026-136270"
-      },
-      "products": [
-        {
-          "@id": "pkg:oci/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf?repository_url=index.docker.io/clickhouse/clickhouse-server&arch=amd64"
-        }
-      ],
-      "status": "not_affected",
-      "justification": "inline_mitigations_already_exist",
-      "impact_statement": "The container runs as a non-root user with privilege escalation turned off, so no program in it runs with raised privileges."
-    },
-    {
-      "vulnerability": {
-        "name": "CVE-2026-136270"
-      },
-      "products": [
-        {
-          "@id": "pkg:oci/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf?repository_url=index.docker.io/clickhouse/clickhouse-server&arch=arm64"
-        }
-      ],
-      "status": "not_affected",
-      "justification": "inline_mitigations_already_exist",
-      "impact_statement": "The container runs as a non-root user with privilege escalation turned off, so no program in it runs with raised privileges."
-    },
     {
       "vulnerability": {
         "name": "CVE-2019-14993"

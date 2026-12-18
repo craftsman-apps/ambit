@@ -221,11 +221,20 @@ func periodName(from, to time.Time) (string, string) {
 
 type paramsKey struct{}
 
-// exportContext has the ClickHouse settings of every export query: a time limit, and read-only.
+// exportBlockRows is the most rows in one result block of an export query (#1123). The client receives ClickHouse's
+// native blocks and holds them decoded in memory, column by column; with the server's default max_block_size (65409)
+// a block of calls.csv (40 columns) is about 60 MiB, and the blocks in flight (one read, one current, one buffered)
+// pass the console's 128Mi limit on a day with more than about 65,000 records. A small block keeps the memory bounded
+// however many rows the day has.
+const exportBlockRows = 4096
+
+// exportContext has the ClickHouse settings of every export query: a time limit, read-only, and a small block size.
+// The block buffer is one block: the reader does not queue the next two blocks while the ZIP writer works on this one.
 func exportContext(ctx context.Context, params clickhouse.Parameters) context.Context {
 	ctx = context.WithValue(ctx, paramsKey{}, params) // for the test database, which cannot read ClickHouse's own copy
 	return clickhouse.Context(ctx, clickhouse.WithParameters(params),
-		clickhouse.WithSettings(clickhouse.Settings{"max_execution_time": int(exportLimit.Seconds()), "readonly": 1}))
+		clickhouse.WithBlockBufferSize(1),
+		clickhouse.WithSettings(clickhouse.Settings{"max_execution_time": int(exportLimit.Seconds()), "readonly": 1, "max_block_size": exportBlockRows}))
 }
 
 // chTime is a DateTime64(9) parameter value.

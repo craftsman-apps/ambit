@@ -219,10 +219,11 @@ since=$(utc); sleep 1
 send_n 5
 wait_rows "$since" 5 "3"
 services=$(ch "SELECT DISTINCT ServiceName FROM otel.otel_logs WHERE Timestamp > now() - INTERVAL 1 DAY ORDER BY ServiceName" | tr '\n' ' ')
-pass "3 the gateway's records arrive; the services that wrote in the last day: $services"
+[[ " $services " == *" ambit "* ]] || fail "3 no gateway record in the last day (services: $services)"
+pass "3 the gateway's records of this step arrive (5 new); the services that wrote in the last day: $services. The other senders have their records checked in test/stepaudit.sh, stepevidence.sh, stepcapture.sh, stepcompress.sh and stepoauth.sh"
 for t in ambit_llm_daily_v1 ambit_calls_daily_v3 ambit_steps_v1; do
   [[ $(ch "SELECT count() FROM otel.$t") -gt 0 ]] || fail "3 the summary table $t has no rows: its view did not run for the collector's inserts"
 done
-pass "3 the summary tables of the console (Usage, Sessions, Savings) have rows that the collector's inserts made"
+pass "3 the summary tables of the console (Usage, Sessions, Savings) have rows made through the views (step 0b counted the growth of the Usage summary for new calls)"
 fi
 done_step collectorcreds

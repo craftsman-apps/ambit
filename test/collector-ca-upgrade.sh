@@ -69,6 +69,11 @@ kubectl create namespace "$RNS" >/dev/null; kubectl create namespace "$NS" >/dev
 kubectl -n "$RNS" create secret tls siem-tls --cert="$W/tls.crt" --key="$W/tls.key" >/dev/null
 kubectl -n "$NS" create secret generic siem-ca --from-file=ca.crt="$W/ca.crt" >/dev/null
 kubectl -n "$NS" create secret generic ambit-clickhouse --from-literal=password="$(uv run --no-project python -c 'import secrets;print(secrets.token_hex(16))')" >/dev/null  # a test password; the console makes this Secret in a real install
+# The collector of this tree reads two Secrets that the console makes in a real install (it is not in this miniature chart): its token for the
+# senders, and its ClickHouse user's password with the key "ready", which is added below once the user exists. The test password and token are random.
+TOKEN=$(uv run --no-project python -c 'import secrets;print(secrets.token_hex(20))'); CPW=$(uv run --no-project python -c 'import secrets;print(secrets.token_hex(16))')
+kubectl -n "$NS" create secret generic ambit-otel-collector-token --from-literal=token="$TOKEN" >/dev/null
+kubectl -n "$NS" create secret generic ambit-otel-collector-clickhouse --from-literal=password="$CPW" >/dev/null
 cat > "$W/receiver.yaml" <<EOF
 apiVersion: v1
 kind: ConfigMap
@@ -112,7 +117,7 @@ OLD_IP=$(kubectl -n "$NS" get pod "$OLD_POD" -o jsonpath='{.status.podIP}')
 
 # ---- a record every half second through the whole upgrade (a port-forward to the Service, started again when its pod goes away)
 cat > "$W/send.py" <<'PY'
-import time, grpc
+import os, time, grpc
 from opentelemetry.proto.collector.logs.v1 import logs_service_pb2 as pb, logs_service_pb2_grpc as rpc
 while True:
     try:
@@ -120,11 +125,11 @@ while True:
         while True:
             m = pb.ExportLogsServiceRequest(); lr = m.resource_logs.add().scope_logs.add().log_records.add()
             lr.time_unix_nano = time.time_ns(); lr.attributes.add(key="ambit.call_id").value.string_value = "ca-upgrade"
-            stub.Export(m, timeout=2); time.sleep(0.5)
+            stub.Export(m, timeout=2, metadata=(("authorization", "Bearer " + os.environ["AMBIT_TEST_TOKEN"]),)); time.sleep(0.5)
     except Exception: time.sleep(0.5)
 PY
 ( while true; do kubectl -n "$NS" port-forward svc/ambit-otel-collector 14317:4317 >/dev/null 2>&1 || true; sleep 0.3; done ) & pf=$!
-uv run --no-project --with grpcio --with opentelemetry-proto python "$W/send.py" & sender=$!
+AMBIT_TEST_TOKEN="$TOKEN" uv run --no-project --with grpcio --with opentelemetry-proto python "$W/send.py" & sender=$!
 rcv() { kubectl -n "$RNS" logs deploy/siem --tail=-1 2>&1; }
 hs() { local l; l=$(rcv); grep -c "handshake error from $1:" <<<"$l" || true; }   # failed handshakes from one pod IP
 n_records() { local l; l=$(rcv); grep -c "log records" <<<"$l" || true; }
@@ -150,7 +155,12 @@ while True:
 PY
 uv run --no-project python "$W/watch.py" "$NS" >> "$W/watch.txt" & watcher=$!
 echo "upgrade to this tree: tls.caSecret=siem-ca"
-helm upgrade ambit "$W/to/ambit" -n "$NS" "${COMMON[@]}" --set evidence.export.otlp.tls.caSecret=siem-ca --wait --timeout 8m >/dev/null
+helm upgrade ambit "$W/to/ambit" -n "$NS" "${COMMON[@]}" --set evidence.export.otlp.tls.caSecret=siem-ca >/dev/null
+# the console's part (not in this chart): when ClickHouse runs again with access management, make the collector's user, then open the gate
+kubectl -n "$NS" rollout status statefulset/ambit-clickhouse --timeout=300s >/dev/null
+for _ in $(seq 60); do kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "SELECT 1"' >/dev/null 2>&1 && break; sleep 2; done
+kubectl -n "$NS" exec ambit-clickhouse-0 -- env "CPW=$CPW" sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" --multiquery -q "CREATE USER IF NOT EXISTS ambit_collector IDENTIFIED WITH sha256_password BY '"'"'$CPW'"'"'; GRANT CREATE DATABASE ON otel.* TO ambit_collector; GRANT CREATE TABLE, INSERT ON otel.otel_logs TO ambit_collector"' >/dev/null || fail "cannot make the collector's ClickHouse user"
+kubectl -n "$NS" patch secret ambit-otel-collector-clickhouse --type merge -p '{"stringData":{"ready":"1"}}' >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-otel-collector --timeout=240s >/dev/null
 NEW_POD=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-otel-collector -o jsonpath='{.items[0].metadata.name}'); [[ "$NEW_POD" != "$OLD_POD" ]] || fail "the collector pod was not replaced"
 NEW_IP=$(kubectl -n "$NS" get pod "$NEW_POD" -o jsonpath='{.status.podIP}')

@@ -394,22 +394,22 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 			p.Volumes = []corev1.Volume{volume("tok", corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "t", Audience: "https://vault.example.com"}}}}})}
 		}),
 		"an image pull Secret": secretCase(func(p *corev1.PodSpec) { p.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "registry-creds"}} }),
-		"a CSI volume": secretCase(func(p *corev1.PodSpec) {
-			p.Volumes = []corev1.Volume{volume("c", corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{Driver: "secrets-store.csi.k8s.io"}})}
-		}),
 		"an NFS volume": secretCase(func(p *corev1.PodSpec) {
 			p.Volumes = []corev1.Volume{volume("n", corev1.VolumeSource{NFS: &corev1.NFSVolumeSource{Server: "nfs.example.com", Path: "/"}})}
 		}),
 	} {
-		want := msgSecret
-		if what == "a CSI volume" { // policy 5 and policy 6 both refuse it; the API server reports the first
-			want = msgPlugin
-		}
-		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, want) {
+		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgSecret) {
 			t.Errorf("%s must be refused, got %v", what, err)
 		}
 	}
 	// Volume types that hand a Secret to a node plugin (#918): refused whatever the Secret's name, also without an MCPServer.
+	// The server has no MCPServer, so policy 6 allows the object and only policy 5 refuses it.
+	plugin := admClient(t, cfg, "system:serviceaccount:"+admNS+":plugin-proxy-runner", "")
+	pluginCase := func(f func(*corev1.PodSpec)) *appsv1.StatefulSet {
+		x := sts(admNS, "plugin", "plugin-sa")
+		f(&x.Spec.Template.Spec)
+		return x
+	}
 	for what, src := range map[string]corev1.VolumeSource{
 		"csi":        {CSI: &corev1.CSIVolumeSource{Driver: "x.example.com"}},
 		"flexVolume": {FlexVolume: &corev1.FlexVolumeSource{Driver: "x.example.com/flex"}},
@@ -421,8 +421,8 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		"scaleIO":    {ScaleIO: &corev1.ScaleIOVolumeSource{Gateway: "g.example.com", System: "s", SecretRef: &corev1.LocalObjectReference{Name: "any"}, VolumeName: "v"}},
 		"storageos":  {StorageOS: &corev1.StorageOSVolumeSource{VolumeName: "v", SecretRef: &corev1.LocalObjectReference{Name: "any"}}},
 	} {
-		x := secretCase(func(p *corev1.PodSpec) { p.Volumes = []corev1.Volume{volume("v", src)} })
-		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgPlugin) {
+		x := pluginCase(func(p *corev1.PodSpec) { p.Volumes = []corev1.Volume{volume("v", src)} })
+		if _, err := plugin.AppsV1().StatefulSets(admNS).Create(ctx, x, metav1.CreateOptions{DryRun: []string{"All"}}); !refused(err, msgPlugin) {
 			t.Errorf("a %s volume must be refused with %q, got %v", what, msgPlugin, err)
 		}
 	}
@@ -482,7 +482,7 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		}
 	}
 
-	// Other objects: another name, another account, no account, a PersistentVolumeClaim volume.
+	// Other objects: another name, another account, no account.
 	for _, c := range []struct {
 		what string
 		s    *appsv1.StatefulSet
@@ -492,8 +492,6 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		{"a StatefulSet that runs as another account", sts(admNS, "demo-2", "other-sa"), msgName},
 		{"a StatefulSet named like the server with another account", sts(admNS, "demo", "other-sa"), msgSpec},
 		{"a StatefulSet without an account (the default account)", sts(admNS, "demo", ""), msgSpec},
-		// Two policies refuse a PersistentVolumeClaim volume of "demo" (it has an MCPServer); either message will do.
-		{"a StatefulSet with a PersistentVolumeClaim volume", sts(admNS, "demo", "demo-sa", pvc), "ValidatingAdmissionPolicy"},
 	} {
 		var err error
 		if c.s.Name == "demo" {
@@ -506,7 +504,11 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		}
 	}
 	// A new StatefulSet (the API server checks an update of an existing one for immutable fields before admission).
+	// The server "vol" has no MCPServer, so policy 6 allows these objects and only policy 5 refuses them.
 	vol := admClient(t, cfg, "system:serviceaccount:"+admNS+":vol-proxy-runner", "")
+	if _, err := vol.AppsV1().StatefulSets(admNS).Create(ctx, sts(admNS, "vol", "vol-sa", pvc), metav1.CreateOptions{DryRun: []string{"All"}}); !refused(err, msgSpec) {
+		t.Errorf("a StatefulSet with a PersistentVolumeClaim volume must be refused, got %v", err)
+	}
 	if _, err := vol.AppsV1().StatefulSets(admNS).Create(ctx, sts(admNS, "vol", "vol-sa", ephemeral), metav1.CreateOptions{}); !refused(err, msgSpec) {
 		t.Errorf("a StatefulSet with a generic ephemeral volume must be refused, got %v", err)
 	}

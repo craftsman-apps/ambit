@@ -33,6 +33,11 @@ on:
         required: false
         type: boolean
         default: false
+      ref:
+        description: "The commit to scan (ci.yml passes it when release-proof.yml calls it on a release candidate); empty: the commit of the event"
+        required: false
+        type: string
+        default: ""
 permissions: { contents: read }
 concurrency:
   group: scan-${{ github.ref }}
@@ -47,6 +52,7 @@ jobs:
       INPUT_RELEASE: ${{ inputs.release || startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # No Go build cache: the release run's scan must not write a cache that another job (a build) could restore.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod, cache: false }
@@ -59,6 +65,20 @@ jobs:
         if: ${{ inputs.chart_version != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: release-chart, path: chart-dist }
+
+      # The Pod Security result of the release run on a kind cluster (release-proof.yml, package AP8). release.yml's job proof
+      # downloaded that run's artifact into this run as `release-proof`. In release mode the summary fails without the file,
+      # and on a finding that no exception explains (scan-summary.py); otherwise Pod Security is recorded as "not run".
+      - name: Download the release run's results (release only)
+        id: proof
+        if: ${{ env.INPUT_RELEASE == 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-proof, path: release-proof }
+      - name: Pod Security result of the release run
+        if: ${{ env.INPUT_RELEASE == 'true' && steps.proof.outcome == 'success' }}
+        continue-on-error: true
+        run: mkdir -p scan-results && cp release-proof/suites/pod-security.json scan-results/pod-security.json
 
       # Package the chart once (or take the release's package) and pass the same archive to the
       # image inventory and to Kubescape. The release publishes this exact archive.

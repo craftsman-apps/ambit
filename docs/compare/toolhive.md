@@ -1,6 +1,6 @@
 ---
 title: "Ambit and ToolHive: how they fit together"
-description: ToolHive runs the MCP servers you add to Ambit as containers in your cluster. What each part does, what Ambit adds around it, and what ToolHive does not do for Ambit.
+description: ToolHive runs the MCP servers you add to Ambit as containers in your cluster. What each part does, what Ambit adds around it, and what ToolHive does not do.
 ---
 
 # Ambit and ToolHive: how they fit together

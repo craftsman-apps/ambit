@@ -40,7 +40,14 @@ After `ambit upgrade` (or `ambit update`), run `ambit connect <tool> --url <llm 
 
 ### Rolling back an install made with Helm 4
 
-A release installed with Helm 4 uses server-side apply (field manager `helm`). `ambit upgrade` applies the charts client-side (like Helm 3, field manager `ambit`), so the fields that the upgrade changes are owned by `ambit`. A plain `helm rollback ambit <revision> -n <namespace>` on Helm 4 then stops with field conflicts on those fields (for example the images of the Deployments and the ClickHouse memory limit) and leaves a mix of the two versions: some objects are back on the previous release and some still run the new one. To roll back such an install, run `helm rollback ambit <revision> -n <namespace> --wait --force-conflicts`, then the same for `ambit-crds`. The `--force-conflicts` flag lets the server-side apply of Helm 4 take over the fields that the CLI wrote; the objects belong to the release, so the rollback takes them back to the previous release's values. An install whose release was written client-side (Helm 3, or `ambit install`) rolls back without the flag. On Helm 3 the rollback can stop before that with `invalid ownership metadata` on the handled resource `ambit-access-log` (the same controller-written policy). This is different from [Rolling back to an earlier chart](#rolling-back-to-an-earlier-chart): there the object is the access-log policy that `ambit-controller` writes and does not belong to the release, so its steps come before `helm rollback` and the rollback itself must not be forced over the controller's fields; after the steps, retry the plain `helm rollback` (on Helm 3 and on Helm 4).
+A release installed with Helm 4 uses server-side apply (field manager `helm`). `ambit upgrade` applies the charts client-side (like Helm 3, field manager `ambit`), so the fields that the upgrade changes are owned by `ambit`. A plain `helm rollback ambit <revision> -n <namespace>` on Helm 4 then stops with field conflicts on those fields (for example the images of the Deployments and the ClickHouse memory limit) and leaves a mix of the two versions: some objects are back on the previous release and some still run the new one. `--force-conflicts` takes over the fields that changed, but it does not remove the fields that the new chart added and only the upgrade wrote (in 0.9.0, for example, the `dex-api` container of the Dex pod and the console's token volume and environment variable): the previous console and Dex then do not start. To roll back such an install, roll back client-side, so that Helm computes the three-way merge from the installed release's manifest to the previous release's manifest and removes those fields too:
+
+```sh
+helm rollback ambit <revision> -n <namespace> --wait --server-side=false
+helm rollback ambit-crds <revision> -n <namespace> --wait --server-side=false
+```
+
+An install whose release was written client-side (Helm 3, or `ambit install`) rolls back without the flag. The rollback can stop with `invalid ownership metadata` on the handled resource `ambit-access-log` (the controller-written policy); then follow the controller steps and retry the plain rollback (see below). This is different from [Rolling back to an earlier chart](#rolling-back-to-an-earlier-chart): there the object is the access-log policy that `ambit-controller` writes and does not belong to the release, so its steps come before `helm rollback` and the rollback itself must not be forced over the controller's fields; after the steps, retry the plain `helm rollback` (on Helm 3 and on Helm 4).
 
 Which values stay:
 
@@ -821,15 +828,15 @@ attributes (`ambit.agent`, `ambit.agent_mode`, `ambit.agent_owner_at_issue`, `am
 ### Rolling back to an earlier chart
 
 The earlier chart contains an `ambit-access-log` object. Helm cannot take over the object that the controller wrote
-(Helm 3 refuses with "invalid ownership metadata"; Helm 4 stops with a field conflict with the manager
-`ambit-controller`), and the running controller writes the policy again within a second of a delete. Run these steps
-in this order:
+(Helm 3 refuses with "invalid ownership metadata"; Helm 4's server-side rollback stops with a field conflict with the
+manager `ambit-controller`), and the running controller writes the policy again within a second of a delete. Run these
+steps in this order:
 
 ```sh
 kubectl scale deployment -n ambit-system ambit-controller --replicas=0
 kubectl wait --for=delete pod -n ambit-system -l app.kubernetes.io/name=ambit-controller --timeout=120s
 kubectl delete agentgatewaypolicy -n ambit-system ambit-access-log
-helm rollback ambit <revision> -n ambit-system
+helm rollback ambit <revision> -n ambit-system   # on Helm 4 add --wait --server-side=false (see above)
 ```
 
 The rollback brings the old chart's controller back. The wait in the second command matters: a controller pod that is

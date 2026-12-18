@@ -1,6 +1,6 @@
 ---
-title: "What is an MCP gateway? A plain explanation and 10 questions to ask"
-description: An MCP gateway (also called an MCP proxy) sits between AI agents and MCP servers. What it does, how it differs from an API gateway and an LLM gateway, and a checklist.
+title: "What is an MCP gateway? A plain explanation and 10 questions"
+description: An MCP gateway (also called an MCP proxy) sits between AI agents and MCP servers. What it does, how it differs from API and LLM gateways, and a checklist.
 ---
 
 # What is an MCP gateway?

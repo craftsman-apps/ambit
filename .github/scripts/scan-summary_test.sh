@@ -132,6 +132,12 @@ cat > "$tmp3/release-exceptions.json" <<'EOF'
 EOF
 python3 .github/scripts/scan-summary.py --results-dir "$tmp3" --vex "$tmp3/affected.json" \
   --exceptions security/testdata/kubescape-exception.json --release-exceptions "$tmp3/release-exceptions.json" \
+  --release --out "$tmp3/scan-summary.json" >/dev/null 2>&1 && { echo "FAIL a release without the Pod Security result must fail"; exit 1; }
+grep -q 'the Pod Security result of the release run (release-proof.yml) is missing' "$tmp3/scan-summary.json" || { echo "FAIL the missing Pod Security result is not in errors"; exit 1; }
+echo "ok   a release summary without pod-security.json fails"
+cp "$tmp/pod-security.json" "$tmp3/pod-security.json"   # explained findings (reason and allowed): the release passes
+python3 .github/scripts/scan-summary.py --results-dir "$tmp3" --vex "$tmp3/affected.json" \
+  --exceptions security/testdata/kubescape-exception.json --release-exceptions "$tmp3/release-exceptions.json" \
   --release --out "$tmp3/scan-summary.json" >/dev/null
 python3 - "$tmp3/scan-summary.json" <<'PY'
 import json,sys
@@ -142,4 +148,22 @@ assert d['releaseExceptions']==[{"vulnerability":"CVE-2026-0001","product":{"rep
 assert any('stale release exception' not in str(w) for w in d['warnings']) or d['warnings']==[]
 print('ok   a used release exception is listed in the summary')
 PY
+# Release mode and Pod Security: a finding that no exception explains, and an incomplete coverage, fail the release; a pull request only records them.
+tmp4=$(mktemp -d); trap 'rm -rf "$tmp2" "$tmp3" "$tmp4"' EXIT
+cp security/testdata/pod-security-findings.json "$tmp4/pod-security.json"
+for mode in "" "--release"; do
+  set +e
+  python3 .github/scripts/scan-summary.py --results-dir "$tmp4" --vex security/testdata/vex-empty.json \
+    --exceptions security/testdata/kubescape-exception.json --release-exceptions security/testdata/release-exceptions-empty.json \
+    $mode --out "$tmp4/scan-summary.json" >/dev/null 2>&1
+  rc=$?
+  set -e
+  if [ -z "$mode" ]; then
+    [ "$rc" = 0 ] || { echo "FAIL a Pod Security finding fails a pull request summary (it must only be recorded)"; exit 1; }
+  else
+    [ "$rc" = 1 ] || { echo "FAIL a Pod Security finding that no exception explains must fail the release summary"; exit 1; }
+    grep -q 'Pod Security finding(s) that no exception explains' "$tmp4/scan-summary.json" || { echo "FAIL error text"; exit 1; }
+  fi
+done
+echo "ok   an unexplained Pod Security finding fails the release summary and only shows in a pull request summary"
 echo "PASS scan-summary_test"

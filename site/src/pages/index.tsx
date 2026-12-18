@@ -11,7 +11,7 @@ import {attach} from '../components/home/behavior';
 // The title and description keep the phrase "enterprise AI gateway". The headline stays
 // "The AI gateway stack for enterprises. Assembled, tested and security-reviewed."
 const TITLE = 'Open-source enterprise AI gateway stack for Kubernetes';
-const DESCRIPTION = 'Ambit is an open-source enterprise AI gateway stack for Kubernetes: agentgateway, ToolHive, Dex, Valkey and ClickHouse, assembled, tested and security-reviewed. Give each agent an owner, allowed tools, an audit trail, and a kill switch. No paid edition.';
+const DESCRIPTION = 'Ambit is an open-source enterprise AI gateway stack for Kubernetes. Give each agent an owner, allowed tools, an audit trail, and a kill switch.';
 // The same sentences as the definition paragraph and sub-line under the headline (HomeSections.tsx). Structured data must match the page text.
 const DEFINITION = 'Ambit is an open-source enterprise AI gateway stack for Kubernetes. It installs and joins agentgateway for model and MCP traffic, ToolHive for MCP servers, Dex for company sign-in, Valkey for budgets and ClickHouse for audit. Give each agent an owner, allowed tools, an audit trail (on by default) and a kill switch (experimental). No paid edition.';
 const SITE = 'https://ambitproject.dev';

@@ -290,10 +290,10 @@ if has 'test/collector*' 'charts/ambit/files/otel-*' 'charts/ambit/templates/evi
   add collector-export "$nodocker; test/collector-export.sh"
 fi
 # The test files are named, not the folders: Node 25 does not take a folder for `node --test` (Node 26 does).
-has 'scripts/*' && add node-scripts "node --test scripts/npm/*.test.mjs scripts/homebrew/*.test.mjs scripts/scoop/*.test.mjs scripts/winget/*.test.mjs"
+has 'scripts/*' && add node-scripts "node --test \$(find scripts/npm scripts/homebrew scripts/scoop scripts/winget -name '*.test.mjs' | sort)"
 if has 'web/*'; then
   if has 'web/package.json' 'web/package-lock.json'; then ci='npm ci --no-fund --no-audit'; else ci='{ [ -d node_modules ] || npm ci --no-fund --no-audit; }'; fi
-  add front-end "cd web && $ci && npm run build && node --test scripts/*.test.mjs"
+  add front-end "cd web && $ci && npm run build && node --test \$(find scripts -name '*.test.mjs' | sort)"
 fi
 
 # Go: the packages of the changed Go files; the package that embeds or tests with a changed data file (the nearest folder
@@ -427,7 +427,10 @@ while IFS=$'\t' read -r name cmd; do
 "
 done <<<"$CHECKS"
 rmdir "$logdir" 2>/dev/null
-if $ts_clean && ! git diff --quiet -- web/tsconfig.tsbuildinfo 2>/dev/null; then git checkout -- web/tsconfig.tsbuildinfo 2>/dev/null; fi
+if $ts_clean; then
+  git diff --quiet -- web/tsconfig.tsbuildinfo 2>/dev/null; [ $? != 1 ] || git checkout -- web/tsconfig.tsbuildinfo 2>/dev/null ||
+    echo "precheck: could not put web/tsconfig.tsbuildinfo back (git checkout -- web/tsconfig.tsbuildinfo)"
+fi
 
 echo
 echo "==== precheck summary ===="

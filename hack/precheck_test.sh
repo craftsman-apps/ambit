@@ -115,8 +115,8 @@ want "web/: the front end build and tests" "front-end" web/src/App.tsx
 cmdhas "web/: npm ci is skipped when node_modules exists" front-end "[ -d node_modules ] ||" web/src/App.tsx
 cmdhas "a changed lock file: npm ci always" front-end "cd web && npm ci" web/package-lock.json
 want "scripts/: node tests of the packaging scripts" "node-scripts" scripts/npm/index.js
-cmdhas "scripts/: the test files are named (Node 25 takes no folder)" node-scripts "scripts/npm/*.test.mjs scripts/homebrew/*.test.mjs" scripts/npm/index.js
-cmdhas "web/: the test files are named, not the folder (Node 25)" front-end "node --test scripts/*.test.mjs" web/src/App.tsx
+cmdhas "scripts/: the test files are named (Node 25 takes no folder)" node-scripts "find scripts/npm scripts/homebrew scripts/scoop scripts/winget -name '*.test.mjs'" scripts/npm/index.js
+cmdhas "web/: the test files are named, not the folder (Node 25)" front-end "node --test \$(find scripts -name '*.test.mjs'" web/src/App.tsx
 
 # ---- the e2e parts ----
 e2e "a step script: its part" "e" "" test/step5.sh

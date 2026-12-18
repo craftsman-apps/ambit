@@ -153,9 +153,9 @@ jobs:
           hack/attack-go_test.sh
           python3 -I hack/attack-report_test.py
           python3 -I hack/attack-count_test.py
+          python3 test/oauthtest/refusal_test.py
       - name: The Ambit Proven report generator joins recorded results, marks a missing input "not run" and a failed check failed
         run: python3 -I hack/proven-report_test.py
-          python3 test/oauthtest/refusal_test.py
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests
         run: |
           python3 test/ap9_report_test.py

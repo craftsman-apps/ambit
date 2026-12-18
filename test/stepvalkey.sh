@@ -170,6 +170,8 @@ ambit_auth_ticket() {
   c=$(command curl -sS -o "$W/authbody" -D "$W/authhdr" -w '%{http_code}' --max-time 20 --cacert "$W/ca.pem" --connect-to "$AUTH:443:127.0.0.1:$port" \
     -c "$W/authcookies" -b "$W/authcookies" "$cb" || true)
   [[ "$c" == 302 ]] || fail "$check the callback answered $c, not a redirect after using the login ticket: $(head -c 200 "$W/authbody")"
+  loc3=$(awk 'tolower($1)=="location:"{print $2}' "$W/authhdr" | tr -d '\r')
+  [[ -n "$loc3" && "$loc3" != *error=* ]] || fail "$check the callback redirected with an error: $loc3"
   [[ "$("$vk" EXISTS "$ticket" 2>/dev/null | tr -d '\r')" == 0 ]] || fail "$check the login ticket $ticket is still in Valkey after the callback"
   kill "$pid" 2>/dev/null || true
 }
@@ -284,6 +286,7 @@ envs=$(kubectl -n "$NS" get deploy ambit-valkey -o jsonpath='{.spec.template.spe
 out=$(kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; valkey-cli PING' 2>&1 || true)
 [[ "$out" == *NOAUTH* ]] || fail "1 a client without the password was not refused with NOAUTH: $out"
 [[ "$(valkey_cli EXISTS e2e:before-upgrade 2>/dev/null | tr -d '\r')" == 0 ]] || fail "1 the marker key survived the Valkey restart: counters should start again"
+hold_for_midnight 300
 day=$(( $(date -u +%s) / 86400 * 86400 ))
 kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: $G/v1alpha1
@@ -311,6 +314,8 @@ valkey_rolled=$(valkey_uid)
 out=$(kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; valkey-cli PING' 2>&1 || true)
 [[ "$out" == PONG ]] || fail "2 after the rollback the bundled Valkey should answer PING without a password: $out"
 ratelimit_json_count "2 after the rollback" noauth
+hold_for_midnight 300
+day=$(( $(date -u +%s) / 86400 * 86400 ))
 console_budget_count "2 after the rollback" "$day" noauth
 ambit_auth_ticket "2 after the rollback" valkey_unauth
 [[ $(kubectl -n "$NS" get deploy ambit-auth -o jsonpath='{.status.readyReplicas}') == 1 ]] || fail "2 ambit-auth is not ready after the rollback"

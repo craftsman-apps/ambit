@@ -94,6 +94,7 @@ second=$(field "(lambda i: $one)(1)")
 [[ $(api GET "/api/audit?outcome=bogus") == 400 && $(api GET "/api/audit?key=ambit_$(printf 'A%.0s' $(seq 43))") == 400 ]] || fail "1c a bad outcome or a key value was accepted"
 pass "1c audit search without an email: all calls in pages with the total, server and tool filters, an unknown model gives no calls, a key value is refused"
 
+at_case_where 1d AT-GHSA-mj8f-242h-54r4 AT-GHSA-7mrw-8675-rpcj
 # 1d · session fields of the call record: ambit.session.client (the agent's own session header), ambit.session.mcp (the MCP
 #      session) and ambit.request_bytes (Content-Length). The collector stores only the first 16 hex characters of SHA-256 of each
 #      session ID; no attribute, key or body of any record holds the raw text. Each model call has its own body length, so the
@@ -121,7 +122,7 @@ for c in "310 $HDR: $S1" "311" "312 $HDR: abc" "313 $HDR: not a valid id 123" "3
   if [[ -n "$rest" ]]; then IFS='|' read -ra hs <<<"$rest"; fi
   [[ $(model_call "$pad" ${hs[@]+"${hs[@]}"}) == 200 ]] || fail "1d the model call with $pad padding was not answered 200: $(head -c 200 "$W/llm")"
 done
-CHUNKED=1 model_call 316 "$HDR: $S3" | grep -qx 200 || fail "1d the chunked model call was not answered 200: $(head -c 200 "$W/llm")"
+CHUNKED=1 model_call 316 "$HDR: $S3" | grep -x 200 >/dev/null || fail "1d the chunked model call was not answered 200: $(head -c 200 "$W/llm")"
 # The client program (ambit.session.program): a fixed word that the chart chooses, from the header that carried the detected ID.
 #   pad 317 opencode (x-opencode-session-id), 318 opencode (x-session-id), 319 and 320 Codex (session-id, thread-id, with Codex's
 #   User-Agent), 321 session-id without Codex's User-Agent (the gateway ignores it: no client session, no program), 322 another
@@ -184,21 +185,20 @@ for raw in "$S1" "$S2a" "$S2b" "$S3" "$S4" "$SLONG" "$MS1" "$MS2" "$PO1" "$PO2" 
   n=$(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND position(concat(toString(Body), toString(ResourceAttributes), toString(ScopeAttributes), toString(LogAttributes), ServiceName, SeverityText, TraceId, SpanId), '$raw') > 0")
   [[ "$n" == 0 ]] || fail "1d the raw session text '${raw:0:40}' is in $n record(s)"
 done
+# No record is lost: the 4 tool calls and the 6 model calls with a Content-Length are each recorded once (the chunked call was found above).
+[[ $(ch "SELECT countIf(LogAttributes['gen_ai.tool.name'] = 'get_current_time') FROM otel.otel_logs WHERE Timestamp >= '$since1d'") -ge 4 ]] || fail "1d records of the tool calls are missing"
+[[ $(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND LogAttributes['ambit.request_bytes'] IN ('$(len 310)','$(len 311)','$(len 312)','$(len 313)','$(len 314)','$(len 315)')") == 6 ]] || fail "1d a model call of this step has no record, or more than one"
 # The gateway's own log line (its pod log) holds the same 16-hex hashes and none of the raw session text. The line is written when
 # the request ends, so the lines of the calls above are there; the gateway keeps no raw ID in a field of its own (mcp.session.id).
 gwlog() { kubectl -n "$NS" logs -l gateway.networking.k8s.io/gateway-name=ambit --tail=-1 --max-log-requests=10 2>&1; }
 for _ in $(seq 1 20); do gwlog > "$W/gwlog"; grep -qF "ambit.session.mcp=\"$(h16 "$MS2")\"" "$W/gwlog" && grep -qF "ambit.session.client=\"$(h16 "$S4")\"" "$W/gwlog" && break; sleep 2; done
 grep -qF "ambit.session.mcp=\"$(h16 "$MS1")\"" "$W/gwlog" && grep -qF "ambit.session.mcp=\"$(h16 "$MS2")\"" "$W/gwlog" && grep -qF "ambit.session.client=\"$(h16 "$S4")\"" "$W/gwlog" ||
   fail "1d the gateway's pod log has not the hashes of the MCP sessions and of the agent header: $(grep -c 'ambit.session' "$W/gwlog") lines with a session field"
-for raw in "$S1" "$S2a" "$S2b" "$S3" "$S4" "$SLONG" "$MS1" "$MS2"; do
+for raw in "$S1" "$S2a" "$S2b" "$S3" "$S4" "$SLONG" "$MS1" "$MS2" "$PO1" "$PO2" "$PC1" "$PC2" "$PC3" "$PC4" "$PF1"; do
   n=$(grep -cF -- "$raw" "$W/gwlog" || true); [[ "$n" == 0 ]] || fail "1d the raw session text '${raw:0:12}' is in $n line(s) of the gateway's pod log"
 done
 [[ -z "$(grep -F 'mcp.session.id=' "$W/gwlog" | grep -F "ambit.session.mcp=" || true)" ]] || fail "1d a line of the gateway's pod log has the raw mcp.session.id field beside the hash"
-pass "1d the gateway's pod log: the hashes of the two MCP sessions and of the agent header, and none of the raw session text"
-# No record is lost: the 4 tool calls and the 6 model calls with a Content-Length are each recorded once (the chunked call was found above).
-[[ $(ch "SELECT countIf(LogAttributes['gen_ai.tool.name'] = 'get_current_time') FROM otel.otel_logs WHERE Timestamp >= '$since1d'") -ge 4 ]] || fail "1d records of the tool calls are missing"
-[[ $(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND LogAttributes['ambit.request_bytes'] IN ('$(len 310)','$(len 311)','$(len 312)','$(len 313)','$(len 314)','$(len 315)')") == 6 ]] || fail "1d a model call of this step has no record, or more than one"
-pass "1d session fields: 16-hex hashes of the client session and of the MCP session (same in one session, different in two, both when both are sent), none for a call without an ID, a short ID or one with other characters; a header sent twice gave the hash of its first value; a chunked request has no ambit.request_bytes; no raw text in any record"
+pass "1d session fields: 16-hex hashes of the client session and of the MCP session (same in one session, different in two, both when both are sent), none for a call without an ID, a short ID or one with other characters; a header sent twice gave the hash of its first value; a chunked request has no ambit.request_bytes; no raw text in any record or in the gateway's pod log, which has the hashes of the two MCP sessions and the agent header"
 
 # 2 · the period filter works; only admins may search
 [[ $(api GET "/api/audit?email=user01@example.com&from=2026-03-01&to=2026-04-01") == 200 && $(field 'len(d["calls"])') == 0 ]] || fail "2 March should be empty"
@@ -211,7 +211,7 @@ ttl=$(ch "SELECT engine_full FROM system.tables WHERE database='otel' AND name='
 [[ "$ttl" == *"TTL"*"8760"* || "$ttl" == *"TTL"*"toIntervalHour(8760)"* || "$ttl" == *"TTL"*"365"* ]] || fail "3 no one-year TTL: $ttl"
 out=$(kubectl -n "$NS" run ch-probe --rm -i --restart=Never --quiet --image="$CURL_IMAGE" --command -- curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://ambit-clickhouse:8123/ping 2>/dev/null || true)
 [[ "${out:0:3}" != 200 ]] || fail "3 a random pod reached ClickHouse"
-pass "3 otel_logs has TTL $(grep -o 'TTL[^S]*' <<<"$ttl" | head -c 60); other pods cannot reach ClickHouse"
+pass "3 otel_logs has TTL $(grep -o 'TTL[^S]*' <<<"$ttl" | cut -c1-60); other pods cannot reach ClickHouse"
 
 # 4 · A3 and requirement 17: LLM requests, tokens and cost per group per day. user09 calls the priced test
 #     model twice (once streamed); each answer carries 12 input and 3 output tokens. The check measures the

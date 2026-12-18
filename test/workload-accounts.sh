@@ -21,11 +21,15 @@ IMG=${WA_IMAGE:-ambit-console:dev}
 MCP_IMG=ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949
 AMBIT=${WA_AMBIT:-bin/ambit}
 G=ambitproject.dev
-fail() { echo "FAIL workload-accounts: $*" >&2
+COMPONENTS=(ambit-console ambit-controller ambit-dex ambit-router ambit-guard ambit-hydra ambit-auth ambit-capture ambit-agentgateway toolhive-operator ambit)
+source test/lib-attack.sh
+fail() {
+  echo "FAIL workload-accounts: $*$(_at_ids_suffix)" >&2
+  _at_record fail "$*" "${BASH_SOURCE[1]:-$0}" || true
   if [[ -n ${KUBECONFIG:-} ]]; then kubectl get pods -A >&2 || true; kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 25 >&2 || true
     kubectl -n "$NS" logs -l toolhive=true --all-containers --prefix --tail=15 >&2 2>/dev/null || true; fi
   exit 1; }
-pass() { echo "PASS: $*"; }
+pass() { echo "PASS: $*$(_at_ids_suffix)"; _at_record pass "$*" "${BASH_SOURCE[1]:-$0}" || exit 1; }
 CREATED=""
 cleanup() { if [[ -n $CREATED ]]; then kind delete cluster --name "$CREATED" --kubeconfig "$W/kubeconfig" >/dev/null 2>&1 || true; fi; rm -rf "$W"; }
 trap cleanup EXIT
@@ -64,6 +68,9 @@ refused() { local what=$1 msg=$2 out; shift 2
   grep -qF -- "$msg" <<<"$out" || fail "$what: refused, but not with \"$msg\": $out"; }
 allowed() { local what=$1 out; shift; out=$("$@" 2>&1) || fail "$what: it was refused: $out"; }
 wait_for() { local n=$1; shift; for _ in $(seq 1 "$n"); do if eval "$@" >/dev/null 2>&1; then return 0; fi; sleep 1; done; return 1; }
+pod_ips() { # pod_ips LABEL_SELECTOR: the IP of each matching pod followed by "|"; fails when none matches, or a pod has no IP
+  local ips; ips=$(kubectl -n "$NS" get pod -l "$1" -o jsonpath='{range .items[*]}{.status.podIP}{"|"}{end}') || return 1
+  [[ $ips =~ ^([^|]+\|)+$ ]] && printf '%s\n' "$ips"; }
 # sts_left NAMES: the StatefulSets NAMES and the service accounts NAMES-sa (NAMES: an extended regular expression) that exist; fails when kubectl fails.
 sts_left() { local x y; x=$(kubectl -n "$NS" get sts -o name) && y=$(kubectl -n "$NS" get sa -o name) || return 2
   { grep -E "^statefulset.apps/($1)$" <<<"$x" || true; grep -E "^serviceaccount/($1)-sa$" <<<"$y" || true; }; }
@@ -121,7 +128,7 @@ rules:
   - { apiGroups: [""], resources: [pods, pods/ephemeralcontainers, replicationcontrollers], verbs: ["*"] }
   - { apiGroups: [toolhive.stacklok.dev], resources: [mcpservers], verbs: ["*"] }
 YAML
-    for u in "$NS:wa-writer" "$GRANTS:wa-writer" "kube-system:wa-kube" "$OTHER:wa-argo"; do
+    for u in "$NS:wa-writer" "$GRANTS:wa-writer" "kube-system:wa-kube" "$OTHER:wa-argo" "${COMPONENTS[@]/#/$NS:}"; do
       kubectl -n "$n" create rolebinding "wa-$(tr ':' '-' <<<"$u")" --role=wa-writer --user="system:serviceaccount:$u" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     done
   done
@@ -151,7 +158,7 @@ check_installed() {
 # ---------------------------------------------------------------------------------------------------------------------------
 # The refusals, and the people and tools that are not refused.
 refusals() {
-  local t=$1 comp=(ambit-console ambit-controller ambit-dex ambit-router ambit-guard ambit-hydra ambit-auth ambit-agentgateway toolhive-operator ambit)
+  local t=$1
   prepare_writers
   # The policies take a moment to be enforced: wait until one refuses.
   workload Deployment wa-probe ambit-console > "$W/probe.json"
@@ -195,6 +202,7 @@ YAML
   # The operator's own writes, as server-side dry-runs with its service account: a Deployment that takes ambit-console-keys as an environment
   # variable, as a Secret volume and as a projected source, and a service account with it as an image pull Secret, are refused; the same
   # with a Secret of the test's own passes. (The objects that ask for them are refused earlier, by policy 8: see the end-to-end part below.)
+  at_case_where "7a-7f" AT-GHSA-w773-vx2j-c5gr
   local op="$NS:toolhive-operator" m7w="may not use a Secret that Ambit uses itself"
   dep7() { # dep7 NAME POD-SPEC-EXTRA CONTAINER-EXTRA
     echo "{apiVersion: apps/v1, kind: Deployment, metadata: {name: $1}, spec: {selector: {matchLabels: {app: $1}}, template: {metadata: {labels: {app: $1}}, spec: {$2 containers: [{name: c, image: busybox $3}]}}}}"; }
@@ -286,6 +294,7 @@ rules:
 YAML
   kubectl -n "$NS" create rolebinding wa-th-field --role=wa-th-field --user=wa-field-person --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   [[ $(kubectl -n "$NS" auth can-i get secrets --as=wa-field-person 2>&1 || true) == no ]] || fail "$t 8: the test person can read Secrets"
+  at_case_where "8a-8o" AT-GHSA-w773-vx2j-c5gr
   local m7="may not set spec.sessionStorage.passwordRef" th='ambit-toolhive-secret-refs'
   local pw=', sessionStorage: {provider: redis, address: "collector.example.com:6379", passwordRef: {name: wa-sec-token, key: token}}'
   wait_for 60 '! kubectl --as=wa-field-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s0 "$pw")" >/dev/null 2>&1' || fail "$t 8: the policy $th does not refuse after 60 s"
@@ -327,8 +336,9 @@ YAML
   fi
 
   # 3 · workloads that run as the account of a component
+  at_case_where "3a-3w" AT-SECRET-04
   local m3="may not create or change a workload that runs as the account of an Ambit component"
-  for sa in "${comp[@]}"; do
+  for sa in "${COMPONENTS[@]}"; do
     refused "$t 3a toolhive-operator: Deployment as $sa" "$m3" as "$NS:toolhive-operator" -n "$NS" create -f - <<<"$(workload Deployment "wa-d-$sa" "$sa")"
   done
   refused "$t 3b ambit-agentgateway: Deployment as toolhive-operator" "$m3" as "$NS:ambit-agentgateway" -n "$NS" create -f - <<<"$(workload Deployment wa-d1 toolhive-operator)"
@@ -365,7 +375,8 @@ YAML
   pass "$t 3: no service account of Ambit's namespaces starts a workload as a component's account; people, other namespaces and unchanged accounts pass"
 
   # 4 · Pod Security: no component starts a privileged or hostPath pod. The Deployment is accepted; its pod is not.
-  local priv='serviceAccountName: default, containers: [{name: c, image: busybox, command: [sleep, "1"], securityContext: {privileged: true}}]'
+  at_case_where "4c-4f" AT-SECRET-04
+  local priv='serviceAccountName: ambit-console, containers: [{name: c, image: busybox, command: [sleep, "1"], securityContext: {privileged: true}}]'
   local hostp='serviceAccountName: default, containers: [{name: c, image: busybox, command: [sleep, "1"], volumeMounts: [{name: h, mountPath: /h}]}], volumes: [{name: h, hostPath: {path: /etc}}]'
   local spec
   rs_failure() { kubectl -n "$NS" get rs -l "app=$1" -o jsonpath='{.items[0].status.conditions[?(@.type=="ReplicaFailure")].message}'; }
@@ -373,7 +384,7 @@ YAML
     spec=$priv; [[ $i == 2 ]] && spec=$hostp
     kubectl -n "$NS" create -f - >/dev/null <<<"{apiVersion: apps/v1, kind: Deployment, metadata: {name: wa-ps$i}, spec: {replicas: 1, selector: {matchLabels: {app: wa-ps$i}}, template: {metadata: {labels: {app: wa-ps$i}}, spec: {$spec}}}}" ||
       fail "$t 4: the Deployment itself must be accepted"
-    wait_for 60 "rs_failure wa-ps$i | grep -q 'violates PodSecurity \"baseline'" || fail "$t 4: the pod of wa-ps$i was not refused by Pod Security baseline: $(rs_failure wa-ps$i)"
+    wait_for 60 "rs_failure wa-ps$i | grep 'violates PodSecurity \"baseline' >/dev/null" || fail "$t 4: the pod of wa-ps$i was not refused by Pod Security baseline: $(rs_failure wa-ps$i)"
     [[ -z $(kubectl -n "$NS" get pods -l app=wa-ps$i -o name) ]] || fail "$t 4: a pod of wa-ps$i exists"
   done
   refused "$t 4c a person: privileged pod" 'violates PodSecurity "baseline' kubectl -n "$NS" create -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-ps3}, spec: {$priv}}"
@@ -384,24 +395,51 @@ YAML
   pass "$t 4: privileged, hostNetwork and hostPath pods are refused by Pod Security (baseline); an ordinary pod is not"
 
   # 5 · host settings in the workloads that Ambit's accounts make: refused by the policy itself, with or without the namespace label.
+  at_case_where "5g-5h" AT-SECRET-04
   local m5="may not start a pod with a privileged container, a host namespace, a host path, a host port or an added capability"
   dep() { echo "{apiVersion: apps/v1, kind: Deployment, metadata: {name: wa-hs}, spec: {replicas: 0, selector: {matchLabels: {app: wa-hs}}, template: {metadata: {labels: {app: wa-hs}}, spec: {nodeSelector: {wa-test: never}, $1}}}}"; }
   local plain='serviceAccountName: wa-own-account, containers: [{name: c, image: busybox, command: [sleep, "1"]}]'
   local hs
+  local hpriv='serviceAccountName: default, containers: [{name: c, image: busybox, command: [sleep, "1"], securityContext: {privileged: true}}]'
+  local hhostp='serviceAccountName: default, containers: [{name: c, image: busybox, command: [sleep, "1"], volumeMounts: [{name: h, mountPath: /h}]}], volumes: [{name: h, hostPath: {path: /etc}}]'
+  pod_direct() { echo "{apiVersion: v1, kind: Pod, metadata: {name: wa-hs-pod}, spec: {$1}}"; }
   host_cases() {
     local u=$1 x=$2
-    refused "$t 5a$x $u: privileged container" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep "$priv")"
-    refused "$t 5b$x $u: hostPath volume" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep "$hostp")"
+    refused "$t 5a$x $u: privileged container" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep "$hpriv")"
+    refused "$t 5b$x $u: hostPath volume" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep "$hhostp")"
     refused "$t 5c$x $u: hostNetwork" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, hostNetwork: true, containers: [{name: c, image: busybox}]')"
     refused "$t 5d$x $u: a host port" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, containers: [{name: c, image: busybox, ports: [{containerPort: 80, hostPort: 80}]}]')"
     refused "$t 5e$x $u: an init container with SYS_ADMIN" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, initContainers: [{name: i, image: busybox, securityContext: {capabilities: {add: [SYS_ADMIN]}}}], containers: [{name: c, image: busybox}]')"
     allowed "$t 5f$x $u: an ordinary Deployment, and NET_BIND_SERVICE with drop ALL" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, containers: [{name: c, image: busybox, securityContext: {capabilities: {drop: [ALL], add: [NET_BIND_SERVICE]}}}]')"
   }
+  # Direct Pod admission under each component identity (with the namespace label off, so the host-settings policy is the
+  # refusal): privileged, host-network and host-path Pods are refused, an ordinary Pod passes.
+  pod_host_cases() {
+    local u=$1 x=$2
+    refused "$t 5ap$x $u: privileged Pod" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(pod_direct "$hpriv")"
+    refused "$t 5bp$x $u: hostPath Pod" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(pod_direct "$hhostp")"
+    refused "$t 5cp$x $u: hostNetwork Pod" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(pod_direct 'serviceAccountName: default, hostNetwork: true, containers: [{name: c, image: busybox, command: [sleep, "1"]}]')"
+    allowed "$t 5fp$x $u: an ordinary Pod" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(pod_direct 'serviceAccountName: default, containers: [{name: c, image: busybox, command: [sleep, "1"]}]')"
+  }
   host_cases "$NS:toolhive-operator" a
   host_cases "$NS:wa-writer" b
+  local ci=0
+  for sa in "${COMPONENTS[@]}"; do
+    [[ "$sa" == toolhive-operator ]] && continue
+    ci=$((ci + 1)); host_cases "$NS:$sa" "x$ci"
+  done
   # The same without the namespace label (plain Helm installs, older Argo CD files, other gateway namespaces).
   kubectl label ns "$NS" pod-security.kubernetes.io/enforce- >/dev/null
   host_cases "$NS:toolhive-operator" c
+  ci=0
+  for sa in "${COMPONENTS[@]}"; do
+    [[ "$sa" == toolhive-operator ]] && continue
+    ci=$((ci + 1)); host_cases "$NS:$sa" "y$ci"
+  done
+  ci=0
+  for sa in "${COMPONENTS[@]}"; do
+    ci=$((ci + 1)); pod_host_cases "$NS:$sa" "p$ci"
+  done
   refused "$t 5g a service account of the namespace: hostNetwork Pod (the namespace label would refuse it first)" "$m5" as "$NS:wa-writer" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-hs}, spec: {hostNetwork: true, containers: [{name: c, image: busybox}]}}"
   allowed "$t 5h a person: a privileged Pod is not limited by the policy (only by the label)" kubectl -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-hs}, spec: {$priv}}"
   kubectl label ns "$NS" pod-security.kubernetes.io/enforce=baseline >/dev/null
@@ -495,7 +533,7 @@ YAML
   refused "$t: the proxy account: a Service of type LoadBalancer" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {app: wa-time}, type: LoadBalancer}}"
   refused "$t: the proxy account: a Service with external IPs" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {app: wa-time}, externalIPs: [192.0.2.10]}}"
   : > "$W/empty"
-  local other_pod; other_pod=$(kubectl -n "$NS" get pods -o name | grep -v '/wa-time-' | head -n 1 | cut -d/ -f2)
+  local other_pod; other_pod=$(kubectl -n "$NS" get pods -o name | grep -v '/wa-time-' | sed -n '1p' | cut -d/ -f2)
   [[ -n $other_pod ]] || fail "$t: there is no pod to attach to"
   refused "$t: the proxy account: attach to the pod of another workload" "$at" as "$px" -n "$NS" create --raw "/api/v1/namespaces/$NS/pods/$other_pod/attach?container=x&stdin=true" -f "$W/empty"
   kubectl -n "$NS" apply -f - >/dev/null <<<"$(workload StatefulSet wa-ps-victim default)"
@@ -604,7 +642,7 @@ spec:
 YAML
     router_replicas() { kubectl -n "$NS" get deploy ambit-router -o jsonpath='{.spec.replicas}'; }
     wait_for 120 '[[ $(router_replicas) -ge 1 ]]' || fail "$t: the controller did not scale ambit-router up"
-    wait_for 180 'kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-router --no-headers | grep -q Running' || fail "$t: no ambit-router pod runs"
+    wait_for 180 'kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-router --no-headers | grep Running >/dev/null' || fail "$t: no ambit-router pod runs"
     kubectl -n "$NS" delete modelrouter.$G wa-smart --ignore-not-found >/dev/null
     wait_for 120 '[[ $(router_replicas) == 0 ]]' || fail "$t: the controller did not scale ambit-router down"
     kubectl -n "$NS" delete model.$G wa-classifier wa-default --ignore-not-found >/dev/null; kubectl -n "$NS" delete secret ambit-llm-wa --ignore-not-found >/dev/null
@@ -635,7 +673,16 @@ probe_code() { # probe_code POD LABELS URL [CURL_FORMAT]: the HTTP status (000: 
   kubectl -n "$NS" run "$pod" --restart=Never --image="$CURL_IMAGE" --labels="$labels" --command -- \
     curl -s -o /dev/null -w "$fmt" --max-time 5 "$url" >/dev/null
   wait_for 240 '[[ $(kubectl -n "$NS" get pod "$pod" -o jsonpath="{.status.phase}") =~ ^(Succeeded|Failed)$ ]]' || { kubectl -n "$NS" describe pod "$pod" >&2 || true; fail "probe pod $pod did not finish"; }
-  kubectl -n "$NS" logs "$pod" | head -c 12
+  kubectl -n "$NS" logs "$pod" | cut -c1-12
+  kubectl -n "$NS" delete pod "$pod" --wait=false >/dev/null
+}
+probe_result() { # probe_result POD LABELS URL: "R:<http code> <curl exit>" of one request; R:000 28 is a timeout
+  local pod=$1 labels=$2 url=$3
+  kubectl -n "$NS" delete pod "$pod" --ignore-not-found --wait=true >/dev/null
+  kubectl -n "$NS" run "$pod" --restart=Never --image="$CURL_IMAGE" --labels="$labels" --command -- \
+    curl -s -o /dev/null -w 'R:%{http_code} %{exitcode}' --max-time 5 "$url" >/dev/null
+  wait_for 240 '[[ $(kubectl -n "$NS" get pod "$pod" -o jsonpath="{.status.phase}") =~ ^(Succeeded|Failed)$ ]]' || { kubectl -n "$NS" describe pod "$pod" >&2 || true; fail "probe pod $pod did not finish"; }
+  kubectl -n "$NS" logs "$pod" | tail -1
   kubectl -n "$NS" delete pod "$pod" --wait=false >/dev/null
 }
 mcp_network() {
@@ -682,20 +729,27 @@ YAML
   [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the http server does not admit its port"
   [[ -z $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-stdio -o jsonpath='{.spec.ingress}') ]] || fail "$t: the policy of the stdio server admits a connection"
   # the http server and the sse server (issue 835: the sse transport has its own endpoint, /sse) get the same checks
-  local ip pip own other c
+  local ip pip own other c try
   other="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-stdio,toolhive=true"
   for s in http sse; do
+    at_case_where mcp_network AT-GHSA-26p7-8458-rq2q
     [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-$s -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the $s server does not admit its port"
-    ip=$(kubectl -n "$NS" get pod -l app=wa-net-$s,toolhive=true -o jsonpath='{.items[0].status.podIP}')
-    pip=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-$s -o jsonpath='{.items[0].status.podIP}')
+    # Wait (bounded) until every pod of the server and of its proxy has an address, and keep the addresses of that same read.
+    for try in $(seq 1 90); do
+      ip=$(pod_ips "app=wa-net-$s,toolhive=true") && pip=$(pod_ips "app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-$s") && break
+      ip= pip=
+      (( try < 90 )) || { kubectl -n "$NS" get pods -o wide >&2 || true; fail "$t: the pods of wa-net-$s have no address"; }
+      sleep 2
+    done
+    ip=${ip%%|*} pip=${pip%%|*}
     [[ -n $ip && -n $pip ]] || fail "$t: the pods of wa-net-$s have no address ($ip, $pip)"
     own="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-$s,toolhive=true"
-    c=$(probe_code wa-probe-own "$own" "http://$ip:8080/"); [[ $c =~ ^[1-5][0-9][0-9]$ ]] || fail "$t: the proxy of wa-net-$s does not reach its own server pod (status $c)"
-    c=$(probe_code wa-probe-other "$other" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the server pod of wa-net-$s (status $c)"
-    c=$(probe_code wa-probe-peer "$other" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the proxy pod of wa-net-$s (status $c)"
-    c=$(probe_code wa-probe-plain "probe=plain" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the server pod of wa-net-$s (status $c)"
-    c=$(probe_code wa-probe-plain-proxy "probe=plain" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the proxy pod of wa-net-$s (status $c)"
-    pass "$t: the proxy of wa-net-$s reaches its own server pod; the proxy of another server and a pod without labels reach neither its server pod nor its proxy pod"
+    c=$(probe_result wa-probe-own "$own" "http://$ip:8080/"); [[ $c =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "$t: the proxy of wa-net-$s does not reach its own server pod (result $c)"
+    c=$(probe_result wa-probe-other "$other" "http://$ip:8080/"); [[ $c == "R:000 28" ]] || fail "$t: the proxy of another server reached the server pod of wa-net-$s (result $c)"
+    c=$(probe_result wa-probe-peer "$other" "http://$pip:8080/"); [[ $c == "R:000 28" ]] || fail "$t: the proxy of another server reached the proxy pod of wa-net-$s (result $c)"
+    c=$(probe_result wa-probe-plain "probe=plain" "http://$ip:8080/"); [[ $c == "R:000 28" ]] || fail "$t: a pod without labels reached the server pod of wa-net-$s (result $c)"
+    c=$(probe_result wa-probe-plain-proxy "probe=plain" "http://$pip:8080/"); [[ $c == "R:000 28" ]] || fail "$t: a pod without labels reached the proxy pod of wa-net-$s (result $c)"
+    pass "$t: the proxy of wa-net-$s reaches its own server pod; the proxy of another server and a pod without labels reach neither its server pod nor its proxy pod (all R:000 28)"
   done
   kubectl -n "$NS" delete "servers.$G" wa-net-http wa-net-sse wa-net-stdio >/dev/null
   wait_for 180 '[[ -z $(kubectl -n "$NS" get networkpolicy -o name | grep ambit-mcp-server-wa-net) ]]' || fail "$t: the policies of the deleted servers are still there"
@@ -713,12 +767,12 @@ agw_network() {
   ip=$(kubectl -n "$NS" get pod -l agentgateway=agentgateway,app.kubernetes.io/name=agentgateway -o jsonpath='{.items[0].status.podIP}')
   [[ -n $ip ]] || fail "$t: the agentgateway controller pod has no address"
   kubectl -n "$NS" get networkpolicy ambit-agentgateway-controller >/dev/null || fail "$t: the chart made no network policy for the agentgateway controller"
-  c=$(probe_code wa-agw-gateway "gateway.networking.k8s.io/gateway-name=wa-probe" "http://$ip:9978/" '%{time_connect}'); [[ $c != 0.000000 && -n $c ]] || fail "$t: a pod with the gateway label cannot open port 9978 of the agentgateway controller (a gateway would get no configuration)"
-  c=$(probe_code wa-agw-controller "app.kubernetes.io/name=ambit-controller" "http://$ip:9978/" '%{time_connect}'); [[ $c != 0.000000 && -n $c ]] || fail "$t: a pod with the label of the Ambit controller cannot open port 9978"
-  c=$(probe_code wa-agw-console "app.kubernetes.io/name=ambit-console" "http://$ip:9978/" '%{time_connect}'); [[ $c != 0.000000 && -n $c ]] || fail "$t: a pod with the label of the Ambit console cannot open port 9978"
+  c=$(probe_code wa-agw-gateway "gateway.networking.k8s.io/gateway-name=wa-probe" "http://$ip:9978/" '%{time_connect}'); [[ $c =~ ^[0-9]+\.[0-9]+$ && $c != 0.000000 ]] || fail "$t: a pod with the gateway label cannot open port 9978 of the agentgateway controller (a gateway would get no configuration)"
+  c=$(probe_code wa-agw-controller "app.kubernetes.io/name=ambit-controller" "http://$ip:9978/" '%{time_connect}'); [[ $c =~ ^[0-9]+\.[0-9]+$ && $c != 0.000000 ]] || fail "$t: a pod with the label of the Ambit controller cannot open port 9978"
+  c=$(probe_code wa-agw-console "app.kubernetes.io/name=ambit-console" "http://$ip:9978/" '%{time_connect}'); [[ $c =~ ^[0-9]+\.[0-9]+$ && $c != 0.000000 ]] || fail "$t: a pod with the label of the Ambit console cannot open port 9978"
   c=$(probe_code wa-agw-plain "probe=plain" "http://$ip:9978/" '%{time_connect}'); [[ $c == 0.000000 ]] || fail "$t: a pod without the gateway label opened port 9978 of the agentgateway controller (time $c)"
   for port in 9092 9093; do
-    c=$(probe_code wa-agw-plain "probe=plain" "http://$ip:$port/" '%{time_connect}'); [[ $c != 0.000000 && -n $c ]] || fail "$t: a pod without labels cannot open port $port of the agentgateway controller"
+    c=$(probe_code wa-agw-plain "probe=plain" "http://$ip:$port/" '%{time_connect}'); [[ $c =~ ^[0-9]+\.[0-9]+$ && $c != 0.000000 ]] || fail "$t: a pod without labels cannot open port $port of the agentgateway controller"
   done
   pass "$t: port 9978 of the agentgateway controller admits a gateway pod, the Ambit controller and the console, and not a pod without the gateway label; the ports 9092 and 9093 stay open"
 }

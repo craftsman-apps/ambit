@@ -210,6 +210,22 @@ def main():
     check(".github/scripts/proof-find.sh \"$GITHUB_SHA\" \"$GITHUB_REF_NAME\"" in proof, "release.yml: proof must look for the release-proof run of GITHUB_SHA on main or the release branch of the tag's line")
     check("name: release-proof" in proof and ".github/scripts/proof-artifact.sh \"$RUN\" \"ambit-proven-$GITHUB_SHA\" release-proof" in proof,
           "release.yml: proof must take the newest artifact of the run into this run as release-proof")
+    check("workflow_dispatch" not in release and "inputs." not in release,
+          "release.yml: must stay push-only (no workflow_dispatch input; releases are tag pushes with push provenance)")
+    check("proof-release-gate.py --dir release-proof --commit \"$GITHUB_SHA\"" in proof
+          and "--approved" not in proof
+          and "if [ -f test/attack/cases.json ]; then attack=(--attack-cases-present); else attack=(); fi" in proof
+          and "| tee -a \"$GITHUB_STEP_SUMMARY\"" in proof,
+          "release.yml: proof must run the attack release gate and print its output to the log and the step summary")
+    check("test/attack" in proof.split("sparse-checkout:", 1)[1].split("persist-credentials", 1)[0] if "sparse-checkout:" in proof else False,
+          "release.yml: proof checkout must include test/attack to know whether the tagged commit has the attack cases")
+    gate_steps = [s for s in re.split(r"(?m)^      - ", proof)[1:] if "proof-release-gate.py" in s]
+    check(len(gate_steps) == 1, "release.yml: proof must have exactly one proof-release-gate.py step")
+    if gate_steps:
+        gate_step = gate_steps[0]
+        if re.search(r"\|[ \t]*(?:tee|grep|head)\b", gate_step):
+            check(re.search(r"(?m)^        shell: bash\s*$", gate_step) is not None,
+                  "release.yml: the proof gate step pipes into another command and must set shell: bash (GitHub's default bash -e has no pipefail)")
     for forbidden in ("docker/build-push-action", "goreleaser", "attest-build-provenance", "cosign sign", "helm push",
                       "helm package", "gh release create", "imagetools create"):
         check(forbidden not in release, f"release.yml must not build, sign or attest: {forbidden}")

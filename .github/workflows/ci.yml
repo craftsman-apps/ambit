@@ -114,6 +114,8 @@ jobs:
           .github/scripts/proof-find_test.sh
           .github/scripts/proof-artifact_test.sh
           .github/scripts/proof-attack-join_test.sh
+          .github/scripts/proof-release-gate_test.sh
+          .github/scripts/proof-wait-terminating_test.sh
       - name: The failure report of the e2e logs, and the E2E-FAIL line of the step scripts, pass their tests
         run: .github/scripts/e2e-failures_test.sh
       - name: A merge group runs the same jobs as a pull request, and the merge gate counts skipped jobs correctly
@@ -122,6 +124,8 @@ jobs:
           .github/scripts/changed-files_test.sh
       - name: A command that fails runs once more, a pass on the retry is recorded as flaky, and a second failure fails
         run: .github/scripts/retry-once_test.sh
+      - name: A transient network error is tried once more, and any other error fails at once
+        run: .github/scripts/retry-network_test.sh
       - name: The agent guard hook refuses commands against the maintainer's own cluster, and does nothing without its marker
         run: test/agent-guard_test.sh
       - name: The OTLP check of the evidence step tries again when kubectl run prints no answer, and shows the raw output
@@ -142,6 +146,14 @@ jobs:
           python3 test/attack/results_test.py
           python3 test/attack/registry_test.py
           python3 test/attack/registry_validator_test.py
+      - name: The attack report validator accepts the checked-in registry (every past case location declares its case)
+        run: python3 -I hack/attack-report.py --validate-registry
+      - name: The attack Go runner, results join and count read the registry, JSONL records and write attack-results.json
+        run: |
+          hack/attack-go_test.sh
+          python3 -I hack/attack-report_test.py
+          python3 -I hack/attack-count_test.py
+          python3 test/oauthtest/refusal_test.py
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests
         run: |
           python3 test/ap9_report_test.py
@@ -241,8 +253,8 @@ jobs:
         run: .github/scripts/chart-images.sh --require-digests >/dev/null
       - name: govulncheck (reachable findings fail; module-only findings are listed)
         run: |
-          GOBIN="$RUNNER_TEMP/gobin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-          "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > "$RUNNER_TEMP/govulncheck.json"
+          GOBIN="$RUNNER_TEMP/gobin" .github/scripts/retry-network.sh "go install govulncheck" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          .github/scripts/retry-network.sh govulncheck "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > "$RUNNER_TEMP/govulncheck.json"
           python3 .github/scripts/govulncheck-gate.py --module github.com/craftsman-apps/ambit "$RUNNER_TEMP/govulncheck.json"
       - name: govulncheck JSON
         if: always()
@@ -514,16 +526,23 @@ jobs:
           if-no-files-found: ignore
       # One step script at a time, in the order of the part. A step that fails runs once more (retry-once.sh): when that run
       # passes, the part still passes but is recorded as flaky (an annotation and the job summary name the failing check
-      # and its first error); a step that fails twice fails the part. The Playwright run below has Playwright's own retry.
+      # and its first error); a step that fails twice fails the part. Step oauth1 is not retried: a second run on the same
+      # cluster timed out in the Helm upgrade in every failed e2e (g1) run (6 of 6), added about 30 minutes and hid the
+      # first error. It runs once and its first error is the job's result. The Playwright run below has Playwright's own retry.
       - name: Acceptance tests (part ${{ matrix.part.name }})
         id: tests
         run: |
           for s in ${{ matrix.part.steps }}; do
-            .github/scripts/retry-once.sh "e2e part ${{ matrix.part.name }}, step $s" make test STEPS="$s" || exit 1
+            if [ "$s" = oauth1 ]; then
+              make test STEPS="$s" || exit 1
+            else
+              .github/scripts/retry-once.sh "e2e part ${{ matrix.part.name }}, step $s" make test STEPS="$s" || exit 1
+            fi
           done
         env:
           OPENROUTER_USE_KEY: "1"  # the repository secret above (free models only); a local run needs this variable to use a key file (#924)
           AMBIT_SKIP_ARGO: "1"  # step 12's Argo CD check needs the GitHub App of step 4c, which CI does not have
+          AMBIT_ATTACK_JOB: "e2e-${{ matrix.part.name }}"
           # step 10's soak: samples 15 s apart (metrics-server refreshes every 15 s) from 90 s to about 150 s: 5 samples,
           # the growth check needs 4; 300 s locally.
           # The otel collector's memory climbs from 34 to about 50 MiB in the first 45 to 60 s of traffic (buffers
@@ -584,6 +603,11 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "diagnostics-${{ matrix.part.name }}", path: diagnostics, retention-days: 7, if-no-files-found: ignore }
+      # The attack-test records of this part (AMBIT_ATTACK_DIR is set by the release run of ci.yml; empty elsewhere).
+      - name: Attack test records
+        if: ${{ always() && env.AMBIT_ATTACK_DIR != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "attack-e2e-${{ matrix.part.name }}", path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
 
   # Spec 9.2: the CLI is built and unit-tested on all three systems, so Windows-only code (paths, the PowerShell
   # example, the install script) is compiled and tested on Windows. arm64 builds ship untested (docs say so).
@@ -800,7 +824,12 @@ jobs:
       - name: test/workload-accounts.sh (0.7.1 upgraded, fresh install, refusals, MCP server, router, restarts)
         env:
           WA_ARCHIVES: "${{ runner.temp }}/images.tar ${{ runner.temp }}/thirdparty/agentgateway.tar"
+          AMBIT_ATTACK_JOB: cli-install
         run: test/workload-accounts.sh  # prints the cluster's pods itself on a failure
+      - name: Attack test records
+        if: ${{ always() && env.AMBIT_ATTACK_DIR != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: attack-cli-install, path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
 
   # Spec D2 3.1.1: the files of ambit init --gitops argocd on Argo CD on kind; the console must become Ready. The
   # repository is served from the runner, so no GitHub repository or App is needed. Release charts and images.
@@ -915,12 +944,18 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: test/sa-token-secrets.sh and test/notify-secret.sh (admission policies on a cluster without Ambit)
+        env:
+          AMBIT_ATTACK_JOB: cli-partial
         run: |
           export KUBECONFIG="$RUNNER_TEMP/policy.kubeconfig"
           kind create cluster --name ambit-policy --wait 120s
           trap 'kind delete cluster --name ambit-policy' EXIT
           test/sa-token-secrets.sh
           test/notify-secret.sh
+      - name: Attack test records
+        if: ${{ always() && env.AMBIT_ATTACK_DIR != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: attack-cli-partial, path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
 
   # The release configuration still builds: GoReleaser checks .goreleaser.yaml and builds every archive without
   # publishing; it writes no Homebrew file (the formula comes from scripts/homebrew, Task 17); the linux amd64

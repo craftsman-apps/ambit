@@ -1,0 +1,27 @@
+{
+  "schema": "ambit.attack-advisories/v1",
+  "advisories": [
+    "GHSA-6m72-94hc-28qh",
+    "GHSA-m24h-pw2r-gw3g",
+    "GHSA-rrcp-h6g2-73q4",
+    "GHSA-xc9f-qph6-mm88",
+    "GHSA-9m8v-xj79-xq8w",
+    "GHSA-vv6c-pjgf-8qv8",
+    "GHSA-wqw4-cmw2-g78w",
+    "GHSA-cqf6-966x-jrrx",
+    "GHSA-vm5v-wx87-c82w",
+    "GHSA-m77f-q8g2-c6gx",
+    "GHSA-4hcr-xrg9-3pv5",
+    "GHSA-gxp4-cchx-qcpx",
+    "GHSA-26p7-8458-rq2q",
+    "GHSA-7mrw-8675-rpcj",
+    "GHSA-mj8f-242h-54r4",
+    "GHSA-8fhp-v8p4-x7gr",
+    "GHSA-p978-pfc5-vvv2",
+    "GHSA-r4pq-3g2r-gp85",
+    "GHSA-w773-vx2j-c5gr",
+    "GHSA-46c8-45qm-6q57",
+    "GHSA-gjh7-vwc6-fh2q",
+    "GHSA-c8f4-73gx-94g7"
+  ]
+}

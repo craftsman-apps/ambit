@@ -77,6 +77,7 @@ for _ in $(seq 1 30); do [[ $(api GET "$ae&outcome=refused") == 200 && $(field '
 [[ $(api GET "$ae&outcome=failed") == 200 && $(field 'd.get("total") or 0') == 0 ]] || fail "1 guard refusals count as failed: $(head -c 500 "$W/api")"
 pass "1 two refused echo calls: the guard's reason and the person are in the record, the Audit API counts them as refused and not failed"
 
+at_case_where 2 AT-INJ-03
 # 2 · masking: one record for the call, with the call ID, the person and the count, and no personal data
 out=$(raw_call crm_get_customer '{"id":"42"}')
 [[ "$out" == *"<NATIONAL_ID>"* && "$out" != *minsu.kim@example.com* ]] || fail "2 the result was not masked: $out"
@@ -94,6 +95,7 @@ done
 [[ "$(cat "$W/api")" != *minsu.kim* ]] || fail "2 the Audit API holds personal data"
 pass "2 one masking record (call ID, person, count of at least 4, no personal data); the Audit API shows the count on the call"
 
+at_case_where 3 AT-INJ-01
 # 3 · injection reject withholds the result: the record names the reason, never the text
 kubectl -n "$NS" set env deploy/ambit-guard 'AMBIT_INJECTION_GUARD={"mode":"reject","builtins":true}' >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-guard --timeout=180s >/dev/null

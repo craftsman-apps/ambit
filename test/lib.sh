@@ -16,7 +16,7 @@ if [[ -z "${CI:-}" && "${AMBIT_ALLOW_DEFAULT_PORT:-}" != 1 ]]; then
       8080|8443) echo "FAIL the address $_u uses port 8080 or 8443, the ports of a shared local Ambit. Run on a cluster of your own: set BASE=http://console.localtest.me:<its host port> (and KEYCLOAK, MCP, AMBIT_LLM_URL if you set them)."; exit 1 ;;
     esac
   done
-  if [[ -f "${BASH_SOURCE[1]:-}" ]] && grep -v '^[[:space:]]*#' "${BASH_SOURCE[1]}" | grep -Eq '(localtest\.me|localhost|127\.0\.0\.1):(8080|8443)'; then
+  if [[ -f "${BASH_SOURCE[1]:-}" ]] && grep -v '^[[:space:]]*#' "${BASH_SOURCE[1]}" | grep -E '(localtest\.me|localhost|127\.0\.0\.1):(8080|8443)' >/dev/null; then
     echo "FAIL ${BASH_SOURCE[1]} has an address on port 8080 or 8443 in its code, the ports of a shared local Ambit, and is not converted to run on a cluster of its own yet (set AMBIT_ALLOW_DEFAULT_PORT=1 only on a machine that has no other Ambit)."
     exit 1
   fi
@@ -85,39 +85,8 @@ rendered() {
   local o; mkdir -p "$W/rendered"; o="$W/rendered/$(basename "$1")"
   sed -e "s/localtest\\.me:8080/localtest.me:$HOST_PORT/g" -e "s/localtest\\.me:8443/localtest.me:${HTTPS_PORT:-8443}/g" "$1" > "$o"; echo "$o"
 }
-# Attack-test case IDs: at_case ID [ID...] or at_case_where CHECK ID [ID...] tags the next pass or fail; the latter binds
-# the registered check name, so a helper failure uses the same location as the pass. That line then ends with "[ID ...]" and, when
-# AMBIT_ATTACK_DIR is set, one JSON-Lines record per ID is appended to $AMBIT_ATTACK_DIR/<AMBIT_ATTACK_JOB or local>.jsonl:
-#   {"id":"AT-...","where":"test/step9.sh#3","result":"pass","job":"e2e-c"}
-# Without AMBIT_ATTACK_DIR nothing is written. The case IDs do not change the exit status or the E2E-FAIL line.
-AT_IDS=(); AT_CASE_FILE=""; AT_CASE_CHECK=""
-at_case() { AT_IDS=("$@"); AT_CASE_CHECK=""; AT_CASE_FILE=$(_at_file_of "${BASH_SOURCE[1]:-$0}"); }
-at_case_where() { AT_CASE_CHECK=$1; shift; AT_IDS=("$@"); AT_CASE_FILE=$(_at_file_of "${BASH_SOURCE[1]:-$0}"); }
-_at_ids_suffix() { [[ ${#AT_IDS[@]} -gt 0 ]] && printf ' [%s]' "${AT_IDS[*]}"; }
-_at_check_of() { local c=${1%%[ :]*}; c=${c//[^A-Za-z0-9._\/-]/_}; echo "${c:-unknown}"; }
-_at_file_of() {
-  local f=$1
-  case "$f" in "$PWD"/*) f=${f#"$PWD"/} ;; ./*) f=${f#./} ;; esac
-  echo "$f"
-}
-_at_job() { # the job name is one file name component of a JSONL file
-  local j=${AMBIT_ATTACK_JOB:-local}
-  [[ "$j" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "at_case: invalid AMBIT_ATTACK_JOB '$j' (want a file name component: letters, digits, . _ -)" >&2; return 1; }
-  printf %s "$j"
-}
-_at_record() { # result message caller-file: one record per pending ID, then clear the pending IDs
-  [[ ${#AT_IDS[@]} -gt 0 ]] || return 0
-  if [[ -n "${AMBIT_ATTACK_DIR:-}" ]]; then
-    local job where id
-    job=$(_at_job) || { AT_IDS=(); AT_CASE_CHECK=""; AT_CASE_FILE=""; return 1; }
-    where="${AT_CASE_FILE:-$(_at_file_of "$3")}#${AT_CASE_CHECK:-$(_at_check_of "$2")}"
-    mkdir -p "$AMBIT_ATTACK_DIR"
-    for id in "${AT_IDS[@]}"; do
-      jq -cn --arg id "$id" --arg where "$where" --arg result "$1" --arg job "$job" '{id:$id,where:$where,result:$result,job:$job}' >> "$AMBIT_ATTACK_DIR/$job.jsonl" || { AT_IDS=(); return 1; }
-    done
-  fi
-  AT_IDS=(); AT_CASE_CHECK=""; AT_CASE_FILE=""
-}
+# Attack-test case IDs: at_case (and at_case_where) tag the next pass or fail; see test/lib-attack.sh.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-attack.sh"
 pass() {
   echo "PASS $1$(_at_ids_suffix)"
   _at_record pass "$1" "${BASH_SOURCE[1]:-$0}" || exit 1
@@ -140,7 +109,7 @@ hop() {
 follow() { local n=0; while [[ "$CODE" =~ ^30 && $n -lt 15 ]]; do hop GET "$LOC"; n=$((n+1)); done; }
 # form_action: the first <form action> on the last page, made absolute.
 form_action() {
-  local a; a=$(grep -o 'action="[^"]*"' "$W/body" | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
+  local a; a=$(grep -o 'action="[^"]*"' "$W/body" | sed -n '1p' | cut -d'"' -f2 | sed 's/&amp;/\&/g')
   [[ -z "$a" || "$a" == http* ]] && echo "$a" || echo "$BASE$a"
 }
 # sign_in CONNECTOR USER PASSWORD: Dex local form (login=) or Keycloak form (username=).
@@ -210,7 +179,7 @@ rlconfig() {
 # wait_rl NS TEXT: wait until the loaded limits contain TEXT; fail after 3 minutes (ConfigMaps reach pods in up to ~2)
 wait_rl() {
   for _ in $(seq 1 60); do [[ "$(rlconfig "$1")" == *"$2"* ]] && return 0; sleep 3; done
-  fail "ratelimit did not load '$2' (loaded: $(rlconfig "$1" | head -5 | tr '\n' ' '))"
+  fail "ratelimit did not load '$2' (loaded: $(rlconfig "$1" | sed -n '1,5p' | tr '\n' ' '))"
 }
 # ensure_llm_setup NS: Keycloak test IdP, SSO + LLM chart values, provider key Secret, test catalog.
 # Every LLM test calls this, so each can run on its own after `make install`.
@@ -379,7 +348,7 @@ print(" ".join(out) + "|" + str(new))' "$want" "$servers") || pending="check-fai
 toolhive_candidate_values() {
   local k v out=$'toolhive-operator:\n  operator:\n'
   for k in image toolhiveRunnerImage vmcpImage; do
-    v=$(tar -xzOf "$1" toolhive-operator/values.yaml 2>/dev/null | sed -n "s/^  $k: *\([^ #]*\).*/\1/p" | head -1)
+    v=$(tar -xzOf "$1" toolhive-operator/values.yaml 2>/dev/null | sed -n "s/^  $k: *\([^ #]*\).*/\1/p" | sed -n '1p')
     [[ -n "$v" ]] || { echo "toolhive_candidate_values: no operator.$k in $1" >&2; return 1; }
     out+="    $k: $v"$'\n'
   done
@@ -441,6 +410,18 @@ pod_curl() {
       curl -s -m 3 -o /dev/null -w '%{http_code}' "$@" "$url" 2>"$W/pod_curl.err") || true   # kubectl errors stay in $W/pod_curl.err
     out=${out: -3}
     [[ $out =~ ^[0-9]{3}$ ]] && { echo "$out"; return; }
+  done
+  echo ERR
+}
+# pod_curl_result LABELS URL [CURL ARGS...]: "R:<http code> <curl exit>" of a request seen from a pod; R:000 28 is a
+# timeout (no answer), while R:000 7 is connection refused and R:<1-5xx> 0 is a real HTTP answer.
+pod_curl_result() {
+  local out labels=$1 url=$2 try; shift 2
+  for try in 1 2 3; do
+    out=$(kubectl -n "$NS" run "probe-$RANDOM" --rm -i --restart=Never --quiet --image="$CURL_IMAGE" --labels="$labels" --command -- \
+      curl -s -m 3 -o /dev/null -w 'R:%{http_code} %{exitcode}' "$@" "$url" 2>"$W/pod_curl.err") || true
+    out=$(grep -o 'R:[0-9][0-9][0-9] [0-9]*' <<<"$out" | tail -1 || true)
+    [[ $out =~ ^R:[0-9]{3}\ [0-9]+$ ]] && { echo "$out"; return; }
   done
   echo ERR
 }

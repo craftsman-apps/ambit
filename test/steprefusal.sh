@@ -36,8 +36,9 @@ ask() {
 }
 # calls QUERY: the Audit API as the signed-in admin, for the calls since this script began; body in $W/api
 calls() { api GET "/api/audit?$1&from=$START&to=$NEXT&limit=200&protocol=false"; }
-# has_call QUERY PYTHON-CONDITION: an Audit call of the query matches the condition (c is the call)
-has_call() { [[ $(calls "$1") == 200 && $(field "sum(1 for c in d['calls'] if $2)") -ge 1 ]]; }
+# has_calls QUERY COUNT PYTHON-CONDITION: exactly COUNT Audit calls of the query match (c is the call); each request has one row
+has_calls() { [[ $(calls "$1") == 200 && $(field "sum(1 for c in d['calls'] if $3)") == "$2" ]]; }
+has_call() { has_calls "$1" 1 "$2"; }
 as_admin() { sign_in local admin@ambit.local "$PW" || fail "admin sign-in"; }
 
 ensure_llm_setup "$NS"
@@ -54,6 +55,7 @@ as_admin
 [[ $(api POST /api/test/keys/reset-limits '{}') == 204 ]] || fail "0 reset-limits hook: $(cat "$W/api")"
 A=$(token user01); M=$(token user09)   # user01: group eng; user09: group ml-research
 
+at_case_where 1 AT-AUDIT-02
 # 1 · no key and no token: no-credentials
 [[ $(ask mock/echo) == 403 ]] || fail "1 a request with no credentials: $(head -c 300 "$W/llm")"
 as_admin
@@ -61,6 +63,7 @@ wait_for 120 'has_call "refusal=no-credentials" "True"' || fail "1 no record wit
 [[ $(field 'sum(1 for c in d["calls"] if c["refusal"]=="no-credentials" and c["status"]=="403")') -ge 1 ]] || fail "1 the record: $(head -c 600 "$W/api")"
 pass "1 a request with no key and no token: 403, recorded as no-credentials"
 
+at_case_where 2 AT-AUDIT-02
 # 2 · a key that is not valid: invalid-key, and the record keeps the first 10 characters of the key, never more
 RND=$(openssl rand -hex 22); FAKE="ambit_${RND:0:43}"; PFX=${FAKE:0:10}   # 49 characters, as a real key
 [[ $(ask mock/echo -H "x-api-key: $FAKE") =~ ^40[13]$ ]] || fail "2 a made-up key: $(head -c 300 "$W/llm")"
@@ -90,7 +93,7 @@ wait_for 90 '[[ $(ask mock/echo -H "Authorization: Bearer $K1") == 200 ]]' || fa
 as_admin
 wait_for 120 'has_call "refusal=no-rule&email=user01@example.com" "c[\"identity\"]==\"jwt\"" && has_call "refusal=no-rule&key=$K1ID" "c[\"identity\"]==\"key\""' ||
   fail "3 no-rule records (jwt, key): $(head -c 800 "$W/api")"
-wait_for 120 'has_call "refusal=no-rule&email=user01@example.com&outcome=refused" "True"' || fail "3 the no-rule call is not counted as refused: $(head -c 800 "$W/api")"
+wait_for 120 'has_calls "refusal=no-rule&email=user01@example.com&outcome=refused" 2 "True"' || fail "3 the two no-rule calls (token, key) are not each counted once as refused: $(head -c 800 "$W/api")"
 pass "3 user01 asks a model no rule gives her: 403, no-rule for her token and for her key (a valid key is never logged as no-credentials)"
 
 # 4 · an unpriced model under a dollar limit: unpriced-model (user09's group has a dollar Budget; user01's has none)
@@ -107,7 +110,7 @@ as_admin
 wait_for 120 'has_call "refusal=unpriced-model&email=user09@example.com" "c[\"model\"]==\"mock/unpriced\""' || fail "4 no unpriced-model record: $(head -c 800 "$W/api")"
 pass "4 an unpriced model under a dollar limit: 403, recorded as unpriced-model; the group with no dollar limit is served"
 
-# 5 · a Budget 429 says which limit: a request limit of the person (eng: 2 a day), then a dollar limit of the group
+# 5 · a Budget 429 says which limit: a request limit of the person (eng: 2 a day)
 kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: $G/v1alpha1
 kind: Budget
@@ -136,10 +139,9 @@ init() { command curl -s -o "$W/init" -w '%{http_code}' -H "Authorization: Beare
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"steprefusal","version":"1"}}}' "$MCP"; }
 wait_for 90 '[[ $(init "$AK") == 200 ]]' || fail "6 the agent's key is not accepted: $(cat "$W/init")"
 [[ $(ag POST "/api/agents/$AGENT/stop" '{}') == 202 ]] || fail "6 stop: $(cat "$W/api")"
-wait_for 120 '[[ $(init "$AK") =~ ^40[13]$ ]]' || fail "6 a stopped agent's key still works"
-# the stop deletes the key within a minute; from then on the call is an invalid key
 wait_for 180 '[[ $(ag GET "/api/agents/$AGENT") == 200 && $(field "d[\"state\"]") == stopped ]]' || fail "6 the agent is not stopped: $(cat "$W/api")"
-init "$AK" >/dev/null
+# The stop deleted the key; one call with it is an invalid key (one record below).
+[[ $(init "$AK") =~ ^40[13]$ ]] || fail "6 a stopped agent's key still works"
 as_admin
 wait_for 120 'has_call "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$APFX\" and c.get(\"keyAgent\")==\"$AGENT\" and not c.get(\"agent\")"' ||
   fail "6 no record of the deleted key names the agent $AGENT (prefix $APFX): $(head -c 1000 "$W/api")"

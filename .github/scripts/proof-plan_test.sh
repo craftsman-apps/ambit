@@ -41,7 +41,9 @@ echo 3 > f3; c3=$(commit c3); git tag v1.0.0 "$c3"
 git checkout -q -b rel08 "$c1"; echo r > rel.txt; b1=$(commit b1); git tag v0.8.4 "$b1"
 git checkout -q main; echo 4 > f4; echo '{"cases":[]}' > cases.tmp; mkdir -p test/attack
 mv cases.tmp test/attack/cases.json; printf '#!/bin/sh\n' > hack/attack-go.sh; chmod +x hack/attack-go.sh; printf 'pass\n' > hack/attack-report.py
-printf 'export AMBIT_ATTACK_DIR=tmp\n' >> test/lib.sh
+# The real AP7 layout: the recorder lives in test/lib-attack.sh, and test/lib.sh sources it.
+printf 'W=tmp\nsource "$(dirname "$0")/lib-attack.sh"\n' > test/lib.sh
+printf 'export AMBIT_ATTACK_DIR=tmp\n' > test/lib-attack.sh
 c4=$(commit c4)
 cat >> .github/workflows/ci.yml <<'YAML'
       - uses: actions/upload-artifact@0000000000000000000000000000000000000000
@@ -50,6 +52,13 @@ cat >> .github/workflows/ci.yml <<'YAML'
           path: ${{ env.AMBIT_ATTACK_DIR }}
 YAML
 c5=$(commit c5)
+# Report tools present but the recorder not sourced by test/lib.sh: the plan must fail, not skip the suite.
+printf 'W=tmp\n' > test/lib.sh
+c_bad=$(commit inconsistent-recorder)
+c_bad_main=$c_bad
+git update-ref refs/remotes/origin/main "$c5"
+git checkout -q main
+git reset -q --hard "$c5"
 git checkout -q -b other "$c0"; echo o > other.txt; co=$(commit other)
 git update-ref refs/remotes/origin/main "$c5"
 git update-ref refs/remotes/origin/release-0.8 "$b1"
@@ -115,8 +124,37 @@ run 1 "attack without upload" "$c4" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c4
 has "no step that uploads their records" || bad "attack without upload: reason"
 if run 0 "attack with upload" "$c5" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c5"; then
   [[ "$(val attack)" == true ]] || bad "attack with upload: $(val attack)"
-  ok "attack tests run only when the candidate has their files and ci.yml at the workflow revision uploads their records"
+  ok "attack tests run only when the candidate has their files, test/lib-attack.sh sourced by test/lib.sh, and ci.yml at the workflow revision uploads their records"
 fi
+# inconsistent recorder layout: report tools in the candidate but test/lib.sh does not source test/lib-attack.sh
+git update-ref refs/remotes/origin/main "$c_bad"
+run 1 "inconsistent recorder" "$c_bad" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c_bad" || true
+has "does not source it" || bad "inconsistent recorder: reason: $(cat "$tmp/stdout")"
+ok "attack report tools without the sourced recorder fail the plan instead of skipping the attack suite"
+# partial attack-file states fail the plan instead of silently skipping the suite
+git reset -q --hard "$c5"
+chmod -x hack/attack-go.sh
+c_noexec=$(commit "attack-go not executable")
+git update-ref refs/remotes/origin/main "$c_noexec"
+run 1 "attack-go not executable" "$c_noexec" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c5" || true
+has "hack/attack-go.sh is not executable" || bad "attack-go not executable: reason: $(cat "$tmp/stdout")"
+ok "a non-executable hack/attack-go.sh fails the plan instead of skipping the attack suite"
+git reset -q --hard "$c5"
+rm hack/attack-go.sh && mkdir hack/attack-go.sh && echo x > hack/attack-go.sh/x
+c_dir=$(commit "attack-go is a directory")
+git update-ref refs/remotes/origin/main "$c_dir"
+run 1 "attack-go directory" "$c_dir" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c5" || true
+has "hack/attack-go.sh is not a regular file" || bad "attack-go directory: reason: $(cat "$tmp/stdout")"
+ok "a directory named hack/attack-go.sh fails the plan instead of skipping the attack suite"
+git reset -q --hard "$c5"
+rm hack/attack-report.py
+c_missing=$(commit "attack report missing")
+git update-ref refs/remotes/origin/main "$c_missing"
+run 1 "one attack file missing" "$c_missing" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c5" || true
+has "partial attack test files" && has "hack/attack-report.py is missing" || bad "one attack file missing: reason: $(cat "$tmp/stdout")"
+ok "a partial attack-file set fails the plan instead of skipping the attack suite"
+git reset -q --hard "$c5"
+git update-ref refs/remotes/origin/main "$c5"
 # bad inputs
 run 1 "short ref" "abc" GITHUB_REF=refs/heads/main || true
 has "full 40-character commit ID" || bad "short ref: reason"

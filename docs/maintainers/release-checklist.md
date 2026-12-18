@@ -53,7 +53,9 @@ deploys nothing.
    cluster installs the previous release again, runs `ambit upgrade` to the commit (the upgrade a customer makes), and runs
    `test/contracts.sh`, the Pod Security check, `test/bench.sh` with the same settings, the breaking-point and restart suites, and
    (on a third cluster) the rollback to the previous release. In parallel it calls `ci.yml` on the commit for the attack tests
-   (skipped, with a notice, while their files are not in the commit). The run fails when any suite fails. Read the
+   (skipped, with a notice, while their files are not in the commit); its `attack-join` job writes and uploads the attack
+   report even after failed or incomplete jobs and fails on any failed check or on any `not_run` check without the owner's
+   written reason in the `attack_not_run_approved` input (empty by default: no approval). The run fails when any suite fails. Read the
    job summary and download the artifact `ambit-proven-<commit>`: `summary.json` (pass or fail per suite; the medians of both
    versions; the label "measured on a GitHub-hosted runner"), `runner.json` (runner label, image, CPU, memory, kind and
    Kubernetes versions, start and end time), `bench/previous` and `bench/candidate` (`runs.tsv` and `summary.md`) and `suites/`

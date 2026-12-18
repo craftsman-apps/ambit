@@ -137,6 +137,12 @@ func TestChangedSinceInRealHistory(t *testing.T) {
 		t.Fatalf("a verifiedOn-only edit must be excused: %v %v", files, err)
 	}
 
+	write("internal/console/x_test.go", "package console\n")
+	commit("console test change")
+	if files, err := changedSinceIn(dir, tested); err != nil || len(files) != 0 {
+		t.Fatalf("a console test file change must be excused: %v %v", files, err)
+	}
+
 	write("internal/console/x.go", "package console\n")
 	commit("console change")
 	if files, err := changedSinceIn(dir, tested); err != nil || len(files) != 1 || files[0] != "internal/console/x.go" {

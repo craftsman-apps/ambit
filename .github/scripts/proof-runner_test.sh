@@ -95,6 +95,7 @@ python3 -I - "$tmp/attack" <<'PY'
 import copy, json, os, sys
 base = {
     "schema": "ambit.attack-results/v1",
+    "ambit": {"commit": "aaaaaaaa"},
     "cases": [{"id": "AT-A", "result": "pass"}],
     "items": [{"id": "ASI01", "status": "tested"}, {"id": "ASI06", "status": "out_of_scope"}],
     "summary": {"owasp-agentic": {"tested": 1, "out_of_scope": 1, "failed": 0, "not_run": 0, "total": 2}},
@@ -103,6 +104,8 @@ def save(name, change):
     d = copy.deepcopy(base); change(d); json.dump(d, open(os.path.join(sys.argv[1], name + ".json"), "w"))
 save("ok", lambda d: None)
 save("schema", lambda d: d.__setitem__("schema", "other"))
+save("wrong-commit", lambda d: d["ambit"].update(commit="bbbbbbbb"))
+save("no-ambit", lambda d: d.pop("ambit"))
 save("no-cases", lambda d: d.__setitem__("cases", []))
 save("case-fail", lambda d: d["cases"].append({"id": "AT-B", "result": "fail"}))
 save("case-not-run", lambda d: d["cases"].append({"id": "AT-B", "result": "not_run"}))
@@ -114,6 +117,15 @@ save("items-empty", lambda d: d.__setitem__("items", []))
 save("item-failed", lambda d: d["items"].append({"id": "MCP01", "status": "failed"}))
 save("item-not-run", lambda d: d["items"].append({"id": "LLM01", "status": "not_run"}))
 save("item-malformed", lambda d: d["items"].append({"status": "tested"}))
+def approved(d):
+    d["cases"][0] = {"id": "AT-A", "result": "not_run", "ownerApprovedNotRun": "owner accepted: runner unavailable"}
+    d["items"][0] = {"id": "ASI01", "status": "not_run", "ownerApprovedNotRun": "owner accepted: runner unavailable"}
+    d["summary"]["owasp-agentic"].update(tested=0, not_run=1)
+save("approved-not-run", approved)
+def only_case_approved(d):
+    approved(d)
+    d["items"][0].pop("ownerApprovedNotRun")
+save("item-not-approved", only_case_approved)
 PY
 cp "$tmp/attack/ok.json" "$d/attack-results.json"
 python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success > /dev/null || { echo "FAIL: valid attack results must pass the summary"; exit 1; }
@@ -123,11 +135,55 @@ s = json.load(open(sys.argv[1]))
 assert s["pass"] is True and s["suites"]["attack"] == {"status": "pass", "reason": ""}, s["suites"]["attack"]
 PY
 echo "ok   valid attack results (schema, cases, items and clean counts) pass the summary"
-for bad in schema no-cases case-fail case-not-run summary-failed summary-not-run summary-key summary-sum items-empty item-failed item-not-run item-malformed; do
+# The attack-tests job result also counts: a failed call of ci.yml fails the summary even with a clean report.
+cp "$tmp/attack/ok.json" "$d/attack-results.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=failure >/dev/null 2>"$tmp/err"; then echo "FAIL: a failed attack-tests call must fail the summary"; exit 1; fi
+grep -q "proof-summary: attack failed: the step ended with: failure" "$tmp/err" || { echo "FAIL: failed attack-tests reason"; cat "$tmp/err"; exit 1; }
+python3 -I - "$d/summary.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["pass"] is False and s["failed"] == ["attack"] and s["suites"]["attack"] == {"status": "fail", "reason": "the step ended with: failure"}, s["suites"]["attack"]
+PY
+python3 -I - <<'PY'
+text = open(".github/workflows/release-proof.yml", encoding="utf-8").read()
+job = text.split("  collect:\n", 1)[1].split("\n  attack", 1)[0]
+step = job.split("id: summary\n", 1)[1].split("\n      - name:", 1)[0]
+assert "ATTACK_CALL: ${{ needs.attack-tests.result }}" in step, step
+assert 'if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi' in step, step
+assert "attack=(--outcome attack=success)" not in step, step
+PY
+echo "ok   collect passes the real attack-tests result to proof-summary, so summary.json fails when the call fails"
+for bad in schema no-cases case-fail case-not-run summary-failed summary-not-run summary-key summary-sum items-empty item-failed item-not-run item-malformed wrong-commit no-ambit; do
   cp "$tmp/attack/$bad.json" "$d/attack-results.json"
   if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: attack results $bad must fail the summary"; exit 1; fi
   grep -q "attack failed:" "$tmp/err" || { echo "FAIL: $bad: reason not shown"; cat "$tmp/err"; exit 1; }
 done
-echo "ok   attack results that are malformed, failed, not run or have inconsistent counts fail the summary"
+cp "$tmp/attack/wrong-commit.json" "$d/attack-results.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: attack results for another commit must fail"; exit 1; fi
+grep -qF "attack failed: attack-results.json is for commit 'bbbbbbbb', not 'aaaaaaaa'" "$tmp/err" || { echo "FAIL: wrong commit reason"; cat "$tmp/err"; exit 1; }
+echo "ok   attack results that are malformed, failed, not run, for another commit or have inconsistent counts fail the summary"
+# The attack-tests call can end cancelled or skipped while the plan says the attack suite exists; both fail by name.
+cp "$tmp/attack/ok.json" "$d/attack-results.json"
+for outcome in cancelled skipped; do
+  if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack="$outcome" >/dev/null 2>"$tmp/err"; then echo "FAIL: an attack-tests call $outcome must fail"; exit 1; fi
+  grep -qF "proof-summary: attack failed: the step ended with: $outcome" "$tmp/err" || { echo "FAIL: $outcome reason"; cat "$tmp/err"; exit 1; }
+done
+# A missing attack-results.json with the attack suite on is a failure, not a skipped or passing suite.
+rm "$d/attack-results.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: missing attack-results.json must fail"; exit 1; fi
+grep -qF "proof-summary: attack failed: no result file" "$tmp/err" || { echo "FAIL: missing attack report reason"; cat "$tmp/err"; exit 1; }
+cp "$tmp/attack/ok.json" "$d/attack-results.json"
+echo "ok   a cancelled or skipped attack-tests call and a missing attack-results.json fail the attack suite by name"
+cp "$tmp/attack/item-not-approved.json" "$d/attack-results.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: a not_run item without its own approval must fail"; exit 1; fi
+grep -q "not run without an owner-approved not_run reason" "$tmp/err" || { echo "FAIL: unapproved item reason"; cat "$tmp/err"; exit 1; }
+cp "$tmp/attack/approved-not-run.json" "$d/attack-results.json"
+python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null || { echo "FAIL: owner-approved not_run must pass the gate"; exit 1; }
+python3 -I - "$d/summary.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["pass"] is True and s["suites"]["attack"]["status"] == "pass" and "owner's approval" in s["suites"]["attack"]["reason"], s["suites"]["attack"]
+PY
+echo "ok   a not_run case and item are accepted only with the owner-approved written reason, and failures are still refused"
 
 echo "PASS proof-runner_test"

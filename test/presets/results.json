@@ -1,6 +1,6 @@
 {
-  "date": "2026-12-17T15:51:05.020603Z",
-  "commit": "ab8cf4493fa6620204faf1c97d3fc1b54f07f450",
+  "date": "2026-12-18T08:01:18.231582Z",
+  "commit": "fb5bcd6a6ac1d3f0ce78e83985afaec08a3e7a5f",
   "catalogHash": "0663c40dce06a3b9f6b30e428c61d3415826754b7d595305f9a0594ab71e1f72",
   "presets": [
     {
@@ -52,6 +52,7 @@
         "sub_issue_write",
         "ui_get",
         "update_issue_comment",
+        "update_issue_status",
         "update_pull_request",
         "update_pull_request_branch"
       ]

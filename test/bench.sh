@@ -208,8 +208,10 @@ unready_pods() {
   kubectl get pods -A --field-selector='status.phase!=Succeeded,status.phase!=Failed' -o json |
     jq -r '.items[] | select(.metadata.deletionTimestamp == null) | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | .metadata.namespace + "/" + .metadata.name'
 }
+# all_ready: succeeds only when kubectl and jq worked and no pod is listed (an empty answer from a failed call is not "ready")
+all_ready() { local out; out=$(unready_pods) || return 1; [[ -z "$out" ]]; }
 if (( SETTLE > 0 )); then
-  wait_for 300 '[[ -z "$(unready_pods)" ]]' || fail "0 not every pod is Ready: $(unready_pods | tr '\n' ' ')"
+  wait_for 300 all_ready || fail "0 not every pod is Ready: $(unready_pods | tr '\n' ' ')"
   echo "every pod is Ready; waiting $SETTLE s before the first run"
   sleep "$SETTLE"
 fi

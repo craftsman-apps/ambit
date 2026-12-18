@@ -99,8 +99,11 @@ function Detail({check, report}: {check: Check; report: Report}): ReactNode {
       );
     case 'added':
       return (
-        <Table head={['Case', 'Requests per second', 'Added, median (ms)', 'Added, 95th percentile (ms)', 'Added, 99th percentile (ms)']}
-          rows={(d.added ?? []).map((r: any) => [r.case, r.rate, ms(r.p50_ms), ms(r.p95_ms), ms(r.p99_ms)])} />
+        <>
+          <Table head={['Case', 'Requests per second', 'Added, median (ms)', 'Added, 95th percentile (ms)', 'Added, 99th percentile (ms)']}
+            rows={(d.added ?? []).map((r: any) => [r.case, r.rate, ms(r.p50_ms), ms(r.p95_ms), ms(r.p99_ms)])} />
+          {(d.added ?? []).some((r: any) => r.p99Reason) ? <p className="ev">99th percentile not shown: {(d.added ?? []).filter((r: any) => r.p99Reason).map((r: any) => `${r.case} at ${r.rate} requests per second (${r.p99Reason})`).join('; ')}.</p> : null}
+        </>
       );
     case 'stress':
       return (

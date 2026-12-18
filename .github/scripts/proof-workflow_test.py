@@ -127,8 +127,9 @@ def main():
     check("run-name: release-proof${{ inputs.measure_only && ' measure-only' || '' }} ${{ inputs.ref }}" in text,
           "a measure-only run is named `release-proof measure-only <ref>`, which release.yml (proof-find.sh) does not accept as the release run")
     check('MEASURE_ONLY: "${{ inputs.measure_only }}"' in text, "the plan job passes measure_only to proof-plan.sh, which turns the attack tests off")
-    check(text.count("if: needs.plan.outputs.attack == 'true'") >= 1 and "needs.plan.outputs.attack == 'true' }}" in text,
-          "the attack jobs still run only when the plan says so")
+    check("if: ${{ needs.plan.outputs.attack == 'true' && !inputs.measure_only }}" in text
+          and "if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' && !inputs.measure_only }}" in text,
+          "the attack jobs run only when the plan says so and the run is not measure-only")
     collect = "\n".join(block(text, "  collect:", None))
     check("SETTLE=$BENCH_SETTLE" in collect, "summary.json records the SETTLE of the benches")
 

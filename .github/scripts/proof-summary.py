@@ -78,8 +78,8 @@ def bench_medians(path):
             "errors": sum(r[4] for r in rows),
         }
         if all(r[5] for r in rows):
-            out[f"{case}@{rate}"]["lag_p50_ms"] = round(statistics.median(r[5][0] for r in rows), 2)
-            out[f"{case}@{rate}"]["lag_p99_ms"] = round(statistics.median(r[5][1] for r in rows), 2)
+            out[f"{case}@{rate}"]["lag_p50_ms"] = round(statistics.median(r[5][0] for r in rows), 3)
+            out[f"{case}@{rate}"]["lag_p99_ms"] = round(statistics.median(r[5][1] for r in rows), 3)
         if all(r[6] for r in rows):
             out[f"{case}@{rate}"]["node_cpu_mean_pct"] = round(statistics.median(r[6][0] for r in rows))
             out[f"{case}@{rate}"]["node_cpu_max_pct"] = round(max(r[6][1] for r in rows))

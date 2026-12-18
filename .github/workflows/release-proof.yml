@@ -378,7 +378,8 @@ jobs:
   # The permissions are the most that any job of ci.yml asks for.
   attack-tests:
     needs: plan
-    if: needs.plan.outputs.attack == 'true'
+    # not in a measure-only run, whatever the plan of the candidate commit says (an older commit has no MEASURE_ONLY in its plan script)
+    if: ${{ needs.plan.outputs.attack == 'true' && !inputs.measure_only }}
     permissions: { contents: read, actions: read }
     uses: ./.github/workflows/ci.yml
     with:
@@ -389,7 +390,7 @@ jobs:
     needs: [plan, measure, attack-tests]
     # Run after failed or incomplete attack jobs too: the report must explain the run, and the gate in the join
     # distinguishes failed checks from missing checks without an owner-approved not_run reason.
-    if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' && !inputs.measure_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions: { contents: read }

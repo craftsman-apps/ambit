@@ -115,6 +115,8 @@ want "web/: the front end build and tests" "front-end" web/src/App.tsx
 cmdhas "web/: npm ci is skipped when node_modules exists" front-end "[ -d node_modules ] ||" web/src/App.tsx
 cmdhas "a changed lock file: npm ci always" front-end "cd web && npm ci" web/package-lock.json
 want "scripts/: node tests of the packaging scripts" "node-scripts" scripts/npm/index.js
+cmdhas "scripts/: the test files are named (Node 25 takes no folder)" node-scripts "scripts/npm/*.test.mjs scripts/homebrew/*.test.mjs" scripts/npm/index.js
+cmdhas "web/: the test files are named, not the folder (Node 25)" front-end "node --test scripts/*.test.mjs" web/src/App.tsx
 
 # ---- the e2e parts ----
 e2e "a step script: its part" "e" "" test/step5.sh
@@ -196,6 +198,15 @@ got=$(PRECHECK_ROOT=$G "$REPO/hack/precheck.sh" --plan --base main --files /dev/
 [ -z "$got" ] && ok "git: --files replaces the discovery" || bad "--files /dev/null: '$got'"
 rc=0; PRECHECK_ROOT=$G "$REPO/hack/precheck.sh" --plan --base nobranch >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && ok "git: a base that does not exist is an error, not an empty plan" || bad "missing base exit code $rc"
+# The front end build rewrites the tracked web/tsconfig.tsbuildinfo: precheck puts it back, unless the file had changes of its own.
+mkdir -p web && echo committed >web/tsconfig.tsbuildinfo && git add -A && git commit -qm tsbuildinfo
+printf '#!/usr/bin/env bash\necho rewritten >>web/tsconfig.tsbuildinfo\n' >"$W/tsrunner"; chmod +x "$W/tsrunner"
+printf 'internal/a/a.go\n' | PRECHECK_ROOT=$G PRECHECK_RUNNER="$W/tsrunner" "$REPO/hack/precheck.sh" --files - >/dev/null 2>&1
+[ "$(cat web/tsconfig.tsbuildinfo)" = committed ] && ok "tsbuildinfo: rewritten by a check, put back at the end" || bad "tsbuildinfo after the run: $(cat web/tsconfig.tsbuildinfo)"
+echo "my own edit" >>web/tsconfig.tsbuildinfo
+printf 'internal/a/a.go\n' | PRECHECK_ROOT=$G PRECHECK_RUNNER="$W/tsrunner" "$REPO/hack/precheck.sh" --files - >/dev/null 2>&1
+grep -q "my own edit" web/tsconfig.tsbuildinfo && ok "tsbuildinfo: a file with changes of its own is left alone" || bad "tsbuildinfo: the edit of the user was lost"
+git checkout -q -- web/tsconfig.tsbuildinfo
 mkdir -p "$W/nogit"
 rc=0; PRECHECK_ROOT=$W/nogit "$REPO/hack/precheck.sh" --plan >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && ok "outside a git repository: an error, not an empty plan" || bad "no git exit code $rc"

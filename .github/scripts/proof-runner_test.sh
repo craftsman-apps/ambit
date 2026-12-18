@@ -132,6 +132,24 @@ s = json.load(open(sys.argv[1]))
 assert s["pass"] is True and s["suites"]["attack"] == {"status": "pass", "reason": ""}, s["suites"]["attack"]
 PY
 echo "ok   valid attack results (schema, cases, items and clean counts) pass the summary"
+# The attack-tests job result also counts: a failed call of ci.yml fails the summary even with a clean report.
+cp "$tmp/attack/ok.json" "$d/attack-results.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=failure >/dev/null 2>"$tmp/err"; then echo "FAIL: a failed attack-tests call must fail the summary"; exit 1; fi
+grep -q "proof-summary: attack failed: the step ended with: failure" "$tmp/err" || { echo "FAIL: failed attack-tests reason"; cat "$tmp/err"; exit 1; }
+python3 -I - "$d/summary.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["pass"] is False and s["failed"] == ["attack"] and s["suites"]["attack"] == {"status": "fail", "reason": "the step ended with: failure"}, s["suites"]["attack"]
+PY
+python3 -I - <<'PY'
+text = open(".github/workflows/release-proof.yml", encoding="utf-8").read()
+job = text.split("  collect:\n", 1)[1].split("\n  attack", 1)[0]
+step = job.split("id: summary\n", 1)[1].split("\n      - name:", 1)[0]
+assert "ATTACK_CALL: ${{ needs.attack-tests.result }}" in step, step
+assert 'if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi' in step, step
+assert "attack=(--outcome attack=success)" not in step, step
+PY
+echo "ok   collect passes the real attack-tests result unless it succeeded, so summary.json fails when the call fails"
 for bad in schema no-cases case-fail case-not-run summary-failed summary-not-run summary-key summary-sum items-empty item-failed item-not-run item-malformed; do
   cp "$tmp/attack/$bad.json" "$d/attack-results.json"
   if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: attack results $bad must fail the summary"; exit 1; fi

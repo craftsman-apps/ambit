@@ -439,11 +439,14 @@ jobs:
           M_BENCH_PREVIOUS: ${{ needs.measure.outputs.bench-previous }}
           M_BENCH_CANDIDATE: ${{ needs.measure.outputs.bench-candidate }}
           ATTACK_PLAN: ${{ needs.plan.outputs.attack }}
+          ATTACK_CALL: ${{ needs.attack-tests.result }}
         run: |
           # The report is the attack gate: proof-summary reads attack-results.json and fails on any failed case or item,
           # or on not_run cases/items without an owner-approved not_run reason. A missing report fails the same way.
+          # The job result of the call of ci.yml also counts: summary.json cannot say attack passed when attack-tests
+          # failed (for example a step after the last recorded case), so its real result is passed, not success.
           attack=(--skipped "attack=packages AP6 and AP7 are not in this commit")
-          if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome attack=success); fi
+          if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi
           rc=0
           python3 -I .github/scripts/proof-summary.py --dir ambit-proven --commit "$SHA" --previous "${PREVIOUS_TAG#v}" --candidate "${SHA:0:12}" \
             --bench-settings "RATES=$BENCH_RATES RUNS=$BENCH_RUNS DURATION=$BENCH_DURATION WARMUP=$BENCH_WARMUP" --rates "$BENCH_RATES" --runs "$BENCH_RUNS" \

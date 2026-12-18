@@ -1,5 +1,5 @@
 {{- /*
-Which service accounts Ambit's workloads may run as, and which Secrets the ToolHive workloads and objects may use. Eight admission policies (one only with the LLM router, one only with mcp.enabled). "A service account of Ambit's namespaces" is a
+Which service accounts Ambit's workloads may run as, and which Secrets the ToolHive workloads and objects may use. Nine admission policies (one only with the LLM router, one only with mcp.enabled). "A service account of Ambit's namespaces" is a
 service account that lives in the release namespace, the grants namespace, a namespace of agentgateway.rbac.gatewayNamespaces or one of
 the ToolHive operator's allowedNamespaces:
 Ambit's own components and any other account there. People, the installer, Argo CD or Flux (other namespaces) and the
@@ -31,6 +31,9 @@ kube-system controllers are never refused by these policies. Reads are never ref
 {{- $thFull := $thValues.fullnameOverride | default (ternary .Release.Name (printf "%s-%s" .Release.Name $thChart) (contains $thChart .Release.Name)) | trunc 63 | trimSuffix "-" }}
 {{- $thSA := (($thValues.operator | default dict).serviceAccount | default dict) }}
 {{- $thAccount := ternary ($thSA.name | default $thFull) ($thSA.name | default "default") (not (not $thSA.create)) }}
+{{- /* An account that the subchart makes and binds, or that runs a controller, may not be "default": the pods of the release that set no account (ClickHouse, the OTel collector) run as "default" and would hold its rights. */ -}}
+{{- if and .Values.mcp.enabled (eq $thAccount "default") }}{{ fail "toolhive-operator.operator.serviceAccount: the ToolHive operator would run as the account default, which other pods of the release share. Set toolhive-operator.operator.serviceAccount.create=true (and leave toolhive-operator.fullnameOverride unset or not default), or set toolhive-operator.operator.serviceAccount.name to an account that only the operator uses" }}{{ end }}
+{{- if and (ne (include "ambit.agentgateway.saOn" .) "") (eq $agwAccount "default") }}{{ fail "agentgateway.serviceAccount: the agentgateway controller would run as the account default, and the subchart would bind its roles to it, but other pods of the release share that account. Set agentgateway.serviceAccount.name to an account that only the controller uses (and leave agentgateway.fullnameOverride unset or not default)" }}{{ end }}
 {{- $gatewayAccounts := list "ambit" }}
 {{- if (.Values.frontDoor | default dict).enabled }}{{ $gatewayAccounts = append $gatewayAccounts "ambit-public" }}{{ end }}
 {{- $components := uniq (without (concat (list "ambit-console" "ambit-controller" "ambit-dex" "ambit-router" "ambit-guard" "ambit-hydra" "ambit-auth" "ambit-capture") (list $agwFull $agwAccount $thFull $thAccount) $gatewayAccounts) "default") }}
@@ -255,6 +258,11 @@ internal/identity compares them) and the names that the values give. "@" in $isO
 {{- $ownNames := concat (list "ambit-console-keys" "ambit-initial-admin" "ambit-clickhouse" "ambit-router-credentials" "ambit-dex-config" "kgateway-xds-cert" "ambit-session-key" "ambit-public-session-key") (without (splitList "," (include "ambit.ownSecrets" .)) "") }}
 {{- $ownPrefixes := list "ambit-capture-" "ambit-conn-" "ambit-llm-" "ambit-key-" "ambit-sso-" "sh.helm.release.v1." }}
 {{- $isOwn := "(@ in variables.ownNames || variables.ownPrefixes.exists(p, @.startsWith(p)))" }}
+{{- /* The volume types that hand a Secret to a node plugin, and the field that holds the Secret's name: policy 7 checks that name like any other. */}}
+{{- $pluginSecrets := list }}
+{{- range $t := list (list "csi" "nodePublishSecretRef.?name") (list "flexVolume" "secretRef.?name") (list "cephfs" "secretRef.?name") (list "rbd" "secretRef.?name") (list "iscsi" "secretRef.?name") (list "azureFile" "secretName") (list "cinder" "secretRef.?name") (list "scaleIO" "secretRef.?name") (list "storageos" "secretRef.?name") }}
+{{- $pluginSecrets = append $pluginSecrets (printf "(!has(v.%s) || !%s)" (index $t 0) ($isOwn | replace "@" (printf "v.%s.?%s.orValue(\"\")" (index $t 0) (index $t 1)))) }}
+{{- end }}
 # 5. The account of an MCP server proxy (ToolHive: <server>-proxy-runner) changes the StatefulSet of its own MCP server and the
 # two Services in front of it, and attaches to the pods of that StatefulSet, and does nothing else. Since ToolHive 0.79 the operator
 # makes the StatefulSet first, with 0 replicas and the pod template that the proxy will apply (that template can name Secrets and
@@ -270,7 +278,8 @@ internal/identity compares them) and the names that the values give. "@" in $isO
 # for a proxy account, also when its name ends in -proxy-runner. The proxy of a server whose name ends in -proxy or -headless may
 # not make Services: their names would collide with those of another server. The Secrets that the StatefulSet uses are limited by
 # policy 6, and no StatefulSet of a proxy account takes a value from a Secret that Ambit uses itself (a list that this policy holds, for
-# the case that its MCPServer does not exist yet). The new pod template has to carry toolhive=true, so that the network policies ambit-mcp-servers* cover every pod of a server.
+# the case that its MCPServer does not exist yet), and it may have only volumes of the types emptyDir, configMap, downwardAPI, projected and secret.
+# The new pod template has to carry toolhive=true, so that the network policies ambit-mcp-servers* cover every pod of a server.
 # The pod labels of the old StatefulSet are checked as well as those of the new one, so that a proxy cannot change or
 # delete a workload that has other labels.
 apiVersion: admissionregistration.k8s.io/v1
@@ -374,13 +383,13 @@ spec:
         variables.podSpec.?volumes.orValue([]).all(v, (!has(v.secret) || !{{ $isOwn | replace "@" `v.secret.?secretName.orValue("")` }}) &&
         (!has(v.projected) || v.projected.?sources.orValue([]).all(s, !has(s.secret) || !{{ $isOwn | replace "@" `s.secret.?name.orValue("")` }}))))
       message: "the StatefulSet of an MCP server may not use a Secret that Ambit uses itself"
-    # Volume types that hand a Secret to a node plugin or a storage driver (the Secret is named in a field of the volume). Ambit-made MCP servers use none of
-    # them, and policy 6 refuses them when the MCPServer exists; this one does not wait for the MCPServer.
+    # An allow list of volume types, so that a type that Kubernetes adds later is refused without a change of the chart. The types that hand a
+    # Secret to a node plugin or a storage driver (csi, flexVolume, cephfs, rbd, iscsi, azureFile, cinder, scaleIO, storageos) are not in it.
+    # Ambit-made MCP servers use no volume; policy 6 limits the servers whose MCPServer exists to emptyDir, configMap, downwardAPI and projected.
     - expression: >-
         !variables.proxy || request.kind.kind != "StatefulSet" || request.operation == "DELETE" ||
-        !variables.podSpec.?volumes.orValue([]).exists(v, has(v.csi) || has(v.flexVolume) || has(v.cephfs) || has(v.rbd) || has(v.iscsi) ||
-        has(v.azureFile) || has(v.cinder) || has(v.scaleIO) || has(v.storageos))
-      message: "the StatefulSet of an MCP server may not have a volume of a type that hands a Secret to a node plugin (csi, flexVolume, cephfs, rbd, iscsi, azureFile, cinder, scaleIO, storageos)"
+        variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) || has(v.projected) || has(v.secret))
+      message: "the StatefulSet of an MCP server may have only emptyDir, configMap, downwardAPI, projected and secret volumes"
     - expression: >-
         !variables.proxy || request.kind.kind != "Service" || request.operation == "DELETE" ||
         (variables.svcSelector == {"app": variables.server} && !variables.svcExternalIPs &&
@@ -480,7 +489,7 @@ spec:
 # VirtualMCPServer, MCPRegistry or EmbeddingServer) from the object it reconciles, so the policies on the object cannot list every field.
 # This policy looks at what the operator writes: a Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob or Pod (and its
 # ephemeral containers) that the operator's account or a proxy account (<server>-proxy-runner) of Ambit's namespaces creates or
-# changes may not take an environment variable with secretKeyRef, envFrom, a Secret volume, a projected Secret source or an image pull
+# changes may not take an environment variable with secretKeyRef, envFrom, a Secret volume, a projected Secret source, the Secret of a volume for a node plugin (csi, flexVolume, cephfs, rbd, iscsi, azureFile, cinder, scaleIO, storageos) or an image pull
 # Secret that names a Secret of Ambit's own list (the same $ownNames and $ownPrefixes as policy 5), and a ServiceAccount that they write may not
 # list one in imagePullSecrets or secrets (the pods of an MCP server run as the account <server>-sa that the operator makes). Other Secrets
 # stay possible (a Secret key through spec.secrets of an MCPServer, limited by policy 6; a Secret of your own that an MCPServer or another
@@ -540,7 +549,8 @@ spec:
         c.?envFrom.orValue([]).all(e, !has(e.secretRef) || !{{ $isOwn | replace "@" `e.secretRef.?name.orValue("")` }})) &&
         variables.spec.?imagePullSecrets.orValue([]).all(r, !{{ $isOwn | replace "@" `r.?name.orValue("")` }}) &&
         variables.spec.?volumes.orValue([]).all(v, (!has(v.secret) || !{{ $isOwn | replace "@" `v.secret.?secretName.orValue("")` }}) &&
-        (!has(v.projected) || v.projected.?sources.orValue([]).all(s, !has(s.secret) || !{{ $isOwn | replace "@" `s.secret.?name.orValue("")` }}))))
+        (!has(v.projected) || v.projected.?sources.orValue([]).all(s, !has(s.secret) || !{{ $isOwn | replace "@" `s.secret.?name.orValue("")` }})) &&
+        {{ join " && " $pluginSecrets }}))
       message: "a workload that the ToolHive operator or an MCP server proxy writes may not use a Secret that Ambit uses itself"
     - expression: >-
         !variables.writer || !variables.account ||
@@ -626,6 +636,118 @@ metadata:
   name: ambit-toolhive-secret-refs
 spec:
   policyName: ambit-toolhive-secret-refs
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: {{ $nsSelector }}
+---
+# 9. Which accounts each creator of workloads may start workloads as (an allow list per creator). Three kinds of account in Ambit's
+# namespaces write workloads (the role guard in test/chart.sh keeps that list): the ToolHive operator, the account of an MCP server proxy
+# (ToolHive: <server>-proxy-runner; one per server) and the agentgateway controller. Each may start only what its own code makes:
+# - the ToolHive operator: the proxy Deployment <server> as <server>-proxy-runner, and the StatefulSet <server> as <server>-sa, created
+#   with 0 replicas (ToolHive makes it first; no pod runs until the proxy patches it, which policies 5 and 6 check);
+# - the proxy account <server>-proxy-runner: the StatefulSet <server> of its own namespace, as <server>-sa;
+# - the agentgateway controller: the Deployment or DaemonSet of a gateway, which runs as the account of the gateway's name (agentgateway
+#   gives a gateway its configuration by that account), and not as an account whose name ends in -proxy-runner or -sa.
+# Neither moves an existing workload to another account. The operator and the agentgateway controller may change any other workload only
+# when its pod template and its replicas stay the same.
+# No other account of Ambit's namespaces starts a workload as the account of an MCP server proxy. Policy 3 still refuses a workload that
+# runs as the account of an Ambit component, to every account of Ambit's namespaces (its own exceptions stay).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-workload-creators
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets, daemonsets, replicasets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers, replicationcontrollers]
+  variables:
+    - name: ambitSA
+      expression: {{ $inAmbitNs | quote }}
+    - name: parts
+      expression: >-
+        request.userInfo.username.split(":")
+    - name: operator
+      expression: {{ printf "system:serviceaccount:%s:%s" $ns $thAccount | toJson | quote }}
+    - name: gatewayCreators
+      expression: {{ $gatewayCreators | toJson | quote }}
+    - name: proxy
+      expression: >-
+        variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith("-proxy-runner") &&
+        request.userInfo.username != variables.operator && !(request.userInfo.username in variables.gatewayCreators)
+    - name: server
+      expression: >-
+        variables.proxy ? variables.parts[3].substring(0, size(variables.parts[3]) - 13) : ""
+    - name: spec
+      expression: >-
+        request.kind.kind == "Pod" ? object.spec :
+        request.kind.kind == "CronJob" ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
+    - name: oldSpec
+      expression: >-
+        request.operation != "UPDATE" ? variables.spec :
+        request.kind.kind == "Pod" ? oldObject.spec :
+        request.kind.kind == "CronJob" ? oldObject.spec.jobTemplate.spec.template.spec :
+        oldObject.spec.template.spec
+    - name: account
+      expression: variables.spec.?serviceAccountName.orValue("")
+    - name: oldAccount
+      expression: >-
+        request.operation != "UPDATE" ? "" : variables.oldSpec.?serviceAccountName.orValue("")
+    - name: sameTemplate
+      expression: >-
+        request.operation == "UPDATE" && (
+        request.kind.kind == "Pod" ? object.spec == oldObject.spec :
+        request.kind.kind == "CronJob" ? object.spec.jobTemplate == oldObject.spec.jobTemplate :
+        object.spec.template == oldObject.spec.template)
+    - name: keeps
+      expression: >-
+        variables.sameTemplate && (request.kind.kind in ["Pod", "Job", "CronJob", "DaemonSet"] ||
+        dyn(object).spec.?replicas == dyn(oldObject).spec.?replicas)
+    - name: name
+      expression: object.metadata.name
+  validations:
+    - expression: >-
+        request.userInfo.username != variables.operator || variables.keeps ||
+        ((request.operation == "CREATE" || variables.oldAccount == variables.account) && (
+        (request.kind.kind == "Deployment" && variables.account == variables.name + "-proxy-runner") ||
+        (request.kind.kind == "StatefulSet" && request.operation == "CREATE" && variables.account == variables.name + "-sa" &&
+        dyn(object).spec.?replicas.orValue(1) == 0)))
+      message: "the ToolHive operator may start only the proxy Deployment <server> as <server>-proxy-runner and the StatefulSet <server> as <server>-sa with 0 replicas"
+    - expression: >-
+        !variables.proxy ||
+        (request.kind.kind == "StatefulSet" && variables.name == variables.server && request.namespace == variables.parts[2] &&
+        variables.account == variables.server + "-sa")
+      message: "the account of an MCP server proxy may start only the StatefulSet of its own server, in its own namespace, as <server>-sa"
+    - expression: >-
+        !(request.userInfo.username in variables.gatewayCreators) || variables.keeps ||
+        (request.kind.kind in ["Deployment", "DaemonSet"] && variables.account == variables.name &&
+        (request.operation == "CREATE" || variables.oldAccount == variables.account) &&
+        !variables.account.endsWith("-proxy-runner") && !variables.account.endsWith("-sa"))
+      message: "the agentgateway controller may start only the workload of a gateway: a Deployment or DaemonSet that runs as the account of its own name (not one that ends in -proxy-runner or -sa)"
+    - expression: >-
+        !variables.ambitSA || request.userInfo.username == variables.operator ||
+        (!variables.account.endsWith("-proxy-runner") && !variables.oldAccount.endsWith("-proxy-runner")) ||
+        (variables.account == variables.oldAccount && variables.sameTemplate)
+      message: "only the ToolHive operator may start a workload as the account of an MCP server proxy (<server>-proxy-runner)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-workload-creators
+spec:
+  policyName: ambit-workload-creators
   validationActions: [Deny]
   matchResources:
     namespaceSelector: {{ $nsSelector }}

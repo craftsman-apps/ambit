@@ -102,8 +102,8 @@ type Call struct {
 	Label       string `json:"label"`
 	LabelReason string `json:"labelReason"`
 	// KeyID is the personal API key id of a call made with a key; Identity says how the caller was identified
-	// (key or JWT); Subject is the token's jwt.sub (empty for keys); Person is the random person ID (ambit.person), empty
-	// for calls before 0.9.0 or without a person.
+	// (key or JWT); Subject is the token's jwt.sub (empty for keys and for every call that carries Person; a call without a
+	// person keeps its subject); Person is the random person ID (ambit.person), empty for calls before 0.9.0 or without a person.
 	KeyID    string `json:"keyId"`
 	Identity string `json:"identity"`
 	Subject  string `json:"subject"`
@@ -401,6 +401,14 @@ func (f CallFilter) params(email string, subs []string, from, to time.Time) clic
 		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000")}
 }
 
+// maskSubject hides the raw token subject when a call carries a person ID: the API and calls.csv use person for it. A
+// call without a person (a token of another issuer, or a call before 0.9.0) keeps its subject as before.
+func (c *Call) maskSubject() {
+	if c.Person != "" {
+		c.Subject = ""
+	}
+}
+
 // CountCalls counts the calls Calls would list for the same filter, without paging.
 func (a *Audit) CountCalls(ctx context.Context, email string, from, to time.Time, f CallFilter) (uint64, error) {
 	subs, err := a.subjects(ctx, email)
@@ -438,6 +446,7 @@ func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, lim
 			return nil, err
 		}
 		c.Router = routerOf(requested, c.Model)
+		c.maskSubject()
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {

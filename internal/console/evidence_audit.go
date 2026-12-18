@@ -403,6 +403,7 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 			return err
 		}
 		k.Router = routerOf(requested, k.Model)
+		k.maskSubject()
 		if ownerNow != nil && k.Agent != "" {
 			k.AgentOwnerNow = ownerNow(k.Agent)
 		}

@@ -563,6 +563,19 @@ func TestU14_AuditPersonFilterAndExport(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil || m["person"] != p {
 		t.Fatalf("Call JSON: %s (%v)", b, err)
 	}
+	// Calls with a person hide the raw token subject; a call without one (another issuer, before 0.9.0) keeps it.
+	keyCall := Call{Identity: "key", Person: p, Subject: "idp-account-id-raw-key"}
+	oauthCall := Call{Identity: "jwt", Person: p, Subject: "idp-account-id-raw-oauth"}
+	otherIssuer := Call{Identity: "jwt", Subject: "other-issuer-subject"}
+	keyCall.maskSubject()
+	oauthCall.maskSubject()
+	otherIssuer.maskSubject()
+	if keyCall.Subject != "" || oauthCall.Subject != "" || otherIssuer.Subject != "other-issuer-subject" {
+		t.Fatalf("maskSubject: key %+v oauth %+v other %+v", keyCall, oauthCall, otherIssuer)
+	}
+	if b, _ := json.Marshal(oauthCall); strings.Contains(string(b), "idp-account-id-raw-oauth") || !strings.Contains(string(b), `"subject":""`) {
+		t.Fatalf("Call JSON still carries the raw subject: %s", b)
+	}
 	if callsHeader[len(callsHeader)-1] != "person" {
 		t.Fatalf("calls.csv last column is %q, want person", callsHeader[len(callsHeader)-1])
 	}

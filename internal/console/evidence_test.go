@@ -576,6 +576,13 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 		if got := r[col["person"]]; got != want {
 			t.Errorf("row %d person %q, want %q", i, got, want)
 		}
+		// A call with a person has no raw token subject; a call without one keeps its subject.
+		if want != "" && r[col["subject"]] != "" {
+			t.Errorf("row %d has person %q and raw subject %q", i, want, r[col["subject"]])
+		}
+		if want == "" && r[col["subject"]] != "sub-ana" {
+			t.Errorf("row %d without a person lost its subject: %q", i, r[col["subject"]])
+		}
 	}
 	for i, r := range calls[1:] { // the seeded calls are in time order: every 9th (from the 4th) is a test-button call
 		if want := fmt.Sprint(i%9 == 4); r[col["console_test"]] != want {

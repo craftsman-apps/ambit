@@ -514,12 +514,18 @@ jobs:
           if-no-files-found: ignore
       # One step script at a time, in the order of the part. A step that fails runs once more (retry-once.sh): when that run
       # passes, the part still passes but is recorded as flaky (an annotation and the job summary name the failing check
-      # and its first error); a step that fails twice fails the part. The Playwright run below has Playwright's own retry.
+      # and its first error); a step that fails twice fails the part. Step oauth1 is not retried: a second run on the same
+      # cluster timed out in the Helm upgrade in every failed e2e (g1) run (6 of 6), added about 30 minutes and hid the
+      # first error. It runs once and its first error is the job's result. The Playwright run below has Playwright's own retry.
       - name: Acceptance tests (part ${{ matrix.part.name }})
         id: tests
         run: |
           for s in ${{ matrix.part.steps }}; do
-            .github/scripts/retry-once.sh "e2e part ${{ matrix.part.name }}, step $s" make test STEPS="$s" || exit 1
+            if [ "$s" = oauth1 ]; then
+              make test STEPS="$s" || exit 1
+            else
+              .github/scripts/retry-once.sh "e2e part ${{ matrix.part.name }}, step $s" make test STEPS="$s" || exit 1
+            fi
           done
         env:
           OPENROUTER_USE_KEY: "1"  # the repository secret above (free models only); a local run needs this variable to use a key file (#924)

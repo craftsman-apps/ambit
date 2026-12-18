@@ -32,6 +32,7 @@ func TestAdmissionToolHiveWorkloadsMayNotUseAmbitSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, rendered)
 	}
+	rendered = withoutWorkloadCreators(rendered)
 	env := &envtest.Environment{}
 	cfg, err := env.Start()
 	if err != nil {

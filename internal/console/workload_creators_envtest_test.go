@@ -368,3 +368,15 @@ func TestAdmissionWorkloadCreatorsAllowList(t *testing.T) {
 		}
 	})
 }
+
+// withoutWorkloadCreators drops policy 9 and its binding from the rendered template. The tests of the other policies of the template send
+// requests that policy 9 refuses as well, and the API server reports only one denial, so they run without it (policy 9 has its own test).
+func withoutWorkloadCreators(rendered []byte) []byte {
+	var keep []string
+	for _, doc := range strings.Split(string(rendered), "\n---") {
+		if !strings.Contains(doc, "ambit-workload-creators") {
+			keep = append(keep, doc)
+		}
+	}
+	return []byte(strings.Join(keep, "\n---"))
+}

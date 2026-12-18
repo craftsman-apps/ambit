@@ -475,12 +475,17 @@ if STOPCTL:
     check("8 the former person's token stays refused on every pod", all(tools(p, tokSame["access_token"])[0] in (401, 403) for p in PORTS))
     # ambit-auth reads the held list every 3 s on every replica: a sign-in or token exchange right after the decision
     # may still see the old list (address-held) until the next refresh. Retry both until the new token is issued.
+    # A sign-in that reaches consent makes an agent, also when its token exchange is refused by the old list: such an attempt deletes the agent it made,
+    # so the retry does not leave one more agent of the person (the console refuses the 11th: check 18 must not depend on how many agents this check leaves).
+    owned = lambda: set(filter(None, ctl("agents", "alice@acme.test").split(",")))
     kind, det, st, tokNew = "", {}, 0, {}
     for _ in range(30):
+        before = owned()
         kind, det = sign_in(Browser(), cidNew, "alice-new", tick=("time",))
         if kind == "code":
             st, tokNew = exchange(cidNew, det)
             if st == 200 and tokNew.get("access_token"): break
+            for extra in sorted(owned() - before): ctl("delete", extra)
         elif "belonged to another account" not in str(det):
             break
         time.sleep(2)
@@ -517,6 +522,10 @@ if STOPCTL:
                 time.sleep(2)
     cidLast, tokLast = connect_decided("alice-new", ("time",), "AliceAgain")
     check("8 the current account signs in again with the person ID the address has now", jwt_claims(tokLast["access_token"]).get("ambit_person") == cl.get("ambit_person"), (jwt_claims(tokLast["access_token"]).get("ambit_person"), cl.get("ambit_person")))
+
+    # The limit per person (agents.maxPerPerson, 10) counts every agent of an address, stopped ones too. This file made about ten for alice@acme.test:
+    # delete them, so that the checks after it (check 18, block.py, makes one more) do not depend on how many agents the checks before left.
+    check("8 the agents of this file are deleted again (the limit per person does not carry over)", ctl("purge", "alice@acme.test").startswith("purged ") and ctl("agents", "alice@acme.test") == "", ctl("agents", "alice@acme.test"))
 
     # The console made the ConfigMap ambit-offboarded for the key held. Later checks (the flow checks after the upgrade of check 21) create it with
     # "kubectl create", so the section leaves no ConfigMap behind.

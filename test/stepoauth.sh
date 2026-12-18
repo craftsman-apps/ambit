@@ -124,9 +124,17 @@ if [[ -n "${OAUTH_TEST_IMAGE:-}" ]]; then # own cluster: use the test images wit
   done
 fi
 for d in ambit-oauth-idp ambit-oauth-console; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=300s >/dev/null; done
+# A retry (the e2e runs a failed step once more): the cleanup removed the PostgreSQL servers and their Secrets, and this run made new passwords, roles and Secrets.
+# Hydra and ambit-auth of the first attempt are still there with the old ones (they read the Secrets when they start, and the chart's pod templates
+# do not change when a Secret does), so they never become ready. Restart them now; on a first run they do not exist yet.
+for w in sts/ambit-hydra deploy/ambit-auth; do
+  if kubectl -n "$NS" get "$w" >/dev/null 2>&1; then kubectl -n "$NS" rollout restart "$w" >/dev/null; fi
+done
 oaset --wait --timeout 8m
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
 kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
+wait_for 120 '[[ "$(hydra_ready ambit-hydra-0)" == True && "$(hydra_ready ambit-hydra-1)" == True ]]' ||
+  fail "0 Hydra is not ready after the install: it may run with an older database password than the one of this run (a Secret change is read only at a restart of the pods): $(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-hydra 2>&1 | head -5)"
 pass "0 installed: PostgreSQL 17 and 15 with TLS only, Hydra on 17 (2 pods), ambit-auth (2 pods), the public Gateway with the sign-in host"
 cat "$W/ca.pem" "$W/dbca.pem" > "$W/allca.pem"
 HYIMG=$(kubectl -n "$NS" get sts ambit-hydra -o jsonpath='{.spec.template.spec.containers[?(@.name=="hydra")].image}')

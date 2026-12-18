@@ -155,6 +155,16 @@ A9=$(fixture_token)
 wait_llm_code "$A9" 200 90 || fail "vv6c the fixture token is not accepted before offboarding: $(head -c 300 "$W/llm")"
 [[ $(scim PATCH "/Users/$FIXTURE_ID" "$PATCH_OFF") == 200 ]] || fail "vv6c offboard: $(cat "$W/api")"
 wait_llm_code "$A9" 403 30 || fail "vv6c the offboarded fixture token was not refused: $(llm_code "$A9") $(head -c 300 "$W/llm")"
+# The first 403 can still be "no-rule": the person's access is gone, but the route policy ambit-offboarded has not reached the gateway yet.
+# Reactivating then would leave no call refused as offboarded. Keep calling until the audit shows a refusal "offboarded", and only then reactivate.
+end=$((SECONDS + 60))
+until has_call "refusal=offboarded&email=$FIXTURE_EMAIL&outcome=refused" "c.get(\"status\")==\"403\""; do
+  if (( SECONDS >= end )); then
+    calls "email=$FIXTURE_EMAIL&outcome=refused" >/dev/null
+    fail "vv6c no call of the offboarded fixture person was refused as offboarded within 60 s; the refusals seen: $(head -c 800 "$W/api")"
+  fi
+  llm_code "$A9" >/dev/null; sleep 2
+done
 [[ $(scim PATCH "/Users/$FIXTURE_ID" "$PATCH_ON") == 200 ]] || fail "vv6c reactivate: $(cat "$W/api")"
 wait_llm_code "$(fixture_token)" 200 30 || fail "vv6c reactivation did not let the fixture person call again"
 sign_in local admin@ambit.local "$PW"

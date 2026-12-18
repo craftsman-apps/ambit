@@ -173,7 +173,14 @@ def _private_mcp(key, method, params=None, sid=None, notify=False):
 def o2_private_mcp(key, label):
     """A real per-user MCP request through the private Gateway: the gateway names alice and her person to the broker,
     the broker gives her app token, and the saas test app answers with it (never with the API key)."""
-    st, hd, data, raw = _private_mcp(key, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "person.py", "version": "1"}})
+    # The end of the hold reaches the private Gateway as a policy update (the offboarded list, pushed by xDS), a moment after the admin's decision:
+    # until it arrives the Gateway refuses the person (403). Ask again for up to 30 s, like the checks after the other decisions; the last answer is the failure.
+    end = time.time() + 30
+    while True:
+        st, hd, data, raw = _private_mcp(key, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "person.py", "version": "1"}})
+        if (st == 200 and "result" in data and hd.get("mcp-session-id")) or time.time() > end:
+            break
+        time.sleep(1)
     check(f"O2 the real per-user MCP request initializes through the gateway ({label})", st == 200 and "result" in data and hd.get("mcp-session-id"), (st, raw[:200]))
     sid = hd.get("mcp-session-id")
     _private_mcp(key, "notifications/initialized", sid=sid, notify=True)

@@ -365,6 +365,7 @@ jobs:
       # (release-build.yml builds the released one from the Dockerfile).
       - name: Build the Ambit image for the e2e and cli jobs
         id: images
+        shell: bash  # pipefail: a failing docker save must not leave a cut archive behind gzip
         run: |
           for c in ambit-console ambit-controller ambit ambit-guard ambit-capture ambit-router ambit-auth; do
             go build -ldflags="-s -w" -o "bin/$c" "./cmd/$c"
@@ -431,6 +432,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: images, path: "${{ runner.temp }}" }
       - name: Quick start
+        shell: bash  # pipefail: a corrupt archive fails at gunzip, not only if docker load notices
         run: |
           gunzip -c "$RUNNER_TEMP/images.tar.gz" | docker load
           mkdir -p charts/ambit/charts && cp "$RUNNER_TEMP"/thirdparty/charts/*.tgz charts/ambit/charts/
@@ -508,6 +510,7 @@ jobs:
           kind load image-archive "$RUNNER_TEMP/thirdparty/agentgateway.tar" --name ambit
           nohup test/prepull.sh > "$RUNNER_TEMP/prepull.log" 2>&1 &
       - name: Install Ambit on kind
+        shell: bash  # pipefail: a corrupt archive fails at gunzip, not only if docker load notices
         run: |
           gunzip -c "$RUNNER_TEMP/images.tar.gz" | docker load
           kind load docker-image ambit-console:dev ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev ambit-stderrecho:dev --name ambit

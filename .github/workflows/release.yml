@@ -73,9 +73,11 @@ jobs:
         with: { fetch-depth: 0, persist-credentials: false }
       - name: Is this the highest stable tag?
         id: highest
-        shell: bash  # pipefail: a failing git or highest-tag.sh fails the step (tee would hide it)
+        shell: bash  # pipefail: a failing highest-tag.sh fails the step (tee would hide it)
         run: |
-          git tag -l 'v*' | .github/scripts/highest-tag.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+          # The tags come from a variable, not a pipe: highest-tag.sh does not read them for a prerelease tag and must not get SIGPIPE.
+          tags=$(git tag -l 'v*')
+          .github/scripts/highest-tag.sh "$GITHUB_REF_NAME" <<< "$tags" | tee -a "$GITHUB_OUTPUT"
       - name: Not the highest stable tag
         if: ${{ !contains(github.ref_name, '-') && steps.highest.outputs.highest != 'true' }}
         run: echo "::notice::${GITHUB_REF_NAME} is not the highest stable tag; it is not marked latest, and the cli-channels job is skipped."

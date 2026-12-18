@@ -134,7 +134,7 @@ oaset --wait --timeout 8m
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
 kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
 wait_for 120 '[[ "$(hydra_ready ambit-hydra-0)" == True && "$(hydra_ready ambit-hydra-1)" == True ]]' ||
-  fail "0 Hydra is not ready after the install: it may run with an older database password than the one of this run (a Secret change is read only at a restart of the pods): $(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-hydra 2>&1 | head -5)"
+  fail "0 Hydra is not ready after the install: it may run with an older database password than the one of this run (a Secret change is read only at a restart of the pods): $(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-hydra 2>&1)"
 pass "0 installed: PostgreSQL 17 and 15 with TLS only, Hydra on 17 (2 pods), ambit-auth (2 pods), the public Gateway with the sign-in host"
 cat "$W/ca.pem" "$W/dbca.pem" > "$W/allca.pem"
 HYIMG=$(kubectl -n "$NS" get sts ambit-hydra -o jsonpath='{.spec.template.spec.containers[?(@.name=="hydra")].image}')

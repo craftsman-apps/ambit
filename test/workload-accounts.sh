@@ -686,6 +686,8 @@ YAML
   other="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-stdio,toolhive=true"
   for s in http sse; do
     [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-$s -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the $s server does not admit its port"
+    wait_for 180 '[[ -n $(kubectl -n "$NS" get pod -l app=wa-net-'$s',toolhive=true -o jsonpath="{.items[0].status.podIP}") && -n $(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-'$s' -o jsonpath="{.items[0].status.podIP}") ]]' ||
+      { kubectl -n "$NS" get pods -o wide >&2 || true; fail "$t: the pods of wa-net-$s have no address"; }
     ip=$(kubectl -n "$NS" get pod -l app=wa-net-$s,toolhive=true -o jsonpath='{.items[0].status.podIP}')
     pip=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-$s -o jsonpath='{.items[0].status.podIP}')
     [[ -n $ip && -n $pip ]] || fail "$t: the pods of wa-net-$s have no address ($ip, $pip)"

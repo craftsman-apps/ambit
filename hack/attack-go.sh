@@ -103,12 +103,12 @@ for line in open(sys.argv[3], encoding="utf-8"):
         specs.append((p[0], p[1], p[2], p[3]))
 named_test_fail = any("fail" in actions.get(t, []) for _, _, t, _ in specs)
 failed_tests = {t for t, acts in actions.items() if "fail" in acts}
-if failed_tests or build_failed:
+if failed_tests or build_failed or package_failed or rc != 0:
     for ev in outputs:
         t = ev.get("Test")
-        if (t and t in failed_tests) or (not t and (build_failed or package_failed)):
+        if (t and t in failed_tests) or (not t and (build_failed or package_failed or rc != 0)):
             sys.stderr.write(ev["Output"])
-    if build_failed or (package_failed and not failed_tests):
+    if build_failed or package_failed or (rc != 0 and not failed_tests):
         for raw in plain:
             sys.stderr.write(raw + "\n")
 for pkg, file, test, cid in specs:

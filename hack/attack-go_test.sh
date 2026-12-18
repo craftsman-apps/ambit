@@ -3,8 +3,9 @@
 # records and still exits 0 and prints the failed test's output; a skip, a missing test event and a package that fails
 # before the test are not_run (no record) and exit 1; a package that fails after named pass events, or exits nonzero
 # with a truncated event stream, is an infrastructure failure (the otherwise-passing checks are unconfirmed not_run,
-# no records, exit 1); a build failure prints its output. The fake emits the same JSON shape as `go test -json`
-# (`Time` first, text in an `output` event's `Output` field).
+# no records, exit 1); a build failure and a package failure print their output, and an early non-JSON Go error is
+# printed. The fake emits the same JSON shape as `go test -json` (`Time` first for test events, text in an `output`
+# event's `Output` field, build events with ImportPath and no Time).
 # No Go build, cluster or network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -23,6 +24,15 @@ m = re.match(r"^\^?\((.*)\)\$?$", pat)
 tests = [t for t in (m.group(1).split("|") if m else []) if t]
 mode = os.environ.get("FAKE_GO_MODE", "pass")
 def ev(**kw): print(json.dumps({"Time": "2026-12-18T00:00:00Z", **kw}), flush=True)
+def bev(**kw): print(json.dumps(kw), flush=True)
+if mode == "earlyfail":
+    print("go: cannot load module: network unreachable", file=sys.stderr)
+    sys.exit(1)
+if mode == "buildfail":
+    bev(Action="build-output", ImportPath=pkg, Output="# "+pkg+"\n")
+    bev(Action="build-output", ImportPath=pkg, Output="pkg/x.go:1: compile error: boom\n")
+    bev(Action="build-fail", ImportPath=pkg)
+    sys.exit(1)
 for i, t in enumerate(tests):
     ev(Action="run", Package=pkg, Test=t)
     if mode == "skip":
@@ -32,14 +42,10 @@ for i, t in enumerate(tests):
         ev(Action="fail", Package=pkg, Test=t)
     elif mode in ("pass", "testfail", "pkgfail", "truncated"):
         ev(Action="pass", Package=pkg, Test=t)
-if mode == "buildfail":
-    ev(Action="build-output", ImportPath=pkg, Output="# "+pkg+"\n")
-    ev(Action="build-output", ImportPath=pkg, Output="pkg/x.go:1: compile error: boom\n")
-    ev(Action="build-fail", ImportPath=pkg)
-    ev(Action="fail", Package=pkg)
-    sys.exit(1)
 if mode == "truncated":
     sys.exit(1)
+if mode == "pkgfail":
+    ev(Action="output", Package=pkg, Output="TestMain: envtest start failed\n")
 if mode in ("testfail", "pkgfail"):
     ev(Action="fail", Package=pkg)
     sys.exit(1)
@@ -69,15 +75,21 @@ assert {r["id"] for r in rows} >= {"AT-GHSA-r4pq-3g2r-gp85", "AT-GHSA-46c8-45qm-
 PY
 check testfail 0 13 'FAIL internal/console/accesslog_base_admission_envtest_test.go:TestAdmissionFencesAccessLogBase [AT-GHSA-46c8-45qm-6q57] (the test failed)' \
   'boom: the test failed' 'attack-go: 10 passed, 3 failed, 0 not run'
+grep -qF 'boom: the test failed' "$work/testfail.err" || { echo "FAIL testfail: error text not on stderr"; cat "$work/testfail.err"; exit 1; }
 check skip 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (skipped (envtest binaries missing? set KUBEBUILDER_ASSETS))' \
   'attack-go: 0 passed, 0 failed, 13 not run'
 check missing 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (not run (build error or test missing))' \
   'attack-go: 0 passed, 0 failed, 13 not run'
 check buildfail 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package failed before the test ran (build error or missing test))' \
   'compile error: boom' 'attack-go: package infrastructure failure'
+grep -qF 'compile error: boom' "$work/buildfail.err" || { echo "FAIL buildfail: output not on stderr"; cat "$work/buildfail.err"; exit 1; }
 check pkgfail 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package failed after the test passed)' \
-  'attack-go: 0 passed, 0 failed, 13 not run' 'attack-go: package infrastructure failure'
+  'TestMain: envtest start failed' 'attack-go: 0 passed, 0 failed, 13 not run' 'attack-go: package infrastructure failure'
+grep -qF 'TestMain: envtest start failed' "$work/pkgfail.err" || { echo "FAIL pkgfail: output not on stderr"; cat "$work/pkgfail.err"; exit 1; }
 [[ ! -s "$work/pkgfail/go.jsonl" ]] || { echo "FAIL pkgfail: unexpected records"; cat "$work/pkgfail/go.jsonl"; exit 1; }
+check earlyfail 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package failed before the test ran (build error or missing test))' \
+  'go: cannot load module: network unreachable' 'attack-go: package infrastructure failure'
+grep -qF 'go: cannot load module: network unreachable' "$work/earlyfail.err" || { echo "FAIL earlyfail: output not on stderr"; cat "$work/earlyfail.err"; exit 1; }
 check truncated 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package exited nonzero after the test passed)' \
   'attack-go: 0 passed, 0 failed, 13 not run' 'attack-go: package infrastructure failure'
 [[ ! -s "$work/truncated/go.jsonl" ]] || { echo "FAIL truncated: unexpected records"; cat "$work/truncated/go.jsonl"; exit 1; }

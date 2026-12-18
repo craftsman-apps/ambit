@@ -17,27 +17,34 @@ NEW=2222222222222222222222222222222222222222
 cat >"$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 # the fake: prints what the real gh would, from the files in $T
+jobof() { # the job id in a path like .../jobs/1/logs or check-runs/1/annotations
+  sed -n 's|.*/jobs/\([0-9]*\)/logs.*|\1|p; s|.*/check-runs/\([0-9]*\)/annotations.*|\1|p' <<<"$1"
+}
 case "$1 $2" in
-  "pr view")
-    case " $* " in
-      *headRefOid*) echo "OPEN $(cat "$T/head")" ;;
-      *) echo '{}' ;;
-    esac ;;
+  "pr view") echo "$(cat "$T/state" 2>/dev/null || echo OPEN) $(cat "$T/draft" 2>/dev/null || echo false) main $(cat "$T/head")" ;;
   "pr merge") echo "$*" >>"$T/merges"; echo "! The merge strategy for main is set by the merge queue" ;;
-  "run list") # one queue run of this pull request (the newest) and one of another pull request
-    echo '[{"databaseId":50,"headBranch":"gh-readonly-queue/main/pr-5-aaa","createdAt":"2026-12-18T10:00:00Z"},
-           {"databaseId":77,"headBranch":"gh-readonly-queue/main/pr-5-bbb","createdAt":"2026-12-18T11:00:00Z"},
-           {"databaseId":99,"headBranch":"gh-readonly-queue/main/pr-6-ccc","createdAt":"2026-12-18T12:00:00Z"}]' ;;
-  "run view") # the jobs of the run 77: a cancelled one (a result of the failure), the first failed one, a later failed one, a green one
-    echo '{"jobs":[{"name":"e2e (a)","databaseId":3,"conclusion":"cancelled","completedAt":"2026-12-18T11:05:00Z"},
-                   {"name":"cli-unit (macos-latest)","databaseId":1,"conclusion":"failure","completedAt":"2026-12-18T11:02:00Z"},
+  "api --paginate") # the timeline: the pull request was added to the queue at 10:30 (an earlier entry at 09:00)
+    echo '[{"event":"added_to_merge_queue","created_at":"2026-12-18T09:00:00Z"},{"event":"removed_from_merge_queue","created_at":"2026-12-18T10:10:00Z"},{"event":"added_to_merge_queue","created_at":"2026-12-18T10:30:00Z"}]' ;;
+  "run list") # run 50 is the queue run of an earlier entry of this pull request, 77 (and 88, when $T/second exists) of this entry, 99 of pull request 6
+    runs='{"databaseId":50,"headBranch":"gh-readonly-queue/main/pr-5-aaa","createdAt":"2026-12-18T10:00:00Z"},{"databaseId":77,"headBranch":"gh-readonly-queue/main/pr-5-bbb","createdAt":"2026-12-18T11:00:00Z"},{"databaseId":99,"headBranch":"gh-readonly-queue/main/pr-6-ccc","createdAt":"2026-12-18T12:00:00Z"}'
+    [ -e "$T/second" ] && runs="$runs,"'{"databaseId":88,"headBranch":"gh-readonly-queue/main/pr-5-ddd","createdAt":"2026-12-18T11:01:00Z"}'
+    echo "[$runs]" ;;
+  "run view")
+    case $3 in
+      50) echo '{"jobs":[{"name":"old failure","databaseId":5,"conclusion":"failure","completedAt":"2026-12-18T10:05:00Z"}]}' ;;
+      77) echo '{"jobs":[{"name":"e2e (a)","databaseId":3,"conclusion":"cancelled","completedAt":"2026-12-18T11:05:00Z"},
+                   {"name":"'"$(cat "$T/jobname" 2>/dev/null || echo 'cli-unit (macos-latest)')"'","databaseId":1,"conclusion":"failure","completedAt":"2026-12-18T11:02:00Z"},
                    {"name":"build","databaseId":2,"conclusion":"failure","completedAt":"2026-12-18T11:04:00Z"},
                    {"name":"image","databaseId":4,"conclusion":"success","completedAt":"2026-12-18T11:01:00Z"}]}' ;;
-  "api --allow-escape-sequences") [[ "$3" == *"/jobs/1/logs" ]] && cat "$T/log" ;; # only the first failed job's log is read
-  api*)
-    [[ " $* " == *"/jobs/1"* || " $* " == *"check-runs/1/"* ]] || exit 0
+      88) echo '{"jobs":[{"name":"e2e (g1)","databaseId":6,"conclusion":"failure","completedAt":"2026-12-18T11:00:30Z"}]}' ;;
+      99) echo '{"jobs":[{"name":"other pull request","databaseId":7,"conclusion":"failure","completedAt":"2026-12-18T10:50:00Z"}]}' ;;
+      *) exit 1 ;;
+    esac ;;
+  "api --allow-escape-sequences") id=$(jobof "$3"); [ -r "$T/log.$id" ] || exit 1; cat "$T/log.$id"; [ ! -e "$T/once" ] || rm -f "$T/log.$id" ;; # once: the log is gone after the first read
+  api*) # the annotations of a job, through the --jq filter the script gives
+    id=$(jobof "$2"); [ -r "$T/annot.$id" ] || { echo ""; exit 0; }
     filter=; prev=; for a in "$@"; do [ "$prev" = --jq ] && filter=$a; prev=$a; done
-    jq -r "$filter" "$T/annot" ;;
+    jq -r "$filter" "$T/annot.$id" ;;
 esac
 exit 0
 GH
@@ -62,6 +69,8 @@ chmod +x "$T/bin/gh" "$T/bin/wait"
 export T QUEUE_PR_WAIT="$T/bin/wait"
 export PATH="$T/bin:$PATH"
 
+GATE="2026-12-18T11:02:00.1234567Z"
+
 # run NAME EXPECTED-EXIT [args...]: the case files are set by the caller; prints the output into $T/out
 run() {
   local name=$1 want=$2; shift 2
@@ -73,8 +82,14 @@ merges() { grep -c . "$T/merges"; }
 says() { # says NAME TEXT: the output has TEXT
   grep -qF -- "$2" "$T/out" && ok "$1" || bad "$1: no '$2' in: $(tr '\n' '|' <"$T/out")"
 }
-set_case() { echo "$1" >"$T/head"; echo "$2" >"$T/checks"; printf '%s\n' ${3:-0} >"$T/waits"; printf '%s\n' "${4:-}" >"$T/log"; echo '[]' >"$T/annot"; }
-GATE="2026-12-18T11:02:00.1234567Z"
+# set_case HEAD CHECKS WAITS LOG1: the first failed job (id 1) has the log LOG1; every other file of a case is removed
+set_case() {
+  rm -f "$T"/log.* "$T"/annot.* "$T/second" "$T/once" "$T/state" "$T/draft" "$T/jobname"
+  echo "$1" >"$T/head"; echo "$2" >"$T/checks"; printf '%s\n' ${3:-0} >"$T/waits"
+  [ -z "${4:-}" ] || printf '%s\n' "$4" >"$T/log.1"
+  printf '%s\n' "$GATE ##[error]curl: (56) an older queue run of this pull request" >"$T/log.5"   # run 50 is older than the queue entry
+  printf '%s\n' "$GATE ##[error]curl: (56) another pull request" >"$T/log.7"
+}
 
 # ---- refusals: nothing is queued
 set_case $NEW green 0
@@ -95,7 +110,7 @@ infra() { # infra NAME LOG-LINE [ANNOTATION-JSON]
   set_case $OLD green "3
 0" "$GATE ##[group]Run x
 $GATE ##[error]$2"
-  [ -z "${3:-}" ] || echo "$3" >"$T/annot"
+  [ -z "${3:-}" ] || echo "$3" >"$T/annot.1"
   run "infra: $1" 0 --head $OLD
   [ "$(merges)" = 2 ] && ok "infra: $1: queued twice" || bad "infra: $1: $(merges) merges"
 }
@@ -108,7 +123,7 @@ infra "macOS runner lost (the annotation, no log line)" "" '[{"annotation_level"
 # the log of the lost runner has no error line at all
 set_case $OLD green "3
 0" "$GATE ##[group]Run x"
-echo '[{"annotation_level":"failure","message":"The runner has received a shutdown signal."},{"annotation_level":"notice","message":"x"}]' >"$T/annot"
+echo '[{"annotation_level":"failure","message":"The runner has received a shutdown signal."},{"annotation_level":"notice","message":"x"}]' >"$T/annot.1"
 run "runner shutdown signal in the annotation" 0 --head $OLD; [ "$(merges)" = 2 ] && ok "shutdown signal: queued twice" || bad "shutdown signal: $(merges) merges"
 
 # ---- the first error is the one that counts, not a later infrastructure word
@@ -125,9 +140,9 @@ run "no error line found" 3 --head $OLD; says "no line: said" "no error line fou
 
 # ---- the head changed after the failure
 set_case $OLD green 3 "$GATE ##[error]curl: (56) Recv failure"
-cat >"$T/bin/gh.real" <"$T/bin/gh"
+cp "$T/bin/gh" "$T/bin/gh.real"
 # the head moves when the log is read (the failure happened, then somebody pushed)
-sed -i.bak 's|"api --allow-escape-sequences")|"api --allow-escape-sequences") echo '"$NEW"' >"$T/head";|' "$T/bin/gh" 2>/dev/null
+sed -i.bak 's|"api --allow-escape-sequences") id=|"api --allow-escape-sequences") echo '"$NEW"' >"$T/head"; id=|' "$T/bin/gh"
 run "the head changed after the failure" 3 --head $OLD; says "changed head: said" "the head changed to $NEW"; [ "$(merges)" = 1 ] && ok "changed head: not requeued" || bad "changed head: requeued"
 cp "$T/bin/gh.real" "$T/bin/gh"; chmod +x "$T/bin/gh"
 
@@ -141,6 +156,51 @@ says "twice: says why" "it left the queue again after the requeue"
 # ---- the wait ends for another reason
 set_case $OLD green 2 ""
 run "closed without a merge" 5 --head $OLD; [ "$(merges)" = 1 ] && ok "closed: queued once" || bad "closed: $(merges) merges"
+
+# ---- more ways a real failure must not be requeued
+set_case $OLD green "3
+0" "$GATE ##[error]FAIL: expected connection reset by peer but received HTTP 200"
+run "a test line that names an infrastructure word" 3 --head $OLD; [ "$(merges)" = 1 ] && ok "test line: not requeued" || bad "test line: requeued"
+set_case $OLD green "3
+0" "$GATE ##[error]Unit tests completed with exit code 56"
+run "exit code 56 of a test" 3 --head $OLD; [ "$(merges)" = 1 ] && ok "exit code 56: not requeued" || bad "exit code 56: requeued"
+set_case $OLD green "3
+0" "$GATE ##[error]FAIL e2e: toomanyrequests"
+run "a FAIL line" 3 --head $OLD; [ "$(merges)" = 1 ] && ok "FAIL line: not requeued" || bad "FAIL line: requeued"
+set_case $OLD green "3
+0" "$GATE ##[error]assertion failed: 3 != 4"
+echo "connection reset by peer" >"$T/jobname"
+run "an infrastructure phrase only in the job name" 3 --head $OLD; [ "$(merges)" = 1 ] && ok "job name: not requeued" || bad "job name: requeued"
+
+# ---- the job that failed first counts, over all queue runs since the entry (not the newest run, not an older entry, not another pull request)
+set_case $OLD green "3
+0" "$GATE ##[error]toomanyrequests: rate limit"
+touch "$T/second"; printf '%s\n' "$GATE ##[error]FAIL e2e g1: the console answered 500" >"$T/log.6"
+run "a real failure in an earlier job of another workflow run" 3 --head $OLD; [ "$(merges)" = 1 ] && ok "earlier real failure: not requeued" || bad "earlier real failure: requeued"
+says "the first failed job is named" "FIRST ERROR #5: e2e (g1): FAIL e2e g1: the console answered 500"
+set_case $OLD green "3
+0" "$GATE ##[error]FAIL e2e: the console answered 500"
+run "an older infrastructure failure of an earlier entry" 3 --head $OLD; [ "$(merges)" = 1 ] && ok "earlier entry's infrastructure failure: ignored" || bad "earlier entry: requeued"
+says "the earlier entry did not hide the real error" "FIRST ERROR #5: cli-unit (macos-latest): FAIL e2e: the console answered 500"
+
+# ---- a log that cannot be read stops (no guess from the annotation); colours; a draft
+set_case $OLD green 3 ""
+echo '[{"annotation_level":"failure","message":"connection reset by peer"}]' >"$T/annot.1"
+run "the log cannot be read" 3 --head $OLD; says "unreadable log: said" "no error line found"; [ "$(merges)" = 1 ] && ok "unreadable log: not requeued" || bad "unreadable log: requeued"
+set_case $OLD green "3
+0" "$(printf '\033')[36;1m##[group]Run x$(printf '\033')[0m
+$GATE ##[error]read tcp 10.1.1.1:443: connection reset by peer"
+run "colour codes before the error line" 0 --head $OLD; [ "$(merges)" = 2 ] && ok "colours: requeued once" || bad "colours: $(merges) merges"
+set_case $OLD green 0
+echo true >"$T/draft"
+run "a draft pull request" 2 --head $OLD; says "draft: said" "is a draft"; [ "$(merges)" = 0 ] && ok "draft: nothing queued" || bad "draft: queued"
+set_case $OLD green 0
+echo CLOSED >"$T/state"
+run "a closed pull request" 2 --head $OLD; says "closed: said" "is CLOSED, not open"
+set_case $OLD green "3
+3" "$GATE ##[error]read tcp: connection reset by peer"
+touch "$T/once"
+run "the second failure has no log" 4 --head $OLD; [ "$(merges)" = 2 ] && ok "no log the second time: stopped after two" || bad "no log the second time: $(merges) merges"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

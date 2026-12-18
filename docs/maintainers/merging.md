@@ -163,20 +163,22 @@ hack/queue-pr.sh <number> --head <the full commit that was accepted>
 hack/queue-pr.sh <number> --head <sha> --timeout 3h --interval 60
 ```
 
-It refuses (exit 2, nothing is queued) when the head of the pull request is not `--head`, when the pull request is not open,
-or when its own checks are not all green (it asks `hack/wait-pr.sh --checks`, and prints that line). Then it runs
+It refuses (exit 2, nothing is queued) when the head of the pull request is not `--head`, when the pull request is not open
+or is a draft, or when its own checks are not all green (it asks `hack/wait-pr.sh --checks`, and prints that line). Then it runs
 `gh pr merge <number> --merge --auto --match-head-commit <sha>` and waits with `hack/wait-pr.sh`.
 
-When the pull request leaves the queue, it reads the log of the first failed job of the queue run and takes its first error
-line (the first `##[error]` line; for a runner that was lost, the first annotation of the job). It requeues **once**, and only
-when that line is one of these infrastructure lines **and** the head is still `--head`:
+This check is an early refusal; the required checks and the merge queue still decide the merge. When the pull request
+leaves the queue, it takes the job that failed first in the queue runs of this pull request since GitHub added it to the
+queue, and reads its log for the first error line (the first `##[error]` line; for a runner that was lost, the first
+annotation of the job). It requeues **once**, and only when that line is one of these infrastructure lines (a line that
+starts with `FAIL` never counts), the log could be read, **and** the head is still `--head`:
 
 | First error line contains | Cause |
 |---|---|
 | `lost communication with the server`, `received a shutdown signal` | the runner was lost (macOS) |
 | `toomanyrequests`, `429 Too Many Requests` | Docker Hub rate limit |
-| `curl: (56)`, `curl 56`, `exit code 56` | the download was cut |
-| `connection reset` | the network |
+| `curl: (56)` | the download was cut |
+| `connection reset by peer` | the network |
 | `etcdserver: request timed out` | the test cluster |
 
 Any other first error line is printed and the script stops (exit 3): look at it yourself. A second failure stops, whatever it

@@ -6,14 +6,16 @@
 #
 # It refuses to queue (exit 2, nothing is queued) when
 #   - the head of the pull request is not SHA (--head is required: the commit that was accepted), or
-#   - the pull request is not open, or
+#   - the pull request is not open, or is a draft, or
 #   - its own checks are not all green (hack/wait-pr.sh NUMBER --checks says why: running, failed, none yet).
 # Then it runs `gh pr merge NUMBER --merge --auto --match-head-commit SHA` and waits with hack/wait-pr.sh.
-# When the pull request leaves the queue, it reads the log of the first failed job of the queue run and takes the first error
-# line of it (the first `##[error]` line; for a runner that was lost: the first annotation). It requeues ONCE, and only when
+# When the pull request leaves the queue, it looks at the queue runs (event merge_group) of this pull request that started after
+# the queue entry, takes the job that failed FIRST (of all those runs), and reads the first error line of its log (the first
+# `##[error]` line; for a runner that was lost: the first annotation of the job). It requeues ONCE, and only when
 #   - that line is one of the known infrastructure lines: the runner was lost (lost communication, shutdown signal), a Docker
-#     429 (toomanyrequests), curl exit 56, connection reset, etcdserver: request timed out; and
-#   - the head of the pull request is still SHA.
+#     429 (toomanyrequests), curl exit 56, connection reset by peer, etcdserver: request timed out (a line that starts with
+#     FAIL, a test result, never counts); and
+#   - the log could be read (a failed read stops), and the head of the pull request is still SHA.
 # Any other failure prints the first error line and stops (exit 3). A second failure, whatever it is, stops (exit 4).
 #
 # Exit codes: 0 merged   1 wrong usage or gh failed   2 refused, nothing queued
@@ -38,39 +40,56 @@ done
 [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "ERROR: --head must be the full 40-character commit the coordinator accepted" >&2; usage; }
 wait_script=${QUEUE_PR_WAIT:-$(dirname "$0")/wait-pr.sh}
 
-# The known infrastructure lines (extended regular expressions, matched without regard to case).
-infra='lost communication with the server|received a shutdown signal|runner .*(lost|shut down)|toomanyrequests|429 Too Many Requests|curl: \(56\)|curl 56|exit code 56|connection reset|etcdserver: request timed out'
+# The known infrastructure lines (extended regular expressions, matched without regard to case) in the first error line of the log.
+infra='lost communication with the server|received a shutdown signal|toomanyrequests|429 Too Many Requests|curl: \(56\)|connection reset by peer|etcdserver: request timed out'
 
-current_head() { gh pr view "$number" --json headRefOid,state -q '.state + " " + .headRefOid' 2>/dev/null; }
+# current_head: "STATE DRAFT BASE SHA" of the pull request now
+current_head() { gh pr view "$number" --json state,isDraft,baseRefName,headRefOid -q '[.state, (.isDraft | tostring), .baseRefName, .headRefOid] | join(" ")' 2>/dev/null; }
 
-# refuse_unless_ready: exit 2 unless the head is the accepted one and the checks are green.
+# refuse_unless_ready: exit 2 unless the pull request is open, not a draft, its head is the accepted one and its checks are green.
 refuse_unless_ready() {
-  local cur state sha line
+  local cur state draft sha line rc
   cur=$(current_head) || { echo "ERROR #$number: gh pr view failed" >&2; exit 1; }
-  state=${cur%% *}; sha=${cur#* }
+  read -r state draft base sha <<<"$cur"
   [ "$state" = OPEN ] || { echo "REFUSED #$number: the pull request is $state, not open"; exit 2; }
+  [ "$draft" = false ] || { echo "REFUSED #$number: the pull request is a draft"; exit 2; }
   [ "$sha" = "$head" ] || { echo "REFUSED #$number: the head is $sha, not the accepted $head"; exit 2; }
   line=$("$wait_script" "$number" --checks --timeout 1 --interval 1); rc=$?
   [ "$rc" = 0 ] || { echo "REFUSED #$number: the checks are not green: $line"; exit 2; }
 }
 
-# first_error_line: the first error line of the first failed job of the newest queue run of the pull request ("" when none is found).
-first_error_line() {
-  local run job jid line
-  run=$(gh run list --event merge_group --limit 50 --json databaseId,headBranch,createdAt 2>/dev/null |
-    jq -r --arg p "gh-readonly-queue/main/pr-$number-" '[.[] | select(.headBranch | startswith($p))] | sort_by(.createdAt) | last | .databaseId // empty') || return 0
-  [ -n "$run" ] || return 0
-  job=$(gh run view "$run" --json jobs 2>/dev/null |
-    jq -c '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | sort_by(.completedAt) | first // empty') || return 0
+# queued_since: when GitHub added the pull request to the queue the last time (the timeline's time, not this computer's clock)
+queued_since() {
+  gh api --paginate "repos/{owner}/{repo}/issues/$number/timeline" 2>/dev/null |
+    jq -rs '[.[][] | select(.event == "added_to_merge_queue")] | last | .created_at // empty'
+}
+
+# first_error: sets err_job and err_line to the job that failed first in the queue runs of this pull request since it was queued,
+# and the first error line of that job's log. Both are empty when nothing can be said (no run, no failed job, a log that cannot be read).
+first_error() {
+  local since runs run jobs job jid log line esc
+  err_job=; err_line=
+  since=$(queued_since) || return 0
+  [ -n "$since" ] || return 0
+  runs=$(gh run list --event merge_group --limit 100 --json databaseId,headBranch,createdAt 2>/dev/null |
+    jq -r --arg p "gh-readonly-queue/$base/pr-$number-" --arg s "$since" '.[] | select((.headBranch | startswith($p)) and .createdAt >= $s) | .databaseId') || return 0
+  jobs=
+  for run in $runs; do
+    jobs+=$(gh run view "$run" --json jobs 2>/dev/null |
+      jq -c '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")') || return 0
+    jobs+=$'\n'
+  done
+  job=$(jq -sc 'sort_by(.completedAt) | first // empty' <<<"$jobs") || return 0
   [ -n "$job" ] || return 0
   jid=$(jq -r .databaseId <<<"$job")
-  # The log of the job: the first ##[error] line, without the time stamp and the colour codes.
-  line=$(gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/jobs/$jid/logs" 2>/dev/null |
-    sed -e 's/\x1b\[[0-9;]*m//g' -e 's/^[0-9T:.Z-]* //' | awk '/^##\[error\]/ { sub(/^##\[error\]/, ""); print; exit }')
+  esc=$(printf '\033')
+  # The log of the job: the first ##[error] line, without the time stamp and the colour codes. A log that cannot be read stops here.
+  log=$(gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/jobs/$jid/logs" 2>/dev/null) || return 0
+  line=$(sed -e "s/${esc}\[[0-9;]*m//g" -e 's/^[0-9T:.Z-]* //' <<<"$log" | awk '/^##\[error\]/ { sub(/^##\[error\]/, ""); print; exit }')
   if [ -z "$line" ]; then # a lost runner leaves no log line: its message is the annotation of the job
-    line=$(gh api "repos/{owner}/{repo}/check-runs/$jid/annotations" --jq '[.[] | select(.annotation_level == "failure")] | first | .message // empty' 2>/dev/null)
+    line=$(gh api "repos/{owner}/{repo}/check-runs/$jid/annotations" --jq '[.[] | select(.annotation_level == "failure")] | first | .message // empty' 2>/dev/null) || return 0
   fi
-  [ -z "$line" ] || echo "$(jq -r .name <<<"$job"): ${line%%$'\n'*}"
+  err_job=$(jq -r .name <<<"$job"); err_line=${line%%$'\n'*}
 }
 
 queue() {
@@ -80,6 +99,7 @@ queue() {
   echo "QUEUED #$number at $head"
 }
 
+base=main
 refuse_unless_ready
 queue
 requeued=false
@@ -91,13 +111,15 @@ while :; do
     3) ;; # left the queue: see why below
     *) exit 5 ;;
   esac
-  err=$(first_error_line)
-  [ -n "$err" ] || { echo "NOT REQUEUED #$number: no error line found in the queue run"; exit 3; }
-  echo "FIRST ERROR #$number: $err"
-  if [ "$requeued" = true ]; then echo "STOPPED #$number: it left the queue again after the requeue"; exit 4; fi
-  if ! grep -qiE "$infra" <<<"$err"; then echo "NOT REQUEUED #$number: not a known infrastructure line"; exit 3; fi
+  first_error
+  if [ "$requeued" = true ]; then
+    echo "STOPPED #$number: it left the queue again after the requeue${err_line:+; the first error: $err_job: $err_line}"; exit 4
+  fi
+  [ -n "$err_line" ] || { echo "NOT REQUEUED #$number: no error line found in the queue run"; exit 3; }
+  echo "FIRST ERROR #$number: $err_job: $err_line"
+  if grep -qE '^FAIL' <<<"$err_line" || ! grep -qiE "$infra" <<<"$err_line"; then echo "NOT REQUEUED #$number: not a known infrastructure line"; exit 3; fi
   cur=$(current_head) || { echo "ERROR #$number: gh pr view failed"; exit 1; }
-  [ "${cur#* }" = "$head" ] || { echo "NOT REQUEUED #$number: the head changed to ${cur#* }"; exit 3; }
+  [ "${cur##* }" = "$head" ] || { echo "NOT REQUEUED #$number: the head changed to ${cur##* }"; exit 3; }
   requeued=true
   echo "REQUEUE #$number once: an infrastructure line"
   refuse_unless_ready

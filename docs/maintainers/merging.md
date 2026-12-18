@@ -184,7 +184,7 @@ summary block. A change to one Go package takes a few minutes; the checks below 
 | a `*.go` file (and `go.mod`, `go.sum`: every package) | `go vet` and `go test -count=1` of its package; the packages whose tests read a changed data file (`charts/` and `internal/cli/checks`, `docs/presets.md` and `internal/presets`, and the others `changes.sh` names); the front end build first when the console package needs `web/dist`; the tests of a new `_test.go` file again with `-count=5`, by name |
 | `.github/scripts/`, `test/`, `security/`, `charts/` | `make ci-scripts-test`, and `python3 -I hack/attack-report.py --validate-registry` |
 | a `.sh` file | `bash -n`; a new one must be executable in git |
-| a `.sh` or workflow file | no new line that ends a pipeline in `grep -q`, `grep -m` or `head` (it fails at random under `set -o pipefail`; write `precheck-ok` on a line that is a false alarm) |
+| a `.sh` or workflow file that turns pipefail on | no new line that ends a pipeline in `grep -q`, `grep -m` or `head` (it fails at random under `set -o pipefail`; write `precheck-ok` on a line that is a false alarm) |
 | `.github/workflows/*.yml` | no new `run:` step that pipes into `tee`, `grep` or `head` without `shell: bash` or `set -o pipefail` (a step without `shell:` runs `bash -e` without pipefail, so a failing first command is hidden; `.github/scripts/workflow-pipes.py`); `actionlint` (SKIP with a note when it is not installed) |
 | `security/*.json` | valid JSON; `release-exceptions.json` passes the release gate's validator (dates `YYYY-MM-DD`) |
 | `charts/` | `helm lint`, a render that gives the same text twice, `test/chart.sh`, `python3 hack/versions_test.py` |

@@ -58,11 +58,13 @@ added_lines() {
 }
 
 # A pipeline that ends in grep -q, grep -m or head fails at random under `set -o pipefail` (the writer gets SIGPIPE).
-# Only added lines are searched. A line that holds the word precheck-ok is left out.
+# Only added lines are searched, and only in a file that turns pipefail on (a script that says pipefail, a workflow with
+# `shell: bash`): without pipefail the status of a pipeline is that of its last command. A line that holds precheck-ok is left out.
 PIPE_RE='\|[[:space:]]*(grep([[:space:]]+-[^[:space:]]*)*[[:space:]]+(-[A-Za-z]*[qm][^[:space:]]*|--quiet|--max-count[^[:space:]]*)|head([[:space:]]|$))'
 int_pipes() {
   local f hits bad=0
   for f in "$@"; do
+    grep -qE 'pipefail|shell:[[:space:]]*bash' "$f" || continue
     hits=$(added_lines "$f" | grep -nE -e "$PIPE_RE" | grep -v 'precheck-ok')
     [ -z "$hits" ] || { echo "$f: a pipeline ends in grep -q, grep -m or head (capture the output in a variable first, or add 'precheck-ok' to the line):"; echo "$hits"; bad=1; }
   done

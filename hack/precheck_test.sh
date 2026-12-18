@@ -155,7 +155,7 @@ printf '#!/usr/bin/env bash\n' >exec.sh; chmod 755 exec.sh
 internal modes plain.sh && bad "modes: a file that is not executable passed" || ok "modes: a new .sh file that is not executable fails"
 internal modes exec.sh && ok "modes: an executable file passes" || bad "modes: an executable file failed"
 
-pipe() { printf '%s\n' "$1" >p.sh; internal pipes p.sh; }
+pipe() { printf 'set -o pipefail\n%s\n' "$1" >p.sh; internal pipes p.sh; }
 pipe 'x=$(foo | grep -q bar)' && bad "pipes: | grep -q passed" || ok "pipes: | grep -q fails"  # precheck-ok
 pipe 'foo | grep -E -q bar' && bad "pipes: | grep -E -q passed" || ok "pipes: | grep -E -q fails"  # precheck-ok
 pipe 'foo | grep -m1 bar' && bad "pipes: | grep -m1 passed" || ok "pipes: | grep -m1 fails"  # precheck-ok
@@ -164,6 +164,10 @@ pipe 'foo | head' && bad "pipes: | head at the end of a line passed" || ok "pipe
 pipe 'foo | grep -q bar # precheck-ok' && ok "pipes: a line with precheck-ok is left out" || bad "pipes: precheck-ok did not help"  # precheck-ok
 pipe 'grep -q bar file' && ok "pipes: grep -q without a pipe passes" || bad "pipes: grep -q without a pipe failed"  # precheck-ok
 pipe 'foo | grep -v bar | sort' && ok "pipes: grep -v in a pipeline passes" || bad "pipes: grep -v failed"  # precheck-ok
+printf 'foo %s head -n 1\n' '|' >nopf.sh
+internal pipes nopf.sh && ok "pipes: a script without pipefail is left out (the status of a pipeline is its last command)" || bad "pipes: a script without pipefail was flagged"
+printf 'jobs:\n  a:\n    steps:\n      - shell: bash\n        run: foo %s head -n 1\n' '|' >wf.yml
+internal pipes wf.yml && bad "pipes: a workflow step with shell: bash passed" || ok "pipes: a workflow with shell: bash is searched"
 pipe 'foo | headline' && ok "pipes: a command that only starts with head passes" || bad "pipes: headline failed"  # precheck-ok
 
 printf '#!/usr/bin/env bash\nif [ x\n' >syn.sh

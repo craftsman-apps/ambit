@@ -6,6 +6,8 @@
 # error), or whose package failed before/after it ran without failing itself, is not a pass: missing execution is printed
 # as NOT RUN and gets no record (the join reports the case not_run), and a package infrastructure failure is an error.
 # Without AMBIT_ATTACK_DIR the tests still run and their results are printed, but no file is written.
+# The Output lines of every failing test and every build failure are printed to stderr (from the decoded `go test -json`
+# events), so the job log shows the real error.
 # Exits 0 when every named test produced a pass or fail record (a failing test is in the record); exits 1 when a named
 # test did not run, a package infrastructure failure happened, or on a usage or registry error.
 set -euo pipefail
@@ -70,16 +72,26 @@ import json, sys
 log, rc = sys.argv[1], int(sys.argv[2])
 actions = {}
 package_failed = False
+build_failed = False
+outputs = []
+plain = []
 for line in open(log, encoding="utf-8", errors="replace"):
-    line = line.strip()
-    if not line.startswith("{"):
+    raw = line.rstrip("\n")
+    if not raw.startswith("{"):
+        if raw.strip():
+            plain.append(raw)
         continue
     try:
-        ev = json.loads(line)
+        ev = json.loads(raw)
     except ValueError:
+        plain.append(raw)
         continue
     test = ev.get("Test")
     act = ev.get("Action")
+    if act in ("output", "build-output") and isinstance(ev.get("Output"), str):
+        outputs.append(ev)
+    if act == "build-fail":
+        build_failed = True
     if test and act in ("pass", "fail", "skip"):
         actions.setdefault(test, []).append(act)
     elif not test and act in ("fail", "build-fail"):
@@ -90,6 +102,15 @@ for line in open(sys.argv[3], encoding="utf-8"):
     if len(p) == 4:
         specs.append((p[0], p[1], p[2], p[3]))
 named_test_fail = any("fail" in actions.get(t, []) for _, _, t, _ in specs)
+failed_tests = {t for t, acts in actions.items() if "fail" in acts}
+if failed_tests or build_failed:
+    for ev in outputs:
+        t = ev.get("Test")
+        if (t and t in failed_tests) or (not t and (build_failed or package_failed)):
+            sys.stderr.write(ev["Output"])
+    if build_failed or (package_failed and not failed_tests):
+        for raw in plain:
+            sys.stderr.write(raw + "\n")
 for pkg, file, test, cid in specs:
     acts = actions.get(test, [])
     if "fail" in acts:
@@ -110,11 +131,6 @@ for pkg, file, test, cid in specs:
         result, note, infra = "not_run", "not run (build error or test missing)", "0"
     print("\t".join([pkg, file, test, cid, result, note, infra]))
 PY
-  if [ "$rc" -ne 0 ]; then
-    # Show the failing test output once, for the job log (never on a clean pass).
-    grep -E '^(--- FAIL|FAIL|panic:|# |\{"Action":"(fail|build-fail)"})' "$log" > "$work/fail$idx.txt" || true
-    head -20 "$work/fail$idx.txt" >&2 || true
-  fi
 done <<< "$pkgs"
 
 npass=0; nfail=0; nnotrun=0; ninfra=0

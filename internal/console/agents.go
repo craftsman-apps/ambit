@@ -1141,12 +1141,22 @@ func (s *KeyService) repairAgentPersonsLocked(ctx context.Context) error {
 		if a.OwnerPerson == "" || a.Owner == "" || strings.HasPrefix(a.Owner, "group:") || identity.IsService(a.Owner) {
 			continue
 		}
-		cur, _, err := s.ownerPersonOf(ctx, a.Owner) // held, released or offboarded: no current person (fail closed)
+		var cur string
+		o, err := s.owner(ctx, a.Owner)
 		switch {
+		case apierrors.IsNotFound(err), errors.Is(err, errBadOwner), errors.Is(err, errOwnerUnlabelled):
+			cur = "" // no readable current person: the agent cannot belong to the address now (fail closed)
 		case err != nil:
 			errs = append(errs, err)
 			continue
-		case cur == a.OwnerPerson:
+		case o.Held != nil && !o.Released && !o.Offboarded:
+			continue // a hold keeps the current person: the "new person" decision stops the agents itself
+		case o.Released || o.Offboarded:
+			cur = "" // released or offboarded: no current person
+		default:
+			cur = o.Person
+		}
+		if cur == a.OwnerPerson {
 			continue
 		}
 		switch a.Mode {

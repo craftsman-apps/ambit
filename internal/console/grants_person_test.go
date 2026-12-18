@@ -273,6 +273,49 @@ func TestBrokerExternalRefusesFormerPersonsGrantAfterReleaseAndNewBind(t *testin
 	}
 }
 
+// Opus L-2b: on the external path a legacy grant counts only where the person-checked path accepts it: an eligible
+// first bind or a never-bound address inside the window, never after a SCIM release and new bind or after the window.
+func TestBrokerExternalLegacyGrantOnlyWherePersonCheckedPathAllows(t *testing.T) {
+	saas := newFakeSaaS(t)
+	conns, _ := connFixture(t, saas)
+	ctx := context.Background()
+	pFormer := mustBind(t, conns.Keys, gEmail, signIn1(srcAcme, "u-former"))
+	grantWith(t, conns, gEmail, "", "at-legacy")
+	b := &Broker{Conns: conns}
+	const path = "/v1/connection/jira"
+	// the eligible first bind inside the window gets its legacy grant
+	if tok, why := brokerAsk(t, b, path, gEmail, externalPerson, "-"); tok != "Bearer at-legacy" {
+		t.Fatalf("legacy grant for the eligible first bind: %q %q", tok, why)
+	}
+	if _, err := conns.Keys.OffboardKeys(ctx, gEmail, "scim PATCH active=false"); err != nil {
+		t.Fatal(err)
+	}
+	released, err := conns.Keys.ReactivateForNewUser(ctx, gEmail)
+	if err != nil || !released {
+		t.Fatalf("SCIM release: %v %v", released, err)
+	}
+	if tok, _ := brokerAsk(t, b, path, gEmail, externalPerson, "-"); tok != "" {
+		t.Fatalf("legacy grant after the release: %q", tok)
+	}
+	pNew, err := conns.Keys.BindPerson(ctx, gEmail, signIn1(srcAcme, "u-new"), ViaOAuth)
+	if err != nil || pNew == pFormer {
+		t.Fatalf("new bind after release: %q %v", pNew, err)
+	}
+	if tok, why := brokerAsk(t, b, path, gEmail, externalPerson, "-"); tok != "" || why == "" {
+		t.Fatalf("legacy grant after release and new bind: %q %q", tok, why)
+	}
+	// a never-bound address keeps its legacy grant only while the window is open
+	const other = "legacy-window@example.com"
+	grantWith(t, conns, other, "", "at-legacy-window")
+	if tok, why := brokerAsk(t, b, path, other, externalPerson, "-"); tok != "Bearer at-legacy-window" {
+		t.Fatalf("legacy grant of a never-bound address in the window: %q %q", tok, why)
+	}
+	closeGrantWindow(t, conns)
+	if tok, why := brokerAsk(t, b, path, other, externalPerson, "-"); tok != "" || why == "" {
+		t.Fatalf("legacy grant after the window: %q %q", tok, why)
+	}
+}
+
 // U11: the tool reader uses the person-checked grant; a held address counts as offboarded.
 func TestToolReaderChecksThePerson(t *testing.T) {
 	tr, c, used := readerFixture(t)

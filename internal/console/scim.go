@@ -419,11 +419,13 @@ func (s *SCIM) activate(ctx context.Context, email string, release bool) error {
 	}
 	// Write the owner record and the held list first: while the gateway block (emails) is still there, a failed step
 	// leaves the address refused and a retry completes the rest.
+	released := release
 	if s.Keys != nil {
 		var err error
 		if release {
-			err = s.Keys.ReactivateForNewUser(ctx, email)
+			released, err = s.Keys.ReactivateForNewUser(ctx, email)
 		} else {
+			released = false
 			err = s.Keys.Reactivate(ctx, email)
 		}
 		if err != nil && !errors.Is(err, ErrBadInput) {
@@ -431,7 +433,7 @@ func (s *SCIM) activate(ctx context.Context, email string, release bool) error {
 			return err
 		}
 	}
-	if release && s.Windows != nil {
+	if released && s.Windows != nil {
 		// The same as the decision "a new person": the former person's capture windows must not capture the new person.
 		if _, err := s.Windows.EndNaming(ctx, email, consoleActor, "the address was given to a new person"); err != nil {
 			slog.Error("scim: end capture windows", "email", email, "err", err)

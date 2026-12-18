@@ -163,6 +163,56 @@ func TestU10_SCIMReleaseEndsCaptureWindows(t *testing.T) {
 	}
 }
 
+// Opus N-a: EndNaming runs only when the SCIM release actually released the record; a retried PATCH with the release
+// flag after a new bind does not end the new holder's capture window.
+func TestU10_SCIMReleaseRetryAfterNewBindDoesNotEndNewWindow(t *testing.T) {
+	mux, s, _, _ := scimFixture(t)
+	ctx := context.Background()
+	s.Keys.PersonKey = testPersonKey
+	win, _ := captureFixture(t, nil)
+	win.Namespace = testNS
+	s.Windows = win
+	const email = "user09@example.com"
+	oldPerson := mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-account-u10-retry"))
+	r := scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, map[string]any{"schemas": []string{scimUserSchema}, "userName": email,
+		"active": false, "emails": []any{map[string]any{"value": email, "primary": true}}})
+	if r.Code != http.StatusCreated {
+		t.Fatalf("create inactive: %d %s", r.Code, r.Body)
+	}
+	var created struct{ ID string }
+	if err := json.Unmarshal(r.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("created user: %s (%v)", r.Body, err)
+	}
+	if r := patchActive(t, mux, created.ID, true); r.Code != http.StatusOK {
+		t.Fatalf("activate: %d %s", r.Code, r.Body)
+	}
+	newPerson := mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-account-u10-retry"))
+	if newPerson == oldPerson {
+		t.Fatalf("release did not start a new person: %q", newPerson)
+	}
+	req := goodRequest()
+	req.Scope.People = []string{email}
+	w, err := win.Start(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the identity provider retrying the PATCH: the release flag stayed on the stored user after a failed save.
+	u, err := s.load(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.ReleaseOnActivate = true
+	if err := s.save(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if r := patchActive(t, mux, created.ID, true); r.Code != http.StatusOK {
+		t.Fatalf("retried activate: %d %s", r.Code, r.Body)
+	}
+	if st := stateOf(t, win.Client, w.Name); st.State != v1.CaptureActive {
+		t.Fatalf("the retried release ended the new holder's window: %+v", st)
+	}
+}
+
 // U10: a new SCIM user created inactive for an offboarded address releases the owner record when it is later activated.
 func TestU10_SCIMInactiveNewUserReleasesOnActivate(t *testing.T) {
 	mux, s, _, _ := scimFixture(t)

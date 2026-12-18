@@ -885,37 +885,39 @@ func (s *KeyService) WithPersonStillCurrent(ctx context.Context, email, person s
 
 // Reactivate clears the owner record's offboarded flag so the person may create keys again.
 func (s *KeyService) Reactivate(ctx context.Context, email string) error {
-	return s.reactivate(ctx, email, false)
+	_, err := s.reactivate(ctx, email, false)
+	return err
 }
 
 // ReactivateForNewUser is Reactivate for a new SCIM user with an offboarded address: it clears the offboarded flag and sets
-// released, so the next sign-in binds a new person and adopts nothing of the former person (FX8c).
-func (s *KeyService) ReactivateForNewUser(ctx context.Context, email string) error {
+// released, so the next sign-in binds a new person and adopts nothing of the former person (FX8c). It reports whether
+// the address is released: false for a record bound after an earlier release, which changes nothing.
+func (s *KeyService) ReactivateForNewUser(ctx context.Context, email string) (bool, error) {
 	return s.reactivate(ctx, email, true)
 }
 
-func (s *KeyService) reactivate(ctx context.Context, email string, release bool) error {
+func (s *KeyService) reactivate(ctx context.Context, email string, release bool) (bool, error) {
 	// Fast path without the lock (the identity provider sends active=true for every user on every sync): no
 	// owner record, or a readable one that is not offboarded, leaves nothing to undo. It writes nothing, so it
 	// needs no term: right after a console restart the new pod waits about 15 s for the Lease.
 	if c, ok := identity.CanonicalEmail(email); ok {
 		if o, err := s.owner(ctx, c); apierrors.IsNotFound(err) || (err == nil && !o.Offboarded && !release) {
-			return nil
+			return false, nil
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx, cancel, err := s.opCtx(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer cancel()
 	if err := checkDecisionFence(ctx); err != nil {
-		return err
+		return false, err
 	}
 	email, ok := identity.CanonicalEmail(email)
 	if !ok {
-		return ErrBadInput
+		return false, ErrBadInput
 	}
 	_, oerr := s.owner(ctx, email)
 	bad := errors.Is(oerr, errBadOwner) // an unreadable record is replaced, or reactivation would fail forever
@@ -960,10 +962,10 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 		// Only now clear the held-address entry: a failure before or here leaves the address listed (refused) and the
 		// next retry takes this path again.
 		if lerr := s.setHeldListed(ctx, email, false); lerr != nil {
-			return fmt.Errorf("remove the address from the held list: %w", lerr)
+			return false, fmt.Errorf("remove the address from the held list: %w", lerr)
 		}
 	}
-	return err
+	return releaseList, err
 }
 
 // Revoke deletes a key. Without admin, only the key's owner may; anyone else gets ErrNotFound.

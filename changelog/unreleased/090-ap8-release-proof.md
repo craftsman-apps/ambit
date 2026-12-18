@@ -1,0 +1,2 @@
+- Every release is measured on a kind cluster on a GitHub-hosted runner, together with the previous release on the same runner.
+- Upgrading: roll back an install made with Helm 4 and upgraded with `ambit upgrade` with `helm rollback --server-side=false` (client-side); `--force-conflicts` left the fields the new chart added (the Dex sidecar container and the console token volume) in place, so the previous console and Dex did not start. `test/rollback.sh` uses the same command.

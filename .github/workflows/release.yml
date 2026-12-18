@@ -5,15 +5,49 @@ on:
 permissions: {}
 
 # The order of a release:
-#   build (release-build.yml: stage, scan, files, attest, publish-oci, draft)
+#   proof (a successful release-proof.yml run on a GitHub-hosted runner exists for this very commit; without one nothing is built)
+#     -> build (release-build.yml: stage, scan, files, attest, publish-oci, draft)
 #     -> supply-chain-check (checks the draft release, the image and both charts from the outside)
 #     -> publish-release (publishes the draft: the last change to a release, it is immutable after it)
 #     -> cli-channels (Homebrew, npm, Scoop, winget; needs approval) -> cli-windows.
 # Everything that builds, signs or attests is in release-build.yml (SLSA Build level 3): its certificates name that file.
 # This file only calls it, checks its result and publishes. A failed scan or check stops everything after it.
 jobs:
+  # The release run on a GitHub-hosted runner (release-proof.yml, package AP8) must have passed for the commit that this tag
+  # points at: the previous release and this one measured on a kind cluster, the suites, the Pod Security check and the
+  # attack tests. Start it before you push the tag: `gh workflow run release-proof.yml -f ref=<commit>`
+  # (docs/maintainers/release-checklist.md). It fails when any suite fails, so a successful run is a passed one; this job
+  # finds that run (.github/scripts/proof-find.sh, which has a test), takes its artifact into this run as `release-proof`
+  # (the Pod Security result for the scan summary, and the numbers for the release report, package AP10), and stops the release
+  # before anything is built, pushed or signed when there is none.
+  proof:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - name: A successful release-proof run exists for this commit
+        id: find
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: |
+          run=$(.github/scripts/proof-find.sh "$GITHUB_SHA" "$GITHUB_REF_NAME")
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "release-proof run $run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
+      - name: Its artifact is for this commit, passed, and says where it was measured
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", RUN: "${{ steps.find.outputs.run }}" }
+        run: |
+          # On a re-run of the proof workflow the newest artifact of that name is the latest attempt (proof-artifact.sh).
+          .github/scripts/proof-artifact.sh "$RUN" "ambit-proven-$GITHUB_SHA" release-proof
+          jq -e --arg sha "$GITHUB_SHA" '.pass == true and .commit == $sha and .label == "measured on a GitHub-hosted runner"' release-proof/summary.json \
+            || { echo "::error::summary.json of release-proof run $RUN is not a pass for $GITHUB_SHA"; exit 1; }
+          [ -s release-proof/runner.json ] && [ -s release-proof/suites/pod-security.json ] \
+            || { echo "::error::the artifact of release-proof run $RUN has no runner.json or no suites/pod-security.json"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: release-proof, path: release-proof, retention-days: 30, if-no-files-found: error }
+
   # The caller's permissions are the most that the jobs of release-build.yml can ask for; each of them asks for less.
   build:
+    needs: proof
     permissions: { contents: write, packages: write, id-token: write, attestations: write }
     uses: ./.github/workflows/release-build.yml
 

@@ -222,34 +222,12 @@ ap9_load_done() {
   python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$2" >/dev/null 2>&1
 }
 
-# --- Helm rollback conflict handling (used by test/rollback.sh and its script-level test)
-json_field() { # file key: prints a JSON string, list joined by spaces, lowercase bool or empty
-  python3 - "$1" "$2" <<'PYJSONFIELD'
-import json, sys
-try:
-    d = json.load(open(sys.argv[1]))
-except Exception:
-    print("")
-    sys.exit(0)
-v = d.get(sys.argv[2], "")
-if isinstance(v, list):
-    print(" ".join(str(x) for x in v))
-elif isinstance(v, bool):
-    print("true" if v else "false")
-elif v is None:
-    print("")
-else:
-    print(str(v))
-PYJSONFIELD
-}
+# --- Helm rollback (used by test/rollback.sh and its script-level test)
 snapshot_controller_fields() { # out
   python3 test/ap9_report.py controller-fields --ns "$NS" --out "$1" >/dev/null 2>&1 || true
 }
-conflict_in_log() {
-  grep -Eqi 'conflict occurred while applying object|Apply failed with [0-9]+ conflicts|field conflict' "$1"
-}
-# ownership_policies LOG: prints the access-log policy names when LOG is the Helm 3 ownership error on an Ambit
-# controller-written access-log policy ("invalid ownership metadata"); returns 1 otherwise.
+# ownership_policies LOG: prints the access-log policy names when LOG is the Helm "invalid ownership metadata" error on
+# an Ambit controller-written access-log policy; returns 1 otherwise.
 ownership_policies() {
   grep -Eqi 'invalid ownership metadata' "$1" || return 1
   local objs
@@ -274,110 +252,52 @@ controller_steps() {
     done
   ) > "$RAW/logs/helm-rollback-$name-controller-steps.log" 2>&1
 }
-# helm_rollback_try NAME REVISION: tries the plain helm rollback first. On Helm 4 with field conflicts it classifies
-# the conflicting resources and managers: conflicts with the controller on the access-log policies follow the
-# documented procedure (stop the controller, wait for its pod, delete the policies) and are retried plain; only
-# release-owned conflicts (managers helm, ambit, ambit-cli) are retried with --force-conflicts; any other conflict is
-# not forced. On Helm 3 the same documented controller steps handle the "invalid ownership metadata" error on the
-# controller-written access-log policy, then plain rollback is retried; Helm 3 never forces. Diagnostic
-# controller-field snapshots are kept per attempt; the immutable reference snapshot is taken on the previous release
-# before the upgrade and is never replaced. Sets RO_PLAIN_RC, RO_PLAIN2_RC, RO_CONTROLLER_STEPS,
-# RO_FORCED_ATTEMPTED, RO_FORCED_RC, RO_FINAL_RC and RO_FAIL_REASON.
+# helm_rollback_try NAME REVISION: rolls back with `helm rollback`, client-side on Helm 4 (--server-side=false): the
+# three-way merge from the current release manifest to the previous one removes fields that the new chart added and that
+# another field manager (ambit, the client-side CLI upgrade) owns. A server-side rollback with --force-conflicts takes
+# over the changed fields but leaves those added fields in place (the release run on a kind cluster found the 0.9.0 Dex
+# sidecar container and the console's token volume left behind, so the previous console and Dex did not start).
+# An "invalid ownership metadata" error on the controller-written access-log policy runs the documented controller steps
+# (stop the controller, wait for its pod, delete the policies) and retries the plain rollback, with every step checked so
+# a failed scale or wait aborts before any delete or retry. Diagnostic controller-field snapshots are kept per attempt;
+# the immutable reference snapshot is taken on the previous release before the upgrade and is never replaced. Sets
+# RO_PLAIN_RC, RO_PLAIN2_RC, RO_CONTROLLER_STEPS, RO_FORCED_ATTEMPTED (false), RO_FORCED_RC (empty), RO_FINAL_RC and
+# RO_FAIL_REASON.
 # shellcheck disable=SC2034
 helm_rollback_try() {
   local name=$1 rev=$2
   local plain="$RAW/logs/helm-rollback-$name-plain.log" plain2="$RAW/logs/helm-rollback-$name-plain2.log"
-  local forced="$RAW/logs/helm-rollback-$name-forced.log"
-  local plain_conf="$RAW/logs/helm-rollback-$name-plain-conflicts.json" plain2_conf="$RAW/logs/helm-rollback-$name-plain2-conflicts.json"
-  rm -f "$plain2" "$forced" "$plain_conf" "$plain2_conf" "$RAW/logs/helm-rollback-$name-controller-steps.log"
+  local flags=()
+  if [[ "$HELM_MAJOR" == 4 ]]; then flags+=(--server-side=false); fi
+  rm -f "$plain2" "$RAW/logs/helm-rollback-$name-controller-steps.log"
   RO_PLAIN_RC=0; RO_PLAIN2_RC=""; RO_CONTROLLER_STEPS=false; RO_FORCED_ATTEMPTED=false
   RO_FORCED_RC=""; RO_FINAL_RC=0; RO_FAIL_REASON=""
   snapshot_controller_fields "$RAW/controller-fields-before-plain-$name.json"
-  helm rollback "$name" "$rev" -n "$NS" --wait --timeout "$HELM_TIMEOUT" > "$plain" 2>&1 || RO_PLAIN_RC=$?
+  helm rollback "$name" "$rev" -n "$NS" --wait --timeout "$HELM_TIMEOUT" ${flags[@]+"${flags[@]}"} > "$plain" 2>&1 || RO_PLAIN_RC=$?
   snapshot_controller_fields "$RAW/controller-fields-after-plain-$name.json"
   if [[ "$RO_PLAIN_RC" == 0 ]]; then
     RO_FINAL_RC=0
     return 0
   fi
-  if [[ "$HELM_MAJOR" != 4 ]]; then
-    local own
-    if own=$(ownership_policies "$plain"); then
-      RO_CONTROLLER_STEPS=true
-      if ! controller_steps "$name" "$own"; then
-        RO_FINAL_RC=$RO_PLAIN_RC
-        RO_FAIL_REASON="the documented controller steps failed: $(tail -c 180 "$RAW/logs/helm-rollback-$name-controller-steps.log" | tr '\n\t' '  ')"
-        return "$RO_FINAL_RC"
-      fi
-      RO_PLAIN2_RC=0
-      helm rollback "$name" "$rev" -n "$NS" --wait --timeout "$HELM_TIMEOUT" > "$plain2" 2>&1 || RO_PLAIN2_RC=$?
-      snapshot_controller_fields "$RAW/controller-fields-after-plain2-$name.json"
-      RO_FINAL_RC=$RO_PLAIN2_RC
-      if [[ "$RO_PLAIN2_RC" != 0 ]]; then
-        RO_FAIL_REASON="plain helm rollback after the controller steps failed on Helm ${HELM_MAJOR:-unknown} (no --force-conflicts retry outside Helm 4)"
-      fi
-      return "$RO_FINAL_RC"
-    fi
-    RO_FINAL_RC=$RO_PLAIN_RC
-    RO_FAIL_REASON="plain helm rollback failed on Helm ${HELM_MAJOR:-unknown} (no --force-conflicts retry outside Helm 4)"
-    return "$RO_FINAL_RC"
-  fi
-  if ! conflict_in_log "$plain"; then
-    RO_FINAL_RC=$RO_PLAIN_RC
-    RO_FAIL_REASON="plain helm rollback failed without field conflicts"
-    return "$RO_FINAL_RC"
-  fi
-  python3 test/ap9_report.py helm-conflicts --log "$plain" --out "$plain_conf" >/dev/null 2>&1 || true
-  local ctrl_objs unhandled
-  ctrl_objs=$(json_field "$plain_conf" controller_policy_objects)
-  unhandled=$(json_field "$plain_conf" unhandled_managers)
-  if [[ -n "$ctrl_objs" ]]; then
-    if [[ -n "$unhandled" ]]; then
-      RO_FINAL_RC=$RO_PLAIN_RC
-      RO_FAIL_REASON="field conflicts include controller policies ($ctrl_objs) and unhandled managers ($unhandled); not forcing"
-      return "$RO_FINAL_RC"
-    fi
+  local own
+  if own=$(ownership_policies "$plain"); then
     RO_CONTROLLER_STEPS=true
-    if ! controller_steps "$name" "$ctrl_objs"; then
+    if ! controller_steps "$name" "$own"; then
       RO_FINAL_RC=$RO_PLAIN_RC
       RO_FAIL_REASON="the documented controller steps failed: $(tail -c 180 "$RAW/logs/helm-rollback-$name-controller-steps.log" | tr '\n\t' '  ')"
       return "$RO_FINAL_RC"
     fi
     RO_PLAIN2_RC=0
-    helm rollback "$name" "$rev" -n "$NS" --wait --timeout "$HELM_TIMEOUT" > "$plain2" 2>&1 || RO_PLAIN2_RC=$?
+    helm rollback "$name" "$rev" -n "$NS" --wait --timeout "$HELM_TIMEOUT" ${flags[@]+"${flags[@]}"} > "$plain2" 2>&1 || RO_PLAIN2_RC=$?
     snapshot_controller_fields "$RAW/controller-fields-after-plain2-$name.json"
-    if [[ "$RO_PLAIN2_RC" == 0 ]]; then
-      RO_FINAL_RC=0
-      return 0
+    RO_FINAL_RC=$RO_PLAIN2_RC
+    if [[ "$RO_PLAIN2_RC" != 0 ]]; then
+      RO_FAIL_REASON="plain helm rollback after the controller steps failed: $(tail -c 180 "$plain2" | tr '\n\t' '  ')"
     fi
-    if ! conflict_in_log "$plain2"; then
-      RO_FINAL_RC=$RO_PLAIN2_RC
-      RO_FAIL_REASON="plain helm rollback failed after the controller steps without field conflicts"
-      return "$RO_FINAL_RC"
-    fi
-    python3 test/ap9_report.py helm-conflicts --log "$plain2" --out "$plain2_conf" >/dev/null 2>&1 || true
-    local rel
-    rel=$(json_field "$plain2_conf" release_owned_only)
-    if [[ "$rel" != true ]]; then
-      RO_FINAL_RC=$RO_PLAIN2_RC
-      RO_FAIL_REASON="field conflicts remain after the controller steps and are not release-owned (managers: $(json_field "$plain2_conf" managers)); not forcing"
-      return "$RO_FINAL_RC"
-    fi
-  else
-    local rel rest
-    rel=$(json_field "$plain_conf" release_owned_only)
-    rest=$(json_field "$plain_conf" unhandled_managers)
-    if [[ "$rel" != true ]]; then
-      RO_FINAL_RC=$RO_PLAIN_RC
-      RO_FAIL_REASON="field conflicts are not release-owned (managers: $(json_field "$plain_conf" managers); unhandled: ${rest:-none}); not forcing"
-      return "$RO_FINAL_RC"
-    fi
+    return "$RO_FINAL_RC"
   fi
-  RO_FORCED_ATTEMPTED=true
-  snapshot_controller_fields "$RAW/controller-fields-before-forced-$name.json"
-  RO_FORCED_RC=0
-  helm rollback "$name" "$rev" -n "$NS" --wait --timeout "$HELM_TIMEOUT" --force-conflicts > "$forced" 2>&1 || RO_FORCED_RC=$?
-  snapshot_controller_fields "$RAW/controller-fields-after-forced-$name.json"
-  RO_FINAL_RC=$RO_FORCED_RC
+  RO_FINAL_RC=$RO_PLAIN_RC
+  RO_FAIL_REASON="plain helm rollback failed without the controller-owned access-log policy error: $(tail -c 180 "$plain" | tr '\n\t' '  ')"
   return "$RO_FINAL_RC"
 }
 

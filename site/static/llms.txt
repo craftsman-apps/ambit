@@ -17,16 +17,36 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 - [Give an agent tools and apps](https://ambitproject.dev/docs/guides/mcp-apps): make an MCP server available and allow chosen tools to chosen groups.
 - [Set spending limits](https://ambitproject.dev/docs/guides/spending-limits): daily limits per group and per person, in requests or estimated dollars; budgets are off until `limits.enabled` is true.
 - [Offboard someone who leaves](https://ambitproject.dev/docs/guides/someone-leaves): SCIM offboarding ends keys and sessions, revokes app grants at the provider when it has a revocation address, and keeps a record.
+- [Capture the content of calls](https://ambitproject.dev/docs/guides/content-capture): content capture is off by default; an admin turns it on for a set time, the text is masked and encrypted, and retention is short.
 
 ## Reference
 
 - [Agents](https://ambitproject.dev/docs/agents): an owner, its own key and a scope for each agent, and a stop with confirmation (experimental).
 - [The public front door](https://ambitproject.dev/docs/front-door): an optional public MCP address for hosted platforms (experimental; tested with the requests the platforms send, not yet with live accounts).
 - [Audit](https://ambitproject.dev/docs/audit): the audit log of model and tool calls, refusals included; it is on by default.
+- [Notifications](https://ambitproject.dev/docs/notifications): a short message to one channel when something waits for an admin, and for capture events when capture is on; off by default.
 - [Compliance and audits](https://ambitproject.dev/docs/compliance): a mapping to SOC 2, ISO/IEC 27001 and EU AI Act controls, with your part for each. Not a certificate or a report.
 - [Performance](https://ambitproject.dev/docs/performance): time added by the gateway, measured on a test cluster, with the method to repeat it.
 - [Command line](https://ambitproject.dev/docs/cli): every ambit command.
 - [Upgrading](https://ambitproject.dev/docs/upgrading): what to do for each release.
+
+## Explainers
+
+- [FAQ](https://ambitproject.dev/faq): short answers; Ambit is alpha and each answer says what is experimental or measured on a test cluster.
+- [What is an MCP gateway?](https://ambitproject.dev/docs/mcp-gateway): what an MCP gateway does, how it differs from an API gateway and an LLM gateway, and 10 questions to ask, ours included; each answer gives its condition.
+
+## Comparisons
+
+- [Ambit vs LiteLLM](https://ambitproject.dev/docs/compare/litellm): both are open source; compared row by row on 2026-11-30, with sources and dates on each row.
+- [Ambit vs agentgateway](https://ambitproject.dev/docs/compare/agentgateway): Ambit is built on agentgateway; what Ambit adds, compared row by row on 2026-11-30, with sources and dates on each row.
+- [Ambit and ToolHive](https://ambitproject.dev/docs/compare/toolhive): how they fit together; ToolHive runs the MCP servers you add as containers, and Ambit adds approvals, checks and the console.
+
+## Use cases
+
+- [Audit AI agent tool calls](https://ambitproject.dev/docs/use-cases/audit-ai-agent-tool-calls): record model and MCP tool calls, refusals included, with who made them; audit is on by default and delivery is best effort.
+- [Control AI spend by team](https://ambitproject.dev/docs/use-cases/control-ai-spend-by-team): daily limits per group and person in requests or estimated dollars; budgets are off until `limits.enabled` is true.
+- [Offboard people and their AI agents](https://ambitproject.dev/docs/use-cases/offboard-people-and-ai-agents): SCIM deactivation ends keys and sessions and revokes app grants where a revocation address exists; agents are experimental and the call count needs audit on (on by default).
+- [Map Ambit to SOC 2, ISO 27001 and EU AI Act controls](https://ambitproject.dev/docs/use-cases/soc2-iso-27001-eu-ai-act-mapping): which controls Ambit's records support and your part; a mapping, not a certificate or a report.
 
 ## Optional
 

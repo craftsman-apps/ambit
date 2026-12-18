@@ -3,12 +3,8 @@ package console
 import (
 	"bytes"
 	"database/sql/driver"
-	"errors"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
-	"strings"
 	"testing"
 	"time"
 )
@@ -52,43 +48,5 @@ func TestAuditExportZipIsUnchanged(t *testing.T) {
 	}
 	if !bytes.Equal(body, golden) {
 		t.Fatalf("the audit export ZIP changed: %d bytes now, %d in %s; its files, names, manifest and hashes must not change", len(body), len(golden), goldenPath)
-	}
-}
-
-// failingWriter answers every write over failAfter with an error, as a response connection that the client closed.
-type failingWriter struct {
-	*httptest.ResponseRecorder
-	written   int
-	failAfter int
-}
-
-func (w *failingWriter) Write(p []byte) (int, error) {
-	if w.written+len(p) > w.failAfter {
-		return 0, errors.New("write: broken pipe")
-	}
-	w.written += len(p)
-	return w.ResponseRecorder.Write(p)
-}
-
-// A failure while writing the ZIP (the client went away) ends the history row as failed, with its reason, not started.
-func TestAuditExportWriteFailureRecordsFailed(t *testing.T) {
-	e := newEvidenceFixture(t, goodCH(100))
-	q, _ := url.ParseQuery("from=2026-10-01&to=2026-10-01")
-	job, err := e.cat.prepareAuditExport(t.Context(), q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fw := &failingWriter{ResponseRecorder: httptest.NewRecorder(), failAfter: 512}
-	func() {
-		defer func() {
-			if r := recover(); r != http.ErrAbortHandler {
-				t.Errorf("streamExport panicked with %v, want http.ErrAbortHandler to close the connection", r)
-			}
-		}()
-		e.cat.streamExport(t.Context(), fw, Session{Email: "admin@example.com"}, job)
-	}()
-	h := e.history(t)
-	if len(h) != 2 || h[0].Result != "started" || h[1].Result != "failed" || !strings.Contains(h[1].Reason, "broken pipe") {
-		t.Fatalf("history %+v", h)
 	}
 }

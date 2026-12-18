@@ -97,10 +97,11 @@ func (s *KeyService) eachEventMeta(ctx context.Context, fn func(m *metav1.Partia
 }
 
 // Record keeps one event that is not a key change (an evidence export) in the same history, with its retention.
-func (s *KeyService) Record(ctx context.Context, actor, action, detail string) {
+// It returns the error of writing the event, so a caller whose record must end with a result can retry or report it.
+func (s *KeyService) Record(ctx context.Context, actor, action, detail string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.event(ctx, actor, action, "", "", detail)
+	return s.event(ctx, actor, action, "", "", detail)
 }
 
 // Events returns the newest recorded key events (at most historyMax), newest first. Pages are read one at a

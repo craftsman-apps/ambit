@@ -221,12 +221,16 @@ func periodName(from, to time.Time) (string, string) {
 
 type paramsKey struct{}
 
-// exportBlockRows is the most rows in one result block of an export query (#1123). The client receives ClickHouse's
-// native blocks and holds them decoded in memory, column by column; with the server's default max_block_size (65409)
-// a block of calls.csv (40 columns) is about 60 MiB, and the blocks in flight (one read, one current, one buffered)
-// pass the console's 128Mi limit on a day with more than about 65,000 records. A small block keeps the memory bounded
-// however many rows the day has.
-const exportBlockRows = 4096
+// exportBlockRows and exportBlockBytes bound one result block of an export query (#1123). The client receives
+// ClickHouse's native blocks and holds them decoded in memory, column by column; with the server's default
+// max_block_size (65409) a block of calls.csv (40 columns) is about 60 MiB, and the blocks in flight (one read, one
+// current, one buffered) pass the console's 128Mi limit on a day with more than about 65,000 records. A small block
+// keeps the memory bounded however many rows the day has. The preferred byte size lowers the block further when
+// records are wide (long error texts or paths).
+const (
+	exportBlockRows  = 256
+	exportBlockBytes = 256 << 10
+)
 
 // exportContext has the ClickHouse settings of every export query: a time limit, read-only, and a small block size.
 // The block buffer is one block: the reader does not queue the next two blocks while the ZIP writer works on this one.
@@ -234,7 +238,8 @@ func exportContext(ctx context.Context, params clickhouse.Parameters) context.Co
 	ctx = context.WithValue(ctx, paramsKey{}, params) // for the test database, which cannot read ClickHouse's own copy
 	return clickhouse.Context(ctx, clickhouse.WithParameters(params),
 		clickhouse.WithBlockBufferSize(1),
-		clickhouse.WithSettings(clickhouse.Settings{"max_execution_time": int(exportLimit.Seconds()), "readonly": 1, "max_block_size": exportBlockRows}))
+		clickhouse.WithSettings(clickhouse.Settings{"max_execution_time": int(exportLimit.Seconds()), "readonly": 1,
+			"max_block_size": exportBlockRows, "preferred_block_size_bytes": exportBlockBytes}))
 }
 
 // chTime is a DateTime64(9) parameter value.
@@ -318,12 +323,26 @@ type exportEvent struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-func (c *Catalog) recordExport(ctx context.Context, actor string, ev exportEvent) {
+// recordExport writes one export history event. A failed write is tried once more, and its error is logged and
+// returned: the caller knows that the history may still show the export as started.
+func (c *Catalog) recordExport(ctx context.Context, actor string, ev exportEvent) error {
 	b, _ := json.Marshal(ev)
 	slog.Info("evidence export", "id", ev.ID, "export", ev.Export, "period", ev.Period, "by", actor, "result", ev.Result, "rows", ev.Rows, "zipSha256", ev.ZipSHA256, "reason", ev.Reason)
-	if c.Keys != nil {
-		c.Keys.Record(context.WithoutCancel(ctx), actor, evidenceAction, string(b))
+	if c.Keys == nil {
+		return nil
 	}
+	ctx = context.WithoutCancel(ctx)
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err = c.Keys.Record(ctx, actor, evidenceAction, string(b)); err == nil {
+			return nil
+		}
+	}
+	slog.Error("evidence export history not recorded", "id", ev.ID, "export", ev.Export, "result", ev.Result, "err", err)
+	return err
 }
 
 // ExportHistoryRow is one export as the page shows it: its start and its result.
@@ -460,7 +479,7 @@ func (c *Catalog) evidenceExport(w http.ResponseWriter, r *http.Request, s Sessi
 func (c *Catalog) streamExport(ctx context.Context, w http.ResponseWriter, s Session, job *exportJob) {
 	id := newExportID()
 	ev := exportEvent{ID: id, Export: job.export, Period: job.period, Email: job.parameters["email"], Result: "started"}
-	c.recordExport(ctx, s.Email, ev)
+	_ = c.recordExport(ctx, s.Email, ev)
 	generated := c.Evidence.now()
 
 	zipHash := sha256.New()
@@ -481,7 +500,7 @@ func (c *Catalog) streamExport(ctx context.Context, w http.ResponseWriter, s Ses
 			reason = "the client closed the connection"
 		}
 		ev.Result, ev.Reason, ev.Rows = "failed", reason, total
-		c.recordExport(ctx, s.Email, ev)
+		_ = c.recordExport(ctx, s.Email, ev)
 		slog.Error("evidence export failed; the ZIP has no manifest and does not open", "id", id, "export", job.export, "err", err)
 		panic(http.ErrAbortHandler) // close the connection: no end of the chunked body, no central directory
 	}
@@ -525,8 +544,15 @@ func (c *Catalog) streamExport(ctx context.Context, w http.ResponseWriter, s Ses
 	if err := zw.Close(); err != nil {
 		fail(err)
 	}
+	// Send the last bytes before the history says complete: a client that left here did not get the whole ZIP.
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		fail(err)
+	}
+	if ctx.Err() != nil {
+		fail(ctx.Err())
+	}
 	ev.Result, ev.Rows, ev.ZipSHA256 = "complete", total, hex.EncodeToString(zipHash.Sum(nil))
-	c.recordExport(ctx, s.Email, ev)
+	_ = c.recordExport(ctx, s.Email, ev)
 }
 
 func (c *Catalog) registerEvidence(mux *http.ServeMux, admin func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc) {

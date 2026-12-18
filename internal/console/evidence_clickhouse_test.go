@@ -66,9 +66,11 @@ func TestEvidenceOnClickHouse(t *testing.T) {
 		t.Error("an export's settings allowed a write")
 	}
 	// The export's settings limit the block size and keep the query read-only (#1123): ClickHouse accepts them together.
-	var blockRows int64
-	if err := a.DB.QueryRowContext(exportContext(t.Context(), nil), "SELECT toInt64(getSetting('max_block_size'))").Scan(&blockRows); err != nil || blockRows != exportBlockRows {
-		t.Errorf("export max_block_size %d (%v), want %d", blockRows, err, exportBlockRows)
+	var blockRows, blockBytes int64
+	if err := a.DB.QueryRowContext(exportContext(t.Context(), nil),
+		"SELECT toInt64(getSetting('max_block_size')), toInt64(getSetting('preferred_block_size_bytes'))").Scan(&blockRows, &blockBytes); err != nil ||
+		blockRows != exportBlockRows || blockBytes != exportBlockBytes {
+		t.Errorf("export block settings: max_block_size %d, preferred_block_size_bytes %d (%v), want %d and %d", blockRows, blockBytes, err, exportBlockRows, exportBlockBytes)
 	}
 	var want uint64
 	if err := a.DB.QueryRow(`SELECT count() FROM otel_logs WHERE LogAttributes['ambit.kind'] = '' AND Timestamp >= '2026-10-01' AND Timestamp < '2026-10-04'`).Scan(&want); err != nil || want != 6 {

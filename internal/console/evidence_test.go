@@ -451,7 +451,6 @@ func TestEvidenceRefusalsBeforeTheFirstByte(t *testing.T) {
 		{"over 366 days", "/api/evidence/audit.zip?from=2025-01-01&to=2026-12-31", nil, 400, "366 days"},
 		{"over maxRows", "/api/evidence/audit.zip?from=2026-10-01&to=2026-12-31", func(e *evidenceFixture) { e.ch.count = 1001 }, 413, "split the period"},
 		{"store down", "/api/evidence/audit.zip?from=2026-10-01&to=2026-12-31", func(e *evidenceFixture) { e.ch.countErr = errors.New("dial tcp: refused") }, 502, "ClickHouse"},
-		{"one at a time", "/api/evidence/audit.zip?from=2026-10-01&to=2026-12-31", func(e *evidenceFixture) { e.cat.Evidence.running.Store(true) }, 409, "another"},
 		{"no audit store", "/api/evidence/audit.zip?from=2026-10-01&to=2026-12-31", func(e *evidenceFixture) { e.cat.Audit = nil }, 404, "evidence.enabled"},
 	}
 	for _, c := range cases {
@@ -467,10 +466,70 @@ func TestEvidenceRefusalsBeforeTheFirstByte(t *testing.T) {
 			if resp.Header.Get("Content-Type") == "application/zip" || len(e.history(t)) != 0 {
 				t.Errorf("refusal started an export: %v %v", resp.Header, e.history(t))
 			}
-			if c.want != 409 && e.cat.Evidence.running.Load() {
+			if e.cat.Evidence.running.Load() {
 				t.Error("the export slot stayed taken")
 			}
 		})
+	}
+}
+
+// A second export started while one is running is refused with 409 before it sends any query to ClickHouse.
+func TestSecondExportIsRefusedWhileOneRuns(t *testing.T) {
+	ch := goodCH(5000)
+	ch.count, ch.blockAt = 5000, 10
+	ch.blocked, ch.canceled = make(chan struct{}), make(chan struct{})
+	e := newEvidenceFixture(t, ch)
+	e.cat.Evidence.MaxRows = 10000
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, "GET", e.srv.URL+"/api/evidence/audit.zip?from=2026-10-01&to=2026-10-01", nil)
+		req.AddCookie(e.admin)
+		resp, err := e.srv.Client().Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		first <- err
+	}()
+	select {
+	case <-ch.blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first export did not reach the calls query")
+	}
+	ch.mu.Lock()
+	before := len(ch.queries)
+	ch.mu.Unlock()
+	resp, body, err := e.get(t, t.Context(), "/api/evidence/audit.zip?from=2026-10-01&to=2026-10-01", e.admin)
+	if err != nil || resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "another evidence export is running") {
+		t.Fatalf("second export: %v %v %s", resp.StatusCode, err, body)
+	}
+	if bytes.HasPrefix(body, []byte("PK")) {
+		t.Error("the refused export sent ZIP bytes")
+	}
+	ch.mu.Lock()
+	after := len(ch.queries)
+	ch.mu.Unlock()
+	if after != before {
+		t.Errorf("the refused export ran %d ClickHouse queries", after-before)
+	}
+	if !e.cat.Evidence.running.Load() {
+		t.Error("the running export gave up its slot before it finished")
+	}
+	cancel()
+	select {
+	case <-first:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first export did not stop after its client left")
+	}
+	var h []exportEvent
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if h = e.history(t); len(h) == 2 && !e.cat.Evidence.running.Load() {
+			break
+		}
+	}
+	if len(h) != 2 || h[0].Result != "started" || h[1].Result != "failed" {
+		t.Fatalf("history after the first export left %+v", h)
 	}
 }
 

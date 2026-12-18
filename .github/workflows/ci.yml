@@ -161,6 +161,10 @@ jobs:
           test/ap9_restarts_flow_test.sh
       - name: The e2e matrix of a manual run can be limited to some parts
         run: .github/scripts/e2e-parts_test.sh
+      - name: The local precheck maps changed paths to the checks they need and prints the e2e parts they touch
+        run: hack/precheck_test.sh
+      - name: A run step that pipes into tee, grep or head needs shell bash or pipefail (the finder and its test)
+        run: .github/scripts/workflow-pipes_test.sh
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets
         run: .github/scripts/release-skip_test.sh
       - name: The release check looks at the image by digest, and fails without one

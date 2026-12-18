@@ -1,0 +1,1167 @@
+{
+  "schema": "ambit.proven-report/v1",
+  "version": "0.9.0",
+  "tag": "v0.9.0",
+  "commit": "9c1689a55fd4ef78398d9b9104443a8867385efe",
+  "date": "2027-01-20",
+  "generatedAt": "2027-01-20T09:00:00Z",
+  "result": "passed with warnings",
+  "summary": {
+    "passed": 13,
+    "warned": 1,
+    "failed": 0,
+    "notRun": 0,
+    "info": 2
+  },
+  "measuredOn": {
+    "label": "measured on a GitHub-hosted runner",
+    "runner": "github-hosted ubuntu-latest",
+    "os": "Linux X64",
+    "image": "ubuntu26",
+    "imageVersion": "20261214.36.1",
+    "cpu": "4 vCPU, AMD EPYC 7763 64-Core Processor",
+    "memoryGiB": 16,
+    "kind": "kind v0.33.0 go1.26.7 linux/amd64",
+    "kubernetes": "v1.37.0",
+    "started": "2026-12-18T13:04:12Z",
+    "finished": "2026-12-18T14:31:44Z",
+    "run": "https://github.com/craftsman-apps/ambit/actions/runs/50300586887",
+    "raw": {
+      "file": "ambit-proven-0.9.0-runner.json",
+      "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-runner.json"
+    }
+  },
+  "checks": [
+    {
+      "id": "scorecard",
+      "group": "secure",
+      "title": "OpenSSF Scorecard",
+      "status": "info",
+      "gate": false,
+      "value": "Score 6.6 / 10",
+      "summary": "About 18 automated checks of the repository, each scored 0 to 10, with one weighted total. Read from scorecard.dev when the report was made.",
+      "reason": "",
+      "detail": {
+        "score": 6.6,
+        "date": "2026-12-18T17:33:15Z",
+        "commit": "ea8e6ef632989904b5f8bf14987c8c17a9a9d20a",
+        "lowest": [
+          {
+            "name": "CI-Tests",
+            "score": -1
+          },
+          {
+            "name": "SAST",
+            "score": -1
+          },
+          {
+            "name": "CII-Best-Practices",
+            "score": 0
+          },
+          {
+            "name": "Code-Review",
+            "score": 0
+          },
+          {
+            "name": "Contributors",
+            "score": 0
+          },
+          {
+            "name": "Maintained",
+            "score": 0
+          },
+          {
+            "name": "Signed-Releases",
+            "score": 0
+          },
+          {
+            "name": "Branch-Protection",
+            "score": 3
+          }
+        ]
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-scorecard.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-scorecard.json"
+      }
+    },
+    {
+      "id": "bestpractices",
+      "group": "secure",
+      "title": "OpenSSF Best Practices badge",
+      "status": "info",
+      "gate": false,
+      "value": "Passing, Baseline 1",
+      "summary": "The project answers each criterion with a reason, and anyone can read the answers on bestpractices.dev.",
+      "reason": "",
+      "detail": {
+        "level": "passing",
+        "baseline": "baseline-1",
+        "passingPercent": 100,
+        "url": null
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-best-practices.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-best-practices.json"
+      }
+    },
+    {
+      "id": "slsa",
+      "group": "secure",
+      "title": "SLSA Build level 3",
+      "status": "pass",
+      "gate": true,
+      "value": "Build L3",
+      "summary": "Every file kind has build provenance from the reusable release-build.yml workflow, checked with gh attestation verify on this tag.",
+      "reason": "",
+      "detail": {
+        "kinds": {
+          "cli": true,
+          "image": true,
+          "charts": true
+        },
+        "files": 18,
+        "bundles": 18,
+        "sboms": 8,
+        "archives": 6,
+        "imageDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "chartDigests": {
+          "ambit": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "ambit-crds": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "raw": null
+    },
+    {
+      "id": "sigstore",
+      "group": "secure",
+      "title": "Sigstore signatures",
+      "status": "pass",
+      "gate": true,
+      "value": "Image, CLI, charts",
+      "summary": "The image and both charts carry a cosign signature, and every CLI file has a .sigstore.json bundle; supply-chain-check verified them against the digests that the build pushed.",
+      "reason": "",
+      "detail": {
+        "kinds": {
+          "cli": true,
+          "image": true,
+          "charts": true
+        },
+        "files": 18,
+        "bundles": 18,
+        "sboms": 8,
+        "archives": 6,
+        "imageDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "chartDigests": {
+          "ambit": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "ambit-crds": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "raw": null
+    },
+    {
+      "id": "sbom",
+      "group": "secure",
+      "title": "SBOM (software bill of materials)",
+      "status": "pass",
+      "gate": true,
+      "value": "8 SBOM files",
+      "summary": "One SPDX file for each CLI archive and each image platform; the check fails when one is missing or is not SPDX.",
+      "reason": "",
+      "detail": {
+        "kinds": {
+          "cli": true,
+          "image": true,
+          "charts": true
+        },
+        "files": 18,
+        "bundles": 18,
+        "sboms": 8,
+        "archives": 6,
+        "imageDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "chartDigests": {
+          "ambit": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "ambit-crds": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "raw": null
+    },
+    {
+      "id": "codeql",
+      "group": "secure",
+      "title": "CodeQL",
+      "status": "pass",
+      "gate": true,
+      "value": "0 open alerts",
+      "summary": "Open code-scanning alerts of the repository when the report was made (Go and TypeScript).",
+      "reason": "",
+      "detail": {
+        "open": 0,
+        "bySeverity": {
+          "critical": 0,
+          "high": 0,
+          "medium": 0,
+          "low": 0,
+          "other": 0
+        }
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-codeql-alerts.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-codeql-alerts.json"
+      }
+    },
+    {
+      "id": "govulncheck",
+      "group": "secure",
+      "title": "govulncheck",
+      "status": "pass",
+      "gate": true,
+      "value": "0 reachable",
+      "summary": "Go code: no reachable vulnerability in the functions that Ambit calls. Findings in modules or packages that are not called are counted apart.",
+      "reason": "",
+      "detail": {
+        "reachable": 0,
+        "findings": 0,
+        "packageOnly": 0,
+        "moduleOnly": 0
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-scan-summary.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-scan-summary.json"
+      }
+    },
+    {
+      "id": "trivy",
+      "group": "secure",
+      "title": "Trivy image scan",
+      "status": "pass",
+      "gate": true,
+      "value": "0 that affect Ambit",
+      "summary": "Every Critical and High finding of every image the chart installs is fixed, or explained in the reviewed VEX file (security/ambit.openvex.json).",
+      "reason": "",
+      "detail": {
+        "images": 25,
+        "counts": {
+          "critical": 8,
+          "high": 342,
+          "low": 98,
+          "medium": 546,
+          "unknown": 18
+        },
+        "remainingCriticalHigh": 0,
+        "explainedStatements": 3,
+        "explainedFindings": 7,
+        "ownImage": {
+          "critical": 0,
+          "high": 0
+        },
+        "grypeCounts": {
+          "critical": 30,
+          "high": 324,
+          "low": 86,
+          "medium": 636,
+          "negligible": 18,
+          "unknown": 10
+        },
+        "problems": []
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-scan-summary.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-scan-summary.json"
+      }
+    },
+    {
+      "id": "kubescape",
+      "group": "secure",
+      "title": "Kubescape: NSA/CISA",
+      "status": "pass",
+      "gate": true,
+      "value": "Score 89 %",
+      "summary": "The NSA/CISA hardening score of the rendered chart (the lowest of the renders: default values and every optional feature on). Every failed control has a written reason in security/kubescape-exceptions.json.",
+      "reason": "",
+      "detail": {
+        "renders": {
+          "all": {
+            "nsaScore": 91.23922,
+            "failedControls": 52,
+            "excepted": 52,
+            "unexplained": 0
+          },
+          "default": {
+            "nsaScore": 89.21211,
+            "failedControls": 25,
+            "excepted": 25,
+            "unexplained": 0
+          }
+        },
+        "explainedControls": 3
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-scan-summary.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-scan-summary.json"
+      }
+    },
+    {
+      "id": "podsecurity",
+      "group": "secure",
+      "title": "Pod Security: restricted",
+      "status": "pass",
+      "gate": true,
+      "value": "11 pods checked",
+      "summary": "Every pod in the Ambit namespace on the upgraded release, checked against the restricted Pod Security profile.",
+      "reason": "",
+      "detail": {
+        "profile": "restricted",
+        "podsChecked": 11,
+        "findings": 0
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-pod-security.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-pod-security.json"
+      }
+    },
+    {
+      "id": "ai",
+      "group": "secure",
+      "title": "Attack tests",
+      "status": "pass",
+      "gate": true,
+      "value": "8 of 10 Agentic risks tested",
+      "summary": "Attack tests against Ambit's controls, mapped to the OWASP Agentic, MCP and LLM lists and to MITRE ATLAS. An item counts as tested only when a cluster case passes.",
+      "reason": "",
+      "detail": {
+        "lists": [
+          {
+            "id": "owasp-agentic",
+            "name": "OWASP Top 10 for Agentic Applications",
+            "version": "2026",
+            "source": "https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/",
+            "tested": 8,
+            "out_of_scope": 2,
+            "failed": 0,
+            "not_run": 0,
+            "total": 10
+          },
+          {
+            "id": "owasp-mcp",
+            "name": "OWASP MCP Top 10",
+            "version": "v0.1 (2025, beta)",
+            "source": "https://github.com/OWASP/www-project-mcp-top-10",
+            "tested": 10,
+            "out_of_scope": 0,
+            "failed": 0,
+            "not_run": 0,
+            "total": 10
+          },
+          {
+            "id": "owasp-llm",
+            "name": "OWASP Top 10 for LLM Applications",
+            "version": "2026",
+            "source": "https://genai.owasp.org/top-10-for-llm-applications-2026/",
+            "tested": 5,
+            "out_of_scope": 5,
+            "failed": 0,
+            "not_run": 0,
+            "total": 10
+          },
+          {
+            "id": "mitre-atlas",
+            "name": "MITRE ATLAS",
+            "version": "v2026.11",
+            "source": "https://github.com/mitre-atlas/atlas-data",
+            "tested": 30,
+            "out_of_scope": 17,
+            "failed": 0,
+            "not_run": 0,
+            "total": 47
+          }
+        ]
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-attack-results.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-attack-results.json"
+      }
+    },
+    {
+      "id": "added",
+      "group": "measured",
+      "title": "Time Ambit adds",
+      "status": "pass",
+      "gate": true,
+      "value": "1.4 ms added to a model call (median)",
+      "summary": "The same requests with and without Ambit, on the same runner, one after the other. Added time is the median of the runs of a case minus the median of its direct baseline.",
+      "reason": "",
+      "detail": {
+        "added": [
+          {
+            "case": "llm-jwt",
+            "rate": 10,
+            "p50_ms": 1.4,
+            "p95_ms": 3.1,
+            "p99_ms": 7.5
+          },
+          {
+            "case": "llm-jwt",
+            "rate": 50,
+            "p50_ms": 1.4,
+            "p95_ms": 5.2,
+            "p99_ms": 8.5
+          },
+          {
+            "case": "llm-key",
+            "rate": 10,
+            "p50_ms": 1.5,
+            "p95_ms": 3.8,
+            "p99_ms": 5.3
+          },
+          {
+            "case": "llm-key",
+            "rate": 50,
+            "p50_ms": 1.4,
+            "p95_ms": 3.2,
+            "p99_ms": 7.6
+          },
+          {
+            "case": "mcp-mask",
+            "rate": 10,
+            "p50_ms": 4.9,
+            "p95_ms": 12.5,
+            "p99_ms": 18.4
+          },
+          {
+            "case": "mcp-mask",
+            "rate": 50,
+            "p50_ms": 4.5,
+            "p95_ms": 15.7,
+            "p99_ms": 35.6
+          },
+          {
+            "case": "mcp-compress",
+            "rate": 10,
+            "p50_ms": 4.8,
+            "p95_ms": 11.7,
+            "p99_ms": 17.0
+          },
+          {
+            "case": "mcp-compress",
+            "rate": 50,
+            "p50_ms": 4.3,
+            "p95_ms": 12.7,
+            "p99_ms": 28.3
+          }
+        ]
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-proof-summary.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-proof-summary.json"
+      }
+    },
+    {
+      "id": "stress",
+      "group": "measured",
+      "title": "Breaking point",
+      "status": "pass",
+      "gate": true,
+      "value": "200 requests per second",
+      "summary": "Load is raised in steps until errors exceed 1 % or the 99th percentile passes 1 second. The last step that passed is the value, with the pod that limited it.",
+      "reason": "",
+      "detail": {
+        "paths": {
+          "llm-key": {
+            "lastPassedRate": 200,
+            "firstFailedRate": 400,
+            "known": true,
+            "limitedBy": "gateway",
+            "reason": "cpu"
+          },
+          "mcp-mask": {
+            "lastPassedRate": 200,
+            "firstFailedRate": 400,
+            "known": true,
+            "limitedBy": "guard",
+            "reason": "cpu"
+          }
+        },
+        "rule": "a valid step fails when errors/offered > 1% or p99 > 1000 ms; a step whose sender could not sustain the requested rate is an invalid measurement (retried up to SENDER_ATTEMPTS) and leaves the breaking point unknown"
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-stress.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-stress.json"
+      }
+    },
+    {
+      "id": "restarts",
+      "group": "reliable",
+      "title": "Pods stopped under load",
+      "status": "pass",
+      "gate": true,
+      "value": "7 stops under load",
+      "summary": "Each component is stopped under steady traffic; the suite counts failed calls and lost audit records, and the time until the pod is ready again.",
+      "reason": "",
+      "detail": {
+        "stops": [
+          {
+            "id": "gateway",
+            "method": "delete-pod",
+            "readyAfterSeconds": 3.06,
+            "errors": 0,
+            "lostRecords": 0,
+            "notAnswered": 0
+          },
+          {
+            "id": "guard",
+            "method": "delete-pod",
+            "readyAfterSeconds": 2.99,
+            "errors": 39,
+            "lostRecords": 0,
+            "notAnswered": 0
+          },
+          {
+            "id": "collector",
+            "method": "delete-pod",
+            "readyAfterSeconds": 4.31,
+            "errors": 0,
+            "lostRecords": 150,
+            "notAnswered": 0
+          },
+          {
+            "id": "clickhouse",
+            "method": "delete-pod",
+            "readyAfterSeconds": 13.41,
+            "errors": 0,
+            "lostRecords": 0,
+            "notAnswered": 0
+          },
+          {
+            "id": "console",
+            "method": "delete-pod",
+            "readyAfterSeconds": 3.2,
+            "errors": 0,
+            "lostRecords": 0,
+            "notAnswered": 0
+          },
+          {
+            "id": "controller",
+            "method": "delete-pod",
+            "readyAfterSeconds": 1.66,
+            "errors": 0,
+            "lostRecords": 0,
+            "notAnswered": 0
+          },
+          {
+            "id": "container-gateway",
+            "method": "crictl-kill",
+            "readyAfterSeconds": 2.91,
+            "errors": 25,
+            "lostRecords": 32,
+            "notAnswered": 24
+          }
+        ],
+        "totals": {
+          "calls_sent": 19907,
+          "calls_skipped": 0,
+          "completed": 19843,
+          "duplicate_hashes": 0,
+          "duplicate_records": 0,
+          "errors": 64,
+          "extra_records": 0,
+          "lost_records": 182,
+          "missing_records": 182,
+          "records_distinct": 19725,
+          "records_stored": 19725,
+          "statuses": {
+            "0": 24,
+            "200": 19883
+          },
+          "unconfirmed_windows": [],
+          "unrelated_session_rows": 0
+        }
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-restarts.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-restarts.json"
+      }
+    },
+    {
+      "id": "rollback",
+      "group": "reliable",
+      "title": "Rollback to the previous release",
+      "status": "pass",
+      "gate": true,
+      "value": "Upgrade and rollback checked",
+      "summary": "The previous release is installed, upgraded to this release with ambit upgrade, and rolled back; the same checks run before, after the upgrade and after the rollback.",
+      "reason": "",
+      "detail": {
+        "phases": {
+          "after_rollback": true,
+          "after_upgrade": true,
+          "before_upgrade": true
+        },
+        "checks": 4,
+        "previous": "0.8.3"
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-rollback.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-rollback.json"
+      }
+    },
+    {
+      "id": "versions",
+      "group": "current",
+      "title": "Versions against upstream",
+      "status": "warn",
+      "gate": true,
+      "value": "20 of 24 parts on the newest patch of their line",
+      "summary": "Each part that Ambit pins, against the newest upstream release on the same line, and the upstream security fixes that affect the pinned version.",
+      "reason": "behind: ClickHouse server",
+      "detail": {
+        "generatedAt": "2026-12-18T18:00:50Z"
+      },
+      "raw": {
+        "file": "ambit-proven-0.9.0-versions.json",
+        "url": "https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-versions.json"
+      }
+    }
+  ],
+  "comparison": {
+    "previous": "0.8.3",
+    "rows": [
+      {
+        "case": "llm-direct",
+        "rate": 10,
+        "previous": {
+          "p50_ms": 3.2,
+          "p95_ms": 4.0,
+          "p99_ms": 4.9
+        },
+        "candidate": {
+          "p50_ms": 4.5,
+          "p95_ms": 10.6,
+          "p99_ms": 14.2
+        }
+      },
+      {
+        "case": "llm-direct",
+        "rate": 50,
+        "previous": {
+          "p50_ms": 2.8,
+          "p95_ms": 3.8,
+          "p99_ms": 4.5
+        },
+        "candidate": {
+          "p50_ms": 4.0,
+          "p95_ms": 10.6,
+          "p99_ms": 16.9
+        }
+      },
+      {
+        "case": "llm-jwt",
+        "rate": 10,
+        "previous": {
+          "p50_ms": 4.4,
+          "p95_ms": 5.4,
+          "p99_ms": 6.3
+        },
+        "candidate": {
+          "p50_ms": 5.9,
+          "p95_ms": 13.7,
+          "p99_ms": 21.7
+        }
+      },
+      {
+        "case": "llm-jwt",
+        "rate": 50,
+        "previous": {
+          "p50_ms": 3.7,
+          "p95_ms": 5.0,
+          "p99_ms": 6.5
+        },
+        "candidate": {
+          "p50_ms": 5.4,
+          "p95_ms": 15.8,
+          "p99_ms": 25.4
+        }
+      },
+      {
+        "case": "llm-key",
+        "rate": 10,
+        "previous": {
+          "p50_ms": 4.4,
+          "p95_ms": 5.4,
+          "p99_ms": 6.5
+        },
+        "candidate": {
+          "p50_ms": 6.0,
+          "p95_ms": 14.4,
+          "p99_ms": 19.5
+        }
+      },
+      {
+        "case": "llm-key",
+        "rate": 50,
+        "previous": {
+          "p50_ms": 3.5,
+          "p95_ms": 5.1,
+          "p99_ms": 6.3
+        },
+        "candidate": {
+          "p50_ms": 5.4,
+          "p95_ms": 13.8,
+          "p99_ms": 24.5
+        }
+      },
+      {
+        "case": "mcp-compress",
+        "rate": 10,
+        "previous": {
+          "p50_ms": 5.2,
+          "p95_ms": 6.6,
+          "p99_ms": 8.5
+        },
+        "candidate": {
+          "p50_ms": 6.8,
+          "p95_ms": 15.4,
+          "p99_ms": 24.3
+        }
+      },
+      {
+        "case": "mcp-compress",
+        "rate": 50,
+        "previous": {
+          "p50_ms": 4.5,
+          "p95_ms": 6.0,
+          "p99_ms": 7.7
+        },
+        "candidate": {
+          "p50_ms": 6.1,
+          "p95_ms": 16.5,
+          "p99_ms": 36.9
+        }
+      },
+      {
+        "case": "mcp-direct",
+        "rate": 10,
+        "previous": {
+          "p50_ms": 1.6,
+          "p95_ms": 2.1,
+          "p99_ms": 2.4
+        },
+        "candidate": {
+          "p50_ms": 2.0,
+          "p95_ms": 3.7,
+          "p99_ms": 7.3
+        }
+      },
+      {
+        "case": "mcp-direct",
+        "rate": 50,
+        "previous": {
+          "p50_ms": 1.5,
+          "p95_ms": 2.0,
+          "p99_ms": 2.3
+        },
+        "candidate": {
+          "p50_ms": 1.8,
+          "p95_ms": 3.8,
+          "p99_ms": 8.6
+        }
+      },
+      {
+        "case": "mcp-mask",
+        "rate": 10,
+        "previous": {
+          "p50_ms": 5.3,
+          "p95_ms": 6.6,
+          "p99_ms": 7.8
+        },
+        "candidate": {
+          "p50_ms": 6.9,
+          "p95_ms": 16.2,
+          "p99_ms": 25.7
+        }
+      },
+      {
+        "case": "mcp-mask",
+        "rate": 50,
+        "previous": {
+          "p50_ms": 4.6,
+          "p95_ms": 6.2,
+          "p99_ms": 7.3
+        },
+        "candidate": {
+          "p50_ms": 6.3,
+          "p95_ms": 19.5,
+          "p99_ms": 44.2
+        }
+      }
+    ]
+  },
+  "versions": [
+    {
+      "name": "Ambit console",
+      "kind": "image",
+      "pinned": "0.0.1",
+      "line": "0.0",
+      "sameLine": null,
+      "newest": "0.8.3",
+      "advisories": [],
+      "status": "not_checked"
+    },
+    {
+      "name": "Ory Hydra",
+      "kind": "image",
+      "pinned": "v26.2.0",
+      "line": "26.2",
+      "sameLine": "26.2.0",
+      "newest": "26.2.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "ClickHouse server",
+      "kind": "image",
+      "pinned": "26.3.78.119",
+      "line": "26.3",
+      "sameLine": "26.3.79.6",
+      "newest": "26.11.24.18",
+      "advisories": [],
+      "status": "behind"
+    },
+    {
+      "name": "OpenTelemetry Collector Contrib",
+      "kind": "image",
+      "pinned": "0.167.0",
+      "line": "0.167",
+      "sameLine": "0.167.0",
+      "newest": "0.167.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "Envoy rate limit service",
+      "kind": "image",
+      "pinned": "1a27121a",
+      "line": null,
+      "sameLine": null,
+      "newest": null,
+      "advisories": [],
+      "status": "not_checked"
+    },
+    {
+      "name": "Valkey",
+      "kind": "image",
+      "pinned": "9.1.5-alpine",
+      "line": "9.1",
+      "sameLine": "9.1.5",
+      "newest": "9.2.2",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "ToolHive operator",
+      "kind": "image",
+      "pinned": "v0.80.0",
+      "line": "0.80",
+      "sameLine": "0.80.0",
+      "newest": "0.81.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "ToolHive registry API",
+      "kind": "image",
+      "pinned": "v1.5.4",
+      "line": "1.5",
+      "sameLine": "1.5.4",
+      "newest": "1.9.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "Dex",
+      "kind": "image",
+      "pinned": "v2.46.1-distroless",
+      "line": "2.46",
+      "sameLine": "2.46.1",
+      "newest": "2.46.1",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "agentgateway chart",
+      "kind": "chart",
+      "pinned": "v1.8.1",
+      "line": "1.8",
+      "sameLine": "1.8.1",
+      "newest": "1.8.1",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "agentgateway controller",
+      "kind": "image",
+      "pinned": "v1.8.1",
+      "line": "1.8",
+      "sameLine": "1.8.1",
+      "newest": "1.8.1",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "agentgateway proxy",
+      "kind": "image",
+      "pinned": "v1.8.1",
+      "line": "1.8",
+      "sameLine": "1.8.1",
+      "newest": "1.8.1",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "toolhive-operator chart",
+      "kind": "chart",
+      "pinned": "0.80.0",
+      "line": "0.80",
+      "sameLine": "0.80.0",
+      "newest": "0.81.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "ToolHive operator",
+      "kind": "image",
+      "pinned": "v0.80.0",
+      "line": "0.80",
+      "sameLine": "0.80.0",
+      "newest": "0.81.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "ToolHive proxy runner",
+      "kind": "image",
+      "pinned": "v0.80.0",
+      "line": "0.80",
+      "sameLine": "0.80.0",
+      "newest": "0.81.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "ToolHive vMCP",
+      "kind": "image",
+      "pinned": "v0.80.0",
+      "line": "0.80",
+      "sameLine": "0.80.0",
+      "newest": "0.81.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "ToolHive registry API",
+      "kind": "image",
+      "pinned": "v1.5.4",
+      "line": "1.5",
+      "sameLine": "1.5.4",
+      "newest": "1.9.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "Gateway API CRDs",
+      "kind": "crds",
+      "pinned": "v1.7.0",
+      "line": "1.7",
+      "sameLine": "1.7.0",
+      "newest": "1.7.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "agentgateway CRDs",
+      "kind": "crds",
+      "pinned": "v1.8.1",
+      "line": "1.8",
+      "sameLine": "1.8.1",
+      "newest": "1.8.1",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "ToolHive CRDs",
+      "kind": "crds",
+      "pinned": "0.80.0",
+      "line": "0.80",
+      "sameLine": "0.80.0",
+      "newest": "0.81.0",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "Go toolchain",
+      "kind": "toolchain",
+      "pinned": "1.27.5",
+      "line": "1.27",
+      "sameLine": "1.27.5",
+      "newest": "1.27.5",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "Node.js base image",
+      "kind": "base-image",
+      "pinned": "26-alpine",
+      "line": "26",
+      "sameLine": "26.15.1",
+      "newest": "26.15.1",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "Go base image",
+      "kind": "base-image",
+      "pinned": "1.27.5",
+      "line": "1.27",
+      "sameLine": "1.27.5",
+      "newest": "1.27.5",
+      "advisories": [],
+      "status": "current"
+    },
+    {
+      "name": "distroless static (nonroot)",
+      "kind": "base-image",
+      "pinned": "nonroot",
+      "line": null,
+      "sameLine": null,
+      "newest": null,
+      "advisories": [],
+      "status": "not_checked"
+    }
+  ],
+  "attack": {
+    "lists": [
+      {
+        "id": "owasp-agentic",
+        "name": "OWASP Top 10 for Agentic Applications",
+        "version": "2026",
+        "source": "https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/",
+        "tested": 8,
+        "out_of_scope": 2,
+        "failed": 0,
+        "not_run": 0,
+        "total": 10
+      },
+      {
+        "id": "owasp-mcp",
+        "name": "OWASP MCP Top 10",
+        "version": "v0.1 (2025, beta)",
+        "source": "https://github.com/OWASP/www-project-mcp-top-10",
+        "tested": 10,
+        "out_of_scope": 0,
+        "failed": 0,
+        "not_run": 0,
+        "total": 10
+      },
+      {
+        "id": "owasp-llm",
+        "name": "OWASP Top 10 for LLM Applications",
+        "version": "2026",
+        "source": "https://genai.owasp.org/top-10-for-llm-applications-2026/",
+        "tested": 5,
+        "out_of_scope": 5,
+        "failed": 0,
+        "not_run": 0,
+        "total": 10
+      },
+      {
+        "id": "mitre-atlas",
+        "name": "MITRE ATLAS",
+        "version": "v2026.11",
+        "source": "https://github.com/mitre-atlas/atlas-data",
+        "tested": 30,
+        "out_of_scope": 17,
+        "failed": 0,
+        "not_run": 0,
+        "total": 47
+      }
+    ],
+    "docs": "/docs/attack-tests",
+    "run": {
+      "finished": "2026-12-18T15:06:09Z",
+      "id": "50300586887",
+      "runner": "GitHub-hosted ubuntu-latest, kind",
+      "started": "2026-12-18T15:06:09Z",
+      "url": "https://github.com/craftsman-apps/ambit/actions/runs/50300586887"
+    }
+  },
+  "notCovered": [
+    {
+      "title": "Gateway API conformance",
+      "text": "The official Gateway API conformance tests are not run yet.",
+      "when": "Next"
+    },
+    {
+      "title": "Independent security audit",
+      "text": "No outside firm has audited Ambit yet.",
+      "when": "Later"
+    }
+  ],
+  "marks": [
+    {
+      "id": "scorecard",
+      "label": "OpenSSF Scorecard",
+      "value": "Score 6.6 / 10",
+      "detail": "Live score from scorecard.dev, with each check's score.",
+      "href": "/proven#scorecard"
+    },
+    {
+      "id": "bestpractices",
+      "label": "OpenSSF Best Practices",
+      "value": "Passing, Baseline 1",
+      "detail": "Passing level and Baseline 1; every answer is public on bestpractices.dev.",
+      "href": "/proven#bestpractices"
+    },
+    {
+      "id": "slsa",
+      "label": "SLSA",
+      "value": "Build L3",
+      "detail": "SLSA Build level 3 provenance for release files.",
+      "href": "/proven#slsa"
+    },
+    {
+      "id": "sigstore",
+      "label": "Sigstore signatures",
+      "value": "Image, CLI, charts",
+      "detail": "Signed with cosign or carrying a build attestation bundle; checked against the registry.",
+      "href": "/proven#sigstore"
+    },
+    {
+      "id": "trivy",
+      "label": "Trivy, every image",
+      "value": "0 that affect Ambit",
+      "detail": "Every Critical and High finding fixed or explained in a reviewed VEX file.",
+      "href": "/proven#trivy"
+    },
+    {
+      "id": "govulncheck",
+      "label": "govulncheck",
+      "value": "0 reachable",
+      "detail": "Go code: no reachable vulnerability in the functions Ambit calls.",
+      "href": "/proven#govulncheck"
+    },
+    {
+      "id": "kubescape",
+      "label": "Kubescape NSA/CISA",
+      "value": "Score 89 %",
+      "detail": "NSA/CISA score, with every failed control explained.",
+      "href": "/proven#kubescape"
+    },
+    {
+      "id": "owasp-agentic",
+      "label": "OWASP Agentic Top 10",
+      "value": "8 of 10 tested",
+      "detail": "OWASP Top 10 for Agentic Applications (2026): risks tested with attack cases.",
+      "href": "/proven#ai"
+    }
+  ]
+}

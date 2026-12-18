@@ -126,6 +126,39 @@ deploys nothing.
    Artifact Hub reads the charts from the registry: `publish-oci` pushes `charts/<chart>/artifacthub-repo.yml` to the tag
    `artifacthub.io` of each chart (the file holds only the `repositoryID` line of the verified publisher: no owners, names, e-mail addresses or comments).
 
+6. The `proven-report` job runs after `supply-chain-check` and before `publish-release` (package AP10). It joins the results of
+   every check of the release into one file, `ambit-proven-<version>.json`, with `hack/proven-report.py`, and uploads it
+   to the **draft** release together with the raw results (`ambit-proven-<version>-scan-summary.json`, `-proof-summary.json`,
+   `-runner.json`, `-stress.json`, `-restarts.json`, `-rollback.json`, `-pod-security.json`, `-attack-results.json`,
+   `-versions.json`, `-scorecard.json`, `-best-practices.json`, `-codeql-alerts.json`). Its inputs: the `release-proof` and
+   `scan-results` artifacts of this run, `hack/versions.py`, the Scorecard score (api.scorecard.dev), the Best Practices answer
+   (bestpractices.dev, looked up by the repository address), the open CodeQL alerts and the files of the draft. Immutable releases
+   take no file after publication, so this is the only moment to add it. The `ambit-proven-*` files are not release files: they have no
+   `.sigstore.json` and no attestation. `publish-release` publishes the draft only when its 36 release files and its
+   `ambit-proven-*` files have the hashes that `supply-chain-check` and `proven-report` computed.
+   A check whose input cannot be read is written as "not run" with the reason, and the job writes a warning; it does not stop the
+   release. A check that failed is written as failed. Read the job summary before you approve `cli-channels`: it lists every check
+   that failed, warned or did not run. To see the file again before the release is public: the artifact `ambit-proven-report`
+   of the run (kept 30 days). Re-run only this job with "Re-run failed jobs"; it replaces the files of the earlier attempt.
+7. The site page. After the tag and before the site tag (the site goes live one day after the release tag), open a small pull
+   request that adds the released report to the site. It needs no network during the site build:
+
+   ```sh
+   cd site
+   node scripts/proven-fetch.mjs 0.9.0      # your version, without "v"
+   git status                               # site/src/data/proven/0.9.0.json and site/src/data/ambit-proven.json
+   npm run build && npm run check-proven    # /proven/v0.9.0 and /proven exist, with the title and the h1
+   ```
+
+   The script downloads `ambit-proven-<version>.json` from the GitHub release (`gh release download`), checks it, copies it to
+   `site/src/data/proven/<version>.json` and, when it is the newest report, writes `site/src/data/ambit-proven.json`: the
+   marks of the homepage strip. A mark shows only a result that a check of that release produced. Older reports stay in
+   `site/src/data/proven/`, and each keeps its page `/proven/v<version>`. Do not edit a report by hand. If a mark is missing,
+   read the check in the report: its reason says why. The owner's fallbacks for the strip: if not every upstream Trivy finding is fixed
+   or explained, the Trivy mark says "Ambit's own image: 0 Critical, 0 High" and the report page lists the upstream numbers; if
+   SLSA Build level 3 is missing for a file kind, the SLSA mark names the kinds that have it (the generator does both).
+   Set the Best Practices answer once the badge exists: the job finds the project by the repository address.
+
 ## npm trusted publishing (#148)
 
 The npm step publishes through trusted publishing (GitHub OIDC). No npm token is stored: the workflow has no fallback,

@@ -413,6 +413,10 @@ The repository runs the [OpenSSF Scorecard](https://scorecard.dev/) from `.githu
 
 Scorecard checks how the project is built and maintained, not what the software does. Its checks cover, among others: branch protection and code review, pinned dependencies and actions, the permissions of the workflow tokens, dependency update tooling, known vulnerabilities in dependencies, static analysis and fuzzing, signed releases, a security policy, and an OpenSSF Best Practices badge. Each check has its own score, and the result changes as the project does. This page gives no score: read the current result at the link above. Some checks, such as code review by a second person, depend on how many maintainers a project has.
 
+## Ambit Proven report
+
+Every release has one public report, "Ambit Proven report: v<version>", that joins the results of every check of that release: the supply-chain checks, the scans, the attack tests, the measurements on a GitHub-hosted runner, the restart and rollback tests, and the versions of every part against upstream. The newest report is at [ambitproject.dev/proven](https://ambitproject.dev/proven); each release keeps its own page, `/proven/v<version>`. The report is made by the release workflow, nobody edits it by hand, and the release carries it as `ambit-proven-<version>.json` with the raw result files that it was made from. A check that did not run is shown as "not run" with the reason, never with a value.
+
 ## Sources
 
 The full texts of the SOC 2 criteria and the ISO controls are not free to read. This page names each control by its published number and describes it in its own words, so confirm the exact wording in the documents below before you quote it to an auditor.

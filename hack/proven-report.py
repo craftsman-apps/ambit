@@ -70,7 +70,7 @@ NOT_COVERED = [
 def read_json(path, what="file"):
     """(document, problem): the problem is a plain sentence when the file is missing or not JSON."""
     if not path:
-        return None, f"no {what} was given"
+        return None, f"no {what} was available"
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f), None
@@ -158,7 +158,7 @@ def supply_checks(release_dir, result, image_digest, chart_digests, raw_note):
     """slsa, sigstore and sbom from the draft release's files and the result of the supply-chain-check job."""
     titles = {"slsa": "SLSA Build level 3", "sigstore": "Sigstore signatures", "sbom": "SBOM (software bill of materials)"}
     if not release_dir or not os.path.isdir(release_dir) or result not in ("success", "failure", "cancelled", "skipped"):
-        why = "the files of the draft release were not given" if not release_dir or not os.path.isdir(release_dir) else "the result of supply-chain-check was not given"
+        why = "the files of the draft release were not available" if not release_dir or not os.path.isdir(release_dir) else "the result of supply-chain-check was not available"
         return [not_run(k, "secure", t, why) for k, t in titles.items()]
     names = sorted(os.listdir(release_dir))
     archives = [n for n in names if re.match(r"^ambit_(linux|darwin|windows)_(amd64|arm64)\.(tar\.gz|zip)$", n)]

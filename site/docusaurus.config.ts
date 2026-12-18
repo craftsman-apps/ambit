@@ -45,6 +45,7 @@ const config: Config = {
   staticDirectories: ['static', '../docs/assets'],   // serves /brand/*.svg for the landing page
   i18n: {defaultLocale: 'en', locales: ['en']},
   clientModules: ['./src/analytics.mjs'],   // PostHog page views, production host only
+  plugins: ['./plugins/proven.mjs'],   // /proven and /proven/v<version> from src/data/proven/*.json (AP10)
   presets: [[
     'classic',
     {

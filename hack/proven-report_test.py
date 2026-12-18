@@ -347,7 +347,7 @@ class Command(unittest.TestCase):
             for c in doc["checks"]:
                 if c["raw"]:
                     self.assertIn(c["raw"]["file"], files)
-            self.assertIn("not_run: codeql: no list of CodeQL alerts was given", rc.stdout)
+            self.assertIn("not_run: codeql: no list of CodeQL alerts was available", rc.stdout)
 
     def test_a_short_commit_or_a_bad_date_is_refused(self):
         for bad in (["--commit", "9c1689a"], ["--date", "20 Jan 2027"], ["--version", "latest"]):

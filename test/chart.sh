@@ -857,7 +857,7 @@ r=one("HTTPRoute","ambit-mcp-public")["spec"]
 assert r["hostnames"]==["mcp-public.localtest.me"] and len(r["rules"])==1, r
 assert r["rules"][0]["matches"]==[{"path":{"type":"Exact","value":"/mcp"}}], r
 assert r["rules"][0]["backendRefs"]==[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"ambit-mcp-public"}], r
-assert set(r["rules"][0]["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","X-Ambit-Person","x-api-key","authorization"}, r
+assert set(r["rules"][0]["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","x-api-key","authorization"}, r  # the 0.8.x public list; see C2
 for x in docs:
   if x["kind"]=="HTTPRoute" and x["metadata"]["name"]!="ambit-mcp-public":
     assert all(p["name"]!="ambit-public" for p in x["spec"].get("parentRefs",[])), x["metadata"]["name"]
@@ -1203,7 +1203,7 @@ assert k["matches"]==[{"path":{"type":"Exact","value":"/mcp"},"headers":[{"name"
 assert o["matches"]==[{"path":{"type":"Exact","value":"/mcp"}},{"method":"GET","path":{"type":"Exact","value":"/.well-known/oauth-protected-resource/mcp"}}], o["matches"]
 for x in (k,o):
   assert x["backendRefs"]==[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"ambit-mcp-public"}], x
-  assert set(x["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","X-Ambit-Person","x-api-key","authorization"}, x
+  assert set(x["filters"][0]["requestHeaderModifier"]["remove"])=={"X-Ambit-User","x-api-key","authorization"}, x  # the 0.8.x public list; see C2
 ka=one("AgentgatewayPolicy","ambit-mcp-public-auth")["spec"]["targetRefs"]
 assert ka==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-mcp-public","sectionName":"keys"}], ka
 p=one("AgentgatewayPolicy","ambit-mcp-public-oauth")["spec"]
@@ -1655,23 +1655,31 @@ want_issuers "entra oidc with sub" '[{"id":"entra","type":"oidc","config":{"issu
 want_issuers "entra oidc with sub and upper-case host" '[{"id":"entra","type":"oidc","config":{"issuer":"https://LOGIN.MICROSOFTONLINE.COM/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0"}}]' ''
 want_issuers "oidc issuer with a trailing slash" '[{"id":"okta","type":"oidc","config":{"issuer":"https://acme.okta.test/"}}]' '"{\"okta\":\"https://acme.okta.test\"}"'
 # C2: X-Ambit-Person is removed from client requests on every route that removes X-Ambit-User (and from the guard's disallowed headers).
+# Exception: the public route ambit-mcp-public keeps the 0.8.x 3-header remove list in 0.9.0 because an upgrade from 0.8.x
+# applies that HTTPRoute while the frozen 0.8.x ambit-public-routes policy, which requires this exact list, is still present;
+# the 0.9.0 policy admits both lists. Nothing on the public route reads X-Ambit-Person.
 out_orig=$out
 out="$(printf '%s\n---\n%s\n' "$out_orig" "$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/frontdoor/values.yaml -f test/oauth/values.yaml)")"
 check 'removed=[]
 bad=[]
-def walk(x):
+public_old=[]
+def walk(x, route=None):
     if isinstance(x,dict):
+        if x.get("kind")=="HTTPRoute": route=x.get("metadata",{}).get("name")
         r=x.get("remove")
         if isinstance(r,list) and "X-Ambit-User" in r:
             removed.append(r)
-            if "X-Ambit-Person" not in r: bad.append(r)
+            if route=="ambit-mcp-public" and "X-Ambit-Person" not in r:
+                public_old.append(r)
+                if set(r)!={"X-Ambit-User","x-api-key","authorization"}: bad.append(r)
+            elif "X-Ambit-Person" not in r: bad.append(r)
         d=x.get("disallowedRequestHeaders")
         if isinstance(d,list) and "x-ambit-user" in d and "x-ambit-person" not in d: bad.append(d)
-        for v in x.values(): walk(v)
+        for v in x.values(): walk(v, route)
     elif isinstance(x,list):
-        for v in x: walk(v)
+        for v in x: walk(v, route)
 walk(docs)
-assert len(removed)>=5 and not bad, (len(removed),bad)' "C2: X-Ambit-Person is removed where X-Ambit-User is removed"
+assert len(removed)>=5 and len(public_old)==2 and not bad, (len(removed),len(public_old),bad)' "C2: X-Ambit-Person is removed where X-Ambit-User is removed (except the 0.8.x public route list)"
 out=$out_orig
 rm -f "$W2"
 echo "PASS chart"

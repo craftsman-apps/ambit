@@ -66,7 +66,7 @@ func TestChartPublicRoutePolicyAdmitsThePreviousReleaseRemoveList(t *testing.T) 
 			t.Errorf("%s: admitted %v, want %v", name, got, want)
 		}
 	}
-	check("the list the chart writes (with X-Ambit-Person)", []any{"X-Ambit-User", "X-Ambit-Person", "x-api-key", "authorization"}, true)
-	check("the 0.8.x list", []any{"X-Ambit-User", "x-api-key", "authorization"}, true)
+	check("the 4-header list (with X-Ambit-Person)", []any{"X-Ambit-User", "X-Ambit-Person", "x-api-key", "authorization"}, true)
+	check("the 0.8.x list (the public route in 0.9.0)", []any{"X-Ambit-User", "x-api-key", "authorization"}, true)
 	check("a list without X-Ambit-User", []any{"X-Ambit-Person", "x-api-key", "authorization"}, false)
 }

@@ -70,10 +70,10 @@ IMG=$(kubectl -n "$NS" get deploy ambit-console -o jsonpath='{.spec.template.spe
 # that every later check needs (a server on the front door, a key, the port-forwards, the helpers of the database checks). Check 0 (the install)
 # and check 13 (the removal) are in every part. The sections below are not indented, so that a check keeps its lines.
 case "${OAUTH_PART:-all}" in
-  all) SECTIONS=" infra 12 fd 14 15 16 17 18 19 20 21 " ;;
+  all) SECTIONS=" infra 12 fd 14 15 16 17 18 19 20 21 22 " ;;
   1) SECTIONS=" infra 12 fd 14 17 18 21 " ;;
   2) SECTIONS=" fd 15 " ;;
-  3) SECTIONS=" fd 16 19 20 " ;;
+  3) SECTIONS=" fd 16 19 20 22 " ;;
   *) echo "OAUTH_PART must be 1, 2 or 3 (or empty for every check)"; exit 1 ;;
 esac
 runs() { [[ "$SECTIONS" == *" $1 "* ]]; }
@@ -118,6 +118,11 @@ sec ambit-oauth-cookie --from-literal=cookie="$(rnd 32)"
 sec ambit-oauth-idp-ca --from-file=ca.crt="$W/dbca.pem"
 kubectl -n "$NS" create configmap ambit-oauth-test --from-literal=issuer="https://$IDPH" --from-literal=redirect="https://$AUTH/callback" --dry-run=client -o yaml | kubectl label --local -f - "$L" -o yaml | kubectl apply -f - >/dev/null
 kubectl -n "$NS" apply -f test/oauth/auth-test.yaml >/dev/null
+if [[ -n "${OAUTH_TEST_IMAGE:-}" ]]; then # own cluster: use the test images with this workspace's tag, not the shared local tags
+  for d in "ambit-oauth-idp idp" "ambit-oauth-console console" "ambit-oauth-saas saas"; do
+    set -- $d; kubectl -n "$NS" set image "deploy/$1" "$2=$OAUTH_TEST_IMAGE" >/dev/null
+  done
+fi
 for d in ambit-oauth-idp ambit-oauth-console; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=300s >/dev/null; done
 oaset --wait --timeout 8m
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
@@ -936,6 +941,78 @@ wait_for 60 '(exec 3<>"/dev/tcp/127.0.0.1/$IDPP") 2>/dev/null && (exec 3<>"/dev/
 wait_for 120 '[[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]]' || fail "21 the key list is not served after the upgrade"
 flow
 pass "21 the upgrade from the chart of 0.8.0 was accepted in one step, Hydra's pods were replaced with one Ready all the time, and the sign-in flow, tokens and refresh work after it"
+fi
+
+if runs 22; then
+# --- 22 · FX8b: agents and app connections by person, the token broker, and the 30-day migration window (test/oauthtest/person.py).
+#         O2: same-person on a held address: alice's agent keeps working and refreshes; a real per-user MCP request through the gateway
+#             (alice's key -> broker -> her app token at the test SaaS server) works, direct broker calls give her token only to her
+#             person, none to another person or without X-Ambit-Person. O3: a grant without ambit_person (a 0.8 consent) refreshes while
+#             the window is open; after the window end is moved with the test hook the hook refuses it as agent-inactive while a current
+#             grant still refreshes.
+kubectl -n "$NS" rollout status deploy/ambit-oauth-saas --timeout=120s >/dev/null || fail "22 the test SaaS app is not running"
+go build -o "$W/oauthtest" ./test/oauthtest || fail "22 build test/oauthtest"
+ALICE_PW=$(rnd 16)
+CPOD=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-console -o jsonpath='{.items[0].metadata.name}')
+[[ -n "$CPOD" ]] || fail "22 no console pod"
+CPUID=$(kubectl -n "$NS" get pod "$CPOD" -o jsonpath='{.metadata.uid}')
+# The dex-api proxy in Dex's pod accepts only the console's token for ambit-dex-api bound to the console pod.
+kubectl -n "$NS" create token ambit-console --audience=ambit-dex-api --bound-object-kind Pod --bound-object-name "$CPOD" --bound-object-uid "$CPUID" > "$W/dex-token" || fail "22 token for Dex's gRPC API"
+DEXP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-dex "$DEXP:5557" >/dev/null 2>&1 & echo $! >> "$W/pids"
+wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$DEXP") 2>/dev/null' || fail "22 port-forward to Dex's gRPC API"
+DEX_ADDR="127.0.0.1:$DEXP" DEX_TOKEN_FILE="$W/dex-token" DEX_USER_ID="local-person180" "$W/oauthtest" dexpasswd person180@acme.test "$ALICE_PW" >/dev/null || fail "22 could not add a Dex local password for person180"
+GRANTS="$NS-grants"
+kubectl -n "$GRANTS" create secret generic ambit-conn-saas --from-literal=clientSecret=saas-secret --dry-run=client -o yaml | kubectl apply -f - >/dev/null || fail "22 the test Connection's client secret"
+# The browser on the test host follows the authorization redirect, so the SaaS authorize page is reachable through a
+# port-forward; the console in the cluster reaches the token and revoke endpoints through the Service.
+SAASP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-saas "$SAASP:8080" >/dev/null 2>&1 & echo $! >> "$W/pids"
+wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$SAASP") 2>/dev/null' || fail "22 port-forward to the test SaaS app"
+kubectl -n "$NS" apply -f - >/dev/null <<EOF
+apiVersion: ambitproject.dev/v1alpha1
+kind: Connection
+metadata: { name: saas, labels: { ambitproject.dev/oauth-test: "true" } }
+spec:
+  displayName: SaaS (test)
+  authorizationURL: http://127.0.0.1:$SAASP/authorize
+  tokenURL: http://ambit-oauth-saas.$NS.svc:8080/token
+  revocationURL: http://ambit-oauth-saas.$NS.svc:8080/revoke
+  clientID: ambit-connect
+  clientSecretRef: { name: ambit-conn-saas }
+  scopes: [openid]
+  serverURL: http://ambit-oauth-saas.$NS.svc:8080/mcp
+---
+apiVersion: ambitproject.dev/v1alpha1
+kind: Server
+metadata: { name: saas, labels: { ambitproject.dev/oauth-test: "true" } }
+spec:
+  displayName: SaaS (test)
+  url: http://ambit-oauth-saas.$NS.svc:8080/mcp
+  connection: saas
+---
+apiVersion: ambitproject.dev/v1alpha1
+kind: AccessRule
+metadata: { name: oauth-saas, labels: { ambitproject.dev/oauth-test: "true" } }
+spec: { allSignedIn: true, servers: [{ name: saas }] }
+EOF
+kubectl -n "$NS" wait servers.ambitproject.dev saas --for=condition=Ready --timeout=120s >/dev/null || fail "22 the per-user SaaS server is not Ready"
+wait_for 60 '[[ $(kubectl -n "$NS" get agentgatewaypolicy ambit-conn-saas -o jsonpath='\''{.status.ancestors[*].conditions[?(@.type=="Accepted")].status}'\'' 2>/dev/null) == True ]]' || fail "22 the per-user SaaS broker policy is not accepted"
+BROKER=$(freeport); kubectl -n "$NS" port-forward "pod/$CPOD" "$BROKER:8082" >/dev/null 2>&1 & echo $! >> "$W/pids"
+HADM=$(freeport); kubectl -n "$NS" port-forward pod/ambit-hydra-0 "$HADM:4446" >/dev/null 2>&1 & echo $! >> "$W/pids"
+HADMPUB=$(freeport); kubectl -n "$NS" port-forward pod/ambit-hydra-0 "$HADMPUB:4444" >/dev/null 2>&1 & echo $! >> "$W/pids"
+wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$BROKER") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$HADM") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$HADMPUB") 2>/dev/null' || fail "22 port-forwards to the broker and Hydra's admin and public front"
+person_cmd() { env GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" CONSOLE_BASE="$BASE" ALICE_PW="$ALICE_PW" ADMIN_PW="$PW" BROKER_PORT="$BROKER" HADM_PORT="$HADM" HADM_PUB_PORT="$HADMPUB" STATE_FILE="$W/person.json" ONE_TOOL=time_get_current_time PRIVATE_MCP="$MCP" SAAS_MCP_URL="http://ambit-oauth-saas.$NS.svc:8080/mcp" HTTP_TIMEOUT=90 "$@"; }
+person_cmd "${PY[@]}" test/oauthtest/person.py o2 || fail "22/O2 the agents-and-app-connections-by-person checks failed (see FAIL lines above)"
+pass "22/O2 same-person: alice's agent works and refreshes; the broker gives her app token only for her person, none for another person or without the header"
+person_cmd "${PY[@]}" test/oauthtest/person.py o3a || fail "22/O3 the legacy grant checks failed before the window end (see FAIL lines above)"
+sign_in local admin@ambit.local "$PW" || fail "22 admin sign-in for the window-end hook"
+code=$(api POST /api/test/people/window-end '{}')
+[[ "$code" == 204 ]] || fail "22 the window-end test hook answered $code: $(cat "$W/api")"
+person_cmd "${PY[@]}" test/oauthtest/person.py o3b || fail "22/O3 the legacy grant check failed after the window end (see FAIL lines above)"
+pass "22/O3 a grant without ambit_person refreshes while the window is open and is refused after the window end is moved with the test hook"
+kubectl -n "$NS" delete connection saas --ignore-not-found >/dev/null
+kubectl -n "$NS" delete server saas --ignore-not-found >/dev/null
+kubectl -n "$NS" delete accessrule oauth-saas --ignore-not-found >/dev/null
+kubectl -n "$GRANTS" delete secret ambit-conn-saas --ignore-not-found >/dev/null
 fi
 
 # --- 13 · off again: everything of OAuth goes, the front door stays

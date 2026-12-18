@@ -5,7 +5,34 @@ import { Card } from "@/components/ui/card";
 import { Wordmark } from "@/components/wordmark";
 import { ThemeSwitch } from "@/components/theme-switch";
 
+// The sentence FX8a shows for a sign-in that arrived with another account (console AddressReusedText); the callback
+// sends the browser here with the reason so the sentence is on the login page, in the same plain layout, light and dark.
+const REFUSED_TEXT = "Sign-in refused: this email address belonged to another account before. An admin of Ambit must confirm that it now belongs to you.";
+
+function RefusalPage() {
+  return (
+    <main className="flex min-h-screen flex-col items-center justify-center px-4">
+      <Card className="w-full max-w-sm" data-testid="sign-in-refused">
+        <Wordmark />
+        <h1 className="mt-6 text-lg font-semibold">Sign-in refused</h1>
+        <p className="mt-3 text-body" role="alert">{REFUSED_TEXT}</p>
+        <p className="mt-3 text-body text-muted">An admin decides in Settings → Offboarding. Then sign in again.</p>
+        <Button asChild variant="outline" className="mt-5">
+          <a href="/login">Back to sign in</a>
+        </Button>
+      </Card>
+      <div className="mt-4"><ThemeSwitch /></div>
+    </main>
+  );
+}
+
 export function LoginPage() {
+  const refused = new URLSearchParams(window.location.search).get("error");
+  if (refused === "address-reused" || refused === "address-held") return <RefusalPage />;
+  return <SignInPage />;
+}
+
+function SignInPage() {
   const me = useMe();
   const opts = useLoginOptions();
   if (me.data) return <Navigate to="/" />;

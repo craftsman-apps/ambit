@@ -159,7 +159,7 @@ curl -s -X POST -H "Cookie: ambit_session=$SESSION" -H 'Content-Type: applicatio
 ```
 
 `new-person` offboards the leaver first (keys, app connections, agents) and then lets the new person in with a new person ID. Check the AccessRules that name the address in `users` before you
-send it. The details, and the decision for an account ID that only changed, are in [Offboarding](../offboarding.md#an-address-that-arrives-with-another-account).
+send it. When the address is held, an admin can also decide in the console on **Settings → Offboarding** (**Held addresses**): "The same person", "A new person", "Not this account" (refuse the refused account and keep the current person), or the bulk decision for every held address of one identity provider. The details, including `formerPerson` and `not-this-account`, are in [Offboarding](../offboarding.md#an-address-that-arrives-with-another-account).
 
 ## Related
 

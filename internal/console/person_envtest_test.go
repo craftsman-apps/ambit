@@ -5,6 +5,7 @@ package console
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -201,4 +202,63 @@ func TestPersonRecordsAndHeldListAgainstTheAPIServer(t *testing.T) {
 		t.Errorf("an account without a rule reads the list: %v", err)
 	}
 	_ = cm
+}
+
+// Codex MINOR6/M-2: the refused account's keyed hash is persisted in the owner Secret by the real API server; after a fresh
+// KeyService reads the record again, the refused account is still refused without holding the address, and the known account
+// still signs in to the same person.
+func TestNotThisAccountPersistsAgainstAPIServer(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS not set (run make test-go)")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Stop()
+	ctx := context.Background()
+	admin, err := client.New(cfg, client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: admNS, Labels: map[string]string{"kubernetes.io/metadata.name": admNS}}}))
+	newKeys := func() *KeyService {
+		k := &KeyService{Client: admin, Namespace: admNS, Settings: KeySettings{Enabled: true, InactivityDays: 30, MaxDays: 365},
+			Services: ServiceSettings{Enabled: true, MaxDays: 90, ExposureDays: 7}, Agents: defaultAgents, PersonKey: testPersonKey,
+			Sessions: NewSessionStore(), Now: time.Now}
+		must(k.StartTerm(ctx))
+		return k
+	}
+	k := newKeys()
+	p, err := k.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-1"), ViaConsole)
+	if err != nil || p == "" {
+		t.Fatalf("first bind: %q %v", p, err)
+	}
+	if _, err := k.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-2"), ViaConsole); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("another account: %v", err)
+	}
+	if _, err := k.ResolveNotThisAccount(ctx, userEmail, "admin@acme.com", time.Time{}); err != nil {
+		t.Fatalf("not-this-account: %v", err)
+	}
+	// A new service (as after a console restart) reads the persisted record from the API server.
+	k2 := newKeys()
+	if _, err := k2.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-2"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("the refused account was accepted after a restart: %v", err)
+	}
+	var sec corev1.Secret
+	must(admin.Get(ctx, client.ObjectKey{Namespace: admNS, Name: "ambit-key-owner-" + ownerHash(userEmail)}, &sec))
+	o, err := OwnerFromSecret(&sec)
+	if err != nil || o.Held != nil || len(o.Refused) != 1 {
+		t.Fatalf("persisted owner after the refused retry: %+v %v", o, err)
+	}
+	if got, err := k2.BindPerson(ctx, userEmail, signIn1(srcAcme, "u-1"), ViaConsole); err != nil || got != p {
+		t.Fatalf("the known account after the refused retry: %q wants %q: %v", got, p, err)
+	}
 }

@@ -369,7 +369,16 @@ if STOPCTL:
     stop_q = ("SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('%s', 3) AND LogAttributes['ambit.ingress'] = 'public' "
               "AND LogAttributes['ambit.refusal'] = 'agent-stopped' AND LogAttributes['jwt.email'] = 'alice@acme.test' "
               "AND LogAttributes['ambit.agent'] = '%s' AND LogAttributes['ambit.grant_id'] = '%s'") % (t_stop_db, agentA, grantA)
-    stop_rec = wait(lambda: int(ch(stop_q)) >= 1, 90, 2)
+    # The stop policy and the access-log refusal list are written on the same stop-list watch; a refusal that wins
+    # that race before the access-log policy updates is recorded as "denied". Keep sending a refused request until
+    # the stopped reason is recorded, so the row proves the attributes of an agent-stopped refusal.
+    stop_rec, stop_end = False, time.time() + 90
+    while time.time() < stop_end:
+        if int(ch(stop_q)) >= 1:
+            stop_rec = True
+            break
+        tools(PORTS[0], tokA["access_token"])
+        time.sleep(2)
     check_7_scope03("7 stop: the refusal is recorded as agent-stopped on the public Gateway for the stopped agent and grant", stop_rec, stop_rec)
     t_gw = max(seen.values()) if seen else float("nan")
     t_r = time.time()
@@ -443,20 +452,40 @@ if STOPCTL:
     st, j = token(cidSame, grant_type="refresh_token", refresh_token=tokSame["refresh_token"])
     check("8 the former person's refresh stays refused", st in (400, 401, 403) and "access_token" not in j, (st, j))
     check("8 the former person's token stays refused on every pod", all(tools(p, tokSame["access_token"])[0] in (401, 403) for p in PORTS))
-    kind, det = "", {}
-    for _ in range(30):  # ambit-auth reads the held list every few seconds: a sign-in right after the decision may still see the old list
+    # ambit-auth reads the held list every 3 s on every replica: a sign-in or token exchange right after the decision
+    # may still see the old list (address-held) until the next refresh. Retry both until the new token is issued.
+    kind, det, st, tokNew = "", {}, 0, {}
+    for _ in range(30):
         kind, det = sign_in(Browser(), cidNew, "alice-new", tick=("time",))
-        if kind == "code" or "belonged to another account" not in str(det): break
+        if kind == "code":
+            st, tokNew = exchange(cidNew, det)
+            if st == 200 and tokNew.get("access_token"): break
+        elif "belonged to another account" not in str(det):
+            break
         time.sleep(2)
-    check("8 the new account signs in and consents", kind == "code", (kind, det))
-    st, tokNew = exchange(cidNew, det) if kind == "code" else (0, {})
+    check("8 the new account signs in and consents", kind == "code" and st == 200, (kind, st))
     cl = jwt_claims(tokNew["access_token"]) if st == 200 else {}
     check("8 the new token carries another person ID", st == 200 and re.fullmatch(r"p-[a-z2-7]{24}", cl.get("ambit_person", "")) is not None and cl["ambit_person"] != pA, (st, cl.get("ambit_person")))
     check("8 the new token works on every pod", st == 200 and accepted_everywhere(tokNew["access_token"], 120))
     kind, det = sign_in(Browser(), cidNew, "alice")
     check("8 the former account is another account now: refused, and the address is held again", kind == "error" and det.get("error") == "access_denied" and "code" not in det, (kind, det))
-    code = ctl("resolve", "alice@acme.test", "same-person")  # leave the address as the next checks expect it: bound to the account that signed in last
-    check("8 the admin decides \"the same person\" for the account that was refused last (200)", code == "200", code)
+    code = ctl("resolve", "alice@acme.test", "same-person")
+    check("8 M-2: \"the same person\" cannot decide a former person's account (409)", code == "409", code)
+    code = ctl("resolve", "alice@acme.test", "not-this-account")
+    check("8 the admin refuses that account with \"not this account\" (200)", code == "200", code)
+    check("8 the address is no longer held after not-this-account", wait(lambda: "alice@acme.test" not in ctl_held(), 30), ctl("held"))
+    # the refused account stays refused on its next sign-in, holds nothing again, and leaves the current person alone
+    kind, det = sign_in(Browser(), cidNew, "alice")
+    check("8 M-2: the refused former account is refused again (access_denied, no code)", kind == "error" and det.get("error") == "access_denied" and "code" not in det, (kind, det))
+    time.sleep(3)
+    check("8 M-2: the refused sign-in did not hold the address again", "alice@acme.test" not in ctl_held(), ctl("held"))
+    check("8 M-2: the current person's token still works on every pod", accepted_everywhere(tokNew["access_token"], 120))
+    st_cur = 0
+    for _ in range(30):
+        st_cur, j_cur = token(cidNew, grant_type="refresh_token", refresh_token=tokNew["refresh_token"])
+        if st_cur == 200: break
+        time.sleep(2)
+    check("8 M-2: the current person's grant still refreshes", st_cur == 200 and jwt_claims(j_cur.get("access_token", "a.b.c")).get("ambit_person") == cl.get("ambit_person"), (st_cur, j_cur.get("error")))
     def connect_decided(*a):
         """ambit-auth reads the held list every few seconds: a sign-in right after a decision may still see the old list."""
         end = time.time() + 60
@@ -465,8 +494,8 @@ if STOPCTL:
             except RuntimeError as e:
                 if "belonged to another account" not in str(e) or time.time() > end: raise
                 time.sleep(2)
-    cidLast, tokLast = connect_decided("alice", ("time",), "AliceAgain")
-    check("8 that account signs in again, with the person ID that the address has now", jwt_claims(tokLast["access_token"]).get("ambit_person") == cl.get("ambit_person"), (jwt_claims(tokLast["access_token"]).get("ambit_person"), cl.get("ambit_person")))
+    cidLast, tokLast = connect_decided("alice-new", ("time",), "AliceAgain")
+    check("8 the current account signs in again with the person ID the address has now", jwt_claims(tokLast["access_token"]).get("ambit_person") == cl.get("ambit_person"), (jwt_claims(tokLast["access_token"]).get("ambit_person"), cl.get("ambit_person")))
 
     # The console made the ConfigMap ambit-offboarded for the key held. Later checks (the flow checks after the upgrade of check 21) create it with
     # "kubectl create", so the section leaves no ConfigMap behind.

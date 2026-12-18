@@ -32,6 +32,48 @@ func TestCallbackBindsThePersonAndPutsItIntoTheLoginContext(t *testing.T) {
 	}
 }
 
+// M-1b: Microsoft Entra ID compares the object ID oid at the tenant's v2 issuer (with tid equal to that tenant), not the
+// per-application sub: two registrations of one tenant with different subs are one account. A provider that is not Entra
+// uses sub even if it sends oid and tid, and an Entra token whose tid is not the issuer's tenant is refused.
+func TestCallbackUsesEntraObjectID(t *testing.T) {
+	e := newEnv(t)
+	const iss = "https://login.microsoftonline.com/tenant-1111/v2.0"
+	e.srv.Cfg.IdPIssuer = iss
+	e.idp.claims["entra-app1"] = IDClaims{Issuer: iss, Subject: "pairwise-app1", OID: "oid-1", TID: "tenant-1111", Email: "alice@acme.test", EmailVerified: true}
+	e.idp.claims["entra-app2"] = IDClaims{Issuer: iss, Subject: "pairwise-app2", OID: "oid-1", TID: "tenant-1111", Email: "alice@acme.test", EmailVerified: true}
+	if w := callback(t, e, "entra-app1"); w != 302 {
+		t.Fatalf("app1: status %d", w)
+	}
+	e.hydra.addLogin("B", goodRequestURL(""))
+	b := e.browser()
+	st := e.startLogin(t, b, "B")
+	if w := b.do("GET", "/callback?code=entra-app2|"+url.QueryEscape(st)+"&state="+url.QueryEscape(st), nil, nil).Code; w != 302 {
+		t.Fatalf("app2: status %d", w)
+	}
+	if len(e.be.persons) != 2 || e.be.persons[0] != [3]string{"alice@acme.test", iss, "oid-1"} || e.be.persons[1] != [3]string{"alice@acme.test", iss, "oid-1"} {
+		t.Fatalf("Person calls: %v", e.be.persons)
+	}
+	// A tid that does not match the tenant of the verified issuer is refused; a non-Entra provider with oid/tid uses sub.
+	e.idp.claims["entra-bad"] = IDClaims{Issuer: iss, Subject: "s", OID: "oid-2", TID: "tenant-other", Email: "alice@acme.test", EmailVerified: true}
+	e.hydra.addLogin("C", goodRequestURL(""))
+	b = e.browser()
+	st = e.startLogin(t, b, "C")
+	if w := b.do("GET", "/callback?code=entra-bad|"+url.QueryEscape(st)+"&state="+url.QueryEscape(st), nil, nil).Code; w != 302 {
+		t.Fatalf("mismatched tid: status %d", w)
+	}
+	if len(e.be.persons) != 2 || e.hydra.accepted["C"] != nil {
+		t.Fatalf("a token whose tid is not the issuer tenant was bound: persons %v accepted %v", e.be.persons, e.hydra.accepted["C"])
+	}
+	e2 := newEnv(t)
+	e2.idp.claims["claims"] = IDClaims{Issuer: idpIss, Subject: "sub-1", OID: "oid-1", TID: "tid-1", Email: "alice@acme.test", EmailVerified: true}
+	if w := callback(t, e2, "claims"); w != 302 {
+		t.Fatalf("non-Entra with extra claims: %d", w)
+	}
+	if len(e2.be.persons) != 1 || e2.be.persons[0] != [3]string{"alice@acme.test", idpIss, "sub-1"} {
+		t.Fatalf("a non-Entra provider must use sub: %v", e2.be.persons)
+	}
+}
+
 // U7: an address that belonged to another account: the sign-in is refused with the reason address-reused and Hydra is not told to accept.
 func TestCallbackRefusesAnAddressOfAnotherAccount(t *testing.T) {
 	e := newEnv(t)

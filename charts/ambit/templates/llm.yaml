@@ -24,7 +24,7 @@ spec:
       # After authentication: a valid JWT is already removed by the gateway; what is left in Authorization or x-api-key is a key, which must never reach a model or an MCP server. Providers' own credentials are added later (backend auth).
       filters:
         - type: RequestHeaderModifier
-          requestHeaderModifier: { remove: [X-Ambit-User, x-api-key, authorization] }
+          requestHeaderModifier: { remove: [X-Ambit-User, X-Ambit-Person, x-api-key, authorization] }
       backendRefs: [{ group: agentgateway.dev, kind: AgentgatewayModel, name: "*" }]
 ---
 # Codex fetches the model list with GET /v1/models?client_version=... and reads it as {"models": [...]}. It logs

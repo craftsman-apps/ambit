@@ -22,8 +22,12 @@ import (
 
 // IDClaims are the facts of a verified ID token that Ambit uses.
 type IDClaims struct {
-	Issuer        string
-	Subject       string
+	Issuer  string
+	Subject string
+	// OID and TID are Microsoft Entra ID's object ID and tenant ID ("" from another provider): Entra's sub is per application,
+	// so the account is compared by its object ID oid, with the tenant in the issuer (M-1b: R13).
+	OID           string
+	TID           string
 	Email         string
 	EmailVerified bool
 	Groups        []string

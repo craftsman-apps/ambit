@@ -153,6 +153,37 @@ the timeline is printed), 4 merge conflict, 5 a check failed (the check name and
 1 wrong usage or `gh` keeps failing (an empty or failed queue answer is retried; it never counts as "removed"). Its test
 is `hack/wait-pr_test.sh`.
 
+### Queue a pull request with one script
+
+`hack/queue-pr.sh` queues a pull request and waits for the merge. It is for the step after review, when the head commit is
+accepted:
+
+```
+hack/queue-pr.sh <number> --head <the full commit that was accepted>
+hack/queue-pr.sh <number> --head <sha> --timeout 3h --interval 60
+```
+
+It refuses (exit 2, nothing is queued) when the head of the pull request is not `--head`, when the pull request is not open,
+or when its own checks are not all green (it asks `hack/wait-pr.sh --checks`, and prints that line). Then it runs
+`gh pr merge <number> --merge --auto --match-head-commit <sha>` and waits with `hack/wait-pr.sh`.
+
+When the pull request leaves the queue, it reads the log of the first failed job of the queue run and takes its first error
+line (the first `##[error]` line; for a runner that was lost, the first annotation of the job). It requeues **once**, and only
+when that line is one of these infrastructure lines **and** the head is still `--head`:
+
+| First error line contains | Cause |
+|---|---|
+| `lost communication with the server`, `received a shutdown signal` | the runner was lost (macOS) |
+| `toomanyrequests`, `429 Too Many Requests` | Docker Hub rate limit |
+| `curl: (56)`, `curl 56`, `exit code 56` | the download was cut |
+| `connection reset` | the network |
+| `etcdserver: request timed out` | the test cluster |
+
+Any other first error line is printed and the script stops (exit 3): look at it yourself. A second failure stops, whatever it
+is (exit 4). Exit codes: 0 merged, 1 wrong usage or `gh` failed, 2 refused, 3 left the queue and was not requeued, 4 left
+the queue again after the requeue, 5 the wait ended for another reason (closed, conflict, timeout). The test is
+`hack/queue-pr_test.sh` (fake `gh`; it runs in the `changes-test` job and in `make ci-scripts-test`).
+
 ## Which checks must pass
 
 One name is the proof that the whole CI passed: **`merge-gate`** (the last job of `ci.yml`). It waits for every other job

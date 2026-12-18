@@ -95,7 +95,7 @@ precheck:
 ci-scripts-test:
 	@set -e; \
 	if ! ls charts/ambit/charts/*.tgz >/dev/null 2>&1; then $(MAKE) deps; fi; \
-	for t in .github/scripts/*_test.sh test/*_test.sh hack/precheck_test.sh; do echo "== $$t"; "$$t"; done; \
+	for t in .github/scripts/*_test.sh test/*_test.sh hack/precheck_test.sh hack/queue-pr_test.sh; do echo "== $$t"; "$$t"; done; \
 	echo "== test/oauthtest/refusal_test.py"; python3 test/oauthtest/refusal_test.py
 
 envtest-assets:

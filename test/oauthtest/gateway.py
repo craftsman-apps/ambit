@@ -498,8 +498,14 @@ if STOPCTL:
     cl = jwt_claims(tokNew["access_token"]) if st == 200 else {}
     check("8 the new token carries another person ID", st == 200 and re.fullmatch(r"p-[a-z2-7]{24}", cl.get("ambit_person", "")) is not None and cl["ambit_person"] != pA, (st, cl.get("ambit_person")))
     check("8 the new token works on every pod", st == 200 and accepted_everywhere(tokNew["access_token"], 120))
-    kind, det = sign_in(Browser(), cidNew, "alice")
-    check("8 the former account is another account now: refused, and the address is held again", kind == "error" and det.get("error") == "access_denied" and "code" not in det, (kind, det))
+    # One of the ambit-auth pods may still have the old held list for up to 3 s after the decision: it refuses this sign-in with the same access_denied
+    # but writes no hold. Such a refusal means "not yet": sign in again until the address is held (bounded), so one stale refusal cannot shift the steps below.
+    kind, det = "", {}
+    for _ in range(30):
+        kind, det = sign_in(Browser(), cidNew, "alice")
+        if not (kind == "error" and det.get("error") == "access_denied" and "code" not in det): break
+        if wait(lambda: "alice@acme.test" in ctl_held(), 4): break
+    check("8 the former account is another account now: refused, and the address is held again", kind == "error" and det.get("error") == "access_denied" and "code" not in det and "alice@acme.test" in ctl_held(), (kind, det, ctl("held")))
     code = ctl("resolve", "alice@acme.test", "same-person")
     check("8 M-2: \"the same person\" cannot decide a former person's account (409)", code == "409", code)
     code = ctl("resolve", "alice@acme.test", "not-this-account")

@@ -109,6 +109,26 @@ jobs:
         id: plan
         env: { REF: "${{ inputs.ref }}", PREVIOUS: "${{ inputs.previous }}", WORKFLOW_SHA: "${{ github.workflow_sha }}", GH_TOKEN: "${{ github.token }}", MEASURE_ONLY: "${{ inputs.measure_only }}" }
         run: .github/scripts/proof-plan.sh
+      # The same check as release-build.yml, on the candidate commit, before any cluster starts (#961): a release that the preset
+      # gate would refuse after the tag must fail here, before the tag. A measure-only run measures only, and skips it. The gate needs
+      # no secret: it reads test/presets/results.json and the Git history (fetch-depth 0 above).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !inputs.measure_only }}
+        with: { go-version-file: go.mod, cache: false }
+      - name: Preset live results (make preset-live) are fresh and complete for this commit
+        id: preset_gate
+        if: ${{ !inputs.measure_only }}
+        shell: bash
+        run: |
+          set +e
+          go run ./cmd/presetcheck gate > "$RUNNER_TEMP/preset-gate.txt" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/preset-gate.txt"
+          { echo "### Preset gate (go run ./cmd/presetcheck gate)"; echo; echo '```'; cat "$RUNNER_TEMP/preset-gate.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::The preset gate refused this commit. release-build.yml would refuse the tag the same way. Run make preset-live, merge the new results, and start the release proof on the new commit."
+          fi
+          exit "$status"
 
   measure:
     needs: plan

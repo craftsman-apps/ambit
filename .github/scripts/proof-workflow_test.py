@@ -11,6 +11,8 @@ This test checks:
   - nothing runs between the two benches except `ambit upgrade`;
   - both benches get the same RATES, RUNS, DURATION, WARMUP and SETTLE, from the same env values of the workflow, and only the
     previous one keeps the previous chart (AMBIT_CHART, AMBIT_EXTRA_VALUES);
+  - the preset gate (#961) is a step of the plan job, after proof-plan.sh, with no secret, skipped in a measure-only run, and a failed
+    gate fails the step; the measure job and the attack jobs wait for the plan job, so no cluster starts after a failed gate;
   - measure_only is a dispatch input that is off by default, names the run differently, and skips the attack jobs.
 """
 
@@ -93,6 +95,23 @@ def main():
         between = [names[n] for n in range(pos["bench_previous"] + 1, pos["bench_candidate"])]
         check(between == [names[pos["upgrade"]]], f"between the two benches only `ambit upgrade` may run, found: {between}")
         check(pos["bench_previous"] == pos["install_previous"] + 1, "the previous release must be measured right after its installation")
+
+    # the preset gate (#961): before any cluster, in a full run only
+    plan = steps_of(block(text, "  plan:", "  measure:")[block(text, "  plan:", "  measure:").index("    steps:") + 1:])
+    gate = next((s for s in plan if step_id(s) == "preset_gate"), "")
+    check(gate != "", "the plan job has no step with id preset_gate (go run ./cmd/presetcheck gate)")
+    if gate:
+        check([step_id(s) for s in plan].index("preset_gate") > [step_id(s) for s in plan].index("plan"), "the preset gate runs after the plan step")
+        check("go run ./cmd/presetcheck gate > " in gate, "the gate step runs go run ./cmd/presetcheck gate")
+        check("if: ${{ !inputs.measure_only }}" in gate, "the gate is skipped in a measure-only run")
+        check('exit "$status"' in gate and "set +e" in gate and "continue-on-error" not in gate, "a failed gate fails its step (the exit status of the gate is the status of the step)")
+        check("GITHUB_STEP_SUMMARY" in gate, "the gate's own message goes to the step summary")
+        check("secrets." not in gate and "KEY" not in gate and "TOKEN" not in gate, "the gate step gets no secret")
+    plan_text = "\n".join(block(text, "  plan:", "  measure:"))
+    check("go-version-file: go.mod" in plan_text and plan_text.count("if: ${{ !inputs.measure_only }}") == 2, "setup-go and the gate are both skipped in a measure-only run")
+    check(len(re.findall(r"^    needs: plan$", text, re.M)) >= 2 and "    needs: [plan, measure, attack-tests]" in text,
+          "measure and the attack jobs wait for the plan job, so a failed gate stops them before any cluster starts")
+    check("continue-on-error" not in plan_text, "no step of the plan job may continue on error")
 
     # clusters
     creates = len(re.findall(r"proof-cluster\.sh create", "\n".join(steps)))

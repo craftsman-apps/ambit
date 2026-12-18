@@ -62,6 +62,14 @@ deploys nothing.
    Kubernetes versions, start and end time), `bench/previous` and `bench/candidate` (`runs.tsv` with the sender lag and node CPU of each run, `node-cpu.log`, `summary.md`) and `suites/`
    (`stress.json`, `restarts.json`, `rollback.json`, `pod-security.json`; with the attack tests also `attack-results.json`).
    The artifact is kept 90 days. Do not push the tag when the run failed: fix the cause, and run it again on the new commit.
+   The first job of a full run, `plan`, runs the preset gate (`go run ./cmd/presetcheck gate`, the same check as `release-build.yml`) on the
+   commit, before any cluster starts; a measure-only run skips it. Before any tag, release candidate tags (`v0.9.0-rc.1`) included, confirm that the
+   run for the exact tag commit passed the step "Preset live results (make preset-live) are fresh and complete for this commit" of the `plan` job.
+   A passing gate step is part of the proof: `release-build.yml` runs the same gate after the tag, where a failure cannot be undone quietly.
+   To run the gate by hand, in a fresh worktree of that commit (the gate needs the full history, not a shallow clone):
+   `git worktree add ../gate-check <commit> && (cd ../gate-check && go run ./cmd/presetcheck gate)`, then `git worktree remove ../gate-check`.
+   If it refuses (results older than 7 days, or code that the gate watches changed since the last full run), run `make preset-live`,
+   merge the new `test/presets/results.json`, and start the release run again on the new commit (see `docs/maintainers/preset-testing.md`).
    The `release` workflow stops before it builds anything when no successful run exists for the tagged commit (job `proof`
    of `release.yml`), and takes the artifact into the release run for the release report (package AP10).
 

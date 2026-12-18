@@ -14,9 +14,10 @@ import (
 )
 
 // H11: Deployments and StatefulSets made from ToolHive objects whose pod template uses one of Ambit's own Secrets. It reads
-// only the workloads' metadata and pod templates and the AMBIT_OWN_SECRETS list of the console and controller Deployments:
-// never a Secret object or a Secret value. Ambit's own Secrets are the list of api/v1alpha1 (OwnSecretRefused), with the
-// names that the chart passes to the console and the controller in AMBIT_OWN_SECRETS.
+// only the workloads' metadata and pod templates and the AMBIT_OWN_SECRETS list of Ambit's workloads in the release
+// namespace: never a Secret object or a Secret value. Ambit's own Secrets are the list of api/v1alpha1 (OwnSecretRefused),
+// with the names that the chart passes to the console and the controller in AMBIT_OWN_SECRETS; an older release without
+// that variable gives the Secret names used by the pod templates of Ambit's workloads in the release namespace.
 func h11ToolHiveWorkloads(ctx context.Context, e *Env) Result {
 	deps, err := e.Kube.AppsV1().Deployments("").List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -26,7 +27,7 @@ func h11ToolHiveWorkloads(ctx context.Context, e *Env) Result {
 	if err != nil {
 		return unknownFor(err, "list", "statefulsets in all namespaces", "", "live objects")
 	}
-	configured := ownSecretsOfDeployments(deps.Items, e.Namespace)
+	configured := ownSecretsOfAmbitWorkloads(deps.Items, sts.Items, e.Namespace)
 	var findings []toolHiveWorkloadFinding
 	for i := range deps.Items {
 		d := &deps.Items[i]
@@ -66,11 +67,12 @@ type toolHiveWorkloadFinding struct {
 	owners, secrets       []string
 }
 
-// ownSecretsOfDeployments reads AMBIT_OWN_SECRETS from the console and controller Deployments of the release namespace (the
-// list that the chart helper ambit.ownSecrets renders). A release older than that variable has none: the Secret names that
-// the console and controller pod templates use are Ambit's own then (the chart's own Secrets, without writing a second
-// list here). A release without either still gives the fixed names and prefixes of api/v1alpha1.
-func ownSecretsOfDeployments(deps []appsv1.Deployment, namespace string) []string {
+// ownSecretsOfAmbitWorkloads reads AMBIT_OWN_SECRETS from the Ambit workloads of the release namespace (the list that the
+// chart helper ambit.ownSecrets renders) and, for a release that does not set that variable, the Secret names that the
+// pod templates of all Ambit workloads of the release namespace use (the console, controller, ClickHouse, Dex, Valkey,
+// the collector and the other chart components). A release without either still gives the fixed names and prefixes of
+// api/v1alpha1. Workloads made from ToolHive objects are not Ambit workloads here.
+func ownSecretsOfAmbitWorkloads(deps []appsv1.Deployment, sts []appsv1.StatefulSet, namespace string) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(names ...string) {
@@ -81,12 +83,11 @@ func ownSecretsOfDeployments(deps []appsv1.Deployment, namespace string) []strin
 			}
 		}
 	}
-	for i := range deps {
-		d := &deps[i]
-		if d.Namespace != namespace || (d.Name != "ambit-console" && d.Name != "ambit-controller") {
-			continue
+	addWorkload := func(meta metav1.ObjectMeta, podLabels map[string]string, spec *corev1.PodSpec) {
+		if meta.Namespace != namespace || len(toolHiveOwners(meta.OwnerReferences)) > 0 || !isAmbitWorkload(meta, podLabels) {
+			return
 		}
-		cs := append(append([]corev1.Container{}, d.Spec.Template.Spec.InitContainers...), d.Spec.Template.Spec.Containers...)
+		cs := append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...)
 		for _, c := range cs {
 			for _, env := range c.Env {
 				if env.Name == "AMBIT_OWN_SECRETS" {
@@ -94,9 +95,32 @@ func ownSecretsOfDeployments(deps []appsv1.Deployment, namespace string) []strin
 				}
 			}
 		}
-		add(podSecretNames(&d.Spec.Template.Spec)...)
+		add(podSecretNames(spec)...)
+	}
+	for i := range deps {
+		d := &deps[i]
+		addWorkload(d.ObjectMeta, d.Spec.Template.Labels, &d.Spec.Template.Spec)
+	}
+	for i := range sts {
+		s := &sts[i]
+		addWorkload(s.ObjectMeta, s.Spec.Template.Labels, &s.Spec.Template.Spec)
 	}
 	return out
+}
+
+// isAmbitWorkload reports whether a Deployment or StatefulSet is one of Ambit's own chart workloads: the chart labels its
+// components app.kubernetes.io/name=ambit-* (or dex with app.kubernetes.io/part-of=ambit), and the chart names the
+// gateway ambit and the ToolHive operator toolhive-operator.
+func isAmbitWorkload(meta metav1.ObjectMeta, podLabels map[string]string) bool {
+	labelsMatch := func(l map[string]string) bool {
+		n := l["app.kubernetes.io/name"]
+		return n == "ambit" || strings.HasPrefix(n, "ambit-") || l["app.kubernetes.io/part-of"] == "ambit"
+	}
+	if labelsMatch(meta.Labels) || labelsMatch(podLabels) {
+		return true
+	}
+	n := meta.Name
+	return n == "ambit" || strings.HasPrefix(n, "ambit-") || strings.HasPrefix(n, "toolhive-operator")
 }
 
 // toolHiveOwners are the ownerReferences to ToolHive objects (toolhive.stacklok.dev), as "Kind name". A controller owner

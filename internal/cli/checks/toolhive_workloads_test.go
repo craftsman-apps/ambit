@@ -214,6 +214,34 @@ func TestH11LegacyReleaseWithoutOwnSecretsVariable(t *testing.T) {
 	}
 }
 
+// An older release has no AMBIT_OWN_SECRETS variable: the Secret names of all Ambit workloads of the release namespace's pod
+// templates are Ambit's own, also a Secret used only by ClickHouse. The workload's own Secret is still not reported.
+func TestH11LegacyReleaseSecretUsedOnlyByClickHouse(t *testing.T) {
+	clickhouse := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "ambit-clickhouse", Namespace: ns, Labels: map[string]string{"app.kubernetes.io/name": "ambit-clickhouse"}},
+		Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "clickhouse"}},
+			Volumes:    []corev1.Volume{{Name: "etc", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "acme-clickhouse"}}}},
+		}}},
+	}
+	workload := &appsv1.Deployment{
+		ObjectMeta: toolHiveMeta(ns, "wa-clickhouse-secret", "MCPServer", "wa-clickhouse-secret"),
+		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "mcp", Env: []corev1.EnvVar{
+				secretEnv("A", "acme-clickhouse"), secretEnv("B", "wa-team-token"),
+			}}},
+		}}},
+	}
+	r, _ := runH11(t, fx{kubeObjs: []runtime.Object{clickhouse, workload}})
+	want(t, r, Warn, "1 workload made from a ToolHive object uses Ambit's own Secrets")
+	if len(r.Lines) != 1 || !strings.Contains(r.Lines[0].Message, "uses Secret acme-clickhouse") {
+		t.Fatalf("lines = %+v", r.Lines)
+	}
+	if strings.Contains(r.Lines[0].Message, "wa-team-token") {
+		t.Errorf("a Secret of the workload's own is listed: %q", r.Lines[0].Message)
+	}
+}
+
 // The Secret match is by name in every namespace, the same rule as the admission policy ambit-toolhive-workload-secrets.
 func TestH11MatchesOwnSecretNamesInEveryNamespace(t *testing.T) {
 	other := &appsv1.StatefulSet{

@@ -210,10 +210,14 @@ kill "$PF" 2>/dev/null || true; PF=""; docker rm -f "$PROM" >/dev/null 2>&1 || t
 for q in "SELECT count() FROM otel.otel_logs" "SELECT Body FROM otel.otel_logs LIMIT 1" "ALTER TABLE otel.otel_logs DELETE WHERE 1" "TRUNCATE TABLE otel.otel_logs" \
   "DROP TABLE otel.otel_logs" "ALTER TABLE otel.otel_logs MODIFY TTL toDateTime(Timestamp) + INTERVAL 1 DAY" "CREATE TABLE otel.x_cred (a UInt8) ENGINE = Memory" \
   "CREATE DATABASE evil_cred" "DROP DATABASE otel" "SELECT name FROM system.users" "GRANT SELECT ON otel.* TO ambit_collector" \
-  "INSERT INTO otel.ambit_capture_audit_v1 (time) VALUES (now())" "INSERT INTO otel.ambit_calls_daily_v3 (day) VALUES (today())" "INSERT INTO otel.ambit_steps_v1 (ts) VALUES (now())"; do
+  "INSERT INTO otel.ambit_calls_daily_v3 (day) VALUES (today())" "INSERT INTO otel.ambit_steps_v1 (ts) VALUES (now())"; do
   out=$(chc "$q") && fail "2 the collector's user may run: $q ($out)"
   grep -qiE "ACCESS_DENIED|Not enough privileges|Code: 497|Code: 164|Code: 60 " <<<"$out" || fail "2 '$q' failed for another reason than the rights: $out"
 done
+if [[ $(ch "EXISTS TABLE otel.ambit_capture_audit_v1") == 1 ]]; then
+  out=$(chc "INSERT INTO otel.ambit_capture_audit_v1 (time) VALUES (now())") && fail "2 the collector's user may insert into the capture audit table"
+  grep -qiE "ACCESS_DENIED|Not enough privileges|Code: 497" <<<"$out" || fail "2 the capture audit table: refused for another reason than the rights: $out"
+fi
 seen=$(chc "SELECT name FROM system.tables WHERE database = 'otel'" | tr '\n' ' ')
 [[ "$seen" == "otel_logs " ]] || fail "2 the collector's user sees these tables of otel: '$seen' (want otel_logs only)"
 out=$(chc "CREATE DATABASE IF NOT EXISTS otel") || fail "2 the collector's user cannot run CREATE DATABASE IF NOT EXISTS otel, which its exporter runs at every start: $out"
@@ -226,9 +230,9 @@ wait_rows "$since" 5 "3"
 services=$(ch "SELECT DISTINCT ServiceName FROM otel.otel_logs WHERE Timestamp > now() - INTERVAL 1 DAY ORDER BY ServiceName" | tr '\n' ' ')
 [[ " $services " == *" ambit "* ]] || fail "3 no gateway record in the last day (services: $services)"
 pass "3 the gateway's records of this step arrive (5 new); the services that wrote in the last day: $services. The other senders have their records checked in test/stepaudit.sh, stepevidence.sh, stepcapture.sh, stepcompress.sh and stepoauth.sh"
-for t in ambit_llm_daily_v1 ambit_calls_daily_v3 ambit_steps_v1; do
+for t in ambit_calls_daily_v3; do  # the other summary tables need model calls: test/stepaudit.sh and stepsavings.sh fill and check them
   [[ $(ch "SELECT count() FROM otel.$t") -gt 0 ]] || fail "3 the summary table $t has no rows: its view did not run for the collector's inserts"
 done
-pass "3 the summary tables of the console (Usage, Sessions, Savings) have rows made through the views (step 0b counted the growth of the Usage summary for new calls)"
+pass "3 the Usage summary table has rows made through its view from the collector's inserts (step 0b counted its growth for new calls)"
 fi
 done_step collectorcreds

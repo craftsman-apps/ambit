@@ -175,6 +175,10 @@ change run the same jobs, also when `main` moved in between, and for a second en
 The gate also reads every leg of `cli-unit` and `e2e` from the list of jobs of the run, because GitHub has reported a
 matrix as passed when one leg was cancelled before it got a runner.
 
+**Local checks before you push.** Run `make test-go` for Go changes, `make lint` for the chart, and `make ci-scripts-test`
+for changes under `.github/scripts/`, `test/` or `charts/`. `make ci-scripts-test` runs every `.github/scripts/*_test.sh`
+and the light `test/*_test.sh` script tests that need no cluster.
+
 The check "preset versions bumped" runs on the pull request (against `origin/<base branch>`) and in the queue. In the
 queue its base is `github.event.merge_group.base_sha`, the commit the entry is built on: `main` for the first entry,
 the entry ahead for later ones. So two entries that change the same preset in the same way fail on the second one.
@@ -211,7 +215,9 @@ a runner), and how often a step failed and passed on its retry. Its test is `hac
 
 **One retry, recorded.** In the merge queue a failed e2e step script and a failed `docker build` of the `image` job run once
 more (`.github/scripts/retry-once.sh`), in the same job and on the same cluster: a step script that does not restore its state
-when it fails can fail again for that reason, and then it fails the job as before (fix its exit trap). The macOS unit tests are
+when it fails can fail again for that reason, and then it fails the job as before (fix its exit trap). Step `oauth1` of e2e
+part `g1` is not retried: on the same cluster a second run timed out in the Helm upgrade in every failed run (6 of 6, 2026-12-16
+to 18) and hid the first error, so that step runs once and its first error is the job's result. The macOS unit tests are
 not run again after a test failure; only when the job never got a runner (GitHub ends it as cancelled after about 15 minutes)
 does `cli-unit (macos-latest)` try once more, on `macos-15-intel`, so an arm64 problem cannot pass on Intel. A step that
 passes on its retry still passes the job, but it is flaky, not green: the job gets a step named "Flaky retry ..." and an

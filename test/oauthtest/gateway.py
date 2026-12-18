@@ -369,7 +369,16 @@ if STOPCTL:
     stop_q = ("SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('%s', 3) AND LogAttributes['ambit.ingress'] = 'public' "
               "AND LogAttributes['ambit.refusal'] = 'agent-stopped' AND LogAttributes['jwt.email'] = 'alice@acme.test' "
               "AND LogAttributes['ambit.agent'] = '%s' AND LogAttributes['ambit.grant_id'] = '%s'") % (t_stop_db, agentA, grantA)
-    stop_rec = wait(lambda: int(ch(stop_q)) >= 1, 90, 2)
+    # The stop policy and the access-log refusal list are written on the same stop-list watch; a refusal that wins
+    # that race before the access-log policy updates is recorded as "denied". Keep sending a refused request until
+    # the stopped reason is recorded, so the row proves the attributes of an agent-stopped refusal.
+    stop_rec, stop_end = False, time.time() + 90
+    while time.time() < stop_end:
+        if int(ch(stop_q)) >= 1:
+            stop_rec = True
+            break
+        tools(PORTS[0], tokA["access_token"])
+        time.sleep(2)
     check_7_scope03("7 stop: the refusal is recorded as agent-stopped on the public Gateway for the stopped agent and grant", stop_rec, stop_rec)
     t_gw = max(seen.values()) if seen else float("nan")
     t_r = time.time()
@@ -443,13 +452,18 @@ if STOPCTL:
     st, j = token(cidSame, grant_type="refresh_token", refresh_token=tokSame["refresh_token"])
     check("8 the former person's refresh stays refused", st in (400, 401, 403) and "access_token" not in j, (st, j))
     check("8 the former person's token stays refused on every pod", all(tools(p, tokSame["access_token"])[0] in (401, 403) for p in PORTS))
-    kind, det = "", {}
-    for _ in range(30):  # ambit-auth reads the held list every few seconds: a sign-in right after the decision may still see the old list
+    # ambit-auth reads the held list every 3 s on every replica: a sign-in or token exchange right after the decision
+    # may still see the old list (address-held) until the next refresh. Retry both until the new token is issued.
+    kind, det, st, tokNew = "", {}, 0, {}
+    for _ in range(30):
         kind, det = sign_in(Browser(), cidNew, "alice-new", tick=("time",))
-        if kind == "code" or "belonged to another account" not in str(det): break
+        if kind == "code":
+            st, tokNew = exchange(cidNew, det)
+            if st == 200 and tokNew.get("access_token"): break
+        elif "belonged to another account" not in str(det):
+            break
         time.sleep(2)
-    check("8 the new account signs in and consents", kind == "code", (kind, det))
-    st, tokNew = exchange(cidNew, det) if kind == "code" else (0, {})
+    check("8 the new account signs in and consents", kind == "code" and st == 200, (kind, st))
     cl = jwt_claims(tokNew["access_token"]) if st == 200 else {}
     check("8 the new token carries another person ID", st == 200 and re.fullmatch(r"p-[a-z2-7]{24}", cl.get("ambit_person", "")) is not None and cl["ambit_person"] != pA, (st, cl.get("ambit_person")))
     check("8 the new token works on every pod", st == 200 and accepted_everywhere(tokNew["access_token"], 120))

@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { goTo } from "./nav";
 
 // UI1 (FX8b): the held-address dialog of the Offboarding page, the Overview's "Needs you" item, and the sign-in refusal
 // page. Mocked: every /api call is answered here (people at example.com), and the Vite server's API proxy is never used.
@@ -43,6 +44,26 @@ const fresh = (): State => ({
   me: { email: "admin@example.com", name: "admin", role: "admin", groups: ["eng"], bootstrap: false },
   held: [structuredClone(alice), structuredClone(bob)],
   resolves: [], passwords: [], resolveBodies: [], passwordBodies: [], seen: [],
+});
+
+// Against a live console (e2e part a: AMBIT_E2E_CONTEXT and the bootstrap password are set), a full page load of
+// /settings/offboarding (the step-up return) needs a real session cookie; the rest of the spec stays mocked. Against
+// the local Vite server there is no session layer, so nothing to do.
+test.beforeEach(async ({ page }) => {
+  const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+  if (!process.env.AMBIT_E2E_CONTEXT || !password) return;
+  const login = await page.context().newPage();
+  try {
+    await login.goto("/");
+    await expect(login).toHaveURL(/\/login$/);
+    await login.getByRole("link", { name: "Sign in with bootstrap admin" }).click();
+    await login.getByLabel("Email Address").fill("admin@ambit.local");
+    await login.getByLabel("Password").fill(password);
+    await login.getByRole("button", { name: "Login" }).click();
+    await expect(login.getByTestId("signed-in-as")).toHaveText("Signed in as admin (bootstrap)");
+  } finally {
+    await login.close();
+  }
 });
 
 const model = { name: "gpt", displayName: "gpt", model: "gpt-4o", provider: "OpenAI", allowedGroups: ["eng"], allowedUsers: [], allSignedIn: false, ready: "True", message: "", price: null, keySecret: "", consoleKey: true };
@@ -113,7 +134,13 @@ async function mock(page: Page, s: State): Promise<void> {
 async function openOffboarding(page: Page, s: State, size = { width: 1280, height: 900 }) {
   await page.setViewportSize(size);
   await mock(page, s);
-  await page.goto("/settings/offboarding");
+  // The console server sends a page request without a session to /login; opening "/" lets the mocked admin into the
+  // page, then the app itself opens Offboarding (the "Needs you" link when shown, the menu otherwise), as in the real console.
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+  if (await page.getByTestId("need-held").isVisible()) await page.getByTestId("need-held").getByRole("link").click();
+  else await goTo(page, "Offboarding");
+  await expect(page).toHaveURL(/\/settings\/offboarding$/);
   await expect(page.getByTestId("held-addresses")).toBeVisible();
 }
 
@@ -385,7 +412,7 @@ for (const scheme of ["light", "dark"] as const) {
     await page.goto("/");
     await expect(page.getByTestId("need-held")).toBeVisible();
     if (dir && info.project.name === "chromium") await page.screenshot({ path: `${dir}/overview-held-${scheme}.png`, fullPage: true });
-    await page.goto("/settings/offboarding");
+    await page.getByTestId("need-held").getByRole("link").click();
     await expect(page.getByTestId("held-addresses")).toBeVisible();
     if (dir && info.project.name === "chromium") await page.screenshot({ path: `${dir}/offboarding-held-${scheme}.png`, fullPage: true });
     await openDialog(page, "alice@example.com");

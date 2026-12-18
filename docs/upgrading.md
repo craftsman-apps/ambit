@@ -117,6 +117,45 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with an allow list per creator of workloads (0.9.0)
+
+A new admission policy, `ambit-workload-creators`, covers Ambit's namespaces (the release namespace, the grants namespace, `agentgateway.rbac.gatewayNamespaces` and the ToolHive operator's `allowedNamespaces`). Each controller that starts pods there may start them only under the accounts that it is meant to use: the ToolHive operator, the proxy of an MCP server (`<server>-proxy-runner`) and the agentgateway controller. See [Install](install.md#pod-security-and-service-accounts) for the rules. Nothing that Ambit makes is refused. No new value. One more change comes with it:
+
+- **The chart refuses a ToolHive operator that would run as the account `default`** (`toolhive-operator.operator.serviceAccount.create` false or null, with no `serviceAccount.name`), because other pods of the release share that account. The render stops with a message that names the fix: set `toolhive-operator.operator.serviceAccount.create=true`, or a `serviceAccount.name` that only the operator uses. Nothing changes in the cluster.
+
+**Four cases are refused from the next write of the controller.** The refusal does not come at `helm upgrade` or `ambit upgrade`, but when the controller writes the object again, and the object that was working before stays as it is:
+
+1. **An `MCPServer` that sets `spec.serviceAccount`** (made with your own Kubernetes account). The operator may not make its StatefulSet under that account. Such a server did not run before either. Remove `spec.serviceAccount`: ToolHive then makes and uses `<server>-sa`.
+2. **A Deployment of a ToolHive kind that Ambit refuses** since 0.8.1 (`VirtualMCPServer`, `MCPRemoteProxy`, `MCPRegistry` or `EmbeddingServer`, left from before). The operator may not make it again or change its pod template; a change of metadata passes. Delete these objects.
+3. **A gateway that runs as another account than its own name**, or whose name ends in `-proxy-runner` or `-sa`. The controller may not start its Deployment. Rename the gateway, or remove `serviceAccountName` from the overlay in its `AgentgatewayParameters`.
+4. **A tool of your own in Ambit's namespaces that starts pods as `<server>-proxy-runner`.** Only the ToolHive operator may. Run the tool's pods under another account.
+
+**Where the refusal shows.** Only in the log of the controller that was refused (ToolHive records no event and does not change the status of the object; the symptom is an object whose workload is missing). For the ToolHive operator and the agentgateway controller, in the release namespace:
+
+```sh
+kubectl -n ambit-system logs deploy/toolhive-operator | grep ambit-workload-creators
+kubectl -n ambit-system logs deploy/ambit-agentgateway | grep ambit-workload-creators
+```
+
+(The Deployment names are those of your release; with a renamed account use that name.) Each line holds the message of the policy, for example `the ToolHive operator may start only the proxy Deployment <server> as <server>-proxy-runner and the StatefulSet <server> as <server>-sa with 0 replicas`.
+
+**To find the four cases before you upgrade:**
+
+```sh
+# 1. MCPServer objects that name their own service account
+kubectl get mcpservers -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,ACCOUNT:.spec.serviceAccount | awk 'NR == 1 || $3 != "<none>"'
+# 2. objects of the ToolHive kinds that Ambit refuses
+kubectl get virtualmcpservers,mcpremoteproxies,mcpregistries,embeddingservers -A
+# 3. gateways: the name of each gateway and the account of its pods
+kubectl get pods -A -l gateway.networking.k8s.io/gateway-name -o custom-columns='NAMESPACE:.metadata.namespace,GATEWAY:.metadata.labels.gateway\.networking\.k8s\.io/gateway-name,ACCOUNT:.spec.serviceAccountName'
+# 4. pods that run as a proxy account but are not made by ToolHive
+kubectl get pods -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,ACCOUNT:.spec.serviceAccountName | grep -- '-proxy-runner$'
+```
+
+In list 3, change a gateway whose account differs from its name (or whose name ends in `-proxy-runner` or `-sa`). List 4 also shows the proxy pods of the MCP servers that Ambit starts: they are meant to be there. Change a pod of your own that runs as `<server>-proxy-runner`.
+
+`helm rollback` to the previous release removes the policy; the controller then writes a refused object again.
+
 ## To the release that binds each email address to one account (0.9.0)
 
 No Helm value to set. The console learns the issuer of each OIDC connector (and of the Dex `google` and `microsoft` connectors) from `sso.connectors` (the environment variable `AMBIT_DEX_CONNECTOR_ISSUERS` is rendered by the chart) and starts as before.

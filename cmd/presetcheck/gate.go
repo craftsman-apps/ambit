@@ -100,6 +100,9 @@ func changedSinceIn(dir, commit string) ([]string, error) {
 	}
 	var files []string
 	for _, f := range strings.Fields(out) {
+		if strings.HasSuffix(f, "_test.go") {
+			continue // test files are not built into Ambit and cannot change how a preset behaves
+		}
 		if f == "internal/presets/presets.yaml" && onlyVerifiedChanged(dir, commit) {
 			continue
 		}

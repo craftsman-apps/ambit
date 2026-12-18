@@ -9,7 +9,7 @@ import { stepUpHref } from "@/lib/capture";
 import { getHeld, PeopleError, resolveHeld, sendPeoplePassword, viaWords, type HeldView, type ResolveRequest } from "@/lib/people";
 
 type GrantResult = { connection: string; revokedAtProvider: boolean; error?: string };
-type OffboardingRecord = { email: string; at: string; trigger: string; grants: GrantResult[]; sessionsEnded: number; gatewayBlocked: boolean; keysDeleted: number; keysError?: string; completeSuccess: boolean };
+type OffboardingRecord = { email: string; person?: string; at: string; trigger: string; grants: GrantResult[]; sessionsEnded: number; gatewayBlocked: boolean; keysDeleted: number; keysError?: string; completeSuccess: boolean };
 type Offboarding = { scimURL: string; records: OffboardingRecord[] };
 
 async function get<T>(url: string): Promise<T> {
@@ -262,6 +262,7 @@ export function OffboardingPage() {
               <p className="flex items-center justify-between"><span><b>{r.email}</b> · {new Date(r.at).toLocaleString()} · <span className="font-mono text-small">{r.trigger}</span></span>
                 <Status ready={r.completeSuccess ? "True" : "False"} text={r.completeSuccess ? "Complete" : "Needs attention"} /></p>
               <ul className="mt-1 text-body">
+                <li>Person: <span className="font-mono" data-testid={`record-person-${r.email}`}>{r.person || "not recorded"}</span></li>
                 {r.grants.map((g) => (
                   <li key={g.connection}>{g.connection}: {g.revokedAtProvider ? "revoked at the provider" : g.error ? <span className="text-bad">{g.error}</span> : "forgotten (the provider has no revocation endpoint)"}</li>
                 ))}

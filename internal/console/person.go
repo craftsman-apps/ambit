@@ -843,6 +843,87 @@ func (s *KeyService) FinishNewPerson(ctx context.Context, email, id string) (for
 	return former, o.Person, nil
 }
 
+// PersonAt is one person of an email address and the period in which they held it. Since is zero for the first person of the
+// address; Until is zero for the current person (it holds the address until now). Subjects are the raw account IDs still
+// kept in the record for that person (current person only; empty after an erase), never serialized.
+type PersonAt struct {
+	Person   string
+	Since    time.Time
+	Until    time.Time
+	Current  bool
+	Subjects []string `json:"-"`
+}
+
+// personsOf lists every person of an owner record, oldest first, with each period.
+func personsOf(o Owner) []PersonAt {
+	out := []PersonAt{}
+	var since time.Time
+	for _, pv := range o.Previous {
+		out = append(out, PersonAt{Person: pv.Person, Since: since, Until: pv.Until})
+		since = pv.Until
+	}
+	if o.Person != "" {
+		p := PersonAt{Person: o.Person, Since: since, Current: true}
+		for _, idn := range o.Identities {
+			if idn.Subject != "" {
+				p.Subjects = append(p.Subjects, idn.Subject)
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// PeopleAt returns the persons of an address (oldest first), or none when the address has no readable person record.
+func (s *KeyService) PeopleAt(ctx context.Context, email string) ([]PersonAt, error) {
+	c, ok := identity.CanonicalEmail(email)
+	if !ok {
+		return nil, nil
+	}
+	o, err := s.owner(ctx, c)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	if o.Kind != "" {
+		return nil, nil
+	}
+	return personsOf(o), nil
+}
+
+// ClearErasedSubject removes the raw identity provider account IDs (subject) from every identity of the current person after
+// an erasure (owner decision D6 B). The keyed subjectHash stays, so a later sign-in with another account is still held and the
+// reuse dialog shows "an earlier account". It writes only when the record's current person is person, and is safe to repeat.
+// It does not wait for the key Lease: an erasure may reach any console replica; the owner record write is version-checked and
+// fenced by admission (only the console writes owner records).
+func (s *KeyService) ClearErasedSubject(ctx context.Context, email, person string) error {
+	email, ok := identity.CanonicalEmail(email)
+	if !ok || person == "" {
+		return ErrBadInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := checkDecisionFence(ctx); err != nil {
+		return err
+	}
+	_, _, err := s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
+		if !exists || o.Kind != "" || o.Person != person {
+			return false, nil
+		}
+		changed := false
+		for i := range o.Identities {
+			if o.Identities[i].Subject != "" {
+				o.Identities[i].Subject = ""
+				changed = true
+			}
+		}
+		return changed, nil
+	})
+	return err
+}
+
 // HeldOwners returns the owner records that are held, by address.
 func (s *KeyService) HeldOwners(ctx context.Context) ([]Owner, error) {
 	all, err := s.ownerRecords(ctx)

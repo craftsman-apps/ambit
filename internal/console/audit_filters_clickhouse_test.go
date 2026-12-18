@@ -55,12 +55,12 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	}
 	// Oldest first: row i is i seconds after base. Names say what each one is for.
 	rows := []rec{
-		0:  llm("mock/echo", "ana@example.com", "200", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "ambit.call_id": "call-0"}),
-		1:  llm("mock/echo", "bob@example.com", "200", rec{"ambit.key_id": "bbbbbbbbbbbb", "ambit.identity": "key"}),
+		0:  llm("mock/echo", "ana@example.com", "200", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "ambit.call_id": "call-0", "ambit.person": "p-aaaaaaaaaaaaaaaaaaaaaaaa"}),
+		1:  llm("mock/echo", "bob@example.com", "200", rec{"ambit.key_id": "bbbbbbbbbbbb", "ambit.identity": "key", "ambit.person": "p-bbbbbbbbbbbbbbbbbbbbbbbb"}),
 		2:  llm("gpt-4o", "ana@example.com", "403", rec{"error": "unauthorized model"}),
 		3:  llm("gpt-4o", "ana@example.com", "502", rec{"error": "upstream failed"}),
 		4:  llm("mock/echo", "", "200", rec{"jwt.sub": "svc", "ambit.key_id": "cccccccccccc", "ambit.identity": "service account"}),
-		5:  mcp("time", "get_current_time", "tools/call", "ana@example.com", "200", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "ambit.agent": "grok-bot", "ambit.ingress": "public"}),
+		5:  mcp("time", "get_current_time", "tools/call", "ana@example.com", "200", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "ambit.agent": "grok-bot", "ambit.ingress": "public", "ambit.person": "p-aaaaaaaaaaaaaaaaaaaaaaaa"}),
 		6:  mcp("time", "get_current_time", "tools/list", "ana@example.com", "200", nil),
 		7:  mcp("github", "create_issue", "tools/call", "bob@example.com", "200", nil),
 		8:  mcp("github", "create_issue", "tools/call", "bob@example.com", "200", rec{"error": "authorization denied for tool create_issue"}),
@@ -123,6 +123,10 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	check("server and tool", "", CallFilter{Server: "time", Tool: "create_issue"})
 	check("model and email", "ana@example.com", CallFilter{Model: "gpt-4o"}, 15, 3, 2)
 	check("key", "", CallFilter{Key: "aaaaaaaaaaaa"}, 5, 0)
+	check("person", "", CallFilter{Person: "p-aaaaaaaaaaaaaaaaaaaaaaaa"}, 5, 0)
+	check("person of bob", "", CallFilter{Person: "p-bbbbbbbbbbbbbbbbbbbbbbbb"}, 1)
+	check("person and email", "ana@example.com", CallFilter{Person: "p-aaaaaaaaaaaaaaaaaaaaaaaa"}, 5, 0)
+	check("person and another email", "bob@example.com", CallFilter{Person: "p-aaaaaaaaaaaaaaaaaaaaaaaa"})
 	check("unknown key", "", CallFilter{Key: "zzzzzzzzzzzz"})
 	check("call ID", "", CallFilter{Call: "call-0"}, 0)
 	check("call ID and a filter it does not match", "", CallFilter{Call: "call-0", Model: "gpt-4o"})

@@ -24,6 +24,8 @@ export type Call = { time: string; email: string; route: string; method: string;
   consoleTest?: boolean;
   // The call's ID (ambit.call_id), absent before 0.5.0: the call panel and links name a call by it.
   callId?: string;
+  // The random person ID (ambit.person), absent for a call without a person or before 0.9.0. It is not the identity provider's account ID.
+  person?: string;
   // Why the gateway refused the call (ambit.refusal, a code; empty for a call nobody refused), which Budget limit refused a 429
   // (ambit.limit and ambit.limit_group), the displayed prefix of an invalid key, and the agent whose deleted key it was (key history).
   refusal?: string; limit?: string; limitGroup?: string; keyPrefix?: string; keyAgent?: string };
@@ -128,6 +130,7 @@ export function callFacts(c: Call): [label: string, value: string][] {
   const f: [string, string | undefined][] = [
     ["Time (UTC)", c.callId ? utc(c.time) : exactTime(c.time)], // a call with no call ID is named by this time: all of it
     ["Who", whoText(c)],
+    ["Person", c.person],
     ["Owner when the key was made", c.agent ? c.agentOwnerAtIssue || "not recorded" : undefined],
     ["Owner now", c.agent ? c.agentOwnerNow || "not known (the agent was removed)" : undefined],
     ["Declared platform", c.platformDeclared ? `${platformText(c.platformDeclared)} (what the owner said; Ambit does not check it)` : undefined],

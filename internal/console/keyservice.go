@@ -881,11 +881,21 @@ func (s *KeyService) WithPersonStillCurrent(ctx context.Context, email, person s
 
 // Reactivate clears the owner record's offboarded flag so the person may create keys again.
 func (s *KeyService) Reactivate(ctx context.Context, email string) error {
+	return s.reactivate(ctx, email, false)
+}
+
+// ReactivateForNewUser is Reactivate for a new SCIM user with an offboarded address: it clears the offboarded flag and sets
+// released, so the next sign-in binds a new person and adopts nothing of the former person (FX8c).
+func (s *KeyService) ReactivateForNewUser(ctx context.Context, email string) error {
+	return s.reactivate(ctx, email, true)
+}
+
+func (s *KeyService) reactivate(ctx context.Context, email string, release bool) error {
 	// Fast path without the lock (the identity provider sends active=true for every user on every sync): no
 	// owner record, or a readable one that is not offboarded, leaves nothing to undo. It writes nothing, so it
 	// needs no term: right after a console restart the new pod waits about 15 s for the Lease.
 	if c, ok := identity.CanonicalEmail(email); ok {
-		if o, err := s.owner(ctx, c); apierrors.IsNotFound(err) || (err == nil && !o.Offboarded) {
+		if o, err := s.owner(ctx, c); apierrors.IsNotFound(err) || (err == nil && !o.Offboarded && (!release || o.Released)) {
 			return nil
 		}
 	}
@@ -906,11 +916,19 @@ func (s *KeyService) Reactivate(ctx context.Context, email string) error {
 	_, oerr := s.owner(ctx, email)
 	bad := errors.Is(oerr, errBadOwner) // an unreadable record is replaced, or reactivation would fail forever
 	_, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
-		if !exists || !(o.Offboarded || bad) {
+		if !exists {
 			return false, nil
 		}
-		o.Offboarded = false
-		return true, nil
+		changed := false
+		if o.Offboarded || bad {
+			o.Offboarded = false
+			changed = true
+		}
+		if release && !o.Released {
+			o.Released = true
+			changed = true
+		}
+		return changed, nil
 	})
 	if wrote {
 		s.event(ctx, consoleActor, "reactivate", "", email, "")

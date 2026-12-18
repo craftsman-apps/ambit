@@ -42,7 +42,7 @@ const evidenceCallsColumns = `Timestamp, LogAttributes['jwt.email'], LogAttribut
        LogAttributes['ambit.accessMode'], c_mark, LogAttributes['ambit.rulesVersion'], c_outcome, LogAttributes['url.path'],
        ` + promptGuardSQL + `,
        if(LogAttributes['ambit.identity'] = 'invalid key', LogAttributes['client.address'], ''), LogAttributes['ambit.call_id'], ` + agentColumns + `,
-       LogAttributes['ambit.session.client'], LogAttributes['` + capture.MarkAttr + `']`
+       LogAttributes['ambit.session.client'], LogAttributes['` + capture.MarkAttr + `'], LogAttributes['ambit.person']`
 
 var evidenceCallsSQL = withClassify(`{classify}
 SELECT ` + evidenceCallsColumns + `
@@ -122,7 +122,10 @@ var callsHeader = []string{"time", "email", "what", "target", "outcome", "status
 	"refusal", "limit", "limit_group", "key_prefix", "key_agent",
 	// 0.8.0, appended: session is the hashed session ID of the client (empty: the client sent none); capture_window is the name of the
 	// capture window that covered the call (the gateway marked it), empty otherwise. It is not the "captured" of the Sessions pages.
-	"session", "capture_window"}
+	"session", "capture_window",
+	// 0.9.0, appended: person is the random person ID (ambit.person), empty for a call without one or before 0.9.0. It is not
+	// the identity provider's account ID.
+	"person"}
 
 var appHeader = []string{"time", "action", "actor", "role", "server", "request", "requested_by", "image", "url", "tools", "comment",
 	"refused_reason", "pull_request"}
@@ -347,7 +350,9 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 		}},
 	}
 	job.files = append(job.files, capEv.files...)
-	job.notes = append(job.notes, "calls.csv is read one UTC day at a time with the query in queries (from and to set to each day's bounds inside the period), so ClickHouse sorts one day of records at a time; the rows are the same as one query over the whole period.")
+	job.notes = append(job.notes,
+		"calls.csv has a new last column in 0.9.0, person: the random person ID of the call's holder (ambit.person), empty for a call without a person and for calls before 0.9.0. It is not the identity provider's account ID.",
+		"calls.csv is read one UTC day at a time with the query in queries (from and to set to each day's bounds inside the period), so ClickHouse sorts one day of records at a time; the rows are the same as one query over the whole period.")
 	job.finish = func(j *exportJob) {
 		if !auditFrom.IsZero() {
 			j.notes = append(j.notes, fmt.Sprintf("Audit-only mode (access.mode: audit) was in force for records from %s to %s: those requests were allowed, and the access rules only marked what they would have refused (columns access_mode and mark).",
@@ -394,7 +399,7 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 			&requested, &k.Label, &k.LabelReason, &k.KeyID, &k.Identity, &k.Subject, &k.AccessMode, &k.Mark, &k.RulesVersion, &k.Outcome, &k.Path,
 			&k.PromptGuard, &k.ClientAddress, &k.CallID,
 			&k.Agent, &k.AgentMode, &k.AgentOwnerAtIssue, &k.PlatformDeclared, &k.GrantID, &k.TokenIssuer, &k.Ingress, &k.ConsoleTest,
-			&k.Refusal, &k.Limit, &k.LimitGroup, &k.KeyPrefix, &session, &captureWindow); err != nil {
+			&k.Refusal, &k.Limit, &k.LimitGroup, &k.KeyPrefix, &session, &captureWindow, &k.Person); err != nil {
 			return err
 		}
 		k.Router = routerOf(requested, k.Model)
@@ -409,7 +414,7 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 			k.Mark, cmp.Or(k.RulesVersion, "unknown"), k.Identity, k.KeyID, k.Subject, k.Route, k.Method, k.Server, k.Tool, k.Model, k.Router,
 			k.Path, k.AccessMode, k.ClientAddress, k.PromptGuard, k.CallID,
 			k.Agent, k.AgentMode, k.AgentOwnerAtIssue, k.AgentOwnerNow, k.PlatformDeclared, k.GrantID, k.TokenIssuer, k.Ingress, k.ConsoleTest,
-			k.Refusal, k.Limit, k.LimitGroup, k.KeyPrefix, k.KeyAgent, session, captureWindow)...); err != nil {
+			k.Refusal, k.Limit, k.LimitGroup, k.KeyPrefix, k.KeyAgent, session, captureWindow, k.Person)...); err != nil {
 			return err
 		}
 	}

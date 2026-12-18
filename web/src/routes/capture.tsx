@@ -5,6 +5,7 @@ import { ApiError, useMe } from "@/api";
 import { Crumbs, DetailSkeleton, ErrorWithRetry, Facts, TitleHeading } from "@/components/detail";
 import { Field, SubmitBar, proseInputClass, useCreateForm } from "@/components/form";
 import { DownloadContent, PasswordStep } from "@/components/capture-content";
+import { ErasePersonDialog } from "@/components/erase-person";
 import { Shell } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Badge, MiniBar } from "@/components/viz";
@@ -52,6 +53,7 @@ export function CapturePage() {
 function Body({ o, started, onStarted }: { o: CaptureOverview; started: WindowView | null; onStarted: (w: WindowView) => void }) {
   const open = o.windows.filter((w) => w.state === "Active");
   const off = open.filter(notCapturing).length;
+  const [erasing, setErasing] = useState(false);
   return (
     <>
       <div className={`${notice} ${o.enabled ? "border-line bg-surface" : "border-warn bg-warn-soft"}`} data-testid="capture-status" role="status">
@@ -75,6 +77,12 @@ function Body({ o, started, onStarted }: { o: CaptureOverview; started: WindowVi
       {o.erased.length > 0 && (
         <p className="text-small text-muted" data-testid="capture-erased-count">{num(o.erased.length)} {o.erased.length === 1 ? "person was" : "people were"} erased from capture. Nothing of them is stored again, in any window.</p>
       )}
+      <section className="space-y-2 rounded-md border border-line p-4" aria-labelledby="capture-erase-h" data-testid="capture-erase">
+        <h2 id="capture-erase-h" className="text-h2 font-semibold">Erase a person</h2>
+        <p className="text-small text-muted">Erase one person from the captured content, the Sessions table and the audit records, and keep a proof. When an email address belonged to more than one person, choose which person to erase.</p>
+        <div><Button type="button" variant="outline" className="w-auto" onClick={() => setErasing(true)} data-testid="erase-open">Erase a person</Button></div>
+      </section>
+      {erasing && <ErasePersonDialog onClose={() => setErasing(false)} />}
     </>
   );
 }

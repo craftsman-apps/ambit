@@ -634,7 +634,11 @@ func (s *KeyService) retireLegacyLocked(ctx context.Context, now time.Time) erro
 				continue
 			}
 			if !ok {
-				if err := s.event(ctx, consoleActor, "legacy-retired", "", email, fmt.Sprintf("keys=%d agents=%d grants=%d", progress.Keys, progress.Agents, progress.Grants)); err != nil {
+				detail := fmt.Sprintf("keys=%d agents=%d grants=%d", progress.Keys, progress.Agents, progress.Grants)
+				if exists && o.Person != "" {
+					detail += " person=" + o.Person
+				}
+				if err := s.event(ctx, consoleActor, "legacy-retired", "", email, detail); err != nil {
 					errs = append(errs, err)
 					continue // no retiredAt without the event: the next repair retries with the persisted counts
 				}

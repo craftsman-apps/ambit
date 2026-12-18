@@ -1,0 +1,400 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/craftsman-apps/ambit/internal/capture"
+)
+
+// U10: SCIM offboarding records the person ID and sets released for a new SCIM user with an offboarded address; PATCH
+// active=true of the same user keeps the person; PUT with another email keeps today's behaviour.
+func TestU10_SCIMOffboardingPersonAndRelease(t *testing.T) {
+	mux, s, _, _ := scimFixture(t)
+	ctx := context.Background()
+	s.Keys.PersonKey = testPersonKey
+	const email = "user02@example.com"
+	oldPerson := mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-account-u10-1"))
+	if _, _, err := s.Keys.Create(ctx, Session{Email: email, Person: oldPerson, SignedIn: time.Now().Unix()}, "laptop", ScopeLLM, 90); err != nil {
+		t.Fatal(err)
+	}
+	rec := s.Offboard(ctx, email, "scim DELETE")
+	if !rec.CompleteSuccess || rec.Person != oldPerson {
+		t.Fatalf("record %+v", rec)
+	}
+	b, _ := json.Marshal(rec)
+	if strings.Contains(string(b), "idp-account-u10-1") {
+		t.Fatalf("the offboarding record holds the provider account ID: %s", b)
+	}
+	if keys, _ := s.Keys.ListAll(ctx); len(keys) != 0 {
+		t.Fatalf("keys survived offboarding: %+v", keys)
+	}
+	// A new SCIM user for the offboarded address: unblocked and released.
+	r := scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, map[string]any{"schemas": []string{scimUserSchema}, "userName": email,
+		"active": true, "emails": []any{map[string]any{"value": email, "primary": true}}})
+	if r.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", r.Code, r.Body)
+	}
+	o := ownerOf(t, s.Keys, email)
+	if !o.Released || o.Offboarded || o.Person != oldPerson {
+		t.Fatalf("owner after create: %+v", o)
+	}
+	if blocked(t, s.Keys.Client) != "[]" {
+		t.Fatalf("the address is still blocked: %s", blocked(t, s.Keys.Client))
+	}
+	newPerson := mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-account-u10-1"))
+	o = ownerOf(t, s.Keys, email)
+	if newPerson == oldPerson || o.Person != newPerson || o.Generation != 2 || o.Released || len(o.Previous) != 1 || o.Previous[0].Person != oldPerson {
+		t.Fatalf("owner after release and sign-in: %+v", o)
+	}
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "idp-account-u10-1" || o.Identities[0].SubjectHash != s.Keys.subjectHash(srcAcme, "idp-account-u10-1") {
+		t.Fatalf("new person identities: %+v", o.Identities)
+	}
+	if keys, _ := s.Keys.ListAll(ctx); len(keys) != 0 {
+		t.Fatalf("the new person adopted a key of the former person: %+v", keys)
+	}
+}
+
+func TestU10_SCIMPatchActiveKeepsThePerson(t *testing.T) {
+	mux, s, _, _ := scimFixture(t)
+	s.Keys.PersonKey = testPersonKey
+	id := provision(t, mux, "user03@example.com")
+	p := mustBind(t, s.Keys, "user03@example.com", signIn1(srcAcme, "idp-account-u10-2"))
+	if r := patchActive(t, mux, id, false); r.Code != http.StatusOK {
+		t.Fatalf("deactivate: %d %s", r.Code, r.Body)
+	}
+	if r := patchActive(t, mux, id, true); r.Code != http.StatusOK {
+		t.Fatalf("reactivate: %d %s", r.Code, r.Body)
+	}
+	o := ownerOf(t, s.Keys, "user03@example.com")
+	if o.Person != p || o.Released || o.Offboarded {
+		t.Fatalf("owner after PATCH active=true: %+v", o)
+	}
+	if got := mustBind(t, s.Keys, "user03@example.com", signIn1(srcAcme, "idp-account-u10-2")); got != p {
+		t.Fatalf("PATCH active=true changed the person: %q, want %q", got, p)
+	}
+}
+
+func TestU10_SCIMPutWithAnotherEmailKeepsTodaysBehaviour(t *testing.T) {
+	mux, s, _, _ := scimFixture(t)
+	ctx := context.Background()
+	s.Keys.PersonKey = testPersonKey
+	const oldEmail, newEmail = "user04@example.com", "user05@example.com"
+	id := provision(t, mux, oldEmail)
+	p := mustBind(t, s.Keys, oldEmail, signIn1(srcAcme, "idp-account-u10-3"))
+	if _, _, err := s.Keys.Create(ctx, Session{Email: oldEmail, Person: p, SignedIn: time.Now().Unix()}, "laptop", ScopeLLM, 90); err != nil {
+		t.Fatal(err)
+	}
+	r := scimDo(t, mux, "PUT", "/scim/v2/Users/"+id, scimToken, map[string]any{"userName": newEmail, "active": true,
+		"emails": []any{map[string]any{"value": newEmail, "primary": true}}})
+	if r.Code != http.StatusOK {
+		t.Fatalf("PUT: %d %s", r.Code, r.Body)
+	}
+	keys, _ := s.Keys.List(ctx, oldEmail)
+	if len(keys) != 0 {
+		t.Fatalf("keys of the old email survived the email change: %+v", keys)
+	}
+	if ps, _ := s.Keys.PeopleAt(ctx, newEmail); len(ps) != 0 {
+		t.Fatalf("the person ID moved to the new email: %+v", ps)
+	}
+	if ps, _ := s.Keys.PeopleAt(ctx, oldEmail); len(ps) != 1 || ps[0].Person != p {
+		t.Fatalf("the old email lost its person: %+v", ps)
+	}
+}
+
+// peopleEraseFixture is an address with two persons (old, then new) and a capture erasure over a fake store and keys.
+type peopleEraseFixture struct {
+	e                  *CaptureErase
+	st                 *eraseStore
+	keys               *CaptureKeys
+	ks                 *KeyService
+	clk                *syncClock
+	email, old, new    string
+	t1, t2             time.Time
+	oldKey, newAccount string
+}
+
+func newPeopleEraseFixture(t *testing.T, two bool) *peopleEraseFixture {
+	t.Helper()
+	keys, _ := newKeys()
+	ctx := context.Background()
+	if err := keys.Provision(ctx, "cw-a"); err != nil {
+		t.Fatal(err)
+	}
+	ks, clk := personSvc(t)
+	const email = "dev.042@corp.example"
+	clk.Set(t0)
+	old := mustBind(t, ks, email, signIn1(srcAcme, "idp-old"))
+	f := &peopleEraseFixture{keys: keys, ks: ks, clk: clk, email: email, old: old, oldKey: "idp-old"}
+	if two {
+		// Release the address as SCIM create does, advance the clock, and bind the new person.
+		if _, _, err := ks.changeOwner(ctx, email, nil, func(o *Owner, _ bool) (bool, error) { o.Released = true; return true, nil }); err != nil {
+			t.Fatal(err)
+		}
+		f.t1 = t0.Add(24 * time.Hour)
+		clk.Set(f.t1)
+		f.new = mustBind(t, ks, email, signIn1(srcAcme, "idp-new"))
+		f.newAccount = "idp-new"
+		f.t2 = f.t1.Add(time.Hour)
+	} else {
+		f.new = old
+		f.newAccount = "idp-old"
+		f.t2 = t0.Add(time.Hour)
+	}
+	clk.Set(f.t2)
+	st := &eraseStore{memStore: &memStore{rows: map[string]uint64{}}, bySubject: map[string]uint64{}, steps: map[string]uint64{}, stepsSubjects: map[string][]ErasedSubject{}}
+	hash, _ := keys.SubjectHash(ctx, email)
+	st.bySubject[hash] = 3
+	st.steps[email] = 2
+	f.st, f.e = st, &CaptureErase{Keys: keys, Store: st, People: ks, Now: clk.Now}
+	return f
+}
+
+func lastScope(t *testing.T, st *eraseStore) EraseScope {
+	t.Helper()
+	if len(st.eraseIdentities) == 0 {
+		t.Fatal("EraseSteps was not called")
+	}
+	id := st.eraseIdentities[len(st.eraseIdentities)-1]
+	if id.Scope == nil {
+		t.Fatalf("EraseSteps got no person scope: %+v", id)
+	}
+	return *id.Scope
+}
+
+// U13: an address with two persons needs a person choice; an address with one person leaves the admin nothing to choose.
+func TestU13_EraseNeedsAPersonWhenAddressHadMoreThanOne(t *testing.T) {
+	f := newPeopleEraseFixture(t, true)
+	_, err := f.e.Erase(context.Background(), "admin@corp.example", f.email, "", "Case 1")
+	var in *CaptureInputError
+	if !errors.As(err, &in) || in.Msg != "This address belonged to more than one person. Choose the current or the former person." {
+		t.Fatalf("err = %v, want the person choice input error", err)
+	}
+	if len(f.st.order) != 0 || len(f.st.proofs) != 0 {
+		t.Fatalf("something happened before the input error: %v %+v", f.st.order, f.st.proofs)
+	}
+	// an unknown person is refused with an input error too
+	if _, err := f.e.Erase(context.Background(), "admin@corp.example", f.email, "p-cccccccccccccccccccccccc", "Case 1"); !errors.As(err, &in) || in.Msg == "" {
+		t.Fatalf("unknown person: %v", err)
+	}
+	if len(f.st.order) != 0 {
+		t.Fatalf("unknown person: %v", f.st.order)
+	}
+}
+
+// U13: erasing the former person deletes only its period and subjects; the current person's rows stay; the statements
+// carry the period and the person ID; the captured content of the address is erased and not captured again.
+func TestU13_EraseFormerPersonOnlyItsPeriod(t *testing.T) {
+	f := newPeopleEraseFixture(t, true)
+	res, err := f.e.Erase(context.Background(), "admin@corp.example", f.email, f.old, "Case 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := lastScope(t, f.st)
+	if !sc.Multi || sc.Person != f.old || !sc.From.IsZero() || !sc.To.Equal(f.t1) || len(sc.Subjects) != 0 {
+		t.Fatalf("scope: %+v, want former person %s period zero..%v and no subjects", sc, f.old, f.t1)
+	}
+	joined := strings.Join(res.Statements, "\n")
+	for _, want := range []string{
+		"LogAttributes['ambit.person'] = '" + f.old + "'",
+		"lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8('" + f.email + "')",
+		"Timestamp < " + stepsNanoTimeSQL(f.t1),
+		"-- The day of a change is erased for both persons",
+		"day <= toDate('" + f.t1.UTC().Format("2006-01-02") + "')",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("statements lack %q:\n%s", want, joined)
+		}
+	}
+	for _, notWant := range []string{"Timestamp >= ", "day >= ", "jwt.sub IN"} {
+		if strings.Contains(joined, notWant) {
+			t.Errorf("statements hold %q for the first person:\n%s", notWant, joined)
+		}
+	}
+	o := ownerOf(t, f.ks, f.email)
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "idp-new" || o.Identities[0].SubjectHash == "" {
+		t.Fatalf("erasing the former person changed the current person's identities: %+v", o.Identities)
+	}
+	last := f.st.proofs[len(f.st.proofs)-1]
+	if last.Action != ProofErased || last.Detail != EraseKeptHashDetail || !strings.Contains(last.Detail, "one-way hash") {
+		t.Fatalf("proof: %+v", last)
+	}
+	// Captured content is keyed by the address hash: erasing either person erases it and marks the address as never captured again.
+	hash, _ := f.keys.SubjectHash(context.Background(), f.email)
+	if f.st.bySubject[hash] != 0 || res.CaptureRows != 3 {
+		t.Fatalf("captured content of the address not erased: rows %d, res %+v", f.st.bySubject[hash], res)
+	}
+	if !erasedMark(f.keys, hash) {
+		t.Fatal("the address was not marked as never captured again")
+	}
+}
+
+// U13: erasing the current person clears subject in every identity and keeps subjectHash; the same account can sign in
+// again, while another account is held; the statements carry the period, the person ID and S; the proof names the kept hash.
+func TestU13_EraseCurrentPersonClearsSubjectKeepsHash(t *testing.T) {
+	f := newPeopleEraseFixture(t, true)
+	res, err := f.e.Erase(context.Background(), "admin@corp.example", f.email, f.new, "Case 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := lastScope(t, f.st)
+	if !sc.Multi || sc.Person != f.new || !sc.From.Equal(f.t1) || !sc.To.Equal(f.t2) || len(sc.Subjects) != 1 || sc.Subjects[0] != "idp-new" {
+		t.Fatalf("scope: %+v, want current person %s period %v..%v and S idp-new", sc, f.new, f.t1, f.t2)
+	}
+	joined := strings.Join(res.Statements, "\n")
+	for _, want := range []string{
+		"LogAttributes['ambit.person'] = '" + f.new + "'",
+		"lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8('" + f.email + "')",
+		"LogAttributes['jwt.sub'] IN ('idp-new')",
+		"Timestamp >= " + stepsNanoTimeSQL(f.t1),
+		"Timestamp < " + stepsNanoTimeSQL(f.t2),
+		"-- The day of a change is erased for both persons",
+		"day >= toDate('" + f.t1.UTC().Format("2006-01-02") + "')",
+		"day <= toDate('" + f.t2.UTC().Format("2006-01-02") + "')",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("statements lack %q:\n%s", want, joined)
+		}
+	}
+	o := ownerOf(t, f.ks, f.email)
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "" || o.Identities[0].SubjectHash != f.ks.subjectHash(srcAcme, "idp-new") {
+		t.Fatalf("identities after erasing the current person: %+v (want subject cleared, subjectHash kept)", o.Identities)
+	}
+	last := f.st.proofs[len(f.st.proofs)-1]
+	if last.Action != ProofErased || last.Detail != EraseKeptHashDetail {
+		t.Fatalf("proof: %+v", last)
+	}
+	// Reuse detection still works with only the hash: the same account signs in, another account is held.
+	if got := mustBind(t, f.ks, f.email, signIn1(srcAcme, "idp-new")); got != f.new {
+		t.Fatalf("the same account after erase bound person %q, want %q", got, f.new)
+	}
+	if _, err := f.ks.BindPerson(context.Background(), f.email, signIn1(srcAcme, "idp-other"), ViaConsole); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("another account after erase: %v, want ErrAddressReused", err)
+	}
+	if o := ownerOf(t, f.ks, f.email); o.Held == nil || o.Held.SubjectHash != f.ks.subjectHash(srcAcme, "idp-other") {
+		t.Fatalf("the other account was not held: %+v", o.Held)
+	}
+	hash, _ := f.keys.SubjectHash(context.Background(), f.email)
+	if f.st.bySubject[hash] != 0 || res.CaptureRows != 3 || !erasedMark(f.keys, hash) {
+		t.Fatalf("captured content/erased mark: rows %d, res %+v", f.st.bySubject[hash], res)
+	}
+	if len(f.st.tombstoneAny) == 0 && len(f.st.tombstoneSubjects) == 0 {
+		t.Fatal("the raw subject S was not tombstoned")
+	}
+}
+
+// U13: one person on the address is as today (no choice), plus subject IN S and the person ID in the statements.
+func TestU13_EraseOnePersonAsToday(t *testing.T) {
+	f := newPeopleEraseFixture(t, false)
+	res, err := f.e.Erase(context.Background(), "admin@corp.example", f.email, "", "Case 3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := lastScope(t, f.st)
+	if sc.Multi || sc.Person != f.old || len(sc.Subjects) != 1 || sc.Subjects[0] != "idp-old" {
+		t.Fatalf("scope: %+v", sc)
+	}
+	joined := strings.Join(res.Statements, "\n")
+	for _, want := range []string{"LogAttributes['ambit.person'] = '" + f.old + "'", "lowerUTF8(LogAttributes['jwt.email']) = lowerUTF8('" + f.email + "')", "LogAttributes['jwt.sub'] IN ('idp-old')"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("statements lack %q:\n%s", want, joined)
+		}
+	}
+	for _, notWant := range []string{"Timestamp >= ", "Timestamp < ", "day of a change"} {
+		if strings.Contains(joined, notWant) {
+			t.Errorf("single-person statements hold %q:\n%s", notWant, joined)
+		}
+	}
+	o := ownerOf(t, f.ks, f.email)
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "" || o.Identities[0].SubjectHash == "" {
+		t.Fatalf("single-person erase did not clear subject while keeping the hash: %+v", o.Identities)
+	}
+	if last := f.st.proofs[len(f.st.proofs)-1]; last.Action != ProofErased || last.Detail != EraseKeptHashDetail {
+		t.Fatalf("proof: %+v", last)
+	}
+}
+
+// U14: the Audit API call gets Person and the filter person; the choice is built only for an address with more than one
+// person and never carries a raw account ID; calls.csv has person last.
+func TestU14_AuditPersonFilterAndExport(t *testing.T) {
+	const p = "p-aaaaaaaaaaaaaaaaaaaaaaaa"
+	f, _, err := callFilter(url.Values{"person": {p}})
+	if err != nil || f.Person != p {
+		t.Fatalf("person filter: %+v %v", f, err)
+	}
+	if _, _, err := callFilter(url.Values{"person": {"not-a-person"}}); err == nil {
+		t.Fatal("an invalid person filter was accepted")
+	}
+	if _, _, err := callFilter(url.Values{"person": {"ambit_" + strings.Repeat("Q", 43)}}); !errors.Is(err, errKeyValue) {
+		t.Fatalf("a key-shaped person filter: %v", err)
+	}
+	for _, want := range []string{"{person:String}", "LogAttributes['ambit.person'] = {person:String}"} {
+		if !strings.Contains(callsWhere, want) {
+			t.Errorf("callsWhere lacks %q", want)
+		}
+	}
+	if !strings.Contains(callsSQL, "LogAttributes['ambit.person']") || !strings.Contains(evidenceCallsColumns, "LogAttributes['ambit.person']") {
+		t.Fatal("callsSQL or evidenceCallsColumns does not read ambit.person")
+	}
+	b, _ := json.Marshal(Call{Person: p})
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil || m["person"] != p {
+		t.Fatalf("Call JSON: %s (%v)", b, err)
+	}
+	if callsHeader[len(callsHeader)-1] != "person" {
+		t.Fatalf("calls.csv last column is %q, want person", callsHeader[len(callsHeader)-1])
+	}
+	// The current/former choice: only for more than one person; no raw account ID and no subject in the answer.
+	one := []PersonAt{{Person: p, Current: true, Subjects: []string{"idp-account-id-raw-secret"}}}
+	if got := auditPeopleView(one); len(got) != 0 {
+		t.Fatalf("one person offered a choice: %+v", got)
+	}
+	t1 := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	two := []PersonAt{
+		{Person: "p-bbbbbbbbbbbbbbbbbbbbbbbb", Until: t1, Subjects: nil},
+		{Person: p, Since: t1, Current: true, Subjects: []string{"idp-account-id-raw-secret"}},
+	}
+	got := auditPeopleView(two)
+	if len(got) != 2 || got[0].Person != two[0].Person || got[0].Current || got[0].Until != t1.UTC().Format(time.RFC3339) ||
+		got[1].Person != p || !got[1].Current || got[1].Since != t1.UTC().Format(time.RFC3339) {
+		t.Fatalf("audit people view: %+v", got)
+	}
+	jb, _ := json.Marshal(got)
+	if strings.Contains(string(jb), "idp-account-id-raw-secret") || strings.Contains(string(jb), "subject") {
+		t.Fatalf("the Audit people answer holds a raw account ID: %s", jb)
+	}
+	// The HTTP handler refuses an invalid person filter before it reaches the store.
+	a := OpenAudit(ClickHouse{Addr: "127.0.0.1:1", Password: "x"})
+	mux := http.NewServeMux()
+	a.register(mux, func(h func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			h(w, r, Session{Email: "user10@example.com", Role: RoleAdmin})
+		}
+	})
+	for _, u := range []string{"/api/audit?person=bad", "/api/audit?person=ambit_" + strings.Repeat("Q", 43)} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", u, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", u, rec.Code, rec.Body.String())
+		}
+	}
+	// A valid person filter reaches the store (which is not reachable here: 502, not 400).
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/audit?person="+p, nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("valid person filter did not reach the store: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func erasedMark(k *CaptureKeys, hash string) bool {
+	r := &capture.ConfigMapKeys{Client: k.Kube, Namespace: testNS}
+	r.Load(canceled())
+	return r.Erased(hash)
+}

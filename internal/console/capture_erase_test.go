@@ -28,6 +28,7 @@ type eraseStore struct {
 	noColumn                                        bool     // the audit table is there, an older one without the column erase_id
 	failRows                                        error    // EraseSubject fails with it
 	onErase                                         func()   // called at the start of EraseSubject (a test does what another console does meanwhile)
+	eraseIdentities                                 []ErasedIdentity
 }
 
 func (e *eraseStore) Ready(context.Context) (bool, error)       { return !e.never && !e.noColumn, nil }
@@ -93,6 +94,7 @@ func (e *eraseStore) FindErasedIdentity(_ context.Context, email string) (Erased
 }
 func (e *eraseStore) EraseSteps(_ context.Context, email string, identity ErasedIdentity) (uint64, error) {
 	e.order = append(e.order, "steps")
+	e.eraseIdentities = append(e.eraseIdentities, identity)
 	n := e.steps[email]
 	delete(e.steps, email)
 	return n, nil
@@ -127,7 +129,7 @@ func TestEraseDeletesThePersonAndWritesTheProof(t *testing.T) {
 	other, _ := keys.SubjectHash(context.Background(), "other@corp.example")
 	st.bySubject[hash], st.bySubject[other] = 5, 9
 	st.steps["dev.042@corp.example"] = 12
-	res, err := e.Erase(context.Background(), "Sec.Lead@corp.example", "Dev.042@Corp.example", "Case 4411")
+	res, err := e.Erase(context.Background(), "Sec.Lead@corp.example", "Dev.042@Corp.example", "", "Case 4411")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +171,7 @@ func TestEraseDoesNothingWhenTheFirstRecordFails(t *testing.T) {
 	hash, _ := keys.SubjectHash(context.Background(), "dev.042@corp.example")
 	st.bySubject[hash] = 5
 	st.failInsert = "erase-started"
-	if _, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "x"); err == nil {
+	if _, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "", "x"); err == nil {
 		t.Fatal("no error")
 	}
 	if st.bySubject[hash] != 5 || len(st.order) != 1 {
@@ -189,7 +191,7 @@ func TestEraseDoesNothingWhenTheFirstRecordFails(t *testing.T) {
 func TestEraseRefusesAnEmailThatCannotBeQuoted(t *testing.T) {
 	e, st, _, _ := eraseFixture(t)
 	for _, bad := range []string{"", "a'; DROP TABLE x; --@b.co", `a\@b.co`, "a b@c.co", "a\n@b.co", strings.Repeat("a", 201) + "@b.co"} {
-		_, err := e.Erase(context.Background(), "admin@corp.example", bad, "x")
+		_, err := e.Erase(context.Background(), "admin@corp.example", bad, "", "x")
 		var in *CaptureInputError
 		if !errors.As(err, &in) {
 			t.Errorf("%q: %v", bad, err)
@@ -198,7 +200,7 @@ func TestEraseRefusesAnEmailThatCannotBeQuoted(t *testing.T) {
 	if len(st.order) != 0 {
 		t.Fatalf("%v", st.order)
 	}
-	if _, err := e.Erase(context.Background(), "admin@corp.example", "dev@corp.example", " "); err == nil {
+	if _, err := e.Erase(context.Background(), "admin@corp.example", "dev@corp.example", "", " "); err == nil {
 		t.Fatal("an erasure without a reason was accepted")
 	}
 }
@@ -248,7 +250,7 @@ func TestEraseAPI(t *testing.T) {
 // The reason is kept in the record of the erasure: the person's email must not be in it.
 func TestEraseRefusesAReasonThatNamesThePerson(t *testing.T) {
 	e, st, _, _ := eraseFixture(t)
-	_, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "request of Dev.042@corp.example")
+	_, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "", "request of Dev.042@corp.example")
 	var in *CaptureInputError
 	if !errors.As(err, &in) || len(st.order) != 0 {
 		t.Fatalf("%v %v", err, st.order)
@@ -261,7 +263,7 @@ func TestEraseWithoutCaptureStillErasesTheSessions(t *testing.T) {
 	keys, kube := newKeys() // no Provision: no ConfigMap
 	st := &eraseStore{memStore: &memStore{rows: map[string]uint64{}}, bySubject: map[string]uint64{}, steps: map[string]uint64{"dev.042@corp.example": 3}}
 	e := &CaptureErase{Keys: keys, Store: st}
-	res, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "Case 4411")
+	res, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "", "Case 4411")
 	if err != nil || res.SessionRows != 3 || res.CaptureRows != 0 {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -415,7 +417,7 @@ func TestResumeLeavesAFinishedErasureAlone(t *testing.T) {
 	e.Now = steppingClock()
 	hash, _ := keys.SubjectHash(context.Background(), "dev.042@corp.example")
 	st.bySubject[hash] = 2
-	if _, err := e.Erase(context.Background(), "sec.lead@corp.example", "dev.042@corp.example", "Case 4411"); err != nil {
+	if _, err := e.Erase(context.Background(), "sec.lead@corp.example", "dev.042@corp.example", "", "Case 4411"); err != nil {
 		t.Fatal(err)
 	}
 	if left := noteLeft(t, keys); len(left) != 0 {
@@ -434,7 +436,7 @@ func TestAnErasureThatFailsLeavesTheNoteForTheNextStart(t *testing.T) {
 	hash, _ := keys.SubjectHash(context.Background(), "dev.042@corp.example")
 	st.bySubject[hash] = 3
 	st.failRows = errors.New("clickhouse is down")
-	if _, err := e.Erase(context.Background(), "sec.lead@corp.example", "dev.042@corp.example", "Case 4411"); err == nil {
+	if _, err := e.Erase(context.Background(), "sec.lead@corp.example", "dev.042@corp.example", "", "Case 4411"); err == nil {
 		t.Fatal("no error")
 	}
 	if left := noteLeft(t, keys); len(left) != 1 || left[0] != hash {
@@ -458,7 +460,7 @@ func TestResumeFinishesASecondErasureOfTheSamePerson(t *testing.T) {
 	e, st, keys, _ := eraseFixture(t)
 	e.Now = steppingClock()
 	hash, _ := keys.SubjectHash(context.Background(), "dev.042@corp.example")
-	if _, err := e.Erase(context.Background(), "sec.lead@corp.example", "dev.042@corp.example", "Case 1"); err != nil {
+	if _, err := e.Erase(context.Background(), "sec.lead@corp.example", "dev.042@corp.example", "", "Case 1"); err != nil {
 		t.Fatal(err)
 	}
 	interrupt(t, e, st, keys, hash, 2)
@@ -539,7 +541,7 @@ func TestEraseStatementsUseTheConfiguredDatabase(t *testing.T) {
 	for db, want := range map[string]string{"": "otel", "ambit_prod": "ambit_prod", "my-db": "`my-db`", "a`b": "`a\\`b`"} {
 		e, _, _, _ := eraseFixture(t)
 		e.Database = db
-		res, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "Case 1")
+		res, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "", "Case 1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -562,7 +564,7 @@ func TestEraseWritesTombstonesBeforeStepsDelete(t *testing.T) {
 	const email = "dev.042@corp.example"
 	st.steps[email] = 2
 	st.stepsSubjects[email] = []ErasedSubject{{Subject: "sub-a", Issuer: "https://issuer-a.example"}, {Subject: "shared"}}
-	res, err := e.Erase(context.Background(), "admin@corp.example", email, "Case 7")
+	res, err := e.Erase(context.Background(), "admin@corp.example", email, "", "Case 7")
 	if err != nil || res.SessionRows != 2 {
 		t.Fatalf("Erase: %+v (%v)", res, err)
 	}
@@ -582,7 +584,7 @@ func TestEraseStopsWhenTombstonesCannotBeStored(t *testing.T) {
 	st.steps[email] = 2
 	st.stepsSubjects[email] = []ErasedSubject{{Subject: "sub-a", Issuer: "https://issuer-a.example"}}
 	st.failTombstones = errors.New("state table is missing")
-	_, err := e.Erase(context.Background(), "admin@corp.example", email, "Case 7")
+	_, err := e.Erase(context.Background(), "admin@corp.example", email, "", "Case 7")
 	if err == nil || !strings.Contains(err.Error(), "tombstone") || !strings.Contains(err.Error(), "state table is missing") {
 		t.Fatalf("Erase: %v", err)
 	}

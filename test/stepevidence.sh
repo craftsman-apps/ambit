@@ -461,4 +461,20 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$W:/w" -w /w --entrypoint promtoo
 docker run --rm --user "$(id -u):$(id -g)" -v "$W:/w" -w /w --entrypoint promtool prom/prometheus:v3.7.3 test rules alert-tests.yaml >/dev/null ||
   fail "8 the rendered AmbitAuditLogsDropped alert did not fire for the measured dropped-records rise ($delta)"
 pass "8 an export CA Secret that is missing, has no ca.crt key or has no PEM certificate: the collector stays ready, ClickHouse gets every call, the export fails closed (unknown authority) and is counted; the cluster's own CA is used; with ClickHouse stopped calls still answer 200, the collector's clickhouse dropped-records counter rose by $delta and the rendered AmbitAuditLogsDropped alert fires"
+
+# 9 · access-log attribute ambit.person (FX8c): a call with a personal key has a person ID (p- and 24 base32 characters); a
+#     call with a token of another issuer (the Keycloak test realm, not Ambit's sign-in issuer) has an empty one.
+sign_in keycloak user10 user10-test-pass
+mkkey evidence-person-key llm
+key_code=$(mock "$KEY")
+[[ "$key_code" == 200 ]] || fail "9 the key call did not answer 200: $key_code $(head -c 200 "$W/llm")"
+tok_since=$(ch "SELECT now64(3)")
+kt=$(token user09)
+tok_code=$(mock "$kt")
+[[ "$tok_code" == 200 ]] || fail "9 the token call did not answer 200: $tok_code $(head -c 200 "$W/llm")"
+wait_for 90 "[[ \$(ch \"SELECT countIf(match(LogAttributes['ambit.person'], '^p-[a-z2-7]{24}\$')) FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['ambit.key_id'] = '$KID' AND Timestamp >= now() - INTERVAL 5 MINUTE\") -ge 1 ]]" ||
+  fail "9 the key call did not reach otel_logs with ambit.person set to a person ID: $(ch "SELECT LogAttributes['ambit.key_id'], LogAttributes['ambit.person'], LogAttributes['jwt.email'] FROM otel.otel_logs WHERE LogAttributes['ambit.key_id'] = '$KID' ORDER BY Timestamp DESC LIMIT 1")"
+wait_for 90 "[[ \$(ch \"SELECT countIf(LogAttributes['ambit.person'] = '') FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['jwt.email'] = 'user09@example.com' AND LogAttributes['ambit.identity'] = 'jwt' AND Timestamp >= toDateTime64('$tok_since', 3)\") -ge 1 ]]" ||
+  fail "9 the other-issuer token call did not reach otel_logs with ambit.person empty: $(ch "SELECT LogAttributes['ambit.person'], LogAttributes['jwt.email'], LogAttributes['ambit.token_issuer'] FROM otel.otel_logs WHERE LogAttributes['jwt.email'] = 'user09@example.com' AND LogAttributes['ambit.identity'] = 'jwt' AND Timestamp >= toDateTime64('$tok_since', 3) ORDER BY Timestamp DESC LIMIT 1")"
+pass "9 ambit.person in otel_logs: a key call carries a person ID ($(ch "SELECT LogAttributes['ambit.person'] FROM otel.otel_logs WHERE LogAttributes['ambit.key_id'] = '$KID' AND match(LogAttributes['ambit.person'], '^p-[a-z2-7]{24}\$') ORDER BY Timestamp DESC LIMIT 1")); a token of another issuer has it empty"
 done_step evidence

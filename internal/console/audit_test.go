@@ -239,11 +239,12 @@ func TestCallsSelectPromptGuard(t *testing.T) {
 			t.Errorf("callsSQL lacks %s", want)
 		}
 	}
-	// The prompt guard and the call ID (#203) are fields 23 and 24 of the 36 Calls scans; then eight are the agent
-	// attributes (docs/agents.md) and the console-test mark, and the last four say why the gateway refused (#564).
+	// The prompt guard and the call ID (#203) are fields 23 and 24 of the 37 Calls scans; then eight are the agent
+	// attributes (docs/agents.md) and the console-test mark, the next four say why the gateway refused (#564), and the
+	// last one is the person ID (FX8c).
 	sel := callsSQL[strings.Index(callsSQL, "SELECT Timestamp"):strings.Index(callsSQL, "FROM otel_logs")]
-	if n := topLevelCommas(sel) + 1; n != 36 {
-		t.Errorf("callsSQL selects %d columns, Calls scans 36:\n%s", n, sel)
+	if n := topLevelCommas(sel) + 1; n != 37 {
+		t.Errorf("callsSQL selects %d columns, Calls scans 37:\n%s", n, sel)
 	}
 }
 

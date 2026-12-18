@@ -20,7 +20,8 @@ Every filter is optional. Filters work alone and together; a call must match all
 
 | Field | What it matches |
 |---|---|
-| **Email** | The person the call was made as. A call of a person-mode [agent](agents.md) counts as its owner's. Refusals that the gateway logged without an email are included |
+| **Email** | The person the call was made as. A call of a person-mode [agent](agents.md) counts as its owner's. Refusals that the gateway logged without an email are included. When the address belonged to more than one person, a **Person** list appears: **All people of the address**, **Current person (since <date>)** or **Former person (until <date>)** |
+| **Person** | The random person ID of the call (`ambit.person`). It is shown for each call in the list and as **Person** in the call detail. It is never the identity provider's account ID; the raw account ID is not shown on the Audit page |
 | **Model** | The model the call used. For a call the gateway refused before it chose a model, the name the client asked for. For a call that went through a [router](routing.md), the router's name matches too |
 | **MCP server** | The server of a tool call, by the name of the `McpServer` |
 | **Tool** | The tool name. Combine it with a server: two servers can have a tool with the same name |
@@ -42,6 +43,16 @@ The **Key** field is a list. Each entry shows the key's **name**. When two keys 
 No field in the console accepts a key, and the other fields refuse text that looks like one (a model, server, tool, email, agent or platform that holds `ambit_` and more characters is dropped, not kept in the box and not sent). The address holds the **key ID** (12 characters, for example `abcdefghij23`), never the key. A key in a search box or in a link would leak into the browser history, logs and shared links. If a link holds anything else under `key`, the console removes it from the address, does not send it, and says so. The API also refuses it (see below).
 
 A key that was deleted is not in the list. Its calls are still in Audit: open a link with its ID, and the list shows "Key abcdefghij23 (not in the list)".
+
+### Person IDs
+
+A **person ID** is `p-` and 24 characters of lower-case base32, made at random when an address is first bound to an identity provider account (or when it is given to a new person). It is the ID that keys, agents, app connections and audit records carry. It is a random pseudonym: it is **not** the identity provider's account ID and cannot be turned back into it outside Ambit. The raw account IDs stay in the owner record of the address (a Secret) and, before an erasure, in an admin's held-address dialog; an erasure keeps only a one-way hash of them. Audit records, the Audit page, the exports and offboarding records hold the person ID only, never the raw account ID.
+
+The gateway writes `ambit.person` on each call: `apiKey.person` for a valid key (empty for a key of 0.8.x that no sign-in stamped), `jwt.ambit_person` for a token of Ambit's sign-in issuer, and empty for any other token (the tokens of your own identity provider in `llm.jwt`/`mcp.jwt`) or a call made with an invalid key. Calls from before 0.9.0 have no `ambit.person`.
+
+`GET /api/audit` returns `person` in each call and takes the filter `person` (the person ID). When the email filter matches an address that belonged to more than one person, the answer also has `people`: the current person and each former person, with `person`, `current` and the dates `since`/`until`. The Audit page offers that choice, shows the person per call, and shows **Person** in the call detail. The Audit log export's `calls.csv` has `person` as its new last column (empty for a call without a person and for calls before 0.9.0); the version before 0.9.0 has no such column. The offboarding export gets the same last column.
+
+**What does not use the person ID.** Most refused, Tool health and Sessions count people by the email of the call, else its token subject, so two holders of one address count as one person there (see below). Approvers keep the email. Guard records join the access log by call ID, which now has `ambit.person`. Refusal records of `address-reused` and `address-held` carry the email only, because the refused account has no person.
 
 ## Why a call was refused
 
@@ -69,6 +80,14 @@ The code names the **first** reason that applies, in this order:
 **A Budget 429** says which limit it hit, in `ambit.limit` as `<group|user>:<requests|dollars>:<minute|day>` (for example `group:dollars:day`), and, for a group limit, the group in `ambit.limit_group`. The call panel shows it as **Which limit**. Only a 429 that the Budget made has them; a 429 from the model provider has neither and stays a failure. When two limits have the same number, the field lists both (`group:requests:day,user:requests:day`).
 
 **A call with a key that is no longer valid** has no person. Its record keeps `ambit.key_prefix`, the first 10 characters of the key (`ambit_` and 4 more, the same as **Starts with** on the Keys page; never the key). Only a value with the length of a key (49 characters) gives a prefix, so other text sent in a key header is never copied. When a [stop](agents.md#stopping-an-agent) deleted the key of an agent, the console remembers the prefix in the key history for 400 days, and the Audit page shows the agent as **probably** the agent of that key (`keyAgent`). It is a hint, not a proof: the record has only the first 10 characters, which anyone who has seen the key list can send, and 4 characters are random, so another invalid key can have the same prefix. So the page names the agent only for calls made after the stop and no more than 30 days after it, and names none when the keys of two agents fit. The agent is read from the key history when the page is opened. It is never written into `ambit.agent`, which holds only what the gateway verified, and the agent filter and the counts by agent do not use it.
+
+The call detail also shows **Person**, the random person ID of the call (empty for a call before 0.9.0 or without a person). The Audit list shows the person in its own column; when the email belongs to more than one person the **Person** list narrows the list to the current or a former person. No raw identity provider account ID is shown there.
+
+![The Audit page with the Person list for an address that belonged to two persons, and the person ID in each row.](assets/console/audit-person-light.png)
+
+![The Audit page with the Person list in the dark color mode.](assets/console/audit-person-dark.png)
+
+![The call panel with the Person fact (the random person ID).](assets/console/audit-call-person-light.png)
 
 ![The call panel of a call the gateway refused: Refused by policy (403), and "Why refused: No access rule lets this person use the model, server or tool".](assets/console/audit-call-refused.png)
 
@@ -158,6 +177,7 @@ These are all the fields: the attributes in the tables below, and the other fiel
 | `jwt.email` | The person the call was made as |
 | `jwt.groups` | The groups of that person |
 | `jwt.sub` | The subject of a sign-in token (empty for a key) |
+| `ambit.person` | The random person ID (`p-` and 24 base32 characters): the key's person for a valid key, the token's `ambit_person` claim for a token of Ambit's sign-in issuer, empty for any other token and for an invalid key. Not the identity provider's account ID; empty for calls before 0.9.0 |
 | `ambit.key_id` | The key ID (12 characters), never the key |
 | `mcp.target` | The MCP server |
 | `gen_ai.tool.name` | The tool |
@@ -327,7 +347,7 @@ In plain words: the audit log is a list of single calls; a session is a group of
 
 The list counts the same calls as [Usage](usage.md): protocol messages (`initialize`, `tools/list`) are not steps, and the refused and failed counts equal the Audit counts for the same period.
 
-**How the two cards count a person.** Tool health (People affected) and Most refused (People) both count a person by one expression: the email of the call, else its token subject (`if(email != '', email, subject)`), whatever agent made the call. A call with neither an email nor a subject is not a person. The rule is the same as the `person` grouping of Usage and one expression in the code (`personSQL` in `internal/console/toolhealth_api.go`). The subject can be the agent's own identity when the agent signs in with its own token without an email; such an agent counts as one person. A key call has no token subject (the collector clears `jwt.sub` on every request that presents a key). The subject comes from the `subject` column of `ambit_steps_v1` on Most refused and from the `subject` column of the daily summary on Tool health.
+**How the two cards count a person.** Tool health (People affected) and Most refused (People) both count a person by one expression: the email of the call, else its token subject (`if(email != '', email, subject)`), whatever agent made the call. A call with neither an email nor a subject is not a person. The rule is the same as the `person` grouping of Usage and one expression in the code (`personSQL` in `internal/console/toolhealth_api.go`). The subject can be the agent's own identity when the agent signs in with its own token without an email; such an agent counts as one person. A key call has no token subject (the collector clears `jwt.sub` on every request that presents a key). The subject comes from the `subject` column of `ambit_steps_v1` on Most refused and from the `subject` column of the daily summary on Tool health. **Two holders of one email address count as one person on these two cards and in Sessions** (they group by email or subject, not by the person ID). The person ID (`ambit.person`) is what Audit shows, filters on and exports.
 
 ### `GET /api/sessions`
 

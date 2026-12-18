@@ -445,6 +445,7 @@ func run(ctx context.Context) error {
 		audit.AgentOwners = keySvc.AgentOwners
 		audit.KeyAgents = keySvc.AgentKeyPrefixes
 		audit.CaptureKeys = captureKeys
+		audit.People = keySvc.PeopleAt
 		audit.Prices = func(ctx context.Context) map[string]v1.ModelPrice { // by the model name clients send
 			var l v1.ModelList
 			if objects.List(ctx, &l, client.InNamespace(ns)) != nil {
@@ -522,7 +523,7 @@ func run(ctx context.Context) error {
 		}
 		captureEmit = emit
 		go (&console.CaptureExpiry{Windows: captureWindows, Keys: captureKeys, Store: store, Emit: emit, Margin: 10 * time.Minute}).Run(ctx)
-		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second, Enabled: captureSettings.Enabled, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
+		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, People: keySvc, Emit: emit, Settle: 45 * time.Second, Enabled: captureSettings.Enabled, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
 		firstTry := make(chan struct{})
 		go captureErase.RunResume(ctx, firstTry) // an erasure that the last run did not finish is finished by its hash
 		// For as long as the console runs: rows of erased people that ClickHouse stored after the erasure (a write that the receiver gave up on).

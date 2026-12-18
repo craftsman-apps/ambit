@@ -14,7 +14,7 @@
 # `##[error]` line; for a runner that was lost: the first annotation of the job). It requeues ONCE, and only when
 #   - that line is one of the known infrastructure lines: the runner was lost (lost communication, shutdown signal), a Docker
 #     429 (toomanyrequests), curl exit 56, connection reset by peer, etcdserver: request timed out (a line that starts with
-#     FAIL, a test result, never counts); and
+#     FAIL, or that talks about what a test expected or asserted, never counts); and
 #   - the log could be read (a failed read stops), and the head of the pull request is still SHA.
 # Any other failure prints the first error line and stops (exit 3). A second failure, whatever it is, stops (exit 4).
 #
@@ -71,20 +71,24 @@ first_error() {
   err_job=; err_line=
   since=$(queued_since) || return 0
   [ -n "$since" ] || return 0
-  runs=$(gh run list --event merge_group --limit 100 --json databaseId,headBranch,createdAt 2>/dev/null |
-    jq -r --arg p "gh-readonly-queue/$base/pr-$number-" --arg s "$since" '.[] | select((.headBranch | startswith($p)) and .createdAt >= $s) | .databaseId') || return 0
+  # Every queue run of this pull request created after the entry (the API's own date filter, all pages), and of each run the jobs of
+  # ALL attempts (a rerun must not hide the failure of the first attempt).
+  runs=$(gh api --paginate "repos/{owner}/{repo}/actions/runs?event=merge_group&per_page=100&created=%3E$since" \
+    --jq ".workflow_runs[] | select(.head_branch | startswith(\"gh-readonly-queue/$base/pr-$number-\")) | .id" 2>/dev/null) || return 0
   jobs=
   for run in $runs; do
-    jobs+=$(gh run view "$run" --json jobs 2>/dev/null |
-      jq -c '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")') || return 0
+    jobs+=$(gh api --paginate "repos/{owner}/{repo}/actions/runs/$run/jobs?filter=all&per_page=100" \
+      --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | {id, name, completed_at}' 2>/dev/null) || return 0
     jobs+=$'\n'
   done
-  job=$(jq -sc 'sort_by(.completedAt) | first // empty' <<<"$jobs") || return 0
+  job=$(jq -sc 'sort_by([.completed_at, .id]) | first // empty' <<<"$jobs") || return 0
   [ -n "$job" ] || return 0
-  jid=$(jq -r .databaseId <<<"$job")
+  jid=$(jq -r .id <<<"$job")
   esc=$(printf '\033')
   # The log of the job: the first ##[error] line, without the time stamp and the colour codes. A log that cannot be read stops here.
-  log=$(gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/jobs/$jid/logs" 2>/dev/null) || return 0
+  # (--allow-escape-sequences is needed by newer gh versions, which refuse a log with colour codes without it; older ones do not know it)
+  log=$(gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/jobs/$jid/logs" 2>/dev/null) ||
+    log=$(gh api "repos/{owner}/{repo}/actions/jobs/$jid/logs" 2>/dev/null) || return 0
   line=$(sed -e "s/${esc}\[[0-9;]*m//g" -e 's/^[0-9T:.Z-]* //' <<<"$log" | awk '/^##\[error\]/ { sub(/^##\[error\]/, ""); print; exit }')
   if [ -z "$line" ]; then # a lost runner leaves no log line: its message is the annotation of the job
     line=$(gh api "repos/{owner}/{repo}/check-runs/$jid/annotations" --jq '[.[] | select(.annotation_level == "failure")] | first | .message // empty' 2>/dev/null) || return 0
@@ -117,7 +121,8 @@ while :; do
   fi
   [ -n "$err_line" ] || { echo "NOT REQUEUED #$number: no error line found in the queue run"; exit 3; }
   echo "FIRST ERROR #$number: $err_job: $err_line"
-  if grep -qE '^FAIL' <<<"$err_line" || ! grep -qiE "$infra" <<<"$err_line"; then echo "NOT REQUEUED #$number: not a known infrastructure line"; exit 3; fi
+  # A test result is not infrastructure, whatever words it contains: FAIL lines and lines that say what a test expected.
+  if grep -qiE '^[[:space:]]*(--- )?FAIL|expected|assert|received HTTP' <<<"$err_line" || ! grep -qiE "$infra" <<<"$err_line"; then echo "NOT REQUEUED #$number: not a known infrastructure line"; exit 3; fi
   cur=$(current_head) || { echo "ERROR #$number: gh pr view failed"; exit 1; }
   [ "${cur##* }" = "$head" ] || { echo "NOT REQUEUED #$number: the head changed to ${cur##* }"; exit 3; }
   requeued=true

@@ -168,10 +168,10 @@ or is a draft, or when its own checks are not all green (it asks `hack/wait-pr.s
 `gh pr merge <number> --merge --auto --match-head-commit <sha>` and waits with `hack/wait-pr.sh`.
 
 This check is an early refusal; the required checks and the merge queue still decide the merge. When the pull request
-leaves the queue, it takes the job that failed first in the queue runs of this pull request since GitHub added it to the
-queue, and reads its log for the first error line (the first `##[error]` line; for a runner that was lost, the first
+leaves the queue, it takes the job that failed first (the earlier end time, then the lower job id; every attempt of a rerun counts) in the queue
+runs of this pull request since GitHub added it to the queue, and reads its log for the first error line (the first `##[error]` line; for a runner that was lost, the first
 annotation of the job). It requeues **once**, and only when that line is one of these infrastructure lines (a line that
-starts with `FAIL` never counts), the log could be read, **and** the head is still `--head`:
+starts with `FAIL`, or says what a test expected or asserted, never counts), the log could be read, **and** the head is still `--head`:
 
 | First error line contains | Cause |
 |---|---|

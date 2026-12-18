@@ -23,25 +23,31 @@ jobof() { # the job id in a path like .../jobs/1/logs or check-runs/1/annotation
 case "$1 $2" in
   "pr view") echo "$(cat "$T/state" 2>/dev/null || echo OPEN) $(cat "$T/draft" 2>/dev/null || echo false) main $(cat "$T/head")" ;;
   "pr merge") echo "$*" >>"$T/merges"; echo "! The merge strategy for main is set by the merge queue" ;;
-  "api --paginate") # the timeline: the pull request was added to the queue at 10:30 (an earlier entry at 09:00)
-    echo '[{"event":"added_to_merge_queue","created_at":"2026-12-18T09:00:00Z"},{"event":"removed_from_merge_queue","created_at":"2026-12-18T10:10:00Z"},{"event":"added_to_merge_queue","created_at":"2026-12-18T10:30:00Z"}]' ;;
-  "run list") # run 50 is the queue run of an earlier entry of this pull request, 77 (and 88, when $T/second exists) of this entry, 99 of pull request 6
-    runs='{"databaseId":50,"headBranch":"gh-readonly-queue/main/pr-5-aaa","createdAt":"2026-12-18T10:00:00Z"},{"databaseId":77,"headBranch":"gh-readonly-queue/main/pr-5-bbb","createdAt":"2026-12-18T11:00:00Z"},{"databaseId":99,"headBranch":"gh-readonly-queue/main/pr-6-ccc","createdAt":"2026-12-18T12:00:00Z"}'
-    [ -e "$T/second" ] && runs="$runs,"'{"databaseId":88,"headBranch":"gh-readonly-queue/main/pr-5-ddd","createdAt":"2026-12-18T11:01:00Z"}'
-    echo "[$runs]" ;;
-  "run view")
+  "api --paginate") # the timeline, or the API of runs and jobs (the script's own --jq filter is applied to the canned answer)
+    filter=; prev=; for a in "$@"; do [ "$prev" = --jq ] && filter=$a; prev=$a; done
     case $3 in
-      50) echo '{"jobs":[{"name":"old failure","databaseId":5,"conclusion":"failure","completedAt":"2026-12-18T10:05:00Z"}]}' ;;
-      77) echo '{"jobs":[{"name":"e2e (a)","databaseId":3,"conclusion":"cancelled","completedAt":"2026-12-18T11:05:00Z"},
-                   {"name":"'"$(cat "$T/jobname" 2>/dev/null || echo 'cli-unit (macos-latest)')"'","databaseId":1,"conclusion":"failure","completedAt":"2026-12-18T11:02:00Z"},
-                   {"name":"build","databaseId":2,"conclusion":"failure","completedAt":"2026-12-18T11:04:00Z"},
-                   {"name":"image","databaseId":4,"conclusion":"success","completedAt":"2026-12-18T11:01:00Z"}]}' ;;
-      88) echo '{"jobs":[{"name":"e2e (g1)","databaseId":6,"conclusion":"failure","completedAt":"2026-12-18T11:00:30Z"}]}' ;;
-      99) echo '{"jobs":[{"name":"other pull request","databaseId":7,"conclusion":"failure","completedAt":"2026-12-18T10:50:00Z"}]}' ;;
-      *) exit 1 ;;
+      *"/timeline") # the pull request was added to the queue at 10:30 (an earlier entry at 09:00)
+        echo '[{"event":"added_to_merge_queue","created_at":"2026-12-18T09:00:00Z"},{"event":"removed_from_merge_queue","created_at":"2026-12-18T10:10:00Z"},{"event":"added_to_merge_queue","created_at":"2026-12-18T10:30:00Z"}]' ;;
+      *"/actions/runs?"*) # the API filters by creation date: run 50 (10:00) belongs to an earlier entry and is not in the answer
+        [[ "$3" == *"%3E2026-12-18T10:30:00Z"* ]] || exit 1
+        runs='{"id":77,"head_branch":"gh-readonly-queue/main/pr-5-bbb"},{"id":99,"head_branch":"gh-readonly-queue/main/pr-6-ccc"}'
+        [ -e "$T/second" ] && runs="$runs,"'{"id":88,"head_branch":"gh-readonly-queue/main/pr-5-ddd"}'
+        jq -r "$filter" <<<"{\"workflow_runs\":[$runs]}" ;;
+      *"/actions/runs/"*"/jobs?filter=all"*)
+        case $3 in
+          *runs/77/*) j='{"jobs":[{"name":"e2e (a)","id":3,"conclusion":"cancelled","completed_at":"2026-12-18T11:05:00Z"},
+                   {"name":"'"$(cat "$T/jobname" 2>/dev/null || echo 'cli-unit (macos-latest)')"'","id":1,"conclusion":"failure","completed_at":"'"$(cat "$T/t1" 2>/dev/null || echo 2026-12-18T11:02:00Z)"'"},
+                   {"name":"build","id":2,"conclusion":"failure","completed_at":"2026-12-18T11:04:00Z"},
+                   {"name":"image","id":4,"conclusion":"success","completed_at":"2026-12-18T11:01:00Z"}]}' ;;
+          *runs/88/*) j='{"jobs":[{"name":"e2e (g1)","id":6,"conclusion":"failure","completed_at":"'"$(cat "$T/t6" 2>/dev/null || echo 2026-12-18T11:00:30Z)"'"}]}' ;;
+          *) exit 1 ;;
+        esac
+        jq -c "$filter" <<<"$j" ;;
     esac ;;
+  "run list"|"run view") exit 1 ;; # the script must not use them (they cannot filter by date or show every attempt)
   "api --allow-escape-sequences") id=$(jobof "$3"); [ -r "$T/log.$id" ] || exit 1; cat "$T/log.$id"; [ ! -e "$T/once" ] || rm -f "$T/log.$id" ;; # once: the log is gone after the first read
-  api*) # the annotations of a job, through the --jq filter the script gives
+  api*) [[ "$2" == *"/logs" ]] && exit 1 # the log without the flag: the same answer as with it
+    # the annotations of a job, through the --jq filter the script gives
     id=$(jobof "$2"); [ -r "$T/annot.$id" ] || { echo ""; exit 0; }
     filter=; prev=; for a in "$@"; do [ "$prev" = --jq ] && filter=$a; prev=$a; done
     jq -r "$filter" "$T/annot.$id" ;;
@@ -84,7 +90,7 @@ says() { # says NAME TEXT: the output has TEXT
 }
 # set_case HEAD CHECKS WAITS LOG1: the first failed job (id 1) has the log LOG1; every other file of a case is removed
 set_case() {
-  rm -f "$T"/log.* "$T"/annot.* "$T/second" "$T/once" "$T/state" "$T/draft" "$T/jobname"
+  rm -f "$T"/log.* "$T"/annot.* "$T/second" "$T/once" "$T/t1" "$T/t6" "$T/state" "$T/draft" "$T/jobname"
   echo "$1" >"$T/head"; echo "$2" >"$T/checks"; printf '%s\n' ${3:-0} >"$T/waits"
   [ -z "${4:-}" ] || printf '%s\n' "$4" >"$T/log.1"
   printf '%s\n' "$GATE ##[error]curl: (56) an older queue run of this pull request" >"$T/log.5"   # run 50 is older than the queue entry
@@ -201,6 +207,21 @@ set_case $OLD green "3
 3" "$GATE ##[error]read tcp: connection reset by peer"
 touch "$T/once"
 run "the second failure has no log" 4 --head $OLD; [ "$(merges)" = 2 ] && ok "no log the second time: stopped after two" || bad "no log the second time: $(merges) merges"
+
+# ---- a test line with the words of an infrastructure line, other forms
+set_case $OLD green "3
+0" "$GATE ##[error]AssertionError: expected connection reset by peer, received HTTP 200"
+run "an assertion that names the words" 3 --head $OLD; [ "$(merges)" = 1 ] && ok "assertion: not requeued" || bad "assertion: requeued"
+set_case $OLD green "3
+0" "$GATE ##[error]   FAIL: connection reset by peer"
+run "a FAIL line with leading spaces" 3 --head $OLD; [ "$(merges)" = 1 ] && ok "indented FAIL: not requeued" || bad "indented FAIL: requeued"
+
+# ---- two jobs that ended in the same second: the lower job id first (the order does not depend on the API's order)
+set_case $OLD green "3
+0" "$GATE ##[error]FAIL e2e: a real failure"
+touch "$T/second"; echo 2026-12-18T11:00:30Z >"$T/t1"; echo 2026-12-18T11:00:30Z >"$T/t6"
+printf '%s\n' "$GATE ##[error]toomanyrequests: rate limit" >"$T/log.6"
+run "two jobs in the same second" 3 --head $OLD; says "the lower job id is the first" "FIRST ERROR #5: cli-unit (macos-latest): FAIL e2e: a real failure"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

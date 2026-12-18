@@ -175,9 +175,51 @@ change run the same jobs, also when `main` moved in between, and for a second en
 The gate also reads every leg of `cli-unit` and `e2e` from the list of jobs of the run, because GitHub has reported a
 matrix as passed when one leg was cancelled before it got a runner.
 
-**Local checks before you push.** Run `make test-go` for Go changes, `make lint` for the chart, and `make ci-scripts-test`
-for changes under `.github/scripts/`, `test/` or `charts/`. `make ci-scripts-test` runs every `.github/scripts/*_test.sh`
-and the light `test/*_test.sh` script tests that need no cluster.
+**Local checks before you push.** Run `make precheck`. It reads the files you changed (`git diff origin/main...HEAD`, your
+uncommitted changes and your new files), runs only the checks those paths need, one after the other, and ends with one
+summary block. A change to one Go package takes a few minutes; the checks below run only when their paths change:
+
+| Changed path | Check |
+|---|---|
+| a `*.go` file (and `go.mod`, `go.sum`: every package) | `go vet` and `go test -count=1` of its package; the packages whose tests read a changed data file (`charts/` and `internal/cli/checks`, `docs/presets.md` and `internal/presets`, and the others `changes.sh` names); the front end build first when the console package needs `web/dist`; the tests of a new `_test.go` file again with `-count=5`, by name |
+| `.github/scripts/`, `test/`, `security/`, `charts/` | `make ci-scripts-test`, and `python3 -I hack/attack-report.py --validate-registry` |
+| a `.sh` file | `bash -n`; a new one must be executable in git |
+| a `.sh` or workflow file | no new line that ends a pipeline in `grep -q`, `grep -m` or `head` (it fails at random under `set -o pipefail`; write `precheck-ok` on a line that is a false alarm) |
+| `.github/workflows/*.yml` | no new `run:` step that pipes into `tee`, `grep` or `head` without `shell: bash` or `set -o pipefail` (a step without `shell:` runs `bash -e` without pipefail, so a failing first command is hidden; `.github/scripts/workflow-pipes.py`); `actionlint` (SKIP with a note when it is not installed) |
+| `security/*.json` | valid JSON; `release-exceptions.json` passes the release gate's validator (dates `YYYY-MM-DD`) |
+| `charts/` | `helm lint`, a render that gives the same text twice, `test/chart.sh`, `python3 hack/versions_test.py` |
+| `internal/presets/` | `presetcheck lockcheck` against `origin/main` |
+| `api/` | `make generate` changes nothing; `.github/scripts/crd-versions.sh` |
+| `web/` | front end build and `npm test` |
+| `hack/NAME.sh` or `hack/NAME_test.sh` | `hack/NAME_test.sh` |
+
+It cannot run an e2e part. It prints the parts your change touches (from the step scripts in `.github/scripts/e2e-parts.sh`:
+a changed step script or a helper file that a step script names maps to its parts, `web/` to the part with Playwright) and
+the command that runs them on GitHub after you push the branch (see [Run the e2e before the queue](#run-the-e2e-before-the-queue)).
+A changed file that no step script names (Go code, charts) can affect any part: the summary says so and lists the parts, and
+you choose. The summary looks like this:
+
+```
+==== precheck summary ====
+PASS    0.1 min  script-syntax
+PASS    0.0 min  pipe-patterns
+PASS    1.4 min  go-vet
+FAIL    2.9 min  go-test
+total 4.4 min, 1 FAILED
+e2e parts this change touches: g1 g2 g3
+  push the branch, then run them on GitHub:
+  gh workflow run ci.yml --ref <branch> -f parts="g1 g2 g3"
+```
+
+It runs every check even after one failed, and exits with 1 when a check failed (a SKIP is not a pass). The output of a
+failed check is printed when it fails. `make precheck PRECHECK_ARGS=--plan` lists the checks and runs nothing;
+`PRECHECK_ARGS="--base origin/release"` compares with another base. When several people share one computer, run it under
+the lock you use for other heavy steps (`lockf /tmp/ambit-heavy.lock make precheck`). Its test is `hack/precheck_test.sh`
+(part of `make ci-scripts-test`).
+
+Without `make precheck`: run `make test-go` for Go changes, `make lint` for the chart, and `make ci-scripts-test` for changes
+under `.github/scripts/`, `test/` or `charts/`. `make ci-scripts-test` runs every `.github/scripts/*_test.sh`, the light
+`test/*_test.sh` script tests that need no cluster, and `hack/precheck_test.sh`.
 
 The check "preset versions bumped" runs on the pull request (against `origin/<base branch>`) and in the queue. In the
 queue its base is `github.event.merge_group.base_sha`, the commit the entry is built on: `main` for the first entry,

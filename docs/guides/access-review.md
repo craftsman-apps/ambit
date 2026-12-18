@@ -1,6 +1,6 @@
 ---
 title: Do a quarterly access review
-description: Export who may use which models and MCP tools on a date, add your identity provider's member list, and give both to your auditor with the file's SHA-256.
+description: Export who may use which models and MCP tools on a date, add your identity provider's member list, and give your auditor both and the file's SHA-256.
 ---
 
 # Do a quarterly access review

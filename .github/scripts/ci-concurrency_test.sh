@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Test for the concurrency group of ci.yml: the merge queue's builds of one pull request share a group (so a new build cancels the old
+# run), different pull requests do not, and a pull request, a manual run and a call from another workflow keep the group they had.
+# The expression is read from ci.yml and evaluated by a small evaluator (==, &&, ||, format(), property paths, strings).
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+python3 -I - <<'PY'
+import re, sys
+
+text = open(".github/workflows/ci.yml").read()
+m = re.search(r"(?m)^concurrency:\n  group: \$\{\{ (.+) \}\}\n  cancel-in-progress: (\w+)\n", text)
+fails = 0
+def check(name, cond, detail=""):
+    global fails
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else "  " + str(detail)))
+    fails += 0 if cond else 1
+check("ci.yml has a concurrency group with an expression and cancel-in-progress", m is not None)
+if m is None:
+    sys.exit(1)
+expr, cancel = m.group(1), m.group(2)
+check("cancel-in-progress is true", cancel == "true", cancel)
+
+# --- a small evaluator of the expression language that the group uses
+tok = re.findall(r"'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_.\-]*|==|!=|&&|\|\||[(),]", expr)
+pos = 0
+def peek(): return tok[pos] if pos < len(tok) else None
+def take(t=None):
+    global pos
+    v = tok[pos]; pos += 1
+    if t is not None and v != t: raise SystemExit("expected %s, got %s in %s" % (t, v, expr))
+    return v
+def truthy(v): return v not in ("", None)
+def p_or(ctx):
+    v = p_and(ctx)
+    while peek() == "||":
+        take(); r = p_and(ctx); v = v if truthy(v) else r
+    return v
+def p_and(ctx):
+    v = p_eq(ctx)
+    while peek() == "&&":
+        take(); r = p_eq(ctx); v = r if truthy(v) else v
+    return v
+def p_eq(ctx):
+    v = p_primary(ctx)
+    while peek() in ("==", "!="):
+        op = take(); r = p_primary(ctx)
+        v = "true" if ((str(v).lower() == str(r).lower()) == (op == "==")) else ""
+    return v
+def p_primary(ctx):
+    t = take()
+    if t.startswith("'"): return t[1:-1].replace("''", "'")
+    if peek() == "(":
+        take("("); args = []
+        while peek() != ")":
+            args.append(p_or(ctx))
+            if peek() == ",": take()
+        take(")")
+        if t == "format": return re.sub(r"\{(\d+)\}", lambda k: str(args[1 + int(k.group(1))]), args[0])
+        raise SystemExit("unknown function " + t)
+    v = ctx
+    for part in t.split("."):
+        v = v.get(part, "") if isinstance(v, dict) else ""
+    return v
+def group(ctx):
+    global pos
+    pos = 0
+    return p_or(ctx)
+
+def nest(flat):  # {"github.event_name": "x"} -> {"github": {"event_name": "x"}}
+    out = {}
+    for k, v in flat.items():
+        d = out
+        parts = k.split(".")
+        for q in parts[:-1]: d = d.setdefault(q, {})
+        d[parts[-1]] = v
+    return out
+
+msg = lambda n: "Merge pull request #%d from craftsman-apps/pueding/branch-%d\n\nA title" % (n, n)
+queue = lambda n, sha: nest({"github.event_name": "merge_group", "github.ref": "refs/heads/gh-readonly-queue/main/pr-%d-%s" % (n, sha), "github.event.merge_group.head_commit.message": msg(n)})
+g1 = group(queue(1132, "aaaa")); g2 = group(queue(1132, "bbbb")); g3 = group(queue(1129, "cccc"))
+check("two builds of the queue for one pull request share a group (the new run cancels the old)", g1 == g2, (g1, g2))
+check("the queue runs of two pull requests do not share a group", g1 != g3, (g1, g3))
+check("a queue group does not look like the group of a branch", g1.startswith("ci-queue-") and "refs/heads" not in g1, g1)
+pr = nest({"github.event_name": "pull_request", "github.ref": "refs/pull/1132/merge"})
+check("a pull request keeps its group, ci-<ref>", group(pr) == "ci-refs/pull/1132/merge", group(pr))
+dispatch = nest({"github.event_name": "workflow_dispatch", "github.ref": "refs/heads/pueding/x"})
+check("a manual run keeps its group, ci-<ref>", group(dispatch) == "ci-refs/heads/pueding/x", group(dispatch))
+call = nest({"github.event_name": "workflow_call", "github.ref": "refs/heads/pueding/x", "inputs.ref": "0123abcd"})
+check("a call from another workflow keeps its group, the commit it tests", group(call) == "ci-0123abcd", group(call))
+sys.exit(1 if fails else 0)
+PY
+rc=$?
+[ "$rc" -eq 0 ] && echo "all passed"
+exit "$rc"

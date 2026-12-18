@@ -15,8 +15,12 @@
 # p99 < 10 ms).
 # Run as one locked unit on a quiet machine (CLAUDE.md):
 #   lockf /tmp/ambit-kind.lock sh -c 'make image install && test/bench.sh'
+# Noise is recorded for every run (columns of runs.tsv, also node-cpu.log): the scheduling lag of the sender (the time between the
+# scheduled tick and the real send; test/load -stats-file), which adds to every latency, and the CPU use of the node, sampled every
+# 10 s from /proc/stat in the sender pod (a pod sees the CPU of its node; no privilege is needed).
 # Settings: SUITE (latency or guard), RATES (requests per second, default "10 50 100"; "10" for guard), RUNS (3), DURATION (70s, warm-up included),
-# WARMUP (10s), OUT (directory for raw results; default a temporary one).
+# WARMUP (10s), SETTLE (seconds to wait after every pod is Ready and before the first run; default 0; the release run uses the same
+# value for both releases), OUT (directory for raw results; default a temporary one).
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
@@ -25,7 +29,8 @@ G=ambitproject.dev
 SUITE=${SUITE:-latency}
 [[ $SUITE == latency || $SUITE == guard ]] || fail "SUITE is latency or guard, not $SUITE"
 if [[ $SUITE == guard ]]; then RATES=${RATES:-10}; else RATES=${RATES:-10 50 100}; fi
-RUNS=${RUNS:-3}; DURATION=${DURATION:-70s}; WARMUP=${WARMUP:-10s}
+RUNS=${RUNS:-3}; DURATION=${DURATION:-70s}; WARMUP=${WARMUP:-10s}; SETTLE=${SETTLE:-0}
+[[ $SETTLE =~ ^[0-9]+$ ]] || fail "SETTLE is a whole number of seconds, not $SETTLE"
 OUT=${OUT:-$W}; mkdir -p "$OUT"
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 POD=bench-load
@@ -57,7 +62,10 @@ sign_in keycloak user09 user09-test-pass || fail "0 sign in as user09"
 mkkey bench llm
 
 kubectl -n "$NS" delete pod "$POD" --ignore-not-found >/dev/null
-kubectl -n "$NS" run "$POD" --image="$CURL_IMAGE" --restart=Never --command -- sleep 86400 >/dev/null
+# The pod's own process is the CPU sampler: one line every 10 s, "<epoch> <first line of /proc/stat>", for the whole bench.
+# shellcheck disable=SC2016  # the quotes are meant: the pod's shell expands them
+kubectl -n "$NS" run "$POD" --image="$CURL_IMAGE" --restart=Never --command -- \
+  sh -c 'trap "exit 0" TERM; while :; do echo "$(date +%s) $(head -1 /proc/stat)"; sleep 10 & wait $!; done > /tmp/cpu.log' >/dev/null
 kubectl -n "$NS" wait pod "$POD" --for=condition=Ready --timeout=120s >/dev/null
 arch=$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}')
 CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$W/load" ./test/load || fail "0 build the load tool"
@@ -194,15 +202,40 @@ else
   pass "0 the guard is on and refuses a matching prompt; the 1 KB, 100 KB and 1 MB prompts pass it"
 fi
 
+# --- settle: every pod Ready, then a fixed wait, the same for every release that is measured
+# unready_pods: pods of the cluster (not finished, not being deleted) that are not Ready
+unready_pods() {
+  kubectl get pods -A --field-selector='status.phase!=Succeeded,status.phase!=Failed' -o json |
+    jq -r '.items[] | select(.metadata.deletionTimestamp == null) | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | .metadata.namespace + "/" + .metadata.name'
+}
+if (( SETTLE > 0 )); then
+  wait_for 300 '[[ -z "$(unready_pods)" ]]' || fail "0 not every pod is Ready: $(unready_pods | tr '\n' ' ')"
+  echo "every pod is Ready; waiting $SETTLE s before the first run"
+  sleep "$SETTLE"
+fi
+
 # --- measure: run r of every cell, then run r+1, so slow drift of the machine spreads over all cells
-# load CASE RATE RUN URL TOKENFILE BODY [HEADER...]: one run; appends "case rate run p50 p95 p99 completed errors" to $OUT/runs.tsv
+# node_cpu START END: the mean and the highest CPU use of the node (percent, whole numbers) over the samples between two epoch seconds
+# ("- -" when fewer than two samples fall in the window); busy = not idle and not waiting for I/O, from the change of /proc/stat
+node_cpu() {
+  in_pod cat /tmp/cpu.log </dev/null | awk -v a="$1" -v b="$2" '
+    $1 >= a && $1 <= b { t = 0; for (i = 3; i <= 10; i++) t += $i; idle = $6 + $7
+      if (n++) { dt = t - pt; if (dt > 0) { u = 100 * (dt - (idle - pi)) / dt; s += u; k++; if (u > m) m = u } }
+      pt = t; pi = idle }
+    END { if (k) printf "%.0f %.0f\n", s / k, m; else print "- -" }'
+}
+# load CASE RATE RUN URL TOKENFILE BODY [HEADER...]: one run; appends "case rate run p50 p95 p99 completed errors lag_p50 lag_p99 cpu_mean cpu_max"
+# to $OUT/runs.tsv (lag: the sender's scheduling lag in ms; cpu: percent of the node, "-" when there was no sample)
 load() {
   local c=$1 rate=$2 run=$3 u=$4 t=$5 b=$6; shift 6
   local -a h=(); for x in "$@"; do h+=(-header "$x"); done
-  local line
+  local line t0 t1 lag cpu
+  in_pod rm -f /tmp/stats.json </dev/null
+  t0=$(date +%s)
   # stderr of the load tool: why requests failed (status and body, or the transport error), kept in runs.log (#274)
-  line=$(in_pod /tmp/load -url "$u" -rate "$rate" -duration "$DURATION" -warmup "$WARMUP" -token-file "/tmp/$t" -body-file "/tmp/$b" ${h[@]+"${h[@]}"} 2>"$W/load.err") ||
+  line=$(in_pod /tmp/load -url "$u" -rate "$rate" -duration "$DURATION" -warmup "$WARMUP" -token-file "/tmp/$t" -body-file "/tmp/$b" -stats-file /tmp/stats.json ${h[@]+"${h[@]}"} 2>"$W/load.err") ||
     line="the sender command failed: $(head -c 300 "$W/load.err")"
+  t1=$(date +%s)
   echo "$c $rate $run $line" | tee -a "$OUT/runs.log"
   [[ ! -s "$W/load.err" ]] || { sed "s/^/  $c $rate $run /" "$W/load.err" | tee -a "$OUT/runs.log"; }
   [[ "$line" =~ ^p50=([0-9.]+)ms\ p95=([0-9.]+)ms\ p99=([0-9.]+)ms\ offered=[0-9]+\ completed=([0-9]+)\ errors=([0-9]+)$ ]] ||
@@ -210,7 +243,12 @@ load() {
   # a run where more than 1 % of the requests failed measures the failure, not the gateway
   (( BASH_REMATCH[4] > 0 && BASH_REMATCH[5] * 100 <= BASH_REMATCH[4] + BASH_REMATCH[5] )) ||
     fail "$c at $rate req/s, run $run: more than 1 % of the requests failed: $line"
-  echo "$c $rate $run ${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]} ${BASH_REMATCH[4]} ${BASH_REMATCH[5]}" >> "$OUT/runs.tsv"
+  local m=("${BASH_REMATCH[@]}")
+  lag=$(in_pod cat /tmp/stats.json </dev/null | jq -r '[.sender.p50_lag_ms, .sender.p99_lag_ms] | @tsv') || lag=""
+  [[ "$lag" =~ ^[0-9.]+[[:space:]][0-9.]+$ ]] || fail "$c at $rate req/s, run $run: no sender lag in the stats file of test/load: $lag"
+  cpu=$(node_cpu "$t0" "$t1")
+  echo "  $c $rate $run sender lag p50/p99 $lag ms; node cpu mean/max $cpu %" | tr '\t' ' ' | tee -a "$OUT/runs.log"
+  echo "$c $rate $run ${m[1]} ${m[2]} ${m[3]} ${m[4]} ${m[5]} $lag $cpu" | tr '\t' ' ' >> "$OUT/runs.tsv"
 }
 : > "$OUT/runs.tsv"; : > "$OUT/runs.log"
 for run in $(seq 1 "$RUNS"); do
@@ -239,6 +277,8 @@ for run in $(seq 1 "$RUNS"); do
   done
 done
 [[ $SUITE == guard ]] && set_guard off || set_compression off
+# the CPU samples of the node for the whole bench: "<epoch> cpu <user> <nice> <system> <idle> <iowait> <irq> <softirq> <steal> ..." every 10 s
+in_pod cat /tmp/cpu.log </dev/null > "$OUT/node-cpu.log" || fail "0 could not read the CPU samples of the sender pod"
 
 # --- summary: median of the runs [lowest-highest]; the added time is the median of a case minus the median of its
 # direct baseline at the same rate. The noise floor of a cell is the larger spread (highest minus lowest run) of the case
@@ -250,8 +290,9 @@ rows = [l.split() for l in open(sys.argv[1]) if l.strip()]
 sec = lambda s: float(s.rstrip("s"))
 measured = sec(sys.argv[3]) - sec(sys.argv[2])
 cells = collections.defaultdict(list)
-for c, rate, run, p50, p95, p99, done, err in rows:
-    cells[(c, int(rate))].append((float(p50), float(p95), float(p99), int(done), int(err)))
+num = lambda x: None if x == "-" else float(x)
+for c, rate, run, p50, p95, p99, done, err, lag50, lag99, cpu_mean, cpu_max in rows:
+    cells[(c, int(rate))].append((float(p50), float(p95), float(p99), int(done), int(err), float(lag50), float(lag99), num(cpu_mean), num(cpu_max)))
 base = {"llm-jwt": "llm-direct", "llm-key": "llm-direct", "mcp-mask": "mcp-direct", "mcp-compress": "mcp-direct",
         "llm-1kb-guard": "llm-1kb", "llm-100kb-guard": "llm-100kb", "llm-1mb-guard": "llm-1mb"}
 order = ["llm-direct", "llm-jwt", "llm-key", "mcp-direct", "mcp-mask", "mcp-compress",
@@ -281,13 +322,14 @@ for c in order:
 print()
 print("All measurements (ms): median of the runs [lowest-highest]")
 print()
-print("| Case | Rate (req/s) | p50 | p95 | p99 | Throughput (req/s) | Errors |")
-print("|---|---|---|---|---|---|---|")
+print("| Case | Rate (req/s) | p50 | p95 | p99 | Throughput (req/s) | Errors | Sender lag p50 / p99 | Node CPU mean / max |")
+print("|---|---|---|---|---|---|---|---|---|")
 for c in order:
     for rate in rates(c):
         v = cells[(c, rate)]
         col = lambda i: f"{med(v, i):.1f} [{min(x[i] for x in v):.1f}-{max(x[i] for x in v):.1f}]"
-        print(f"| {c} | {rate} | {col(0)} | {col(1)} | {col(2)} | {med(v, 3) / measured:.1f} | {sum(x[4] for x in v)} |")
+        cpu = lambda i: (f"{st.median(x[i] for x in v if x[i] is not None):.0f} %" if any(x[i] is not None for x in v) else "-")
+        print(f"| {c} | {rate} | {col(0)} | {col(1)} | {col(2)} | {med(v, 3) / measured:.1f} | {sum(x[4] for x in v)} | {med(v, 5):.1f} / {med(v, 6):.1f} ms | {cpu(7)} / {cpu(8)} |")
 print(f"\n{len(rows)} runs; each run {sys.argv[3]} with the first {sys.argv[2]} not measured.")
 for rate, p, v, limit in gate:
     print(f"GATE {'pass' if v < limit else 'FAIL'}: prompt guard at 100 KB, {rate} req/s, added {p} at most {v:.1f} ms (limit {limit:.0f} ms)")

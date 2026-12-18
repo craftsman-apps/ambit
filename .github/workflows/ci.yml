@@ -122,6 +122,8 @@ jobs:
           .github/scripts/changed-files_test.sh
       - name: A command that fails runs once more, a pass on the retry is recorded as flaky, and a second failure fails
         run: .github/scripts/retry-once_test.sh
+      - name: A transient network error is tried once more, and any other error fails at once
+        run: .github/scripts/retry-network_test.sh
       - name: The agent guard hook refuses commands against the maintainer's own cluster, and does nothing without its marker
         run: test/agent-guard_test.sh
       - name: The OTLP check of the evidence step tries again when kubectl run prints no answer, and shows the raw output
@@ -241,8 +243,8 @@ jobs:
         run: .github/scripts/chart-images.sh --require-digests >/dev/null
       - name: govulncheck (reachable findings fail; module-only findings are listed)
         run: |
-          GOBIN="$RUNNER_TEMP/gobin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-          "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > "$RUNNER_TEMP/govulncheck.json"
+          GOBIN="$RUNNER_TEMP/gobin" .github/scripts/retry-network.sh "go install govulncheck" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          .github/scripts/retry-network.sh govulncheck "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > "$RUNNER_TEMP/govulncheck.json"
           python3 .github/scripts/govulncheck-gate.py --module github.com/craftsman-apps/ambit "$RUNNER_TEMP/govulncheck.json"
       - name: govulncheck JSON
         if: always()

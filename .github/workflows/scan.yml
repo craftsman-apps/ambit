@@ -142,9 +142,9 @@ jobs:
           # The embedded front end is built by the build job of ci.yml; govulncheck only compiles
           # the packages, so a placeholder keeps web/embed.go satisfied.
           mkdir -p web/dist && : > web/dist/scan-placeholder
-          GOBIN="$RUNNER_TEMP/gobin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          GOBIN="$RUNNER_TEMP/gobin" .github/scripts/retry-network.sh "go install govulncheck" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           mkdir -p scan-results/trivy scan-results/grype scan-results/kubescape
-          "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > scan-results/govulncheck.json
+          .github/scripts/retry-network.sh govulncheck "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > scan-results/govulncheck.json
 
       - name: Images of the chart (default values and every optional component)
         id: images

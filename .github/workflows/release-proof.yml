@@ -244,6 +244,9 @@ jobs:
         continue-on-error: true
         run: |
           kubectl -n ambit-system wait deploy -l gateway.networking.k8s.io/gateway-name=ambit --for=condition=Available --timeout=180s
+          # An old pod of the previous release may still be terminating after the upgrade; the API server includes it in
+          # the Pod Security warnings, so wait until no pod has a deletionTimestamp before checking.
+          .github/scripts/proof-wait-terminating.sh ambit-system 120
           .github/scripts/pod-security.sh --output "$PROOF/suites/pod-security.json"
       # test/contracts.sh calls ensure_llm_setup only at C14, after C8 and C9 need the model catalog and access rules of test/llm:
       # the fixtures are made once first, with test/lib.sh's ensure_llm_setup (one `helm upgrade` of the candidate chart with the
@@ -389,6 +392,20 @@ jobs:
         with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      # The Go attack test TestAdmissionFencesAccessLogBase renders the chart, so it needs the same third-party chart
+      # dependencies that ci.yml's build and this workflow's measure job fetch.
+      - name: Third-party chart dependencies and agentgateway images (cache)
+        id: thirdparty
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            charts/ambit/charts
+            ${{ runner.temp }}/thirdparty
+          key: thirdparty-${{ hashFiles('charts/ambit/Chart.lock', 'hack/thirdparty-cache.sh') }}
+      - name: Fetch them (cache miss)
+        if: steps.thirdparty.outputs.cache-hit != 'true'
+        run: hack/thirdparty-cache.sh "$RUNNER_TEMP/thirdparty/agentgateway.tar"
       # Missing artifacts are possible after a failed/incomplete run; the join writes the report from what exists.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true

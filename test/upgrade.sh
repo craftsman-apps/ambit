@@ -49,6 +49,9 @@ note() { local l; l=$(redact <<<"$1"); results+=("$l"); echo "$l"; }
 crds() { kubectl apply --server-side --force-conflicts -f "$1" >/dev/null; }
 ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 proxy_image() { kubectl -n "$NS" get deploy -l gateway.networking.k8s.io/gateway-name=ambit -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null || true; }
+image_tag_is() { # image_tag_is IMAGE TAG: TAG at the end of the image, or followed by @sha256:<digest> when pinned by digest
+  [[ "$1" == *":$2" || "$1" == *":$2@"* ]]
+}
 printf 'gateway:\n  replicas: 2\n' > "$CAND/replicas.yaml"
 
 # 0 · the lock. Owned by this run: unlock deletes it only when the owner matches. One older than 3 hours
@@ -73,13 +76,13 @@ kubectl -n "$NS" get "$kinds" -o name 2>/dev/null | sort > "$CAND/objects.before
 FROM=""
 pinned_ok() { # the pinned version of the component under test is what runs
   case "$COMP" in
-    agentgateway) [[ $(proxy_image) == *":$FROM" && $(kubectl -n "$NS" get deploy ambit-agentgateway -o jsonpath='{.spec.template.spec.containers[0].image}') == *":$FROM" ]] ;;
+    agentgateway) image_tag_is "$(proxy_image)" "$FROM" && image_tag_is "$(kubectl -n "$NS" get deploy ambit-agentgateway -o jsonpath='{.spec.template.spec.containers[0].image}')" "$FROM" ;;
     toolhive) [[ $(kubectl -n "$NS" get deploy -l app.kubernetes.io/name=toolhive-operator -o jsonpath='{.items[0].spec.template.spec.containers[0].image}') == *"$FROM"* ]] ;;
     clickhouse) [[ $(kubectl -n "$NS" get statefulset ambit-clickhouse -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
     collector) [[ $(kubectl -n "$NS" get deploy ambit-otel-collector -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
     ratelimit) [[ $(kubectl -n "$NS" get deploy ambit-ratelimit -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
     valkey) [[ $(kubectl -n "$NS" get deploy ambit-valkey -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
-    dex) [[ $(kubectl -n "$NS" get deploy ambit-dex -o jsonpath='{.spec.template.spec.containers[0].image}') == *":$FROM" ]] ;;
+    dex) image_tag_is "$(kubectl -n "$NS" get deploy ambit-dex -o jsonpath='{.spec.template.spec.containers[0].image}')" "$FROM" ;;
   esac
 }
 restore() { # the pinned versions, verified; returns 1 when they are not what runs afterwards
@@ -109,7 +112,7 @@ trap 'rc=$?; cleanup; on_exit $rc' EXIT
 
 # 0b · a run killed earlier can leave a candidate behind: start from the pinned versions.
 pinned_agw=$(uv run --no-project --with pyyaml python -c "import yaml;print([d['version'] for d in yaml.safe_load(open('charts/ambit/Chart.yaml'))['dependencies'] if d['name']=='agentgateway'][0])")
-if [[ $(proxy_image) != *":$pinned_agw" ]]; then
+if ! image_tag_is "$(proxy_image)" "$pinned_agw"; then
   echo "the cluster does not run the pinned agentgateway ($(proxy_image)); restoring the pinned versions first"
   restore || fail "could not restore the pinned versions before starting; run make restore-pins"
 fi
@@ -242,8 +245,8 @@ up_begin=$(date -u +%s)
 helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 8m >/dev/null
 up0=$(date -u +%s)  # Helm has returned: ToolHive's restart of the proxies comes after this
 if [[ "$COMP" == agentgateway ]]; then
-  for _ in $(seq 1 80); do [[ $(proxy_image) == *":$VER" ]] && break; sleep 3; done
-  [[ $(proxy_image) == *":$VER" ]] || fail "upgrade: the gateway pods never moved to $VER ($(proxy_image))"
+  for _ in $(seq 1 80); do image_tag_is "$(proxy_image)" "$VER" && break; sleep 3; done
+  image_tag_is "$(proxy_image)" "$VER" || fail "upgrade: the gateway pods never moved to $VER ($(proxy_image))"
 fi
 for d in $(kubectl -n "$NS" get deploy -o name); do kubectl -n "$NS" rollout status "$d" --timeout=300s >/dev/null; done
 toolhive_settled "$NS" 300 || fail "upgrade: the ToolHive proxies did not finish restarting"
@@ -330,7 +333,7 @@ for s in $STEPS; do
   if [[ "$s" == ui ]]; then
     pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
     if ! ctx=$(kind_context 2>"$W/kindnode"); then failed=$((failed + 1)); note "ui            FAIL  $(<"$W/kindnode")"; continue; fi
-    if out=$(cd web && AMBIT_E2E_CONTEXT="$ctx" AMBIT_ADMIN_PASSWORD="$pw" npx playwright test 2>&1); then note "ui            PASS  $(grep -o '[0-9]* passed' <<<"$out" | tail -1)"
+    if out=$(cd web && AMBIT_E2E_CONTEXT="$ctx" AMBIT_E2E_KUBECONFIG="${KUBECONFIG:-}" AMBIT_URL="$BASE" AMBIT_ADMIN_PASSWORD="$pw" npx playwright test 2>&1); then note "ui            PASS  $(grep -o '[0-9]* passed' <<<"$out" | tail -1)"
     else failed=$((failed + 1)); note "ui            FAIL  $(grep -E '^\s+[0-9]+ failed|✘' <<<"$out" | head -2 | tr -s ' ')"; fi
     continue
   fi

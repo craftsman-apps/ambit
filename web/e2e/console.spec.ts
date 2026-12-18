@@ -4,6 +4,13 @@ import { kubeContext, kubectl as kubectlOn } from "./kube";
 
 const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
 
+// The live console address (AMBIT_URL or the CI cluster on port 8080) with the host name of another localtest.me service.
+function liveURL(host: string): string {
+  const url = new URL((process.env.AMBIT_URL ?? "").trim() || "http://console.localtest.me:8080");
+  url.hostname = `${host}.localtest.me`;
+  return url.origin;
+}
+
 // These tests sign in and run kubectl against a cluster: without the password and an explicit test context they do nothing.
 test.skip(!password || !kubeContext(), "needs AMBIT_ADMIN_PASSWORD and AMBIT_E2E_CONTEXT (use `make test-ui`)");
 
@@ -261,12 +268,12 @@ test("Sign-in settings: Check verifies the provider and shows the callback URL",
   await signInAsBootstrapAdmin(page);
   await goTo(page, "Sign-in");
   await expect(page.getByRole("heading", { name: "Sign-in", exact: true })).toBeVisible();
-  await page.getByLabel("Issuer URL").fill("http://keycloak.localtest.me:8080/realms/acme/");
+  await page.getByLabel("Issuer URL").fill(`${liveURL("keycloak")}/realms/acme/`);
   await page.getByRole("button", { name: "Check" }).click();
   await expect(page.getByText(/a trailing slash counts/)).toBeVisible();
-  await page.getByLabel("Issuer URL").fill("http://keycloak.localtest.me:8080/realms/acme");
+  await page.getByLabel("Issuer URL").fill(`${liveURL("keycloak")}/realms/acme`);
   await page.getByRole("button", { name: "Check" }).click();
-  await expect(page.getByTestId("sso-check")).toContainText("http://console.localtest.me:8080/dex/callback");
+  await expect(page.getByTestId("sso-check")).toContainText(`${liveURL("console")}/dex/callback`);
 });
 
 test("My connections page lists the apps you can connect", async ({ page }) => {
@@ -279,7 +286,7 @@ test("My connections page lists the apps you can connect", async ({ page }) => {
 test("Offboarding page shows the SCIM endpoint and reveals the token on request", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
   await goTo(page, "Offboarding");
-  await expect(page.getByText("http://console.localtest.me:8080/scim/v2")).toBeVisible();
+  await expect(page.getByText(`${liveURL("console")}/scim/v2`)).toBeVisible();
   await page.getByRole("button", { name: "Show token" }).click();
   await expect(page.getByRole("button", { name: "Show token" })).toHaveCount(0);
 });
@@ -296,8 +303,8 @@ test("Audit page searches one person's calls", async ({ page }) => {
 // Issue #117: a model list call, the name of a refused model, and a request with an invalid key are in Audit.
 test("Audit page shows model lists, refused model names and invalid-key requests", async ({ page, request }) => {
   test.setTimeout(240_000); // two waits of up to 90 s for records to reach ClickHouse
-  const llm = "http://llm.localtest.me:8080/v1";
-  const tok = await request.post("http://keycloak.localtest.me:8080/realms/acme/protocol/openid-connect/token", {
+  const llm = `${liveURL("llm")}/v1`;
+  const tok = await request.post(`${liveURL("keycloak")}/realms/acme/protocol/openid-connect/token`, {
     form: { grant_type: "password", client_id: "ambit-cli-test", username: "user01", password: "user01-test-pass" } });
   const auth = { Authorization: `Bearer ${(await tok.json()).access_token}` };
   expect((await request.get(`${llm}/models`, { headers: auth })).status()).toBe(200);

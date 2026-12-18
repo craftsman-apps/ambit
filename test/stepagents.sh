@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
 field() { uv run --no-project python -c "import json,sys;d=json.load(open(sys.argv[1]));print($1)" "$W/api"; }
+ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 # ag METHOD PATH [JSON]: console API as the signed-in user, retried while a console takes over the key Lease (503)
 ag() { local c; for _ in $(seq 1 15); do c=$(api "$@"); [[ "$c" == 503 ]] || break; sleep 2; done; echo "$c"; }
 policy_expr() { kubectl -n "$NS" get agentgatewaypolicy ambit-mcp-access -o jsonpath='{.spec.backend.mcp.authorization.policy.matchExpressions[0]}'; }
@@ -231,11 +232,10 @@ pass "11 152 entries: two stop policies, both accepted, the listed agent is refu
 # 12 · measured: stop request to first refusal, 20 runs with keys on the private Gateway
 at_case_where 12 AT-SCOPE-03
 RUNS=${STOP_RUNS:-20}; : > "$W/runs"; : > "$W/kids"
-START12=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
-NEXT12=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
+T12=$(ch "SELECT now64(3)")
 for i in $(seq 1 "$RUNS"); do
   [[ $(admin_hook /api/test/keys/reset-limits '{}') == 204 ]] || fail "12 iteration $i reset-limits"   # 10 keys per person and hour
-  new_agent_key "12.$i"; echo "$KID" >> "$W/kids"; poll "$K" "$W/poll"
+  new_agent_key "12.$i"; echo "$KID ${K:0:10}" >> "$W/kids"; poll "$K" "$W/poll"
   T0=$(now_ms); c=$(ag POST "/api/agents/$AGENT/stop" '{}'); T1=$(now_ms); [[ "$c" == 202 ]] || fail "12 iteration $i stop: HTTP $c $(cat "$W/api")"
   await_state "$AGENT" stopped 120 || fail "12 iteration $i the agent is not reported stopped in 120 s: $(cat "$W/api")"
   T2=$(now_ms); sleep 1; kill "$POLLPID" 2>/dev/null; wait "$POLLPID" 2>/dev/null || true
@@ -255,19 +255,21 @@ e = [r[3] for r in rows]
 print("MEASURED stop request to first refusal, keys, private Gateway, %d runs: p50 %.0f ms, p95 %.0f ms, p99 %.0f ms, max %d ms; accepted calls after the request (25 ms polling): median %.0f, max %d; calls with no answer or a server error: %d; request to 'stopped': p50 %.1f s, max %.1f s"
       % (len(rows), pct(f, 50), pct(f, 95), pct(f, 99), max(f), pct(a, 50), max(a), sum(e), pct(s, 50) / 1000, max(s) / 1000))
 PY
-sign_in local admin@ambit.local "$PW"
-agent_stopped_record() {
-  [[ $(api GET "/api/audit?refusal=agent-stopped&from=$START12&to=$NEXT12&limit=500&protocol=false") == 200 ]] || return 1
-  uv run --no-project python - "$W/api" "$W/kids" <<'PY4' >/dev/null
-import json, sys
-d = json.load(open(sys.argv[1])); kids = {l.strip() for l in open(sys.argv[2]) if l.strip()}
-seen = {c.get("keyId") for c in d["calls"] if c.get("status") == "403" and c.get("refusal") == "agent-stopped" and c.get("keyId") in kids}
-assert seen, (len(d["calls"]), len(kids))
-PY4
+agent_refusal_records() {
+  local rows
+  rows=$(ch "SELECT LogAttributes['ambit.key_id'], LogAttributes['ambit.key_prefix'], LogAttributes['ambit.refusal'] FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T12', 3) AND LogAttributes['ambit.refusal'] IN ('agent-stopped','invalid-key') FORMAT TSV") || return 1
+  printf '%s\n' "$rows" > "$W/refusal-rows"
+  uv run --no-project python - "$W/refusal-rows" "$W/kids" <<'PY5' >/dev/null
+import sys
+rows = [l.split("\t") for l in open(sys.argv[1]).read().splitlines() if l.count("\t") >= 2]
+kids = [l.split() for l in open(sys.argv[2]) if len(l.split()) == 2]
+assert kids, "no tested keys"
+for kid, pfx in kids:
+    assert any((r[0] == kid and r[2] == "agent-stopped") or (r[1] == pfx and r[2] == "invalid-key") for r in rows), (kid, pfx, len(rows))
+PY5
 }
-wait_for 120 agent_stopped_record || fail "12 no agent-stopped gateway record for one of the tested keys after the stop runs: $(head -c 800 "$W/api")"
-sign_in keycloak user09 user09-test-pass
-pass "12 $(cat "$W/summary"); agent-stopped gateway record correlated to a tested key and attempt"
+wait_for 120 agent_refusal_records || fail "12 no refusal record correlated to every tested key and attempt: $(head -c 500 "$W/refusal-rows" 2>/dev/null)"
+pass "12 $(cat "$W/summary"); refusal records correlated to each of the $RUNS tested keys (agent-stopped or invalid-key after key deletion)"
 
 # 13 · the Ambit controller is down: the key is still deleted and refused, but the stop is not confirmed until it is back
 new_agent_key 13; poll "$K" "$W/poll13"

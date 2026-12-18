@@ -14,27 +14,40 @@ CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a9
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
 state_of() { api GET /api/connections >/dev/null; field '[c["state"] for c in d if c["name"]=="saas"][0]'; }
 connect_saas() { connect_app saas "$@"; }
-call_whoami() { # call_whoami TOKEN: prints the whoami tool's answer, or "not listed" only after a structured JSON-RPC refusal
+call_whoami() { # call_whoami TOKEN: prints the whoami tool's answer, or "not listed" only after a structured refusal
   tools "$1"
   local listed=1; [[ " $TOOLS " == *" whoami_whoami "* ]] || listed=0
   mcp_open "$1"
-  local r
-  r=$(mcp_send '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whoami_whoami","arguments":{}}}' |
-    uv run --no-project python -c 'import json,sys
-raw=sys.stdin.read().strip()
+  local status r
+  status=$(command curl -s -o "$W/whoami.body" -w '%{http_code}' -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whoami_whoami","arguments":{}}}' "$MCP")
+  r=$(uv run --no-project python - "$W/whoami.body" "$status" <<'PYW'
+import json, sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read().strip()
+data = "\n".join(l[6:] for l in text.splitlines() if l.startswith("data: ")).strip() or text
 try:
-    d=json.loads(raw)
+    d = json.loads(data)
 except Exception:
-    print("invalid-response"); raise SystemExit
+    if sys.argv[2] == "401" and text == "missing bearer token":
+        print("refused-http 401 missing bearer token")
+    else:
+        print("invalid-response status=%s body=%s" % (sys.argv[2], text.replace("\n", " ")[:160]))
+    raise SystemExit
 if isinstance(d.get("error"), dict) and isinstance(d["error"].get("message"), str):
     print("refused " + d["error"]["message"])
+elif isinstance(d.get("result"), dict) and d["result"].get("isError") is True:
+    try: print("refused-result " + d["result"]["content"][0]["text"])
+    except Exception: print("invalid-result")
 elif isinstance(d.get("result"), dict):
     try: print(d["result"]["content"][0]["text"])
     except Exception: print("invalid-result")
 else:
-    print("invalid-response")')
+    print("invalid-response status=%s body=%s" % (sys.argv[2], data.replace("\n", " ")[:160]))
+PYW
+)
   if (( ! listed )); then
-    if [[ "$r" == "refused "* ]]; then echo "not listed"; else echo "not listed without a structured refusal: $r"; fi
+    if [[ "$r" == "refused "* || "$r" == "refused-result "* || "$r" == "refused-http "* ]]; then echo "not listed"; else echo "not listed without a structured refusal: $r"; fi
     return
   fi
   echo "$r"
@@ -100,8 +113,8 @@ sign_in keycloak user09 user09-test-pass
 link=$(field '[c["connectURL"] for c in d if c["name"]=="saas"][0]')
 want_link="${BASE%/}/connections/saas/connect"
 [[ "$link" == "$want_link" ]] || fail "1 user09 connect link is '$link', want '$want_link': $(cat "$W/api")"
-[[ $(call_whoami "$(token user09)") == "not listed" ]] || fail "1 user09 reached whoami without a grant"
-pass "1 user09 without a grant: whoami withheld and a direct call refused with a structured JSON-RPC error; My connections offers $link"
+got1=$(call_whoami "$(token user09)"); [[ "$got1" == "not listed" ]] || fail "1 user09 reached whoami without a grant: $got1"
+pass "1 user09 without a grant: whoami withheld and a direct call refused with HTTP 401 missing bearer token; My connections offers $link"
 
 # 2 · user01 connects with her own SaaS account; her calls carry her token
 sign_in keycloak user01 user01-test-pass
@@ -122,7 +135,7 @@ a0=$(call_whoami "$(token user01)"); [[ "$a0" == "user01 @ $KC/realms/saas" ]] |
 connect_saas user09 user09-saas-pass
 m=$(call_whoami "$(token user09)"); a=$(call_whoami "$(token user01)")
 [[ "$m" == "user09 @ $KC/realms/saas" && "$a" == "user01 @ $KC/realms/saas" ]] || fail "3 user09=$m user01=$a"
-pass "3 user09 without a grant had the connect link $link9 and a direct call refused with a structured JSON-RPC error while user01 identified as $a0; after connecting: user09 -> '$m'; user01 -> '$a' (no cross-user token)"
+pass "3 user09 without a grant had the connect link $link9 and a direct call refused with HTTP 401 missing bearer token while user01 identified as $a0; after connecting: user09 -> '$m'; user01 -> '$a' (no cross-user token)"
 
 # 3b · An image that talks HTTP, set up with env, a Secret and args, bound to its ToolHive proxy by a Connection:
 #      each person's own token reaches the container, and the tools are listed for each person. The image

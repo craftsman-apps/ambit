@@ -308,11 +308,25 @@ def count_refusals(area, reason):
     """How many ambit-auth pod log lines record this refusal so far; used to check a fresh record for one probe."""
     pat_a = re.compile(r'\barea"?[=:]"?' + re.escape(area) + r'\b')
     pat_r = re.compile(r'\breason"?[=:]"?' + re.escape(reason) + r'\b')
-    return sum(1 for l in auth_log_lines("2h") if "refused" in l and pat_a.search(l) and pat_r.search(l))
+    return sum(1 for l in auth_log_lines("2h") if "refused" in l and "repeats are not recorded" not in l and pat_a.search(l) and pat_r.search(l))
 
 
 def fresh_refusal(area, reason, before, secs=20, count=1):
     return wait(lambda: count_refusals(area, reason) >= before + count, secs, 0.5)
+
+
+def refused_probe(call, area, reason, want=400, secs=30):
+    """One refusal that has its own record. Anonymous identical refusals are rate limited (burst 5, one every 10 s), so a
+    request that the recorder suppresses is sent again until the limiter records it; the status checked is still the probe's."""
+    before = count_refusals(area, reason)
+    end = time.time() + secs
+    st = 0
+    while time.time() < end:
+        st = call()
+        if wait(lambda: count_refusals(area, reason) >= before + 1, 1.5, 0.25):
+            return st, st == want
+        time.sleep(1)
+    return st, False
 
 
 def steady():
@@ -599,9 +613,7 @@ CHANGES = {"redirect_uri": dict(redirect_uri=REDIRECT_B), "code_challenge": dict
            "state": dict(state="state-other"), "an added parameter": dict(prompt="none"), "no signature": dict(ambit_sig=None)}
 n6b_before = len(console_state()["created"])
 for name, kw in CHANGES.items():
-    before = count_refusals("oauth-authorize", "continuation")
-    s_ = bt.req("GET", changed(cont or base_url("/oauth2/auth"), **kw))[0]
-    rec = fresh_refusal("oauth-authorize", "continuation", before, 20)
+    s_, rec = refused_probe(lambda kw=kw: bt.req("GET", changed(cont or base_url("/oauth2/auth"), **kw))[0], "oauth-authorize", "continuation")
     check_6b(f"6b after the sign-in, the request with {name} changed is refused and recorded (oauth-authorize / continuation)",
              s_ == 400 and rec, (s_, rec))
 check_6b("6b the changed continuations after the sign-in make no grant",
@@ -616,9 +628,7 @@ check_6b("6b after consent the browser goes back with a consent verifier and Amb
       s_ == 302 and "consent_verifier=" in cont2 and "ambit_sig=" in cont2, (s_, "consent_verifier=" in cont2, "ambit_sig=" in cont2))
 n6b_after = len(console_state()["created"])
 for name, kw in CHANGES.items():
-    before = count_refusals("oauth-authorize", "continuation")
-    s_ = bt.req("GET", changed(cont2, **kw))[0]
-    rec = fresh_refusal("oauth-authorize", "continuation", before, 20)
+    s_, rec = refused_probe(lambda kw=kw: bt.req("GET", changed(cont2, **kw))[0], "oauth-authorize", "continuation")
     check_6b(f"6b after consent, the request with {name} changed is refused and recorded (oauth-authorize / continuation)",
              s_ == 400 and rec, (s_, rec))
 check_6b("6b the changed continuations after consent make no grant",

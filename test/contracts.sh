@@ -143,7 +143,10 @@ for _ in $(seq 1 60); do
   [[ -n "$after" && "$after" -gt "${before:-0}" ]] && break; sleep 3
 done
 kubectl -n "$NS" delete "budgets.$G" contract-eng --ignore-not-found >/dev/null
-[[ -n "$after" && "$after" -gt "${before:-0}" ]] || fail "C10 a new request did not increase $k in Valkey (key format changed? keys: $(valkey_cli --scan --pattern 'ambit-llm*' 2>/dev/null | head -3 | tr '\n' ' '))"
+if [[ -z "$after" || "$after" -le "${before:-0}" ]]; then
+  vkkeys=$(valkey_cli --scan --pattern 'ambit-llm*' 2>/dev/null | tr '\n' ' ' || true)
+  fail "C10 a new request did not increase $k in Valkey (key format changed? keys: $vkkeys)"
+fi
 pass "C10 ratelimit counter key format unchanged; one request raised $k from ${before:-0} to $after"
 
 # C11 · ClickHouse loaded Ambit's config (an unknown setting would stop it starting) and otel_logs has the

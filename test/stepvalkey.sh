@@ -52,15 +52,16 @@ no_noauth() {
   local d logs
   for d in "$@"; do
     logs=$(kubectl -n "$NS" logs "deploy/$d" --all-containers --tail=-1 2>/dev/null || true)
-    if grep -Eiq 'NOAUTH|WRONGPASS' <<<"$logs"; then
-      fail "1 $d logged a Valkey authentication error after the rollout: $(grep -Ei 'NOAUTH|WRONGPASS' <<<"$logs" | head -2)"
+    errs=$(grep -Ei 'NOAUTH|WRONGPASS' <<<"$logs" || true)
+    if [[ -n "$errs" ]]; then
+      fail "1 $d logged a Valkey authentication error after the rollout: ${errs%%$'\n'*}"
     fi
   done
 }
 # public_request_count CHECK: a request without a key to the public Gateway gets 401 or 403 (not 400 from the ratelimit
 # service), and ratelimit raises a counter of domain ambit-public in Valkey.
 public_request_count() {
-  local c i keys sum
+  local c i keys sum allkeys loaded
   public_pods
   [[ ${#PODS[@]} -gt 0 ]] || fail "$1 no running ambit-public pod"
   PA=$(forward "${PODS[0]}")
@@ -79,12 +80,16 @@ public_request_count() {
     sleep 2
   done
   [[ "$c" == 403 || "$c" == 401 ]] || fail "$1 a request without a key to the public Gateway answered $c (400 means the ratelimit service cannot use Valkey): $(head -c 200 "$W/pub")"
-  [[ -n "$keys" ]] || fail "$1 ratelimit wrote no ambit-public counter in Valkey (keys: $(valkey_cli --scan --pattern '*' 2>/dev/null | tr '\n' ' ')); loaded: $(rlconfig "$NS" | head -4 | tr '\n' ' ')"
+  if [[ -z "$keys" ]]; then
+    allkeys=$(valkey_cli --scan --pattern '*' 2>/dev/null | tr '\n' ' ' || true)
+    loaded=$(rlconfig "$NS" 2>/dev/null | awk 'NR<=4' | tr '\n' ' ' || true)
+    fail "$1 ratelimit wrote no ambit-public counter in Valkey (keys: $allkeys); loaded: $loaded"
+  fi
   (( sum > 0 )) || fail "$1 ratelimit's ambit-public counters in Valkey are all zero or unreadable (keys: $keys)"
 }
 # ratelimit_json_count CHECK: the ratelimit service answers its /json endpoint and writes an ambit-public counter in Valkey.
 ratelimit_json_count() {
-  local port pid i c keys sum k v vk=valkey_cli
+  local port pid i c keys sum k v allkeys loaded vk=valkey_cli
   [[ "${2:-}" == noauth ]] && vk=valkey_unauth
   port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
   kubectl -n "$NS" port-forward svc/ambit-ratelimit "$port:8080" >/dev/null 2>&1 & pid=$!
@@ -107,7 +112,11 @@ ratelimit_json_count() {
   done
   kill "$pid" 2>/dev/null || true
   [[ "$c" == 200 ]] || fail "$1 ratelimit /json answered $c: $(head -c 200 "$W/rljson")"
-  [[ -n "$keys" ]] || fail "$1 ratelimit wrote no ambit-public counter in Valkey (keys: $("$vk" --scan --pattern '*' 2>/dev/null | tr '\n' ' ')); loaded: $(rlconfig "$NS" | head -4 | tr '\n' ' ')"
+  if [[ -z "$keys" ]]; then
+    allkeys=$("$vk" --scan --pattern '*' 2>/dev/null | tr '\n' ' ' || true)
+    loaded=$(rlconfig "$NS" 2>/dev/null | awk 'NR<=4' | tr '\n' ' ' || true)
+    fail "$1 ratelimit wrote no ambit-public counter in Valkey (keys: $allkeys); loaded: $loaded"
+  fi
   (( sum > 0 )) || fail "$1 ratelimit's ambit-public counters in Valkey are all zero or unreadable (keys: $keys)"
 }
 # console_budget_count CHECK DAY: the signed-in bootstrap admin reads a budget count of 2 written in Valkey.

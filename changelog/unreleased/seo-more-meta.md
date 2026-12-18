@@ -1,0 +1,1 @@
+- The website has shorter descriptions on two guide pages and clearer titles on the releases list and the notifications page.

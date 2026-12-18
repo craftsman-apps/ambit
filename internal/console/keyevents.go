@@ -55,17 +55,33 @@ func (s *KeyService) keyEvent(ctx context.Context, actor, action string, k Key, 
 	return s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": k.ID, "email": email, "detail": detail, "keyName": k.Name, "keyPrefix": k.Prefix})
 }
 
-func (s *KeyService) eventData(ctx context.Context, data map[string]string) error {
-	actor, action, keyID, email, detail := data["actor"], data["action"], data["keyId"], data["email"], data["detail"]
+// newEventName returns a fresh name for one key-history event, in the order format the history sorts by. Call it
+// holding s.mu.
+func (s *KeyService) newEventName() string {
 	at := s.now()
 	s.seq++
 	suffix, _ := newKeyID()
+	return fmt.Sprintf("ambit-key-event-%010d-%06d-%s", at.Unix(), s.seq%1000000, suffix)
+}
+
+func (s *KeyService) eventData(ctx context.Context, data map[string]string) error {
+	return s.writeEvent(ctx, s.newEventName(), data)
+}
+
+// writeEvent creates one key-history ConfigMap under name. AlreadyExists means the event was written already (for
+// example a retry after a reply was lost), so it counts as success. Call it holding s.mu.
+func (s *KeyService) writeEvent(ctx context.Context, name string, data map[string]string) error {
+	actor, action, keyID, email, detail := data["actor"], data["action"], data["keyId"], data["email"], data["detail"]
+	at := s.now()
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-		Name: fmt.Sprintf("ambit-key-event-%010d-%06d-%s", at.Unix(), s.seq%1000000, suffix), Namespace: s.Namespace,
+		Name: name, Namespace: s.Namespace,
 		Labels:      map[string]string{keyEventLabel: "true"},
 		Annotations: map[string]string{keyEventAtAnn: at.Format(time.RFC3339), keyEventActionAnn: action}},
 		Data: data}
 	if err := s.Client.Create(ctx, cm); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
 		slog.Error("key event not recorded", "action", action, "key", keyID, "err", err)
 		return err
 	}
@@ -102,6 +118,21 @@ func (s *KeyService) Record(ctx context.Context, actor, action, detail string) e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.event(ctx, actor, action, "", "", detail)
+}
+
+// RecordName returns a fresh name for one event. RecordNamed writes the event under that name, so a retry with the
+// same name is one event (AlreadyExists counts as success).
+func (s *KeyService) RecordName() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.newEventName()
+}
+
+// RecordNamed keeps one event under name; AlreadyExists counts as success.
+func (s *KeyService) RecordNamed(ctx context.Context, name, actor, action, detail string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeEvent(ctx, name, map[string]string{"actor": actor, "action": action, "keyId": "", "email": "", "detail": detail})
 }
 
 // Events returns the newest recorded key events (at most historyMax), newest first. Pages are read one at a

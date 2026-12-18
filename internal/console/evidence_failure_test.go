@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -116,10 +118,12 @@ func TestRecordExportRetriesOnceAndReturnsError(t *testing.T) {
 	_ = v1.AddToScheme(scheme)
 	_ = clientgoscheme.AddToScheme(scheme)
 	fails, creates := 0, 0
+	var names []string
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if cm, ok := obj.(*corev1.ConfigMap); ok && cm.Labels[keyEventLabel] == "true" {
 				creates++
+				names = append(names, cm.Name)
 				if fails > 0 {
 					fails--
 					return errors.New("apiserver unavailable")
@@ -135,21 +139,100 @@ func TestRecordExportRetriesOnceAndReturnsError(t *testing.T) {
 	if err := e.cat.recordExport(t.Context(), "admin@example.com", ev); err != nil {
 		t.Fatalf("one failed write, then a success: %v", err)
 	}
-	if creates != 2 {
-		t.Errorf("history writes %d, want 2 (one retry)", creates)
+	if creates != 2 || names[0] != names[1] {
+		t.Errorf("history writes %d, names %v; want 2 writes with the same name", creates, names)
 	}
 	if h := e.history(t); len(h) != 1 || h[0].Result != "started" {
 		t.Fatalf("history after retry %+v", h)
 	}
 	creates, fails = 0, 2
+	names = nil
 	ev.Result = "failed"
 	if err := e.cat.recordExport(t.Context(), "admin@example.com", ev); err == nil {
 		t.Fatal("two failed writes returned no error")
 	}
-	if creates != 2 {
-		t.Errorf("history writes %d, want 2", creates)
+	if creates != 2 || len(names) != 2 || names[0] != names[1] {
+		t.Errorf("history writes %d, names %v; want 2 writes with the same name", creates, names)
 	}
 	if h := e.history(t); len(h) != 1 || h[0].Result != "started" {
 		t.Fatalf("history changed after failed writes: %+v", h)
+	}
+}
+
+// A retry after a lost reply uses the same event name: AlreadyExists counts as success, so the history has one row.
+func TestRecordExportRetryIsIdempotentAfterLostReply(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	_ = clientgoscheme.AddToScheme(scheme)
+	var names []string
+	first := true
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if cm, ok := obj.(*corev1.ConfigMap); ok && cm.Labels[keyEventLabel] == "true" {
+				names = append(names, cm.Name)
+				if first {
+					first = false
+					if err := c.Create(ctx, obj, opts...); err != nil {
+						return err
+					}
+					return errors.New("connection reset after commit")
+				}
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}).Build()
+	e := newEvidenceFixture(t, nil)
+	e.kube, e.cat.Keys.Client = kube, kube
+	ev := exportEvent{ID: "abc", Export: "audit", Period: "2026-10-01", Result: "failed", Reason: "client closed the connection"}
+	if err := e.cat.recordExport(t.Context(), "admin@example.com", ev); err != nil {
+		t.Fatalf("a retry after a committed write must count as success: %v", err)
+	}
+	if len(names) != 2 || names[0] != names[1] {
+		t.Errorf("writes %v, want the same event name twice", names)
+	}
+	if h := e.history(t); len(h) != 1 || h[0].Result != "failed" || h[0].Reason != "client closed the connection" {
+		t.Fatalf("history %+v, want one failed row", h)
+	}
+}
+
+// A stalled Kubernetes API is bounded by the per-attempt deadline: the export finishes and releases its slot.
+func TestExportSlotReleasedWhenHistoryWriteStalls(t *testing.T) {
+	old := exportHistoryWriteTimeout
+	exportHistoryWriteTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { exportHistoryWriteTimeout = old })
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	_ = clientgoscheme.AddToScheme(scheme)
+	stalled := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if cm, ok := obj.(*corev1.ConfigMap); ok && cm.Labels[keyEventLabel] == "true" {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}).Build()
+	e := newEvidenceFixture(t, goodCH(1))
+	e.cat.Keys.Client = stalled
+	e.cat.Evidence.MaxRows = 1000
+	t0 := time.Now()
+	resp, body, err := e.get(t, t.Context(), "/api/evidence/audit.zip?from=2026-10-01&to=2026-10-01", e.admin)
+	took := time.Since(t0)
+	if err != nil || resp.StatusCode != http.StatusOK || !bytes.HasPrefix(body, []byte("PK")) {
+		t.Fatalf("export with stalled history writes: %v %v (%d bytes)", resp.StatusCode, err, len(body))
+	}
+	if took > 3*time.Second {
+		t.Errorf("export took %v with a stalled history write; the deadline did not bound it", took)
+	}
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if !e.cat.Evidence.running.Load() {
+			break
+		}
+	}
+	if e.cat.Evidence.running.Load() {
+		t.Error("the export slot stayed held after the history write timed out")
+	}
+	if h := e.history(t); len(h) != 0 {
+		t.Errorf("history has %d events after stalled writes, want none: %+v", len(h), h)
 	}
 }

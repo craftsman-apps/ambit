@@ -5,6 +5,9 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -184,6 +187,69 @@ func TestEvidenceOnClickHouse(t *testing.T) {
 	}
 	if rf := files["refusals.csv"]; len(rf) != 2 || rf[1][2] != "offboarded" {
 		t.Errorf("ana's refusals: %v", rf)
+	}
+
+	// Wide rows on a real ClickHouse (#1123): 50,000 records with 8 KiB of text each (4 KiB in error, 4 KiB in path).
+	// The export asks for 256-row blocks and a preferred block size of 256 KiB; its heap must stay bounded.
+	const wideRows = 50_000
+	wideErr, widePath := strings.Repeat("e", 4<<10), strings.Repeat("p", 4<<10)
+	seedWide := fmt.Sprintf(`INSERT INTO otel_logs (Timestamp, LogAttributes)
+SELECT toDateTime64('2026-11-01 00:00:00.000000000', 9) + toIntervalMillisecond(number * 4),
+       map('jwt.email', 'wide@example.com', 'jwt.sub', 'sub-wide', 'route', 'ambit-system/ambit-llm', 'gen_ai.request.model', 'gpt-5',
+           'http.status', '200', 'error', %s, 'url.path', %s, 'ambit.identity', 'jwt', 'ambit.kind', '', 'ambit.accessMode', 'enforce',
+           'ambit.rulesVersion', '3f9a1c0e2b7d')
+FROM numbers(%d) SETTINGS max_block_size = 1024, max_insert_block_size = 1024`, sq(wideErr), sq(widePath), wideRows)
+	if _, err := a.DB.ExecContext(t.Context(), seedWide); err != nil {
+		t.Fatalf("seed wide rows: %v", err)
+	}
+	e.cat.Evidence.MaxRows = wideRows
+	runtime.GC()
+	var wideBase runtime.MemStats
+	runtime.ReadMemStats(&wideBase)
+	var widePeak uint64
+	wideStop, wideDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(wideDone)
+		var m runtime.MemStats
+		for {
+			select {
+			case <-wideStop:
+				return
+			case <-time.After(10 * time.Millisecond):
+				runtime.ReadMemStats(&m)
+				if m.HeapInuse > widePeak {
+					widePeak = m.HeapInuse
+				}
+			}
+		}
+	}()
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", e.srv.URL+"/api/evidence/audit.zip?from=2026-11-01&to=2026-11-01", nil)
+	req.AddCookie(e.admin)
+	t0 := time.Now()
+	resp, err := e.srv.Client().Do(req)
+	var wideBytes int64
+	if err == nil {
+		wideBytes, err = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	close(wideStop)
+	<-wideDone
+	if err != nil {
+		t.Fatalf("wide export: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("wide export answered HTTP %d (%d bytes)", resp.StatusCode, wideBytes)
+	}
+	hist := e.history(t)
+	last := hist[len(hist)-1]
+	if last.Result != "complete" || last.Rows != wideRows {
+		t.Fatalf("wide export history %+v", last)
+	}
+	wideGrowth := int64(widePeak) - int64(wideBase.HeapInuse)
+	t.Logf("wide export: %d rows of 8 KiB in %v, ZIP %d bytes; Go heap in use: %d MiB before, peak %d MiB, growth %d MiB",
+		wideRows, time.Since(t0).Round(time.Millisecond), wideBytes, wideBase.HeapInuse>>20, widePeak>>20, wideGrowth>>20)
+	if wideGrowth >= 64<<20 {
+		t.Errorf("wide export heap grew by %d MiB, want under 64 MiB", wideGrowth>>20)
 	}
 }
 

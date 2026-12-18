@@ -531,6 +531,13 @@ func TestSecondExportIsRefusedWhileOneRuns(t *testing.T) {
 	if len(h) != 2 || h[0].Result != "started" || h[1].Result != "failed" {
 		t.Fatalf("history after the first export left %+v", h)
 	}
+	if e.cat.Evidence.running.Load() {
+		t.Fatal("the export slot stayed held after the first export ended")
+	}
+	resp, body, err = e.get(t, t.Context(), "/api/evidence/audit.zip?from=2026-10-01&to=2026-10-01", e.admin)
+	if err != nil || resp.StatusCode != http.StatusOK || !bytes.HasPrefix(body, []byte("PK")) {
+		t.Fatalf("the next export after the slot was released: %v %v %s", resp.StatusCode, err, body)
+	}
 }
 
 func readZip(t *testing.T, body []byte) map[string][]byte {

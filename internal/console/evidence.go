@@ -323,7 +323,12 @@ type exportEvent struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// recordExport writes one export history event. A failed write is tried once more, and its error is logged and
+// exportHistoryWriteTimeout bounds one history write, so a stalled Kubernetes API cannot hold the export slot or the
+// key-service mutex for ever. It is a variable only so tests can shorten it.
+var exportHistoryWriteTimeout = 10 * time.Second
+
+// recordExport writes one export history event. Each write attempt has a deadline, and a failed write is tried once
+// more under the same event name (so a retry after a lost reply does not make a second row). Its error is logged and
 // returned: the caller knows that the history may still show the export as started.
 func (c *Catalog) recordExport(ctx context.Context, actor string, ev exportEvent) error {
 	b, _ := json.Marshal(ev)
@@ -331,13 +336,17 @@ func (c *Catalog) recordExport(ctx context.Context, actor string, ev exportEvent
 	if c.Keys == nil {
 		return nil
 	}
-	ctx = context.WithoutCancel(ctx)
+	name := c.Keys.RecordName()
+	base := context.WithoutCancel(ctx)
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
 			time.Sleep(100 * time.Millisecond)
 		}
-		if err = c.Keys.Record(ctx, actor, evidenceAction, string(b)); err == nil {
+		wctx, cancel := context.WithTimeout(base, exportHistoryWriteTimeout)
+		err = c.Keys.RecordNamed(wctx, name, actor, evidenceAction, string(b))
+		cancel()
+		if err == nil {
 			return nil
 		}
 	}

@@ -13,6 +13,7 @@ export type Check = {
   value: string | null;
   summary: string;
   reason: string;
+  allowedReason?: string;
   detail: Record<string, any>;
   raw: Raw | null;
 };
@@ -26,6 +27,7 @@ export type Report = {
   schema: string; version: string; tag: string; commit: string; date: string; generatedAt: string;
   result: 'passed' | 'passed with warnings' | 'failed';
   summary: {passed: number; warned: number; failed: number; notRun: number; info: number};
+  blocking: {id: string; title: string; kind: 'failed' | 'not_run'; reason: string}[];
   measuredOn: Measured | null;
   checks: Check[];
   comparison: {previous: string | null; rows: {case: string; rate: number; previous: Timing; candidate: Timing}[]} | null;

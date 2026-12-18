@@ -43,6 +43,7 @@ export function reportProblems(doc, version) {
   if (!/^[0-9a-f]{40}$/.test(doc.commit ?? '')) bad('commit is not a 40-character commit');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(doc.date ?? '')) bad('date is not YYYY-MM-DD');
   if (!['passed', 'passed with warnings', 'failed'].includes(doc.result)) bad(`result ${JSON.stringify(doc.result)} is unknown`);
+  if (!Array.isArray(doc.blocking)) bad('blocking is not a list');
   if (!Array.isArray(doc.checks) || doc.checks.length === 0) bad('the report has no checks');
   for (const c of Array.isArray(doc.checks) ? doc.checks : []) {
     if (!c || typeof c.id !== 'string' || typeof c.title !== 'string') { bad('a check has no id or title'); continue; }

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import atexit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "testdata", "proven")
@@ -24,11 +25,13 @@ spec.loader.exec_module(pr)
 
 
 def args(**over):
+    """Every input present (the clean copy of the recorded run, a passing badge, no CodeQL alert, a full release folder); a test overrides one."""
     base = dict(version="0.9.0", commit=COMMIT, date="2027-01-20", repo="craftsman-apps/ambit", proof_dir=os.path.join(DATA, "proof"),
-                scan_summary=os.path.join(DATA, "scan", "scan-summary.json"), scan_dir=os.path.join(DATA, "scan"),
-                versions=os.path.join(DATA, "versions.json"), release_dir=None, supply_chain_result="success",
+                scan_summary=os.path.join(CLEAN, "scan", "scan-summary.json"), scan_dir=os.path.join(CLEAN, "scan"),
+                versions=os.path.join(DATA, "versions.json"), release_dir=os.path.join(CLEAN, "rel"), supply_chain_result="success",
                 image_digest="sha256:" + "a" * 64, chart_digest=["ambit=sha256:" + "b" * 64, "ambit-crds=sha256:" + "c" * 64],
-                scorecard=os.path.join(DATA, "scorecard.json"), best_practices=None, codeql=None, raw_dir=None, out=None)
+                scorecard=os.path.join(DATA, "scorecard.json"), best_practices=os.path.join(CLEAN, "bp.json"), codeql=os.path.join(CLEAN, "cq.json"),
+                allow_not_run=None, raw_dir=None, out=None)
     base.update(over)
     return type("A", (), base)()
 
@@ -55,18 +58,35 @@ def load(path):
         return json.load(f)
 
 
+def make_clean():
+    """The recorded run (hack/testdata/proven/scan is the real scan summary: 46 Critical or High hits have no statement) changed so that every
+    hit is explained: one synthetic statement covers the 46 remaining hits. The other recorded inputs are used as they are."""
+    root = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, root, True)
+    shutil.copytree(os.path.join(DATA, "scan"), os.path.join(root, "scan"))
+    path = os.path.join(root, "scan", "scan-summary.json")
+    doc = load(path)
+    t = doc["tools"]["trivy"]
+    t["explained"].append({"findings": t["remainingCriticalHigh"], "image": "example/synthetic@sha256:" + "0" * 64, "justification": "vulnerable_code_not_present",
+                           "platform": "linux/amd64", "severity": "HIGH", "status": "not_affected", "vulnerability": "CVE-0000-00000"})
+    t["remainingCriticalHigh"] = 0
+    write(path, doc)
+    write(os.path.join(root, "bp.json"), [{"badge_level": "passing", "baseline_badge_level": "baseline-1", "badge_percentage_0": 100, "url": "https://www.bestpractices.dev/projects/1"}])
+    write(os.path.join(root, "cq.json"), [])
+    release_dir(root)
+    return root
+
+
+CLEAN = make_clean()
+
+
 class Full(unittest.TestCase):
     """Every input present: every section has a value, and the strip has the eight marks of round 5."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
-        self.bp = os.path.join(self.tmp, "bp.json")
-        write(self.bp, [{"badge_level": "passing", "baseline_badge_level": "baseline-1", "badge_percentage_0": 100, "url": "https://www.bestpractices.dev/projects/1"}])
-        self.cq = os.path.join(self.tmp, "cq.json")
-        write(self.cq, [])
-        self.rel = release_dir(self.tmp)
-        self.report = pr.build(args(release_dir=self.rel, best_practices=self.bp, codeql=self.cq))
+        self.report = pr.build(args())
         self.by = {c["id"]: c for c in self.report["checks"]}
 
     def test_every_check_has_a_value_and_none_is_not_run(self):
@@ -79,7 +99,8 @@ class Full(unittest.TestCase):
     def test_the_release_fields_and_the_runner(self):
         r = self.report
         self.assertEqual((r["schema"], r["version"], r["tag"], r["commit"], r["date"]), ("ambit.proven-report/v1", "0.9.0", "v0.9.0", COMMIT, "2027-01-20"))
-        self.assertEqual(r["result"], "passed with warnings")  # the recorded versions file has one part behind its line (ClickHouse)
+        self.assertEqual(r["result"], "passed with warnings")  # a part behind its line (ClickHouse) and lost audit records while pods were stopped
+        self.assertEqual(r["blocking"], [])
         m = r["measuredOn"]
         self.assertEqual(m["label"], "measured on a GitHub-hosted runner")
         self.assertEqual((m["memoryGiB"], m["kubernetes"]), (16, "v1.37.0"))
@@ -106,9 +127,28 @@ class Full(unittest.TestCase):
     def test_the_comparison_has_both_releases(self):
         c = self.report["comparison"]
         self.assertEqual(c["previous"], "0.8.3")
-        row = next(r for r in c["rows"] if r["case"] == "llm-direct" and r["rate"] == 10)
-        self.assertEqual(row["candidate"]["p50_ms"], 4.5)
-        self.assertIn("p50_ms", row["previous"])
+        self.assertNotIn("llm-direct", [r["case"] for r in c["rows"]])  # the direct baseline is not a case of its own: it is subtracted
+        row = next(r for r in c["rows"] if r["case"] == "llm-key" and r["rate"] == 10)
+        self.assertEqual((row["candidate"]["p50_ms"], row["previous"]["p50_ms"]), (1.5, 1.2))
+
+    def test_the_comparison_is_the_added_time_of_each_release_not_the_raw_time(self):
+        """mcp-mask at 50 requests per second: the raw 99th percentile went from 7.3 to 44.2 ms, but the direct baseline went from 2.3 to
+        8.6 ms on the same runner kind, so the added time is 5.0 ms before and 35.6 ms now."""
+        row = next(r for r in self.report["comparison"]["rows"] if r["case"] == "mcp-mask" and r["rate"] == 50)
+        self.assertEqual((row["previous"]["p99_ms"], row["candidate"]["p99_ms"]), (5.0, 35.6))
+        self.assertEqual((row["previous"]["p50_ms"], row["candidate"]["p50_ms"]), (3.1, 4.5))
+        rows = {(r["case"], r["rate"]): r for r in self.by["added"]["detail"]["added"]}
+        self.assertEqual(rows[("mcp-mask", 50)]["p99_ms"], row["candidate"]["p99_ms"])
+
+    def test_each_part_is_listed_once_and_ambits_own_parts_are_left_out(self):
+        names = [v["name"] for v in self.report["versions"]]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(names.count("ToolHive operator"), 1)
+        self.assertEqual(names.count("ToolHive registry API"), 1)
+        self.assertNotIn("Ambit console", names)
+        self.assertEqual(len(names), 21)  # 24 recorded rows: 2 listed twice, 1 of Ambit
+        self.assertEqual(self.by["versions"]["value"], "18 of 19 checked parts on the newest patch of their line")
+        self.assertEqual((self.by["versions"]["detail"]["ownPartsLeftOut"], self.by["versions"]["detail"]["notChecked"]), (1, 2))
 
     def test_attack_counts_and_the_link_to_the_docs(self):
         a = self.report["attack"]
@@ -126,6 +166,20 @@ class Full(unittest.TestCase):
         got = [(n["title"], n["when"]) for n in self.report["notCovered"]]
         self.assertEqual(got, [("Gateway API conformance", "Next"), ("Independent security audit", "Later")])
 
+    def test_the_trivy_card_says_what_each_number_counts(self):
+        d = self.by["trivy"]["detail"]
+        self.assertEqual((d["hits"], d["reports"], d["explainedFindings"], d["remainingCriticalHigh"]), (350, 25, 350, 0))  # 304 recorded + 46 synthetic
+        self.assertEqual(d["explainedDistinct"], 83)  # 82 recorded + 1 synthetic
+
+    def test_the_restarts_check_warns_for_lost_records_and_shows_its_pass_rule(self):
+        c = self.by["restarts"]
+        self.assertEqual(c["status"], "warn")
+        self.assertEqual(c["reason"], "150 audit records lost while collector was stopped; 32 audit records lost while container-gateway was stopped")
+        self.assertEqual(c["detail"]["lost"], [{"stop": "collector", "records": 150}, {"stop": "container-gateway", "records": 32}])
+        self.assertEqual(c["detail"]["failedCalls"], [{"stop": "guard", "calls": 39}, {"stop": "container-gateway", "calls": 25}])
+        self.assertIn("does not fail for failed calls or lost audit records", c["detail"]["passRule"])
+        self.assertEqual(c["value"], "7 stops under load")
+
     def test_scorecard_and_best_practices_have_no_gate(self):
         for cid in ("scorecard", "bestpractices"):
             self.assertEqual((self.by[cid]["status"], self.by[cid]["gate"]), ("info", False))
@@ -135,7 +189,8 @@ class Missing(unittest.TestCase):
     """A check whose input is missing is not run, with the reason, and never has a value."""
 
     def test_nothing_given_every_check_is_not_run_without_a_value(self):
-        r = pr.build(args(proof_dir=None, scan_summary=None, scan_dir=None, versions=None, scorecard=None, supply_chain_result=None, image_digest=None, chart_digest=[]))
+        r = pr.build(args(proof_dir=None, scan_summary=None, scan_dir=None, versions=None, scorecard=None, supply_chain_result=None, image_digest=None,
+                          chart_digest=[], release_dir=None, best_practices=None, codeql=None))
         self.assertEqual(r["marks"], [])
         self.assertIsNone(r["measuredOn"])
         self.assertIsNone(r["comparison"])
@@ -145,6 +200,7 @@ class Missing(unittest.TestCase):
             self.assertIsNone(c["value"], c["id"])
             self.assertTrue(c["reason"], c["id"])
         self.assertEqual(r["summary"]["notRun"], 16)
+        self.assertEqual((r["result"], len(r["blocking"])), ("failed", 16))
 
     def test_one_missing_file_removes_only_its_checks_and_its_mark(self):
         with tempfile.TemporaryDirectory() as d:
@@ -196,7 +252,7 @@ class Failed(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
         shutil.copytree(os.path.join(DATA, "proof"), os.path.join(self.tmp, "proof"))
-        shutil.copytree(os.path.join(DATA, "scan"), os.path.join(self.tmp, "scan"))
+        shutil.copytree(os.path.join(CLEAN, "scan"), os.path.join(self.tmp, "scan"))
         self.proof, self.scan = os.path.join(self.tmp, "proof"), os.path.join(self.tmp, "scan")
 
     def build(self, **over):
@@ -267,19 +323,114 @@ class Failed(unittest.TestCase):
         self.assertEqual(by["kubescape"]["status"], "fail")
         self.assertNotIn("kubescape", [m["id"] for m in r["marks"]])
 
-    def test_a_high_codeql_alert_fails_and_a_medium_one_warns(self):
-        high = os.path.join(self.tmp, "high.json")
-        write(high, [{"rule": {"security_severity_level": "high", "severity": "error"}}])
-        _, by = self.build(codeql=high)
+    def codeql(self, *levels):
+        path = os.path.join(self.tmp, "cq-%s.json" % "-".join(levels))
+        write(path, [{"rule": {"security_severity_level": lv, "severity": "warning"}} for lv in levels])
+        return self.build(codeql=path)
+
+    def test_an_open_codeql_alert_of_critical_high_or_medium_severity_fails_and_blocks(self):
+        for level in ("critical", "high", "medium"):
+            r, by = self.codeql(level)
+            self.assertEqual(by["codeql"]["status"], "fail", level)
+            self.assertIn("stops the release", by["codeql"]["reason"])
+            self.assertIn("dismiss a false positive in GitHub with a reason", by["codeql"]["reason"])
+            self.assertEqual([b["id"] for b in r["blocking"]], ["codeql"], level)
+
+    def test_open_low_codeql_alerts_only_warn_and_do_not_block(self):
+        r, by = self.codeql("low", "low")
+        self.assertEqual((by["codeql"]["status"], by["codeql"]["value"]), ("warn", "2 open alerts"))
+        self.assertEqual(by["codeql"]["reason"], "2 open alerts of Low severity; they do not stop the release")
+        self.assertEqual((r["blocking"], r["result"]), ([], "passed with warnings"))
+        _, by = self.codeql("low")
+        self.assertEqual((by["codeql"]["value"], by["codeql"]["reason"]), ("1 open alert", "1 open alert of Low severity; they do not stop the release"))
+
+    def test_the_recorded_codeql_alerts_of_the_repository_fail(self):
+        recorded = os.path.join(DATA, "codeql-alerts.json")  # the real list: High and Medium alerts of 2026-12-15
+        self.assertTrue(all(a["state"] == "open" for a in load(recorded)))
+        r, by = self.build(codeql=recorded)
         self.assertEqual(by["codeql"]["status"], "fail")
-        medium = os.path.join(self.tmp, "medium.json")
-        write(medium, [{"rule": {"security_severity_level": "medium", "severity": "warning"}}])
-        _, by = self.build(codeql=medium)
-        self.assertEqual(by["codeql"]["detail"]["open"], 1)
-        recorded = load(os.path.join(DATA, "codeql-alerts.json"))  # the real list: 2 High and 1 Medium alerts of 2026-12-15, now 5 open
-        self.assertTrue(all(a["state"] == "open" for a in recorded))
-        self.assertEqual(by["codeql"]["status"], "warn")
-        self.assertIn("each needs a written reason", by["codeql"]["reason"])
+        self.assertEqual(r["result"], "failed")
+
+    def test_a_failed_check_blocks_with_its_reason(self):
+        self.edit(os.path.join(self.proof, "suites", "rollback.json"), lambda d: d.update({"pass": False, "reason": "after_rollback: model_call failed"}))
+        r, _ = self.build()
+        self.assertEqual(r["blocking"], [{"id": "rollback", "title": "Rollback to the previous release", "kind": "failed", "reason": "after_rollback: model_call failed"}])
+
+    def test_a_check_that_did_not_run_blocks_unless_it_is_on_the_allow_list(self):
+        r, _ = self.build(best_practices=None)
+        self.assertEqual([(b["id"], b["kind"]) for b in r["blocking"]], [("bestpractices", "not_run")])
+        self.assertIn("no Best Practices answer was available", r["blocking"][0]["reason"])
+        self.assertEqual(r["result"], "failed")
+        allow = os.path.join(self.tmp, "allow.json")
+        write(allow, {"bestpractices": "The form is not submitted yet."})
+        r, by = self.build(best_practices=None, allow_not_run=allow)
+        self.assertEqual((r["blocking"], r["result"]), ([], "passed with warnings"))
+        self.assertEqual((by["bestpractices"]["status"], by["bestpractices"]["allowedReason"]), ("not_run", "The form is not submitted yet."))
+        self.assertIsNone(by["bestpractices"]["value"])
+        self.assertNotIn("bestpractices", [m["id"] for m in r["marks"]])
+
+    def test_the_allow_list_does_not_hide_a_check_that_failed_or_a_different_check(self):
+        allow = os.path.join(self.tmp, "allow.json")
+        write(allow, {"bestpractices": "The form is not submitted yet."})
+        r, by = self.build(best_practices=None, codeql=None, allow_not_run=allow)
+        self.assertEqual([b["id"] for b in r["blocking"]], ["codeql"])
+        self.assertNotIn("allowedReason", by["codeql"])
+
+    def test_an_allowed_check_that_ran_has_no_allowed_reason(self):
+        allow = os.path.join(self.tmp, "allow.json")
+        write(allow, {"scorecard": "The Scorecard service is down."})
+        _, by = self.build(allow_not_run=allow)
+        self.assertNotIn("allowedReason", by["scorecard"])
+
+    def test_a_bad_allow_list_is_an_error(self):
+        for doc, text in (({"bestpractices": ""}, "no written reason for: bestpractices"), ({"nosuchcheck": "x"}, "do not exist: nosuchcheck"), (["bestpractices"], "not a JSON object")):
+            allow = os.path.join(self.tmp, "allow.json")
+            write(allow, doc)
+            with self.assertRaisesRegex(ValueError, text):
+                self.build(allow_not_run=allow)
+
+    def test_the_summary_lists_each_blocking_check_with_its_reason(self):
+        r, _ = self.build(best_practices=None, codeql=os.path.join(DATA, "codeql-alerts.json"))
+        md = pr.summary_markdown(r)
+        self.assertIn("2 checks stop the release", md)
+        self.assertIn("- **CodeQL** (failed):", md)
+        self.assertIn("- **OpenSSF Best Practices badge** (did not run): no Best Practices answer was available", md)
+
+    def test_the_recorded_allow_list_of_the_repository_names_real_checks_with_a_reason(self):
+        allowed = pr.read_allowed(os.path.join(HERE, "proven-allowed-not-run.json"))
+        self.assertEqual(list(allowed), ["bestpractices"])
+        self.assertTrue(allowed["bestpractices"].strip())
+        _, by = self.build(best_practices=None, allow_not_run=os.path.join(HERE, "proven-allowed-not-run.json"))
+        self.assertIn("allowedReason", by["bestpractices"])
+
+    def test_lost_records_warn_and_a_failed_restart_suite_fails(self):
+        r, by = self.build()
+        self.assertEqual(by["restarts"]["status"], "warn")
+        self.edit(os.path.join(self.proof, "suites", "restarts.json"), lambda d: d.update({"pass": False, "reason": "the quiet run lost 3 records"}))
+        r, by = self.build()
+        self.assertEqual((by["restarts"]["status"], by["restarts"]["reason"]), ("fail", "the quiet run lost 3 records"))
+        self.assertIn("restarts", [b["id"] for b in r["blocking"]])
+
+    def test_no_lost_record_in_any_stop_passes(self):
+        def f(d):
+            for s in d["stops"]:
+                s["lost_records"] = 0
+        self.edit(os.path.join(self.proof, "suites", "restarts.json"), f)
+        _, by = self.build()
+        self.assertEqual((by["restarts"]["status"], by["restarts"]["reason"]), ("pass", ""))
+
+    def test_one_lost_record_is_singular(self):
+        def f(d):
+            for s in d["stops"]:
+                s["lost_records"] = 1 if s["id"] == "guard" else 0
+        self.edit(os.path.join(self.proof, "suites", "restarts.json"), f)
+        _, by = self.build()
+        self.assertEqual(by["restarts"]["reason"], "1 audit record lost while guard was stopped")
+
+    def test_unexplained_trivy_hits_say_how_many_hits_are_left(self):
+        self.edit(os.path.join(self.scan, "scan-summary.json"), lambda d: d["tools"]["trivy"].update(remainingCriticalHigh=1))
+        _, by = self.build()
+        self.assertEqual((by["trivy"]["value"], by["trivy"]["reason"]), ("1 Critical or High hit without a reviewed statement", "1 hit has no statement"))
 
     def test_a_failed_supply_chain_check_fails_all_three_and_hides_their_marks(self):
         rel = release_dir(self.tmp)
@@ -288,6 +439,26 @@ class Failed(unittest.TestCase):
             self.assertEqual(by[cid]["status"], "fail")
             self.assertIn("ended with failure", by[cid]["reason"])
         self.assertFalse({"slsa", "sigstore"} & {m["id"] for m in r["marks"]})
+
+
+class Real(unittest.TestCase):
+    """The scan summary of release-proof run 50300586887 as recorded: 46 Critical or High hits have no statement. The strip falls back to the
+    own image, and the card says what each number counts."""
+
+    def setUp(self):
+        self.report = pr.build(args(scan_summary=os.path.join(DATA, "scan", "scan-summary.json"), scan_dir=os.path.join(DATA, "scan")))
+        self.by = {c["id"]: c for c in self.report["checks"]}
+
+    def test_the_hits_add_up(self):
+        d = self.by["trivy"]["detail"]
+        self.assertEqual((d["counts"]["critical"], d["counts"]["high"], d["hits"]), (8, 342, 350))
+        self.assertEqual((d["reports"], d["explainedStatements"], d["explainedFindings"], d["explainedDistinct"], d["remainingCriticalHigh"]), (25, 226, 304, 82, 46))
+        self.assertEqual(d["explainedFindings"] + d["remainingCriticalHigh"], d["hits"])
+
+    def test_it_fails_and_the_mark_names_the_own_image(self):
+        self.assertEqual((self.by["trivy"]["status"], self.by["trivy"]["value"]), ("fail", "46 Critical or High hits without a reviewed statement"))
+        self.assertEqual([m["value"] for m in self.report["marks"] if m["id"] == "trivy"], ["Ambit's own image: 0 Critical, 0 High"])
+        self.assertIn("trivy", [b["id"] for b in self.report["blocking"]])
 
 
 class SlsaFallback(unittest.TestCase):
@@ -348,6 +519,43 @@ class Command(unittest.TestCase):
                 if c["raw"]:
                     self.assertIn(c["raw"]["file"], files)
             self.assertIn("not_run: codeql: no list of CodeQL alerts was available", rc.stdout)
+
+    def run_script(self, d, *extra):
+        out = os.path.join(d, "ambit-proven-0.9.0.json")
+        rc = subprocess.run([sys.executable, "-I", SCRIPT, "--version", "0.9.0", "--commit", COMMIT, "--date", "2027-01-20", "--proof-dir", os.path.join(DATA, "proof"),
+                             "--scan-summary", os.path.join(CLEAN, "scan", "scan-summary.json"), "--scorecard", os.path.join(DATA, "scorecard.json"),
+                             "--best-practices", os.path.join(CLEAN, "bp.json"), "--codeql", os.path.join(CLEAN, "cq.json"), "--versions", os.path.join(DATA, "versions.json"),
+                             "--release-dir", os.path.join(CLEAN, "rel"), "--supply-chain-result", "success", "--image-digest", "sha256:" + "a" * 64,
+                             "--chart-digest", "ambit=sha256:" + "b" * 64, "--chart-digest", "ambit-crds=sha256:" + "c" * 64, "--out", out, *extra], capture_output=True, text=True)
+        return rc, out
+
+    def test_fail_on_blocking_exits_1_after_the_report_is_written_and_the_job_summary_names_the_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            md = os.path.join(d, "summary.md")
+            rc, out = self.run_script(d, "--fail-on-blocking", "--summary-md", md, "--allow-not-run", os.devnull, "--codeql", os.path.join(DATA, "codeql-alerts.json"))
+            self.assertEqual(rc.returncode, 1, rc.stderr)
+            self.assertEqual([b["id"] for b in load(out)["blocking"]], ["codeql"])
+            self.assertIn("1 check stops the release", rc.stderr)
+            with open(md, encoding="utf-8") as f:
+                self.assertIn("- **CodeQL** (failed):", f.read())
+
+    def test_fail_on_blocking_exits_0_when_nothing_blocks_and_without_the_flag_a_blocked_release_still_writes_the_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, out = self.run_script(d, "--fail-on-blocking")
+            self.assertEqual(rc.returncode, 0, rc.stderr)
+            self.assertEqual(load(out)["blocking"], [])
+        with tempfile.TemporaryDirectory() as d:
+            rc, out = self.run_script(d, "--codeql", os.path.join(DATA, "codeql-alerts.json"))
+            self.assertEqual(rc.returncode, 0)
+            self.assertEqual(load(out)["result"], "failed")
+
+    def test_a_bad_allow_list_exits_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = os.path.join(d, "allow.json")
+            write(bad, {"bestpractices": " "})
+            rc, _ = self.run_script(d, "--allow-not-run", bad)
+            self.assertEqual(rc.returncode, 2)
+            self.assertIn("no written reason for: bestpractices", rc.stderr)
 
     def test_a_short_commit_or_a_bad_date_is_refused(self):
         for bad in (["--commit", "9c1689a"], ["--date", "20 Jan 2027"], ["--version", "latest"]):

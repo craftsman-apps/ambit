@@ -16,7 +16,11 @@ Fields of the report (schema "ambit.proven-report/v1"):
   version, tag, commit, date          the release: version without "v", tag with "v", the commit, the release day (UTC)
   generatedAt                         UTC time the file was made
   summary                             {passed, warned, failed, notRun, info}: counts of the checks below by status
-  result                              "passed" (no gated check failed), "passed with warnings" or "failed"
+  result                              "failed" when blocking is not empty, "passed with warnings" when a check warns or did not run
+                                      with an allowed reason, otherwise "passed"
+  blocking[]                          the checks that stop the release: {id, title, kind, reason}. kind is "failed" (a check failed;
+                                      an open CodeQL alert of Critical, High or Medium severity fails the CodeQL check) or "not_run"
+                                      (a check did not run and is not on the allow list)
   measuredOn                          the machine of the release run (label, runner, cpu, memory, os image, kind,
                                       kubernetes, run link), or null when runner.json is missing
   checks[]                            one entry per check:
@@ -27,11 +31,16 @@ Fields of the report (schema "ambit.proven-report/v1"):
       value                           the result as a short text, null when status is not_run
       summary                         one or two plain sentences
       reason                          why the check is not_run, warned or failed (empty when it passed)
+      allowedReason                   only on a not_run check that is on the allow list (hack/proven-allowed-not-run.json, one
+                                      entry per check id with a written reason): the reason why it may stay not run, else absent
       detail                          numbers for the page (differs by check)
       raw                             {file, url} of the raw result attached to the release, or null
   comparison                          the previous release and this one, measured one after the other on the same runner
-                                      (previous, rows[{case, rate, previous{p50,p95,p99}, candidate{...}, added{...}}]), or null
-  versions                            rows of hack/versions.py (name, pinned, newest on its line, newest overall, advisories), or null
+                                      (previous, rows[{case, rate, previous{p50_ms,p95_ms,p99_ms}, candidate{...}}]), or null. The values
+                                      are the added time of each release: the case minus the direct baseline of the same release at
+                                      the same rate; the raw times stay in the raw file ambit-proven-<version>-proof-summary.json
+  versions                            rows of hack/versions.py for the parts of other projects, each part once (name, pinned, newest on its
+                                      line, newest overall, advisories), or null; Ambit's own parts are left out
   attack                              counts of the four lists (tested, out_of_scope, failed, not_run, total) and the link to
                                       docs/attack-tests.md, or null
   notCovered[]                        {title, text, when}: what the report does not cover yet
@@ -105,6 +114,14 @@ class Raw:
             shutil.copyfile(source, os.path.join(self.directory, asset))
         self.files.append(asset)
         return {"file": asset, "url": self.base + asset}
+
+
+def plural(n, word):
+    return word if n == 1 else word + "s"
+
+
+def stops(n):
+    return f"{n} check stops" if n == 1 else f"{n} checks stop"
 
 
 def num(v, digits=1):
@@ -198,15 +215,18 @@ def codeql_check(path, raw):
     for alert in doc:
         rule = (alert or {}).get("rule") or {}
         level = str(rule.get("security_severity_level") or rule.get("severity") or "other").lower()
-        sev[level if level in sev else ("medium" if level == "warning" else "other")] += 1
+        sev[level if level in sev else {"error": "high", "warning": "medium", "note": "low"}.get(level, "other")] += 1
     total = len(doc)
-    if sev["critical"] or sev["high"]:
-        status, reason = "fail", f"{sev['critical']} Critical and {sev['high']} High alerts are open"
+    blocking = sev["critical"] + sev["high"] + sev["medium"]
+    if blocking:
+        status = "fail"
+        reason = (f"{sev['critical']} Critical, {sev['high']} High and {sev['medium']} Medium alerts are open: a security follow-up of "
+                  "Medium or higher stops the release. Fix it, or dismiss a false positive in GitHub with a reason, before the tag.")
     elif total:
-        status, reason = "warn", f"{total} alert(s) of lower severity are open; each needs a written reason in the release pull request"
+        status, reason = "warn", f"{total} open {plural(total, 'alert')} of Low severity; they do not stop the release"
     else:
         status, reason = "pass", ""
-    return check("codeql", "secure", title, status, "0 open alerts" if not total else f"{total} open alert(s)",
+    return check("codeql", "secure", title, status, "0 open alerts" if not total else f"{total} open {plural(total, 'alert')}",
                  "Open code-scanning alerts of the repository when the report was made (Go and TypeScript).", reason,
                  {"open": total, "bySeverity": sev}, raw=raw.add("codeql-alerts.json", path))
 
@@ -221,7 +241,7 @@ def govulncheck_check(scan, raw_scan):
         return not_run("govulncheck", "secure", title, "scan-summary.json has no reachable count")
     return check("govulncheck", "secure", title, "pass" if reachable == 0 else "fail", f"{reachable} reachable",
                  "Go code: no reachable vulnerability in the functions that Ambit calls. Findings in modules or packages that are not called are counted apart.",
-                 "" if reachable == 0 else f"{reachable} vulnerability(ies) are reachable from Ambit's code",
+                 "" if reachable == 0 else f"{reachable} {'vulnerability is' if reachable == 1 else 'vulnerabilities are'} reachable from Ambit's code",
                  {"reachable": reachable, "findings": g.get("findings"), "packageOnly": g.get("packageOnly"), "moduleOnly": g.get("moduleOnly")}, raw=raw_scan)
 
 
@@ -253,15 +273,21 @@ def trivy_check(scan, scan_dir, raw_scan):
         return not_run("trivy", "secure", title, "scan-summary.json has no Trivy result" if scan else "scan-summary.json is missing")
     remaining = t["remainingCriticalHigh"]
     problems = list(scan.get("errors") or []) + [str(f) for f in scan.get("toolFailures") or []]
-    explained = t.get("explained") or []
+    explained = [e for e in t.get("explained") or [] if isinstance(e, dict)]
     own = own_image_counts(scan_dir)
     bad = remaining or problems
+    counts = t.get("counts") or {}
+    hits = int(counts.get("critical") or 0) + int(counts.get("high") or 0)
+    explained_hits = sum(int(e.get("findings") or 0) for e in explained)
+    distinct = len({e.get("vulnerability") for e in explained if e.get("vulnerability")})
     return check("trivy", "secure", title, "fail" if bad else "pass",
-                 "0 that affect Ambit" if not bad else f"{remaining} Critical or High without a reviewed statement",
-                 "Every Critical and High finding of every image the chart installs is fixed, or explained in the reviewed VEX file (security/ambit.openvex.json).",
-                 ("" if not bad else (f"{remaining} finding(s) have no statement" if remaining else "the scan reported errors")),
-                 {"images": t.get("images"), "counts": t.get("counts"), "remainingCriticalHigh": remaining, "explainedStatements": len(explained),
-                  "explainedFindings": sum(int(e.get("findings") or 0) for e in explained), "ownImage": None if own is None else {"critical": own[0], "high": own[1]},
+                 "0 that affect Ambit" if not bad else f"{remaining} Critical or High {plural(remaining, 'hit')} without a reviewed statement",
+                 "Every Critical and High finding of every image the chart installs is fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). "
+                 "A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
+                 ("" if not bad else (f"{remaining} {plural(remaining, 'hit')} {'has' if remaining == 1 else 'have'} no statement" if remaining else "the scan reported errors")),
+                 {"images": t.get("images"), "counts": counts, "hits": hits, "reports": t.get("images"), "remainingCriticalHigh": remaining,
+                  "explainedStatements": len(explained), "explainedFindings": explained_hits, "explainedDistinct": distinct,
+                  "ownImage": None if own is None else {"critical": own[0], "high": own[1]},
                   "grypeCounts": (((scan.get("tools") or {}).get("grype") or {}).get("counts")), "problems": problems[:5]}, raw=raw_scan)
 
 
@@ -282,7 +308,7 @@ def kubescape_check(scan, raw_scan):
     low = round(min(scores))
     return check("kubescape", "secure", title, "pass" if unexplained == 0 else "fail", f"Score {low} %",
                  "The NSA/CISA hardening score of the rendered chart (the lowest of the renders: default values and every optional feature on). Every failed control has a written reason in security/kubescape-exceptions.json.",
-                 "" if unexplained == 0 else f"{unexplained} failed control(s) have no written reason",
+                 "" if unexplained == 0 else f"{unexplained} failed {plural(unexplained, 'control')} {'has' if unexplained == 1 else 'have'} no written reason",
                  {"renders": renders, "explainedControls": len(k.get("explained") or [])}, raw=raw_scan)
 
 
@@ -297,7 +323,7 @@ def pod_security_check(proof_dir, scan, raw):
     ok = complete and not findings
     return check("podsecurity", "secure", title, "pass" if ok else "fail", f"{(doc.get('coverage') or {}).get('podsChecked', 0)} pods checked",
                  "Every pod in the Ambit namespace on the upgraded release, checked against the restricted Pod Security profile.",
-                 "" if ok else (f"{len(findings)} finding(s) have no reviewed exception" if complete else "the coverage is incomplete"),
+                 "" if ok else (f"{len(findings)} {plural(len(findings), 'finding')} {'has' if len(findings) == 1 else 'have'} no reviewed exception" if complete else "the coverage is incomplete"),
                  {"profile": doc.get("profile"), "podsChecked": (doc.get("coverage") or {}).get("podsChecked"), "findings": len(findings)},
                  raw=raw.add("pod-security.json", path))
 
@@ -323,7 +349,7 @@ def attack_check(proof_dir, raw):
         return not_run("ai", "secure", title, "attack-results.json has no counts"), None
     agentic = next((x for x in lists if x["id"] == "owasp-agentic"), None)
     status = "fail" if failed else ("warn" if missing else "pass")
-    reason = f"{failed} test(s) failed" if failed else (f"{missing} item(s) were not run (owner-approved)" if missing else "")
+    reason = f"{failed} {plural(failed, 'test')} failed" if failed else (f"{missing} {plural(missing, 'item')} {'was' if missing == 1 else 'were'} not run (owner-approved)" if missing else "")
     attack = {"lists": lists, "docs": ATTACK_DOC, "run": doc.get("run")}
     return check("ai", "secure", title, status, f"{agentic['tested']} of {agentic['total']} Agentic risks tested" if agentic else f"{len(lists)} lists tested",
                  "Attack tests against Ambit's controls, mapped to the OWASP Agentic, MCP and LLM lists and to MITRE ATLAS. An item counts as tested only when a cluster case passes.",
@@ -368,10 +394,15 @@ def bench_checks(proof_dir, summary, raw):
                 continue
             added = {m: round(cand[key][m] - cand[f"{base}@{rate}"][m], 2) for m in ("p50_ms", "p95_ms", "p99_ms")}
             rows.append({"case": case, "rate": int(rate), "p50_ms": added["p50_ms"], "p95_ms": added["p95_ms"], "p99_ms": added["p99_ms"]})
-    for key in sorted(cand, key=lambda k: (k.split("@")[0], int(k.split("@")[1]))):
-        if key in prev:
-            comp.append({"case": key.split("@")[0], "rate": int(key.split("@")[1]),
-                         "previous": {m: prev[key][m] for m in ("p50_ms", "p95_ms", "p99_ms")}, "candidate": {m: cand[key][m] for m in ("p50_ms", "p95_ms", "p99_ms")}})
+    for case, base in BENCH_PAIRS:
+        for key in sorted(cand, key=lambda k: (k.split("@")[0], int(k.split("@")[1]))):
+            c, rate = key.split("@")
+            direct = f"{base}@{rate}"
+            if c != case or key not in prev or direct not in prev or direct not in cand:
+                continue
+            comp.append({"case": case, "rate": int(rate),
+                         "previous": {m: round(prev[key][m] - prev[direct][m], 2) for m in ("p50_ms", "p95_ms", "p99_ms")},
+                         "candidate": {m: round(cand[key][m] - cand[direct][m], 2) for m in ("p50_ms", "p95_ms", "p99_ms")}})
     key = next((r for r in rows if r["case"] == "llm-key" and r["rate"] == max(x["rate"] for x in rows if x["case"] == "llm-key")), None) if rows else None
     value = f"{num(key['p50_ms'])} ms added to a model call (median)" if key else "see the table"
     previous = summary.get("previous")
@@ -411,9 +442,25 @@ def restarts_check(proof_dir, raw):
     stops = [{"id": s.get("id"), "method": s.get("method"), "readyAfterSeconds": s.get("ready_after_seconds"), "errors": s.get("errors"),
               "lostRecords": s.get("lost_records"), "notAnswered": s.get("not_answered")} for s in doc.get("stops") or []]
     ok = doc.get("pass") is True
-    return check("restarts", "reliable", title, "pass" if ok else "fail", f"{len(stops)} stops under load",
+    lost = [(s["id"], s["lostRecords"]) for s in stops if isinstance(s["lostRecords"], int) and s["lostRecords"] > 0]
+    failed_calls = [(s["id"], s["errors"]) for s in stops if isinstance(s["errors"], int) and s["errors"] > 0]
+    # The suite passes when every stop was recorded and the quiet run lost nothing. Records lost while a pod is stopped do not fail the
+    # suite, but Ambit claims that every call is recorded, so a lost record makes this check a warning that names where.
+    status = "fail" if not ok else ("warn" if lost else "pass")
+    if not ok:
+        reason = str(doc.get("reason") or "the restart suite failed")
+    elif lost:
+        reason = "; ".join(f"{n} audit {plural(n, 'record')} lost while {c} was stopped" for c, n in lost)
+    else:
+        reason = ""
+    return check("restarts", "reliable", title, status, f"{len(stops)} stops under load",
                  "Each component is stopped under steady traffic; the suite counts failed calls and lost audit records, and the time until the pod is ready again.",
-                 "" if ok else str(doc.get("reason") or "the restart suite failed"), {"stops": stops, "totals": doc.get("totals")},
+                 reason, {"stops": stops, "totals": doc.get("totals"), "lost": [{"stop": c, "records": n} for c, n in lost],
+                          "failedCalls": [{"stop": c, "calls": n} for c, n in failed_calls],
+                          "passRule": "The suite passes when every stop recorded the time until the pod was ready again and ended without an error, and a quiet run "
+                                      "(no pod stopped) sent requests, stored every audit record once, and the number of stored records was confirmed. "
+                                      "It does not fail for failed calls or lost audit records while a pod is stopped. This check warns for them, because Ambit "
+                                      "claims that every call is recorded."},
                  raw=raw.add("restarts.json", path))
 
 
@@ -441,8 +488,15 @@ def versions_check(path, raw):
         return not_run("versions", "current", title, problem), None
     if not isinstance(doc.get("parts"), list):
         return not_run("versions", "current", title, "versions.json has no parts"), None
-    rows, behind = [], []
+    rows, behind, seen, own = [], [], set(), 0
     for p in doc["parts"]:
+        pid = p.get("id") or p.get("name")
+        if pid in seen:  # the same part is listed once for values.yaml and once for the chart archive
+            continue
+        seen.add(pid)
+        if f"/{REPO.split('/')[0]}/" in str(pid):  # Ambit's own parts have no upstream to compare with
+            own += 1
+            continue
         same, newest = p.get("same_line") or {}, p.get("newest") or {}
         advisories = [{"id": a.get("id"), "severity": a.get("severity"), "fixedVersion": a.get("fixed_version"), "days": a.get("days_since_day0"),
                        "waiting": a.get("waiting_on_upstream_since"), "url": a.get("url")} for a in p.get("advisories") or []]
@@ -456,9 +510,11 @@ def versions_check(path, raw):
                      "newest": newest.get("version"), "advisories": advisories,
                      "status": "current" if current else ("behind" if known else "not_checked")})
     status = "warn" if behind else "pass"
-    return check("versions", "current", title, status, f"{sum(r['status'] == 'current' for r in rows)} of {len(rows)} parts on the newest patch of their line",
-                 "Each part that Ambit pins, against the newest upstream release on the same line, and the upstream security fixes that affect the pinned version.",
-                 f"behind: {', '.join(behind)}" if behind else "", {"generatedAt": doc.get("generated_at")}, raw=raw.add("versions.json", path)), rows
+    unchecked = sum(r["status"] == "not_checked" for r in rows)
+    return check("versions", "current", title, status, f"{sum(r['status'] == 'current' for r in rows)} of {len(rows) - unchecked} checked parts on the newest patch of their line",
+                 "Each part of another project that Ambit pins, against the newest upstream release on the same line, and the upstream security fixes that affect the pinned version. "
+                 "A part that is pinned by a digest or a name without a version number cannot be compared and is not counted.",
+                 f"behind: {', '.join(behind)}" if behind else "", {"generatedAt": doc.get("generated_at"), "ownPartsLeftOut": own, "notChecked": unchecked}, raw=raw.add("versions.json", path)), rows
 
 
 # ---- The strip of the homepage ---------------------------------------------------------------------------------------
@@ -503,6 +559,56 @@ def marks(by_id, attack):
     return out[:MAX_MARKS]
 
 
+# ---- What stops the release ------------------------------------------------------------------------------------------
+
+
+def read_allowed(path):
+    """{check id: reason} from the allow list (checks that may stay not run). Every entry needs a written reason; a bad file is a ValueError."""
+    if not path or not os.path.isfile(path):
+        return {}
+    doc, problem = read_json(path)
+    if problem or not isinstance(doc, dict):
+        raise ValueError(f"the allow list {path} cannot be read: {problem or 'it is not a JSON object'}")
+    bad = [k for k, v in doc.items() if not isinstance(v, str) or not v.strip()]
+    if bad:
+        raise ValueError(f"the allow list {path} has no written reason for: {', '.join(bad)}")
+    return doc
+
+
+def apply_allowed(checks, allowed):
+    unknown = sorted(set(allowed) - {c["id"] for c in checks})
+    if unknown:
+        raise ValueError(f"the allow list names checks that do not exist: {', '.join(unknown)}")
+    for c in checks:
+        if c["status"] == "not_run" and c["id"] in allowed:
+            c["allowedReason"] = allowed[c["id"]].strip()
+
+
+def blocking_of(checks):
+    """The checks that stop the release: failed, or not run without an entry on the allow list. Warnings never stop it."""
+    out = []
+    for c in checks:
+        if c["status"] == "fail":
+            out.append({"id": c["id"], "title": c["title"], "kind": "failed", "reason": c["reason"] or "the check failed"})
+        elif c["status"] == "not_run" and "allowedReason" not in c:
+            out.append({"id": c["id"], "title": c["title"], "kind": "not_run", "reason": c["reason"] or "the check did not run"})
+    return out
+
+
+def summary_markdown(report):
+    lines = [f"## Ambit Proven report: {report['tag']}", "", f"Result: **{report['result']}**", ""]
+    if report["blocking"]:
+        lines += [f"{stops(len(report['blocking']))} the release (the draft stays unpublished):", ""]
+        lines += [f"- **{b['title']}** ({'failed' if b['kind'] == 'failed' else 'did not run'}): {b['reason']}" for b in report["blocking"]]
+    else:
+        lines.append("No check stops the release.")
+    held = [c for c in report["checks"] if c["status"] == "warn" or "allowedReason" in c]
+    if held:
+        lines += ["", "Warnings and allowed gaps (they do not stop the release):", ""]
+        lines += [f"- **{c['title']}**: {c.get('allowedReason') or c['reason']}" for c in held]
+    return "\n".join(lines) + "\n"
+
+
 # ---- The report ------------------------------------------------------------------------------------------------------
 
 
@@ -530,15 +636,15 @@ def build(args, now=None):
             if c["status"] == "not_run" and c["group"] in ("measured", "reliable"):
                 c["reason"] = c["reason"] or summary_problem
     runner = runner_info(proof, raw)
+    apply_allowed(checks, read_allowed(getattr(args, "allow_not_run", None)))
     count = {s: sum(1 for c in checks if c["status"] == s) for s in ("pass", "warn", "fail", "not_run", "info")}
-    gated_failed = any(c["status"] == "fail" for c in checks if c["gate"])
-    gated_missing = any(c["status"] == "not_run" for c in checks if c["gate"])
-    result = "failed" if gated_failed else ("passed with warnings" if count["warn"] or gated_missing else "passed")
+    blocking = blocking_of(checks)
+    result = "failed" if blocking else ("passed with warnings" if count["warn"] or count["not_run"] else "passed")
     by_id = {c["id"]: c for c in checks}
     return {
         "schema": SCHEMA, "version": version, "tag": tag, "commit": args.commit, "date": args.date,
         "generatedAt": (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "result": result, "summary": {"passed": count["pass"], "warned": count["warn"], "failed": count["fail"], "notRun": count["not_run"], "info": count["info"]},
+        "result": result, "blocking": blocking, "summary": {"passed": count["pass"], "warned": count["warn"], "failed": count["fail"], "notRun": count["not_run"], "info": count["info"]},
         "measuredOn": runner, "checks": checks, "comparison": comparison, "versions": versions, "attack": attack,
         "notCovered": NOT_COVERED, "marks": marks(by_id, attack),
     }
@@ -561,13 +667,21 @@ def main(argv=None):
     p.add_argument("--scorecard")
     p.add_argument("--best-practices")
     p.add_argument("--codeql")
+    p.add_argument("--allow-not-run", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "proven-allowed-not-run.json"),
+                   help="JSON object {check id: reason}: checks that may stay not run (default: proven-allowed-not-run.json next to this script)")
+    p.add_argument("--summary-md", help="append a short Markdown summary here (the job summary of the workflow)")
+    p.add_argument("--fail-on-blocking", action="store_true", help="exit 1 after writing the report when a check stops the release")
     p.add_argument("--raw-dir", help="copy the raw result files here, named ambit-proven-<version>-<name>")
     p.add_argument("--out", required=True)
     args = p.parse_args(argv)
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.date) or not re.fullmatch(r"v?\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", args.version):
         print("error: --version must be like 0.9.0, --commit a full 40-character commit and --date YYYY-MM-DD", file=sys.stderr)
         return 2
-    report = build(args)
+    try:
+        report = build(args)
+    except ValueError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 2
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
@@ -576,7 +690,13 @@ def main(argv=None):
     print(f"{report['tag']}: {report['result']} ({s['passed']} passed, {s['warned']} warnings, {s['failed']} failed, {s['notRun']} not run, {s['info']} scores); {len(report['marks'])} marks")
     for c in report["checks"]:
         if c["status"] in ("fail", "not_run", "warn"):
-            print(f"  {c['status']}: {c['id']}: {c['reason']}")
+            print(f"  {c['status']}: {c['id']}: {c['reason']}" + (f" (allowed: {c['allowedReason']})" if "allowedReason" in c else ""))
+    if args.summary_md:
+        with open(args.summary_md, "a", encoding="utf-8") as f:
+            f.write(summary_markdown(report))
+    if args.fail_on_blocking and report["blocking"]:
+        print(f"error: {stops(len(report['blocking']))} the release", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -75,7 +75,9 @@ function Detail({check, report}: {check: Check; report: Report}): ReactNode {
           <div className="sev" aria-label="Findings of all images, by severity">
             {(['critical', 'high', 'medium', 'low'] as const).map((k) => <div key={k} className={k === 'critical' ? 'c' : k === 'high' ? 'h' : undefined}><b>{c[k] ?? 0}</b>{k[0].toUpperCase() + k.slice(1)}</div>)}
           </div>
-          <p className="note">{d.images ?? 0} image and platform reports. Without a reviewed statement: <b>{d.remainingCriticalHigh}</b> Critical or High. Explained in the VEX file: {d.explainedFindings ?? 0} findings in {d.explainedStatements ?? 0} statements.
+          <p className="note"><b>{d.hits ?? 0}</b> Critical and High hits across {d.reports ?? 0} image reports. A hit is one finding in one image report, so a vulnerability that is in several images counts several times.
+            {' '}<b>{d.explainedFindings ?? 0}</b> of the hits are explained in the VEX file, in {d.explainedStatements ?? 0} statements for {d.explainedDistinct ?? 0} distinct vulnerabilities.
+            {' '}<b>{d.remainingCriticalHigh}</b> {d.remainingCriticalHigh === 1 ? 'has' : 'have'} no reviewed statement.
             {d.ownImage ? <> Ambit's own console image: {d.ownImage.critical} Critical, {d.ownImage.high} High.</> : null}
             {d.grypeCounts ? <> Grype, as a second opinion: {d.grypeCounts.critical ?? 0} Critical, {d.grypeCounts.high ?? 0} High.</> : null}</p>
         </>
@@ -107,8 +109,11 @@ function Detail({check, report}: {check: Check; report: Report}): ReactNode {
       );
     case 'restarts':
       return (
-        <Table head={['Component stopped', 'How', 'Ready again after (s)', 'Failed calls', 'Audit records lost']}
-          rows={(d.stops ?? []).map((s: any) => [s.id, s.method, s.readyAfterSeconds ?? '–', s.errors ?? '–', s.lostRecords ?? '–'])} />
+        <>
+          <Table head={['Component stopped', 'How', 'Ready again after (s)', 'Failed calls', 'Audit records lost']}
+            rows={(d.stops ?? []).map((s: any) => [s.id, s.method, s.readyAfterSeconds ?? '–', s.errors ?? '–', s.lostRecords ?? '–'])} />
+          {d.passRule ? <p className="note"><b>Rule of the suite.</b> {d.passRule}</p> : null}
+        </>
       );
     case 'rollback':
       return (
@@ -126,6 +131,7 @@ function CheckCard({check, report}: {check: Check; report: Report}) {
       {check.value ? <p className="big2">{check.value}</p> : null}
       <p className="who">{check.summary}</p>
       {check.reason ? <p className="why1"><b>{check.status === 'not_run' ? 'Why it did not run: ' : 'Reason: '}</b>{check.reason}</p> : null}
+      {check.allowedReason ? <p className="why1"><b>Allowed to stay not run: </b>{check.allowedReason}</p> : null}
       <Detail check={check} report={report} />
       {!check.gate && check.status !== 'not_run' ? <p className="ev">A score, not a release gate.</p> : null}
       {check.raw ? <p className="ev">Raw result: <a href={check.raw.url}>{check.raw.file}</a> (a file of the release)</p> : null}
@@ -154,8 +160,8 @@ function Comparison({report}: {report: Report}) {
   return (
     <>
       <div className="tcap"><h3 id="compare">Compared with the previous release{c.previous ? `, v${c.previous}` : ''}</h3></div>
-      <p className="who">Both releases were measured one after the other in the same job, on the same runner, with the same settings. Times are the median of the runs, in milliseconds. A negative change is faster.</p>
-      <Table head={['Case', 'Requests per second', 'Median: previous → this', 'Change', '99th percentile: previous → this', 'Change']}
+      <p className="who">Both releases were measured one after the other in the same job, on the same runner. The table compares the time that Ambit adds: the time of a case minus the time of the direct baseline (the same requests without Ambit) of the same release, at the same requests per second. This removes the changes of the runner itself. Times are in milliseconds; a negative change is faster. The raw times of both releases are in the raw file of the release.</p>
+      <Table head={['Case', 'Requests per second', 'Added, median: previous → this', 'Change', 'Added, 99th percentile: previous → this', 'Change']}
         rows={c.rows.map((r) => [r.case, r.rate, `${ms(r.previous.p50_ms)} → ${ms(r.candidate.p50_ms)}`, delta(r.previous.p50_ms, r.candidate.p50_ms),
           `${ms(r.previous.p99_ms)} → ${ms(r.candidate.p99_ms)}`, delta(r.previous.p99_ms, r.candidate.p99_ms)])} />
     </>
@@ -184,7 +190,7 @@ export default function ProvenReport({data}: {data: PageData}): ReactNode {
   const {report, history} = data;
   const total = report.summary.passed + report.summary.warned + report.summary.failed + report.summary.notRun;
   const chip = RESULT_CHIP[report.result];
-  const problems = report.checks.filter((c) => c.status === 'warn' || c.status === 'fail' || (c.status === 'not_run' && c.gate));
+  const problems = report.checks.filter((c) => c.status === 'warn' || c.status === 'fail' || c.status === 'not_run');
   const m = report.measuredOn;
   const byGroup = (g: Group) => report.checks.filter((c) => c.group === g);
   return (
@@ -210,13 +216,13 @@ export default function ProvenReport({data}: {data: PageData}): ReactNode {
                   <div><b>{report.summary.warned}</b>warnings, each with a reason</div>
                   <div><b>{report.summary.failed}</b>failed</div>
                 </div>
-                {report.summary.notRun > 0 ? <p className="note"><b>{report.summary.notRun}</b> check(s) did not run; each says why below. A check that did not run shows no value.</p> : null}
+                {report.summary.notRun > 0 ? <p className="note"><b>{report.summary.notRun}</b> {report.summary.notRun === 1 ? 'check' : 'checks'} did not run; each says why below. A check that did not run shows no value.</p> : null}
                 {problems.length ? (
                   <ul className="why" aria-label="Reasons for the warnings, failures and checks that did not run">
-                    {problems.map((c) => <li key={c.id}><span><a href={`#${c.id}`}>{c.title}</a>: {c.reason}</span></li>)}
+                    {problems.map((c) => <li key={c.id}><span><a href={`#${c.id}`}>{c.title}</a>: {c.reason}{c.allowedReason ? <> Allowed to stay not run: {c.allowedReason}</> : null}</span></li>)}
                   </ul>
                 ) : null}
-                <p className="note">How to read it: Passed means the check met its rule. A warning has a written reason. A failed check is shown as failed, with its reason. A check that did not run shows no value. {report.summary.info} score(s) have no gate and are not counted.</p>
+                <p className="note">How to read it: Passed means the check met its rule. A warning has a written reason. A failed check is shown as failed, with its reason. A check that did not run shows no value. {report.summary.info} {report.summary.info === 1 ? 'score has' : 'scores have'} no gate and {report.summary.info === 1 ? 'is' : 'are'} not counted.</p>
               </div>
               <History items={history} current={report.version} />
             </div>

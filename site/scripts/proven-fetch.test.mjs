@@ -69,6 +69,7 @@ test('a report that is not valid is refused and nothing is written', () => {
     'nine marks': (r) => ({...r, marks: [...r.marks, r.marks[0]]}),
     'a mark without a value': (r) => ({...r, marks: r.marks.map((m, i) => (i === 0 ? {...m, value: '  '} : m))}),
     'a short commit': (r) => ({...r, commit: '9c1689a'}),
+    'no list of blocking checks': (r) => ({...r, blocking: undefined}),
   };
   for (const [name, change] of Object.entries(cases)) {
     const data = tmp();

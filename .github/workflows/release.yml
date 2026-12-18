@@ -139,7 +139,11 @@ jobs:
   # Immutable releases: a published release cannot get another file, so this runs after supply-chain-check and before
   # publish-release. The ambit-proven-* files are not release files (no .sigstore.json, no attestation): publish-release
   # publishes only a draft whose ambit-proven-* files have the hash that this job uploaded. A check whose input cannot be read is
-  # written as "not run" with the reason; a failed fetch of Scorecard, Best Practices or the versions makes a warning, not a failed release.
+  # written as "not run" with the reason. The job FAILS, and publish-release does not run (the draft stays unpublished), when a check
+  # failed, when a check did not run and is not on the allow list hack/proven-allowed-not-run.json (one entry per check, with a
+  # written reason that the report page shows), or when CodeQL has an open alert of Critical, High or Medium severity. Warnings do not
+  # stop the release. The report and the raw files are uploaded before the job fails, so the draft shows why; fix the cause and re-run
+  # the job (an upload replaces the file of the same name). The job summary lists each blocking check with its reason.
   proven-report:
     needs: [proof, build, supply-chain-check]
     runs-on: ubuntu-latest
@@ -176,6 +180,9 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: .github/scripts/draft-release.sh download "$GITHUB_REF_NAME" rel
       - name: Write ambit-proven-<version>.json and copy the raw results
+        id: report
+        # The step ends with 1 when a check stops the release; the report is still uploaded below, and the last step then fails the job.
+        continue-on-error: true
         env:
           VERSION: "${{ needs.build.outputs.version }}"
           IMAGE: "${{ needs.build.outputs.digest }}"
@@ -192,7 +199,8 @@ jobs:
             --proof-dir release-proof --scan-summary scan-results/scan-summary.json --scan-dir scan-results \
             --release-dir rel --supply-chain-result "$SUPPLY" --image-digest "$IMAGE" \
             --chart-digest "ambit=$CHART_AMBIT" --chart-digest "ambit-crds=$CHART_CRDS" "${inputs[@]}" \
-            --raw-dir proven-assets --out "proven-assets/ambit-proven-$VERSION.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            --fail-on-blocking --summary-md "$GITHUB_STEP_SUMMARY" \
+            --raw-dir proven-assets --out "proven-assets/ambit-proven-$VERSION.json"
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: ambit-proven-report, path: proven-assets, retention-days: 30, if-no-files-found: error }
@@ -202,6 +210,11 @@ jobs:
       - name: Hash of the uploaded files (publish-release publishes only a draft with these ambit-proven-* files)
         id: hash
         run: .github/scripts/draft-release.sh hash proven-assets | sed 's/^/files=/' >> "$GITHUB_OUTPUT"
+      - name: Stop the release when a check blocks it
+        if: steps.report.outcome == 'failure'
+        run: |
+          echo "::error::A check of the Ambit Proven report blocks this release; the job summary lists each one with its reason. The draft stays unpublished."
+          exit 1
 
   # Publishes the draft release: the last change to it. Immutable releases: no file can be added afterwards, so
   # everything was uploaded by the draft job and checked above. A prerelease is never the latest release. The latest

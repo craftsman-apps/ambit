@@ -136,9 +136,18 @@ deploys nothing.
    take no file after publication, so this is the only moment to add it. The `ambit-proven-*` files are not release files: they have no
    `.sigstore.json` and no attestation. `publish-release` publishes the draft only when its 36 release files and its
    `ambit-proven-*` files have the hashes that `supply-chain-check` and `proven-report` computed.
-   A check whose input cannot be read is written as "not run" with the reason, and the job writes a warning; it does not stop the
-   release. A check that failed is written as failed. Read the job summary before you approve `cli-channels`: it lists every check
-   that failed, warned or did not run. To see the file again before the release is public: the artifact `ambit-proven-report`
+   A check whose input cannot be read is written as "not run" with the reason. **What stops the release:** the job fails, and
+   `publish-release` does not run (the draft stays unpublished), when
+   - a check failed;
+   - a check did not run and is not on the allow list `hack/proven-allowed-not-run.json`. The list has one entry per check id, each
+     with a written reason that the report page shows next to the check (today: `bestpractices`, until the OpenSSF Best Practices
+     form is submitted). Remove the entry when the badge exists. An entry for a check that does not exist, or without a reason, is an error;
+   - CodeQL has an open alert of Critical, High or Medium severity. Fix it, or dismiss a false positive in GitHub with a reason, before
+     you push the tag. Open Low alerts are a warning.
+
+   Warnings with a written reason, and the "not covered yet" items, do not stop the release. The report is uploaded to the draft
+   before the job fails, and the job summary lists each blocking check with its reason. Read the job summary before you approve
+   `cli-channels`. To see the file again before the release is public: the artifact `ambit-proven-report`
    of the run (kept 30 days). Re-run only this job with "Re-run failed jobs"; it replaces the files of the earlier attempt.
 7. The site page. After the tag and before the site tag (the site goes live one day after the release tag), open a small pull
    request that adds the released report to the site. It needs no network during the site build:

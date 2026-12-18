@@ -415,7 +415,7 @@ Scorecard checks how the project is built and maintained, not what the software 
 
 ## Ambit Proven report
 
-Every release has one public report, "Ambit Proven report: v<version>", that joins the results of every check of that release: the supply-chain checks, the scans, the attack tests, the measurements on a GitHub-hosted runner, the restart and rollback tests, and the versions of every part against upstream. The newest report is at [ambitproject.dev/proven](https://ambitproject.dev/proven); each release keeps its own page, `/proven/v<version>`. The report is made by the release workflow, nobody edits it by hand, and the release carries it as `ambit-proven-<version>.json` with the raw result files that it was made from. A check that did not run is shown as "not run" with the reason, never with a value.
+Every release has one public report, "Ambit Proven report: v<version>", that joins the results of every check of that release: the supply-chain checks, the scans, the attack tests, the measurements on a GitHub-hosted runner, the restart and rollback tests, and the versions of every part against upstream. The newest report is at [ambitproject.dev/proven](https://ambitproject.dev/proven); each release keeps its own page, `/proven/v<version>`. The report is made by the release workflow, nobody edits it by hand, and the release carries it as `ambit-proven-<version>.json` with the raw result files that it was made from. A check that did not run is shown as "not run" with the reason, never with a value. A release is not published when a check failed, when a check did not run without a written reason on a short allow list in the repository, or when CodeQL has an open alert of Critical, High or Medium severity.
 
 ## Sources
 

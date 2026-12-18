@@ -4,12 +4,26 @@
   "tag": "v0.9.0-preview.1",
   "commit": "9c1689a55fd4ef78398d9b9104443a8867385efe",
   "date": "2026-12-19",
-  "generatedAt": "2026-12-18T18:08:30Z",
-  "result": "passed with warnings",
+  "generatedAt": "2026-12-18T18:29:25Z",
+  "result": "failed",
+  "blocking": [
+    {
+      "id": "codeql",
+      "title": "CodeQL",
+      "kind": "failed",
+      "reason": "0 Critical, 3 High and 1 Medium alerts are open: a security follow-up of Medium or higher stops the release. Fix it, or dismiss a false positive in GitHub with a reason, before the tag."
+    },
+    {
+      "id": "trivy",
+      "title": "Trivy image scan",
+      "kind": "failed",
+      "reason": "46 hits have no statement"
+    }
+  ],
   "summary": {
-    "passed": 12,
+    "passed": 10,
     "warned": 2,
-    "failed": 0,
+    "failed": 2,
     "notRun": 1,
     "info": 1
   },
@@ -95,7 +109,8 @@
       "summary": "This check did not run for this release.",
       "reason": "no Best Practices answer was available",
       "detail": {},
-      "raw": null
+      "raw": null,
+      "allowedReason": "The project has not yet submitted its answers to the OpenSSF Best Practices form, so there is no badge to read. This entry is removed when the badge exists."
     },
     {
       "id": "slsa",
@@ -182,18 +197,18 @@
       "id": "codeql",
       "group": "secure",
       "title": "CodeQL",
-      "status": "warn",
+      "status": "fail",
       "gate": true,
-      "value": "1 open alert(s)",
+      "value": "5 open alerts",
       "summary": "Open code-scanning alerts of the repository when the report was made (Go and TypeScript).",
-      "reason": "1 alert(s) of lower severity are open; each needs a written reason in the release pull request",
+      "reason": "0 Critical, 3 High and 1 Medium alerts are open: a security follow-up of Medium or higher stops the release. Fix it, or dismiss a false positive in GitHub with a reason, before the tag.",
       "detail": {
-        "open": 1,
+        "open": 5,
         "bySeverity": {
           "critical": 0,
-          "high": 0,
+          "high": 3,
           "medium": 1,
-          "low": 0,
+          "low": 1,
           "other": 0
         }
       },
@@ -226,11 +241,11 @@
       "id": "trivy",
       "group": "secure",
       "title": "Trivy image scan",
-      "status": "pass",
+      "status": "fail",
       "gate": true,
-      "value": "0 that affect Ambit",
-      "summary": "Every Critical and High finding of every image the chart installs is fixed, or explained in the reviewed VEX file (security/ambit.openvex.json).",
-      "reason": "",
+      "value": "46 Critical or High hits without a reviewed statement",
+      "summary": "Every Critical and High finding of every image the chart installs is fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
+      "reason": "46 hits have no statement",
       "detail": {
         "images": 25,
         "counts": {
@@ -240,9 +255,12 @@
           "medium": 546,
           "unknown": 18
         },
-        "remainingCriticalHigh": 0,
-        "explainedStatements": 3,
-        "explainedFindings": 7,
+        "hits": 350,
+        "reports": 25,
+        "remainingCriticalHigh": 46,
+        "explainedStatements": 226,
+        "explainedFindings": 304,
+        "explainedDistinct": 82,
         "ownImage": {
           "critical": 0,
           "high": 0
@@ -485,11 +503,11 @@
       "id": "restarts",
       "group": "reliable",
       "title": "Pods stopped under load",
-      "status": "pass",
+      "status": "warn",
       "gate": true,
       "value": "7 stops under load",
       "summary": "Each component is stopped under steady traffic; the suite counts failed calls and lost audit records, and the time until the pod is ready again.",
-      "reason": "",
+      "reason": "150 audit records lost while collector was stopped; 32 audit records lost while container-gateway was stopped",
       "detail": {
         "stops": [
           {
@@ -567,7 +585,28 @@
           },
           "unconfirmed_windows": [],
           "unrelated_session_rows": 0
-        }
+        },
+        "lost": [
+          {
+            "stop": "collector",
+            "records": 150
+          },
+          {
+            "stop": "container-gateway",
+            "records": 32
+          }
+        ],
+        "failedCalls": [
+          {
+            "stop": "guard",
+            "calls": 39
+          },
+          {
+            "stop": "container-gateway",
+            "calls": 25
+          }
+        ],
+        "passRule": "The suite passes when every stop recorded the time until the pod was ready again and ended without an error, and a quiet run (no pod stopped) sent requests, stored every audit record once, and the number of stored records was confirmed. It does not fail for failed calls or lost audit records while a pod is stopped. This check warns for them, because Ambit claims that every call is recorded."
       },
       "raw": {
         "file": "ambit-proven-0.9.0-preview.1-restarts.json",
@@ -603,11 +642,13 @@
       "title": "Versions against upstream",
       "status": "warn",
       "gate": true,
-      "value": "20 of 24 parts on the newest patch of their line",
-      "summary": "Each part that Ambit pins, against the newest upstream release on the same line, and the upstream security fixes that affect the pinned version.",
+      "value": "18 of 19 checked parts on the newest patch of their line",
+      "summary": "Each part of another project that Ambit pins, against the newest upstream release on the same line, and the upstream security fixes that affect the pinned version. A part that is pinned by a digest or a name without a version number cannot be compared and is not counted.",
       "reason": "behind: ClickHouse server",
       "detail": {
-        "generatedAt": "2026-12-18T18:00:50Z"
+        "generatedAt": "2026-12-18T18:00:50Z",
+        "ownPartsLeftOut": 1,
+        "notChecked": 2
       },
       "raw": {
         "file": "ambit-proven-0.9.0-preview.1-versions.json",
@@ -619,186 +660,120 @@
     "previous": "0.8.3",
     "rows": [
       {
-        "case": "llm-direct",
+        "case": "llm-jwt",
         "rate": 10,
         "previous": {
-          "p50_ms": 3.2,
-          "p95_ms": 4.0,
-          "p99_ms": 4.9
+          "p50_ms": 1.2,
+          "p95_ms": 1.4,
+          "p99_ms": 1.4
         },
         "candidate": {
-          "p50_ms": 4.5,
-          "p95_ms": 10.6,
-          "p99_ms": 14.2
+          "p50_ms": 1.4,
+          "p95_ms": 3.1,
+          "p99_ms": 7.5
         }
       },
       {
-        "case": "llm-direct",
+        "case": "llm-jwt",
         "rate": 50,
         "previous": {
-          "p50_ms": 2.8,
+          "p50_ms": 0.9,
+          "p95_ms": 1.2,
+          "p99_ms": 2.0
+        },
+        "candidate": {
+          "p50_ms": 1.4,
+          "p95_ms": 5.2,
+          "p99_ms": 8.5
+        }
+      },
+      {
+        "case": "llm-key",
+        "rate": 10,
+        "previous": {
+          "p50_ms": 1.2,
+          "p95_ms": 1.4,
+          "p99_ms": 1.6
+        },
+        "candidate": {
+          "p50_ms": 1.5,
           "p95_ms": 3.8,
-          "p99_ms": 4.5
-        },
-        "candidate": {
-          "p50_ms": 4.0,
-          "p95_ms": 10.6,
-          "p99_ms": 16.9
+          "p99_ms": 5.3
         }
       },
       {
-        "case": "llm-jwt",
-        "rate": 10,
-        "previous": {
-          "p50_ms": 4.4,
-          "p95_ms": 5.4,
-          "p99_ms": 6.3
-        },
-        "candidate": {
-          "p50_ms": 5.9,
-          "p95_ms": 13.7,
-          "p99_ms": 21.7
-        }
-      },
-      {
-        "case": "llm-jwt",
+        "case": "llm-key",
         "rate": 50,
+        "previous": {
+          "p50_ms": 0.7,
+          "p95_ms": 1.3,
+          "p99_ms": 1.8
+        },
+        "candidate": {
+          "p50_ms": 1.4,
+          "p95_ms": 3.2,
+          "p99_ms": 7.6
+        }
+      },
+      {
+        "case": "mcp-mask",
+        "rate": 10,
         "previous": {
           "p50_ms": 3.7,
-          "p95_ms": 5.0,
-          "p99_ms": 6.5
+          "p95_ms": 4.5,
+          "p99_ms": 5.4
         },
         "candidate": {
-          "p50_ms": 5.4,
-          "p95_ms": 15.8,
-          "p99_ms": 25.4
+          "p50_ms": 4.9,
+          "p95_ms": 12.5,
+          "p99_ms": 18.4
         }
       },
       {
-        "case": "llm-key",
-        "rate": 10,
-        "previous": {
-          "p50_ms": 4.4,
-          "p95_ms": 5.4,
-          "p99_ms": 6.5
-        },
-        "candidate": {
-          "p50_ms": 6.0,
-          "p95_ms": 14.4,
-          "p99_ms": 19.5
-        }
-      },
-      {
-        "case": "llm-key",
+        "case": "mcp-mask",
         "rate": 50,
         "previous": {
-          "p50_ms": 3.5,
-          "p95_ms": 5.1,
-          "p99_ms": 6.3
+          "p50_ms": 3.1,
+          "p95_ms": 4.2,
+          "p99_ms": 5.0
         },
         "candidate": {
-          "p50_ms": 5.4,
-          "p95_ms": 13.8,
-          "p99_ms": 24.5
-        }
-      },
-      {
-        "case": "mcp-compress",
-        "rate": 10,
-        "previous": {
-          "p50_ms": 5.2,
-          "p95_ms": 6.6,
-          "p99_ms": 8.5
-        },
-        "candidate": {
-          "p50_ms": 6.8,
-          "p95_ms": 15.4,
-          "p99_ms": 24.3
-        }
-      },
-      {
-        "case": "mcp-compress",
-        "rate": 50,
-        "previous": {
           "p50_ms": 4.5,
-          "p95_ms": 6.0,
-          "p99_ms": 7.7
-        },
-        "candidate": {
-          "p50_ms": 6.1,
-          "p95_ms": 16.5,
-          "p99_ms": 36.9
+          "p95_ms": 15.7,
+          "p99_ms": 35.6
         }
       },
       {
-        "case": "mcp-direct",
+        "case": "mcp-compress",
         "rate": 10,
         "previous": {
-          "p50_ms": 1.6,
-          "p95_ms": 2.1,
-          "p99_ms": 2.4
+          "p50_ms": 3.6,
+          "p95_ms": 4.5,
+          "p99_ms": 6.1
         },
         "candidate": {
-          "p50_ms": 2.0,
-          "p95_ms": 3.7,
-          "p99_ms": 7.3
+          "p50_ms": 4.8,
+          "p95_ms": 11.7,
+          "p99_ms": 17.0
         }
       },
       {
-        "case": "mcp-direct",
+        "case": "mcp-compress",
         "rate": 50,
         "previous": {
-          "p50_ms": 1.5,
-          "p95_ms": 2.0,
-          "p99_ms": 2.3
+          "p50_ms": 3.0,
+          "p95_ms": 4.0,
+          "p99_ms": 5.4
         },
         "candidate": {
-          "p50_ms": 1.8,
-          "p95_ms": 3.8,
-          "p99_ms": 8.6
-        }
-      },
-      {
-        "case": "mcp-mask",
-        "rate": 10,
-        "previous": {
-          "p50_ms": 5.3,
-          "p95_ms": 6.6,
-          "p99_ms": 7.8
-        },
-        "candidate": {
-          "p50_ms": 6.9,
-          "p95_ms": 16.2,
-          "p99_ms": 25.7
-        }
-      },
-      {
-        "case": "mcp-mask",
-        "rate": 50,
-        "previous": {
-          "p50_ms": 4.6,
-          "p95_ms": 6.2,
-          "p99_ms": 7.3
-        },
-        "candidate": {
-          "p50_ms": 6.3,
-          "p95_ms": 19.5,
-          "p99_ms": 44.2
+          "p50_ms": 4.3,
+          "p95_ms": 12.7,
+          "p99_ms": 28.3
         }
       }
     ]
   },
   "versions": [
-    {
-      "name": "Ambit console",
-      "kind": "image",
-      "pinned": "0.0.1",
-      "line": "0.0",
-      "sameLine": null,
-      "newest": "0.8.3",
-      "advisories": [],
-      "status": "not_checked"
-    },
     {
       "name": "Ory Hydra",
       "kind": "image",
@@ -920,16 +895,6 @@
       "status": "current"
     },
     {
-      "name": "ToolHive operator",
-      "kind": "image",
-      "pinned": "v0.80.0",
-      "line": "0.80",
-      "sameLine": "0.80.0",
-      "newest": "0.81.0",
-      "advisories": [],
-      "status": "current"
-    },
-    {
       "name": "ToolHive proxy runner",
       "kind": "image",
       "pinned": "v0.80.0",
@@ -946,16 +911,6 @@
       "line": "0.80",
       "sameLine": "0.80.0",
       "newest": "0.81.0",
-      "advisories": [],
-      "status": "current"
-    },
-    {
-      "name": "ToolHive registry API",
-      "kind": "image",
-      "pinned": "v1.5.4",
-      "line": "1.5",
-      "sameLine": "1.5.4",
-      "newest": "1.9.0",
       "advisories": [],
       "status": "current"
     },
@@ -1123,8 +1078,8 @@
     {
       "id": "trivy",
       "label": "Trivy, every image",
-      "value": "0 that affect Ambit",
-      "detail": "Every Critical and High finding fixed or explained in a reviewed VEX file.",
+      "value": "Ambit's own image: 0 Critical, 0 High",
+      "detail": "The report page lists the upstream findings.",
       "href": "/proven#trivy"
     },
     {

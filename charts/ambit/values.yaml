@@ -430,6 +430,12 @@ evidence:
       passwordSecret: ""
       # Optional Secret with key "ca.crt" (PEM) for a ClickHouse behind a private CA.
       caSecret: ""
+      # Optional: a separate ClickHouse user for the collector. Empty: the collector uses user and passwordSecret above (as before 0.9.0).
+      # Set both to give the collector a user that can only insert (docs/install.md, "A separate user for the collector"): create the
+      # user first and upgrade to 0.9.0 before you set these. passwordSecret is a Secret in the release namespace with key "password".
+      collector:
+        user: ""
+        passwordSecret: ""
   # Send a copy of the audit records to your own monitoring (a SIEM or any OTLP receiver). Off by default. Metadata only: the exported
   # copy keeps only the fields listed in docs/audit.md ("Send records to your monitoring"); ClickHouse still gets every record.
   export:

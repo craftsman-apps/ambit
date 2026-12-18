@@ -155,6 +155,18 @@ spec:
           annotations:
             summary: "Audit records were lost in the last 10 minutes ({{`{{ $value | printf \"%.0f\" }}`}})"
             description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
+        - alert: AmbitAuditSenderRefused
+          # The receiver asks every sender for its bearer token (Secret ambit-otel-collector-token) and refuses a call without the right one before it reads
+          # the body. The gateways have no counter of their own for a refused export, so this is the only place that shows it. The collector counts the call
+          # only at the metrics level "detailed" (service.telemetry.metrics.level in files/otel-collector.yaml); the pattern takes the name with or without
+          # the unit suffix. for: 5m, so the first seconds of an install (the senders hold their records until the Secret exists) do not page.
+          expr: |
+            sum by (namespace, pod) (rate({__name__=~"rpc_server_call_duration(_seconds)?_count", namespace="{{ $ns }}", rpc_response_status_code="UNAUTHENTICATED"}[5m])) > 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "The audit collector refused records from a sender without the right token"
+            description: "The audit collector refused records from a sender without the right token. Records of that sender are lost. Check that Secret ambit-otel-collector-token exists and that the sender has it: kubectl -n {{ $ns }} get secret ambit-otel-collector-token, kubectl -n {{ $ns }} get agentgatewaypolicy ambit-otel-collector-auth (Accepted and Attached), and the sender's own log. A pod that is not Ambit's cannot send records."
         - alert: AmbitAuditCollectorDown
           # Second branch: a deleted Deployment has no series at all, so the first branch stays silent. absent() fires then, but only while kube-state-metrics
           # shows the Deployments of the cluster (any namespace): without kube-state-metrics every series is missing, and the alert would fire for nothing.

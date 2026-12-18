@@ -436,6 +436,16 @@ func run(ctx context.Context) error {
 				return err
 			}
 		}
+		// The collector's bearer token (the gateways, the guard, the controller, the console and the sign-in service send it) and, with
+		// the bundled ClickHouse, the password of the collector's own ClickHouse user. The collector starts once both exist.
+		if err := console.EnsureCollectorToken(ctx, kube, ns); err != nil {
+			return err
+		}
+		if !external {
+			if _, err := console.EnsureCollectorClickHousePassword(ctx, kube, ns); err != nil {
+				return err
+			}
+		}
 		tlsc, err := console.TLSConfig(os.Getenv("AMBIT_CLICKHOUSE_TLS") == "true", os.Getenv("AMBIT_CLICKHOUSE_CA"))
 		if err != nil {
 			return fmt.Errorf("ClickHouse TLS: %w", err)
@@ -484,6 +494,11 @@ func run(ctx context.Context) error {
 		}
 		audit.LogsRetentionOff = keepAll
 		days = min(days, console.MaxRetentionDays)
+		if external {
+			go console.RunViewSecurity(ctx, audit.DB, os.Getenv("AMBIT_CLICKHOUSE_COLLECTOR_USER") != "", 15*time.Second)
+		} else { // views first, then the collector's user, then the key "ready" that the collector waits for; it does not need otel_logs
+			go console.RunCollectorAccess(ctx, kube, ns, audit.DB, cmp.Or(os.Getenv("AMBIT_CLICKHOUSE_DATABASE"), "otel"), 15*time.Second)
+		}
 		go audit.RunSummaries(ctx, days, callDays, 15*time.Second) // retries until the collector has created otel_logs
 		keySvc.SetOnLeader(func(lead context.Context) {            // the steps copies/fills and only the leader runs them
 			audit.RunStepsBackfill(lead, callDays, 15*time.Second)

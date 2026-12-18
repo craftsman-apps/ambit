@@ -69,8 +69,17 @@ spec:
           image: {{ .Values.evidence.collector.image | quote }}
           args: [--config=/etc/otel/config.yaml]
           env:
+            # Bundled ClickHouse: the password of the user ambit_collector, which the console makes (it can only insert). Neither this nor the
+            # gate below is optional: the pod starts (CreateContainerConfigError until then) only after the console has changed every summary view
+            # to run with its owner's rights and made the user, so the collector never writes as the new user while a view still runs with the
+            # inserting user's rights, and the old pod keeps writing as `ambit` until then. An external ClickHouse keeps the console's user and Secret
+            # unless evidence.clickhouse.external.collector.user is set.
             - name: CLICKHOUSE_PASSWORD
-              valueFrom: { secretKeyRef: { name: {{ include "ambit.clickhouse.passwordSecret" . }}, key: password } }
+              valueFrom: { secretKeyRef: { name: {{ include "ambit.clickhouse.collectorPasswordSecret" . }}, key: password } }
+            {{- if not (include "ambit.clickhouse.external" .) }}
+            - name: AMBIT_COLLECTOR_CLICKHOUSE_READY
+              valueFrom: { secretKeyRef: { name: ambit-otel-collector-clickhouse, key: ready } }
+            {{- end }}
             {{- if include "ambit.export.enabled" . }}
             {{- with .Values.evidence.export.otlp }}
             # Header values come from Secrets that already exist; the config file holds only the variable name. optional: a Secret that is
@@ -92,6 +101,7 @@ spec:
           resources: {{ toJson $res }}
           volumeMounts:
             - { name: config, mountPath: /etc/otel }
+            - { name: collector-token, mountPath: /var/run/ambit/collector-token, readOnly: true }
             {{- if include "ambit.clickhouse.ca" . }}
             - { name: clickhouse-ca, mountPath: /etc/ambit/clickhouse-ca, readOnly: true }
             {{- end }}
@@ -100,6 +110,9 @@ spec:
             {{- end }}
       volumes:
         - { name: config, configMap: { name: {{ $configName }} } }
+        # The bearer token that the receiver asks for. Not optional: the collector starts once the console has made the Secret. The
+        # extension reads the file again when the kubelet replaces it, so a changed token needs no restart.
+        - { name: collector-token, secret: { secretName: ambit-otel-collector-token } }
         {{- with include "ambit.clickhouse.ca" . }}
         - { name: clickhouse-ca, secret: { secretName: {{ . }}, items: [{ key: ca.crt, path: ca.crt }] } }
         {{- end }}
@@ -133,6 +146,19 @@ metadata:
 spec:
   selector: { app.kubernetes.io/name: ambit-otel-collector }
   ports: [{ name: otlp, port: 4317, appProtocol: grpc }]
+---
+# The gateways send their access logs to the collector through this Service (the access-log policies name it as backendRef: a url
+# gets no backend policy). agentgateway adds the bearer token of Secret ambit-otel-collector-token to every export call. Without it the
+# collector refuses the call, and the gateways' records are lost (alert AmbitAuditSenderRefused).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: ambit-otel-collector-auth
+spec:
+  targetRefs: [{ group: "", kind: Service, name: ambit-otel-collector }]
+  backend:
+    auth:
+      secretRef: { name: ambit-otel-collector-token, key: token }
 ---
 # Every gateway request becomes one record: who (jwt.email, jwt.groups), what (MCP method, tool, server,
 # model, tokens), and the outcome (HTTP status, MCP error) — denied calls included.

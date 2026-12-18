@@ -3,9 +3,9 @@
 # records and still exits 0 and prints the failed test's output; a skip, a missing test event and a package that fails
 # before the test are not_run (no record) and exit 1; a package that fails after named pass events, or exits nonzero
 # with a truncated event stream, is an infrastructure failure (the otherwise-passing checks are unconfirmed not_run,
-# no records, exit 1); a build failure and a package failure print their output, and an early non-JSON Go error is
-# printed. The fake emits the same JSON shape as `go test -json` (`Time` first for test events, text in an `output`
-# event's `Output` field, build events with ImportPath and no Time).
+# no records, exit 1); a build failure, a package failure and an interrupted test print their output, and an early
+# non-JSON Go error is printed. The fake emits the same JSON shape as `go test -json` (`Time` first for test events,
+# text in an `output` event's `Output` field, build events with ImportPath and no Time).
 # No Go build, cluster or network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -32,6 +32,10 @@ if mode == "buildfail":
     bev(Action="build-output", ImportPath=pkg, Output="# "+pkg+"\n")
     bev(Action="build-output", ImportPath=pkg, Output="pkg/x.go:1: compile error: boom\n")
     bev(Action="build-fail", ImportPath=pkg)
+    sys.exit(1)
+if mode == "interrupted":
+    ev(Action="run", Package=pkg, Test=tests[0])
+    ev(Action="output", Package=pkg, Test=tests[0], Output="    interrupted_test.go:7: still running when killed\n")
     sys.exit(1)
 for i, t in enumerate(tests):
     ev(Action="run", Package=pkg, Test=t)
@@ -90,6 +94,9 @@ grep -qF 'TestMain: envtest start failed' "$work/pkgfail.err" || { echo "FAIL pk
 check earlyfail 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package failed before the test ran (build error or missing test))' \
   'go: cannot load module: network unreachable' 'attack-go: package infrastructure failure'
 grep -qF 'go: cannot load module: network unreachable' "$work/earlyfail.err" || { echo "FAIL earlyfail: output not on stderr"; cat "$work/earlyfail.err"; exit 1; }
+check interrupted 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package failed before the test ran (build error or missing test))' \
+  'interrupted_test.go:7: still running when killed' 'attack-go: 0 passed, 0 failed, 13 not run' 'attack-go: package infrastructure failure'
+grep -qF 'interrupted_test.go:7: still running when killed' "$work/interrupted.err" || { echo "FAIL interrupted: output not on stderr"; cat "$work/interrupted.err"; exit 1; }
 check truncated 1 0 'NOT RUN internal/console/refusals_test.go:TestConsoleSignInRefusesUnverifiedEmail [AT-GHSA-wqw4-cmw2-g78w] (the package exited nonzero after the test passed)' \
   'attack-go: 0 passed, 0 failed, 13 not run' 'attack-go: package infrastructure failure'
 [[ ! -s "$work/truncated/go.jsonl" ]] || { echo "FAIL truncated: unexpected records"; cat "$work/truncated/go.jsonl"; exit 1; }

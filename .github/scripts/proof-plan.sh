@@ -65,6 +65,7 @@ if [ -e test/attack/cases.json ] || [ -e hack/attack-go.sh ] || [ -e hack/attack
   add_missing() { missing="${missing:+$missing; }$1"; }
   [ -f test/attack/cases.json ] || add_missing "test/attack/cases.json is missing"
   if [ ! -e hack/attack-go.sh ]; then add_missing "hack/attack-go.sh is missing"
+  elif [ ! -f hack/attack-go.sh ]; then add_missing "hack/attack-go.sh is not a regular file"
   elif [ ! -x hack/attack-go.sh ]; then add_missing "hack/attack-go.sh is not executable"; fi
   [ -f hack/attack-report.py ] || add_missing "hack/attack-report.py is missing"
   [ -f test/lib-attack.sh ] || add_missing "test/lib-attack.sh is missing"

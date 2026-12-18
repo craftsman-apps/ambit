@@ -33,11 +33,11 @@ try:
 except ValueError as err:
     sys.stderr.write(f"proof-wait-terminating: kubectl returned invalid JSON: {err}\n")
     sys.exit(1)
-if not isinstance(doc, dict):
+if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
     sys.stderr.write("proof-wait-terminating: kubectl returned no pod list\n")
     sys.exit(1)
 names = []
-for pod in doc.get("items") or []:
+for pod in doc["items"]:
     metadata = (pod or {}).get("metadata") or {}
     if metadata.get("deletionTimestamp") and metadata.get("name"):
         names.append(str(metadata["name"]))

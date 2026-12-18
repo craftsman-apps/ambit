@@ -66,6 +66,14 @@ elapsed=$(( $(date +%s) - start ))
 grep -qF "timed out" "$work/out" || bad "the kubectl timeout message: $(cat "$work/out")"
 [[ "$elapsed" -le 2 ]] && ok "the wait is bounded by the timeout (${elapsed}s)" || bad "the wait took ${elapsed}s for a 1s timeout"
 
+# A pod list without an items list is not an empty list.
+: > "$work/calls"
+rc=0
+PATH="$work/bin:$PATH" FAKE_KUBECTL_ALWAYS='{"kind":"PodList"}' FAKE_KUBECTL_REPLIES="$work/replies" FAKE_KUBECTL_CALLS="$work/calls" \
+  "$script" ambit-system 5 > "$work/out" 2>&1 || rc=$?
+[[ "$rc" != 0 ]] && ok "a pod list without items fails the wait" || bad "a pod list without items returned 0"
+grep -qF "no pod list" "$work/out" || bad "the no pod list message: $(cat "$work/out")"
+
 # kubectl fails: the wait fails with its error, not as a timeout.
 printf '%s\n' "{\"items\":[$active]}" > "$work/replies"
 : > "$work/calls"

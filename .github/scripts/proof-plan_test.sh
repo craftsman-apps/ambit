@@ -140,6 +140,13 @@ run 1 "attack-go not executable" "$c_noexec" GITHUB_REF=refs/heads/main WORKFLOW
 has "hack/attack-go.sh is not executable" || bad "attack-go not executable: reason: $(cat "$tmp/stdout")"
 ok "a non-executable hack/attack-go.sh fails the plan instead of skipping the attack suite"
 git reset -q --hard "$c5"
+rm hack/attack-go.sh && mkdir hack/attack-go.sh && echo x > hack/attack-go.sh/x
+c_dir=$(commit "attack-go is a directory")
+git update-ref refs/remotes/origin/main "$c_dir"
+run 1 "attack-go directory" "$c_dir" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c5" || true
+has "hack/attack-go.sh is not a regular file" || bad "attack-go directory: reason: $(cat "$tmp/stdout")"
+ok "a directory named hack/attack-go.sh fails the plan instead of skipping the attack suite"
+git reset -q --hard "$c5"
 rm hack/attack-report.py
 c_missing=$(commit "attack report missing")
 git update-ref refs/remotes/origin/main "$c_missing"

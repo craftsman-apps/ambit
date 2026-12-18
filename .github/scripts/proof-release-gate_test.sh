@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for proof-release-gate.py (release.yml, job proof): the attack suite must be pass and attack-results.json present
-# when the tagged commit has test/attack/cases.json; the step summary prints the attack status, reason and the
-# ownerApprovedNotRun IDs; not_run checks need the same reason again as the release.yml input; failed checks fail.
+# when the tagged commit has test/attack/cases.json; the release boundary revalidates the summary commit and the report
+# schema, commit and summary counts; the step summary prints the attack status, reason and the ownerApprovedNotRun IDs;
+# an approved not_run passes, an unapproved one and failed checks fail.
 set -euo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -13,9 +14,10 @@ fails=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 summary() { # summary STATUS REASON
-  python3 -I - "$d/summary.json" "$1" "$2" <<'PY'
+  python3 -I - "$d/summary.json" "$1" "$2" "$commit" <<'PY'
 import json, sys
-doc = {"schema": "ambit.release-proof/v1", "pass": True, "suites": {"attack": {"status": sys.argv[2], "reason": sys.argv[3]}}}
+doc = {"schema": "ambit.release-proof/v1", "pass": True, "commit": sys.argv[4], "label": "measured on a GitHub-hosted runner",
+       "suites": {"attack": {"status": sys.argv[2], "reason": sys.argv[3]}}}
 json.dump(doc, open(sys.argv[1], "w"))
 PY
 }
@@ -28,7 +30,20 @@ item = {"list": "owasp-mcp", "id": "MCP01", "status": item_status}
 if approval:
     case["ownerApprovedNotRun"] = approval
     item["ownerApprovedNotRun"] = approval
-doc = {"schema": "ambit.attack-results/v1", "ambit": {"commit": commit}, "cases": [case], "items": [item], "summary": {}}
+counts = {s: 0 for s in ("tested", "out_of_scope", "failed", "not_run")}
+counts[item_status] = 1
+counts["total"] = 1
+doc = {"schema": "ambit.attack-results/v1", "ambit": {"commit": commit}, "cases": [case], "items": [item],
+       "summary": {"owasp-mcp": counts}}
+json.dump(doc, open(path, "w"))
+PY
+}
+mutate() { # mutate FILE PYTHON-STATEMENT
+  python3 -I - "$d/$1" "$2" <<'PY'
+import json, sys
+path, statement = sys.argv[1:3]
+doc = json.load(open(path))
+exec(statement)
 json.dump(doc, open(path, "w"))
 PY
 }
@@ -59,22 +74,38 @@ fi
 
 summary pass "not run with the owner's approval: AT-A, owasp-mcp/MCP01"
 report not_run not_run "owner accepted: runner unavailable"
-if run_gate --attack-cases-present; then bad "not_run checks without the release.yml approval input must fail"; else
-  grep -qF "AT-A" "$work/out" && grep -qF "owasp-mcp/MCP01" "$work/out" && grep -qF "attack_not_run_approved" "$work/err" \
-    && ok "not_run checks fail without the approval input and the summary names them" || bad "not_run without input: $(cat "$work/out") / $(cat "$work/err")"
-fi
-if run_gate --attack-cases-present --approved "owner accepted: runner unavailable"; then
-  grep -qF "**Attack suite:** pass — not run with the owner's approval" "$work/out" && grep -qF "AT-A" "$work/out" \
-    && ok "the same owner reason given again as the release.yml input passes and is printed" || bad "approved output: $(cat "$work/out")"
-else bad "a matching approval reason failed: $(cat "$work/err")"; fi
-if run_gate --attack-cases-present --approved "owner accepted: another reason"; then bad "a different approval reason must fail"; else
-  grep -qF "does not match" "$work/err" && ok "a different release.yml input fails" || bad "mismatch reason: $(cat "$work/err")"
+if run_gate --attack-cases-present; then
+  grep -qF "**Attack suite:** pass — not run with the owner's approval" "$work/out" && grep -qF "AT-A" "$work/out" && grep -qF "owasp-mcp/MCP01" "$work/out" \
+    && ok "an owner-approved not_run passes and the status, reason and case IDs are printed" || bad "approved output: $(cat "$work/out")"
+else bad "an owner-approved not_run failed: $(cat "$work/err")"; fi
+
+summary pass "not run without an owner-approved not_run reason: AT-A"
+report not_run not_run
+if run_gate --attack-cases-present; then bad "not_run without ownerApprovedNotRun must fail"; else
+  grep -qF "AT-A" "$work/out" && grep -qF "without ownerApprovedNotRun" "$work/err" \
+    && ok "not_run entries without ownerApprovedNotRun fail and the summary names them" || bad "no approval reason: $(cat "$work/out") / $(cat "$work/err")"
 fi
 
-report not_run not_run
-summary pass "not run without an owner-approved not_run reason: AT-A"
-if run_gate --attack-cases-present --approved "owner accepted: runner unavailable"; then bad "not_run without ownerApprovedNotRun must fail"; else
-  grep -qF "without ownerApprovedNotRun" "$work/err" && ok "not_run entries without ownerApprovedNotRun fail" || bad "no approval reason: $(cat "$work/err")"
+summary pass ""
+report pass tested
+mutate attack-results.json 'doc["ambit"]["commit"] = "b" * 40'
+if run_gate --attack-cases-present; then bad "an attack report for another commit must fail"; else
+  grep -qF "is for commit" "$work/err" && ok "the release boundary rejects an attack report for another commit" || bad "report commit reason: $(cat "$work/err")"
+fi
+report pass tested
+mutate attack-results.json 'doc["schema"] = "other"'
+if run_gate --attack-cases-present; then bad "an attack report with another schema must fail"; else
+  grep -qF "has schema" "$work/err" && ok "the release boundary rejects an attack report with another schema" || bad "schema reason: $(cat "$work/err")"
+fi
+report pass tested
+mutate attack-results.json 'doc["summary"]["owasp-mcp"]["total"] = 2'
+if run_gate --attack-cases-present; then bad "an attack report with summary counts that do not add up must fail"; else
+  grep -qF "do not add up to total" "$work/err" && ok "the release boundary rejects summary counts that do not add up" || bad "count reason: $(cat "$work/err")"
+fi
+report pass tested
+mutate summary.json 'doc["commit"] = "c" * 40'
+if run_gate --attack-cases-present; then bad "a summary.json for another commit must fail"; else
+  grep -qF "summary.json of the release-proof artifact is not a pass" "$work/err" && ok "the release boundary rejects a summary.json for another commit" || bad "summary commit reason: $(cat "$work/err")"
 fi
 
 summary pass ""

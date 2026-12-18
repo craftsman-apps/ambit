@@ -919,23 +919,30 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 	}
 	_, oerr := s.owner(ctx, email)
 	bad := errors.Is(oerr, errBadOwner) // an unreadable record is replaced, or reactivation would fail forever
+	releaseList := false
 	owner, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
 		if !exists {
 			return false, nil
 		}
 		changed := false
-		if o.Offboarded || bad {
+		offboarded := o.Offboarded || bad
+		if offboarded {
 			o.Offboarded = false
 			changed = true
 		}
-		if release && !o.Released {
-			o.Released = true
-			changed = true
-		}
-		if release && (o.Held != nil || o.Resolving != nil) {
-			// A new SCIM user starts a new person: a hold or decision of the former person must not refuse its first sign-in.
-			o.Held, o.Resolving = nil, nil
-			changed = true
+		if release && (offboarded || o.Released) {
+			// A release applies to an offboarded record, or completes an earlier release whose held-list removal
+			// failed. A record that is neither is a person bound after the release: leave it and any hold unchanged.
+			releaseList = true
+			if !o.Released {
+				o.Released = true
+				changed = true
+			}
+			if o.Held != nil || o.Resolving != nil {
+				// A new SCIM user starts a new person: a hold or decision of the former person must not refuse its first sign-in.
+				o.Held, o.Resolving = nil, nil
+				changed = true
+			}
 		}
 		return changed, nil
 	})
@@ -946,7 +953,7 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 		}
 		s.event(ctx, consoleActor, "reactivate", "", email, detail)
 	}
-	if err == nil && release {
+	if err == nil && releaseList {
 		// Only now clear the held-address entry: a failure before or here leaves the address listed (refused) and the
 		// next retry takes this path again.
 		if lerr := s.setHeldListed(ctx, email, false); lerr != nil {

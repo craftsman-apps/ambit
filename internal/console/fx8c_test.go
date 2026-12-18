@@ -202,6 +202,43 @@ func TestU10_SCIMInactiveNewUserForBoundAddressReleases(t *testing.T) {
 	}
 }
 
+// U10 (L-4 follow-up): releasing an address again after a new person has bound and a hold was set does not release the
+// new person or clear the hold.
+func TestU10_SCIMReleaseRetryAfterNewBindKeepsPerson(t *testing.T) {
+	mux, s, _, _ := scimFixture(t)
+	ctx := context.Background()
+	s.Keys.PersonKey = testPersonKey
+	const email = "user12@example.com"
+	mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-retry-old"))
+	if r := scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, map[string]any{"schemas": []string{scimUserSchema}, "userName": email,
+		"active": false, "emails": []any{map[string]any{"value": email, "primary": true}}}); r.Code != http.StatusCreated {
+		t.Fatalf("create inactive: %d %s", r.Code, r.Body)
+	}
+	if err := s.activate(ctx, email, true); err != nil {
+		t.Fatalf("first release: %v", err)
+	}
+	p2 := mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-retry-new"))
+	if _, err := s.Keys.BindPerson(ctx, email, signIn1(srcAcme, "idp-retry-other"), ViaOAuth); !errors.Is(err, ErrAddressReused) {
+		t.Fatalf("hold on the new person: %v", err)
+	}
+	if err := s.activate(ctx, email, true); err != nil {
+		t.Fatalf("second release: %v", err)
+	}
+	o := ownerOf(t, s.Keys, email)
+	if o.Person != p2 || o.Released || o.Generation != 2 || o.Held == nil || o.Held.Subject != "idp-retry-other" {
+		t.Fatalf("a repeated release changed the new person: %+v", o)
+	}
+	found := false
+	for _, e := range heldList(t, s.Keys) {
+		if e == email {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the repeated release cleared the hold list: %v", heldList(t, s.Keys))
+	}
+}
+
 // U10 (M-3): a SCIM PUT that renames a new inactive user does not carry ReleaseOnActivate to the new address; the new
 // address is not released and its hold stays, and the old address stays offboarded.
 func TestU10_SCIMReleaseFlagDoesNotFollowEmailChange(t *testing.T) {

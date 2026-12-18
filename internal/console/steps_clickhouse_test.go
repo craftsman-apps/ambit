@@ -1449,7 +1449,7 @@ func TestStepsTombstonesNeedStateTable(t *testing.T) {
 	if _, err := a.DB.ExecContext(ctx, "DROP TABLE "+stepsState+" SYNC"); err != nil {
 		t.Fatal(err)
 	}
-	err := ClickHouseCaptureStore{DB: a.DB}.AddSubjectTombstones(ctx, "0123456789abcdef", []string{"0123456789abcdef0123456789abcdef"}, nil, nil)
+	err := ClickHouseCaptureStore{DB: a.DB}.AddSubjectTombstones(ctx, "0123456789abcdef", nil, []string{"0123456789abcdef0123456789abcdef"}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), stepsState) || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("AddSubjectTombstones without the state table: %v", err)
 	}
@@ -1520,6 +1520,93 @@ func TestStepsErasePersonPeriod(t *testing.T) {
 	} {
 		if got := count(tool); got != want {
 			t.Errorf("after the current erasure, %s rows = %d, want %d", tool, got, want)
+		}
+	}
+}
+
+// U13 (FX8c): the Sessions copy and the subject fill respect the period stored with an erased mark and with the subject
+// tombstones: an address with two persons keeps the other person's rows in the same copied day.
+func TestStepsBackfillPersonScopedErasure(t *testing.T) {
+	a := clickhouseTestDB(t, "steps_test")
+	ctx := context.Background()
+	oldGrace, oldLead := stepsGrace, stepsLead
+	stepsGrace, stepsLead = 0, 0
+	t.Cleanup(func() { stepsGrace, stepsLead = oldGrace, oldLead })
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "DROP VIEW "+stepsView); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsNow(ctx, a.DB)); err != nil {
+		t.Fatal(err)
+	}
+	keys, _ := newKeys()
+	if err := keys.Provision(ctx, "cw-a"); err != nil {
+		t.Fatal(err)
+	}
+	a.CaptureKeys = keys
+	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
+		t.Fatal(err)
+	}
+	salt, err := keys.Salt(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut, _, err := stepsCutover(ctx, a.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := cut.Truncate(24*time.Hour).AddDate(0, 0, -1)
+	at := day.Add(12 * time.Hour)
+	t1 := at.Add(time.Hour)     // change from the former person to the current person
+	t2 := at.Add(2 * time.Hour) // end of the erased current person's period
+	const addr, subCur = "two@example.com", "sub-cur"
+	mcpStep(t, a, t1.Add(-time.Minute), addr, "crm", "former-email", rec{})
+	mcpStep(t, a, t1.Add(time.Minute), addr, "crm", "current-email", rec{})
+	mcpStep(t, a, t1.Add(-2*time.Minute), "", "crm", "former-subject", rec{"ambit.agent": "agent-f", "jwt.sub": subCur})
+	mcpStep(t, a, t1.Add(2*time.Minute), "", "crm", "current-subject", rec{"ambit.agent": "agent-c", "jwt.sub": subCur})
+	addrHash, err := keys.SubjectHash(ctx, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.MarkErasedPeriod(ctx, addrHash, time.Time{}, t1); err != nil {
+		t.Fatal(err)
+	}
+	if err := (ClickHouseCaptureStore{DB: a.DB}).AddSubjectTombstones(ctx, captureSaltFingerprint(salt), &EraseScope{From: t1, To: t2}, nil, []string{subjectTombstoneHash(salt, subCur)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BackfillSteps(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(ts time.Time, tool string) {
+		t.Helper()
+		q := "INSERT INTO " + stepsTable + " (ts, actor, actor_kind, email, subject, issuer, kind, outcome, tool) VALUES (?, 'agent-x', 'agent', '', ?, '', 'mcp', 'ok', ?)"
+		if _, err := a.DB.ExecContext(ctx, q, ts, subCur, tool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The same subject outside the erased period stays in the creation copy; the fill deletes only the period's row.
+	insert(t1.Add(-3*time.Minute), "former-subject-late")
+	insert(t1.Add(3*time.Minute), "current-subject-late")
+	if err := a.BackfillStepSubjects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	count := func(tool string) uint64 {
+		t.Helper()
+		var c uint64
+		if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE tool = ?", tool).Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for tool, want := range map[string]uint64{
+		"former-email": 0, "current-email": 1,
+		"former-subject": 1, "current-subject": 0,
+		"former-subject-late": 1, "current-subject-late": 0,
+	} {
+		if got := count(tool); got != want {
+			t.Errorf("after the scoped copy and fill, %s rows = %d, want %d", tool, got, want)
 		}
 	}
 }
@@ -2216,7 +2303,7 @@ func TestStepsTombstonesSaltChanged(t *testing.T) {
 	if err := a.BackfillSteps(ctx, 365); err == nil || !strings.Contains(err.Error(), "salt changed") {
 		t.Fatalf("BackfillSteps with a changed salt: %v", err)
 	}
-	if err := (ClickHouseCaptureStore{DB: a.DB}).AddSubjectTombstones(ctx, captureSaltFingerprint(newSalt), []string{"0123456789abcdef0123456789abcdef"}, nil, nil); err == nil || !strings.Contains(err.Error(), "salt changed") {
+	if err := (ClickHouseCaptureStore{DB: a.DB}).AddSubjectTombstones(ctx, captureSaltFingerprint(newSalt), nil, []string{"0123456789abcdef0123456789abcdef"}, nil, nil); err == nil || !strings.Contains(err.Error(), "salt changed") {
 		t.Fatalf("AddSubjectTombstones with a changed salt: %v", err)
 	}
 	if d := testutil.ToFloat64(mStepsSaltChanged) - before; d != 3 {

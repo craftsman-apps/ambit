@@ -109,6 +109,7 @@ export function ErasePersonDialog({ onClose }: { onClose: () => void }) {
                 <fieldset className="grid gap-2 rounded-md border border-line p-3" data-testid="erase-people">
                   <legend className="font-semibold">Which person of this address?</legend>
                   <p className="text-small text-muted">This email address belonged to more than one person. Choose the person to erase.</p>
+                  <p className="text-small text-muted" data-testid="erase-address-limit">Captured content is kept per email address: erasing either person erases the captured content of the whole address and marks the address as never captured again.</p>
                   {people.map((p) => {
                     const label = p.current ? `the current person (since ${dateOf(p.since)})` : `the former person (until ${dateOf(p.until)})`;
                     return (

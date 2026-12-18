@@ -139,6 +139,7 @@ test("erasure: the current/former choice and its text, keyboard, the request bod
   await page.getByTestId("erase-email").fill("alice@example.com");
   await expect(page.getByTestId("erase-people")).toBeVisible();
   await expect(d).toContainText("Which person of this address?");
+  await expect(page.getByTestId("erase-address-limit")).toContainText("erasing either person erases the captured content of the whole address");
   await expect(page.locator("label", { hasText: "the current person" })).toContainText("the current person (since 2026-06-01)");
   await expect(page.locator("label", { hasText: "the former person" })).toContainText("the former person (until 2026-06-01)");
   await page.getByTestId("erase-reason").fill("Case 4411");

@@ -796,7 +796,7 @@ func (s *KeyService) OffboardKeys(ctx context.Context, email, trigger string) (i
 	if !ok {
 		return 0, ErrBadInput
 	}
-	_, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
+	owner, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
 		if exists && o.Offboarded {
 			return false, nil
 		}
@@ -807,7 +807,11 @@ func (s *KeyService) OffboardKeys(ctx context.Context, email, trigger string) (i
 		return 0, err
 	}
 	if wrote {
-		s.event(ctx, trigger, "offboard", "", email, "")
+		detail := ""
+		if owner.Person != "" {
+			detail = "person=" + owner.Person
+		}
+		s.event(ctx, trigger, "offboard", "", email, detail)
 	}
 	keys, err := s.list(ctx, email)
 	if err != nil {
@@ -895,7 +899,7 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 	// owner record, or a readable one that is not offboarded, leaves nothing to undo. It writes nothing, so it
 	// needs no term: right after a console restart the new pod waits about 15 s for the Lease.
 	if c, ok := identity.CanonicalEmail(email); ok {
-		if o, err := s.owner(ctx, c); apierrors.IsNotFound(err) || (err == nil && !o.Offboarded && (!release || o.Released)) {
+		if o, err := s.owner(ctx, c); apierrors.IsNotFound(err) || (err == nil && !o.Offboarded && (!release || (o.Released && o.Held == nil && o.Resolving == nil))) {
 			return nil
 		}
 	}
@@ -915,7 +919,7 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 	}
 	_, oerr := s.owner(ctx, email)
 	bad := errors.Is(oerr, errBadOwner) // an unreadable record is replaced, or reactivation would fail forever
-	_, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
+	owner, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
 		if !exists {
 			return false, nil
 		}
@@ -928,10 +932,24 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 			o.Released = true
 			changed = true
 		}
+		if release && (o.Held != nil || o.Resolving != nil) {
+			// A new SCIM user starts a new person: a hold or decision of the former person must not refuse its first sign-in.
+			o.Held, o.Resolving = nil, nil
+			changed = true
+		}
 		return changed, nil
 	})
 	if wrote {
-		s.event(ctx, consoleActor, "reactivate", "", email, "")
+		if release {
+			if lerr := s.setHeldListed(ctx, email, false); lerr != nil {
+				slog.Error("reactivate: the address stays in the list of held addresses; the hourly repair removes it", "email", email, "err", lerr)
+			}
+		}
+		detail := ""
+		if owner.Person != "" {
+			detail = "person=" + owner.Person
+		}
+		s.event(ctx, consoleActor, "reactivate", "", email, detail)
 	}
 	return err
 }

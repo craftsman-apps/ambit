@@ -36,15 +36,44 @@ func TestU10_SCIMOffboardingPersonAndRelease(t *testing.T) {
 	if keys, _ := s.Keys.ListAll(ctx); len(keys) != 0 {
 		t.Fatalf("keys survived offboarding: %+v", keys)
 	}
-	// A new SCIM user for the offboarded address: unblocked and released.
+	// The offboard History event names the person.
+	eventDetail := func(action string) string {
+		ev, _ := keyChanges(s.Keys)
+		for _, e := range ev {
+			if e.Action == action {
+				return e.Detail
+			}
+		}
+		return ""
+	}
+	if got := eventDetail("offboard"); got != "person="+oldPerson {
+		t.Fatalf("offboard event detail %q, want person=%s", got, oldPerson)
+	}
+	// A hold opened before the rehire must not refuse the new person's first sign-in.
+	if _, _, err := s.Keys.changeOwner(ctx, email, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Held = &PersonHeld{Source: srcAcme, Subject: "idp-other-u10", SubjectHash: s.Keys.subjectHash(srcAcme, "idp-other-u10"), At: time.Now().UTC(), Via: ViaOAuth}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Keys.setHeldListed(ctx, email, true); err != nil {
+		t.Fatal(err)
+	}
+	// A new SCIM user for the offboarded address: unblocked, released and no longer held.
 	r := scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, map[string]any{"schemas": []string{scimUserSchema}, "userName": email,
 		"active": true, "emails": []any{map[string]any{"value": email, "primary": true}}})
 	if r.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", r.Code, r.Body)
 	}
 	o := ownerOf(t, s.Keys, email)
-	if !o.Released || o.Offboarded || o.Person != oldPerson {
+	if !o.Released || o.Offboarded || o.Person != oldPerson || o.Held != nil || o.Resolving != nil {
 		t.Fatalf("owner after create: %+v", o)
+	}
+	if b, err := s.Keys.blockedEmails(ctx); err != nil || b[email] {
+		t.Fatalf("the released address is still blocked: %v %v", b[email], err)
+	}
+	if got := eventDetail("reactivate"); got != "person="+oldPerson {
+		t.Fatalf("reactivate event detail %q, want person=%s", got, oldPerson)
 	}
 	if blocked(t, s.Keys.Client) != "[]" {
 		t.Fatalf("the address is still blocked: %s", blocked(t, s.Keys.Client))
@@ -79,6 +108,16 @@ func TestU10_SCIMPatchActiveKeepsThePerson(t *testing.T) {
 	}
 	if got := mustBind(t, s.Keys, "user03@example.com", signIn1(srcAcme, "idp-account-u10-2")); got != p {
 		t.Fatalf("PATCH active=true changed the person: %q, want %q", got, p)
+	}
+	ev, _ := keyChanges(s.Keys)
+	found := false
+	for _, e := range ev {
+		if e.Action == "reactivate" && e.Detail == "person="+p {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("reactivate event does not name the person %s: %+v", p, ev)
 	}
 }
 
@@ -234,6 +273,15 @@ func TestU13_EraseFormerPersonOnlyItsPeriod(t *testing.T) {
 	if !erasedMark(f.keys, hash) {
 		t.Fatal("the address was not marked as never captured again")
 	}
+	// The Sessions copy keeps the other person's rows: the mark carries this person's period (and the copied statement has no
+	// no-email subject branch).
+	marks, _ := f.keys.ErasedMarkScopes(context.Background())
+	if ps := marks[hash]; len(ps) != 1 || !ps[0].From.IsZero() || !ps[0].To.Equal(f.t1) {
+		t.Fatalf("erased mark periods: %+v, want zero..%v", ps, f.t1)
+	}
+	if strings.Contains(joined, "email = '' AND subject IN") {
+		t.Errorf("the multi-person usage summary statement has the no-email subject branch:\n%s", joined)
+	}
 }
 
 // U13: erasing the current person clears subject in every identity and keeps subjectHash; the same account can sign in
@@ -288,6 +336,45 @@ func TestU13_EraseCurrentPersonClearsSubjectKeepsHash(t *testing.T) {
 	if len(f.st.tombstoneAny) == 0 && len(f.st.tombstoneSubjects) == 0 {
 		t.Fatal("the raw subject S was not tombstoned")
 	}
+	marks, _ := f.keys.ErasedMarkScopes(context.Background())
+	if ps := marks[hash]; len(ps) != 1 || !ps[0].From.Equal(f.t1) || !ps[0].To.Equal(f.t2) {
+		t.Fatalf("erased mark periods: %+v, want %v..%v", ps, f.t1, f.t2)
+	}
+	if f.st.tombstoneScope == nil || !f.st.tombstoneScope.From.Equal(f.t1) || !f.st.tombstoneScope.To.Equal(f.t2) {
+		t.Fatalf("tombstone scope: %+v, want %v..%v", f.st.tombstoneScope, f.t1, f.t2)
+	}
+	if strings.Contains(joined, "email = '' AND subject IN") {
+		t.Errorf("the multi-person usage summary statement has the no-email subject branch:\n%s", joined)
+	}
+}
+
+// U13: a failed proof write leaves the raw subjects in the record so asking again prints the same statements with S.
+func TestU13_FailedProofKeepsSubjectsForRetry(t *testing.T) {
+	f := newPeopleEraseFixture(t, true)
+	f.st.failInsert = ProofErased
+	if _, err := f.e.Erase(context.Background(), "admin@corp.example", f.email, f.new, "Case 2"); err == nil {
+		t.Fatal("the erasure succeeded without its erased record")
+	}
+	o := ownerOf(t, f.ks, f.email)
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "idp-new" {
+		t.Fatalf("the failed proof lost the raw subject: %+v", o.Identities)
+	}
+	hash, _ := f.keys.SubjectHash(context.Background(), f.email)
+	persons, _ := f.keys.ErasingNotePersons(context.Background())
+	if persons[hash] != f.new {
+		t.Fatalf("unfinished note person %q, want %q", persons[hash], f.new)
+	}
+	res, err := f.e.Erase(context.Background(), "admin@corp.example", f.email, f.new, "Case 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(res.Statements, "\n"), "LogAttributes['jwt.sub'] IN ('idp-new')") {
+		t.Fatalf("retry statements lost S:\n%s", strings.Join(res.Statements, "\n"))
+	}
+	o = ownerOf(t, f.ks, f.email)
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "" || o.Identities[0].SubjectHash == "" {
+		t.Fatalf("identities after the retry: %+v", o.Identities)
+	}
 }
 
 // U13: one person on the address is as today (no choice), plus subject IN S and the person ID in the statements.
@@ -318,6 +405,14 @@ func TestU13_EraseOnePersonAsToday(t *testing.T) {
 	}
 	if last := f.st.proofs[len(f.st.proofs)-1]; last.Action != ProofErased || last.Detail != EraseKeptHashDetail {
 		t.Fatalf("proof: %+v", last)
+	}
+	hash, _ := f.keys.SubjectHash(context.Background(), f.email)
+	marks, _ := f.keys.ErasedMarkScopes(context.Background())
+	if ps := marks[hash]; len(ps) != 1 || !ps[0].From.IsZero() || !ps[0].To.Equal(f.t2) {
+		t.Fatalf("single-person mark periods: %+v, want zero..%v", ps, f.t2)
+	}
+	if f.st.tombstoneScope == nil || !f.st.tombstoneScope.From.IsZero() || !f.st.tombstoneScope.To.Equal(f.t2) {
+		t.Fatalf("single-person tombstone scope: %+v, want zero..%v", f.st.tombstoneScope, f.t2)
 	}
 }
 

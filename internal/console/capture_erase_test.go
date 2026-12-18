@@ -22,6 +22,7 @@ type eraseStore struct {
 	stepsSubjects                                   map[string][]ErasedSubject
 	tombstonePairs, tombstoneSubjects, tombstoneAny []string
 	tombstoneSaltFingerprint                        string
+	tombstoneScope                                  *EraseScope
 	failTombstones                                  error
 	order                                           []string // what happened, in order
 	never                                           bool     // capture was never turned on: no audit table
@@ -99,12 +100,13 @@ func (e *eraseStore) EraseSteps(_ context.Context, email string, identity Erased
 	delete(e.steps, email)
 	return n, nil
 }
-func (e *eraseStore) AddSubjectTombstones(_ context.Context, saltFingerprint string, pairHashes, subjectHashes, anyHashes []string) error {
+func (e *eraseStore) AddSubjectTombstones(_ context.Context, saltFingerprint string, scope *EraseScope, pairHashes, subjectHashes, anyHashes []string) error {
 	e.order = append(e.order, "tombstones")
 	if e.failTombstones != nil {
 		return e.failTombstones
 	}
 	e.tombstoneSaltFingerprint = saltFingerprint
+	e.tombstoneScope = scope
 	e.tombstonePairs = append(e.tombstonePairs, pairHashes...)
 	e.tombstoneSubjects = append(e.tombstoneSubjects, subjectHashes...)
 	e.tombstoneAny = append(e.tombstoneAny, anyHashes...)

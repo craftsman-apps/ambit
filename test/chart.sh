@@ -1220,6 +1220,45 @@ for n in ('ambit-ratelimit','ambit-auth','ambit-console'):
   d=one('Deployment',n)
   envs=[e for c in d['spec']['template']['spec']['containers'] for e in c.get('env',[])]
   assert not [e for e in envs if e['name'] in ('VALKEY_PASSWORD','AMBIT_VALKEY_BUNDLED') or (e.get('valueFrom',{}).get('secretKeyRef',{}).get('name')=='ambit-valkey')], n" <<<"$oavk" || { echo "FAIL chart: with an external Valkey the ratelimit, ambit-auth and console Deployments keep their 0.8.2 settings and name no bundled Secret"; exit 1; }
+oavk_nopw=$(oat --set limits.valkey.external.address=vk.example:6379 --set limits.valkey.external.tls=false --set limits.valkey.external.passwordSecret=)
+uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
+assert not [x for x in docs if x['metadata']['name']=='ambit-valkey']
+for n in ('ambit-ratelimit','ambit-auth','ambit-console'):
+  d=one('Deployment',n)
+  envs=[e for c in d['spec']['template']['spec']['containers'] for e in c.get('env',[])]
+  assert not [e for e in envs if e['name'] in ('REDIS_AUTH','VALKEY_PASSWORD','AMBIT_AUTH_VALKEY_PASSWORD','AMBIT_VALKEY_PASSWORD','AMBIT_VALKEY_BUNDLED')], (n, envs)
+  assert not [e for e in envs if e.get('valueFrom',{}).get('secretKeyRef',{}).get('name')=='ambit-valkey'], n
+  assert 'valkey-ca' not in yaml.safe_dump(d), n
+con={e['name']:e for c in one('Deployment','ambit-console')['spec']['template']['spec']['containers'] for e in c.get('env',[])}
+assert con['AMBIT_VALKEY_ADDR']['value']=='vk.example:6379', con.get('AMBIT_VALKEY_ADDR')
+au={e['name']:e for c in one('Deployment','ambit-auth')['spec']['template']['spec']['containers'] for e in c.get('env',[])}
+assert au['AMBIT_AUTH_VALKEY_ADDRESS']['value']=='vk.example:6379', au.get('AMBIT_AUTH_VALKEY_ADDRESS')
+rl={e['name']:e for c in one('Deployment','ambit-ratelimit')['spec']['template']['spec']['containers'] for e in c.get('env',[])}
+assert rl['REDIS_URL']['value']=='vk.example:6379', rl.get('REDIS_URL')" <<<"$oavk_nopw" || { echo "FAIL chart: an external Valkey without a passwordSecret keeps the 0.8.2 ratelimit, ambit-auth and console Deployments (no password env, no ambit-valkey)"; exit 1; }
+oavk_tls=$(oat --set limits.valkey.external.address=vk.example:6379 --set limits.valkey.external.tls=true --set limits.valkey.external.passwordSecret=x-valkey-password --set limits.valkey.external.caSecret=x-valkey-ca)
+uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
+def pod(n): return one('Deployment',n)['spec']['template']['spec']
+assert not [x for x in docs if x['metadata']['name']=='ambit-valkey']
+rl={e['name']:e for c in pod('ambit-ratelimit')['containers'] for e in c.get('env',[])}
+assert rl['REDIS_TLS']=={'name':'REDIS_TLS','value':'true'} and rl['REDIS_TLS_CACERT']=={'name':'REDIS_TLS_CACERT','value':'/etc/ambit/valkey-ca/ca.crt'}, rl
+assert 'VALKEY_PASSWORD' not in rl and rl['REDIS_AUTH']['valueFrom']['secretKeyRef']=={'name':'x-valkey-password','key':'password'}, rl
+assert any(v.get('name')=='valkey-ca' and v.get('secret',{}).get('secretName')=='x-valkey-ca' for v in pod('ambit-ratelimit')['volumes']), pod('ambit-ratelimit')['volumes']
+au={e['name']:e for c in pod('ambit-auth')['containers'] for e in c.get('env',[])}
+assert au['AMBIT_AUTH_VALKEY_TLS']=={'name':'AMBIT_AUTH_VALKEY_TLS','value':'true'} and au['AMBIT_AUTH_VALKEY_CA']=={'name':'AMBIT_AUTH_VALKEY_CA','value':'/etc/ambit/valkey-ca/ca.crt'}, au
+assert au['AMBIT_AUTH_VALKEY_PASSWORD']['valueFrom']['secretKeyRef']=={'name':'x-valkey-password','key':'password'}, au
+assert any(v.get('name')=='valkey-ca' and v.get('secret',{}).get('secretName')=='x-valkey-ca' for v in pod('ambit-auth')['volumes']), pod('ambit-auth')['volumes']
+con={e['name']:e for c in pod('ambit-console')['containers'] for e in c.get('env',[])}
+assert con['AMBIT_VALKEY_TLS']=={'name':'AMBIT_VALKEY_TLS','value':'true'} and con['AMBIT_VALKEY_CA']=={'name':'AMBIT_VALKEY_CA','value':'/etc/ambit/valkey-ca/ca.crt'}, con
+assert con['AMBIT_VALKEY_PASSWORD']['valueFrom']['secretKeyRef']=={'name':'x-valkey-password','key':'password'} and 'AMBIT_VALKEY_BUNDLED' not in con, con
+assert any(v.get('name')=='valkey-ca' and v.get('secret',{}).get('secretName')=='x-valkey-ca' for v in pod('ambit-console')['volumes']), pod('ambit-console')['volumes']
+for n in ('ambit-ratelimit','ambit-auth','ambit-console'):
+  d=one('Deployment',n)
+  envs=[e for c in d['spec']['template']['spec']['containers'] for e in c.get('env',[])]
+  assert not [e for e in envs if e.get('valueFrom',{}).get('secretKeyRef',{}).get('name')=='ambit-valkey'], n" <<<"$oavk_tls" || { echo "FAIL chart: an external Valkey with TLS and CA keeps the 0.8.2 ratelimit, ambit-auth and console Deployments (TLS, CA and external passwordSecret, no bundled Secret)"; exit 1; }
 MSG='limits.valkey.maxMemory must be a size' refuse "a Valkey memory size without a unit" --set limits.valkey.maxMemory=96
 MSG='limits.valkey.maxMemory must be a size' refuse "a Valkey memory size in Kubernetes units" --set limits.valkey.maxMemory=96Mi
 MSG='below the container' refuse "a Valkey memory size at the container limit" --set limits.valkey.maxMemory=128mb

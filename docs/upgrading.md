@@ -241,6 +241,7 @@ If you copy the images to your own registry, copy these digests. With Helm, use 
 
 No Helm value changes. The bundled Valkey (`limits.enabled` with no `limits.valkey.external.address`) now requires a password. The console makes it once at its first start in the Secret `ambit-valkey` (keys `password` and `users.acl`): the Valkey pod reads only `users.acl`, and the ratelimit service, `ambit-auth` and the console read `password`. An existing install moves to it with the same `helm upgrade`, with no manual step.
 
+- **If you pin `console.image.tag`,** change it to the 0.9.0 image in the same upgrade; an older console does not make `ambit-valkey` and the Valkey pod does not start.
 - **The bundled Valkey restarts once.** It keeps nothing on disk, so the budget counts of the current minute and the current day start again from zero, and sign-ins in progress must start again from the platform. The other pods restart as at any chart upgrade; during the rollout the new clients use an authentication form that also works against the old Valkey. Other changes in this release that move the Valkey pod (the image update) land in the same `helm upgrade`, so the pod still restarts once.
 - **`valkey-cli` in the Valkey pod needs the password.** The pod itself does not hold the plain password; pass it on standard input:
 

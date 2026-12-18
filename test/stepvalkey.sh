@@ -50,9 +50,17 @@ valkey_uid() { kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-valkey -
 valkey_unauth() { kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; exec valkey-cli "$@"' sh "$@"; }
 # no_noauth LOGS-FROM DEPLOYMENTS...: the current pods of these Deployments log no Valkey authentication error.
 no_noauth() {
-  local d logs
+  local d logs errs i
   for d in "$@"; do
-    logs=$(kubectl -n "$NS" logs "deploy/$d" --all-containers --tail=-1 2>/dev/null || true)
+    logs=""
+    for i in $(seq 1 30); do
+      if logs=$(kubectl -n "$NS" logs "deploy/$d" --all-containers --tail=-1 2>/dev/null) && [[ -n "$logs" ]]; then
+        break
+      fi
+      logs=""
+      sleep 2
+    done
+    [[ -n "$logs" ]] || fail "1 the logs of $d could not be read or are empty after 60 seconds"
     errs=$(grep -Ei 'NOAUTH|WRONGPASS' <<<"$logs" || true)
     if [[ -n "$errs" ]]; then
       fail "1 $d logged a Valkey authentication error after the rollout: ${errs%%$'\n'*}"
@@ -120,6 +128,51 @@ ratelimit_json_count() {
   fi
   (( sum > 0 )) || fail "$1 ratelimit's ambit-public counters in Valkey are all zero or unreadable (keys: $keys)"
 }
+# ambit_auth_ticket CHECK VK: ambit-auth registers a client, writes a login ticket in Valkey for an authorization
+# request, then reads and uses the ticket up when following the login step (redirect to the identity provider).
+ambit_auth_ticket() {
+  local check=$1 vk=$2 port c cid challenge loc loc2 ticket idpport pid i body cb
+  public_pods
+  [[ ${#PODS[@]} -gt 0 ]] || fail "$check no running ambit-public pod"
+  stop_forwards
+  port=$(forward "${PODS[0]}")
+  c=$(command curl -sS -o "$W/reg" -w '%{http_code}' --max-time 20 --cacert "$W/ca.pem" --connect-to "$AUTH:443:127.0.0.1:$port" \
+    -X POST -H 'Content-Type: application/json' --data '{"client_name":"valkey-check","application_type":"web","redirect_uris":["https://chatgpt.com/connector_platform_oauth_redirect"]}' "https://$AUTH/register" || true)
+  [[ "$c" == 201 ]] || fail "$check ambit-auth /register answered $c: $(head -c 200 "$W/reg")"
+  cid=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("client_id",""))' "$W/reg" || true)
+  [[ -n "$cid" ]] || fail "$check ambit-auth /register returned no client_id"
+  challenge=$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')
+  c=$(command curl -sS -o "$W/authbody" -D "$W/authhdr" -w '%{http_code}' --max-time 20 --cacert "$W/ca.pem" --connect-to "$AUTH:443:127.0.0.1:$port" \
+    -c "$W/authcookies" -b "$W/authcookies" -G "https://$AUTH/oauth2/auth" \
+    --data-urlencode "client_id=$cid" --data-urlencode "redirect_uri=https://chatgpt.com/connector_platform_oauth_redirect" \
+    --data-urlencode "response_type=code" --data-urlencode "code_challenge=$challenge" --data-urlencode "code_challenge_method=S256" \
+    --data-urlencode "state=valkey-check" --data-urlencode "resource=https://$PUB/mcp" || true)
+  [[ "$c" == 302 ]] || fail "$check ambit-auth /oauth2/auth answered $c: $(head -c 200 "$W/authbody")"
+  loc=$(awk 'tolower($1)=="location:"{print $2}' "$W/authhdr" | tr -d '\r')
+  [[ "$loc" == "https://$AUTH/login?"* ]] || fail "$check /oauth2/auth did not redirect to the login step: $loc"
+  ticket=$("$vk" --scan --pattern 'ambit:oauth:ticket:login:*' 2>/dev/null | awk 'NR==1{print $1}' | tr -d '\r' || true)
+  [[ -n "$ticket" ]] || fail "$check ambit-auth wrote no login ticket in Valkey"
+  c=$(command curl -sS -o "$W/authbody" -D "$W/authhdr" -w '%{http_code}' --max-time 20 --cacert "$W/ca.pem" --connect-to "$AUTH:443:127.0.0.1:$port" \
+    -c "$W/authcookies" -b "$W/authcookies" "$loc" || true)
+  [[ "$c" == 302 ]] || fail "$check the login step answered $c, not a redirect to the identity provider: $(head -c 200 "$W/authbody")"
+  loc2=$(awk 'tolower($1)=="location:"{print $2}' "$W/authhdr" | tr -d '\r')
+  [[ "$loc2" == "https://$IDPH/authorize?"* ]] || fail "$check the login step did not redirect to the identity provider: $loc2"
+  idpport=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+  kubectl -n "$NS" port-forward svc/ambit-oauth-idp "$idpport:443" >/dev/null 2>&1 & pid=$!
+  echo "$pid" >> "$W/pids"
+  for i in $(seq 1 40); do (exec 3<>"/dev/tcp/127.0.0.1/$idpport") 2>/dev/null && break; sleep 0.3; done
+  body=$(python3 -c 'import sys,urllib.parse as u; q=u.parse_qs(u.urlparse(sys.argv[1]).query); q={k:v[0] for k,v in q.items() if k in ("state","nonce","code_challenge","redirect_uri")}; q.update(user="alice",action="login"); print(u.urlencode(q))' "$loc2")
+  c=$(command curl -sS -o "$W/idpbody" -D "$W/idphdr" -w '%{http_code}' --max-time 20 --cacert "$W/allca.pem" --connect-to "$IDPH:443:127.0.0.1:$idpport" \
+    -X POST -H 'Content-Type: application/x-www-form-urlencoded' --data "$body" "https://$IDPH/authorize" || true)
+  [[ "$c" == 302 ]] || fail "$check the identity provider answered $c: $(head -c 200 "$W/idpbody")"
+  cb=$(awk 'tolower($1)=="location:"{print $2}' "$W/idphdr" | tr -d '\r')
+  [[ "$cb" == "https://$AUTH/callback?"* ]] || fail "$check the identity provider did not redirect to the callback: $cb"
+  c=$(command curl -sS -o "$W/authbody" -D "$W/authhdr" -w '%{http_code}' --max-time 20 --cacert "$W/ca.pem" --connect-to "$AUTH:443:127.0.0.1:$port" \
+    -c "$W/authcookies" -b "$W/authcookies" "$cb" || true)
+  [[ "$c" == 302 ]] || fail "$check the callback answered $c, not a redirect after using the login ticket: $(head -c 200 "$W/authbody")"
+  [[ "$("$vk" EXISTS "$ticket" 2>/dev/null | tr -d '\r')" == 0 ]] || fail "$check the login ticket $ticket is still in Valkey after the callback"
+  kill "$pid" 2>/dev/null || true
+}
 # console_budget_count CHECK DAY: the signed-in bootstrap admin reads a budget count of 2 written in Valkey.
 console_budget_count() {
   local c day=$2 vk=valkey_cli
@@ -149,6 +202,7 @@ IDPH="ambit-oauth-idp.$NS.svc"
 openssl req -newkey rsa:2048 -nodes -keyout "$W/idp.key" -out "$W/idp.csr" -subj "/CN=$IDPH" >/dev/null 2>&1
 printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' "$IDPH" > "$W/idp.ext"
 openssl x509 -req -in "$W/idp.csr" -CA "$W/dbca.pem" -CAkey "$W/dbca.key" -CAcreateserial -out "$W/idp.crt" -days 1 -extfile "$W/idp.ext" >/dev/null 2>&1
+cat "$W/ca.pem" "$W/dbca.pem" > "$W/allca.pem"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 SU=$(rnd); HP=$(rnd); SYS=$(rnd 24)
 sec() { kubectl -n "$NS" create secret "$@" --dry-run=client -o yaml | kubectl apply -f - >/dev/null; }
@@ -239,10 +293,11 @@ spec: { group: eng, userRequestsPerDay: 1000 }
 YAML
 public_request_count "1 after the upgrade"
 console_budget_count "1 after the upgrade" "$day"
+ambit_auth_ticket "1 after the upgrade" valkey_cli
 [[ $(kubectl -n "$NS" get deploy ambit-auth -o jsonpath='{.status.readyReplicas}') == 1 ]] || fail "1 ambit-auth is not ready with the Valkey password"
 sleep 3
 no_noauth ambit-ratelimit ambit-auth ambit-console
-pass "1 one helm upgrade: the Valkey pod restarted once to $valkey_new; ambit-valkey has password and users.acl; a client without the password gets NOAUTH; ratelimit counts a public request, the console reads a budget count, ambit-auth is ready; no current pod logs NOAUTH"
+pass "1 one helm upgrade: the Valkey pod restarted once to $valkey_new; ambit-valkey has password and users.acl; a client without the password gets NOAUTH; ratelimit counts a public request, the console reads a budget count, ambit-auth writes and uses up a login ticket in Valkey and is ready; no current pod logs NOAUTH"
 
 # --- 2 · rollback to the previous release with the documented commands: the Valkey has no password again and works
 kubectl -n "$NS" scale deployment ambit-controller --replicas=0 >/dev/null
@@ -257,10 +312,11 @@ out=$(kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; v
 [[ "$out" == PONG ]] || fail "2 after the rollback the bundled Valkey should answer PING without a password: $out"
 ratelimit_json_count "2 after the rollback" noauth
 console_budget_count "2 after the rollback" "$day" noauth
+ambit_auth_ticket "2 after the rollback" valkey_unauth
 [[ $(kubectl -n "$NS" get deploy ambit-auth -o jsonpath='{.status.readyReplicas}') == 1 ]] || fail "2 ambit-auth is not ready after the rollback"
 [[ $(kubectl -n "$NS" get deploy ambit-controller -o jsonpath='{.status.readyReplicas}') == 1 ]] || fail "2 ambit-controller is not ready after the rollback"
 kubectl -n "$NS" delete secret ambit-valkey >/dev/null || fail "2 could not delete Secret ambit-valkey after the rollback"
-pass "2 rollback to $PREV: the Valkey pod restarted again to $valkey_rolled without a password; a client without a password answers PONG; ratelimit counts a /json request, the console reads the budget count, ambit-auth is ready; Secret ambit-valkey deleted"
+pass "2 rollback to $PREV: the Valkey pod restarted again to $valkey_rolled without a password; a client without a password answers PONG; ratelimit counts a /json request, the console reads the budget count, ambit-auth writes and uses up a login ticket in Valkey and is ready; Secret ambit-valkey deleted"
 
 # --- 3 · upgrade again after deleting Secret ambit-valkey: the console makes a new password
 helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml "${VALS[@]}" ${PORT[@]+"${PORT[@]}"} --wait --timeout 15m >/dev/null ||

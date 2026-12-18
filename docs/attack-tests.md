@@ -1,7 +1,7 @@
 ---
 title: "Attack tests and the OWASP mapping"
 sidebar_label: Attack tests
-description: The attack tests that run on every release of Ambit, how they map to the OWASP Top 10 lists for agentic applications, MCP and LLM applications and to MITRE ATLAS, and the counting rule behind "N of 10 tested".
+description: "The attack tests Ambit runs on every release, their OWASP Agentic, MCP and LLM and MITRE ATLAS mapping, and the N of 10 tested counting rule."
 ---
 
 # Attack tests and the OWASP mapping

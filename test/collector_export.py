@@ -27,12 +27,26 @@ subprocess.run(["docker", "rm", "-f"] + [f"ambit-export-{n}" for n in ("1", "2",
 def fail(m): print("FAIL collector-export:", m); cleanup(); sys.exit(1)
 def check(c, m):
     if not c: fail(m)
+ports = set()
 def port():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+    while True:
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
+        if p not in ports: ports.add(p); return p
 def cleanup():
     for c in containers: subprocess.run(["docker", "rm", "-f", c], capture_output=True)
     for s in servers: s.stop()
 def sh(*a, **k): return subprocess.run(a, check=True, capture_output=True, text=True, **k).stdout
+def start_container(name, args):
+    """docker run -d: one retry when the container does not start, with the stderr of docker run in the error. A callable args
+    is called again for the retry, so a container with published ports gets new ports."""
+    errs = []
+    for attempt in (1, 2):
+        r = subprocess.run(args() if callable(args) else args, capture_output=True, text=True)
+        if r.returncode == 0: containers.append(name); return
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)  # a failed start may leave the container behind
+        errs.append(f"attempt {attempt}: exited {r.returncode}: {r.stderr.strip()}")
+        if attempt == 2: fail(f"{name}: docker run " + "; ".join(errs))
+        time.sleep(1)
 
 # ---- certificates: a CA, a server certificate for this host name, and a certificate from another CA (the bad one)
 def make_ca(cn):
@@ -135,11 +149,15 @@ def start_sender(name, rport, extra=(), ca=True, memory=None, export=True, heade
             r = subprocess.run([str(EXPORT_CA), "export-ca"] + iargs, capture_output=True, text=True)
             check(r.returncode == 0, f"{name}: the init container's command exited {r.returncode}: {r.stderr}")
             os.chmod(cad / "ca.crt", 0o644); ca_log = r.stdout
-    p_in, p_m, p_m2 = port(), port(), port()
-    args = ["docker", "run", "-d", "--name", name, "--memory", memory, "--memory-swap", memory, "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}",
-            "-p", f"127.0.0.1:{p_in}:4318", "-p", f"127.0.0.1:{p_m}:8888", "-p", f"127.0.0.1:{p_m2}:8889", "-v", f"{d}:/w"] + ca_mount
-    if header: args += ["-e", f"AMBIT_EXPORT_HEADER_0={TOKEN}"]  # without it: a header Secret that does not exist (the chart marks it optional, so the variable is not set)
-    sh(*args, dep["spec"]["template"]["spec"]["containers"][0]["image"], *cfg_args); containers.append(name)
+    p_in, p_m, p_m2 = 0, 0, 0
+    def container_args():
+        nonlocal p_in, p_m, p_m2
+        p_in, p_m, p_m2 = port(), port(), port()
+        args = ["docker", "run", "-d", "--name", name, "--memory", memory, "--memory-swap", memory, "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}",
+                "-p", f"127.0.0.1:{p_in}:4318", "-p", f"127.0.0.1:{p_m}:8888", "-p", f"127.0.0.1:{p_m2}:8889", "-v", f"{d}:/w"] + ca_mount
+        if header: args += ["-e", f"AMBIT_EXPORT_HEADER_0={TOKEN}"]  # without it: a header Secret that does not exist (the chart marks it optional, so the variable is not set)
+        return [*args, dep["spec"]["template"]["spec"]["containers"][0]["image"], *cfg_args]
+    start_container(name, container_args)
     if not ready: return types_ns(name=name, inp=p_in, metrics=p_m, metrics2=p_m2, ch=d / "ch.jsonl", cm=cm, ca_log=ca_log)
     empty = urllib.request.Request(f"http://127.0.0.1:{p_in}/v1/logs", data=b'{"resourceLogs":[]}', headers={"Content-Type": "application/json"})
     for _ in range(80):
@@ -579,14 +597,14 @@ RC = {"receivers": {"otlp": {"protocols": {"grpc": {"endpoint": "0.0.0.0:4317"}}
       "service": {"telemetry": {"metrics": {"level": "none"}}, "pipelines": {"logs": {"receivers": ["otlp"], "exporters": ["file"]}}}}
 (W / "recv").mkdir(); os.chmod(W / "recv", 0o777); (W / "recv/config.yaml").write_text(yaml.safe_dump(RC)); (W / "recv/recv.jsonl").write_text(""); os.chmod(W / "recv/recv.jsonl", 0o666)
 gp = port(); img = render()[1]["spec"]["template"]["spec"]["containers"][0]["image"]
-sh("docker", "run", "-d", "--name", "ambit-export-recv", "--user", f"{os.getuid()}:{os.getgid()}", "-p", f"{gp}:4317", "-v", f"{W/'recv'}:/w", img, "--config=/w/config.yaml"); containers.append("ambit-export-recv")
+start_container("ambit-export-recv", ["docker", "run", "-d", "--name", "ambit-export-recv", "--user", f"{os.getuid()}:{os.getgid()}", "-p", f"{gp}:4317", "-v", f"{W/'recv'}:/w", img, "--config=/w/config.yaml"])
 cm, dep, _ = render("evidence.export.otlp.enabled=true", f"evidence.export.otlp.endpoint={HOST}:{gp}", "evidence.export.otlp.tls.insecure=true")
 c = yaml.safe_load(cm["data"]["config.yaml"]); check("otlp/export" in c["exporters"] and "logs/export" in c["service"]["pipelines"], "grpc export in the render")
 s5 = None
 c["exporters"]["file/ch"] = {"path": "/w/ch.jsonl", "flush_interval": "200ms"}; del c["exporters"]["clickhouse"]
 c["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": "0.0.0.0:4318"}}; c["service"]["pipelines"]["logs"]["exporters"] = ["file/ch" if e == "clickhouse" else e for e in c["service"]["pipelines"]["logs"]["exporters"]]
 d = W / "grpc"; d.mkdir(); os.chmod(d, 0o777); (d / "config.yaml").write_text(yaml.safe_dump(c)); (d / "ch.jsonl").write_text(""); os.chmod(d / "ch.jsonl", 0o666)
-pin = port(); sh("docker", "run", "-d", "--name", "ambit-export-grpc", "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}", "-p", f"127.0.0.1:{pin}:4318", "-v", f"{d}:/w", img, "--config=/w/config.yaml"); containers.append("ambit-export-grpc")
+pin = port(); start_container("ambit-export-grpc", ["docker", "run", "-d", "--name", "ambit-export-grpc", "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}", "-p", f"127.0.0.1:{pin}:4318", "-v", f"{d}:/w", img, "--config=/w/config.yaml"])
 s5 = types_ns(name="ambit-export-grpc", inp=pin, metrics=0, ch=d / "ch.jsonl")
 wait(lambda: post(s5, {"resourceLogs": []})[0], 30)
 post(s5, batch([("B", {**CALL, **FAKE})]))

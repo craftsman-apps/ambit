@@ -104,15 +104,20 @@ def suite_from_file(name, directory, rel):
     return {"status": "fail", "reason": str(doc.get("reason") or "pass is not true")}
 
 
-def attack_status(directory):
+def attack_status(directory, commit):
     """The attack results (hack/attack-report.py, schema ambit.attack-results/v1): no case or item may be failed; a
-    not_run case or item needs the owner's written approval in the results file (ownerApprovedNotRun). The per-list
-    counts must add up; not_run counts stay in the summary, so the homepage line is not shown."""
+    not_run case or item needs the owner's written approval in the results file (ownerApprovedNotRun). The report must
+    name the commit the summary is for; the per-list counts must add up; not_run counts stay in the summary, so the
+    homepage line is not shown."""
     doc, problem = read_json(os.path.join(directory, "attack-results.json"))
     if doc is None:
         return {"status": "fail", "reason": problem}
     if doc.get("schema") != "ambit.attack-results/v1":
         return {"status": "fail", "reason": f"attack-results.json has schema {doc.get('schema')!r}, not 'ambit.attack-results/v1'"}
+    ambit = doc.get("ambit")
+    report_commit = ambit.get("commit") if isinstance(ambit, dict) else None
+    if report_commit != commit:
+        return {"status": "fail", "reason": f"attack-results.json is for commit {report_commit!r}, not {commit!r}"}
     cases = doc.get("cases")
     if not isinstance(cases, list) or not cases:
         return {"status": "fail", "reason": "attack-results.json has no cases"}
@@ -192,7 +197,7 @@ def main(argv=None):
         if name in SUITE_FILES:
             suites[name] = suite_from_file(name, args.dir, SUITE_FILES[name])
         elif name == "attack":
-            suites[name] = attack_status(args.dir)
+            suites[name] = attack_status(args.dir, args.commit)
         else:
             suites[name] = {"status": "pass", "reason": ""}
 

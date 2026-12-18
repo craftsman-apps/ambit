@@ -95,6 +95,7 @@ python3 -I - "$tmp/attack" <<'PY'
 import copy, json, os, sys
 base = {
     "schema": "ambit.attack-results/v1",
+    "ambit": {"commit": "aaaaaaaa"},
     "cases": [{"id": "AT-A", "result": "pass"}],
     "items": [{"id": "ASI01", "status": "tested"}, {"id": "ASI06", "status": "out_of_scope"}],
     "summary": {"owasp-agentic": {"tested": 1, "out_of_scope": 1, "failed": 0, "not_run": 0, "total": 2}},
@@ -103,6 +104,8 @@ def save(name, change):
     d = copy.deepcopy(base); change(d); json.dump(d, open(os.path.join(sys.argv[1], name + ".json"), "w"))
 save("ok", lambda d: None)
 save("schema", lambda d: d.__setitem__("schema", "other"))
+save("wrong-commit", lambda d: d["ambit"].update(commit="bbbbbbbb"))
+save("no-ambit", lambda d: d.pop("ambit"))
 save("no-cases", lambda d: d.__setitem__("cases", []))
 save("case-fail", lambda d: d["cases"].append({"id": "AT-B", "result": "fail"}))
 save("case-not-run", lambda d: d["cases"].append({"id": "AT-B", "result": "not_run"}))
@@ -150,13 +153,27 @@ assert 'if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CAL
 assert "attack=(--outcome attack=success)" not in step, step
 PY
 echo "ok   collect passes the real attack-tests result to proof-summary, so summary.json fails when the call fails"
-for bad in schema no-cases case-fail case-not-run summary-failed summary-not-run summary-key summary-sum items-empty item-failed item-not-run item-malformed; do
+for bad in schema no-cases case-fail case-not-run summary-failed summary-not-run summary-key summary-sum items-empty item-failed item-not-run item-malformed wrong-commit no-ambit; do
   cp "$tmp/attack/$bad.json" "$d/attack-results.json"
   if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: attack results $bad must fail the summary"; exit 1; fi
   grep -q "attack failed:" "$tmp/err" || { echo "FAIL: $bad: reason not shown"; cat "$tmp/err"; exit 1; }
 done
-echo "ok   attack results that are malformed, failed, not run or have inconsistent counts fail the summary"
-if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then :; fi
+cp "$tmp/attack/wrong-commit.json" "$d/attack-results.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: attack results for another commit must fail"; exit 1; fi
+grep -qF "attack failed: attack-results.json is for commit 'bbbbbbbb', not 'aaaaaaaa'" "$tmp/err" || { echo "FAIL: wrong commit reason"; cat "$tmp/err"; exit 1; }
+echo "ok   attack results that are malformed, failed, not run, for another commit or have inconsistent counts fail the summary"
+# The attack-tests call can end cancelled or skipped while the plan says the attack suite exists; both fail by name.
+cp "$tmp/attack/ok.json" "$d/attack-results.json"
+for outcome in cancelled skipped; do
+  if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack="$outcome" >/dev/null 2>"$tmp/err"; then echo "FAIL: an attack-tests call $outcome must fail"; exit 1; fi
+  grep -qF "proof-summary: attack failed: the step ended with: $outcome" "$tmp/err" || { echo "FAIL: $outcome reason"; cat "$tmp/err"; exit 1; }
+done
+# A missing attack-results.json with the attack suite on is a failure, not a skipped or passing suite.
+rm "$d/attack-results.json"
+if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: missing attack-results.json must fail"; exit 1; fi
+grep -qF "proof-summary: attack failed: no result file" "$tmp/err" || { echo "FAIL: missing attack report reason"; cat "$tmp/err"; exit 1; }
+cp "$tmp/attack/ok.json" "$d/attack-results.json"
+echo "ok   a cancelled or skipped attack-tests call and a missing attack-results.json fail the attack suite by name"
 cp "$tmp/attack/item-not-approved.json" "$d/attack-results.json"
 if python3 -I .github/scripts/proof-summary.py "${common[@]}" --outcome attack=success >/dev/null 2>"$tmp/err"; then echo "FAIL: a not_run item without its own approval must fail"; exit 1; fi
 grep -q "not run without an owner-approved not_run reason" "$tmp/err" || { echo "FAIL: unapproved item reason"; cat "$tmp/err"; exit 1; }

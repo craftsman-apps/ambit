@@ -114,6 +114,8 @@ jobs:
           .github/scripts/proof-find_test.sh
           .github/scripts/proof-artifact_test.sh
           .github/scripts/proof-attack-join_test.sh
+          .github/scripts/proof-release-gate_test.sh
+          .github/scripts/proof-wait-terminating_test.sh
       - name: The failure report of the e2e logs, and the E2E-FAIL line of the step scripts, pass their tests
         run: .github/scripts/e2e-failures_test.sh
       - name: A merge group runs the same jobs as a pull request, and the merge gate counts skipped jobs correctly
@@ -151,6 +153,7 @@ jobs:
           hack/attack-go_test.sh
           python3 -I hack/attack-report_test.py
           python3 -I hack/attack-count_test.py
+          python3 test/oauthtest/refusal_test.py
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests
         run: |
           python3 test/ap9_report_test.py

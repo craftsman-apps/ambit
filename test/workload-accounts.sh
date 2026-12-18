@@ -76,6 +76,9 @@ refused() { local what=$1 msg=$2 out alt ok='' m; shift 2
   [[ -n $ok ]] || fail "$what: refused, but not with \"$msg\": $out"; }
 allowed() { local what=$1 out; shift; out=$("$@" 2>&1) || fail "$what: it was refused: $out"; }
 wait_for() { local n=$1; shift; for _ in $(seq 1 "$n"); do if eval "$@" >/dev/null 2>&1; then return 0; fi; sleep 1; done; return 1; }
+pod_ips() { # pod_ips LABEL_SELECTOR: the IP of each matching pod followed by "|"; fails when none matches, or a pod has no IP
+  local ips; ips=$(kubectl -n "$NS" get pod -l "$1" -o jsonpath='{range .items[*]}{.status.podIP}{"|"}{end}') || return 1
+  [[ $ips =~ ^([^|]+\|)+$ ]] && printf '%s\n' "$ips"; }
 # sts_left NAMES: the StatefulSets NAMES and the service accounts NAMES-sa (NAMES: an extended regular expression) that exist; fails when kubectl fails.
 sts_left() { local x y; x=$(kubectl -n "$NS" get sts -o name) && y=$(kubectl -n "$NS" get sa -o name) || return 2
   { grep -E "^statefulset.apps/($1)$" <<<"$x" || true; grep -E "^serviceaccount/($1)-sa$" <<<"$y" || true; }; }
@@ -877,13 +880,19 @@ YAML
   [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the http server does not admit its port"
   [[ -z $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-stdio -o jsonpath='{.spec.ingress}') ]] || fail "$t: the policy of the stdio server admits a connection"
   # the http server and the sse server (issue 835: the sse transport has its own endpoint, /sse) get the same checks
-  local ip pip own other c
+  local ip pip own other c try
   other="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-stdio,toolhive=true"
   for s in http sse; do
     at_case_where mcp_network AT-GHSA-26p7-8458-rq2q
     [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-$s -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the $s server does not admit its port"
-    ip=$(kubectl -n "$NS" get pod -l app=wa-net-$s,toolhive=true -o jsonpath='{.items[0].status.podIP}')
-    pip=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-$s -o jsonpath='{.items[0].status.podIP}')
+    # Wait (bounded) until every pod of the server and of its proxy has an address, and keep the addresses of that same read.
+    for try in $(seq 1 90); do
+      ip=$(pod_ips "app=wa-net-$s,toolhive=true") && pip=$(pod_ips "app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-$s") && break
+      ip= pip=
+      (( try < 90 )) || { kubectl -n "$NS" get pods -o wide >&2 || true; fail "$t: the pods of wa-net-$s have no address"; }
+      sleep 2
+    done
+    ip=${ip%%|*} pip=${pip%%|*}
     [[ -n $ip && -n $pip ]] || fail "$t: the pods of wa-net-$s have no address ($ip, $pip)"
     own="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-$s,toolhive=true"
     c=$(probe_result wa-probe-own "$own" "http://$ip:8080/"); [[ $c =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "$t: the proxy of wa-net-$s does not reach its own server pod (result $c)"

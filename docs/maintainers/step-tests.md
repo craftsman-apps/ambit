@@ -52,6 +52,8 @@ lockf /tmp/ambit-kind.lock sh -c 'KIND_CLUSTER=<your cluster name> make image in
 
 `test/stepaudit.sh` is another step that reinstalls Ambit (an older release first) and runs the same way.
 
+`test/stepcollectorcreds.sh` (0.9.0 package FX14) installs the published 0.8.2 chart with evidence on, upgrades to this chart with traffic running, rolls back once, upgrades again, and then checks that a sender without the collector's token is refused and counted (with the expression of the alert `AmbitAuditSenderRefused` run on a Prometheus container on your computer), that the collector's ClickHouse user can only insert, and that the summary views work. It runs the same way; it needs Docker for the Prometheus container and reads the token and the collector user's password of your own test cluster from its Secrets.
+
 ## Policy scripts that need a cluster without Ambit
 
 `test/sa-token-secrets.sh` (the admission policy `ambit-sa-token-secrets`) and `test/notify-secret.sh` (`ambit-notify-secret-writer`)

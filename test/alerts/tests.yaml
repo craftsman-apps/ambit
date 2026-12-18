@@ -212,7 +212,8 @@ tests:
         alertname: AmbitAuditExportFailing
         exp_alerts: []
   # FX14-b (2.10): the collector counts a call that it refused for its token (status UNAUTHENTICATED, at metrics level detailed). A sender
-  # that is refused for 5 minutes fires the warning; accepted calls (OK) and a refusal that stops within 4 minutes do not.
+  # that is refused for 5 minutes fires the warning; accepted calls (OK), a refusal that stops within 4 minutes, another namespace, and
+  # a pod that is not a collector pod do not.
   - interval: 1m
     input_series:
       - series: 'rpc_server_call_duration_count{namespace="ambit-system",pod="ambit-otel-collector-1",rpc_system_name="grpc",rpc_response_status_code="UNAUTHENTICATED"}'
@@ -223,10 +224,19 @@ tests:
         values: '0 3 6 9 12 12x20'
       - series: 'rpc_server_call_duration_count{namespace="other",pod="ambit-otel-collector-9",rpc_system_name="grpc",rpc_response_status_code="UNAUTHENTICATED"}'
         values: '0+3x20'
+      - series: 'rpc_server_call_duration_count{namespace="ambit-system",pod="ambit-dex-1",rpc_system_name="grpc",rpc_response_status_code="UNAUTHENTICATED"}'
+        values: '0+3x20'
     alert_rule_test:
       - eval_time: 3m
         alertname: AmbitAuditSenderRefused
         exp_alerts: []
+      - eval_time: 8m
+        alertname: AmbitAuditSenderRefused
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-1 }
+            exp_annotations:
+              summary: "The audit collector refused records from a sender without the right token"
+              description: "The audit collector refused records from a sender without the right token. Records of that sender are lost. Check that Secret ambit-otel-collector-token exists and that the sender has it: kubectl -n ambit-system get secret ambit-otel-collector-token, kubectl -n ambit-system get agentgatewaypolicy ambit-otel-collector-auth (Accepted and Attached), and the sender's own log. A pod that is not Ambit's cannot send records."
       - eval_time: 12m
         alertname: AmbitAuditSenderRefused
         exp_alerts:

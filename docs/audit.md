@@ -320,7 +320,7 @@ The collector writes to ClickHouse with its own user, `ambit_collector`, which t
 
 The collector counts the refusals in its own metrics, `rpc_server_call_duration_count` with `rpc_response_status_code="UNAUTHENTICATED"`. The chart sets the collector's metrics level to `detailed` for this (about 34 more series for each collector pod); at the default level a refused call is not counted at all. The alert [`AmbitAuditSenderRefused`](alerts.md) fires when this goes on for 5 minutes.
 
-A sender that starts before the console has made the token (the first seconds of an install) keeps its records and sends them when the token file has a value, so these records are not lost. The guard, the controller and the other senders start without waiting for the console.
+A sender that starts before the console has made the token (the first seconds of an install) keeps its records and sends them when the token file has a value; the wait for the token loses nothing. As before, a sender gives up a batch after its retries when the collector itself is not yet running (the collector of a first install starts after the console has made the ClickHouse user). The guard, the controller and the other senders start without waiting for the console.
 
 **To change the token,** delete the Secret and restart the console; it makes a new one. The gateways get the new value at once, and the collector and the other senders read the new file at the next sync of the kubelet (up to about a minute). Records that are sent while the two sides have different tokens are refused and lost, so change it when traffic is low. Ambit does not change the token by itself.
 

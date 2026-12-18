@@ -90,6 +90,9 @@ func EnsureCollectorAccess(ctx context.Context, kube kubernetes.Interface, ns st
 		if err != nil {
 			return err
 		}
+		if string(sec.Data["password"]) != password {
+			return fmt.Errorf("%s has another password than the one that was set in ClickHouse; the next try sets it", CollectorClickHouseSecret)
+		}
 		if len(sec.Data["ready"]) > 0 {
 			return nil
 		}

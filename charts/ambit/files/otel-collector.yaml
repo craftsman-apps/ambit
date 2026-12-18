@@ -12,13 +12,13 @@ exporters:
     {{- with .Values.evidence.clickhouse.external }}
     {{- if .host }}
     database: {{ .database | default "otel" }}
-    username: {{ include "ambit.clickhouse.collectorUser" $ }}
+    username: {{ include "ambit.clickhouse.collectorUser" $ | quote }}
     {{- if and .tls .caSecret }}
     tls: { ca_file: /etc/ambit/clickhouse-ca/ca.crt }
     {{- end }}
     {{- else }}
     database: otel
-    username: {{ include "ambit.clickhouse.collectorUser" $ }}
+    username: {{ include "ambit.clickhouse.collectorUser" $ | quote }}
     {{- end }}
     {{- end }}
     password: ${env:CLICKHOUSE_PASSWORD}

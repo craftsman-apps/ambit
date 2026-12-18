@@ -159,9 +159,10 @@ spec:
           # The receiver asks every sender for its bearer token (Secret ambit-otel-collector-token) and refuses a call without the right one before it reads
           # the body. The gateways have no counter of their own for a refused export, so this is the only place that shows it. The collector counts the call
           # only at the metrics level "detailed" (service.telemetry.metrics.level in files/otel-collector.yaml); the pattern takes the name with or without
-          # the unit suffix. for: 5m, so the first seconds of an install (the senders hold their records until the Secret exists) do not page.
+          # the unit suffix. Only the collector's pods count (other pods may serve gRPC with that metric name). The rate window is 2m and for is 5m, so a
+          # refusal that stops within about 3 minutes (old pods that are replaced at an upgrade) does not page; one that goes on does.
           expr: |
-            sum by (namespace, pod) (rate({__name__=~"rpc_server_call_duration(_seconds)?_count", namespace="{{ $ns }}", rpc_response_status_code="UNAUTHENTICATED"}[5m])) > 0
+            sum by (namespace, pod) (rate({__name__=~"rpc_server_call_duration(_seconds)?_count", namespace="{{ $ns }}", pod=~"ambit-otel-collector-.+", rpc_response_status_code="UNAUTHENTICATED"}[2m])) > 0
           for: 5m
           labels: { severity: warning }
           annotations:

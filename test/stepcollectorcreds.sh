@@ -94,7 +94,8 @@ kept=$(ch "SELECT count() FROM otel.otel_logs WHERE ServiceName = 'ambit' AND Ti
 (( kept >= before )) || fail "0b $kept records from before the upgrade, there were $before: records were lost"
 dup=$(duplicates); [[ "$dup" == 0 ]] || fail "0b $dup records are in otel_logs twice"
 after=$(gateway_rows "$T2")
-pass "0b $kept of the $before records from before the upgrade are kept; none is twice; $after records since the upgrade finished ($ok of $served requests in the traffic loop got an answer; a record of an old gateway pod that is refused during the change is counted, see 1)"
+during=$(ch "SELECT count() FROM otel.otel_logs WHERE ServiceName = 'ambit' AND Timestamp >= '$T1' AND Timestamp < '$T2'")  # reported, not asserted: a record of an old sender that meets the new collector is refused
+pass "0b $kept of the $before records from before the upgrade are kept; none is twice; $during records while the upgrade ran, $after records since it finished ($ok of $served requests in the traffic loop got an answer; a record of an old gateway pod that is refused during the change is counted, see 1)"
 # who writes now
 ch "SYSTEM FLUSH LOGS" >/dev/null
 sleep 8; ch "SYSTEM FLUSH LOGS" >/dev/null
@@ -173,15 +174,15 @@ refused=$(scrape | awk '/^rpc_server_call_duration(_seconds)?_count\{/ && /rpc_r
 pass "1 the collector counts the refused calls: rpc_server_call_duration_count{rpc_response_status_code=\"UNAUTHENTICATED\"} = $refused"
 # the alert's own expression, on a Prometheus (the image of test/alerts.sh) that scrapes the collector's metrics port through a port-forward
 helm template ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml --set alerts.enabled=true,evidence.enabled=true > "$W/alerts-render.yaml"
-uv run --no-project --with pyyaml python - "$W" "$NS" <<'PY'
+uv run --no-project --with pyyaml python - "$W" "$NS" "$(col_pod)" <<'PY'
 import sys, yaml
-w, ns = sys.argv[1:3]
+w, ns, pod = sys.argv[1:4]
 rules = [d for d in yaml.safe_load_all(open(f"{w}/alerts-render.yaml")) if d and d.get("kind") == "PrometheusRule"]
 r = [x for g in rules[0]["spec"]["groups"] for x in g["rules"] if x["alert"] == "AmbitAuditSenderRefused"]
 assert len(r) == 1, r
 open(f"{w}/alert-expr.txt", "w").write(r[0]["expr"].strip())
 open(f"{w}/prom.yml", "w").write(yaml.safe_dump({"global": {"scrape_interval": "5s", "evaluation_interval": "5s"}, "scrape_configs": [{"job_name": "collector",
-  "static_configs": [{"targets": ["host.docker.internal:18888"], "labels": {"namespace": ns, "pod": "ambit-otel-collector"}}]}]}))
+  "static_configs": [{"targets": ["host.docker.internal:18888"], "labels": {"namespace": ns, "pod": pod}}]}]}))
 PY
 kubectl -n "$NS" port-forward "pod/$(col_pod)" 18888:8888 >/dev/null 2>&1 & PF=$!
 sleep 3
@@ -190,7 +191,7 @@ docker rm -f "$PROM" >/dev/null 2>&1 || true
 docker run -d --name "$PROM" --add-host host.docker.internal:host-gateway -v "$W/prom.yml:/etc/prometheus/prometheus.yml:ro" -p 127.0.0.1:19090:9090 prom/prometheus:v3.7.3 >/dev/null || fail "1 cannot start the test Prometheus"
 wait_for 60 'curl -s http://127.0.0.1:19090/-/ready >/dev/null' || fail "1 the test Prometheus does not start"
 # the refusal must be inside the 5-minute window of rate(): keep calling without a token while the scrapes collect samples
-for i in $(seq 1 12); do grpc_try "cred-loop-$i" app.kubernetes.io/name=ambit-console >/dev/null & sleep 5; done; wait
+loops=(); for i in $(seq 1 12); do grpc_try "cred-loop-$i" app.kubernetes.io/name=ambit-console >/dev/null & loops+=($!); sleep 5; done; wait "${loops[@]}"  # not a bare wait: the port-forward runs in the background too
 expr=$(cat "$W/alert-expr.txt")
 res=$(curl -s -G http://127.0.0.1:19090/api/v1/query --data-urlencode "query=$expr")
 uv run --no-project python -c 'import json,sys

@@ -196,6 +196,36 @@ func TestCollectorAccessNeverWritesReadyWhenTheStepFails(t *testing.T) {
 	}
 }
 
+// The password changes while the SQL step runs (the Secret was deleted and made again): ready is not written for the old password.
+func TestCollectorAccessNoReadyWhenThePasswordChangedDuringTheStep(t *testing.T) {
+	kube := fake.NewClientset()
+	err := EnsureCollectorAccess(t.Context(), kube, ns, func(ctx context.Context, _ string) error {
+		sec, err := kube.CoreV1().Secrets(ns).Get(ctx, CollectorClickHouseSecret, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		sec.Data["password"] = []byte("another-password")
+		_, err = kube.CoreV1().Secrets(ns).Update(ctx, sec, metav1.UpdateOptions{})
+		return err
+	})
+	if err == nil {
+		t.Fatal("ready was written for a password that was never set in ClickHouse")
+	}
+	s, _ := kube.CoreV1().Secrets(ns).Get(t.Context(), CollectorClickHouseSecret, metav1.GetOptions{})
+	if _, ok := s.Data["ready"]; ok {
+		t.Error("ready is in the Secret")
+	}
+	// the next try sets the new password and opens the gate
+	var seen string
+	if err := EnsureCollectorAccess(t.Context(), kube, ns, func(_ context.Context, pw string) error { seen = pw; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = kube.CoreV1().Secrets(ns).Get(t.Context(), CollectorClickHouseSecret, metav1.GetOptions{})
+	if seen != "another-password" || len(s.Data["ready"]) == 0 {
+		t.Errorf("second try: step saw %q, ready=%q", seen, s.Data["ready"])
+	}
+}
+
 // Two replicas that start together agree on one password, and the SQL step of each uses that password.
 func TestCollectorAccessTwoReplicasAgreeOnOnePassword(t *testing.T) {
 	kube := fake.NewClientset()

@@ -75,7 +75,7 @@ spec:
             # inserting user's rights, and the old pod keeps writing as `ambit` until then. An external ClickHouse keeps the console's user and Secret
             # unless evidence.clickhouse.external.collector.user is set.
             - name: CLICKHOUSE_PASSWORD
-              valueFrom: { secretKeyRef: { name: {{ include "ambit.clickhouse.collectorPasswordSecret" . }}, key: password } }
+              valueFrom: { secretKeyRef: { name: {{ include "ambit.clickhouse.collectorPasswordSecret" . | quote }}, key: password } }
             {{- if not (include "ambit.clickhouse.external" .) }}
             - name: AMBIT_COLLECTOR_CLICKHOUSE_READY
               valueFrom: { secretKeyRef: { name: ambit-otel-collector-clickhouse, key: ready } }

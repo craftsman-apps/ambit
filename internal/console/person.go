@@ -469,10 +469,14 @@ func (s *KeyService) CurrentPerson(ctx context.Context, email string) (person st
 	return o.Person, o.Held != nil, nil
 }
 
-// agentOwnerPerson is CurrentPerson for an agent: a held, released or offboarded record has no current person (the
-// ownerPersonOf rule), and usable is false so a legacy agent does not match it either. A missing record counts as an
+// agentOwnerPerson is CurrentPerson for an agent: a held, released or offboarded person record has no current person
+// (the ownerPersonOf rule), and usable is false so a legacy agent does not match it either. Service-account records and
+// group owners are not person records and keep their current person ("" unless set). A missing record counts as an
 // unbound address (usable true, person ""). An unreadable record is an error (fail closed).
 func (s *KeyService) agentOwnerPerson(ctx context.Context, email string) (person string, held, usable bool, err error) {
+	if strings.HasPrefix(email, "group:") {
+		return "", false, true, nil
+	}
 	email, ok := identity.CanonicalEmail(email)
 	if !ok {
 		return "", false, false, ErrBadInput
@@ -485,10 +489,10 @@ func (s *KeyService) agentOwnerPerson(ctx context.Context, email string) (person
 		return "", false, false, err
 	}
 	held = o.Held != nil
-	if held || o.Released || o.Offboarded || o.Kind != "" {
+	if o.Kind == "" && (held || o.Released || o.Offboarded) {
 		return "", held, false, nil
 	}
-	return o.Person, false, true, nil
+	return o.Person, held, true, nil
 }
 
 // readHeldList reads the held addresses (canonical emails) of ambit-offboarded. A missing ConfigMap holds nobody; an unreadable

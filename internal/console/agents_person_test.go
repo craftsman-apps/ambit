@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -324,6 +325,71 @@ func TestHeldReleasedOrOffboardedRecordHasNoCurrentPersonForAgents(t *testing.T)
 			}
 		})
 	}
+}
+
+// Opus delta: a service-account agent and a group-owned agent stay active through OAuth active and the repair loop: only
+// a held, released or offboarded person record loses its current person.
+func TestServiceAccountAndGroupOwnedAgentsStayActive(t *testing.T) {
+	t.Run("service-account agent", func(t *testing.T) {
+		s, _ := newAgentSvc(t)
+		s.PersonKey = testPersonKey
+		ctx := context.Background()
+		const email = "ci@svc.ambit.internal"
+		sa := Owner{Email: email, Kind: KindServiceAccount}
+		if err := s.Client.Create(ctx, sa.Secret(s.Namespace)); err != nil {
+			t.Fatal(err)
+		}
+		ag := Agent{Name: "sa-agent", DisplayName: "sa", Owner: email, Mode: ModePerson, Platform: "other", Scope: []string{},
+			Grants: []string{"g-abc123-AbCdEfGhIj"}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: t0}
+		if err := s.Client.Create(ctx, s.record(ag)); err != nil {
+			t.Fatal(err)
+		}
+		a := &OAuthAPI{Keys: s, Now: func() time.Time { return t0 }}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/internal/oauth/v1/active", strings.NewReader(`{"agent":"`+ag.Name+`","grant":"g-abc123-AbCdEfGhIj","scope":[],"person":""}`))
+		a.active(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"active":true`) {
+			t.Fatalf("service-account agent OAuth active: %d %s", rec.Code, rec.Body)
+		}
+		if _, err := s.Repair(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.GetAgent(ctx, ag.Name); err != nil || got.State != StateActive {
+			t.Fatalf("repair touched the service-account agent: %+v %v", got, err)
+		}
+	})
+	t.Run("group-owned agent", func(t *testing.T) {
+		s, _ := newAgentSvc(t)
+		ctx := context.Background()
+		admin := boundAdmin(t, s)
+		ag := mustAgent(t, s, admin, AgentInput{DisplayName: "group agent", Mode: ModeItself, Name: "group-ag", Group: "ops", Owner: "group:platform"})
+		gp := Agent{Name: "group-person", DisplayName: "gp", Owner: "group:platform", Mode: ModePerson, Platform: "other", Scope: []string{},
+			Grants: []string{"g-abc123-AbCdEfGhIj"}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: t0}
+		if err := s.Client.Create(ctx, s.record(gp)); err != nil {
+			t.Fatal(err)
+		}
+		a := &OAuthAPI{Keys: s, Now: func() time.Time { return t0 }}
+		for name, want := range map[string]bool{ag.Name: false, gp.Name: true} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/internal/oauth/v1/active", strings.NewReader(`{"agent":"`+name+`","grant":"g-abc123-AbCdEfGhIj","scope":[],"person":""}`))
+			a.active(rec, req)
+			wantBody := `"active":false`
+			if want {
+				wantBody = `"active":true`
+			}
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), wantBody) {
+				t.Fatalf("%s OAuth active: %d %s, want %s", name, rec.Code, rec.Body, wantBody)
+			}
+		}
+		if _, err := s.Repair(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{ag.Name, gp.Name} {
+			if got, err := s.GetAgent(ctx, name); err != nil || got.State != StateActive {
+				t.Fatalf("repair touched %s: %+v %v", name, got, err)
+			}
+		}
+	})
 }
 
 // Codex MINOR2: creating an itself-mode agent for an email owner that is not bound (or a session without a person for itself)

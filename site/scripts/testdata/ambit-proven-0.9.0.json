@@ -601,7 +601,7 @@
             "calls": 25
           }
         ],
-        "passRule": "The suite passes when every stop recorded the time until the pod was ready again and ended without an error, and a quiet run (no pod stopped) sent requests, stored every audit record once, and the number of stored records was confirmed. It does not fail for failed calls or lost audit records while a pod is stopped. This check warns for them, because Ambit claims that every call is recorded."
+        "passRule": "The suite passes when every stop recorded the time until the pod was ready again and ended without an error, and a quiet run (no pod stopped) sent requests, stored every audit record once, and the number of stored records was confirmed. It does not fail for failed calls or lost audit records while a pod is stopped. Failed calls while a pod is stopped are shown in the table. This check warns for a lost audit record, because Ambit claims that every call is recorded."
       },
       "raw": {
         "file": "ambit-proven-0.9.0-restarts.json",

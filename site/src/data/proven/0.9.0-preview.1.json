@@ -4,14 +4,14 @@
   "tag": "v0.9.0-preview.1",
   "commit": "9c1689a55fd4ef78398d9b9104443a8867385efe",
   "date": "2026-12-19",
-  "generatedAt": "2026-12-18T19:43:21Z",
+  "generatedAt": "2026-12-18T19:47:46Z",
   "result": "failed",
   "blocking": [
     {
       "id": "codeql",
       "title": "CodeQL",
       "kind": "failed",
-      "reason": "0 Critical, 3 High and 1 Medium alerts are open: a security follow-up of Medium or higher stops the release. Fix it, or dismiss a false positive in GitHub with a reason, before the tag."
+      "reason": "0 Critical, 0 High and 1 Medium alerts are open: a security follow-up of Medium or higher stops the release. Fix it, or dismiss a false positive in GitHub with a reason, before the tag."
     }
   ],
   "summary": {
@@ -193,16 +193,16 @@
       "title": "CodeQL",
       "status": "fail",
       "gate": true,
-      "value": "5 open alerts",
+      "value": "1 open alert",
       "summary": "Open code-scanning alerts of the repository when the report was made (Go and TypeScript).",
-      "reason": "0 Critical, 3 High and 1 Medium alerts are open: a security follow-up of Medium or higher stops the release. Fix it, or dismiss a false positive in GitHub with a reason, before the tag.",
+      "reason": "0 Critical, 0 High and 1 Medium alerts are open: a security follow-up of Medium or higher stops the release. Fix it, or dismiss a false positive in GitHub with a reason, before the tag.",
       "detail": {
-        "open": 5,
+        "open": 1,
         "bySeverity": {
           "critical": 0,
-          "high": 3,
+          "high": 0,
           "medium": 1,
-          "low": 1,
+          "low": 0,
           "other": 0
         }
       },
@@ -601,7 +601,7 @@
             "calls": 25
           }
         ],
-        "passRule": "The suite passes when every stop recorded the time until the pod was ready again and ended without an error, and a quiet run (no pod stopped) sent requests, stored every audit record once, and the number of stored records was confirmed. It does not fail for failed calls or lost audit records while a pod is stopped. This check warns for them, because Ambit claims that every call is recorded."
+        "passRule": "The suite passes when every stop recorded the time until the pod was ready again and ended without an error, and a quiet run (no pod stopped) sent requests, stored every audit record once, and the number of stored records was confirmed. It does not fail for failed calls or lost audit records while a pod is stopped. Failed calls while a pod is stopped are shown in the table. This check warns for a lost audit record, because Ambit claims that every call is recorded."
       },
       "raw": {
         "file": "ambit-proven-0.9.0-preview.1-restarts.json",

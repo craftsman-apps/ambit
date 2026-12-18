@@ -6,7 +6,10 @@
    "security_severity_level": "medium",
    "severity": "warning"
   },
-  "state": "open"
+  "state": "open",
+  "tool": {
+   "name": "CodeQL"
+  }
  },
  {
   "number": 16,
@@ -15,7 +18,10 @@
    "security_severity_level": "low",
    "severity": "error"
   },
-  "state": "open"
+  "state": "open",
+  "tool": {
+   "name": "Scorecard"
+  }
  },
  {
   "number": 15,
@@ -24,7 +30,10 @@
    "security_severity_level": "high",
    "severity": "error"
   },
-  "state": "open"
+  "state": "open",
+  "tool": {
+   "name": "Scorecard"
+  }
  },
  {
   "number": 14,
@@ -33,7 +42,10 @@
    "security_severity_level": "high",
    "severity": "error"
   },
-  "state": "open"
+  "state": "open",
+  "tool": {
+   "name": "Scorecard"
+  }
  },
  {
   "number": 12,
@@ -42,6 +54,9 @@
    "security_severity_level": "high",
    "severity": "error"
   },
-  "state": "open"
+  "state": "open",
+  "tool": {
+   "name": "Scorecard"
+  }
  }
 ]

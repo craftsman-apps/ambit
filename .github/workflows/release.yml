@@ -174,7 +174,7 @@ jobs:
             || { rm -f scorecard.json; echo "::warning::the Scorecard score could not be read: the report shows it as not run"; }
           curl -fsSL --retry 3 -o best-practices.json "https://www.bestpractices.dev/projects.json?url=https%3A%2F%2Fgithub.com%2F${GITHUB_REPOSITORY}" \
             || { rm -f best-practices.json; echo "::warning::the Best Practices answer could not be read: the report shows it as not run"; }
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100" | jq 'add // []' > codeql-alerts.json \
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&tool_name=CodeQL&per_page=100" | jq 'add // []' > codeql-alerts.json \
             || { rm -f codeql-alerts.json; echo "::warning::the open CodeQL alerts could not be read: the report shows them as not run"; }
       - name: The files of the draft release
         env: { GH_TOKEN: "${{ github.token }}" }

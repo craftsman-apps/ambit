@@ -437,11 +437,42 @@ class Failed(unittest.TestCase):
         self.assertEqual((by["codeql"]["value"], by["codeql"]["reason"]), ("1 open alert", "1 open alert of Low severity; they do not stop the release"))
 
     def test_the_recorded_codeql_alerts_of_the_repository_fail(self):
-        recorded = os.path.join(DATA, "codeql-alerts.json")  # the real list: High and Medium alerts of 2026-12-15
+        recorded = os.path.join(DATA, "codeql-alerts.json")  # the real list of 2026-12-15, with the alerts of Scorecard in it
         self.assertTrue(all(a["state"] == "open" for a in load(recorded)))
         r, by = self.build(codeql=recorded)
         self.assertEqual(by["codeql"]["status"], "fail")
         self.assertEqual(r["result"], "failed")
+
+    def test_scorecard_alerts_in_the_list_are_not_codeql_alerts(self):
+        recorded = os.path.join(DATA, "codeql-alerts.json")  # 1 CodeQL alert (Medium) and 4 Scorecard alerts (3 High, 1 Low), as the API lists them
+        doc = load(recorded)
+        only_scorecard = os.path.join(self.tmp, "scorecard-only.json")
+        write(only_scorecard, [a for a in doc if a["tool"]["name"] == "Scorecard"])
+        r, by = self.build(codeql=only_scorecard)
+        self.assertEqual((by["codeql"]["status"], by["codeql"]["value"], by["codeql"]["detail"]["open"]), ("pass", "0 open alerts", 0))
+        self.assertEqual(r["blocking"], [])
+        _, by = self.build(codeql=recorded)
+        self.assertEqual((by["codeql"]["status"], by["codeql"]["detail"]["bySeverity"]["medium"], by["codeql"]["detail"]["open"]), ("fail", 1, 1))
+
+    def test_an_allow_listed_check_that_failed_still_blocks(self):
+        allow = os.path.join(self.tmp, "allow.json")
+        write(allow, {"rollback": "The rollback suite is flaky."})
+        self.edit(os.path.join(self.proof, "suites", "rollback.json"), lambda d: d.update({"pass": False, "reason": "after_rollback: model_call failed"}))
+        r, by = self.build(allow_not_run=allow)
+        self.assertEqual([b["id"] for b in r["blocking"]], ["rollback"])
+        self.assertNotIn("allowedReason", by["rollback"])
+
+    def test_a_failed_attack_test_hides_the_agentic_mark_even_when_the_agentic_list_is_clean(self):
+        self.edit(os.path.join(self.proof, "attack-results.json"), lambda d: d["summary"]["owasp-mcp"].update(tested=8, failed=1))
+        r, by = self.build()
+        self.assertEqual(by["ai"]["status"], "fail")
+        self.assertNotIn("owasp-agentic", [m["id"] for m in r["marks"]])
+
+    def test_a_versions_file_where_no_part_can_be_compared_is_not_run(self):
+        path = os.path.join(self.tmp, "versions.json")
+        write(path, {"parts": [{"id": "image:x/y", "name": "Y", "kind": "image", "pinned": "abc", "pinned_version": None, "same_line": None, "newest": None, "advisories": []}]})
+        _, by = self.build(versions=path)
+        self.assertEqual((by["versions"]["status"], by["versions"]["reason"]), ("not_run", "no part could be compared with its upstream release"))
 
     def test_a_failed_check_blocks_with_its_reason(self):
         self.edit(os.path.join(self.proof, "suites", "rollback.json"), lambda d: d.update({"pass": False, "reason": "after_rollback: model_call failed"}))

@@ -247,6 +247,7 @@ def main():
         check(needle in proven, f"proven-report must use {needle}")
     check("attest-build-provenance" not in proven and "gh release" not in proven,
           "proven-report must not build, attest or create a release")
+    check("tool_name=CodeQL" in proven, "proven-report must ask only for the alerts of CodeQL (Scorecard writes its findings to the same list)")
     # A check that blocks stops the release: the generator exits 1 (--fail-on-blocking), the report is still uploaded, then the job fails.
     check("--fail-on-blocking" in proven and "--summary-md" in proven, "proven-report must run the generator with --fail-on-blocking and --summary-md")
     check(re.search(r"id: report\n\s+# [^\n]*\n\s+continue-on-error: true", proven) is not None, "the generator step of proven-report must have continue-on-error")

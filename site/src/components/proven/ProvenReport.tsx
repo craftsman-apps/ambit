@@ -117,7 +117,7 @@ function Detail({check, report}: {check: Check; report: Report}): ReactNode {
       );
     case 'rollback':
       return (
-        <p className="note">Previous release {d.previous ?? 'not named'}; {d.checks} checks in each phase: {Object.entries<boolean>(d.phases ?? {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v ? 'passed' : 'failed'}`).join(', ')}.</p>
+        <p className="note">Previous release {d.previous ?? 'not named'}; {d.checks} checks in all phases: {Object.entries<boolean>(d.phases ?? {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v ? 'passed' : 'failed'}`).join(', ')}.</p>
       );
     default:
       return null;

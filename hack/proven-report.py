@@ -226,6 +226,8 @@ def codeql_check(path, raw):
     if doc is None:
         return not_run("codeql", "secure", title, problem)
     sev = {"critical": 0, "high": 0, "medium": 0, "low": 0, "other": 0}
+    # The alerts API lists every code-scanning tool (Scorecard writes its findings there too); only CodeQL's alerts count here.
+    doc = [a for a in doc if not ((a or {}).get("tool") or {}).get("name") or a["tool"]["name"] == "CodeQL"]
     for alert in doc:
         rule = (alert or {}).get("rule") or {}
         level = str(rule.get("security_severity_level") or rule.get("severity") or "other").lower()
@@ -499,8 +501,8 @@ def restarts_check(proof_dir, raw):
                           "failedCalls": [{"stop": c, "calls": n} for c, n in failed_calls],
                           "passRule": "The suite passes when every stop recorded the time until the pod was ready again and ended without an error, and a quiet run "
                                       "(no pod stopped) sent requests, stored every audit record once, and the number of stored records was confirmed. "
-                                      "It does not fail for failed calls or lost audit records while a pod is stopped. This check warns for them, because Ambit "
-                                      "claims that every call is recorded."},
+                                      "It does not fail for failed calls or lost audit records while a pod is stopped. Failed calls while a pod is stopped are shown in the "
+                                      "table. This check warns for a lost audit record, because Ambit claims that every call is recorded."},
                  raw=raw.add("restarts.json", path))
 
 
@@ -551,8 +553,10 @@ def versions_check(path, raw):
         rows.append({"name": p.get("name"), "kind": p.get("kind"), "pinned": p.get("pinned"), "line": p.get("line"), "sameLine": same.get("version"),
                      "newest": newest.get("version"), "advisories": advisories,
                      "status": "current" if current else ("behind" if known else "not_checked")})
-    status = "warn" if behind else "pass"
     unchecked = sum(r["status"] == "not_checked" for r in rows)
+    if unchecked == len(rows):
+        return not_run("versions", "current", title, "no part could be compared with its upstream release"), None
+    status = "warn" if behind else "pass"
     return check("versions", "current", title, status, f"{sum(r['status'] == 'current' for r in rows)} of {len(rows) - unchecked} checked parts on the newest patch of their line",
                  "Each part of another project that Ambit pins, against the newest upstream release on the same line, and the upstream security fixes that affect the pinned version. "
                  "A part that is pinned by a digest or a name without a version number cannot be compared and is not counted.",
@@ -595,7 +599,7 @@ def marks(by_id, attack):
     if c := ok("kubescape"):
         add("kubescape", "Kubescape NSA/CISA", c["value"], "NSA/CISA score, with every failed control explained.")
     agentic = next((x for x in (attack or {}).get("lists", []) if x["id"] == "owasp-agentic"), None)
-    if agentic and not agentic.get("failed") and not agentic.get("not_run") and isinstance(agentic.get("tested"), int):
+    if agentic and by_id.get("ai", {}).get("status") in ("pass", "warn") and not agentic.get("failed") and not agentic.get("not_run") and isinstance(agentic.get("tested"), int):
         add("owasp-agentic", "OWASP Agentic Top 10", f"{agentic['tested']} of {agentic['total']} tested",
             "OWASP Top 10 for Agentic Applications (2026): risks tested with attack cases.", "/proven#ai")
     return out[:MAX_MARKS]

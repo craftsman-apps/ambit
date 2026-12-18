@@ -968,6 +968,8 @@ if runs 22; then
 #             person, none to another person or without X-Ambit-Person. O3: a grant without ambit_person (a 0.8 consent) refreshes while
 #             the window is open; after the window end is moved with the test hook the hook refuses it as agent-inactive while a current
 #             grant still refreshes.
+# The test SaaS app redirects only to the redirect URI it is registered with: the console's callback (the redirect URI the console sends is its public URL).
+kubectl -n "$NS" set env deploy/ambit-oauth-saas "SAAS_REDIRECT_URIS=$BASE/connections/callback" >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-oauth-saas --timeout=120s >/dev/null || fail "22 the test SaaS app is not running"
 go build -o "$W/oauthtest" ./test/oauthtest || fail "22 build test/oauthtest"
 ALICE_PW=$(rnd 16)

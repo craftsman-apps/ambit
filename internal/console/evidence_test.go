@@ -279,9 +279,13 @@ func seededCall(i int) []driver.Value {
 	if i%6 == 1 {
 		captureWindow = "win-a"
 	}
+	person := "p-aaaaaaaaaaaaaaaaaaaaaaaa" // 0.9.0: the random person ID; an invalid-key call has no person
+	if email == "" {
+		person = ""
+	}
 	return []driver.Value{evT0.Add(time.Duration(i) * 3 * time.Hour), email, "ambit-system/ambit-llm", method, "", tool, "gpt-5", status, errText,
 		int64(12), int64(3), "", "", "", "k1", identity, "sub-ana", mode, "", rules, "n/a", "/v1/chat/completions", "", client, fmt.Sprintf("call-%d", i),
-		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", "", session, captureWindow}
+		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", "", session, captureWindow, person}
 }
 
 type evidenceFixture struct {
@@ -558,8 +562,27 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	if got := callsHeader[:25]; strings.Join(got, ",") != "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id" {
 		t.Errorf("the first 25 columns changed: %v", got)
 	}
-	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent,session,capture_window" {
+	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent,session,capture_window,person" {
 		t.Errorf("appended columns: %s", got)
+	}
+	if callsHeader[len(callsHeader)-1] != "person" {
+		t.Errorf("person is not the last column: %v", callsHeader)
+	}
+	for i, r := range calls[1:] {
+		want := "p-aaaaaaaaaaaaaaaaaaaaaaaa"
+		if r[col["identity"]] == "invalid key" {
+			want = ""
+		}
+		if got := r[col["person"]]; got != want {
+			t.Errorf("row %d person %q, want %q", i, got, want)
+		}
+		// A call with a person has no raw token subject; a call without one keeps its subject.
+		if want != "" && r[col["subject"]] != "" {
+			t.Errorf("row %d has person %q and raw subject %q", i, want, r[col["subject"]])
+		}
+		if want == "" && r[col["subject"]] != "sub-ana" {
+			t.Errorf("row %d without a person lost its subject: %q", i, r[col["subject"]])
+		}
 	}
 	for i, r := range calls[1:] { // the seeded calls are in time order: every 9th (from the 4th) is a test-button call
 		if want := fmt.Sprint(i%9 == 4); r[col["console_test"]] != want {
@@ -678,7 +701,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	}
 }
 
-// One person only: the email reaches the query as a parameter; the manifest names the subjects used.
+// One person only: the email reaches the query as a parameter; the manifest holds only the count of the subjects used.
 func TestAuditExportForOnePerson(t *testing.T) {
 	ch := goodCH(2)
 	ch.subjects = []string{"sub-ana"}
@@ -687,10 +710,14 @@ func TestAuditExportForOnePerson(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("%v %v", resp.StatusCode, err)
 	}
+	files := readZip(t, body)
 	var m manifest
-	_ = json.Unmarshal(readZip(t, body)["manifest.json"], &m)
-	if m.Parameters["email"] != "ana@example.com" || m.Parameters["subjects"] != `["sub-ana"]` || !strings.Contains(strings.Join(m.Notes, " "), "Limited to ana@example.com") {
+	_ = json.Unmarshal(files["manifest.json"], &m)
+	if m.Parameters["email"] != "ana@example.com" || m.Parameters["subject_count"] != "1" || !strings.Contains(strings.Join(m.Notes, " "), "Limited to ana@example.com") {
 		t.Errorf("manifest %+v", m)
+	}
+	if _, ok := m.Parameters["subjects"]; ok || strings.Contains(string(files["manifest.json"]), "sub-ana") {
+		t.Errorf("the manifest holds the raw subject list: %s", files["manifest.json"])
 	}
 }
 

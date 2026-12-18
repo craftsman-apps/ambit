@@ -796,7 +796,7 @@ func (s *KeyService) OffboardKeys(ctx context.Context, email, trigger string) (i
 	if !ok {
 		return 0, ErrBadInput
 	}
-	_, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
+	owner, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
 		if exists && o.Offboarded {
 			return false, nil
 		}
@@ -807,7 +807,11 @@ func (s *KeyService) OffboardKeys(ctx context.Context, email, trigger string) (i
 		return 0, err
 	}
 	if wrote {
-		s.event(ctx, trigger, "offboard", "", email, "")
+		detail := ""
+		if owner.Person != "" {
+			detail = "person=" + owner.Person
+		}
+		s.event(ctx, trigger, "offboard", "", email, detail)
 	}
 	keys, err := s.list(ctx, email)
 	if err != nil {
@@ -881,41 +885,87 @@ func (s *KeyService) WithPersonStillCurrent(ctx context.Context, email, person s
 
 // Reactivate clears the owner record's offboarded flag so the person may create keys again.
 func (s *KeyService) Reactivate(ctx context.Context, email string) error {
+	_, err := s.reactivate(ctx, email, false)
+	return err
+}
+
+// ReactivateForNewUser is Reactivate for a new SCIM user with an offboarded address: it clears the offboarded flag and sets
+// released, so the next sign-in binds a new person and adopts nothing of the former person (FX8c). It reports whether
+// the address is released: false for a record bound after an earlier release, which changes nothing.
+func (s *KeyService) ReactivateForNewUser(ctx context.Context, email string) (bool, error) {
+	return s.reactivate(ctx, email, true)
+}
+
+func (s *KeyService) reactivate(ctx context.Context, email string, release bool) (bool, error) {
 	// Fast path without the lock (the identity provider sends active=true for every user on every sync): no
 	// owner record, or a readable one that is not offboarded, leaves nothing to undo. It writes nothing, so it
 	// needs no term: right after a console restart the new pod waits about 15 s for the Lease.
 	if c, ok := identity.CanonicalEmail(email); ok {
-		if o, err := s.owner(ctx, c); apierrors.IsNotFound(err) || (err == nil && !o.Offboarded) {
-			return nil
+		if o, err := s.owner(ctx, c); apierrors.IsNotFound(err) || (err == nil && !o.Offboarded && !release) {
+			return false, nil
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx, cancel, err := s.opCtx(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer cancel()
 	if err := checkDecisionFence(ctx); err != nil {
-		return err
+		return false, err
 	}
 	email, ok := identity.CanonicalEmail(email)
 	if !ok {
-		return ErrBadInput
+		return false, ErrBadInput
 	}
 	_, oerr := s.owner(ctx, email)
 	bad := errors.Is(oerr, errBadOwner) // an unreadable record is replaced, or reactivation would fail forever
-	_, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
-		if !exists || !(o.Offboarded || bad) {
+	releaseList := false
+	owner, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
+		if !exists {
 			return false, nil
 		}
-		o.Offboarded = false
-		return true, nil
+		if release && o.Resolving != nil {
+			return false, ErrResolving // a decision is running: the identity provider retries after it finishes
+		}
+		changed := false
+		offboarded := o.Offboarded || bad
+		if offboarded {
+			o.Offboarded = false
+			changed = true
+		}
+		if release && (offboarded || o.Released) {
+			// A release applies to an offboarded record, or completes an earlier release whose held-list removal
+			// failed. A record that is neither is a person bound after the release: leave it and any hold unchanged.
+			releaseList = true
+			if !o.Released {
+				o.Released = true
+				changed = true
+			}
+			if o.Held != nil || o.Resolving != nil {
+				// A new SCIM user starts a new person: a hold or decision of the former person must not refuse its first sign-in.
+				o.Held, o.Resolving = nil, nil
+				changed = true
+			}
+		}
+		return changed, nil
 	})
 	if wrote {
-		s.event(ctx, consoleActor, "reactivate", "", email, "")
+		detail := ""
+		if owner.Person != "" {
+			detail = "person=" + owner.Person
+		}
+		s.event(ctx, consoleActor, "reactivate", "", email, detail)
 	}
-	return err
+	if err == nil && releaseList {
+		// Only now clear the held-address entry: a failure before or here leaves the address listed (refused) and the
+		// next retry takes this path again.
+		if lerr := s.setHeldListed(ctx, email, false); lerr != nil {
+			return false, fmt.Errorf("remove the address from the held list: %w", lerr)
+		}
+	}
+	return releaseList, err
 }
 
 // Revoke deletes a key. Without admin, only the key's owner may; anyone else gets ErrNotFound.

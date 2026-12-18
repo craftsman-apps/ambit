@@ -161,7 +161,7 @@ func (c *Catalog) prepareOffboardingExport(ctx context.Context, q url.Values) (*
 	}
 	job.files = []exportFile{
 		{name: "offboarding.csv", header: []string{"email", "at", "trigger", "sessions_ended", "gateway_blocked", "keys_deleted", "keys_exposed",
-			"keys_error", "complete", "last_accepted_call_before", "accepted_calls_after", "first_refused_call_after"},
+			"keys_error", "complete", "last_accepted_call_before", "accepted_calls_after", "first_refused_call_after", "person"},
 			rows: func(_ context.Context, w *csvWriter) error {
 				for i, r := range records {
 					last, after, refused := "", "", ""
@@ -169,7 +169,7 @@ func (c *Catalog) prepareOffboardingExport(ctx context.Context, q url.Values) (*
 						last, after, refused = ts(stats[i].lastBefore), strconv.FormatUint(stats[i].acceptedAfter, 10), ts(stats[i].firstRefused)
 					}
 					if err := w.Row(r.Email, csvTime(r.At), r.Trigger, r.SessionsEnded, strconv.FormatBool(r.GatewayBlocked), r.KeysDeleted, r.KeysExposed,
-						r.KeysError, strconv.FormatBool(r.CompleteSuccess), last, after, refused); err != nil {
+						r.KeysError, strconv.FormatBool(r.CompleteSuccess), last, after, refused, r.Person); err != nil {
 						return err
 					}
 				}

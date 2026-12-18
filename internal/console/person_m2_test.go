@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -349,6 +350,93 @@ func TestNewPersonWaitForAgentStopAndTimeoutLeavesTheAddressHeld(t *testing.T) {
 	o = ownerOf(t, f.keys, heldEmail)
 	if o.Held != nil || o.Resolving != nil || o.Generation != 2 {
 		t.Fatalf("the repair did not finish the decision after the stop: %+v", o)
+	}
+}
+
+// Opus L-1: a SCIM create active during a running "new person" decision answers retryable (503) and changes nothing: the
+// decision keeps the address and finishes with a new person once the former person's agent is confirmed stopped.
+func TestNewPersonDecisionRefusesSCIMReleaseWhileResolving(t *testing.T) {
+	oldWait, oldStep := agentStopWait, agentStopStep
+	agentStopWait, agentStopStep = 10*time.Second, 2*time.Millisecond
+	defer func() { agentStopWait, agentStopStep = oldWait, oldStep }()
+	f := newPeopleFix(t)
+	f.scim.Windows = f.win
+	ctx := context.Background()
+	f.keys.Agents, f.keys.RecordKey = defaultAgents, testRecordKey
+	p, _ := f.hold()
+	a := Agent{Name: "former-agent", DisplayName: "fp", Owner: heldEmail, OwnerPerson: p, Mode: ModePerson, Platform: "other",
+		Scope: []string{}, Grants: []string{"g-abc123-AbCdEfGhIj"}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: time.Now()}
+	if err := f.c.Create(ctx, f.keys.record(a)); err != nil {
+		t.Fatal(err)
+	}
+	admin := f.cookie("admin@example.com", RoleAdmin, true)
+	type result struct {
+		code int
+		body string
+	}
+	done := make(chan result, 1)
+	go func() {
+		r := f.do("POST", "/api/people/"+heldEmail+"/resolve", admin, map[string]any{"decision": "new-person", "rulesChecked": true})
+		done <- result{r.Code, r.Body.String()}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		o := ownerOf(t, f.keys, heldEmail)
+		ag, _ := f.keys.GetAgent(ctx, a.Name)
+		if o.Resolving != nil && o.Offboarded && ag.State == StateStopping {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the decision did not reach the agent stop wait: owner %+v agent %+v", o, ag)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	// The identity provider creates an active SCIM user while the decision waits for the stop confirmation.
+	mux := http.NewServeMux()
+	f.scim.register(mux)
+	scimBody := map[string]any{"schemas": []string{scimUserSchema}, "userName": heldEmail,
+		"active": true, "emails": []any{map[string]any{"value": heldEmail, "primary": true}}}
+	r := scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, scimBody)
+	if r.Code != http.StatusServiceUnavailable {
+		t.Fatalf("SCIM create during the decision: %d %s, want 503", r.Code, r.Body)
+	}
+	o := ownerOf(t, f.keys, heldEmail)
+	if o.Held == nil || o.Resolving == nil || o.Released || !o.Offboarded {
+		t.Fatalf("the SCIM create changed the running decision's record: %+v", o)
+	}
+	api := &OAuthAPI{Keys: f.keys, Now: time.Now}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/internal/oauth/v1/active", strings.NewReader(`{"agent":"`+a.Name+`","grant":"g-abc123-AbCdEfGhIj","scope":[],"person":"`+p+`"}`))
+	api.active(rec, req)
+	if strings.Contains(rec.Body.String(), `"active":true`) {
+		t.Fatalf("active for the former person's agent during the decision: %s", rec.Body)
+	}
+	// The gateways confirm the stop; the decision finishes with a new person.
+	f.keys.mu.Lock()
+	_, err := f.keys.changeAgent(ctx, a.Name, func(cur *Agent) (bool, error) {
+		cur.State = StateStopped
+		return true, nil
+	})
+	f.keys.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case res := <-done:
+		if res.code != http.StatusOK {
+			t.Fatalf("decision after the agent stopped: %d %s", res.code, res.body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the decision did not finish after the agent stopped")
+	}
+	o = ownerOf(t, f.keys, heldEmail)
+	if o.Resolving != nil || o.Held != nil || o.Person == p || o.Offboarded || o.Generation != 2 {
+		t.Fatalf("decision record after finishing: %+v", o)
+	}
+	// The identity provider retries the SCIM create now that the decision is finished.
+	r = scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, scimBody)
+	if r.Code != http.StatusCreated {
+		t.Fatalf("retried SCIM create after the decision: %d %s", r.Code, r.Body)
 	}
 }
 

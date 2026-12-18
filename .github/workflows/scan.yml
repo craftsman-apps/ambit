@@ -1,7 +1,9 @@
 name: scan
 # Scans images and the rendered chart on every change that can alter them and on every release.
 #  - push to main: the main branch scan
-#  - schedule: weekly
+#  - schedule: daily on main, the images and the VEX gate only (early warning for new CVEs in
+#    pinned images); govulncheck, Grype, Kubescape and the report check are skipped. A failed
+#    scheduled run does not block pull requests.
 #  - workflow_call: release.yml passes the released console image digest, chart archive version
 #    and release=true; ci.yml calls it on pull requests and merge groups with release=false (the
 #    scan builds this commit's console image and packages the chart). ci.yml's changes.sh has the
@@ -15,7 +17,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "17 3 * * 1"
+    - cron: "17 3 * * *"
   workflow_call:
     inputs:
       console_image:
@@ -136,7 +138,7 @@ jobs:
 
       - name: govulncheck collection (gate runs after all scanners)
         id: govulncheck_run
-        if: always()
+        if: always() && github.event_name != 'schedule'
         continue-on-error: true
         run: |
           # The embedded front end is built by the build job of ci.yml; govulncheck only compiles
@@ -195,7 +197,7 @@ jobs:
 
       - name: Grype images for each platform (second opinion)
         id: grype
-        if: always()
+        if: always() && github.event_name != 'schedule'
         continue-on-error: true
         env:
           GRYPE_CACHE: ${{ runner.temp }}/grype-cache
@@ -203,7 +205,7 @@ jobs:
 
       - name: Kubescape (NSA and MITRE) on both rendered value sets
         id: kubescape
-        if: always()
+        if: always() && github.event_name != 'schedule'
         continue-on-error: true
         env:
           KS_CACHE: ${{ runner.temp }}/kubescape-cache
@@ -211,7 +213,7 @@ jobs:
 
       - name: Gate govulncheck findings
         id: govulncheck_gate
-        if: always()
+        if: always() && github.event_name != 'schedule'
         continue-on-error: true
         run: |
           python3 .github/scripts/govulncheck-gate.py \
@@ -232,7 +234,7 @@ jobs:
 
       - name: Gate Kubescape failed controls against the exceptions file
         id: kubescape_gate
-        if: always()
+        if: always() && github.event_name != 'schedule'
         continue-on-error: true
         run: |
           python3 .github/scripts/kubescape-gate.py \
@@ -242,7 +244,7 @@ jobs:
 
       - name: Validate every report against the image and platform targets
         id: reports
-        if: always()
+        if: always() && github.event_name != 'schedule'
         continue-on-error: true
         run: |
           python3 .github/scripts/scan-results-check.py \
@@ -301,4 +303,9 @@ jobs:
           SCAN_OUTCOME_KUBESCAPE_GATE: ${{ steps.kubescape_gate.outcome }}
           SCAN_OUTCOME_REPORTS: ${{ steps.reports.outcome }}
           SCAN_OUTCOME_SUMMARY: ${{ steps.summary.outcome }}
-        run: python3 .github/scripts/scan-result.py --results-dir scan-results
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" = schedule ]; then
+            python3 .github/scripts/scan-result.py --results-dir scan-results --image-only
+          else
+            python3 .github/scripts/scan-result.py --results-dir scan-results
+          fi

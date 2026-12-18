@@ -38,6 +38,8 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "release-proof run $run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
       - name: Its artifact is for this commit, passed, and says where it was measured
+        # shell: bash gets -eo pipefail: the gate output is piped to tee, and a failed gate must fail the step.
+        shell: bash
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", RUN: "${{ steps.find.outputs.run }}" }
         run: |
           # On a re-run of the proof workflow the newest artifact of that name is the latest attempt (proof-artifact.sh).

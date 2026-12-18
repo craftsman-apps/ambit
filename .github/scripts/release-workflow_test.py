@@ -219,6 +219,13 @@ def main():
           "release.yml: proof must run the attack release gate and print its output to the log and the step summary")
     check("test/attack" in proof.split("sparse-checkout:", 1)[1].split("persist-credentials", 1)[0] if "sparse-checkout:" in proof else False,
           "release.yml: proof checkout must include test/attack to know whether the tagged commit has the attack cases")
+    gate_steps = [s for s in re.split(r"(?m)^      - ", proof)[1:] if "proof-release-gate.py" in s]
+    check(len(gate_steps) == 1, "release.yml: proof must have exactly one proof-release-gate.py step")
+    if gate_steps:
+        gate_step = gate_steps[0]
+        if re.search(r"\|[ \t]*(?:tee|grep|head)\b", gate_step):
+            check(re.search(r"(?m)^        shell: bash\s*$", gate_step) is not None,
+                  "release.yml: the proof gate step pipes into another command and must set shell: bash (GitHub's default bash -e has no pipefail)")
     for forbidden in ("docker/build-push-action", "goreleaser", "attest-build-provenance", "cosign sign", "helm push",
                       "helm package", "gh release create", "imagetools create"):
         check(forbidden not in release, f"release.yml must not build, sign or attest: {forbidden}")

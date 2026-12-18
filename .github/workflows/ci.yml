@@ -41,9 +41,9 @@ permissions: { contents: read }
 # The merge queue builds a new branch (gh-readonly-queue/main/pr-<n>-<sha>) each time it rebuilds a group, and the run of the old branch
 # would go on although nobody needs it (it held runners for 40 minutes on the Free plan). A group per pull request cancels it. An expression
 # cannot cut the number out of the branch name, so the group is the message of the queue's commit ("Merge pull request #<n> from ..."), which is
-# the same for every build of one pull request. (.github/scripts/ci-concurrency_test.sh evaluates this expression.)
+# the same for every build of one pull request (without a message, the branch name: the old behaviour). (.github/scripts/ci-concurrency_test.sh evaluates this expression.)
 concurrency:
-  group: ${{ github.event_name == 'merge_group' && format('ci-queue-{0}', github.event.merge_group.head_commit.message) || format('ci-{0}', inputs.ref || github.ref) }}
+  group: ${{ github.event_name == 'merge_group' && format('ci-queue-{0}', github.event.merge_group.head_commit.message || github.event.merge_group.head_ref) || format('ci-{0}', inputs.ref || github.ref) }}
   cancel-in-progress: true
 env:
   # test/lib.sh (package AP6) writes one JSONL record per attack case here; empty on every other event, and then nothing is written.

@@ -21,7 +21,9 @@ expr, cancel = m.group(1), m.group(2)
 check("cancel-in-progress is true", cancel == "true", cancel)
 
 # --- a small evaluator of the expression language that the group uses
-tok = re.findall(r"'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_.\-]*|==|!=|&&|\|\||[(),]", expr)
+TOKEN = r"'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_.\-]*|==|!=|&&|\|\||[(),]"
+tok = re.findall(TOKEN, expr)
+check("the expression has nothing the evaluator does not know", re.sub(TOKEN, "", expr).strip() == "", re.sub(TOKEN, "", expr))
 pos = 0
 def peek(): return tok[pos] if pos < len(tok) else None
 def take(t=None):
@@ -64,7 +66,9 @@ def p_primary(ctx):
 def group(ctx):
     global pos
     pos = 0
-    return p_or(ctx)
+    v = p_or(ctx)
+    if pos != len(tok): raise SystemExit("the evaluator stopped at token %d of %d" % (pos, len(tok)))
+    return v
 
 def nest(flat):  # {"github.event_name": "x"} -> {"github": {"event_name": "x"}}
     out = {}
@@ -81,6 +85,8 @@ g1 = group(queue(1132, "aaaa")); g2 = group(queue(1132, "bbbb")); g3 = group(que
 check("two builds of the queue for one pull request share a group (the new run cancels the old)", g1 == g2, (g1, g2))
 check("the queue runs of two pull requests do not share a group", g1 != g3, (g1, g3))
 check("a queue group does not look like the group of a branch", g1.startswith("ci-queue-") and "refs/heads" not in g1, g1)
+nomsg = nest({"github.event_name": "merge_group", "github.event.merge_group.head_ref": "refs/heads/gh-readonly-queue/main/pr-1-aaaa", "github.event.merge_group.head_commit.message": ""})
+check("a queue commit without a message falls back to its branch (no group shared by every pull request)", group(nomsg) == "ci-queue-refs/heads/gh-readonly-queue/main/pr-1-aaaa", group(nomsg))
 pr = nest({"github.event_name": "pull_request", "github.ref": "refs/pull/1132/merge"})
 check("a pull request keeps its group, ci-<ref>", group(pr) == "ci-refs/pull/1132/merge", group(pr))
 dispatch = nest({"github.event_name": "workflow_dispatch", "github.ref": "refs/heads/pueding/x"})

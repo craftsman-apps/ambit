@@ -277,9 +277,10 @@ const (
 	stateDay  = "backfill_day"  // "<last finished day>|<cutover>|<days covered>": the checkpoint
 	stateDone = "backfill_done" // the cutover, when the whole backfill is finished
 
-	stateTombstonePair    = "subject_tombstone_pair:"    // salted hash of a (subject, issuer) pair of an erased call with an issuer
-	stateTombstoneSubject = "subject_tombstone_subject:" // salted hash of every subject of an erased call
-	stateTombstoneAny     = "subject_tombstone_any:"     // salted hash of a subject whose erased call had an empty issuer (any issuer)
+	stateTombstoneRow     = "subject_tombstone_row:"     // salted hash of a raw subject still in the person record (S): matches rows with any email
+	stateTombstonePair    = "subject_tombstone_pair:"    // salted hash of a (subject, issuer) pair of an erased call with an issuer (rows with no email)
+	stateTombstoneSubject = "subject_tombstone_subject:" // salted hash of every subject of an erased call (rows with no email)
+	stateTombstoneAny     = "subject_tombstone_any:"     // salted hash of a subject whose erased call had an empty issuer (any issuer; rows with no email)
 	stateTombstoneSalt    = "subject_tombstone_salt"     // fingerprint (first 8 bytes of SHA-256, hex) of the salt of the tombstones
 )
 
@@ -478,6 +479,7 @@ func boundedChunks[T any](items []T, n int) [][]T {
 // stepsTombstoneSet is the salted hashes of one erasure, with the period the erasure applies to (zero bounds: the whole
 // table, as a tombstone of an erasure with no person record or of an older console does).
 type stepsTombstoneSet struct {
+	rowSubjects           []string
 	pairs, subjects, anys []string
 	from, to              time.Time
 }
@@ -499,10 +501,11 @@ func parseTombstoneScope(v string) (from, to time.Time, err error) {
 	return p.From, p.To, nil
 }
 
-// stepsTombstones reads the salted tombstone hashes from the state table: pairs (subject, issuer), every subject, and
-// subjects whose erased pair had an empty issuer (any issuer), grouped by the period stored with each tombstone.
+// stepsTombstones reads the salted tombstone hashes from the state table: raw subjects S (any email), pairs (subject,
+// issuer), every subject, and subjects whose erased pair had an empty issuer (any issuer), grouped by the period stored with
+// each tombstone.
 func stepsTombstones(ctx context.Context, db querier) ([]stepsTombstoneSet, error) {
-	rows, err := db.QueryContext(ctx, "SELECT DISTINCT key, value FROM "+stepsState+" WHERE startsWith(key, '"+stateTombstonePair+"') OR startsWith(key, '"+stateTombstoneSubject+"') OR startsWith(key, '"+stateTombstoneAny+"')")
+	rows, err := db.QueryContext(ctx, "SELECT DISTINCT key, value FROM "+stepsState+" WHERE startsWith(key, '"+stateTombstoneRow+"') OR startsWith(key, '"+stateTombstonePair+"') OR startsWith(key, '"+stateTombstoneSubject+"') OR startsWith(key, '"+stateTombstoneAny+"')")
 	if err != nil {
 		return nil, err
 	}
@@ -526,7 +529,9 @@ func stepsTombstones(ctx context.Context, db querier) ([]stepsTombstoneSet, erro
 			set = &stepsTombstoneSet{from: from, to: to}
 			byScope[scopeKey] = set
 		}
-		if h, ok := strings.CutPrefix(k, stateTombstonePair); ok && h != "" {
+		if h, ok := strings.CutPrefix(k, stateTombstoneRow); ok && h != "" {
+			set.rowSubjects = append(set.rowSubjects, h)
+		} else if h, ok := strings.CutPrefix(k, stateTombstonePair); ok && h != "" {
 			set.pairs = append(set.pairs, h)
 		} else if h, ok := strings.CutPrefix(k, stateTombstoneSubject); ok && h != "" {
 			set.subjects = append(set.subjects, h)
@@ -539,10 +544,11 @@ func stepsTombstones(ctx context.Context, db querier) ([]stepsTombstoneSet, erro
 	}
 	out := make([]stepsTombstoneSet, 0, len(byScope))
 	for _, set := range byScope {
+		sort.Strings(set.rowSubjects)
 		sort.Strings(set.pairs)
 		sort.Strings(set.subjects)
 		sort.Strings(set.anys)
-		if len(set.pairs)+len(set.subjects)+len(set.anys) > 0 {
+		if len(set.rowSubjects)+len(set.pairs)+len(set.subjects)+len(set.anys) > 0 {
 			out = append(out, *set)
 		}
 	}
@@ -555,10 +561,11 @@ func stepsTombstones(ctx context.Context, db querier) ([]stepsTombstoneSet, erro
 	return out, nil
 }
 
-// deleteTombstonedRows removes the rows with no email whose subject matches a salted tombstone of an erasure (extraWhere is
-// an AND condition on the row, or empty), within the period stored with the tombstone when it has one. It is deterministic
-// (no Join map, safe on Replicated tables), in batches of at most 100 hashes per statement, with query logging off. It
-// runs at the end of each subject fill pass and after each day of the creation copy.
+// deleteTombstonedRows removes the rows whose subject matches a salted tombstone of an erasure (extraWhere is an AND
+// condition on the row, or empty), within the period stored with the tombstone when it has one: the raw subjects S still
+// kept in the person record match rows with any email, and the pairs found in the records match rows with no email. It is
+// deterministic (no Join map, safe on Replicated tables), in batches of at most 100 hashes per statement, with query
+// logging off. It runs at the end of each subject fill pass and after each day of the creation copy.
 func (a *Audit) deleteTombstonedRows(ctx context.Context, extraWhere string) error {
 	sets, err := stepsTombstones(ctx, a.DB)
 	if err != nil {
@@ -579,6 +586,67 @@ func (a *Audit) deleteTombstonedRows(ctx context.Context, extraWhere string) err
 	}
 	qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}))
 	for _, set := range sets {
+		whereParts := []string{}
+		if extraWhere != "" {
+			whereParts = append(whereParts, extraWhere)
+		}
+		if !set.from.IsZero() {
+			whereParts = append(whereParts, "ts >= "+stepsNanoTimeSQL(set.from))
+		}
+		if !set.to.IsZero() {
+			whereParts = append(whereParts, "ts < "+stepsNanoTimeSQL(set.to))
+		}
+		baseWhere := ""
+		if len(whereParts) > 0 {
+			baseWhere = strings.Join(whereParts, " AND ")
+		}
+		// The raw subjects S still in the person record match rows with any email (and any issuer), within the period.
+		if len(set.rowSubjects) > 0 {
+			rowSet := make(map[string]bool, len(set.rowSubjects))
+			for _, h := range set.rowSubjects {
+				rowSet[h] = true
+			}
+			where := "subject != ''"
+			if baseWhere != "" {
+				where = baseWhere + " AND subject != ''"
+			}
+			rows, err := a.DB.QueryContext(qctx, "SELECT DISTINCT subject FROM "+stepsTable+" WHERE "+where)
+			if err != nil {
+				return err
+			}
+			var matched []string
+			seen := map[string]bool{}
+			for rows.Next() {
+				var sub string
+				if err := rows.Scan(&sub); err != nil {
+					rows.Close()
+					return err
+				}
+				if rowSet[subjectTombstoneHash(salt, sub)] && !seen[sub] {
+					seen[sub] = true
+					matched = append(matched, sub)
+				}
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			sort.Strings(matched)
+			for _, batch := range boundedChunks(matched, 100) {
+				qc := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"ss": arrayLiteral(batch)}))
+				q := "ALTER TABLE " + stepsTable + " DELETE WHERE "
+				if baseWhere != "" {
+					q += baseWhere + " AND "
+				}
+				q += "has({ss:Array(String)}, subject) SETTINGS mutations_sync = 2"
+				if _, err := a.DB.ExecContext(qc, q); err != nil {
+					return err
+				}
+			}
+		}
+		if len(set.pairs)+len(set.subjects)+len(set.anys) == 0 {
+			continue
+		}
 		pairSet := make(map[string]bool, len(set.pairs))
 		for _, h := range set.pairs {
 			pairSet[h] = true
@@ -591,19 +659,9 @@ func (a *Audit) deleteTombstonedRows(ctx context.Context, extraWhere string) err
 		for _, h := range set.anys {
 			anySet[h] = true
 		}
-		whereParts := []string{}
-		if extraWhere != "" {
-			whereParts = append(whereParts, extraWhere)
-		}
-		if !set.from.IsZero() {
-			whereParts = append(whereParts, "ts >= "+stepsNanoTimeSQL(set.from))
-		}
-		if !set.to.IsZero() {
-			whereParts = append(whereParts, "ts < "+stepsNanoTimeSQL(set.to))
-		}
 		where := "email = ''"
-		if len(whereParts) > 0 {
-			where = strings.Join(whereParts, " AND ") + " AND email = ''"
+		if baseWhere != "" {
+			where = baseWhere + " AND email = ''"
 		}
 		// Match in Go: the salt never reaches a SQL statement. The state table holds only salted hashes, so the candidate
 		// subjects and issuers are read (distinct, no email) and hashed here.
@@ -657,12 +715,12 @@ func (a *Audit) deleteTombstonedRows(ctx context.Context, extraWhere string) err
 	return nil
 }
 
-// deleteErasedMarksInRange removes the rows of [day, end) whose email has an erased mark in capture. It reads the day's
-// distinct email values, hashes them in Go with the capture salt (lower-case and trimmed, like the erased mark), matches
-// them against the marks, and deletes the matched email values with a parameter array, in batches of at most 100 values per
-// statement; the salt is not in the SQL. A mark with periods (a person record's erasure) deletes the address's rows only
-// inside those periods, so another person of the address keeps its rows. It runs after each day of the creation copy so a
-// person erased while the copy runs does not stay from the copied day.
+// deleteErasedMarksInRange removes the rows of [day, end) whose email or actor has an erased mark in capture. It reads the
+// day's distinct email and actor values, hashes them in Go with the capture salt (lower-case and trimmed, like the erased
+// mark), matches them against the marks, and deletes the matched values with a parameter array, in batches of at most 100
+// values per statement; the salt is not in the SQL. A mark with periods (a person record's erasure) deletes the address's
+// rows only inside those periods, so another person of the address keeps its rows. It runs after each day of the creation
+// copy so a person erased while the copy runs does not stay from the copied day.
 func (a *Audit) deleteErasedMarksInRange(ctx context.Context, day, end time.Time) error {
 	if a.CaptureKeys == nil {
 		return nil
@@ -684,56 +742,63 @@ func (a *Audit) deleteErasedMarksInRange(ctx context.Context, day, end time.Time
 	lo, hi := stepsTimeSQL(day.Format(stepsTimeLayout)), stepsTimeSQL(end.Format(stepsTimeLayout))
 	type deleteJob struct {
 		from, to time.Time
-		emails   []string
+		values   []string
 		seen     map[string]bool
 	}
 	jobs := map[string]*deleteJob{}
-	add := func(from, to time.Time, email string) {
+	add := func(from, to time.Time, value string) {
 		key := from.UTC().Format(time.RFC3339Nano) + "|" + to.UTC().Format(time.RFC3339Nano)
 		j := jobs[key]
 		if j == nil {
 			j = &deleteJob{from: from.UTC(), to: to.UTC(), seen: map[string]bool{}}
 			jobs[key] = j
 		}
-		if !j.seen[email] {
-			j.seen[email] = true
-			j.emails = append(j.emails, email)
+		if !j.seen[value] {
+			j.seen[value] = true
+			j.values = append(j.values, value)
 		}
 	}
 	qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}))
-	rows, err := a.DB.QueryContext(qctx, "SELECT DISTINCT email FROM "+stepsTable+" WHERE ts >= "+lo+" AND ts < "+hi+" AND email != ''")
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var email string
-		if err := rows.Scan(&email); err != nil {
-			rows.Close()
+	// The erasure deletes rows whose email or actor is the address: collect both columns' distinct values in the day,
+	// hash them in Go, and match them against the mark.
+	collect := func(column string) error {
+		rows, err := a.DB.QueryContext(qctx, "SELECT DISTINCT "+column+" FROM "+stepsTable+" WHERE ts >= "+lo+" AND ts < "+hi+" AND "+column+" != ''")
+		if err != nil {
 			return err
 		}
-		periods, ok := marks[capture.SubjectHash(salt, strings.ToLower(strings.TrimSpace(email)))]
-		if !ok {
-			continue
-		}
-		if periods == nil {
-			add(day, end, email)
-			continue
-		}
-		for _, p := range periods {
-			from, to := day, end
-			if !p.From.IsZero() && p.From.After(from) {
-				from = p.From
+		defer rows.Close()
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				return err
 			}
-			if !p.To.IsZero() && p.To.Before(to) {
-				to = p.To
+			periods, ok := marks[capture.SubjectHash(salt, strings.ToLower(strings.TrimSpace(v)))]
+			if !ok {
+				continue
 			}
-			if from.Before(to) {
-				add(from, to, email)
+			if periods == nil {
+				add(day, end, v)
+				continue
+			}
+			for _, p := range periods {
+				from, to := day, end
+				if !p.From.IsZero() && p.From.After(from) {
+					from = p.From
+				}
+				if !p.To.IsZero() && p.To.Before(to) {
+					to = p.To
+				}
+				if from.Before(to) {
+					add(from, to, v)
+				}
 			}
 		}
+		return rows.Err()
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	if err := collect("email"); err != nil {
+		return err
+	}
+	if err := collect("actor"); err != nil {
 		return err
 	}
 	if len(jobs) == 0 {
@@ -746,11 +811,11 @@ func (a *Audit) deleteErasedMarksInRange(ctx context.Context, day, end time.Time
 	sort.Strings(keys)
 	for _, key := range keys {
 		j := jobs[key]
-		sort.Strings(j.emails)
+		sort.Strings(j.values)
 		jlo, jhi := stepsTimeSQL(j.from.Format(stepsTimeLayout)), stepsTimeSQL(j.to.Format(stepsTimeLayout))
-		for _, batch := range boundedChunks(j.emails, 100) {
-			qctx := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"emails": arrayLiteral(batch)}))
-			q := "ALTER TABLE " + stepsTable + " DELETE WHERE ts >= " + jlo + " AND ts < " + jhi + " AND has({emails:Array(String)}, email) SETTINGS mutations_sync = 2"
+		for _, batch := range boundedChunks(j.values, 100) {
+			qctx := clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"values": arrayLiteral(batch)}))
+			q := "ALTER TABLE " + stepsTable + " DELETE WHERE ts >= " + jlo + " AND ts < " + jhi + " AND (has({values:Array(String)}, email) OR has({values:Array(String)}, actor)) SETTINGS mutations_sync = 2"
 			if _, err := a.DB.ExecContext(qctx, q); err != nil {
 				return err
 			}

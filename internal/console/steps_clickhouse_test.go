@@ -1449,7 +1449,7 @@ func TestStepsTombstonesNeedStateTable(t *testing.T) {
 	if _, err := a.DB.ExecContext(ctx, "DROP TABLE "+stepsState+" SYNC"); err != nil {
 		t.Fatal(err)
 	}
-	err := ClickHouseCaptureStore{DB: a.DB}.AddSubjectTombstones(ctx, "0123456789abcdef", nil, []string{"0123456789abcdef0123456789abcdef"}, nil, nil)
+	err := ClickHouseCaptureStore{DB: a.DB}.AddSubjectTombstones(ctx, "0123456789abcdef", nil, nil, []string{"0123456789abcdef0123456789abcdef"}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), stepsState) || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("AddSubjectTombstones without the state table: %v", err)
 	}
@@ -1566,6 +1566,10 @@ func TestStepsBackfillPersonScopedErasure(t *testing.T) {
 	mcpStep(t, a, t1.Add(time.Minute), addr, "crm", "current-email", rec{})
 	mcpStep(t, a, t1.Add(-2*time.Minute), "", "crm", "former-subject", rec{"ambit.agent": "agent-f", "jwt.sub": subCur})
 	mcpStep(t, a, t1.Add(2*time.Minute), "", "crm", "current-subject", rec{"ambit.agent": "agent-c", "jwt.sub": subCur})
+	mcpStep(t, a, t1.Add(-time.Minute), "other-former@example.com", "crm", "former-subject-otheremail", rec{"jwt.sub": subCur})
+	mcpStep(t, a, t1.Add(time.Minute), "other-current@example.com", "crm", "current-subject-otheremail", rec{"jwt.sub": subCur})
+	// A row whose actor is the address with no email column: the erased mark's address matches both columns.
+	mcpStep(t, a, t1.Add(-time.Minute), "", "crm", "former-actor", rec{"jwt.sub": addr})
 	addrHash, err := keys.SubjectHash(ctx, addr)
 	if err != nil {
 		t.Fatal(err)
@@ -1573,7 +1577,8 @@ func TestStepsBackfillPersonScopedErasure(t *testing.T) {
 	if err := keys.MarkErasedPeriod(ctx, addrHash, time.Time{}, t1); err != nil {
 		t.Fatal(err)
 	}
-	if err := (ClickHouseCaptureStore{DB: a.DB}).AddSubjectTombstones(ctx, captureSaltFingerprint(salt), &EraseScope{From: t1, To: t2}, nil, []string{subjectTombstoneHash(salt, subCur)}, nil); err != nil {
+	// S (the current person's raw subject) matches rows with any email, only in the current person's period.
+	if err := (ClickHouseCaptureStore{DB: a.DB}).AddSubjectTombstones(ctx, captureSaltFingerprint(salt), &EraseScope{From: t1, To: t2}, []string{subjectTombstoneHash(salt, subCur)}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.BackfillSteps(ctx, 2); err != nil {
@@ -1601,8 +1606,9 @@ func TestStepsBackfillPersonScopedErasure(t *testing.T) {
 		return c
 	}
 	for tool, want := range map[string]uint64{
-		"former-email": 0, "current-email": 1,
+		"former-email": 0, "current-email": 1, "former-actor": 0,
 		"former-subject": 1, "current-subject": 0,
+		"former-subject-otheremail": 1, "current-subject-otheremail": 0,
 		"former-subject-late": 1, "current-subject-late": 0,
 	} {
 		if got := count(tool); got != want {
@@ -2303,7 +2309,7 @@ func TestStepsTombstonesSaltChanged(t *testing.T) {
 	if err := a.BackfillSteps(ctx, 365); err == nil || !strings.Contains(err.Error(), "salt changed") {
 		t.Fatalf("BackfillSteps with a changed salt: %v", err)
 	}
-	if err := (ClickHouseCaptureStore{DB: a.DB}).AddSubjectTombstones(ctx, captureSaltFingerprint(newSalt), nil, []string{"0123456789abcdef0123456789abcdef"}, nil, nil); err == nil || !strings.Contains(err.Error(), "salt changed") {
+	if err := (ClickHouseCaptureStore{DB: a.DB}).AddSubjectTombstones(ctx, captureSaltFingerprint(newSalt), nil, nil, []string{"0123456789abcdef0123456789abcdef"}, nil, nil); err == nil || !strings.Contains(err.Error(), "salt changed") {
 		t.Fatalf("AddSubjectTombstones with a changed salt: %v", err)
 	}
 	if d := testutil.ToFloat64(mStepsSaltChanged) - before; d != 3 {

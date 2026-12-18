@@ -61,6 +61,9 @@ type SCIMUser struct {
 	ExternalID string    `json:"externalId,omitempty"`
 	Active     bool      `json:"active"`
 	Updated    time.Time `json:"updated"`
+	// ReleaseOnActivate marks a new SCIM user created inactive for an address that was offboarded: when it is activated,
+	// the owner record is released so the next sign-in binds a new person (never shown in the SCIM resource).
+	ReleaseOnActivate bool `json:"releaseOnActivate,omitempty"`
 }
 
 // GrantResult is one line of offboarding evidence.
@@ -339,16 +342,21 @@ func (s *SCIM) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	u := &SCIMUser{ID: scimID(), UserName: b.UserName, Email: b.email(), ExternalID: b.ExternalID, Active: b.Active == nil || *b.Active}
-	if !u.Active && s.Offboard(r.Context(), u.Email, "scim POST active=false").mustRetry() {
-		scimRetry(w) // nothing saved: the identity provider's retry runs the offboarding again
-		return
-	}
-	if u.Active { // a new user with an offboarded address is a new person: the next sign-in binds a new person
-		off := s.wasOffboarded(r.Context(), u.Email)
-		if err := s.activate(r.Context(), u.Email, off); err != nil {
+	off := s.wasOffboarded(r.Context(), u.Email)
+	if !u.Active {
+		u.ReleaseOnActivate = off
+		if s.Offboard(r.Context(), u.Email, "scim POST active=false").mustRetry() {
+			scimRetry(w) // nothing saved: the identity provider's retry runs the offboarding again
+			return
+		}
+	} else if off { // a new user with an offboarded address is a new person: the next sign-in binds a new person
+		if err := s.activate(r.Context(), u.Email, true); err != nil {
 			scimRetry(w)
 			return
 		}
+	} else if err := s.activate(r.Context(), u.Email, false); err != nil {
+		scimRetry(w)
+		return
 	}
 	if err := s.save(r.Context(), u); err != nil {
 		slog.Error("scim: save user", "err", err)
@@ -388,8 +396,12 @@ func (s *SCIM) setActive(ctx context.Context, u *SCIMUser, active bool, trigger,
 	case active:
 		// also when the stored user was already active: an offboarding that answered 503 may have left the
 		// person blocked. Both steps are idempotent and write nothing when there is nothing to undo.
-		if err := s.activate(ctx, u.Email, false); err != nil {
+		release := u.ReleaseOnActivate
+		if err := s.activate(ctx, u.Email, release); err != nil {
 			return err
+		}
+		if release {
+			u.ReleaseOnActivate = false
 		}
 		if !was {
 			slog.Info("scim: user reactivated", "email", u.Email)

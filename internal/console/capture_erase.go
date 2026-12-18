@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -62,12 +63,13 @@ type CaptureEraseStore interface {
 	// EraseSteps deletes the person's rows in the Sessions table (ambit_steps_v1) for the email, the pairs and the legacy
 	// keys found for the person, and returns how many there were.
 	EraseSteps(ctx context.Context, email string, identity ErasedIdentity) (uint64, error)
-	// AddSubjectTombstones stores the salt fingerprint and the salted hashes of the erased subjects (pairs, every subject,
-	// and subjects without a known issuer) before the delete, so the sweep and the creation copy delete rows of those
-	// subjects even when otel_logs no longer holds the email rows. scope is the erased person's period (nil: no person
-	// record, the tombstones apply to the whole table). It fails when the state table does not exist or when tombstones
-	// exist with another salt fingerprint.
-	AddSubjectTombstones(ctx context.Context, saltFingerprint string, scope *EraseScope, pairHashes, subjectHashes, anyHashes []string) error
+	// AddSubjectTombstones stores the salt fingerprint and the salted hashes of the erased subjects before the delete, so
+	// the sweep and the creation copy delete rows of those subjects even when otel_logs no longer holds the email rows.
+	// rowSubjectHashes are the raw subjects S still in the record (they match rows with any email); pairHashes,
+	// subjectHashes and anyHashes are the pairs found in the records (they match rows with no email). scope is the erased
+	// person's period (nil: no person record, the tombstones apply to the whole table). It fails when the state table does
+	// not exist or when tombstones exist with another salt fingerprint.
+	AddSubjectTombstones(ctx context.Context, saltFingerprint string, scope *EraseScope, rowSubjectHashes, pairHashes, subjectHashes, anyHashes []string) error
 }
 
 // ErasedSubject is a token subject found at an erasure, with its token issuer ("" when the record has none or it is unknown).
@@ -210,6 +212,13 @@ type eraseTarget struct {
 	subjects        []string
 }
 
+// sameEraseTarget says whether two resolved choices are the same person record state (the period, the persons and the raw
+// subjects still kept for the chosen person).
+func sameEraseTarget(a, b eraseTarget) bool {
+	return a.hasRecord == b.hasRecord && a.person == b.person && a.currentSelected == b.currentSelected &&
+		a.multi == b.multi && a.since.Equal(b.since) && a.until.Equal(b.until) && slices.Equal(a.subjects, b.subjects)
+}
+
 // resolveEraseTarget reads the persons of the address and resolves the admin's choice. With one person on the address (or
 // no person record) nothing changes for the admin; with more than one person, person is required and must be the current
 // person or one from previous.
@@ -297,6 +306,10 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, person, reason s
 	if target.currentSelected {
 		target.until = startedAt.UTC()
 	}
+	var scope *EraseScope
+	if target.hasRecord {
+		scope = &EraseScope{Multi: target.multi, Person: target.person, From: target.since, To: target.until, Subjects: target.subjects}
+	}
 	if ready, err := e.Store.Ready(ctx); err != nil {
 		return nil, err
 	} else if !ready {
@@ -337,8 +350,13 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, person, reason s
 	if target.hasRecord && target.currentSelected {
 		notePerson = target.person
 	}
+	var notePeriod erasePeriod
+	noteScoped := target.hasRecord
+	if noteScoped {
+		notePeriod = erasePeriod{From: target.since, To: target.until}
+	}
 	var prev string // the note of an earlier erasure that did not finish: it stays when this one does not start
-	if prev, err = e.Keys.ReplaceErasingForPerson(ctx, hash, id, notePerson); err != nil {
+	if prev, err = e.Keys.ReplaceErasingForScope(ctx, hash, id, notePerson, notePeriod, noteScoped); err != nil {
 		return nil, fmt.Errorf("note the erasure: %w", err)
 	}
 	if err := e.record(ctx, CaptureProof{Time: startedAt.UTC(), Action: ProofEraseStarted, Actor: admin, SubjectHash: hash, Reason: reason, EraseID: id}); err != nil {
@@ -367,12 +385,22 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, person, reason s
 	if after != 0 {
 		return nil, fmt.Errorf("%d rows of the person are still in the capture table after the deletion; ask again", after)
 	}
+	if e.People != nil {
+		// A sign-in or an admin decision may have changed the persons of the address while the receiver was stopping:
+		// never delete the Sessions rows with a scope that the record no longer has.
+		fresh, ferr := e.resolveEraseTarget(ctx, email, person)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if fresh.currentSelected {
+			fresh.until = startedAt.UTC()
+		}
+		if !sameEraseTarget(target, fresh) {
+			return nil, fmt.Errorf("the person record of this address changed while the erasure ran; ask again")
+		}
+	}
 	// The pairs, legacy keys and tombstones are found and stored BEFORE the Sessions DELETE: a failed tombstone write must
 	// not lose the link between the email and the subject (the tombstones are what the sweep and the creation copy use later).
-	var scope *EraseScope
-	if target.hasRecord {
-		scope = &EraseScope{Multi: target.multi, Person: target.person, From: target.since, To: target.until, Subjects: target.subjects}
-	}
 	var identity ErasedIdentity
 	if target.multi {
 		// An address with more than one person: only the selected person's period and the raw subjects still in the record
@@ -385,20 +413,28 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, person, reason s
 		}
 		identity.Scope = scope
 	}
-	// The raw subjects still in the record (S) are tombstoned too, so a later copy or fill cannot bring their rows back.
-	tombSubjects := append([]ErasedSubject{}, identity.Subjects...)
+	// The raw subjects still in the record (S) match rows with any email, so they are stored apart from the pairs found in
+	// the records (which match only rows with no email, as before). A later copy or fill cannot bring their rows back.
+	pairHashes, subjectHashes, anyHashes := subjectTombstoneHashes(salt, identity.Subjects)
+	seenS := map[string]bool{}
+	var rowSubjectHashes []string
 	for _, sub := range target.subjects {
-		if sub != "" {
-			tombSubjects = append(tombSubjects, ErasedSubject{Subject: sub})
+		if sub == "" {
+			continue
+		}
+		h := subjectTombstoneHash(salt, sub)
+		if !seenS[h] {
+			seenS[h] = true
+			rowSubjectHashes = append(rowSubjectHashes, h)
 		}
 	}
-	pairHashes, subjectHashes, anyHashes := subjectTombstoneHashes(salt, tombSubjects)
-	if len(pairHashes)+len(subjectHashes)+len(anyHashes) > 0 {
+	sort.Strings(rowSubjectHashes)
+	if len(rowSubjectHashes)+len(pairHashes)+len(subjectHashes)+len(anyHashes) > 0 {
 		var tombScope *EraseScope
 		if scope != nil {
 			tombScope = &EraseScope{From: scope.From, To: scope.To}
 		}
-		if err := e.Store.AddSubjectTombstones(ctx, captureSaltFingerprint(salt), tombScope, pairHashes, subjectHashes, anyHashes); err != nil {
+		if err := e.Store.AddSubjectTombstones(ctx, captureSaltFingerprint(salt), tombScope, rowSubjectHashes, pairHashes, subjectHashes, anyHashes); err != nil {
 			return nil, fmt.Errorf("store the subject tombstones of the erasure: %w", err)
 		}
 	}
@@ -620,17 +656,19 @@ var plainName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // recovery never needs it. For each such person it sets the erased mark again, waits for the receiver, deletes the person's rows by their hash and
 // writes the record erased in the name of the console (it never copies an admin or a case from a row it read), with the ID of the erasure it
 // finishes; it removes the note only while the note still names that erasure, so an erasure that an admin started during the wait stays
-// unfinished and is finished by the next start. A person whose erased record is there already is only cleaned from the notes, so a second start
-// repeats nothing. It returns how many erasures it finished.
+// unfinished and is finished by the next start. A person whose erased record is there already finishes the clear of the current person's raw
+// account IDs and removes the note, so a second start repeats nothing. It returns how many erasures it finished.
 //
-// The person's email is not kept, so the Sessions rows and the statements of the answer are left: the erased record says so (ResumedDetail),
-// and an erasure that is asked again does them.
+// The person's email is not kept, so the Sessions rows and the statements of the answer are left (and the raw account IDs stay in the
+// owner record, so a new erasure can still print S): the erased record says so (ResumedDetail), and an erasure that is asked again does them.
+// A note whose erased record exists already finishes the clearing of the current person's raw account IDs when the console stopped
+// between that record and the clear.
 func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 	notes, err := e.Keys.ErasingNotes(ctx)
 	if err != nil || len(notes) == 0 {
 		return 0, err
 	}
-	notePersons, err := e.Keys.ErasingNotePersons(ctx)
+	noteMetas, err := e.Keys.ErasingNoteMeta(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -656,7 +694,7 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 		if p, ok := recs[h]; ok && !p.Unfinished && p.EraseID == notes[h] {
 			// The erased record is written already: the console stopped before it cleared the raw account IDs or removed the
 			// note. Clear the subjects again (a no-op when it was done) before removing the note.
-			if err := e.finishErasedSubject(ctx, h, notePersons[h]); err != nil {
+			if err := e.finishErasedSubject(ctx, h, noteMetas[h].Person); err != nil {
 				errs = append(errs, fmt.Errorf("clear the identity provider account IDs: %w", err))
 				continue
 			}
@@ -670,9 +708,15 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 			errs = append(errs, errors.New("an erasure of a person runs in this console; its note is tried again"))
 			continue
 		}
-		if err := e.Keys.MarkErased(ctx, h); err != nil {
+		var markErr error
+		if meta := noteMetas[h]; meta.Scoped {
+			markErr = e.Keys.MarkErasedPeriod(ctx, h, meta.Period.From, meta.Period.To)
+		} else {
+			markErr = e.Keys.MarkErased(ctx, h)
+		}
+		if markErr != nil {
 			e.end(h)
-			errs = append(errs, fmt.Errorf("mark the person as erased: %w", err))
+			errs = append(errs, fmt.Errorf("mark the person as erased: %w", markErr))
 			continue
 		}
 		todo = append(todo, h)
@@ -707,9 +751,8 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 		if err == nil {
 			err = e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: "ambit-console", SubjectHash: h, RowsBefore: before, RowsAfter: after, Detail: ResumedDetail, EraseID: id})
 		}
-		if err == nil {
-			err = e.finishErasedSubject(ctx, h, notePersons[h])
-		}
+		// The raw account IDs stay until a new erasure that has the email address: the Sessions rows and the statements
+		// of the answer are still to do, and S is needed for them (ResumedDetail says so).
 		if err == nil {
 			err = e.Keys.ClearErasing(ctx, h, id)
 		}
@@ -1013,7 +1056,7 @@ func (s ClickHouseCaptureStore) mutationRunning(ctx context.Context, table, need
 	return n > 0, err
 }
 
-func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFingerprint string, scope *EraseScope, pairHashes, subjectHashes, anyHashes []string) error {
+func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFingerprint string, scope *EraseScope, rowSubjectHashes, pairHashes, subjectHashes, anyHashes []string) error {
 	var exists uint64
 	if err := s.row(ctx, &exists, "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?", stepsState); err != nil {
 		return err
@@ -1021,7 +1064,7 @@ func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFi
 	if exists == 0 {
 		return fmt.Errorf("the Sessions state table %s does not exist: cannot store the subject tombstones of the erasure", stepsState)
 	}
-	if len(pairHashes)+len(subjectHashes)+len(anyHashes) == 0 {
+	if len(rowSubjectHashes)+len(pairHashes)+len(subjectHashes)+len(anyHashes) == 0 {
 		return nil
 	}
 	qctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_queries": 0}))
@@ -1050,7 +1093,10 @@ func (s ClickHouseCaptureStore) AddSubjectTombstones(ctx context.Context, saltFi
 			}
 		}
 	}
-	keys := make([]string, 0, len(pairHashes)+len(subjectHashes)+len(anyHashes))
+	keys := make([]string, 0, len(rowSubjectHashes)+len(pairHashes)+len(subjectHashes)+len(anyHashes))
+	for _, h := range rowSubjectHashes {
+		keys = append(keys, stateTombstoneRow+h)
+	}
 	for _, h := range pairHashes {
 		keys = append(keys, stateTombstonePair+h)
 	}
@@ -1451,6 +1497,11 @@ func (s ClickHouseCaptureStore) EraseSteps(ctx context.Context, email string, id
 	scope := identity.Scope
 	var total uint64
 	del := func(where string, params clickhouse.Parameters) error {
+		if scope != nil && !scope.Multi && !scope.To.IsZero() {
+			// A single person's record is cleared up to the erasure time: a call made after it (in the settling wait) is
+			// recorded again, and a new person bound meanwhile keeps its rows.
+			where = "(" + where + ") AND ts < " + stepsNanoTimeSQL(scope.To)
+		}
 		p := clickhouse.Parameters{"email": chString(email)}
 		if scope != nil {
 			p["s"] = arrayLiteral(scope.Subjects)

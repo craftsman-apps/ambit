@@ -370,16 +370,17 @@ func (k *CaptureKeys) MarkErasing(ctx context.Context, subjectHash, eraseID stri
 // ReplaceErasing is MarkErasing that also returns the note it replaced ("" when there was none; "1" is the note of an older console), so that
 // an erasure that does not start can put it back (RestoreErasing): the note of the earlier erasure is the only thing that finishes it.
 func (k *CaptureKeys) ReplaceErasing(ctx context.Context, subjectHash, eraseID string) (prev string, err error) {
-	return k.ReplaceErasingForPerson(ctx, subjectHash, eraseID, "")
+	return k.ReplaceErasingForScope(ctx, subjectHash, eraseID, "", erasePeriod{}, false)
 }
 
-// ReplaceErasingForPerson is ReplaceErasing with the person whose raw account IDs are cleared when the erasure finishes
-// ("" when no person of the record is cleared). The note keeps the person ID only while the erasure is unfinished, so a
-// restart finishes the clear even after the erased record was written.
-func (k *CaptureKeys) ReplaceErasingForPerson(ctx context.Context, subjectHash, eraseID, person string) (prev string, err error) {
+// ReplaceErasingForScope is ReplaceErasing with the metadata an unfinished erasure needs when the console starts again: the
+// person whose raw account IDs are cleared when the erasure reaches its erased record, and the person record's period (so
+// the mark the restart writes is scoped and cannot delete another person's Sessions rows). scoped false: no person record.
+// The metadata stays only while the erasure is unfinished.
+func (k *CaptureKeys) ReplaceErasingForScope(ctx context.Context, subjectHash, eraseID, person string, period erasePeriod, scoped bool) (prev string, err error) {
 	value := erasingValue(eraseID)
-	if person != "" {
-		value += "|" + person
+	if scoped {
+		value += "|" + person + "|" + formatErasePeriod(period.From, period.To)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -395,7 +396,7 @@ func (k *CaptureKeys) ReplaceErasingForPerson(ctx context.Context, subjectHash, 
 	return prev, err
 }
 
-// erasingID is the erasure ID of a note value (the part before an optional "|person").
+// erasingID is the erasure ID of a note value (the part before optional "|person|from|to" metadata).
 func erasingID(v string) string {
 	id, _, _ := strings.Cut(v, "|")
 	return id
@@ -462,9 +463,16 @@ func (k *CaptureKeys) ErasingNotes(ctx context.Context) (map[string]string, erro
 	return out, nil
 }
 
-// ErasingNotePersons returns the person ID recorded with each unfinished erasure note (only an erasure that clears the
-// current person's raw account IDs has one).
-func (k *CaptureKeys) ErasingNotePersons(ctx context.Context) (map[string]string, error) {
+// erasingNoteMeta is the metadata of an unfinished erasure note: the current person whose raw account IDs are cleared when
+// the erasure reaches its erased record ("" when none), and the person record's period when the note has one.
+type erasingNoteMeta struct {
+	Person string
+	Period erasePeriod
+	Scoped bool
+}
+
+// ErasingNoteMeta returns the metadata recorded with each unfinished erasure note.
+func (k *CaptureKeys) ErasingNoteMeta(ctx context.Context) (map[string]erasingNoteMeta, error) {
 	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, nil
@@ -472,13 +480,25 @@ func (k *CaptureKeys) ErasingNotePersons(ctx context.Context) (map[string]string
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
+	out := map[string]erasingNoteMeta{}
 	for key, v := range cm.Data {
-		if h, ok := strings.CutPrefix(key, "erasing."); ok && h != "" {
-			if _, person, ok := strings.Cut(v, "|"); ok && person != "" {
-				out[h] = person
-			}
+		h, ok := strings.CutPrefix(key, "erasing.")
+		if !ok || h == "" {
+			continue
 		}
+		fields := strings.Split(v, "|")
+		var m erasingNoteMeta
+		if len(fields) >= 2 {
+			m.Person = fields[1]
+		}
+		if len(fields) >= 4 {
+			p, err := parseErasePeriod(fields[2] + "|" + fields[3])
+			if err != nil {
+				return nil, fmt.Errorf("erasure note %s: %w", h, err)
+			}
+			m.Period, m.Scoped = p, true
+		}
+		out[h] = m
 	}
 	return out, nil
 }

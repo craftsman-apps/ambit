@@ -21,6 +21,7 @@ type eraseStore struct {
 	steps                                           map[string]uint64
 	stepsSubjects                                   map[string][]ErasedSubject
 	tombstonePairs, tombstoneSubjects, tombstoneAny []string
+	tombstoneRowSubjects                            []string
 	tombstoneSaltFingerprint                        string
 	tombstoneScope                                  *EraseScope
 	failTombstones                                  error
@@ -100,13 +101,14 @@ func (e *eraseStore) EraseSteps(_ context.Context, email string, identity Erased
 	delete(e.steps, email)
 	return n, nil
 }
-func (e *eraseStore) AddSubjectTombstones(_ context.Context, saltFingerprint string, scope *EraseScope, pairHashes, subjectHashes, anyHashes []string) error {
+func (e *eraseStore) AddSubjectTombstones(_ context.Context, saltFingerprint string, scope *EraseScope, rowSubjectHashes, pairHashes, subjectHashes, anyHashes []string) error {
 	e.order = append(e.order, "tombstones")
 	if e.failTombstones != nil {
 		return e.failTombstones
 	}
 	e.tombstoneSaltFingerprint = saltFingerprint
 	e.tombstoneScope = scope
+	e.tombstoneRowSubjects = append(e.tombstoneRowSubjects, rowSubjectHashes...)
 	e.tombstonePairs = append(e.tombstonePairs, pairHashes...)
 	e.tombstoneSubjects = append(e.tombstoneSubjects, subjectHashes...)
 	e.tombstoneAny = append(e.tombstoneAny, anyHashes...)

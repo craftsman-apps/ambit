@@ -919,6 +919,13 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 	}
 	_, oerr := s.owner(ctx, email)
 	bad := errors.Is(oerr, errBadOwner) // an unreadable record is replaced, or reactivation would fail forever
+	if release {
+		// Remove the held-address entry before the record changes, so a failed write is retried with the record still
+		// offboarded (and the fast path never skips it).
+		if err := s.setHeldListed(ctx, email, false); err != nil {
+			return err
+		}
+	}
 	owner, wrote, err := s.changeOwner(ctx, email, errBadOwner, func(o *Owner, exists bool) (bool, error) {
 		if !exists {
 			return false, nil
@@ -940,11 +947,6 @@ func (s *KeyService) reactivate(ctx context.Context, email string, release bool)
 		return changed, nil
 	})
 	if wrote {
-		if release {
-			if lerr := s.setHeldListed(ctx, email, false); lerr != nil {
-				slog.Error("reactivate: the address stays in the list of held addresses; the hourly repair removes it", "email", email, "err", lerr)
-			}
-		}
 		detail := ""
 		if owner.Person != "" {
 			detail = "person=" + owner.Person

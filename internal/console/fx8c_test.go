@@ -91,6 +91,43 @@ func TestU10_SCIMOffboardingPersonAndRelease(t *testing.T) {
 	}
 }
 
+// U10: a new SCIM user created inactive for an offboarded address releases the owner record when it is later activated.
+func TestU10_SCIMInactiveNewUserReleasesOnActivate(t *testing.T) {
+	mux, s, _, _ := scimFixture(t)
+	ctx := context.Background()
+	s.Keys.PersonKey = testPersonKey
+	const email = "user06@example.com"
+	oldPerson := mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-account-u10-inactive"))
+	if rec := s.Offboard(ctx, email, "scim DELETE"); !rec.CompleteSuccess {
+		t.Fatalf("offboard: %+v", rec)
+	}
+	r := scimDo(t, mux, "POST", "/scim/v2/Users", scimToken, map[string]any{"schemas": []string{scimUserSchema}, "userName": email,
+		"active": false, "emails": []any{map[string]any{"value": email, "primary": true}}})
+	if r.Code != http.StatusCreated {
+		t.Fatalf("create inactive: %d %s", r.Code, r.Body)
+	}
+	if strings.Contains(r.Body.String(), "releaseOnActivate") {
+		t.Fatalf("the SCIM resource exposes the internal release flag: %s", r.Body)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("created user: %s (%v)", r.Body, err)
+	}
+	if r := patchActive(t, mux, created.ID, true); r.Code != http.StatusOK {
+		t.Fatalf("activate: %d %s", r.Code, r.Body)
+	}
+	o := ownerOf(t, s.Keys, email)
+	if !o.Released || o.Offboarded || o.Person != oldPerson {
+		t.Fatalf("owner after activating the new user: %+v", o)
+	}
+	newPerson := mustBind(t, s.Keys, email, signIn1(srcAcme, "idp-account-u10-inactive"))
+	if newPerson == oldPerson {
+		t.Fatalf("the new SCIM user kept the former person %s", oldPerson)
+	}
+}
+
 func TestU10_SCIMPatchActiveKeepsThePerson(t *testing.T) {
 	mux, s, _, _ := scimFixture(t)
 	s.Keys.PersonKey = testPersonKey
@@ -333,7 +370,7 @@ func TestU13_EraseCurrentPersonClearsSubjectKeepsHash(t *testing.T) {
 	if f.st.bySubject[hash] != 0 || res.CaptureRows != 3 || !erasedMark(f.keys, hash) {
 		t.Fatalf("captured content/erased mark: rows %d, res %+v", f.st.bySubject[hash], res)
 	}
-	if len(f.st.tombstoneAny) == 0 && len(f.st.tombstoneSubjects) == 0 {
+	if len(f.st.tombstoneRowSubjects) == 0 {
 		t.Fatal("the raw subject S was not tombstoned")
 	}
 	marks, _ := f.keys.ErasedMarkScopes(context.Background())
@@ -360,9 +397,9 @@ func TestU13_FailedProofKeepsSubjectsForRetry(t *testing.T) {
 		t.Fatalf("the failed proof lost the raw subject: %+v", o.Identities)
 	}
 	hash, _ := f.keys.SubjectHash(context.Background(), f.email)
-	persons, _ := f.keys.ErasingNotePersons(context.Background())
-	if persons[hash] != f.new {
-		t.Fatalf("unfinished note person %q, want %q", persons[hash], f.new)
+	metas, _ := f.keys.ErasingNoteMeta(context.Background())
+	if metas[hash].Person != f.new || !metas[hash].Scoped || !metas[hash].Period.From.Equal(f.t1) || !metas[hash].Period.To.Equal(f.t2) {
+		t.Fatalf("unfinished note meta %+v, want person %s period %v..%v", metas[hash], f.new, f.t1, f.t2)
 	}
 	res, err := f.e.Erase(context.Background(), "admin@corp.example", f.email, f.new, "Case 2")
 	if err != nil {
@@ -374,6 +411,89 @@ func TestU13_FailedProofKeepsSubjectsForRetry(t *testing.T) {
 	o = ownerOf(t, f.ks, f.email)
 	if len(o.Identities) != 1 || o.Identities[0].Subject != "" || o.Identities[0].SubjectHash == "" {
 		t.Fatalf("identities after the retry: %+v", o.Identities)
+	}
+}
+
+// U13: a restart that finishes an unfinished erasure writes the scoped mark from the note, and leaves the raw subjects in
+// the record for a new erasure that does the Sessions rows and statements.
+func TestU13_ResumeKeepsPeriodAndSubjects(t *testing.T) {
+	f := newPeopleEraseFixture(t, true)
+	ctx := context.Background()
+	hash, _ := f.keys.SubjectHash(ctx, f.email)
+	if _, err := f.keys.ReplaceErasingForScope(ctx, hash, "e1", f.new, erasePeriod{From: f.t1, To: f.t2}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.record(ctx, CaptureProof{Time: f.t2, Action: ProofEraseStarted, Actor: "admin@corp.example", SubjectHash: hash, Reason: "Case 2", EraseID: "e1"}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.e.Resume(ctx); err != nil || n != 1 {
+		t.Fatalf("Resume: %d %v", n, err)
+	}
+	marks, _ := f.keys.ErasedMarkScopes(ctx)
+	if ps := marks[hash]; len(ps) != 1 || !ps[0].From.Equal(f.t1) || !ps[0].To.Equal(f.t2) {
+		t.Fatalf("mark periods after Resume: %+v, want %v..%v", ps, f.t1, f.t2)
+	}
+	if notes, _ := f.keys.ErasingNotes(ctx); len(notes) != 0 {
+		t.Fatalf("notes after Resume: %v", notes)
+	}
+	o := ownerOf(t, f.ks, f.email)
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "idp-new" {
+		t.Fatalf("Resume of an unfinished erasure lost S: %+v", o.Identities)
+	}
+}
+
+// U13: a restart after the erased record was written clears the raw subjects the pending clear missed.
+func TestU13_ResumeFinishesClearingSubjects(t *testing.T) {
+	f := newPeopleEraseFixture(t, true)
+	ctx := context.Background()
+	hash, _ := f.keys.SubjectHash(ctx, f.email)
+	if _, err := f.keys.ReplaceErasingForScope(ctx, hash, "e1", f.new, erasePeriod{From: f.t1, To: f.t2}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.keys.MarkErasedPeriod(ctx, hash, f.t1, f.t2); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []CaptureProof{
+		{Time: f.t2, Action: ProofEraseStarted, Actor: "admin@corp.example", SubjectHash: hash, Reason: "Case 2", EraseID: "e1"},
+		{Time: f.t2, Action: ProofErased, Actor: "admin@corp.example", SubjectHash: hash, Reason: "Case 2", Detail: EraseKeptHashDetail, EraseID: "e1"},
+	} {
+		if err := f.e.record(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := f.e.Resume(ctx); err != nil || n != 0 {
+		t.Fatalf("Resume: %d %v", n, err)
+	}
+	o := ownerOf(t, f.ks, f.email)
+	if len(o.Identities) != 1 || o.Identities[0].Subject != "" || o.Identities[0].SubjectHash == "" {
+		t.Fatalf("identities after Resume: %+v", o.Identities)
+	}
+	if notes, _ := f.keys.ErasingNotes(ctx); len(notes) != 0 {
+		t.Fatalf("notes after Resume: %v", notes)
+	}
+}
+
+// U13: a person bound to the address while the receiver was stopping makes the erasure ask again before any Sessions row
+// is deleted with the old (one-person) scope.
+func TestU13_EraseAbortsWhenPersonChanges(t *testing.T) {
+	f := newPeopleEraseFixture(t, false)
+	ctx := context.Background()
+	f.st.onErase = func() {
+		f.clk.Set(f.t2)
+		if _, _, err := f.ks.changeOwner(ctx, f.email, nil, func(o *Owner, _ bool) (bool, error) { o.Released = true; return true, nil }); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := f.ks.BindPerson(ctx, f.email, signIn1(srcAcme, "idp-second"), ViaOAuth); err != nil {
+			t.Error(err)
+		}
+	}
+	_, err := f.e.Erase(ctx, "admin@corp.example", f.email, f.old, "Case 3")
+	if err == nil || !strings.Contains(err.Error(), "changed while the erasure ran") {
+		t.Fatalf("err = %v, want the person-record change error", err)
+	}
+	if len(f.st.eraseIdentities) != 0 {
+		t.Fatalf("EraseSteps ran after the person record changed: %+v", f.st.eraseIdentities)
 	}
 }
 

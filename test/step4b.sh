@@ -29,6 +29,7 @@ done
 pass "1 Server time lists its tools in status: $n"
 
 # 2 · user01 (viewer) asks for a server; nothing runs yet
+at_case_where 2 AT-SCOPE-07
 sign_in keycloak user01 user01-test-pass
 code=$(api POST /api/server-requests "{\"serverName\":\"time-b\",\"displayName\":\"Time, second copy\",\"image\":\"$IMAGE\",\"reason\":\"step 4b test\"}")
 [[ "$code" == 201 ]] || fail "2 request: $code $(cat "$W/api")"
@@ -42,13 +43,19 @@ code=$(api POST /api/server-requests "{\"serverName\":\"time-c\",\"image\":\"ghc
 pass "2 user01 requested time-b ($REQ); no Server yet; she cannot approve; a tag-only image is refused"
 
 # 3 · separation of duties: an approver cannot approve their own request
+at_case_where 3 AT-SCOPE-07
 sign_in keycloak user11 user11-test-pass
 code=$(api POST /api/server-requests "{\"serverName\":\"time-c\",\"image\":\"$IMAGE\"}")
 [[ "$code" == 201 ]] || fail "3 user11 request: $code"
 OWN=$(field 'd["name"]')
 code=$(api POST "/api/server-requests/$OWN/approve" '{}')
 [[ "$code" == 403 && "$(cat "$W/api")" == *"another approver"* ]] || fail "3 own approval: $code $(cat "$W/api")"
-pass "3 user11 (approver) cannot approve his own request: $(field 'd["error"]')"
+sign_in keycloak user10 user10-test-pass
+DAY3=$(date -u +%Y-%m-%d); NEXT3=$(date -u -v+1d +%Y-%m-%d 2>/dev/null || date -u -d tomorrow +%Y-%m-%d)
+wait_for 90 '[[ $(api GET "/api/audit?approvals=true&from=$DAY3&to=$NEXT3") == 200 && $(field "sum(1 for e in d[\"events\"] if e[\"action\"]==\"approve-refused\" and e[\"request\"]==\"$OWN\" and e[\"actor\"]==\"user11@example.com\" and e[\"reason\"]==\"own request\")") -ge 1 ]]' ||
+  fail "3 self-approval refusal not recorded: $(head -c 600 "$W/api")"
+sign_in keycloak user11 user11-test-pass
+pass "3 user11 (approver) cannot approve his own request (403, recorded as approve-refused / own request): $(field 'd["error"]')"
 
 # 4 · user11 approves user01's request: the Server is created with the record, starts, and lists its tools
 code=$(api POST "/api/server-requests/$REQ/approve" '{"comment":"digest matches the catalog"}')
@@ -63,10 +70,14 @@ code=$(api POST "/api/server-requests/$REQ/deny" '{}')
 [[ "$code" == 409 ]] || fail "4 second decision: $code"
 pass "4 user11 approved; time-b created with requested-by user01, approved-by user11, exact digest; Running with tools: $n"
 
-# 5 · approval alone grants nothing: user01 cannot see time-b's tools yet
+# 5 · approval alone grants nothing: user01 cannot see time-b's tools yet, and a direct call is refused
+at_case_where 5 AT-SCOPE-07
 tools "$(token user01)"
 [[ "$TOOLS" != *time-b_* ]] || fail "5 user01 sees time-b tools before any rule: $TOOLS"
-pass "5 approved server is still closed until a rule names it (user01: $TOOLS)"
+mcp_open "$(token user01)"
+r=$(call time-b_convert_time '{"source_timezone":"UTC","time":"12:00","target_timezone":"Asia/Seoul"}')
+[[ "$r" == error* ]] || fail "5 approved server without a rule allowed a direct call: $r"
+pass "5 approved server is still closed until a rule names it (user01: $TOOLS; direct call refused: $r)"
 
 # 6 · user10 (admin) grants eng one tool of time-b in the rules form; user01 sees it, and only it
 sign_in keycloak user10 user10-test-pass

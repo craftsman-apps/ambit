@@ -110,10 +110,13 @@ print(" ".join(sorted(set(out))))' "$NS")
 [[ -z "$orphans" ]] || fail "C7 NetworkPolicy selectors match no running pod (labels changed?): $orphans"
 pass "C7 every NetworkPolicy selector matches running pods"
 
+# C8 · MCP tool names stay <server>_<tool>; an unknown server, an unknown tool and a denied tool get one answer.
+at_case_where C8 AT-SCOPE-01
 c8_check
 pass "C8 tool names <server>_<tool>; an unknown server, an unknown tool, a denied tool and a changed tool of a server the person may not use get the same HTTP 400 application/json -32602 'unknown resource' with the exact id (string, 0, large number, whole-number floats), all headers except Date and bytes matching a denied tool/prompt, on every protocol version tested; session and protocol errors pass through unchanged"
 
 # C9 · a model a person may not use is refused with 403 (per-model rules on AgentgatewayModel).
+at_case_where C9 AT-SCOPE-01
 c=$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $A" -H 'Content-Type: application/json' \
   -d '{"model":"nvidia/nemotron-3-super-120b-a12b:free","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}' http://llm.localtest.me:$HOST_PORT/v1/chat/completions)
 [[ "$c" == 403 ]] || fail "C9 user01 (eng) was not refused the ml-research model: HTTP $c"
@@ -162,6 +165,7 @@ pass "C12 groups claim reaches the console through Dex ($groups)"
 # C14 · agentgateway parses LLM requests on Ambit's route: a call to the mock model is logged with its model and
 #       token counts (the Usage page's cost depends on them; a route that falls back to passthrough loses them),
 #       other paths are refused (404, charts/ambit/templates/llm.yaml), and a client's X-Ambit-User header never reaches a model.
+at_case_where C14 AT-SCOPE-04
 ensure_llm_setup "$NS"
 since=$(date -u -v-3S +"%Y-%m-%d %H:%M:%S" 2>/dev/null || date -u -d '3 seconds ago' +"%Y-%m-%d %H:%M:%S")
 # This call carries its own session ID, which the gateway logs as a hash (ambit.session.client, the first 16 characters of SHA-256): the check

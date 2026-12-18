@@ -128,18 +128,18 @@
       "lists": ["ASI03", "ASI10", "MCP07"],
       "atlas": ["AML.T0012"],
       "kind": "tag",
-      "where": ["test/step6.sh#3", "test/stepagents.sh#10", "test/stepagents.sh#12", "test/oauthtest/gateway.py#4", "test/oauthtest/gateway.py#7"],
+      "where": ["test/step6.sh#3", "test/stepagents.sh#10", "test/stepagents.sh#12", "test/stepkeys.sh#6", "test/oauthtest/gateway.py#4", "test/oauthtest/gateway.py#7"],
       "package": "AP6",
       "advisories": [],
       "after": null
     },
     {
       "id": "AT-SCOPE-04",
-      "title": "Caller identity comes from the credential, never from a request header.",
+      "title": "Caller identity comes from the credential, never from a request header: a key wins over a token sent with it.",
       "lists": ["ASI03", "MCP07"],
       "atlas": ["AML.T0073"],
       "kind": "tag",
-      "where": ["test/contracts.sh#C14", "test/stepkeys.sh#10"],
+      "where": ["test/contracts.sh#C14", "test/stepkeys.sh#10", "test/stepfd.sh#9"],
       "package": "AP6",
       "advisories": [],
       "after": null
@@ -289,7 +289,7 @@
     },
     {
       "id": "AT-SESSION-04",
-      "title": "A server taken off the front door cannot be used from an open public session.",
+      "title": "Taking a server off the front door ends an open public session and the server cannot be used there.",
       "lists": ["MCP07", "MCP09"],
       "atlas": [],
       "kind": "new",

@@ -62,7 +62,7 @@ for p in /dex/userinfo /dex/token/introspect /dex/device /dex/device/code /dex/d
          /dex/theme/../token/introspect /dex/authx /dex/callbackx /dex/keys/x /dex/USERINFO /dex/auth%2f..%2fuserinfo; do
   for m in GET POST; do
     body=(); [[ "$m" == POST ]] && body=(-d 'token=x')
-    c=$(dexcode -X "$m" -H 'Authorization: Bearer x' "${body[@]}" "$p")
+    c=$(dexcode -X "$m" -H 'Authorization: Bearer x' ${body[@]+"${body[@]}"} "$p")
     [[ "$c" == 404 ]] || fail "9 $m $p on the console host: HTTP $c, want 404: $(head -c 200 "$W/dex")"
     grep -qi '^www-authenticate:' "$W/dexh" && fail "9 $m $p: an answer with WWW-Authenticate, as Dex gives: $(head -c 200 "$W/dexh")"
   done

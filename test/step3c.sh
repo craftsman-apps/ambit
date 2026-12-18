@@ -4,6 +4,7 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
+HTTP_BASE=$BASE  # the http address to restore; BASE becomes the https address below
 G=ambitproject.dev
 LLM_VALUES=(-f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml)
 ensure_llm_setup "$NS"
@@ -74,7 +75,7 @@ helm upgrade ambit charts/ambit -n "$NS" "${LLM_VALUES[@]}" -f test/tls/values-t
 kubectl -n "$NS" rollout status deploy/ambit-dex --timeout=180s >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-console --timeout=180s >/dev/null
 sso_settled "$NS"
-restore() { helm upgrade ambit charts/ambit -n "$NS" "${LLM_VALUES[@]}" --wait --timeout 5m >/dev/null; kubectl -n "$NS" rollout status deploy/ambit-console --timeout=180s >/dev/null; }
+restore() { BASE=$HTTP_BASE helm upgrade ambit charts/ambit -n "$NS" "${LLM_VALUES[@]}" --wait --timeout 5m >/dev/null; kubectl -n "$NS" rollout status deploy/ambit-console --timeout=180s >/dev/null; }
 trap 'rc=$?; restore; on_exit $rc' EXIT
 HTTPS=https://console.localtest.me:$HTTPS_PORT
 r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://console.localtest.me:$HOST_PORT/login)

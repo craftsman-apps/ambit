@@ -247,7 +247,9 @@ With the ClickHouse that the chart installs, the collector writes with its own u
            passwordSecret: ambit-collector-clickhouse-password   # a Secret with the key "password"
    ```
 
-   Both values go together; with only `user` the chart does not render. The console keeps `external.user` and `external.passwordSecret`. Without `collector.user` nothing changes.
+   Both values go together; with only one of them the chart does not render. The console keeps `external.user` and `external.passwordSecret`. Without `collector.user` nothing changes.
+
+**If you change `evidence.clickhouse.external.user` later** (for example to rotate the console's credentials), the summary views run with the rights of the console's ClickHouse user, so they must follow it: at its next start the console moves its own five views to the new user (the new user needs the same rights, including `ALTER VIEW MODIFY SQL SECURITY`). Do not drop the old user before that start has finished. A view that you made yourself, with another definer, is not changed: the console writes an error that names it at every start.
 
 `SQL SECURITY DEFINER` on a materialized view needs ClickHouse 24.2 or later; Ambit is tested with the version of the chart (26.3). Use a server of the same major version as the chart's.
 

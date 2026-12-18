@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -144,35 +145,72 @@ func ListViews(ctx context.Context, db *sql.DB) ([]viewInfo, error) {
 	return out, rows.Err()
 }
 
-// viewSecuritySQL is one ALTER for each view whose stored statement has no SQL SECURITY DEFINER.
-func viewSecuritySQL(views []viewInfo) []string {
+// ownViews are the summary views that this code makes. Their definer must be the console's user of today: when an external ClickHouse's
+// console user changes (external.user), the views that name the old user would fail for the collector's inserts.
+var ownViews = map[string]bool{llmView: true, compressView: true, classifierView: true, stepsView: true, callsView: true}
+
+var definerRE = regexp.MustCompile(`DEFINER = (\S+) SQL SECURITY DEFINER`)
+
+// storedDefiner is the user that the statement of a view names as its definer, or "" when it names none.
+func storedDefiner(create string) string {
+	m := definerRE.FindStringSubmatch(create)
+	if m == nil {
+		return ""
+	}
+	return strings.Trim(m[1], "`'\"")
+}
+
+// viewSecuritySQL is one ALTER for each view that has no SQL SECURITY DEFINER, and for each view of this code whose definer is not the
+// console's current user. A view of another origin that names another definer is left alone (viewsOfAnotherDefiner lists it).
+func viewSecuritySQL(views []viewInfo, current string) []string {
 	var out []string
 	for _, v := range views {
-		if !strings.Contains(v.Create, "SQL SECURITY DEFINER") {
+		switch {
+		case !strings.Contains(v.Create, "SQL SECURITY DEFINER"):
+			out = append(out, "ALTER TABLE "+quoteIdent(v.Name)+" MODIFY "+viewSecurity)
+		case ownViews[v.Name] && storedDefiner(v.Create) != "" && storedDefiner(v.Create) != current:
 			out = append(out, "ALTER TABLE "+quoteIdent(v.Name)+" MODIFY "+viewSecurity)
 		}
 	}
 	return out
 }
 
-// SecureViews makes every materialized view of the database run with its owner's rights. It returns the names of the views it
-// could not change, with the first error.
+// viewsOfAnotherDefiner names the views that this code does not make and that run as another user than the console's.
+func viewsOfAnotherDefiner(views []viewInfo, current string) []string {
+	var out []string
+	for _, v := range views {
+		if d := storedDefiner(v.Create); !ownViews[v.Name] && d != "" && d != current {
+			out = append(out, v.Name+" (definer "+d+")")
+		}
+	}
+	return out
+}
+
+// SecureViews makes every materialized view of the database run with its owner's rights, and moves the views of this code to the
+// console's current user. It returns the names of the views it could not change, with the first error.
 func SecureViews(ctx context.Context, db *sql.DB) (failed []string, err error) {
 	views, err := ListViews(ctx, db)
 	if err != nil {
 		return nil, err
 	}
+	var current string
+	if err := db.QueryRowContext(ctx, "SELECT currentUser()").Scan(&current); err != nil {
+		return nil, fmt.Errorf("current user: %w", err)
+	}
 	for _, v := range views {
-		if len(viewSecuritySQL([]viewInfo{v})) == 0 {
+		stmts := viewSecuritySQL([]viewInfo{v}, current)
+		if len(stmts) == 0 {
 			continue
 		}
-		q := viewSecuritySQL([]viewInfo{v})[0]
-		if _, xerr := db.ExecContext(ctx, q); xerr != nil {
+		if _, xerr := db.ExecContext(ctx, stmts[0]); xerr != nil {
 			failed = append(failed, v.Name)
 			if err == nil {
-				err = fmt.Errorf("%s: %w", q, xerr)
+				err = fmt.Errorf("%s: %w", stmts[0], xerr)
 			}
 		}
+	}
+	if other := viewsOfAnotherDefiner(views, current); len(other) > 0 {
+		slog.Error("these views run as another ClickHouse user than the console's; if that user is gone or has lost its rights, the collector's inserts into otel_logs fail: change their definer yourself", "console_user", current, "views", other)
 	}
 	return failed, err
 }

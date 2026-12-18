@@ -95,7 +95,7 @@ Each part runs on its own runner and its own kind cluster. Measured in the merge
 | a | 0 1 2 3 3b 3c args, Playwright | 11 (15) | 11 (15) |
 | b | 8 fallback | 15 (16) | 15 (16) |
 | c | 10 keys 9 compress sa | 16 (17) | 16 (17) |
-| d | 12 ext savings evidence | 13 (15) | 13 (15) |
+| d | 12 ext savings guardrec evidence collectorcreds | 13 (15) | about 25 (not measured yet) |
 | e | 4a 4b 4c 4d 5 6 7 guard fd platforms rotate | 17 (18) | 18 (19) |
 | f | agents agentconn stderr | 17 (18) | 17 (18) |
 | g | oauth | 32 (35) | removed |

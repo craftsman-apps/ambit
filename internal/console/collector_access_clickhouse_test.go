@@ -102,6 +102,21 @@ func TestCollectorUserOnClickHouse(t *testing.T) {
 		"SHOW CREATE USER " + CollectorClickHouseUser + " ",
 		"ALTER USER " + CollectorClickHouseUser + " IDENTIFIED BY 'x'",
 		"GRANT SELECT ON " + accessDB + ".* TO " + CollectorClickHouseUser,
+		// what a user with only these rights could still try: the server's own tables, table functions that read or reach outside, and the
+		// statements that change or stop work (they stay refused while select_from_system_db_requires_grant is true, and a later image
+		// or setting that opens one of them fails here). Measured on 26.3.78.119: SELECT * FROM numbers(1) and CREATE TEMPORARY TABLE are
+		// allowed; they read no data of Ambit and reach nothing outside the session.
+		"SELECT query FROM system.query_log LIMIT 1",
+		"SELECT * FROM system.processes",
+		"SELECT * FROM url('http://127.0.0.1:1/x', CSV, 'a UInt8')", // a table function that leaves the server needs a source grant
+		"SELECT * FROM file('x_fx14', CSV, 'a UInt8')",
+		"SELECT * FROM remote('127.0.0.1', system.one)",
+		"SELECT * FROM merge(currentDatabase(), '.*')",
+		"OPTIMIZE TABLE otel_logs FINAL",
+		"SYSTEM STOP MERGES otel_logs",
+		"KILL QUERY WHERE user = 'ambit'",
+		"CREATE OR REPLACE TABLE otel_logs (a UInt8) ENGINE = Memory",
+		"RENAME TABLE otel_logs TO x_fx14",
 	} {
 		if _, err := c.DB.ExecContext(ctx, q); err == nil {
 			t.Errorf("the collector's user may run: %s", q)
@@ -181,5 +196,86 @@ func TestInsertWithoutSQLSecurityIsHalfDone(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "SELECT") {
 		t.Errorf("unexpected failure: %v", err)
+	}
+}
+
+// L2: the console's ClickHouse user changes (external.user) and the old user is dropped. The console moves its views to the new user at
+// its next start, and the collector's inserts still fill every target. Without the move, the views would name a user that is gone.
+func TestViewsFollowTheConsoleUserOnClickHouse(t *testing.T) {
+	addr := os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR")
+	if addr == "" {
+		t.Skip("AMBIT_TEST_CLICKHOUSE_ADDR is not set")
+	}
+	ctx := context.Background()
+	adminUser, adminPw := os.Getenv("AMBIT_TEST_CLICKHOUSE_USER"), os.Getenv("AMBIT_TEST_CLICKHOUSE_PASSWORD")
+	boot := OpenAudit(ClickHouse{Addr: addr, User: adminUser, Password: adminPw, Database: "default"})
+	const db, oldUser, newUser = "fx14_move", "fx14_old_console", "fx14_new_console"
+	cleanup := func() {
+		for _, q := range []string{"DROP DATABASE IF EXISTS " + db + " SYNC", "DROP USER IF EXISTS " + oldUser, "DROP USER IF EXISTS " + newUser, "DROP USER IF EXISTS " + CollectorClickHouseUser} {
+			_, _ = boot.DB.ExecContext(ctx, q)
+		}
+	}
+	cleanup()
+	t.Cleanup(func() { cleanup(); boot.DB.Close() })
+	setup := []string{"CREATE DATABASE " + db}
+	for _, u := range []string{oldUser, newUser} { // a console user: all rights on its database, and the list of tables
+		setup = append(setup, "CREATE USER "+u+" IDENTIFIED WITH sha256_password BY 'pw-"+u+"'", "GRANT ALL ON "+db+".* TO "+u, "GRANT SELECT ON system.tables TO "+u)
+	}
+	for _, q := range setup {
+		if _, err := boot.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	ddl, err := os.ReadFile(os.Getenv("AMBIT_TEST_OTEL_LOGS_DDL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the views are made by the old console user, as 0.9.0 does at its first start
+	old := OpenAudit(ClickHouse{Addr: addr, User: oldUser, Password: "pw-" + oldUser, Database: db})
+	t.Cleanup(func() { old.DB.Close() })
+	if _, err := old.DB.ExecContext(ctx, strings.NewReplacer("otel.otel_logs", "otel_logs", "CREATE TABLE otel_logs", "CREATE TABLE IF NOT EXISTS otel_logs").Replace(string(ddl))); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSummaries(ctx, old.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SecureViews(ctx, old.DB); err != nil {
+		t.Fatal(err)
+	}
+	// the console is moved to another user, and the old user is dropped
+	nw := OpenAudit(ClickHouse{Addr: addr, User: newUser, Password: "pw-" + newUser, Database: db})
+	t.Cleanup(func() { nw.DB.Close() })
+	views, err := ListViews(ctx, nw.DB)
+	if err != nil || len(views) < 5 {
+		t.Fatalf("views %v, err %v", views, err)
+	}
+	for _, v := range views {
+		if storedDefiner(v.Create) != oldUser {
+			t.Fatalf("%s has the definer %q before the move, want %s", v.Name, storedDefiner(v.Create), oldUser)
+		}
+	}
+	if failed, err := SecureViews(ctx, nw.DB); err != nil || len(failed) != 0 {
+		t.Fatalf("the new console user could not move the views %v: %v", failed, err)
+	}
+	views, _ = ListViews(ctx, nw.DB)
+	for _, v := range views {
+		if storedDefiner(v.Create) != newUser {
+			t.Errorf("%s has the definer %q after the move, want %s", v.Name, storedDefiner(v.Create), newUser)
+		}
+	}
+	if _, err := boot.DB.ExecContext(ctx, "DROP USER "+oldUser); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range collectorUserSQL(db, "pw-collector") {
+		if _, err := boot.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	c := OpenAudit(ClickHouse{Addr: addr, User: CollectorClickHouseUser, Password: "pw-collector", Database: db})
+	t.Cleanup(func() { c.DB.Close() })
+	insertLog(t, c, time.Now().UTC(), llm("user1@example.com", `["eng"]`, "claude-sonnet", "", 1000, 200)) // fails the test when a view cannot run
+	var n uint64
+	if err := nw.DB.QueryRowContext(ctx, "SELECT count() FROM "+llmTable).Scan(&n); err != nil || n == 0 {
+		t.Errorf("%s has %d rows after the collector's insert (err %v)", llmTable, n, err)
 	}
 }

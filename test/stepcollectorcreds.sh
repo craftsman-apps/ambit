@@ -189,7 +189,7 @@ relabel = [{snake.get(k, k): v for k, v in rc.items()} for rc in pm[0]["spec"]["
 open(f"{w}/prom.yml", "w").write(yaml.safe_dump({"global": {"scrape_interval": "5s", "evaluation_interval": "5s"}, "scrape_configs": [{"job_name": "collector",
   "static_configs": [{"targets": ["host.docker.internal:18888"], "labels": {"namespace": ns, "pod": pod}}], "metric_relabel_configs": relabel}]}))
 PY
-kubectl -n "$NS" port-forward "pod/$(col_pod)" 18888:8888 >/dev/null 2>&1 & PF=$!
+kubectl -n "$NS" port-forward --address 0.0.0.0 "pod/$(col_pod)" 18888:8888 >/dev/null 2>&1 & PF=$!
 sleep 3
 PROM=ambit-fx14b-prom
 docker rm -f "$PROM" >/dev/null 2>&1 || true

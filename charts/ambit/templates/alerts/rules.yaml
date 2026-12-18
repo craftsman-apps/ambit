@@ -159,11 +159,12 @@ spec:
           # The receiver asks every sender for its bearer token (Secret ambit-otel-collector-token) and refuses a call without the right one before it reads
           # the body. The gateways have no counter of their own for a refused export, so this is the only place that shows it. The collector counts the call
           # only at the metrics level "detailed" (service.telemetry.metrics.level in files/otel-collector.yaml); the pattern takes the name with or without
-          # the unit suffix. Only the collector's pods count (other pods may serve gRPC with that metric name). The rate window is 2m and for is 5m, so a
-          # refusal that stops within about 3 minutes (old pods that are replaced at an upgrade) does not page; one that goes on does.
+          # the unit suffix. Only the collector's pods count (other pods may serve gRPC with that metric name). It looks at 10 minutes and waits 15: a
+          # sender that is refused all the time, or only now and then (the Hydra front and the gateways of a quiet install send rarely), fires about 16
+          # minutes after the first refusal; a refusal that stops within about 4 minutes (old pods that are replaced at an upgrade) does not.
           expr: |
-            sum by (namespace, pod) (rate({__name__=~"rpc_server_call_duration(_seconds)?_count", namespace="{{ $ns }}", pod=~"ambit-otel-collector-.+", rpc_response_status_code="UNAUTHENTICATED"}[2m])) > 0
-          for: 5m
+            sum by (namespace, pod) (increase({__name__=~"rpc_server_call_duration(_seconds)?_count", namespace="{{ $ns }}", pod=~"ambit-otel-collector-.+", rpc_response_status_code="UNAUTHENTICATED"}[10m])) > 0
+          for: 15m
           labels: { severity: warning }
           annotations:
             summary: "The audit collector refused records from a sender without the right token"

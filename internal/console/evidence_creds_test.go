@@ -77,7 +77,7 @@ func TestViewSecuritySQLCoversEveryViewWithoutTheClause(t *testing.T) {
 		{Name: "ambit_old_revision_mv", Create: "CREATE MATERIALIZED VIEW otel.ambit_old_revision_mv TO otel.old AS SELECT 1"},
 		{Name: "weird`name", Create: "CREATE MATERIALIZED VIEW otel.`weird\\`name` TO otel.t AS SELECT 1"},
 	}
-	got := viewSecuritySQL(views)
+	got := viewSecuritySQL(views, "ambit")
 	want := []string{
 		"ALTER TABLE `ambit_steps_v1_mv` MODIFY DEFINER = CURRENT_USER SQL SECURITY DEFINER",
 		"ALTER TABLE `ambit_old_revision_mv` MODIFY DEFINER = CURRENT_USER SQL SECURITY DEFINER",
@@ -86,8 +86,32 @@ func TestViewSecuritySQLCoversEveryViewWithoutTheClause(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("statements:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if len(viewSecuritySQL(nil)) != 0 {
+	if len(viewSecuritySQL(nil, "ambit")) != 0 {
 		t.Error("no views must give no statements")
+	}
+}
+
+// L2: the console's ClickHouse user changes (external.user): the views of this code that name the old user are moved to the new one, a view of
+// another origin is left alone and listed, and a view that already names the current user needs no statement.
+func TestViewSecuritySQLMovesOwnViewsToTheCurrentUser(t *testing.T) {
+	views := []viewInfo{
+		{Name: callsView, Create: "CREATE MATERIALIZED VIEW db." + callsView + " TO db.t DEFINER = old_user SQL SECURITY DEFINER AS SELECT 1"},
+		{Name: stepsView, Create: "CREATE MATERIALIZED VIEW db." + stepsView + " TO db.t DEFINER = `new_user` SQL SECURITY DEFINER AS SELECT 1"},
+		{Name: "customer_mv", Create: "CREATE MATERIALIZED VIEW db.customer_mv TO db.t DEFINER = report SQL SECURITY DEFINER AS SELECT 1"},
+	}
+	got := viewSecuritySQL(views, "new_user")
+	want := []string{"ALTER TABLE `" + callsView + "` MODIFY DEFINER = CURRENT_USER SQL SECURITY DEFINER"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("statements:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if other := viewsOfAnotherDefiner(views, "new_user"); len(other) != 1 || !strings.HasPrefix(other[0], "customer_mv") {
+		t.Errorf("views of another definer: %v, want customer_mv only", other)
+	}
+	if got := viewSecuritySQL(views, "old_user"); len(got) != 1 || !strings.Contains(got[0], stepsView) {
+		t.Errorf("with old_user as the current user only %s moves: %v", stepsView, got)
+	}
+	if storedDefiner("CREATE MATERIALIZED VIEW x AS SELECT 1") != "" {
+		t.Error("a view without the clause has no definer")
 	}
 }
 

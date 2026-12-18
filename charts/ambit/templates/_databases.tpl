@@ -34,6 +34,7 @@ collector.passwordSecret, which the customer made (docs/install.md). */}}
 {{- define "ambit.clickhouse.collectorPasswordSecret" -}}
 {{- with .Values.evidence.clickhouse.external -}}
 {{- if and .host (.collector | default dict).user }}{{ required "evidence.clickhouse.external.collector.passwordSecret is required with evidence.clickhouse.external.collector.user" .collector.passwordSecret }}
+{{- else if and .host (.collector | default dict).passwordSecret }}{{ fail "evidence.clickhouse.external.collector.passwordSecret is set without evidence.clickhouse.external.collector.user: set the user too (the collector then uses both), or remove collector.passwordSecret (the collector then uses external.user and external.passwordSecret)" }}
 {{- else if .host }}{{ required "evidence.clickhouse.external.passwordSecret is required with an external ClickHouse" .passwordSecret }}
 {{- else }}ambit-otel-collector-clickhouse{{ end -}}
 {{- end -}}

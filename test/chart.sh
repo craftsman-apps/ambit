@@ -797,7 +797,7 @@ assert {n for n,_ in got}==want, (got,want)' "every sender has the token file an
 # the alert for a refused sender
 al=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set alerts.enabled=true,evidence.enabled=true)
 out=$al check 'r=[x for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"] if x["alert"]=="AmbitAuditSenderRefused"]
-assert len(r)==1 and r[0]["for"]=="5m" and r[0]["labels"]["severity"]=="warning" and "UNAUTHENTICATED" in r[0]["expr"], r' "alert AmbitAuditSenderRefused renders"
+assert len(r)==1 and r[0]["for"]=="15m" and r[0]["labels"]["severity"]=="warning" and "UNAUTHENTICATED" in r[0]["expr"], r' "alert AmbitAuditSenderRefused renders"
 out=$al check 'pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"][0]
 rc=pm["metricRelabelings"]
 assert pm["port"]=="metrics" and rc[0]["targetLabel"]=="__name__" and rc[0]["replacement"].startswith("rpc_server_call_duration") and [x.get("action") for x in rc[1:]]==["labelmap","labeldrop"], pm' "the collector PodMonitor gives rpc.server.call.duration and its status label their underscore names (Prometheus 3 keeps the dots)"
@@ -819,6 +819,8 @@ assert env["CLICKHOUSE_PASSWORD"]["valueFrom"]["secretKeyRef"]=={"name":"x-colle
 cenv={e["name"]:e.get("value") for e in one("Deployment","ambit-console")["spec"]["template"]["spec"]["containers"][0]["env"]}
 assert cenv["AMBIT_CLICKHOUSE_COLLECTOR_USER"]=="ambit_collector" and cenv["AMBIT_CLICKHOUSE_PASSWORD"] is None, cenv  # the console keeps its own user and password' "external ClickHouse with collector.user: the collector uses its own user and Secret; the console keeps its own"
 ! helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "${EXT[@]}" --set evidence.clickhouse.external.collector.user=ambit_collector >/dev/null 2>&1 || { echo "FAIL chart: evidence.clickhouse.external.collector.user without collector.passwordSecret must not render"; exit 1; }
+msg=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "${EXT[@]}" --set evidence.clickhouse.external.collector.passwordSecret=x-collector-pw 2>&1 >/dev/null) && { echo "FAIL chart: evidence.clickhouse.external.collector.passwordSecret without collector.user must not render"; exit 1; }
+grep -q "collector.passwordSecret is set without evidence.clickhouse.external.collector.user" <<<"$msg" || { echo "FAIL chart: the error for a collector.passwordSecret without collector.user does not name the fix: $msg"; exit 1; }
 evoff=$(helm template ambit charts/ambit -n ambit-system --set evidence.enabled=false) || { echo "FAIL chart: a render with evidence.enabled=false must work"; exit 1; }
 [ -z "$(evnames <<<"$evoff")" ] || { echo "FAIL chart: evidence.enabled=false must remove ClickHouse, the collector and the access-log base"; exit 1; }
 # Without evidence the gateway's pod log must still not hold the raw MCP session ID: a small policy replaces it by the hash. With

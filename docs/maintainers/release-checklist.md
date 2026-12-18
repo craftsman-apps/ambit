@@ -164,12 +164,26 @@ deploys nothing.
    `site/src/data/proven/<version>.json` and, when it is the newest report, writes `site/src/data/ambit-proven.json`: the
    marks of the homepage strip. A mark shows only a result that a check of that release produced. Older reports stay in
    `site/src/data/proven/`, and each keeps its page `/proven/v<version>`. Do not edit a report by hand. If a mark is missing,
-   read the check in the report: its reason says why. The owner's launch fallbacks, which keep two checks from stopping the release: the Trivy check fails only when an image
-   that Ambit builds has a Critical or High hit without a statement in the VEX file, or the scan did not run. Hits without a statement
-   only in upstream images make it a warning with the count ("46 Critical and High hits in upstream images have no statement yet"),
-   the report page lists the numbers, and the Trivy mark says "Ambit's own image: 0 Critical, 0 High". The SLSA check warns, and its mark
-   names the kinds that have Build L3 (for example "Build L3: CLI files and image"), when Build L3 is verified for some file kinds but
-   not all; it fails only when no file kind has verified provenance or the verification itself failed.
+   read the check in the report: its reason says why. The owner's launch fallbacks, which keep two checks from stopping the release:
+   - Trivy. The numbers are the ones of the release gate: the report reads the scan summary of the release run (`scan-summary.py
+     --release`, the same rule as `vex-gate.py`). A hit passes with a statement that is fixed, not affected, or affected with an
+     approved, dated entry in `security/release-exceptions.json`. A summary that was not made in release mode makes the check "not
+     run". Because `scan.yml` fails the release on any hit without such a statement, a release does not reach this job with one.
+     The check passes ("0 that affect Ambit") only when every hit is fixed or not affected. Hits that are accepted through an
+     "affected" statement do affect the image: the check is a warning ("46 Critical and High hits in upstream images are accepted
+     until <date>, each with a dated exception"), and the page lists them by image and vulnerability with the end date and the
+     tracking issue. The strip then shows "Ambit's own image: 0 Critical, 0 High", but only when the images that Ambit builds have no
+     hit except fixed or not affected ones; otherwise there is no Trivy mark. The check fails only for a hit without a statement in an
+     image that Ambit builds, or when the scan had errors.
+   - SLSA. The check warns, and its mark names the kinds that have Build L3 (for example "Build L3: CLI files and image"), when Build L3
+     is verified for some file kinds but not all; it fails only when no file kind has verified provenance or the verification itself
+     failed.
+   The site build checks the homepage strip (`site/scripts/check-proven-pages.mjs`, in `site.yml`). On a site tag (`site-...`)
+   `site/src/data/ambit-proven.json` must be exactly the strip of the newest report in `site/src/data/proven/`, or the build fails and
+   the placeholder cannot go live. The report is made by the release run and added by this step after the tag, so the build of the
+   release tag (`v1.2.3`) has no report of its version yet: the site job then prints a notice, does not deploy, and succeeds. The site
+   goes live from the site tag that follows this step's pull request. If the report of that version is in the repository and the strip
+   is not its strip, the build of the release tag fails too.
    Set the Best Practices answer once the badge exists: the job finds the project by the repository address.
 
 ## npm trusted publishing (#148)

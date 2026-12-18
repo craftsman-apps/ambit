@@ -76,10 +76,18 @@ function Detail({check, report}: {check: Check; report: Report}): ReactNode {
             {(['critical', 'high', 'medium', 'low'] as const).map((k) => <div key={k} className={k === 'critical' ? 'c' : k === 'high' ? 'h' : undefined}><b>{c[k] ?? 0}</b>{k[0].toUpperCase() + k.slice(1)}</div>)}
           </div>
           <p className="note"><b>{d.hits ?? 0}</b> Critical and High hits across {d.reports ?? 0} image reports. A hit is one finding in one image report, so a vulnerability that is in several images counts several times.
-            {' '}<b>{d.explainedFindings ?? 0}</b> of the hits are explained in the VEX file, in {d.explainedStatements ?? 0} statements for {d.explainedDistinct ?? 0} distinct vulnerabilities.
-            {' '}<b>{d.remainingCriticalHigh}</b> {d.remainingCriticalHigh === 1 ? 'has' : 'have'} no reviewed statement.
+            {' '}<b>{d.explainedFindings ?? 0}</b> of the hits have a statement in the VEX file that a release accepts ({d.explainedStatements ?? 0} statements for {d.explainedDistinct ?? 0} distinct vulnerabilities): fixed, not affected, or affected with an approved, dated release exception (listed below).
+            {d.acceptedAffected ? <>{' '}<b>{d.acceptedAffected}</b> of them are affected and accepted by an exception; each names its tracking issue and its review date.</> : null}
+            {' '}<b>{d.remainingCriticalHigh}</b> {d.remainingCriticalHigh === 1 ? 'has' : 'have'} no statement that a release accepts: no statement, a statement that is still under investigation, or an affected one without an approved exception.
             {d.ownImage ? <> Ambit's own console image: {d.ownImage.critical} Critical, {d.ownImage.high} High.</> : null}
             {d.grypeCounts ? <> Grype, as a second opinion: {d.grypeCounts.critical ?? 0} Critical, {d.grypeCounts.high ?? 0} High.</> : null}</p>
+          {(d.accepted ?? []).length ? (
+            <>
+              <p className="note"><b>Accepted for this release:</b> these hits do affect the image. Each has a dated exception that the owner approved{d.acceptedUntil ? `; the earliest ends on ${d.acceptedUntil}` : ''}.</p>
+              <Table head={['Image', 'Vulnerability', 'Severity', 'Hits', 'Exception ends', 'Tracking issue']}
+                rows={d.accepted.map((r: any) => [r.image, r.vulnerability, r.severity, r.hits, r.until ?? '–', r.issue ? <a key="i" href={r.issue}>{r.issue.replace(/^.*\/issues\//, '#')}</a> : '–'])} />
+            </>
+          ) : null}
         </>
       );
     }

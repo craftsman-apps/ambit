@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")"
 tool=$PWD/workflow-pipes.py
 fails=0
-W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+W=$(mktemp -d) || exit 1; trap 'rm -rf "$W"' EXIT
 P='|'  # so that this file does not hold the text it tests for
 
 # case_ <name> <flagged lines, space separated; empty = none>  (the workflow is on standard input)
@@ -19,9 +19,11 @@ case_() {
 }
 # since_ <name> <flagged lines> <commit>: the finder run with --since in the repository of the test
 since_() {
-  local name=$1 want=$2 base=$3 file=$4 got
-  got=$(python3 -I "$tool" --since "$base" "$file" | sed -n 's/^[^:]*:\([0-9]*\):.*/\1/p' | tr '\n' ' ' | sed 's/ $//')
-  if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: want '$want', got '$got'"; fails=$((fails + 1)); fi
+  local name=$1 want=$2 base=$3 file=$4 out rc got want_rc=0
+  [ -z "$want" ] || want_rc=1
+  out=$(python3 -I "$tool" --since "$base" "$file" 2>&1); rc=$?
+  got=$(sed -n 's/^[^:]*:\([0-9]*\):.*/\1/p' <<<"$out" | tr '\n' ' ' | sed 's/ $//')
+  if [ "$got" = "$want" ] && [ "$rc" = "$want_rc" ]; then echo "ok   $name"; else echo "FAIL $name: want '$want' exit $want_rc, got '$got' exit $rc: $out"; fails=$((fails + 1)); fi
 }
 
 case_ "tee without shell: flagged" "7" <<YML
@@ -348,6 +350,99 @@ jobs:
       - run: |
           make check  # not make check $P tee out.txt
 YML
+
+case_ "a flow mapping step followed by a comment: flagged" "5" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - {run: "make check $P tee out.txt"} # check
+YML
+case_ "set -o pipefail inside quotes does not count" "5" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "set -o pipefail"; make check $P tee out.txt
+YML
+case_ "a pipe inside quotes is not a pipe" "" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "make check $P tee out.txt"
+YML
+case_ "a pipe inside a command substitution inside quotes: flagged" "5" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          x="\$(make list $P head -n 1)"
+YML
+case_ "defaults as a block with an inline run mapping: fine" "" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    defaults:
+      run: { shell: bash }
+    steps:
+      - run: make check $P tee out.txt
+YML
+case_ "defaults of the workflow written after jobs: fine" "" <<YML
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make check $P tee out.txt
+defaults:
+  run:
+    shell: bash
+YML
+case_ "a Windows job with a step named Linux compatibility: still left out" "" <<YML
+jobs:
+  a:
+    runs-on: windows-latest
+    steps:
+      - name: Linux compatibility
+        run: make check $P tee out.txt
+YML
+case_ "runs-on as a list with Linux: flagged" "7" <<YML
+jobs:
+  a:
+    runs-on:
+      - self-hosted
+      - linux
+    steps:
+      - run: make check $P tee out.txt
+YML
+
+# --scripts: a pipeline that ends in grep -q, grep -m or head, in a script that turns pipefail on
+pipe() { # pipe <name> <flagged: yes|no> <line>
+  local name=$1 want=$2 out rc
+  printf 'set -o pipefail\n%s\n' "$3" >"$W/p.sh"
+  out=$(python3 -I "$tool" --scripts "$W/p.sh" 2>&1); rc=$?
+  if [ "$want" = yes ] && [ "$rc" = 1 ]; then echo "ok   $name"; elif [ "$want" = no ] && [ "$rc" = 0 ]; then echo "ok   $name"; else echo "FAIL $name: want $want, exit $rc: $out"; fails=$((fails + 1)); fi
+}
+pipe "scripts: | grep -q is reported" yes 'x=$(foo | grep -q bar)'  # precheck-ok
+pipe "scripts: | grep -E -q is reported" yes 'foo | grep -E -q bar'  # precheck-ok
+pipe "scripts: | grep -m1 is reported" yes 'foo | grep -m1 bar'  # precheck-ok
+pipe "scripts: | head -n 1 is reported" yes 'foo | head -n 1'  # precheck-ok
+pipe "scripts: | head at the end of a line is reported" yes 'foo | head'  # precheck-ok
+pipe "scripts: a pipe inside a command substitution inside quotes is reported" yes 'x="$(generate | head -n 1)"'  # precheck-ok
+pipe "scripts: nested quotes in a command substitution: reported" yes 'x="$(find "$d" -type f -name k | head -1)" y'  # precheck-ok
+pipe "scripts: a line with precheck-ok is left out" no 'foo | grep -q bar # precheck-ok'  # precheck-ok
+pipe "scripts: grep -q without a pipe passes" no 'grep -q bar file'  # precheck-ok
+pipe "scripts: | grep -v passes" no 'foo | grep -v bar | sort'  # precheck-ok
+pipe "scripts: a command that only starts with head passes" no 'foo | headline'  # precheck-ok
+pipe "scripts: || is not a pipe" no 'check || head error.log'  # precheck-ok
+pipe "scripts: text in quotes is not a pipe" no 'echo "example | head"'  # precheck-ok
+pipe "scripts: a comment is left out" no '# foo | head -n 1'  # precheck-ok
+pipe "scripts: a pipe after a quoted word is still a pipe" yes 'echo "$a" | head -1'  # precheck-ok
+printf 'foo %s head -n 1\n' '|' >"$W/nopf.sh"
+rc=0; python3 -I "$tool" --scripts "$W/nopf.sh" >/dev/null 2>&1 || rc=$?
+[ "$rc" = 0 ] && echo "ok   scripts: a script without pipefail is left out (the status of a pipeline is its last command)" || { echo "FAIL scripts without pipefail: exit $rc"; fails=$((fails + 1)); }
 
 # --since: only a step with an added line is reported (a git repository of its own)
 G=$W/repo; mkdir -p "$G/.github/workflows" && cd "$G" || exit 1

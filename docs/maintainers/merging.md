@@ -185,13 +185,13 @@ summary block. A change to one Go package takes a few minutes; the checks below 
 | a file with a build tag (`dev`, `tokencheck`, `interop`) | compiled with its tag; tested with it for `dev` and `tokencheck`, as CI does |
 | a Go program with `//go:build ignore` | `go vet` of the file |
 | a data file in or under a Go package (`testdata/`, embedded files in `internal/`, `cmd/`, `api/`, `deploy/`, `kind/`) | the tests of that package; also `charts/` and `internal/cli/checks`, `docs/presets.md` and `internal/presets`, `ci.yml` and `cmd/presetcheck`, and the others `changes.sh` names |
-| `internal/console` | the ClickHouse tests of the build job, SKIP unless `AMBIT_TEST_CLICKHOUSE_ADDR` points to a ClickHouse (the same tests are skipped inside `go test` without one) |
+| `internal/console` | the ClickHouse tests of the build job, SKIP unless `AMBIT_TEST_CLICKHOUSE_ADDR` points to a ClickHouse (the ordinary `go test` run ignores that variable; the three databases are created by the check) |
 | `.github/scripts/`, `test/`, `security/`, `charts/` | `make ci-scripts-test`, and `python3 -I hack/attack-report.py --validate-registry` |
 | a `.py` file with a `_test.py` next to it | that test; the attack tests for `test/attack/` |
-| a `.sh` file | `bash -n`; a script that starts with `#!` must be executable in git; no new line that ends a pipeline in `grep -q`, `grep -m` or `head` in a script that turns pipefail on (it fails at random there; write `precheck-ok` on a line that is a false alarm) |
+| a `.sh` file | `bash -n`; a script that starts with `#!` must be executable in git and on disk; no new line that ends a pipeline in `grep -q`, `grep -m` or `head` in a script that turns pipefail on (it fails at random there; `.github/scripts/workflow-pipes.py --scripts`; write `precheck-ok` on a line that is a false alarm) |
 | `.github/workflows/*.yml` | no new `run:` step that pipes into `tee`, `grep` or `head` without `shell: bash` or `set -o pipefail` before the pipe (a step without `shell:` runs `bash -e` without pipefail, so a failing first command is hidden; `.github/scripts/workflow-pipes.py`); no npm token; `actionlint` (SKIP when it is not installed) |
 | `security/*.json` | valid JSON; `release-exceptions.json` passes the release gate's validator (dates `YYYY-MM-DD`) |
-| `charts/` | `helm lint`, a render that gives the same text twice, `test/chart.sh`, `python3 hack/versions_test.py`; the alert rules and the collector tests when their inputs change (they need Docker, and are a SKIP when it is not running) |
+| `charts/` | `helm lint`, a render that gives the same text twice, `test/chart.sh`, `python3 hack/versions_test.py`; the alert rules and the two collector tests when their inputs change (`values*.yaml`, the alert and collector files; they need Docker, and are a SKIP when it is not running; the collector session test also runs with `OTELCOL` set) |
 | `internal/presets/` | `presetcheck lockcheck` against `origin/main` |
 | `api/`, `hack/keep_crds.py`, a new `CONTROLLER_GEN_VERSION` | `make generate` changes nothing, then `.github/scripts/crd-versions.sh` |
 | `web/` | front end build and `npm test` (`npm ci` first when the lock file changed) |

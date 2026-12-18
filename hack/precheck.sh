@@ -39,8 +39,9 @@ int_modes() {
   for f in "$@"; do
     [ "$(head -c 2 "$f")" = '#!' ] || continue
     mode=$(git ls-files -s -- "$f" 2>/dev/null | cut -c1-6)
-    if [ -z "$mode" ]; then if [ -x "$f" ]; then mode=100755; else mode=100644; fi; fi
-    [ "$mode" = 100755 ] || { echo "not executable: $f (run: chmod +x $f; git update-index --chmod=+x $f)"; bad=1; }
+    if [ -z "$mode" ]; then mode=100644; [ ! -x "$f" ] || mode=100755; fi
+    # The mode in git (what CI checks out) and the mode on disk (what you run now) must both be executable.
+    { [ "$mode" = 100755 ] && [ -x "$f" ]; } || { echo "not executable: $f (run: chmod +x $f; git update-index --chmod=+x $f)"; bad=1; }
   done
   return $bad
 }
@@ -48,36 +49,6 @@ int_modes() {
 int_syntax() {
   local f bad=0
   for f in "$@"; do bash -n "$f" || bad=1; done
-  return $bad
-}
-
-# The lines a change adds to a file: the diff lines against the merge base, or the whole file (new, or no git).
-added_lines() {
-  if [ -n "${PRECHECK_MERGE_BASE:-}" ] && git ls-files --error-unmatch -- "$1" >/dev/null 2>&1; then
-    git diff -U0 --no-renames "$PRECHECK_MERGE_BASE" -- "$1" | sed -n '/^+++/!s/^+//p'
-  else
-    cat -- "$1"
-  fi
-}
-
-# A pipeline that ends in grep -q, grep -m or head fails at random under `set -o pipefail` (the writer gets SIGPIPE).
-# Only added lines are searched, only in a script that turns pipefail on (without it the status of a pipeline is that of its
-# last command), and only outside quotes and comments (|| is not a pipe). A line that holds precheck-ok is left out.
-# Workflow files are not read here: .github/scripts/workflow-pipes.py reads their steps.
-PIPE_RE='(^|[^|])[|][[:space:]]*(grep([[:space:]]+-[^[:space:]]*)*[[:space:]]+(-[A-Za-z]*[qm][^[:space:]]*|--quiet|--max-count[^[:space:]]*)|head([[:space:]]|$))'
-int_pipes() {
-  local f line code hits bad=0
-  for f in "$@"; do
-    grep -qE 'pipefail' "$f" || continue
-    hits=""
-    while IFS= read -r line; do
-      case $line in *precheck-ok*) continue ;; esac
-      code=$(sed -E "s/\"[^\"]*\"//g; s/'[^']*'//g; s/(^|[[:space:]])#.*\$//" <<<"$line")
-      [[ $code =~ $PIPE_RE ]] && hits="$hits  $line
-"
-    done < <(added_lines "$f")
-    [ -z "$hits" ] || { echo "$f: a pipeline ends in grep -q, grep -m or head (capture the output in a variable first, or add 'precheck-ok' to the line):"; printf '%s' "$hits"; bad=1; }
-  done
   return $bad
 }
 
@@ -108,7 +79,8 @@ int_hacktests() {
 int_gotest() {
   local assets
   assets=$(make -s envtest-assets) && [ -n "$assets" ] || { echo "make envtest-assets failed: the integration tests would be skipped (it downloads the binaries the first time)"; return 1; }
-  KUBEBUILDER_ASSETS=$assets go test "$@"
+  # The ClickHouse tests have their own check (they need their databases): leave the address out of the ordinary run.
+  env -u AMBIT_TEST_CLICKHOUSE_ADDR "KUBEBUILDER_ASSETS=$assets" go test "$@"
 }
 
 # go vet (it compiles the tests too) of the packages that import a changed package: an API change that breaks a caller.
@@ -118,7 +90,7 @@ int_dependents() {
   for p in "$@"; do pat="$pat|${mod}/${p#./}"; done
   # The console embeds web/dist: without it a package list fails and the console cannot be vetted.
   [ -d web/dist ] || make web || return 1
-  list=$(go list -e -find -f '{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./... \
+  list=$(go list -e -f '{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./... \
     | awk -v pat="${pat#|}" 'BEGIN { n = split(pat, w, "|"); for (i = 1; i <= n; i++) want[w[i]] = 1 }
         { for (i = 2; i <= NF; i++) if ($i in want && !($1 in want)) { print $1; break } }') || return 1
   [ -n "$list" ] || { echo "no other package imports these"; return 0; }
@@ -130,9 +102,9 @@ int_dependents() {
 # make generate must change nothing: compare the content of the generated paths before and after.
 int_generate() {
   local paths="api charts/ambit-crds internal/validate/crds" before after
-  before=$(find $paths -type f -print0 | sort -z | xargs -0 shasum | shasum)
+  before=$(find $paths -type f -print0 | sort -z | xargs -0 shasum | shasum) || return 1
   make generate || return 1
-  after=$(find $paths -type f -print0 | sort -z | xargs -0 shasum | shasum)
+  after=$(find $paths -type f -print0 | sort -z | xargs -0 shasum | shasum) || return 1
   [ "$before" = "$after" ] || { echo "make generate changed files; commit them:"; git status --short -- $paths; return 1; }
 }
 
@@ -160,9 +132,13 @@ int_clickhouse() {
   fi
   tests=$(sed -n 's/^ *tests="\(Test[^"]*\)"$/\1/p' .github/workflows/ci.yml)
   [ -n "$tests" ] || { echo "no ClickHouse test list in .github/workflows/ci.yml"; return 1; }
+  # The databases that the build job creates before the tests.
+  for t in capture_counters_test steps_test tool_health; do
+    curl -sSf "http://${AMBIT_TEST_CLICKHOUSE_ADDR}/" --data-binary "CREATE DATABASE IF NOT EXISTS $t" >/dev/null || { echo "cannot reach the ClickHouse at $AMBIT_TEST_CLICKHOUSE_ADDR"; return 1; }
+  done
   log=$(mktemp) || return 1
   AMBIT_TEST_CLICKHOUSE_USER=${AMBIT_TEST_CLICKHOUSE_USER:-default} AMBIT_TEST_OTEL_LOGS_DDL=$PWD/internal/console/testdata/otel_logs.sql \
-    go test -count=1 -v -run "^($(echo "$tests" | tr ' ' '|'))\$" ./internal/console >"$log" 2>&1 || { tail -n 40 "$log"; rm -f "$log"; return 1; }
+    go test -count=1 -v -run "^($(echo "$tests" | tr ' ' '|'))\$" ./internal/console >"$log" 2>&1 || { cat "$log"; rm -f "$log"; return 1; }
   for t in $tests; do
     grep -q -- "--- PASS: $t " "$log" || { echo "$t did not run or did not pass"; rm -f "$log"; return 1; }
   done
@@ -229,7 +205,9 @@ add() { CHECKS="$CHECKS$1	$2
 sh_changed=$(filter "$changed" '*.sh' | existing)
 [ -z "$sh_changed" ] || add script-modes "$SELFCMD --internal modes $(qjoin <<<"$sh_changed")"
 [ -z "$sh_changed" ] || add script-syntax "$SELFCMD --internal syntax $(qjoin <<<"$sh_changed")"
-[ -z "$sh_changed" ] || add pipe-patterns "$SELFCMD --internal pipes $(qjoin <<<"$sh_changed")"
+# A pipeline that ends in grep -q, grep -m or head fails at random under `set -o pipefail` (the writer gets SIGPIPE): the lines added to a
+# script that turns pipefail on. Workflow steps are read by the next check.
+[ -z "$sh_changed" ] || add pipe-patterns "python3 -I $WFPIPES --scripts${PRECHECK_MERGE_BASE:+ --since $PRECHECK_MERGE_BASE} $(qjoin <<<"$sh_changed")"
 
 wf=$(filter "$changed" '.github/workflows/*.yml' '.github/workflows/*.yaml' | existing)
 if [ -n "$wf" ]; then
@@ -263,9 +241,13 @@ while IFS= read -r f; do
   case $f in test/attack/* | hack/attack-*) continue ;; esac
   t=${f%.py}; t=${t%_test}_test.py
   [ -f "$ROOT/$t" ] || continue
-  case " $py_tests " in *" $t "*) ;; *) py_tests="$py_tests $t" ;; esac
+  case "
+$py_tests" in *"
+$t
+"*) ;; *) py_tests="$py_tests$t
+" ;; esac
 done <<<"$(filter "$changed" '*.py')"
-[ -z "$py_tests" ] || add python-tests "$(for t in $py_tests; do printf 'python3 %q && ' "$t"; done | sed 's/ && $//')"
+[ -z "$py_tests" ] || add python-tests "$(while IFS= read -r t; do [ -z "$t" ] || printf 'python3 %q && ' "$t"; done <<<"$py_tests" | sed 's/ && $//')"
 if has 'charts/*' 'hack/versions.py' 'hack/versions_test.py' 'hack/testdata/versions/*'; then
   add versions-test "python3 hack/versions_test.py"
 fi
@@ -276,9 +258,13 @@ while IFS= read -r f; do
   [ -n "$f" ] || continue
   t=${f%.sh}; t=${t%_test}_test.sh
   [ -f "$ROOT/$t" ] || continue
-  case " $hack_tests " in *" $t "*) ;; *) hack_tests="$hack_tests $t" ;; esac
+  case "
+$hack_tests" in *"
+$t
+"*) ;; *) hack_tests="$hack_tests$t
+" ;; esac
 done <<<"$(filter "$changed" 'hack/*.sh')"
-[ -z "$hack_tests" ] || add hack-tests "$SELFCMD --internal hacktests$hack_tests"
+[ -z "$hack_tests" ] || add hack-tests "$SELFCMD --internal hacktests $(qjoin <<<"$hack_tests")"
 
 # make generate: the API types, the generator's version or its helper script.
 gen=false
@@ -289,7 +275,7 @@ if [ -n "$PRECHECK_MERGE_BASE" ] && has 'Makefile'; then
   case $d in *CONTROLLER_GEN_VERSION*) gen=true ;; esac
 fi
 $gen && add generate "$SELFCMD --internal generate"
-has 'api/*' 'deploy/crds/*' 'Makefile' 'charts/ambit-crds/*' && add crd-versions ".github/scripts/crd-versions.sh"
+has 'api/*' 'deploy/crds/*' 'Makefile' 'charts/ambit-crds/*' 'hack/keep_crds.py' && add crd-versions ".github/scripts/crd-versions.sh"
 has 'internal/presets/*' && add preset-versions "go run ./cmd/presetcheck lockcheck --base $BASE"
 if has 'charts/*'; then
   add helm-render "$SELFCMD --internal render"
@@ -297,9 +283,11 @@ if has 'charts/*'; then
 fi
 # Docker is needed for the alert rules (promtool) and the collector tests (the pinned collector image, or OTELCOL).
 nodocker="docker info >/dev/null 2>&1 || { echo 'SKIP: Docker is not running (start it yourself; this script never does)'; exit 77; }"
-has 'test/alerts.sh' 'test/alerts/*' 'charts/ambit/templates/alerts/*' 'charts/ambit/values.yaml' && add alert-rules "$nodocker; test/alerts.sh"
-if has 'test/collector*' 'charts/ambit/files/otel-*' 'charts/ambit/templates/evidence/collector.yaml'; then
-  add collector-tests "[ -n \"\${OTELCOL:-}\" ] || { $nodocker; }; test/collector-session.sh && test/collector-export.sh"
+has 'test/alerts.sh' 'test/alerts/*' 'charts/ambit/templates/alerts/*' 'charts/ambit/values*.yaml' 'test/frontdoor/values.yaml' 'test/oauth/values.yaml' && add alert-rules "$nodocker; test/alerts.sh"
+if has 'test/collector*' 'charts/ambit/files/otel-*' 'charts/ambit/templates/evidence/*' 'charts/ambit/values*.yaml'; then
+  # The session test also runs with OTELCOL (a collector binary) when Docker is not running; the export test needs Docker.
+  add collector-session "[ -n \"\${OTELCOL:-}\" ] || { $nodocker; }; test/collector-session.sh"
+  add collector-export "$nodocker; test/collector-export.sh"
 fi
 has 'scripts/*' && add node-scripts "node --test scripts/npm/ scripts/homebrew/ scripts/scoop/ scripts/winget/"
 if has 'web/*'; then
@@ -322,10 +310,11 @@ while IFS= read -r f; do
       case $d in */testdata | */testdata/* | testdata/* | _* | */_*) continue ;; esac
       constraint=""
       [ ! -f "$ROOT/$f" ] || constraint=$(sed -n 's|^//go:build[[:space:]]*||p' "$f" | sed -n '1p')
-      case $constraint in
-        ignore) standalone="$standalone $f"; continue ;;  # a program that go build ./... leaves out
-        [a-z0-9_]*) case $constraint in *[!a-z0-9_]*) ;; linux | darwin | windows | amd64 | arm64 | unix | cgo) ;; *) tagged="$tagged $constraint:$d" ;; esac ;;
-      esac
+      if [ "$constraint" = ignore ]; then standalone="$standalone $f"; continue; fi  # a program that go build ./... leaves out
+      # The custom tags of the constraint (not the ones after !, and not the systems and architectures): a file with
+      # `dev && !windows` is built with -tags dev.
+      tags=$(printf '%s\n' "$constraint" | grep -oE '!?[A-Za-z0-9_.]+' | grep -vE '^!|^(linux|darwin|windows|freebsd|openbsd|netbsd|amd64|arm64|arm|386|unix|cgo|gc|gccgo|ignore|go1\.[0-9]+)$' | sort -u | tr '\n' ',' | sed 's/,$//')
+      [ -z "$tags" ] || tagged="$tagged $tags:$d"
       [ "$d" != . ] || continue
       has_go "$d" && addpk "$d" ;;
     *)
@@ -367,7 +356,7 @@ for tp in $(printf '%s\n' $tagged | sort -u); do
   tag=${tp%%:*}; pk=./${tp#*:}
   case $tag in
     tokencheck | dev) add "go-tag-$tag" "go vet -tags $tag $pk && $SELFCMD --internal gotest -count=1 -tags $tag $pk" ;;
-    *) add "go-tag-$tag" "go vet -tags $tag $pk" ;;
+    *) add "go-tag-${tag//,/-}" "go vet -tags $tag $pk" ;;
   esac
 done
 [ -z "$standalone" ] || add go-standalone "go vet$standalone"
@@ -420,7 +409,7 @@ n=$(printf '%s' "$CHECKS" | sed '/^$/d' | wc -l | tr -d ' '); i=0
 while IFS=$'\t' read -r name cmd; do
   [ -n "$name" ] || continue
   i=$((i + 1)); echo "[$i/$n] $name: $cmd"
-  log=$logdir/$name.log
+  log=$logdir/$i-$name.log
   start=$(date +%s)
   # shellcheck disable=SC2086
   $RUNNER "$cmd" </dev/null >"$log" 2>&1; rc=$?

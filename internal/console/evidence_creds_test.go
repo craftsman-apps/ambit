@@ -254,6 +254,28 @@ func TestCollectorAccessTwoReplicasAgreeOnOnePassword(t *testing.T) {
 	}
 }
 
+// Two replicas that start together end with one token: the one that loses the race to create the Secret reads the winner's.
+func TestCollectorTokenTwoReplicasAgreeOnOneToken(t *testing.T) {
+	for range 20 { // the race is short; a few rounds make it likely that both create at once
+		kube := fake.NewClientset()
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := EnsureCollectorToken(t.Context(), kube, ns); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		list, _ := kube.CoreV1().Secrets(ns).List(t.Context(), metav1.ListOptions{})
+		if len(list.Items) != 1 || len(list.Items[0].Data["token"]) != 40 {
+			t.Fatalf("%d Secrets after two starts, want one with a token of 40 characters", len(list.Items))
+		}
+	}
+}
+
 func secretWith(name string, data map[string]string) *corev1.Secret {
 	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name}, Data: map[string][]byte{}}
 	for k, v := range data {

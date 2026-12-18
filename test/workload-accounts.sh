@@ -647,21 +647,22 @@ YAML
   # plugin (csi, flexVolume, cephfs, rbd, iscsi, ...), is refused for a proxy account also when the MCPServer does not exist (wa-nomcp has none, so
   # policy 6 does not apply): Ambit-made MCP servers use no volume. #1025: with create and with patch, as ToolHive's proxy writes since 0.79.
   kubectl -n "$NS" create rolebinding wa-px-wide-nomcp --role=wa-px-wide --serviceaccount="$NS:wa-nomcp-proxy-runner" >/dev/null
-  local nv="may have only emptyDir, configMap, downwardAPI, projected and secret volumes" vol patch
-  local vols=('csi: { driver: x.example.com, nodePublishSecretRef: { name: wa-nomcp-x } }' 'flexVolume: { driver: x.example.com/flex, secretRef: { name: wa-nomcp-x } }' \
-    'cephfs: { monitors: [m.example.com], secretRef: { name: wa-nomcp-x } }' 'rbd: { monitors: [m.example.com], image: i, secretRef: { name: wa-nomcp-x } }' \
-    'iscsi: { targetPortal: t.example.com, iqn: "iqn.2026-12.example.com:wa-test", lun: 0, secretRef: { name: wa-nomcp-x } }' \
-    'azureFile: { secretName: wa-nomcp-x, shareName: s }' 'cinder: { volumeID: v, secretRef: { name: wa-nomcp-x } }' \
-    'scaleIO: { gateway: g.example.com, system: s, volumeName: v, secretRef: { name: wa-nomcp-x } }' 'storageos: { volumeName: v, secretRef: { name: wa-nomcp-x } }')
+  local nv="may have only emptyDir, configMap, downwardAPI, projected and secret volumes" vol vk patch
+  local vols=('"csi": {"driver": "x.example.com", "nodePublishSecretRef": {"name": "wa-nomcp-x"}}' '"flexVolume": {"driver": "x.example.com/flex", "secretRef": {"name": "wa-nomcp-x"}}' \
+    '"cephfs": {"monitors": ["m.example.com"], "secretRef": {"name": "wa-nomcp-x"}}' '"rbd": {"monitors": ["m.example.com"], "image": "i", "secretRef": {"name": "wa-nomcp-x"}}' \
+    '"iscsi": {"targetPortal": "t.example.com", "iqn": "iqn.2026-12.example.com:wa-test", "lun": 0, "secretRef": {"name": "wa-nomcp-x"}}' \
+    '"azureFile": {"secretName": "wa-nomcp-x", "shareName": "s"}' '"cinder": {"volumeID": "v", "secretRef": {"name": "wa-nomcp-x"}}' \
+    '"scaleIO": {"gateway": "g.example.com", "system": "s", "volumeName": "v", "secretRef": {"name": "wa-nomcp-x"}}' '"storageos": {"volumeName": "v", "secretRef": {"name": "wa-nomcp-x"}}')
   for vol in "${vols[@]}"; do
-    refused "$t: the proxy account without an MCPServer: a ${vol%%:*} volume" "$nv" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa | sed "s|containers:|volumes: [{ name: v, $vol }], containers:|")"
+    vk=${vol#\"}; vk=${vk%%\"*}
+    refused "$t: the proxy account without an MCPServer: a $vk volume" "$nv" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa | sed "s|containers:|volumes: [{ name: v, $vol }], containers:|")"
   done
   # #1025: since ToolHive 0.79 the proxy's own write is a patch of the StatefulSet that the operator made (the existing cases use create): the same nine types, as a patch.
   kubectl -n "$NS" apply -f - >/dev/null <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa)"
   for vol in "${vols[@]}"; do
-    patch="{spec: {template: {spec: {volumes: [{ name: v, $vol }]}}}}"
-    patch=$(python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.argv[1])))' "$patch")   # kubectl patch takes JSON
-    refused "$t: the proxy account without an MCPServer: a patch that adds a ${vol%%:*} volume" "$nv" as "$NS:wa-nomcp-proxy-runner" -n "$NS" patch --dry-run=server statefulset wa-nomcp --type=strategic -p "$patch"
+    vk=${vol#\"}; vk=${vk%%\"*}
+    patch="{\"spec\": {\"template\": {\"spec\": {\"volumes\": [{\"name\": \"v\", $vol}]}}}}"   # kubectl patch takes JSON (in a variable: bash 3 expands braces in an argument)
+    refused "$t: the proxy account without an MCPServer: a patch that adds a $vk volume" "$nv" as "$NS:wa-nomcp-proxy-runner" -n "$NS" patch --dry-run=server statefulset wa-nomcp --type=strategic -p "$patch"
   done
   kubectl -n "$NS" delete statefulset wa-nomcp --ignore-not-found >/dev/null
   allowed "$t: the proxy account without an MCPServer: its StatefulSet without such a volume" as "$NS:wa-nomcp-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-nomcp wa-nomcp-sa)"
@@ -802,10 +803,11 @@ YAML
   [[ -z $bad ]] || fail "$t: a controller could not create pods: $bad"
   # E6: the ToolHive operator and the agentgateway controller have restarted and reconciled everything that exists: policy 9 refused nothing of theirs.
   sleep 30
-  local d refusals9
+  local d refusals9 log9
   for d in toolhive-operator ambit-agentgateway; do
-    refusals9=$(kubectl -n "$NS" logs "deploy/$d" --tail=-1 2>&1 | grep -c "ambit-workload-creators" || true)
-    [[ $refusals9 == 0 ]] || { kubectl -n "$NS" logs "deploy/$d" --tail=-1 2>&1 | grep "ambit-workload-creators" | head -n 5 >&2 || true; fail "$t E6: the log of $d has $refusals9 lines with ambit-workload-creators after the restart"; }
+    log9=$(kubectl -n "$NS" logs "deploy/$d" --tail=-1 2>&1) || fail "$t E6: kubectl could not read the log of $d: $log9"
+    refusals9=$(grep -c "ambit-workload-creators" <<<"$log9" || true)
+    [[ $refusals9 == 0 ]] || { grep "ambit-workload-creators" <<<"$log9" | head -n 5 >&2 || true; fail "$t E6: the log of $d has $refusals9 lines with ambit-workload-creators after the restart"; }
   done
   pass "$t E6: after the restart of the operator and the agentgateway controller, their logs have no line with ambit-workload-creators"
   pass "$t: every Deployment and StatefulSet restarted and is ready again ($(kubectl -n "$NS" get deploy,sts -o name | wc -l | tr -d ' ') workloads)"
@@ -971,7 +973,7 @@ after_upgrade_secret_objects() {
   local t=$1 o
   for o in wa-pre-vmcp wa-pre-ips; do
     # (the Deployment of a VirtualMCPServer is refused by policy 9 as well; either policy may be the one the operator logs)
-    wait_for 300 '[[ $(kubectl -n "$NS" logs deploy/toolhive-operator --tail=-1 2>&1 | grep "$o" | grep -cE "ambit-toolhive-workload-secrets|ambit-workload-creators") -gt 0 ]]' || { kubectl -n "$NS" logs deploy/toolhive-operator --tail=40 >&2 || true; fail "$t: the operator's log does not show a refused write for $o"; }
+    wait_for 300 '[[ $(kubectl -n "$NS" logs deploy/toolhive-operator --tail=-1 2>&1 | grep -w -- "$o" | grep -cE "ambit-toolhive-workload-secrets|ambit-workload-creators") -gt 0 ]]' || { kubectl -n "$NS" logs deploy/toolhive-operator --tail=40 >&2 || true; fail "$t: the operator's log does not show a refused write for $o"; }
   done
   allowed "$t: a label on the MCPServer that was made before the upgrade (the spec stays)" kubectl -n "$NS" label mcpserver wa-pre-ips wa=1
   refused "$t: a change of the spec of that MCPServer" "may not set spec.resourceOverrides.proxyDeployment.imagePullSecrets" kubectl -n "$NS" patch mcpserver wa-pre-ips --type merge -p '{"spec":{"args":["x"]}}'
@@ -982,7 +984,7 @@ after_upgrade_secret_objects() {
   kubectl -n "$NS" delete mcpserver wa-pre-ips --ignore-not-found >/dev/null
   kubectl -n "$NS" delete virtualmcpserver wa-pre-vmcp --ignore-not-found >/dev/null
   kubectl -n "$NS" delete mcpgroup wa-pre-grp --ignore-not-found >/dev/null
-  wait_for 240 '[[ -z $(kubectl -n "$NS" get deploy -o name | grep -E "^deployment.apps/wa-pre-" || true) ]]' || fail "$t: the Deployments of the objects that were made before the upgrade are still there"
+  wait_for 240 '[[ -z $(kubectl -n "$NS" get deploy -o name | grep -E "^deployment.apps/wa-pre-(vmcp|ips)$" || true) ]]' || fail "$t: the Deployments of the objects that were made before the upgrade are still there"
   servers_gone "$t" 'wa-pre-ips'
   pass "$t: the operator's writes for the objects that name ambit-console-keys are refused after the upgrade; their spec cannot change; they were removed"
 }

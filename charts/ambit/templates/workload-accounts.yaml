@@ -637,9 +637,9 @@ spec:
   matchResources:
     namespaceSelector: {{ $nsSelector }}
 ---
-# 9. Which accounts each creator of workloads may start workloads as (an allow list per creator). Three accounts of Ambit's namespaces
-# write workloads (the role guard in test/chart.sh keeps that list): the ToolHive operator, the account of an MCP server proxy
-# (ToolHive: <server>-proxy-runner) and the agentgateway controller. Each may start only what its own code makes:
+# 9. Which accounts each creator of workloads may start workloads as (an allow list per creator). Three kinds of account in Ambit's
+# namespaces write workloads (the role guard in test/chart.sh keeps that list): the ToolHive operator, the account of an MCP server proxy
+# (ToolHive: <server>-proxy-runner; one per server) and the agentgateway controller. Each may start only what its own code makes:
 # - the ToolHive operator: the proxy Deployment <server> as <server>-proxy-runner, and the StatefulSet <server> as <server>-sa, created
 #   with 0 replicas (ToolHive makes it first; no pod runs until the proxy patches it, which policies 5 and 6 check);
 # - the proxy account <server>-proxy-runner: the StatefulSet <server> of its own namespace, as <server>-sa;
@@ -647,8 +647,8 @@ spec:
 #   gives a gateway its configuration by that account), and not as an account whose name ends in -proxy-runner or -sa.
 # Neither moves an existing workload to another account. The operator and the agentgateway controller may change any other workload only
 # when its pod template and its replicas stay the same.
-# No other account of Ambit's namespaces starts a workload as the account of an MCP server proxy. Policy 3 still refuses the accounts of
-# Ambit's components to every account of Ambit's namespaces.
+# No other account of Ambit's namespaces starts a workload as the account of an MCP server proxy. Policy 3 still refuses a workload that
+# runs as the account of an Ambit component, to every account of Ambit's namespaces (its own exceptions stay).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

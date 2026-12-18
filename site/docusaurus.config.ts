@@ -79,7 +79,7 @@ const config: Config = {
   themeConfig: {
     image: 'img/ambit-social.png',
     metadata: [
-      {name: 'description', content: 'Ambit is an open-source enterprise AI gateway stack for Kubernetes: agentgateway, ToolHive, Dex, Valkey and ClickHouse, assembled, tested and security-reviewed. Give each agent an owner, allowed tools, an audit trail, and a kill switch. No paid edition.'},
+      {name: 'description', content: 'Ambit is an open-source enterprise AI gateway stack for Kubernetes. Give each agent an owner, allowed tools, an audit trail, and a kill switch.'},
       {property: 'og:type', content: 'website'},
       {property: 'og:site_name', content: 'Ambit (ambitproject.dev)'},
     ],

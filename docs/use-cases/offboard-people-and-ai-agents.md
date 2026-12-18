@@ -1,6 +1,6 @@
 ---
 title: Offboard people and their AI agents
-description: When your identity provider deactivates a person over SCIM, Ambit ends their keys and sessions, asks providers to revoke app grants, and counts calls accepted afterwards.
+description: After SCIM deactivation, Ambit ends keys and sessions, revokes app grants where a revocation address exists, and counts accepted calls when audit is on.
 ---
 
 # Offboard people and their AI agents

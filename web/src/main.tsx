@@ -88,7 +88,10 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/servers/$name", component: ServerPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/sign-in", component: SSOPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/connections", component: ConnectionsPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/settings/offboarding", component: OffboardingPage }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/settings/offboarding", component: OffboardingPage,
+    validateSearch: (s: Record<string, unknown>): { held?: string } => ({ held: typeof s.held === "string" ? s.held : undefined }),
+  }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/evidence", component: EvidencePage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/capture", component: CapturePage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/capture/$name", component: CaptureWindowPage }),

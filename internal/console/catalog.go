@@ -348,7 +348,7 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	mux.HandleFunc("GET /api/groups", admin(c.listGroups))
 	if c.Tools != nil {
 		mux.HandleFunc("PUT /api/servers/{name}/tool-reader", allow("only admins can choose a tool reader", func(w http.ResponseWriter, r *http.Request, s Session) {
-			if err := c.Tools.SetReader(r.Context(), s.Email, r.PathValue("name")); err != nil {
+			if err := c.Tools.SetReader(r.Context(), s, r.PathValue("name")); err != nil {
 				writeConsentErr(w, err)
 				return
 			}

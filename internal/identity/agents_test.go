@@ -160,6 +160,32 @@ func TestAgentAttr(t *testing.T) {
 	}
 }
 
+// U12b: the broker's x-ambit-person expression: a valid key's person, an Ambit token's ambit_person, "external" for a
+// token of another issuer (the customer's own identity provider), and "" when the credential has none.
+func TestPersonAttr(t *testing.T) {
+	future, past := "2027-01-01T00:00:00Z", "2025-01-01T00:00:00Z"
+	for _, c := range []struct {
+		name string
+		is   string
+		key  map[string]any
+		jwt  map[string]any
+		want string
+	}{
+		{"a valid key with a person", hydra, map[string]any{"keyId": "k", "until": future, "person": "p-aaaaaaaaaaaaaaaaaaaaaaaa"}, map[string]any{}, "p-aaaaaaaaaaaaaaaaaaaaaaaa"},
+		{"a legacy key without a person", hydra, map[string]any{"keyId": "k", "until": future}, map[string]any{}, ""},
+		{"an expired key", hydra, map[string]any{"keyId": "k", "until": past, "person": "p-aaaaaaaaaaaaaaaaaaaaaaaa"}, map[string]any{}, ""},
+		{"an Ambit token", hydra, map[string]any{}, map[string]any{"iss": hydra, "sub": "a@x.com", "ambit_person": "p-bbbbbbbbbbbbbbbbbbbbbbbb"}, "p-bbbbbbbbbbbbbbbbbbbbbbbb"},
+		{"an Ambit token without the claim (legacy token)", hydra, map[string]any{}, map[string]any{"iss": hydra, "sub": "a@x.com"}, ""},
+		{"a token of another issuer", hydra, map[string]any{}, map[string]any{"iss": "https://dex.example.com", "sub": "a@x.com", "email": "a@x.com"}, "external"},
+		{"a token of another issuer without an Ambit issuer configured", "", map[string]any{}, map[string]any{"iss": "https://dex.example.com", "sub": "a@x.com"}, "external"},
+		{"a valid key decides over a token", hydra, map[string]any{"keyId": "k", "until": future, "person": "p-aaaaaaaaaaaaaaaaaaaaaaaa"}, map[string]any{"iss": hydra, "ambit_person": "p-bbbbbbbbbbbbbbbbbbbbbbbb"}, "p-aaaaaaaaaaaaaaaaaaaaaaaa"},
+	} {
+		if got := evalAgent(t, PersonAttr(c.is), c.key, c.jwt, "", ""); got != c.want {
+			t.Errorf("%s: %v, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestStopList(t *testing.T) {
 	future := "2027-01-01T00:00:00Z"
 	key := func(agent string) map[string]any {

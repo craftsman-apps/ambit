@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -42,6 +44,43 @@ REF_RE = re.compile(
 )
 AUTH_RE = re.compile(r'Bearer realm="([^"]+)"(?:,service="([^"]*)")?(?:,scope="([^"]*)")?')
 TARGET_PLATFORMS = ("linux/amd64", "linux/arm64")
+NETWORK_ERROR_MARKERS = ("connection reset by peer", "read operation timed out")
+
+
+def is_transient_network_error(err):
+    """True only for the two transient network errors that are tried once more."""
+    pending = [err]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        text = str(current).lower()
+        if any(marker in text for marker in NETWORK_ERROR_MARKERS):
+            return True
+        if isinstance(current, BaseException):
+            pending.extend(
+                [
+                    getattr(current, "reason", None),
+                    getattr(current, "__cause__", None),
+                    getattr(current, "__context__", None),
+                ]
+            )
+    return False
+
+
+def with_network_retry(func, *args):
+    """Run func once; on a transient network error, wait briefly and run it once more."""
+    try:
+        return func(*args)
+    except Exception as err:  # noqa: BLE001
+        if not is_transient_network_error(err):
+            raise
+        pause = float(os.environ.get("RETRY_PAUSE", "5"))
+        print(f"image-digest: transient network error ({err}); one more try in {pause:g} s", file=sys.stderr)
+        time.sleep(pause)
+        return func(*args)
 
 
 def validate_reference(ref):
@@ -288,7 +327,7 @@ def main(argv):
             print(__doc__, file=sys.stderr)
             return 2
         try:
-            platforms = resolve_platforms(args[0])
+            platforms = with_network_retry(resolve_platforms, args[0])
             missing = sorted(require - {platform for platform, _digest in platforms})
             if missing:
                 raise ValueError(f"missing required platform(s): {', '.join(missing)}")
@@ -302,7 +341,7 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        print(digest_of(argv[1]))
+        print(with_network_retry(digest_of, argv[1]))
     except Exception as err:  # noqa: BLE001
         print(f"image-digest: {argv[1]}: {err}", file=sys.stderr)
         return 1

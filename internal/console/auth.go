@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -326,7 +327,7 @@ func signInIdentity(issuers map[string]string, connectorID, userID string) (Sign
 		return SignInIdentity{}, false
 	}
 	if iss := issuers[connectorID]; iss != "" {
-		return SignInIdentity{Source: iss, Subject: userID}, true
+		return SignInIdentity{Source: NormalizeSource(iss), Subject: userID}, true // M-1c: a trailing slash is not another source
 	}
 	return SignInIdentity{Source: "dex:" + connectorID, Subject: userID}, true
 }
@@ -353,7 +354,8 @@ func (a *Auth) refuseBind(w http.ResponseWriter, r *http.Request, email string, 
 	if a.onRefused != nil {
 		a.onRefused(r, refusal.Event{Area: refusal.ConsoleSignIn, Reason: reason, Actor: email, Status: http.StatusForbidden})
 	}
-	http.Error(w, AddressReusedText, http.StatusForbidden)
+	// The login page shows the sentence of the hold in its plain layout and the person can start again from there.
+	http.Redirect(w, r, "/login?error="+url.QueryEscape(reason), http.StatusSeeOther)
 }
 
 func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {

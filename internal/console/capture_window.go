@@ -61,6 +61,9 @@ type CaptureWindows struct {
 	startMu  sync.Mutex // one start at a time: the count and the filter length are checked against the windows as they are now
 	wakeOnce sync.Once
 	wake     chan struct{}
+	// offboardedLast is the last readable offboarded/held list (Sweep goroutine only): an unreadable list stops the windows
+	// of every admin named in it (L-7), rather than stopping none.
+	offboardedLast []string
 }
 
 // CaptureInputError is a mistake in what an admin asked for; Error is a plain sentence to show them.
@@ -294,6 +297,9 @@ func (c *CaptureWindows) finish(ctx context.Context, name, state, by, why string
 		if w.Status.State != v1.CaptureActive {
 			return ErrNotActive
 		}
+		if err := checkDecisionFence(ctx); err != nil {
+			return err
+		}
 		w.Status.State = state
 		if state == v1.CaptureStopped {
 			at := metav1.NewTime(c.now())
@@ -365,16 +371,32 @@ func (c *CaptureWindows) Sweep(ctx context.Context) (next time.Time, err error) 
 // they wait for an admin's decision, so a window of theirs stops like an offboarded admin's).
 func (c *CaptureWindows) offboarded(ctx context.Context) []string {
 	var cm corev1.ConfigMap
-	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: OffboardedConfigMap}, &cm); err != nil {
+	err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: OffboardedConfigMap}, &cm)
+	if apierrors.IsNotFound(err) {
+		c.offboardedLast = nil
 		return nil
 	}
+	if err != nil {
+		slog.Warn("capture: the offboarding list is not readable; the last good list stays in force", "err", err)
+		return c.offboardedLast
+	}
 	var emails []string
-	_ = json.Unmarshal([]byte(cm.Data["emails"]), &emails)
-	held, _ := readHeldList(&cm)
+	if raw := cm.Data["emails"]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), &emails); err != nil {
+			slog.Warn("capture: data.emails is not a JSON list; the last good offboarding list stays in force", "err", err)
+			return c.offboardedLast
+		}
+	}
+	held, err := readHeldList(&cm)
+	if err != nil {
+		slog.Warn("capture: data.held is not a JSON list; the last good offboarding list stays in force", "err", err)
+		return c.offboardedLast
+	}
 	emails = append(emails, held...)
 	for i, e := range emails {
 		emails[i] = strings.ToLower(strings.TrimSpace(e))
 	}
+	c.offboardedLast = emails
 	return emails
 }
 

@@ -255,6 +255,11 @@ internal/identity compares them) and the names that the values give. "@" in $isO
 {{- $ownNames := concat (list "ambit-console-keys" "ambit-initial-admin" "ambit-clickhouse" "ambit-router-credentials" "ambit-dex-config" "kgateway-xds-cert" "ambit-session-key" "ambit-public-session-key") (without (splitList "," (include "ambit.ownSecrets" .)) "") }}
 {{- $ownPrefixes := list "ambit-capture-" "ambit-conn-" "ambit-llm-" "ambit-key-" "ambit-sso-" "sh.helm.release.v1." }}
 {{- $isOwn := "(@ in variables.ownNames || variables.ownPrefixes.exists(p, @.startsWith(p)))" }}
+{{- /* The volume types that hand a Secret to a node plugin, and the field that holds the Secret's name: policy 7 checks that name like any other. */}}
+{{- $pluginSecrets := list }}
+{{- range $t := list (list "csi" "nodePublishSecretRef.?name") (list "flexVolume" "secretRef.?name") (list "cephfs" "secretRef.?name") (list "rbd" "secretRef.?name") (list "iscsi" "secretRef.?name") (list "azureFile" "secretName") (list "cinder" "secretRef.?name") (list "scaleIO" "secretRef.?name") (list "storageos" "secretRef.?name") }}
+{{- $pluginSecrets = append $pluginSecrets (printf "(!has(v.%s) || !%s)" (index $t 0) ($isOwn | replace "@" (printf "v.%s.?%s.orValue(\"\")" (index $t 0) (index $t 1)))) }}
+{{- end }}
 # 5. The account of an MCP server proxy (ToolHive: <server>-proxy-runner) changes the StatefulSet of its own MCP server and the
 # two Services in front of it, and attaches to the pods of that StatefulSet, and does nothing else. Since ToolHive 0.79 the operator
 # makes the StatefulSet first, with 0 replicas and the pod template that the proxy will apply (that template can name Secrets and
@@ -270,7 +275,8 @@ internal/identity compares them) and the names that the values give. "@" in $isO
 # for a proxy account, also when its name ends in -proxy-runner. The proxy of a server whose name ends in -proxy or -headless may
 # not make Services: their names would collide with those of another server. The Secrets that the StatefulSet uses are limited by
 # policy 6, and no StatefulSet of a proxy account takes a value from a Secret that Ambit uses itself (a list that this policy holds, for
-# the case that its MCPServer does not exist yet). The new pod template has to carry toolhive=true, so that the network policies ambit-mcp-servers* cover every pod of a server.
+# the case that its MCPServer does not exist yet), and it may have only volumes of the types emptyDir, configMap, downwardAPI, projected and secret.
+# The new pod template has to carry toolhive=true, so that the network policies ambit-mcp-servers* cover every pod of a server.
 # The pod labels of the old StatefulSet are checked as well as those of the new one, so that a proxy cannot change or
 # delete a workload that has other labels.
 apiVersion: admissionregistration.k8s.io/v1
@@ -374,13 +380,13 @@ spec:
         variables.podSpec.?volumes.orValue([]).all(v, (!has(v.secret) || !{{ $isOwn | replace "@" `v.secret.?secretName.orValue("")` }}) &&
         (!has(v.projected) || v.projected.?sources.orValue([]).all(s, !has(s.secret) || !{{ $isOwn | replace "@" `s.secret.?name.orValue("")` }}))))
       message: "the StatefulSet of an MCP server may not use a Secret that Ambit uses itself"
-    # Volume types that hand a Secret to a node plugin or a storage driver (the Secret is named in a field of the volume). Ambit-made MCP servers use none of
-    # them, and policy 6 refuses them when the MCPServer exists; this one does not wait for the MCPServer.
+    # An allow list of volume types, so that a type that Kubernetes adds later is refused without a change of the chart. The types that hand a
+    # Secret to a node plugin or a storage driver (csi, flexVolume, cephfs, rbd, iscsi, azureFile, cinder, scaleIO, storageos) are not in it.
+    # Ambit-made MCP servers use no volume; policy 6 limits the servers whose MCPServer exists to emptyDir, configMap, downwardAPI and projected.
     - expression: >-
         !variables.proxy || request.kind.kind != "StatefulSet" || request.operation == "DELETE" ||
-        !variables.podSpec.?volumes.orValue([]).exists(v, has(v.csi) || has(v.flexVolume) || has(v.cephfs) || has(v.rbd) || has(v.iscsi) ||
-        has(v.azureFile) || has(v.cinder) || has(v.scaleIO) || has(v.storageos))
-      message: "the StatefulSet of an MCP server may not have a volume of a type that hands a Secret to a node plugin (csi, flexVolume, cephfs, rbd, iscsi, azureFile, cinder, scaleIO, storageos)"
+        variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) || has(v.projected) || has(v.secret))
+      message: "the StatefulSet of an MCP server may have only emptyDir, configMap, downwardAPI, projected and secret volumes"
     - expression: >-
         !variables.proxy || request.kind.kind != "Service" || request.operation == "DELETE" ||
         (variables.svcSelector == {"app": variables.server} && !variables.svcExternalIPs &&
@@ -480,7 +486,7 @@ spec:
 # VirtualMCPServer, MCPRegistry or EmbeddingServer) from the object it reconciles, so the policies on the object cannot list every field.
 # This policy looks at what the operator writes: a Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob or Pod (and its
 # ephemeral containers) that the operator's account or a proxy account (<server>-proxy-runner) of Ambit's namespaces creates or
-# changes may not take an environment variable with secretKeyRef, envFrom, a Secret volume, a projected Secret source or an image pull
+# changes may not take an environment variable with secretKeyRef, envFrom, a Secret volume, a projected Secret source, the Secret of a volume for a node plugin (csi, flexVolume, cephfs, rbd, iscsi, azureFile, cinder, scaleIO, storageos) or an image pull
 # Secret that names a Secret of Ambit's own list (the same $ownNames and $ownPrefixes as policy 5), and a ServiceAccount that they write may not
 # list one in imagePullSecrets or secrets (the pods of an MCP server run as the account <server>-sa that the operator makes). Other Secrets
 # stay possible (a Secret key through spec.secrets of an MCPServer, limited by policy 6; a Secret of your own that an MCPServer or another
@@ -540,7 +546,8 @@ spec:
         c.?envFrom.orValue([]).all(e, !has(e.secretRef) || !{{ $isOwn | replace "@" `e.secretRef.?name.orValue("")` }})) &&
         variables.spec.?imagePullSecrets.orValue([]).all(r, !{{ $isOwn | replace "@" `r.?name.orValue("")` }}) &&
         variables.spec.?volumes.orValue([]).all(v, (!has(v.secret) || !{{ $isOwn | replace "@" `v.secret.?secretName.orValue("")` }}) &&
-        (!has(v.projected) || v.projected.?sources.orValue([]).all(s, !has(s.secret) || !{{ $isOwn | replace "@" `s.secret.?name.orValue("")` }}))))
+        (!has(v.projected) || v.projected.?sources.orValue([]).all(s, !has(s.secret) || !{{ $isOwn | replace "@" `s.secret.?name.orValue("")` }})) &&
+        {{ join " && " $pluginSecrets }}))
       message: "a workload that the ToolHive operator or an MCP server proxy writes may not use a Secret that Ambit uses itself"
     - expression: >-
         !variables.writer || !variables.account ||

@@ -237,11 +237,11 @@
       "title": "Trivy image scan",
       "status": "pass",
       "gate": true,
-      "value": "0 that affect Ambit",
-      "summary": "Every Critical and High finding of every image the chart installs should be fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). A hit without a statement in an image that Ambit builds fails this check; in an upstream image it is a warning with the count. A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
+      "value": "All explained, 46 accepted",
+      "summary": "Every Critical and High finding of every image the chart installs should be fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). A hit has a statement that a release accepts when it is fixed or not affected, or affected with an approved, dated release exception (security/release-exceptions.json). A hit without such a statement in an image that Ambit builds fails this check; in an upstream image it is a warning with the count. A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
       "reason": "",
       "detail": {
-        "images": 25,
+        "images": 26,
         "counts": {
           "critical": 8,
           "high": 342,
@@ -250,12 +250,12 @@
           "unknown": 18
         },
         "hits": 350,
-        "reports": 25,
+        "reports": 26,
         "remainingCriticalHigh": 0,
-        "explainedStatements": 227,
+        "explainedStatements": 260,
         "explainedFindings": 350,
-        "explainedDistinct": 83,
-        "acceptedAffected": 0,
+        "explainedDistinct": 89,
+        "acceptedAffected": 46,
         "ownImage": {
           "critical": 0,
           "high": 0
@@ -287,13 +287,13 @@
       "detail": {
         "renders": {
           "all": {
-            "nsaScore": 91.23922,
+            "nsaScore": 91.23921,
             "failedControls": 52,
             "excepted": 52,
             "unexplained": 0
           },
           "default": {
-            "nsaScore": 89.21211,
+            "nsaScore": 89.21212,
             "failedControls": 25,
             "excepted": 25,
             "unexplained": 0
@@ -1080,7 +1080,7 @@
     {
       "id": "trivy",
       "label": "Trivy, every image",
-      "value": "0 that affect Ambit",
+      "value": "All explained, 46 accepted",
       "detail": "Every Critical and High finding fixed or explained in a reviewed VEX file.",
       "href": "/proven#trivy"
     },

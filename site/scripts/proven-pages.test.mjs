@@ -4,9 +4,9 @@ import {cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} fro
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {checkProvenBuild, provenPageProblems} from './check-proven-pages.mjs';
+import {checkProvenBuild, provenPageProblems, stripProblems} from './check-proven-pages.mjs';
 import {provenRoutes} from '../plugins/proven.mjs';
-import {readReports} from './proven-lib.mjs';
+import {readReports, stripData} from './proven-lib.mjs';
 import {reportDescription, reportTitle} from '../src/components/proven/meta.ts';
 
 const RECORDED = fileURLToPath(new URL('./testdata/ambit-proven-0.9.0.json', import.meta.url));
@@ -57,3 +57,35 @@ test('the reports committed in src/data/proven are valid', () => {
   assert.doesNotThrow(() => readReports(dir));
 });
 
+
+test('a build that deploys needs the strip of a report; other builds are not checked', () => {
+  const root = mkdtempSync(join(tmpdir(), 'proven-strip-'));
+  try {
+    const data = join(root, 'proven');
+    mkdirSync(data);
+    const recorded = JSON.parse(readFileSync(RECORDED, 'utf8'));
+    const strip = join(root, 'ambit-proven.json');
+    const writeStrip = (s) => writeFileSync(strip, JSON.stringify(s));
+    // Not deploying: pull requests ('12/merge' or no tag), prerelease tags.
+    writeStrip({version: '0.0.0', checkedAt: '2026-12-15', marks: []});
+    for (const ref of ['', '12/merge', 'v0.9.0-rc.2', 'main']) assert.deepEqual(stripProblems(ref, strip, data), [], ref);
+    // A stable release tag or a site tag with no report: the placeholder must not go live.
+    assert.match(stripProblems('v0.9.0', strip, data)[0], /no report for 0\.9\.0 in src\/data\/proven/);
+    assert.match(stripProblems('site-2027-01-21', strip, data)[0], /no report in src\/data\/proven/);
+    writeFileSync(join(data, '0.9.0.json'), JSON.stringify(recorded));
+    // The report is there, the strip is the old one.
+    assert.match(stripProblems('v0.9.0', strip, data)[0], /ambit-proven\.json \(version 0\.0\.0\) is not the strip of the report of 0\.9\.0/);
+    assert.match(stripProblems('site-2027-01-21', strip, data)[0], /is not the strip of the report of 0\.9\.0/);
+    writeStrip(stripData(recorded));
+    assert.deepEqual(stripProblems('v0.9.0', strip, data), []);
+    assert.deepEqual(stripProblems('site-2027-01-21', strip, data), []);
+    // A strip changed by hand (one mark) is not the strip of the report.
+    writeStrip({...stripData(recorded), marks: stripData(recorded).marks.slice(1)});
+    assert.equal(stripProblems('v0.9.0', strip, data).length, 1);
+    // v0.9.1 needs its own report; the report of 0.9.0 does not stand for it.
+    writeStrip(stripData(recorded));
+    assert.match(stripProblems('v0.9.1', strip, data)[0], /no report for 0\.9\.1/);
+    // The strip file cannot be read.
+    assert.match(stripProblems('v0.9.0', join(root, 'missing.json'), data)[0], /cannot be read/);
+  } finally { rmSync(root, {recursive: true, force: true}); }
+});

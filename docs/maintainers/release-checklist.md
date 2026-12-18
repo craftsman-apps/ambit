@@ -169,6 +169,16 @@ deploys nothing.
    the report page lists the numbers, and the Trivy mark says "Ambit's own image: 0 Critical, 0 High". The SLSA check warns, and its mark
    names the kinds that have Build L3 (for example "Build L3: CLI files and image"), when Build L3 is verified for some file kinds but
    not all; it fails only when no file kind has verified provenance or the verification itself failed.
+   The Trivy numbers are the ones of the release gate: the report reads the scan summary of the release run (`scan-summary.py
+   --release`, the same rule as `vex-gate.py`: a hit passes with a statement that is fixed, not affected, or affected with an approved,
+   dated entry in `security/release-exceptions.json`). A summary that was not made in release mode makes the check "not run". Because
+   `scan.yml` fails the release on any hit without such a statement, a release never reaches this job with hits in upstream images that
+   have none; the warning exists for a gate that is loosened later. Accepted "affected" hits are named on the page and in the mark
+   ("All explained, N accepted"), because "0 that affect Ambit" would not be true for them.
+   The site build checks the homepage strip: on a stable release tag (`v1.2.3`) `site/src/data/ambit-proven.json` must be the strip of
+   the report of that version, on a site tag (`site-...`) the strip of the newest report; otherwise the build fails and the placeholder
+   cannot go live. The report is made by the release run and added by this step after the tag, so the site job of the release tag
+   itself fails this check by design: the site goes live from the site tag that follows this step's pull request.
    Set the Best Practices answer once the badge exists: the job finds the project by the repository address.
 
 ## npm trusted publishing (#148)

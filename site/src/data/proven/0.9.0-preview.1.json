@@ -4,7 +4,7 @@
   "tag": "v0.9.0-preview.1",
   "commit": "9c1689a55fd4ef78398d9b9104443a8867385efe",
   "date": "2026-12-19",
-  "generatedAt": "2026-12-18T19:47:46Z",
+  "generatedAt": "2026-12-18T20:13:17Z",
   "result": "failed",
   "blocking": [
     {
@@ -15,8 +15,8 @@
     }
   ],
   "summary": {
-    "passed": 10,
-    "warned": 3,
+    "passed": 11,
+    "warned": 2,
     "failed": 1,
     "notRun": 1,
     "info": 1
@@ -235,13 +235,13 @@
       "id": "trivy",
       "group": "secure",
       "title": "Trivy image scan",
-      "status": "warn",
+      "status": "pass",
       "gate": true,
-      "value": "Ambit's own image: 0 Critical, 0 High",
-      "summary": "Every Critical and High finding of every image the chart installs should be fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). A hit without a statement in an image that Ambit builds fails this check; in an upstream image it is a warning with the count. A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
-      "reason": "46 Critical and High hits in upstream images have no statement yet",
+      "value": "All explained, 46 accepted",
+      "summary": "Every Critical and High finding of every image the chart installs should be fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). A hit has a statement that a release accepts when it is fixed or not affected, or affected with an approved, dated release exception (security/release-exceptions.json). A hit without such a statement in an image that Ambit builds fails this check; in an upstream image it is a warning with the count. A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
+      "reason": "",
       "detail": {
-        "images": 25,
+        "images": 26,
         "counts": {
           "critical": 8,
           "high": 342,
@@ -250,12 +250,12 @@
           "unknown": 18
         },
         "hits": 350,
-        "reports": 25,
-        "remainingCriticalHigh": 46,
-        "explainedStatements": 226,
-        "explainedFindings": 304,
-        "explainedDistinct": 82,
-        "acceptedAffected": 0,
+        "reports": 26,
+        "remainingCriticalHigh": 0,
+        "explainedStatements": 260,
+        "explainedFindings": 350,
+        "explainedDistinct": 89,
+        "acceptedAffected": 46,
         "ownImage": {
           "critical": 0,
           "high": 0
@@ -287,13 +287,13 @@
       "detail": {
         "renders": {
           "all": {
-            "nsaScore": 91.23922,
+            "nsaScore": 91.23921,
             "failedControls": 52,
             "excepted": 52,
             "unexplained": 0
           },
           "default": {
-            "nsaScore": 89.21211,
+            "nsaScore": 89.21212,
             "failedControls": 25,
             "excepted": 25,
             "unexplained": 0
@@ -1073,8 +1073,8 @@
     {
       "id": "trivy",
       "label": "Trivy, every image",
-      "value": "Ambit's own image: 0 Critical, 0 High",
-      "detail": "The report page lists the upstream findings.",
+      "value": "All explained, 46 accepted",
+      "detail": "Every Critical and High finding fixed or explained in a reviewed VEX file.",
       "href": "/proven#trivy"
     },
     {

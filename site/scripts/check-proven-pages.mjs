@@ -5,7 +5,8 @@ import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {decodeHtml as decode} from './check-page-meta.mjs';
-import {readReports} from './proven-lib.mjs';
+import {isDeepStrictEqual} from 'node:util';
+import {readReports, stripData} from './proven-lib.mjs';
 
 
 // The problems of one built page for a version, as plain sentences.
@@ -36,9 +37,30 @@ export function checkProvenBuild(buildDir, dataDir) {
   return problems;
 }
 
+// The homepage strip (src/data/ambit-proven.json) is part of every deploy. A build that deploys must not carry marks that no report
+// stands behind (the placeholder of the homepage package, or an older release): a stable release tag (v1.2.3) needs the strip of the
+// report of that version, a site tag (site-...) the strip of the newest report. Other builds (pull requests, prerelease tags) are not checked.
+// The report of a release is made by the release run and added after the tag (release checklist, step 7), so the build of the release
+// tag itself cannot pass this check: the site goes live from a site tag that follows step 7.
+export function stripProblems(ref, stripFile, reportsDir) {
+  const stable = /^v\d+\.\d+\.\d+$/.test(ref ?? '');
+  if (!stable && !/^site-./.test(ref ?? '')) return [];
+  const reports = existsSync(reportsDir) ? readReports(reportsDir) : [];
+  const report = stable ? reports.find((r) => r.version === ref.slice(1)) : reports[0];
+  const fix = 'Run proven-fetch (release checklist, step 7) and push a site tag after that pull request is merged.';
+  if (!report) return [`${ref}: there is no report ${stable ? `for ${ref.slice(1)} ` : ''}in src/data/proven, so the marks of the homepage have no report behind them. ${fix}`];
+  let strip;
+  try { strip = JSON.parse(readFileSync(stripFile, 'utf8')); } catch (err) { return [`${ref}: ${stripFile} cannot be read: ${err.message}`]; }
+  return isDeepStrictEqual(strip, stripData(report.report))
+    ? []
+    : [`${ref}: src/data/ambit-proven.json (version ${strip?.version}) is not the strip of the report of ${report.version}. ${fix}`];
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const build = process.argv[2] ?? 'build';
-  const problems = checkProvenBuild(build, fileURLToPath(new URL('../src/data/proven', import.meta.url)));
+  const reportsDir = fileURLToPath(new URL('../src/data/proven', import.meta.url));
+  const ref = process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : '';
+  const problems = [...checkProvenBuild(build, reportsDir), ...stripProblems(ref, fileURLToPath(new URL('../src/data/ambit-proven.json', import.meta.url)), reportsDir)];
   if (problems.length) {
     console.error(problems.join('\n'));
     process.exit(1);

@@ -288,6 +288,11 @@ def trivy_check(scan, scan_dir, raw_scan):
     t = ((scan or {}).get("tools") or {}).get("trivy")
     if not isinstance(t, dict) or not isinstance(t.get("remainingCriticalHigh"), int):
         return not_run("trivy", "secure", title, "scan-summary.json has no Trivy result" if scan else "scan-summary.json is missing")
+    # The numbers are the release gate's: .github/scripts/scan-summary.py counts a Critical or High hit as "remaining" with the same
+    # rule as .github/scripts/vex-gate.py (scanlib.classify_vex_statement), but only a summary made with --release uses the release rule
+    # (an "affected" statement passes only with an approved release exception). A summary of another kind says nothing about the gate.
+    if scan.get("release") is not True:
+        return not_run("trivy", "secure", title, "scan-summary.json was not made in release mode (scan-summary.py --release), so its numbers are not the ones of the release gate")
     remaining = t["remainingCriticalHigh"]
     problems = list(scan.get("errors") or []) + [str(f) for f in scan.get("toolFailures") or []]
     explained = [e for e in t.get("explained") or [] if isinstance(e, dict)]
@@ -298,7 +303,7 @@ def trivy_check(scan, scan_dir, raw_scan):
     ch = [e for e in explained if str(e.get("severity")).upper() in ("CRITICAL", "HIGH")]  # the counts above are Critical and High only
     explained_hits = sum(int(e.get("findings") or 0) for e in ch)
     distinct = len({e.get("vulnerability") for e in ch if e.get("vulnerability")})
-    # An explained hit is "not affected" or fixed, or an affected one that a reviewed release exception accepts; the last kind is named.
+    # An explained hit is "not affected" or fixed, or an affected one that an approved release exception accepts; the last kind is named.
     accepted = sum(int(e.get("findings") or 0) for e in ch if e.get("status") not in ("not_affected", "fixed"))
     # Owner's launch fallback: a Critical or High hit without a statement in an image that Ambit builds fails the check; hits only in
     # upstream images are a warning with the count. When the own image cannot be told apart (no report of it), the hits count as its own.
@@ -314,17 +319,18 @@ def trivy_check(scan, scan_dir, raw_scan):
     if problems:
         reason = "the scan reported errors"
     elif status == "fail" and own_hits is None:
-        reason = f"{hit} {verb} no statement, and the image that Ambit builds has no Trivy report, so the hits count as its own"
+        reason = f"{hit} {verb} no statement that a release accepts, and the image that Ambit builds has no Trivy report, so the hits count as its own"
     elif status == "fail":
-        reason = f"Ambit's own image has {own_hits} Critical or High {plural(own_hits, 'hit')} without a statement ({hit} in all images)"
+        reason = f"Ambit's own image has {own_hits} Critical or High {plural(own_hits, 'hit')} without a statement that a release accepts ({hit} in all images)"
     elif status == "warn":
-        reason = f"{hit} in upstream images {verb} no statement yet"
+        reason = f"{hit} in upstream images {verb} no statement that a release accepts yet"
     else:
         reason = ""
-    value = {"pass": "0 that affect Ambit" if not accepted else f"0 without a statement, {accepted} accepted", "warn": "Ambit's own image: 0 Critical, 0 High"}.get(status) or ("The scan reported errors" if problems else f"{remaining} Critical or High {plural(remaining, 'hit')} without a reviewed statement")
+    value = {"pass": "0 that affect Ambit" if not accepted else f"All explained, {accepted} accepted", "warn": "Ambit's own image: 0 Critical, 0 High"}.get(status) or ("The scan reported errors" if problems else f"{remaining} Critical or High {plural(remaining, 'hit')} without a reviewed statement")
     return check("trivy", "secure", title, status, value,
                  "Every Critical and High finding of every image the chart installs should be fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). "
-                 "A hit without a statement in an image that Ambit builds fails this check; in an upstream image it is a warning with the count. "
+                 "A hit has a statement that a release accepts when it is fixed or not affected, or affected with an approved, dated release exception (security/release-exceptions.json). "
+                 "A hit without such a statement in an image that Ambit builds fails this check; in an upstream image it is a warning with the count. "
                  "A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
                  reason,
                  {"images": t.get("images"), "counts": counts, "hits": hits, "reports": t.get("images"), "remainingCriticalHigh": remaining,

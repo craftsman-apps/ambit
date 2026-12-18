@@ -32,7 +32,7 @@ jobs:
       - name: The install pages name the latest release
         run: npm run check-install-version
         working-directory: site
-      - name: Every Ambit Proven report has its page, with the title and the h1
+      - name: Every Ambit Proven report has its page, and a build for a release or site tag has the homepage marks of a report
         run: npm run check-proven
         working-directory: site
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

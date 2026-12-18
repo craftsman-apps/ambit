@@ -3,10 +3,19 @@ name: release-proof
 #   gh workflow run release-proof.yml -f ref=<the full commit ID of the release candidate>
 # One run on the release candidate commit:
 #   - measure: a kind cluster on the runner. The previous release is installed from its published charts and image and
-#     measured first (test/bench.sh); the cluster is deleted. A new cluster gets the previous release again, `ambit upgrade`
-#     (built from the candidate) moves it to the candidate (the upgrade a customer makes), and the candidate runs
-#     test/contracts.sh, the Pod Security check, test/bench.sh with the same settings, test/stress.sh and test/restarts.sh. A
-#     third, fresh cluster runs test/rollback.sh. Both versions run on the same runner in the same job, one after the other.
+#     measured (test/bench.sh); then `ambit upgrade` (built from the candidate) moves the same cluster to the candidate (the
+#     upgrade a customer makes), and the candidate is measured with the same settings, on the same cluster, right after the
+#     previous release. Both benches start after the same settle step (every pod Ready, then the same fixed wait: SETTLE of
+#     test/bench.sh). Only then does the candidate run the Pod Security check, test/contracts.sh, test/stress.sh and
+#     test/restarts.sh. A second, fresh cluster runs test/rollback.sh. A comparison of two releases is fair only when both
+#     were measured under the same conditions: before this order, the previous release was measured first on a fresh cluster and
+#     the candidate second, on another cluster, after the upgrade and the contracts, and every case of the candidate looked slower
+#     (the direct baselines, which do not pass Ambit, were 2.4 to 4 times slower at the 99th percentile too).
+#     test/bench.sh also records the scheduling lag of the sender and the CPU use of the node for every run (bench/*/runs.tsv,
+#     node-cpu.log); hack/proven-report.py shows the comparison only when the direct baselines of the two releases agree.
+#     Both versions run on the same runner in the same job.
+#     With measure_only (a dispatch only) the run does only plan, measure and collect, under the name "release-proof measure-only
+#     <ref>": release.yml does not accept it as the release run (proof-find.sh looks for "release-proof <ref>").
 #   - attack-tests, attack-join: ci.yml on the same commit through workflow_call with AMBIT_ATTACK_DIR set, so every e2e part,
 #     cli-install and cli-partial run in parallel and write their attack-*.jsonl records; the join adds the records of the
 #     contracts run, runs the Go attack tests and writes ambit-proven/attack-results.json (design/ap5.md section 4.4).
@@ -17,7 +26,7 @@ name: release-proof
 # release.yml (job proof) stops a release tag when no successful run of this workflow exists for the tagged commit. The run
 # is named "release-proof <commit>" so that it can be found (.github/scripts/proof-find.sh). The numbers say "measured on a
 # GitHub-hosted runner": the runner's label, image, CPU and memory are in runner.json.
-run-name: release-proof ${{ inputs.ref }}
+run-name: release-proof${{ inputs.measure_only && ' measure-only' || '' }} ${{ inputs.ref }}
 on:
   workflow_dispatch:
     inputs:
@@ -40,6 +49,11 @@ on:
         required: false
         default: ""
         type: string
+      measure_only:
+        description: "Run only the measure job (no attack tests): to check the measurements. Such a run is never accepted as the release run"
+        required: false
+        default: false
+        type: boolean
   workflow_call:
     inputs:
       ref:
@@ -63,7 +77,8 @@ on:
         type: string
 permissions: {}
 concurrency:
-  group: release-proof-${{ inputs.ref }}
+  # A measure-only run waits for nobody and nobody waits for it: two of them may measure the same commit at the same time.
+  group: release-proof-${{ inputs.ref }}${{ inputs.measure_only && format('-measure-only-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 env:
@@ -75,6 +90,8 @@ env:
   BENCH_RUNS: "3"
   BENCH_DURATION: "40s"
   BENCH_WARMUP: "10s"
+  # Seconds to wait, after every pod is Ready, before the first run of a bench; the same for both releases (test/bench.sh SETTLE).
+  BENCH_SETTLE: "60"
   RUNNER_LABEL: ubuntu-latest
 
 jobs:
@@ -90,14 +107,15 @@ jobs:
         with: { ref: "${{ inputs.ref }}", fetch-depth: 0, persist-credentials: false }
       - name: The release candidate, the previous release, and which suites exist in this commit
         id: plan
-        env: { REF: "${{ inputs.ref }}", PREVIOUS: "${{ inputs.previous }}", WORKFLOW_SHA: "${{ github.workflow_sha }}", GH_TOKEN: "${{ github.token }}" }
+        env: { REF: "${{ inputs.ref }}", PREVIOUS: "${{ inputs.previous }}", WORKFLOW_SHA: "${{ github.workflow_sha }}", GH_TOKEN: "${{ github.token }}", MEASURE_ONLY: "${{ inputs.measure_only }}" }
         run: .github/scripts/proof-plan.sh
 
   measure:
     needs: plan
     runs-on: ubuntu-latest
-    # The job takes about 3.5 hours (GitHub's limit for a job is 6 hours). One job on one runner: both versions are measured on
-    # the same machine one after the other, which is what makes their numbers comparable.
+    # The job takes about 3.5 hours (GitHub's limit for a job is 6 hours). One job on one runner, and for the benches one cluster:
+    # both versions are measured on the same machine and the same cluster one after the other, which is what makes their numbers
+    # comparable.
     timeout-minutes: 330
     permissions: { contents: read }
     outputs:
@@ -173,7 +191,7 @@ jobs:
           printf '%s\n' 'containerdConfigPatches:' '  - |' '    [plugins."io.containerd.grpc.v1.cri".registry]' \
             '      config_path = "/etc/containerd/certs.d"' >> "$RUNNER_TEMP/kind-cluster.yaml"
 
-      # ---- 1. The previous release, from its published charts and image
+      # ---- 1. One cluster: the previous release, then the candidate, measured back to back
       - name: "Cluster 1: kind on the runner"
         id: cluster1
         run: .github/scripts/proof-cluster.sh create
@@ -183,6 +201,7 @@ jobs:
         timeout-minutes: 30
         run: .github/scripts/proof-previous.sh install "${PREVIOUS_TAG#v}" "$RUNNER_TEMP/previous"
       # AMBIT_CHART and AMBIT_EXTRA_VALUES (test/lib.sh) keep the previous chart and image when the suite runs `helm upgrade ambit charts/ambit`.
+      # SETTLE: the bench waits until every pod is Ready and then BENCH_SETTLE seconds, as it does for the candidate below.
       - name: "Previous release: test/bench.sh"
         id: bench_previous
         if: steps.install_previous.outcome == 'success'
@@ -195,31 +214,14 @@ jobs:
           RUNS: ${{ env.BENCH_RUNS }}
           DURATION: ${{ env.BENCH_DURATION }}
           WARMUP: ${{ env.BENCH_WARMUP }}
+          SETTLE: ${{ env.BENCH_SETTLE }}
           OUT: ${{ github.workspace }}/ambit-proven/bench/previous
         run: test/bench.sh
-      - name: "Cluster 1: diagnostics"
-        if: ${{ !cancelled() && (steps.cluster1.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.bench_previous.outcome == 'failure') }}
-        run: |
-          kubectl get pods -A -o wide || true
-          kubectl -n ambit-system get events --sort-by=.lastTimestamp | tail -40 || true
-          cat "$RUNNER_TEMP/prepull.log" 2>/dev/null || true
-      - name: "Cluster 1: delete"
-        if: ${{ !cancelled() && steps.cluster1.outcome != 'skipped' }}
-        run: .github/scripts/proof-cluster.sh delete
-
-      # ---- 2. The candidate, reached the way a customer reaches it: the previous release, then `ambit upgrade`
-      - name: "Cluster 2: kind on the runner"
-        id: cluster2
-        if: ${{ !cancelled() }}
-        run: .github/scripts/proof-cluster.sh create
-      - name: The previous release again, from the published charts
-        id: install_previous2
-        if: steps.cluster2.outcome == 'success'
-        timeout-minutes: 30
-        run: .github/scripts/proof-previous.sh install "${PREVIOUS_TAG#v}" "$RUNNER_TEMP/previous2"
+      # The candidate is reached the way a customer reaches it: the previous release, then `ambit upgrade`. It is the same cluster
+      # that the previous release was just measured on, so the two benches differ in the release only.
       - name: ambit upgrade to the candidate
         id: upgrade
-        if: steps.install_previous2.outcome == 'success'
+        if: steps.install_previous.outcome == 'success'
         timeout-minutes: 30
         run: |
           cat > "$RUNNER_TEMP/candidate-image.yaml" <<'YAML'
@@ -236,7 +238,21 @@ jobs:
           [ "$rc" = 0 ] || [ "$rc" = 3 ] || { echo "::error::ambit upgrade exited $rc"; exit 1; }
           kubectl -n ambit-system get deploy,statefulset -o wide
           for r in $(kubectl -n ambit-system get deploy,statefulset -o name); do kubectl -n ambit-system rollout status "$r" --timeout=300s; done
-      # After the upgrade, before the suites: the suites add test pods to the namespace, and the check is of Ambit's own pods
+      # The same bench, the same settings, the same SETTLE; no AMBIT_CHART, so the suite's `helm upgrade` keeps the candidate chart.
+      - name: "Candidate: test/bench.sh"
+        id: bench_candidate
+        if: steps.upgrade.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 90
+        env:
+          RATES: ${{ env.BENCH_RATES }}
+          RUNS: ${{ env.BENCH_RUNS }}
+          DURATION: ${{ env.BENCH_DURATION }}
+          WARMUP: ${{ env.BENCH_WARMUP }}
+          SETTLE: ${{ env.BENCH_SETTLE }}
+          OUT: ${{ github.workspace }}/ambit-proven/bench/candidate
+        run: test/bench.sh
+      # After the benches, before the other suites: the suites add test pods to the namespace, and the check is of Ambit's own pods
       # (the same place as in e2e part a of ci.yml).
       - name: Pod Security restricted (the pods of the upgraded candidate)
         id: podsec
@@ -244,8 +260,9 @@ jobs:
         continue-on-error: true
         run: |
           kubectl -n ambit-system wait deploy -l gateway.networking.k8s.io/gateway-name=ambit --for=condition=Available --timeout=180s
-          # An old pod of the previous release may still be terminating after the upgrade; the API server includes it in
-          # the Pod Security warnings, so wait until no pod has a deletionTimestamp before checking.
+          # An old pod of the previous release may still be terminating after the upgrade, and so may the sender pod of the
+          # bench; the API server includes a terminating pod in the Pod Security warnings, so wait until no pod has a
+          # deletionTimestamp before checking.
           .github/scripts/proof-wait-terminating.sh ambit-system 120
           .github/scripts/pod-security.sh --output "$PROOF/suites/pod-security.json"
       # test/contracts.sh calls ensure_llm_setup only at C14, after C8 and C9 need the model catalog and access rules of test/llm:
@@ -276,18 +293,6 @@ jobs:
           path: ${{ runner.temp }}/attack-contracts
           retention-days: 7
           if-no-files-found: warn
-      - name: "Candidate: test/bench.sh"
-        id: bench_candidate
-        if: steps.upgrade.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 90
-        env:
-          RATES: ${{ env.BENCH_RATES }}
-          RUNS: ${{ env.BENCH_RUNS }}
-          DURATION: ${{ env.BENCH_DURATION }}
-          WARMUP: ${{ env.BENCH_WARMUP }}
-          OUT: ${{ github.workspace }}/ambit-proven/bench/candidate
-        run: test/bench.sh
       # AP9: stress first, then restarts, on the upgraded candidate cluster. The suites write $OUT/<suite>.json and exit 0 when
       # they wrote it (pass is read from the file); a non-zero exit is a setup error.
       - name: "Candidate: test/stress.sh (breaking point)"
@@ -309,24 +314,25 @@ jobs:
         timeout-minutes: 75
         env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }
         run: test/restarts.sh
-      - name: "Cluster 2: diagnostics"
-        if: ${{ !cancelled() && (steps.cluster2.outcome == 'failure' || steps.install_previous2.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' || steps.contracts.outcome == 'failure' || steps.bench_candidate.outcome == 'failure' || steps.stress.outcome == 'failure' || steps.restarts.outcome == 'failure') }}
+      - name: "Cluster 1: diagnostics"
+        if: ${{ !cancelled() && (steps.cluster1.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.bench_previous.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' || steps.contracts.outcome == 'failure' || steps.bench_candidate.outcome == 'failure' || steps.stress.outcome == 'failure' || steps.restarts.outcome == 'failure') }}
         run: |
           kubectl get pods -A -o wide || true
           kubectl -n ambit-system get events --sort-by=.lastTimestamp | tail -60 || true
           kubectl -n ambit-system logs deploy/ambit-console --tail=100 || true
-      - name: "Cluster 2: delete"
-        if: ${{ !cancelled() && steps.cluster2.outcome != 'skipped' }}
+          cat "$RUNNER_TEMP/prepull.log" 2>/dev/null || true
+      - name: "Cluster 1: delete"
+        if: ${{ !cancelled() && steps.cluster1.outcome != 'skipped' }}
         run: .github/scripts/proof-cluster.sh delete
 
-      # ---- 3. Rollback to the previous release: a fresh cluster with no Ambit release
-      - name: "Cluster 3: kind on the runner"
-        id: cluster3
+      # ---- 2. Rollback to the previous release: a fresh cluster with no Ambit release
+      - name: "Cluster 2: kind on the runner"
+        id: cluster2
         if: ${{ !cancelled() }}
         run: .github/scripts/proof-cluster.sh create
       - name: "Candidate: test/rollback.sh"
         id: rollback
-        if: steps.cluster3.outcome == 'success'
+        if: steps.cluster2.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 60
         env:
@@ -336,8 +342,8 @@ jobs:
           OUT: ${{ github.workspace }}/ambit-proven/suites
         run: |
           PREVIOUS="${PREVIOUS#v}" test/rollback.sh
-      - name: "Cluster 3: diagnostics (a failed rollback)"
-        if: ${{ !cancelled() && steps.cluster3.outcome == 'success' }}
+      - name: "Cluster 2: diagnostics (a failed rollback)"
+        if: ${{ !cancelled() && steps.cluster2.outcome == 'success' }}
         run: |
           if jq -e '.pass == true' "$PROOF/suites/rollback.json" >/dev/null 2>&1; then exit 0; fi
           kubectl get pods -A -o wide || true
@@ -345,8 +351,8 @@ jobs:
           kubectl -n ambit-system get events --sort-by=.lastTimestamp | tail -60 || true
           kubectl -n ambit-system logs deploy/ambit-console --tail=120 || true
           kubectl -n ambit-system logs deploy/ambit-dex -c dex --tail=120 || true
-      - name: "Cluster 3: delete"
-        if: ${{ !cancelled() && steps.cluster3.outcome != 'skipped' }}
+      - name: "Cluster 2: delete"
+        if: ${{ !cancelled() && steps.cluster2.outcome != 'skipped' }}
         run: .github/scripts/proof-cluster.sh delete
 
       - name: The end of the run (runner.json)
@@ -362,7 +368,7 @@ jobs:
           if-no-files-found: error
       # A step with continue-on-error shows its failure as a red mark but not as a failed job: the collect job fails the run.
       - name: A setup step failed
-        if: ${{ steps.cluster1.outcome == 'failure' || steps.cluster2.outcome == 'failure' || steps.cluster3.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.install_previous2.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' }}
+        if: ${{ steps.cluster1.outcome == 'failure' || steps.cluster2.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' }}
         run: |
           echo "::error::a setup step failed (cluster, previous release or ambit upgrade); the collect job reports every suite"
           exit 1
@@ -434,6 +440,7 @@ jobs:
     env:
       SHA: ${{ needs.plan.outputs.sha }}
       PREVIOUS_TAG: ${{ needs.plan.outputs.previous }}
+      MEASURE_ONLY: ${{ inputs.measure_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ needs.plan.outputs.sha }}", sparse-checkout: .github/scripts, persist-credentials: false }
@@ -463,10 +470,11 @@ jobs:
           # The job result of the call of ci.yml also counts: summary.json cannot say attack passed when attack-tests
           # failed (for example a step after the last recorded case), so its real result is passed, not success.
           attack=(--skipped "attack=packages AP6 and AP7 are not in this commit")
+          if [ "$MEASURE_ONLY" = true ]; then attack=(--skipped "attack=a measure-only run: the attack tests were not started"); fi
           if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi
           rc=0
           python3 -I .github/scripts/proof-summary.py --dir ambit-proven --commit "$SHA" --previous "${PREVIOUS_TAG#v}" --candidate "${SHA:0:12}" \
-            --bench-settings "RATES=$BENCH_RATES RUNS=$BENCH_RUNS DURATION=$BENCH_DURATION WARMUP=$BENCH_WARMUP" --rates "$BENCH_RATES" --runs "$BENCH_RUNS" \
+            --bench-settings "RATES=$BENCH_RATES RUNS=$BENCH_RUNS DURATION=$BENCH_DURATION WARMUP=$BENCH_WARMUP SETTLE=$BENCH_SETTLE" --rates "$BENCH_RATES" --runs "$BENCH_RUNS" \
             --outcome contracts="$M_CONTRACTS" --outcome pod-security="$M_PODSEC" --outcome stress="$M_STRESS" --outcome restarts="$M_RESTARTS" \
             --outcome rollback="$M_ROLLBACK" --outcome bench-previous="$M_BENCH_PREVIOUS" --outcome bench-candidate="$M_BENCH_CANDIDATE" "${attack[@]}" || rc=$?
           # Also when a suite failed (summary.py exits 1): the job summary lists every suite and its reason.

@@ -27,19 +27,25 @@ subprocess.run(["docker", "rm", "-f"] + [f"ambit-export-{n}" for n in ("1", "2",
 def fail(m): print("FAIL collector-export:", m); cleanup(); sys.exit(1)
 def check(c, m):
     if not c: fail(m)
+ports = set()
 def port():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+    while True:
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
+        if p not in ports: ports.add(p); return p
 def cleanup():
     for c in containers: subprocess.run(["docker", "rm", "-f", c], capture_output=True)
     for s in servers: s.stop()
 def sh(*a, **k): return subprocess.run(a, check=True, capture_output=True, text=True, **k).stdout
 def start_container(name, args):
-    """docker run -d: one retry when the container does not start, with the stderr of docker run in the error."""
+    """docker run -d: one retry when the container does not start, with the stderr of docker run in the error. A callable args
+    is called again for the retry, so a container with published ports gets new ports."""
+    errs = []
     for attempt in (1, 2):
-        r = subprocess.run(args, capture_output=True, text=True)
+        r = subprocess.run(args() if callable(args) else args, capture_output=True, text=True)
         if r.returncode == 0: containers.append(name); return
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)  # a failed start may leave the container behind
-        if attempt == 2: fail(f"{name}: docker run exited {r.returncode}: {r.stderr.strip()}")
+        errs.append(f"attempt {attempt}: exited {r.returncode}: {r.stderr.strip()}")
+        if attempt == 2: fail(f"{name}: docker run " + "; ".join(errs))
         time.sleep(1)
 
 # ---- certificates: a CA, a server certificate for this host name, and a certificate from another CA (the bad one)
@@ -143,11 +149,15 @@ def start_sender(name, rport, extra=(), ca=True, memory=None, export=True, heade
             r = subprocess.run([str(EXPORT_CA), "export-ca"] + iargs, capture_output=True, text=True)
             check(r.returncode == 0, f"{name}: the init container's command exited {r.returncode}: {r.stderr}")
             os.chmod(cad / "ca.crt", 0o644); ca_log = r.stdout
-    p_in, p_m, p_m2 = port(), port(), port()
-    args = ["docker", "run", "-d", "--name", name, "--memory", memory, "--memory-swap", memory, "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}",
-            "-p", f"127.0.0.1:{p_in}:4318", "-p", f"127.0.0.1:{p_m}:8888", "-p", f"127.0.0.1:{p_m2}:8889", "-v", f"{d}:/w"] + ca_mount
-    if header: args += ["-e", f"AMBIT_EXPORT_HEADER_0={TOKEN}"]  # without it: a header Secret that does not exist (the chart marks it optional, so the variable is not set)
-    start_container(name, [*args, dep["spec"]["template"]["spec"]["containers"][0]["image"], *cfg_args])
+    p_in, p_m, p_m2 = 0, 0, 0
+    def container_args():
+        nonlocal p_in, p_m, p_m2
+        p_in, p_m, p_m2 = port(), port(), port()
+        args = ["docker", "run", "-d", "--name", name, "--memory", memory, "--memory-swap", memory, "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}",
+                "-p", f"127.0.0.1:{p_in}:4318", "-p", f"127.0.0.1:{p_m}:8888", "-p", f"127.0.0.1:{p_m2}:8889", "-v", f"{d}:/w"] + ca_mount
+        if header: args += ["-e", f"AMBIT_EXPORT_HEADER_0={TOKEN}"]  # without it: a header Secret that does not exist (the chart marks it optional, so the variable is not set)
+        return [*args, dep["spec"]["template"]["spec"]["containers"][0]["image"], *cfg_args]
+    start_container(name, container_args)
     if not ready: return types_ns(name=name, inp=p_in, metrics=p_m, metrics2=p_m2, ch=d / "ch.jsonl", cm=cm, ca_log=ca_log)
     empty = urllib.request.Request(f"http://127.0.0.1:{p_in}/v1/logs", data=b'{"resourceLogs":[]}', headers={"Content-Type": "application/json"})
     for _ in range(80):

@@ -131,6 +131,22 @@ git update-ref refs/remotes/origin/main "$c_bad"
 run 1 "inconsistent recorder" "$c_bad" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c_bad" || true
 has "does not source it" || bad "inconsistent recorder: reason: $(cat "$tmp/stdout")"
 ok "attack report tools without the sourced recorder fail the plan instead of skipping the attack suite"
+# partial attack-file states fail the plan instead of silently skipping the suite
+git reset -q --hard "$c5"
+chmod -x hack/attack-go.sh
+c_noexec=$(commit "attack-go not executable")
+git update-ref refs/remotes/origin/main "$c_noexec"
+run 1 "attack-go not executable" "$c_noexec" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c5" || true
+has "hack/attack-go.sh is not executable" || bad "attack-go not executable: reason: $(cat "$tmp/stdout")"
+ok "a non-executable hack/attack-go.sh fails the plan instead of skipping the attack suite"
+git reset -q --hard "$c5"
+rm hack/attack-report.py
+c_missing=$(commit "attack report missing")
+git update-ref refs/remotes/origin/main "$c_missing"
+run 1 "one attack file missing" "$c_missing" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c5" || true
+has "partial attack test files" && has "hack/attack-report.py is missing" || bad "one attack file missing: reason: $(cat "$tmp/stdout")"
+ok "a partial attack-file set fails the plan instead of skipping the attack suite"
+git reset -q --hard "$c5"
 git update-ref refs/remotes/origin/main "$c5"
 # bad inputs
 run 1 "short ref" "abc" GITHUB_REF=refs/heads/main || true

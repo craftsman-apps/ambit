@@ -1,6 +1,13 @@
 name: release
 on:
   push: { tags: ["v*"] }
+  workflow_dispatch:
+    inputs:
+      attack_not_run_approved:
+        description: "The owner's written reason accepting not_run attack cases (must match the reason in the release proof)"
+        required: false
+        default: ""
+        type: string
 # Each job asks for its own permissions (spec 6); nothing is granted workflow-wide.
 permissions: {}
 
@@ -25,7 +32,11 @@ jobs:
     permissions: { contents: read, actions: read }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { sparse-checkout: .github, persist-credentials: false }
+        with:
+          sparse-checkout: |
+            .github
+            test/attack
+          persist-credentials: false
       - name: A successful release-proof run exists for this commit
         id: find
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
@@ -34,7 +45,7 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "release-proof run $run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
       - name: Its artifact is for this commit, passed, and says where it was measured
-        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", RUN: "${{ steps.find.outputs.run }}" }
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", RUN: "${{ steps.find.outputs.run }}", ATTACK_APPROVED: "${{ inputs.attack_not_run_approved }}" }
         run: |
           # On a re-run of the proof workflow the newest artifact of that name is the latest attempt (proof-artifact.sh).
           .github/scripts/proof-artifact.sh "$RUN" "ambit-proven-$GITHUB_SHA" release-proof
@@ -42,6 +53,8 @@ jobs:
             || { echo "::error::summary.json of release-proof run $RUN is not a pass for $GITHUB_SHA"; exit 1; }
           [ -s release-proof/runner.json ] && [ -s release-proof/suites/pod-security.json ] \
             || { echo "::error::the artifact of release-proof run $RUN has no runner.json or no suites/pod-security.json"; exit 1; }
+          if [ -f test/attack/cases.json ]; then attack=(--attack-cases-present); else attack=(); fi
+          python3 -I .github/scripts/proof-release-gate.py --dir release-proof --commit "$GITHUB_SHA" --approved "$ATTACK_APPROVED" "${attack[@]}" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: release-proof, path: release-proof, retention-days: 30, if-no-files-found: error }
 

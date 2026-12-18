@@ -10,6 +10,7 @@ Environment: as flow.py, plus GW_PORTS (comma separated local ports of the publi
 ONE_TOOL (the tool name that the front-door server has) and KUBECTL."""
 import base64, json, os, subprocess, sys, time, urllib.parse
 import e2efail  # an E2E-FAIL line for every failed check (test/lib.sh)
+from refusal import unknown_resource_refusal
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "flow.py")).read().split("# 1 · discovery and registration")[0]
 sys.argv = sys.argv[:1]
 exec(src)
@@ -87,10 +88,10 @@ def tools(port, token=None, key=None):
 
 
 def call_tool(port, token, name, args):
-    st, sid, hd = open_session(port, token)
-    if st != 200: return st, None
+    init_st, sid, hd = open_session(port, token)
+    if init_st != 200: return init_st, init_st, None
     st, _, data, t = mcp_post(port, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}}, token, None, sid)
-    return st, data
+    return 200, st, data
 
 
 def connect(user, tick, name="ChatGPT"):
@@ -150,11 +151,11 @@ for p in PORTS:
     listed = wait(lambda: (lambda r: r[0] == 200 and TOOL in (r[1] or []) and bool(r[1]) and all(n.startswith("time_") for n in r[1]))(tools(p, tok1["access_token"])), 60, 1)
     st, names = tools(p, tok1["access_token"])
     check_2_scope5(f"2 pod {p}: the consented server's tools, and no other server's", listed and st == 200 and TOOL in (names or []) and bool(names) and all(n.startswith("time_") for n in names), (st, names))
-    st, data = call_tool(p, tok1["access_token"], TOOL, {"timezone": "UTC"})
-    check_2_scope5(f"2 pod {p}: a call of the consented tool works", st == 200 and data and "result" in data and not data["result"].get("isError"), (st, data))
+    init_st, st, data = call_tool(p, tok1["access_token"], TOOL, {"timezone": "UTC"})
+    check_2_scope5(f"2 pod {p}: a call of the consented tool works", init_st == 200 and st == 200 and data and "result" in data and not data["result"].get("isError"), (init_st, st, data))
     if wide_issued:
-        st, data = call_tool(p, wide_tok["access_token"], TOOL, {"timezone": "UTC"})
-        check_2_scope5(f"2 pod {p}: the token issued with an extra scope calls the consented tool", st == 200 and data and "result" in data and not data["result"].get("isError"), (st, data))
+        init_st, st, data = call_tool(p, wide_tok["access_token"], TOOL, {"timezone": "UTC"})
+        check_2_scope5(f"2 pod {p}: the token issued with an extra scope calls the consented tool", init_st == 200 and st == 200 and data and "result" in data and not data["result"].get("isError"), (init_st, st, data))
 # Positive control: a token that consented to the second front-door server can use it for the same person.
 cid3, tok3 = connect("alice", ("everything",), "Everything")
 claims3 = jwt_claims(tok3["access_token"])
@@ -164,8 +165,8 @@ for p in PORTS:
     listed = wait(lambda: (lambda r: r[0] == 200 and "everything_echo" in (r[1] or []) and not any(n.startswith("time_") for n in (r[1] or [])))(tools(p, tok3["access_token"])), 60, 1)
     st, names = tools(p, tok3["access_token"])
     check_2_scope5(f"2 pod {p}: the second server's tools for a token that consented to it", listed and st == 200 and "everything_echo" in (names or []) and not any(n.startswith("time_") for n in (names or [])), (st, names))
-    st, data = call_tool(p, tok3["access_token"], "everything_echo", {"message": "x"})
-    check_2_scope5(f"2 pod {p}: a call of the second server's tool works with its consent", st == 200 and data and "result" in data and not data["result"].get("isError"), (st, data))
+    init_st, st, data = call_tool(p, tok3["access_token"], "everything_echo", {"message": "x"})
+    check_2_scope5(f"2 pod {p}: a call of the second server's tool works with its consent", init_st == 200 and st == 200 and data and "result" in data and not data["result"].get("isError"), (init_st, st, data))
 cid2, tok2 = connect("alice", (), "Claude")  # a second person-mode agent of the same person, with an empty scope
 claims2 = jwt_claims(tok2["access_token"])
 check_2_scope5("2 two connections of one person are two agents with two grants", claims2["ambit_agent"] != claims1["ambit_agent"] and claims2["ambit_grant"] != claims1["ambit_grant"] and claims2["ambit_scope"] == [], (claims1, claims2))
@@ -173,11 +174,11 @@ accepted_everywhere(tok2["access_token"], 120)
 for p in PORTS:
     st, names = tools(p, tok2["access_token"])
     check_2_scope5(f"2 pod {p}: an empty scope lists no tool", st == 200 and names == [], (st, names))
-    st, data = call_tool(p, tok2["access_token"], TOOL, {"timezone": "UTC"})
-    refused = st != 200 or data is None or "error" in data or data.get("result", {}).get("isError")
-    check_2_scope5(f"2 pod {p}: the same tool, called with an empty scope, is refused", refused, (st, data))
-    st, data = call_tool(p, tok1["access_token"], "everything_echo", {"message": "x"})
-    check_2_scope5(f"2 pod {p}: a tool of a server outside the consented scope is refused", st != 200 or data is None or "error" in data or data.get("result", {}).get("isError"), (st, data))
+    init_st, st, data = call_tool(p, tok2["access_token"], TOOL, {"timezone": "UTC"})
+    refused = unknown_resource_refusal(init_st, st, data)
+    check_2_scope5(f"2 pod {p}: the same tool, called with an empty scope, is refused", refused, (init_st, st, data))
+    init_st, st, data = call_tool(p, tok1["access_token"], "everything_echo", {"message": "x"})
+    check_2_scope5(f"2 pod {p}: a tool of a server outside the consented scope is refused", unknown_resource_refusal(init_st, st, data), (init_st, st, data))
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3 · tokens that are not Ambit's, or not whole

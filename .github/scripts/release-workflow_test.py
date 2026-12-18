@@ -210,6 +210,15 @@ def main():
     check(".github/scripts/proof-find.sh \"$GITHUB_SHA\" \"$GITHUB_REF_NAME\"" in proof, "release.yml: proof must look for the release-proof run of GITHUB_SHA on main or the release branch of the tag's line")
     check("name: release-proof" in proof and ".github/scripts/proof-artifact.sh \"$RUN\" \"ambit-proven-$GITHUB_SHA\" release-proof" in proof,
           "release.yml: proof must take the newest artifact of the run into this run as release-proof")
+    check(re.search(r"(?ms)^  workflow_dispatch:\n    inputs:\n      attack_not_run_approved:", release) is not None,
+          "release.yml: must have the workflow_dispatch input attack_not_run_approved")
+    check("proof-release-gate.py --dir release-proof --commit \"$GITHUB_SHA\" --approved \"$ATTACK_APPROVED\"" in proof
+          and "ATTACK_APPROVED: \"${{ inputs.attack_not_run_approved }}\"" in proof
+          and "if [ -f test/attack/cases.json ]; then attack=(--attack-cases-present); else attack=(); fi" in proof
+          and ">> \"$GITHUB_STEP_SUMMARY\"" in proof,
+          "release.yml: proof must run the attack release gate with the attack_not_run_approved input and print to the step summary")
+    check("test/attack" in proof.split("sparse-checkout:", 1)[1].split("persist-credentials", 1)[0] if "sparse-checkout:" in proof else False,
+          "release.yml: proof checkout must include test/attack to know whether the tagged commit has the attack cases")
     for forbidden in ("docker/build-push-action", "goreleaser", "attest-build-provenance", "cosign sign", "helm push",
                       "helm package", "gh release create", "imagetools create"):
         check(forbidden not in release, f"release.yml must not build, sign or attest: {forbidden}")

@@ -59,10 +59,21 @@ published "$previous" || die "previous release $previous has no published GitHub
 
 # --- attack tests (packages AP6 and AP7): the files in the candidate and the record upload in ci.yml at the workflow revision
 attack=false
-if [ -f test/attack/cases.json ] && [ -x hack/attack-go.sh ] && [ -f hack/attack-report.py ]; then
+if [ -e test/attack/cases.json ] || [ -e hack/attack-go.sh ] || [ -e hack/attack-report.py ] || [ -e test/lib-attack.sh ]; then
+  # A partial set of the attack files must never switch the suite off silently: any one of them present requires all of them.
+  missing=""
+  add_missing() { missing="${missing:+$missing; }$1"; }
+  [ -f test/attack/cases.json ] || add_missing "test/attack/cases.json is missing"
+  if [ ! -e hack/attack-go.sh ]; then add_missing "hack/attack-go.sh is missing"
+  elif [ ! -x hack/attack-go.sh ]; then add_missing "hack/attack-go.sh is not executable"; fi
+  [ -f hack/attack-report.py ] || add_missing "hack/attack-report.py is missing"
+  [ -f test/lib-attack.sh ] || add_missing "test/lib-attack.sh is missing"
+  if [ -n "$missing" ]; then
+    die "partial attack test files: $missing. The attack tests need test/attack/cases.json, an executable hack/attack-go.sh, hack/attack-report.py and test/lib-attack.sh (packages AP6 and AP7)."
+  fi
   # The recorder of the attack results is in test/lib-attack.sh, which test/lib.sh sources; AP7 moved it out of test/lib.sh.
   # A report tool without the recorder would run with AMBIT_ATTACK_DIR never read and report nothing: fail the plan.
-  if [ ! -f test/lib-attack.sh ] || ! grep -q 'AMBIT_ATTACK_DIR' test/lib-attack.sh ||
+  if ! grep -q 'AMBIT_ATTACK_DIR' test/lib-attack.sh ||
      ! grep -Eq '^[[:space:]]*(source|\.)[[:space:]]+.*lib-attack\.sh' test/lib.sh; then
     die "the candidate has the attack report tools (test/attack/cases.json, hack/attack-go.sh, hack/attack-report.py), but test/lib-attack.sh does not define AMBIT_ATTACK_DIR or test/lib.sh does not source it"
   fi

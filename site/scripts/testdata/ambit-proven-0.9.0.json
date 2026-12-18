@@ -238,7 +238,7 @@
       "status": "pass",
       "gate": true,
       "value": "0 that affect Ambit",
-      "summary": "Every Critical and High finding of every image the chart installs is fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
+      "summary": "Every Critical and High finding of every image the chart installs should be fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). A hit without a statement in an image that Ambit builds fails this check; in an upstream image it is a warning with the count. A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
       "reason": "",
       "detail": {
         "images": 25,
@@ -255,6 +255,7 @@
         "explainedStatements": 227,
         "explainedFindings": 350,
         "explainedDistinct": 83,
+        "acceptedAffected": 0,
         "ownImage": {
           "critical": 0,
           "high": 0
@@ -1059,7 +1060,7 @@
       "id": "bestpractices",
       "label": "OpenSSF Best Practices",
       "value": "Passing, Baseline 1",
-      "detail": "Passing level and Baseline 1; every answer is public on bestpractices.dev.",
+      "detail": "Level and baseline as the badge shows them; every answer is public on bestpractices.dev.",
       "href": "/proven#bestpractices"
     },
     {

@@ -138,7 +138,7 @@ deploys nothing.
    `ambit-proven-*` files have the hashes that `supply-chain-check` and `proven-report` computed.
    A check whose input cannot be read is written as "not run" with the reason. **What stops the release:** the job fails, and
    `publish-release` does not run (the draft stays unpublished), when
-   - a check failed;
+   - a check failed (Trivy and SLSA follow the launch fallbacks in step 7: a warning, not a failure, in the cases named there);
    - a check did not run and is not on the allow list `hack/proven-allowed-not-run.json`. The list has one entry per check id, each
      with a written reason that the report page shows next to the check (today: `bestpractices`, until the OpenSSF Best Practices
      form is submitted). Remove the entry when the badge exists. An entry for a check that does not exist, or without a reason, is an error;
@@ -163,9 +163,12 @@ deploys nothing.
    `site/src/data/proven/<version>.json` and, when it is the newest report, writes `site/src/data/ambit-proven.json`: the
    marks of the homepage strip. A mark shows only a result that a check of that release produced. Older reports stay in
    `site/src/data/proven/`, and each keeps its page `/proven/v<version>`. Do not edit a report by hand. If a mark is missing,
-   read the check in the report: its reason says why. The owner's fallbacks for the strip: if not every upstream Trivy finding is fixed
-   or explained, the Trivy mark says "Ambit's own image: 0 Critical, 0 High" and the report page lists the upstream numbers; if
-   SLSA Build level 3 is missing for a file kind, the SLSA mark names the kinds that have it (the generator does both).
+   read the check in the report: its reason says why. The owner's launch fallbacks, which keep two checks from stopping the release: the Trivy check fails only when an image
+   that Ambit builds has a Critical or High hit without a statement in the VEX file, or the scan did not run. Hits without a statement
+   only in upstream images make it a warning with the count ("46 Critical and High hits in upstream images have no statement yet"),
+   the report page lists the numbers, and the Trivy mark says "Ambit's own image: 0 Critical, 0 High". The SLSA check warns, and its mark
+   names the kinds that have Build L3 (for example "Build L3: CLI files and image"), when Build L3 is verified for some file kinds but
+   not all; it fails only when no file kind has verified provenance or the verification itself failed.
    Set the Best Practices answer once the badge exists: the job finds the project by the repository address.
 
 ## npm trusted publishing (#148)

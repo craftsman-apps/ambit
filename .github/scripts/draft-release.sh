@@ -49,10 +49,14 @@ upload)
     name=$(basename "$f")
     # Only ambit-proven-* files and plain names: the name goes into a URL.
     [[ $name =~ ^ambit-proven-[A-Za-z0-9._-]+$ ]] || { echo "::error::$name is not an ambit-proven-* file name"; exit 1; }
-    # A re-run of the job replaces the file of the earlier attempt.
-    while read -r aid aname; do
-      if [ "$aname" = "$name" ]; then gh api -X DELETE "repos/$repo/releases/assets/$aid"; fi
-    done <<< "$(list_assets)"
+  done
+  # A re-run of the job replaces the files of the earlier attempt: every ambit-proven-* file of the draft is deleted first, also one
+  # that this attempt does not write (a raw file of a check that ran the first time only), or publish would find a stale file.
+  while read -r aid aname; do
+    case $aname in ambit-proven-*) gh api -X DELETE "repos/$repo/releases/assets/$aid" ;; esac
+  done <<< "$(list_assets)"
+  for f in "$dir"/*; do
+    name=$(basename "$f")
     gh api -X POST "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$name" -H "Content-Type: application/octet-stream" --input "$f" > /dev/null
     echo "uploaded $name"
   done

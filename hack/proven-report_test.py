@@ -300,21 +300,113 @@ class Failed(unittest.TestCase):
         self.assertEqual(r["result"], "passed with warnings")
         self.assertIn("owasp-agentic", [m["id"] for m in r["marks"]])  # the agentic list itself is complete
 
-    def test_unexplained_trivy_findings_fail_and_the_mark_falls_back_to_the_own_image(self):
+    def test_hits_only_in_upstream_images_warn_with_the_count_and_the_mark_falls_back_to_the_own_image(self):
         self.edit(os.path.join(self.scan, "scan-summary.json"), lambda d: d["tools"]["trivy"].update(remainingCriticalHigh=46))
         r, by = self.build()
-        self.assertEqual(by["trivy"]["status"], "fail")
+        self.assertEqual(by["trivy"]["status"], "warn")
+        self.assertEqual(by["trivy"]["reason"], "46 Critical and High hits in upstream images have no statement yet")
         self.assertEqual(by["trivy"]["detail"]["remainingCriticalHigh"], 46)
         self.assertEqual(by["trivy"]["detail"]["ownImage"], {"critical": 0, "high": 0})
         mark = next(m for m in r["marks"] if m["id"] == "trivy")
         self.assertEqual(mark["value"], "Ambit's own image: 0 Critical, 0 High")
+        self.assertNotIn("trivy", [b["id"] for b in r["blocking"]])
 
-    def test_trivy_has_no_mark_when_the_own_image_has_a_high_finding(self):
+    def test_a_hit_in_the_image_that_ambit_builds_fails_blocks_and_has_no_mark(self):
         self.edit(os.path.join(self.scan, "scan-summary.json"), lambda d: d["tools"]["trivy"].update(remainingCriticalHigh=1))
         write(os.path.join(self.scan, "trivy", "01-ambit-console-e5527a45-linux-amd64.json"),
               {"Results": [{"Vulnerabilities": [{"Severity": "HIGH", "VulnerabilityID": "CVE-2026-0001"}, {"Severity": "LOW"}]}]})
         r, by = self.build()
+        self.assertEqual(by["trivy"]["status"], "fail")
         self.assertEqual(by["trivy"]["detail"]["ownImage"], {"critical": 0, "high": 1})
+        self.assertIn("Ambit's own image has 1 Critical or High hit without a statement", by["trivy"]["reason"])
+        self.assertNotIn("trivy", [m["id"] for m in r["marks"]])
+        self.assertEqual([b["id"] for b in r["blocking"]], ["trivy"])
+
+    def test_hits_without_a_report_of_the_own_image_count_as_its_own_and_fail(self):
+        self.edit(os.path.join(self.scan, "scan-summary.json"), lambda d: d["tools"]["trivy"].update(remainingCriticalHigh=3))
+        for name in os.listdir(os.path.join(self.scan, "trivy")):
+            os.remove(os.path.join(self.scan, "trivy", name))
+        r, by = self.build()
+        self.assertEqual(by["trivy"]["status"], "fail")
+        self.assertIn("has no Trivy report", by["trivy"]["reason"])
+        self.assertNotIn("trivy", [m["id"] for m in r["marks"]])
+
+    def test_a_missing_report_of_one_platform_of_the_own_image_fails_and_has_no_fallback_mark(self):
+        def two_platforms(d):
+            t = d["tools"]["trivy"]
+            t["platforms"] = t["platforms"] + [{"image": "localhost:5000/ambit-console@sha256:" + "e" * 64, "platform": "linux/arm64"}]
+            t["remainingCriticalHigh"] = 5
+        self.edit(os.path.join(self.scan, "scan-summary.json"), two_platforms)  # the summary lists amd64 and arm64, only the amd64 report exists
+        r, by = self.build()
+        self.assertEqual((by["trivy"]["status"], by["trivy"]["detail"]["ownImage"]), ("fail", None))
+        self.assertNotIn("trivy", [m["id"] for m in r["marks"]])
+
+    def test_an_accepted_affected_statement_is_named_and_the_value_does_not_say_none_affect_ambit(self):
+        def f(d):
+            d["tools"]["trivy"]["explained"].append({"findings": 2, "image": "x@sha256:" + "1" * 64, "platform": "linux/amd64", "severity": "CRITICAL",
+                                                      "status": "affected", "vulnerability": "CVE-2026-0002", "justification": "accepted until 0.9.1"})
+        self.edit(os.path.join(self.scan, "scan-summary.json"), f)
+        r, by = self.build()
+        self.assertEqual((by["trivy"]["status"], by["trivy"]["value"], by["trivy"]["detail"]["acceptedAffected"]), ("pass", "0 without a statement, 2 accepted", 2))
+        self.assertEqual({m["id"]: m["value"] for m in r["marks"]}["trivy"], "0 without a statement, 2 accepted")
+
+    def test_only_critical_and_high_statements_are_counted_with_the_critical_and_high_hits(self):
+        def f(d):
+            d["tools"]["trivy"]["explained"].append({"findings": 9, "image": "x@sha256:" + "1" * 64, "platform": "linux/amd64", "severity": "LOW",
+                                                      "status": "not_affected", "vulnerability": "CVE-2026-0003"})
+        before = self.build()[1]["trivy"]["detail"]
+        self.edit(os.path.join(self.scan, "scan-summary.json"), f)
+        after = self.build()[1]["trivy"]["detail"]
+        self.assertEqual((after["explainedFindings"], after["explainedDistinct"], after["explainedStatements"]), (before["explainedFindings"], before["explainedDistinct"], before["explainedStatements"]))
+
+    def test_a_draft_without_any_sbom_file_fails_the_sbom_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            rel = release_dir(d)
+            for n in os.listdir(rel):
+                if ".sbom.json" in n:
+                    os.remove(os.path.join(rel, n))
+            _, by = self.build(release_dir=rel)
+        self.assertEqual((by["sbom"]["status"], by["sbom"]["value"], by["sbom"]["reason"]), ("fail", "0 SBOM files", "the draft has no SBOM file"))
+
+    def test_answers_that_are_not_the_expected_kind_of_json_are_not_run_and_do_not_crash(self):
+        for name, text, check in (("null", "null", "scorecard"), ("empty list", "[]", "scorecard"), ("object", "{}", "codeql"), ("string", '"x"', "bestpractices")):
+            path = os.path.join(self.tmp, "x.json")
+            with open(path, "w") as f:
+                f.write(text)
+            key = {"scorecard": "scorecard", "codeql": "codeql", "bestpractices": "best_practices"}[check]
+            _, by = self.build(**{key: path})
+            self.assertEqual((by[check]["status"], by[check]["value"]), ("not_run", None), name)
+            self.assertIn("is not a JSON", by[check]["reason"], name)
+
+    def test_a_versions_file_without_parts_is_not_run(self):
+        path = os.path.join(self.tmp, "versions.json")
+        write(path, {"parts": []})
+        _, by = self.build(versions=path)
+        self.assertEqual((by["versions"]["status"], by["versions"]["reason"]), ("not_run", "versions.json has no parts"))
+
+    def test_a_moving_tag_is_behind_when_its_image_is_older_than_the_newest_patch_of_its_line(self):
+        doc = load(os.path.join(DATA, "versions.json"))
+        node = next(p for p in doc["parts"] if p["id"] == "base-image:docker.io/library/node")
+        node["pinned_date"] = "2026-12-01"  # the digest behind 26-alpine was built before 26.15.1 (2026-12-17)
+        path = os.path.join(self.tmp, "versions.json")
+        write(path, doc)
+        _, by = self.build(versions=path)
+        self.assertEqual(by["versions"]["status"], "warn")
+        self.assertIn("Node.js base image", by["versions"]["reason"])
+
+    def test_the_best_practices_mark_does_not_claim_a_baseline_that_the_badge_lacks(self):
+        path = os.path.join(self.tmp, "bp.json")
+        write(path, [{"badge_level": "passing", "badge_percentage_0": 100}])
+        r, by = self.build(best_practices=path)
+        self.assertEqual(by["bestpractices"]["value"], "Passing")
+        mark = next(m for m in r["marks"] if m["id"] == "bestpractices")
+        self.assertEqual(mark["value"], "Passing")
+        self.assertNotIn("Baseline", mark["detail"])
+
+    def test_a_scan_with_errors_fails_the_trivy_check_even_without_hits(self):
+        self.edit(os.path.join(self.scan, "scan-summary.json"), lambda d: d.update(errors=["trivy could not read an image"]))
+        r, by = self.build()
+        self.assertEqual((by["trivy"]["status"], by["trivy"]["reason"]), ("fail", "the scan reported errors"))
         self.assertNotIn("trivy", [m["id"] for m in r["marks"]])
 
     def test_a_failed_control_without_a_reason_fails_kubescape(self):
@@ -430,7 +522,7 @@ class Failed(unittest.TestCase):
     def test_unexplained_trivy_hits_say_how_many_hits_are_left(self):
         self.edit(os.path.join(self.scan, "scan-summary.json"), lambda d: d["tools"]["trivy"].update(remainingCriticalHigh=1))
         _, by = self.build()
-        self.assertEqual((by["trivy"]["value"], by["trivy"]["reason"]), ("1 Critical or High hit without a reviewed statement", "1 hit has no statement"))
+        self.assertEqual((by["trivy"]["status"], by["trivy"]["reason"]), ("warn", "1 Critical and High hit in upstream images has no statement yet"))
 
     def test_a_failed_supply_chain_check_fails_all_three_and_hides_their_marks(self):
         rel = release_dir(self.tmp)
@@ -442,8 +534,8 @@ class Failed(unittest.TestCase):
 
 
 class Real(unittest.TestCase):
-    """The scan summary of release-proof run 50300586887 as recorded: 46 Critical or High hits have no statement. The strip falls back to the
-    own image, and the card says what each number counts."""
+    """The scan summary of release-proof run 50300586887 as recorded: 46 Critical or High hits have no statement, all in upstream images.
+    The check warns, the strip falls back to the own image, and the card says what each number counts."""
 
     def setUp(self):
         self.report = pr.build(args(scan_summary=os.path.join(DATA, "scan", "scan-summary.json"), scan_dir=os.path.join(DATA, "scan")))
@@ -455,27 +547,52 @@ class Real(unittest.TestCase):
         self.assertEqual((d["reports"], d["explainedStatements"], d["explainedFindings"], d["explainedDistinct"], d["remainingCriticalHigh"]), (25, 226, 304, 82, 46))
         self.assertEqual(d["explainedFindings"] + d["remainingCriticalHigh"], d["hits"])
 
-    def test_it_fails_and_the_mark_names_the_own_image(self):
-        self.assertEqual((self.by["trivy"]["status"], self.by["trivy"]["value"]), ("fail", "46 Critical or High hits without a reviewed statement"))
+    def test_it_warns_with_the_count_and_the_mark_names_the_own_image(self):
+        self.assertEqual((self.by["trivy"]["status"], self.by["trivy"]["value"]), ("warn", "Ambit's own image: 0 Critical, 0 High"))
+        self.assertEqual(self.by["trivy"]["reason"], "46 Critical and High hits in upstream images have no statement yet")
         self.assertEqual([m["value"] for m in self.report["marks"] if m["id"] == "trivy"], ["Ambit's own image: 0 Critical, 0 High"])
-        self.assertIn("trivy", [b["id"] for b in self.report["blocking"]])
+        self.assertNotIn("trivy", [b["id"] for b in self.report["blocking"]])
 
 
 class SlsaFallback(unittest.TestCase):
-    def test_the_slsa_mark_names_the_kinds_that_have_level_3(self):
-        with tempfile.TemporaryDirectory() as d:
-            rel = release_dir(d)
-            r = pr.build(args(release_dir=rel, chart_digest=[]))
+    """Owner's launch fallback: Build L3 for some file kinds is a warning that names them; no kind, or a failed verification, fails."""
+
+    def slsa(self, **over):
+        r = pr.build(args(**over))
+        return r, {c["id"]: c for c in r["checks"]}
+
+    def test_the_slsa_mark_names_the_kinds_that_have_level_3_and_the_check_warns(self):
+        r, by = self.slsa(chart_digest=[])
+        self.assertEqual((by["slsa"]["status"], by["slsa"]["value"]), ("warn", "Build L3: CLI files and image"))
+        self.assertEqual(by["slsa"]["reason"], "Build L3 is verified for CLI files and image, not yet for charts")
         marks = {m["id"]: m["value"] for m in r["marks"]}
         self.assertEqual(marks["slsa"], "Build L3: CLI files and image")
         self.assertEqual(marks["sigstore"], "Image, CLI")
+        self.assertEqual(by["sigstore"]["status"], "pass")
+        self.assertEqual(r["blocking"], [])
 
     def test_a_cli_file_without_its_bundle_drops_the_cli_kind(self):
         with tempfile.TemporaryDirectory() as d:
             rel = release_dir(d)
             os.remove(os.path.join(rel, "ambit_linux_amd64.tar.gz.sigstore.json"))
-            r = pr.build(args(release_dir=rel))
+            r, by = self.slsa(release_dir=rel)
         self.assertEqual({m["id"]: m["value"] for m in r["marks"]}["slsa"], "Build L3: image and charts")
+        self.assertEqual(by["slsa"]["status"], "warn")
+
+    def test_every_kind_passes(self):
+        _, by = self.slsa()
+        self.assertEqual((by["slsa"]["status"], by["slsa"]["value"], by["slsa"]["reason"]), ("pass", "Build L3", ""))
+
+    def test_no_kind_with_verified_provenance_fails_blocks_and_has_no_mark(self):
+        with tempfile.TemporaryDirectory() as d:
+            rel = os.path.join(d, "rel")
+            os.makedirs(rel)  # no CLI archive, and no image or chart digest
+            r, by = self.slsa(release_dir=rel, image_digest=None, chart_digest=[])
+        self.assertEqual((by["slsa"]["status"], by["slsa"]["value"]), ("fail", "None"))
+        self.assertEqual(by["slsa"]["reason"], "no file kind has verified build provenance or signature")
+        self.assertEqual(by["sigstore"]["status"], "fail")
+        self.assertFalse({"slsa", "sigstore"} & {m["id"] for m in r["marks"]})
+        self.assertIn("slsa", [b["id"] for b in r["blocking"]])
 
 
 class Versions(unittest.TestCase):

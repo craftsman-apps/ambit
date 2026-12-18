@@ -2161,6 +2161,98 @@
     {
      "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
      "platform": "linux/arm64"
+    },
+    {
+     "image": "cr.agentgateway.dev/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "cr.agentgateway.dev/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "envoyproxy/ratelimit@sha256:2eaa3f1e1d01f22352fc058624a6e98637f708e8bd6d53d6ef74a857afe8d6c2",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "envoyproxy/ratelimit@sha256:2eaa3f1e1d01f22352fc058624a6e98637f708e8bd6d53d6ef74a857afe8d6c2",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/operator@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/operator@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/proxyrunner@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/proxyrunner@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/vmcp@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/vmcp@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "localhost:5000/ambit-console@sha256:e5527a45078216a875c4deb88edebdf4c41a18d474efdba8bd589e59ef38360a",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "otel/opentelemetry-collector-contrib@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "otel/opentelemetry-collector-contrib@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "valkey/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "valkey/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee",
+     "platform": "linux/arm64"
     }
    ],
    "remainingCriticalHigh": 46

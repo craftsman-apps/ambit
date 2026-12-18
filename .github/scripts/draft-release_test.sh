@@ -78,7 +78,9 @@ RELEASES="$DRAFT" run upload v0.9.0 "$W/up"; want "the report files are uploaded
 grep -q -- "-X DELETE" "$W/calls" && { echo "FAIL a first upload deleted something"; fails=$((fails + 1)); }
 mkdir "$W/up2"; echo again > "$W/up2/ambit-proven-0.9.0-r1.json"
 RELEASES="$DRAFT" PROVEN=2 run upload v0.9.0 "$W/up2"; want "a re-run uploads again" 0
-grep -q -- "-X DELETE repos/craftsman-apps/ambit/releases/assets/101" "$W/calls" && ! grep -q -- "-X DELETE .*/102" "$W/calls" || { echo "FAIL a re-run replaces the file of the same name only: $(cat "$W/calls")"; fails=$((fails + 1)); }
+# A re-run deletes every earlier ambit-proven-* file (101 is replaced, 102 is no longer written) and no release file.
+{ grep -q -- "-X DELETE repos/craftsman-apps/ambit/releases/assets/101" "$W/calls" && grep -q -- "-X DELETE repos/craftsman-apps/ambit/releases/assets/102" "$W/calls" \
+  && [ "$(grep -c -- '-X DELETE' "$W/calls")" = 2 ]; } || { echo "FAIL a re-run deletes the earlier ambit-proven-* files and nothing else: $(cat "$W/calls")"; fails=$((fails + 1)); }
 echo x > "$W/up/checksums.txt"
 RELEASES="$DRAFT" run upload v0.9.0 "$W/up"; want "a file that is not ambit-proven-* is refused" 1
 mkdir "$W/empty"; RELEASES="$DRAFT" run upload v0.9.0 "$W/empty"; want "an empty folder is refused" 1

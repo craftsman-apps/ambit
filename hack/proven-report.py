@@ -20,7 +20,10 @@ Fields of the report (schema "ambit.proven-report/v1"):
                                       with an allowed reason, otherwise "passed"
   blocking[]                          the checks that stop the release: {id, title, kind, reason}. kind is "failed" (a check failed;
                                       an open CodeQL alert of Critical, High or Medium severity fails the CodeQL check) or "not_run"
-                                      (a check did not run and is not on the allow list)
+                                      (a check did not run and is not on the allow list).
+                                      Two checks follow the owner's launch fallbacks: Trivy fails only for a hit without a statement
+                                      in an image that Ambit builds (hits only in upstream images warn, with the count), and SLSA
+                                      warns, and names the file kinds that have Build L3, when it is verified for some kinds only.
   measuredOn                          the machine of the release run (label, runner, cpu, memory, os image, kind,
                                       kubernetes, run link), or null when runner.json is missing
   checks[]                            one entry per check:
@@ -76,17 +79,20 @@ NOT_COVERED = [
 ]
 
 
-def read_json(path, what="file"):
-    """(document, problem): the problem is a plain sentence when the file is missing or not JSON."""
+def read_json(path, what="file", expect=(dict,)):
+    """(document, problem): the problem is a plain sentence when the file is missing, not JSON, or not a JSON object (or the types in expect)."""
     if not path:
         return None, f"no {what} was available"
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f), None
+            doc = json.load(f)
     except FileNotFoundError:
         return None, f"{os.path.basename(path)} is missing"
     except (OSError, ValueError) as err:
         return None, f"{os.path.basename(path)} cannot be read: {err}"
+    if not isinstance(doc, expect):
+        return None, f"{os.path.basename(path)} is not a JSON {' or '.join('list' if t is list else 'object' for t in expect)}"
+    return doc, None
 
 
 def check(cid, group, title, status, value=None, summary="", reason="", detail=None, gate=True, raw=None):
@@ -150,7 +156,7 @@ def scorecard_check(path, raw):
 
 def best_practices_check(path, raw):
     title = "OpenSSF Best Practices badge"
-    doc, problem = read_json(path, "Best Practices answer")
+    doc, problem = read_json(path, "Best Practices answer", (dict, list))
     if isinstance(doc, list):  # projects.json?url=... answers a list; the project of this repository is the first
         doc = doc[0] if doc and isinstance(doc[0], dict) else None
         problem = problem or ("bestpractices.dev has no project for this repository" if doc is None else None)
@@ -186,31 +192,39 @@ def supply_checks(release_dir, result, image_digest, chart_digests, raw_note):
     passed = result == "success"
     detail = {"kinds": kinds, "files": len([n for n in names if not n.endswith(".sigstore.json")]), "bundles": len(bundles),
               "sboms": len(sboms), "archives": len(archives), "imageDigest": image_digest or None, "chartDigests": chart_digests}
-    reason = "" if passed else f"the supply-chain-check job ended with {result}"
-    status = "pass" if passed else "fail"
-    out = []
     names_of = {"cli": "CLI files", "image": "image", "charts": "charts"}
     have = [names_of[k] for k, v in kinds.items() if v]
-    out.append(check("slsa", "secure", titles["slsa"], status, "Build L3" if all(kinds.values()) else "Build L3: " + " and ".join(have),
+    lacking = [names_of[k] for k, v in kinds.items() if not v]
+    # Owner's launch fallback: Build L3 for some file kinds but not all is a warning that names the kinds; it fails only when the
+    # verification itself failed or no file kind has verified provenance.
+    if not passed:
+        reason, level = f"the supply-chain-check job ended with {result}", "fail"
+    elif not have:
+        reason, level = "no file kind has verified build provenance or signature", "fail"
+    elif lacking:
+        reason, level = f"Build L3 is verified for {' and '.join(have)}, not yet for {' and '.join(lacking)}", "warn"
+    else:
+        reason, level = "", "pass"
+    status = "pass" if passed else "fail"
+    out = []
+    out.append(check("slsa", "secure", titles["slsa"], level, "Build L3" if all(kinds.values()) else ("Build L3: " + " and ".join(have) if have else "None"),
                      "Every file kind has build provenance from the reusable release-build.yml workflow, checked with gh attestation verify on this tag.",
                      reason, detail))
     sig_names = {"cli": "CLI", "image": "Image", "charts": "charts"}
-    out.append(check("sigstore", "secure", titles["sigstore"], status, ", ".join(sig_names[k] for k in ("image", "cli", "charts") if kinds[k]) or "None",
+    out.append(check("sigstore", "secure", titles["sigstore"], "pass" if passed and have else "fail", ", ".join(sig_names[k] for k in ("image", "cli", "charts") if kinds[k]) or "None",
                      "The image and both charts carry a cosign signature, and every CLI file has a .sigstore.json bundle; supply-chain-check verified them against the digests that the build pushed.",
-                     reason, detail))
-    out.append(check("sbom", "secure", titles["sbom"], status, f"{len(sboms)} SBOM files",
+                     "" if passed and have else reason, detail))
+    out.append(check("sbom", "secure", titles["sbom"], status if sboms else "fail", f"{len(sboms)} SBOM {plural(len(sboms), 'file')}",
                      "One SPDX file for each CLI archive and each image platform; the check fails when one is missing or is not SPDX.",
-                     reason, detail))
+                     reason or ("" if sboms else "the draft has no SBOM file"), detail))
     return out
 
 
 def codeql_check(path, raw):
     title = "CodeQL"
-    doc, problem = read_json(path, "list of CodeQL alerts")
+    doc, problem = read_json(path, "list of CodeQL alerts", (list,))
     if doc is None:
         return not_run("codeql", "secure", title, problem)
-    if not isinstance(doc, list):
-        return not_run("codeql", "secure", title, "the alert list is not a JSON list")
     sev = {"critical": 0, "high": 0, "medium": 0, "low": 0, "other": 0}
     for alert in doc:
         rule = (alert or {}).get("rule") or {}
@@ -245,25 +259,26 @@ def govulncheck_check(scan, raw_scan):
                  {"reachable": reachable, "findings": g.get("findings"), "packageOnly": g.get("packageOnly"), "moduleOnly": g.get("moduleOnly")}, raw=raw_scan)
 
 
-def own_image_counts(scan_dir):
-    """(critical, high) of the console image from the Trivy reports (after the VEX file), or None when there is no report."""
+def own_image_counts(scan_dir, expected=None):
+    """(critical, high) of the console image from the Trivy reports (after the VEX file), or None when a report is missing: expected is the
+    number of console image reports that the scan summary lists (one for each platform); None when it lists none."""
     trivy = os.path.join(scan_dir or "", "trivy")
     if not scan_dir or not os.path.isdir(trivy):
         return None
     total = {"CRITICAL": 0, "HIGH": 0}
-    found = False
+    found = 0
     for name in sorted(os.listdir(trivy)):
         if "ambit-console" not in name or not name.endswith(".json"):
             continue
         doc, _ = read_json(os.path.join(trivy, name))
         if not isinstance(doc, dict):
             return None
-        found = True
+        found += 1
         for res in doc.get("Results") or []:
             for v in res.get("Vulnerabilities") or []:
                 if v.get("Severity") in total:
                     total[v["Severity"]] += 1
-    return (total["CRITICAL"], total["HIGH"]) if found else None
+    return (total["CRITICAL"], total["HIGH"]) if found and found == expected else None
 
 
 def trivy_check(scan, scan_dir, raw_scan):
@@ -274,19 +289,44 @@ def trivy_check(scan, scan_dir, raw_scan):
     remaining = t["remainingCriticalHigh"]
     problems = list(scan.get("errors") or []) + [str(f) for f in scan.get("toolFailures") or []]
     explained = [e for e in t.get("explained") or [] if isinstance(e, dict)]
-    own = own_image_counts(scan_dir)
-    bad = remaining or problems
+    platforms = t.get("platforms")
+    own = own_image_counts(scan_dir, sum("ambit-console" in str((p or {}).get("image")) for p in platforms) if isinstance(platforms, list) else None)
     counts = t.get("counts") or {}
     hits = int(counts.get("critical") or 0) + int(counts.get("high") or 0)
-    explained_hits = sum(int(e.get("findings") or 0) for e in explained)
-    distinct = len({e.get("vulnerability") for e in explained if e.get("vulnerability")})
-    return check("trivy", "secure", title, "fail" if bad else "pass",
-                 "0 that affect Ambit" if not bad else f"{remaining} Critical or High {plural(remaining, 'hit')} without a reviewed statement",
-                 "Every Critical and High finding of every image the chart installs is fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). "
+    ch = [e for e in explained if str(e.get("severity")).upper() in ("CRITICAL", "HIGH")]  # the counts above are Critical and High only
+    explained_hits = sum(int(e.get("findings") or 0) for e in ch)
+    distinct = len({e.get("vulnerability") for e in ch if e.get("vulnerability")})
+    # An explained hit is "not affected" or fixed, or an affected one that a reviewed release exception accepts; the last kind is named.
+    accepted = sum(int(e.get("findings") or 0) for e in ch if e.get("status") not in ("not_affected", "fixed"))
+    # Owner's launch fallback: a Critical or High hit without a statement in an image that Ambit builds fails the check; hits only in
+    # upstream images are a warning with the count. When the own image cannot be told apart (no report of it), the hits count as its own.
+    own_hits = None if own is None else own[0] + own[1]
+    if problems or (remaining and own_hits != 0):
+        status = "fail"
+    elif remaining:
+        status = "warn"
+    else:
+        status = "pass"
+    hit = f"{remaining} Critical and High {plural(remaining, 'hit')}"
+    verb = "has" if remaining == 1 else "have"
+    if problems:
+        reason = "the scan reported errors"
+    elif status == "fail" and own_hits is None:
+        reason = f"{hit} {verb} no statement, and the image that Ambit builds has no Trivy report, so the hits count as its own"
+    elif status == "fail":
+        reason = f"Ambit's own image has {own_hits} Critical or High {plural(own_hits, 'hit')} without a statement ({hit} in all images)"
+    elif status == "warn":
+        reason = f"{hit} in upstream images {verb} no statement yet"
+    else:
+        reason = ""
+    value = {"pass": "0 that affect Ambit" if not accepted else f"0 without a statement, {accepted} accepted", "warn": "Ambit's own image: 0 Critical, 0 High"}.get(status) or ("The scan reported errors" if problems else f"{remaining} Critical or High {plural(remaining, 'hit')} without a reviewed statement")
+    return check("trivy", "secure", title, status, value,
+                 "Every Critical and High finding of every image the chart installs should be fixed, or explained in the reviewed VEX file (security/ambit.openvex.json). "
+                 "A hit without a statement in an image that Ambit builds fails this check; in an upstream image it is a warning with the count. "
                  "A hit is one finding in one image report, so one vulnerability that is in several images counts several times.",
-                 ("" if not bad else (f"{remaining} {plural(remaining, 'hit')} {'has' if remaining == 1 else 'have'} no statement" if remaining else "the scan reported errors")),
+                 reason,
                  {"images": t.get("images"), "counts": counts, "hits": hits, "reports": t.get("images"), "remainingCriticalHigh": remaining,
-                  "explainedStatements": len(explained), "explainedFindings": explained_hits, "explainedDistinct": distinct,
+                  "explainedStatements": len(ch), "explainedFindings": explained_hits, "explainedDistinct": distinct, "acceptedAffected": accepted,
                   "ownImage": None if own is None else {"critical": own[0], "high": own[1]},
                   "grypeCounts": (((scan.get("tools") or {}).get("grype") or {}).get("counts")), "problems": problems[:5]}, raw=raw_scan)
 
@@ -486,7 +526,7 @@ def versions_check(path, raw):
     doc, problem = read_json(path, "versions file")
     if doc is None:
         return not_run("versions", "current", title, problem), None
-    if not isinstance(doc.get("parts"), list):
+    if not isinstance(doc.get("parts"), list) or not doc["parts"]:
         return not_run("versions", "current", title, "versions.json has no parts"), None
     rows, behind, seen, own = [], [], set(), 0
     for p in doc["parts"]:
@@ -501,8 +541,10 @@ def versions_check(path, raw):
         advisories = [{"id": a.get("id"), "severity": a.get("severity"), "fixedVersion": a.get("fixed_version"), "days": a.get("days_since_day0"),
                        "waiting": a.get("waiting_on_upstream_since"), "url": a.get("url")} for a in p.get("advisories") or []]
         known = bool(same.get("version")) and p.get("pinned_version") is not None
-        # A tag that names only a line (26-alpine, pinned_version "26") follows the newest patch of that line by itself.
-        on_line = known and (same["version"] == p["pinned_version"] or same["version"].startswith(p["pinned_version"] + "."))
+        on_line = known and same["version"] == p["pinned_version"]
+        if known and not on_line and same["version"].startswith(p["pinned_version"] + "."):
+            # A tag that names only a line is a moving tag: what counts is the image behind the pinned digest, by its date.
+            on_line = bool(p.get("pinned_date")) and bool(same.get("date")) and str(p["pinned_date"]) >= str(same["date"])
         current = on_line and not advisories
         if known and not current:
             behind.append(p.get("name"))
@@ -536,17 +578,17 @@ def marks(by_id, attack):
     if c := ok("scorecard", "info", "pass"):
         add("scorecard", "OpenSSF Scorecard", c["value"], "Live score from scorecard.dev, with each check's score.")
     if (c := ok("bestpractices", "info", "pass")) and c["detail"].get("level") in ("passing", "silver", "gold"):
-        add("bestpractices", "OpenSSF Best Practices", c["value"], "Passing level and Baseline 1; every answer is public on bestpractices.dev.")
-    if c := ok("slsa"):
+        add("bestpractices", "OpenSSF Best Practices", c["value"], "Level and baseline as the badge shows them; every answer is public on bestpractices.dev.")
+    if c := ok("slsa", "pass", "warn"):
         add("slsa", "SLSA", c["value"], "SLSA Build level 3 provenance for release files.")
-    if c := ok("sigstore"):
+    if c := ok("sigstore", "pass", "warn"):
         add("sigstore", "Sigstore signatures", c["value"], "Signed with cosign or carrying a build attestation bundle; checked against the registry.")
     t = by_id.get("trivy")
     if t and t["value"]:
         own = t["detail"].get("ownImage")
         if t["status"] == "pass":
             add("trivy", "Trivy, every image", t["value"], "Every Critical and High finding fixed or explained in a reviewed VEX file.")
-        elif own and own["critical"] == 0 and own["high"] == 0:
+        elif t["status"] == "warn" and own and own["critical"] == 0 and own["high"] == 0:
             add("trivy", "Trivy, every image", "Ambit's own image: 0 Critical, 0 High", "The report page lists the upstream findings.")
     if c := ok("govulncheck"):
         add("govulncheck", "govulncheck", c["value"], "Go code: no reachable vulnerability in the functions Ambit calls.")

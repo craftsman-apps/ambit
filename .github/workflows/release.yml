@@ -73,6 +73,7 @@ jobs:
         with: { fetch-depth: 0, persist-credentials: false }
       - name: Is this the highest stable tag?
         id: highest
+        shell: bash  # pipefail: a failing git or highest-tag.sh fails the step (tee would hide it)
         run: |
           git tag -l 'v*' | .github/scripts/highest-tag.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
       - name: Not the highest stable tag
@@ -164,7 +165,9 @@ jobs:
       # must never reach the channels after a newer one.
       - name: This tag is still the highest stable tag
         run: |
-          git tag -l 'v*' | .github/scripts/highest-tag.sh "$GITHUB_REF_NAME" | grep -qx 'highest=true' \
+          tags=$(git tag -l 'v*')
+          answer=$(.github/scripts/highest-tag.sh "$GITHUB_REF_NAME" <<< "$tags")
+          grep -qx 'highest=true' <<< "$answer" \
             || { echo "::error::$GITHUB_REF_NAME is not the highest stable tag any more; no channel is written"; exit 1; }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26, registry-url: "https://registry.npmjs.org" }
@@ -260,7 +263,9 @@ jobs:
           echo "b03b020eec98acfb0b53e284a6e21815b884be33de6785b97e7a120f0e748966  $d/komac.tgz" | sha256sum --check --strict
           tar xzf "$d/komac.tgz" -C "$d"
           R="https://github.com/craftsman-apps/ambit/releases/download/$GITHUB_REF_NAME"
-          "$(find "$d" -type f -name komac | head -1)" update CraftsmanApps.Ambit --version "${GITHUB_REF_NAME#v}" \
+          komac=$(find "$d" -type f -name komac -print -quit)
+          [ -n "$komac" ] || { echo "::error::komac is not in the archive"; exit 1; }
+          "$komac" update CraftsmanApps.Ambit --version "${GITHUB_REF_NAME#v}" \
             --urls "$R/ambit_windows_amd64.zip" "$R/ambit_windows_arm64.zip" --submit
 
   # The Windows channels on a Windows machine (in place of a hand test; the owner has no Windows machine): the

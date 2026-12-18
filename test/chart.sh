@@ -569,7 +569,7 @@ assert [x for x in dep["containers"][0]["env"] if x["name"]=="CLICKHOUSE_PASSWOR
 # #881, #883, #884: alerts, ports and the second metrics endpoint. The warning for a failed export exists only with the export on; the alert for a collector with no pod does not depend on it.
 exq 'names=[x["alert"] for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]]
 assert "AmbitAuditCollectorDown" in names and "AmbitAuditLogsDropped" in names and "AmbitAuditExportFailing" not in names, names
-pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; assert pm==[{"port":"metrics"}], pm
+pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; assert [e["port"] for e in pm]==["metrics"], pm
 assert [i["ports"] for i in one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133}]]
 assert all(p["name"]!="export-metrics" for p in dep["containers"][0]["ports"]), dep["containers"][0]["ports"]' "$(ex --set alerts.enabled=true)" "without the export: no export alert, one metrics endpoint, no port 8889"
 exq 'names=[x["alert"] for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]]
@@ -577,7 +577,7 @@ assert "AmbitAuditCollectorDown" in names and "AmbitAuditLogsDropped" in names a
 rules={x["alert"]:x for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]}
 assert "exporter=\"clickhouse\"" in rules["AmbitAuditLogsDropped"]["expr"] and "receiver=\"otlp\"" in rules["AmbitAuditLogsDropped"]["expr"], rules["AmbitAuditLogsDropped"]
 assert rules["AmbitAuditExportFailing"]["labels"]["severity"]=="warning" and rules["AmbitAuditCollectorDown"]["labels"]["severity"]=="critical"
-pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; assert pm==[{"port":"metrics"},{"port":"export-metrics"}], pm
+pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; assert pm[0]["port"]=="metrics" and pm[1:]==[{"port":"export-metrics"}], pm
 assert [i["ports"] for i in one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133},{"port":8889}]]
 assert {"name":"export-metrics","containerPort":8889} in dep["containers"][0]["ports"], dep["containers"][0]["ports"]
 p=c["service"]["pipelines"]; assert p["metrics/export"]=={"receivers":["count/export"],"processors":["delta_to_cumulative"],"exporters":["prometheus/export"]}, p
@@ -780,6 +780,9 @@ assert {n for n,_ in got}==want, (got,want)' "every sender has the token file an
 al=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set alerts.enabled=true,evidence.enabled=true)
 out=$al check 'r=[x for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"] if x["alert"]=="AmbitAuditSenderRefused"]
 assert len(r)==1 and r[0]["for"]=="5m" and r[0]["labels"]["severity"]=="warning" and "UNAUTHENTICATED" in r[0]["expr"], r' "alert AmbitAuditSenderRefused renders"
+out=$al check 'pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"][0]
+rc=pm["metricRelabelings"]
+assert pm["port"]=="metrics" and rc[0]["targetLabel"]=="__name__" and rc[0]["replacement"].startswith("rpc_server_call_duration") and [x.get("action") for x in rc[1:]]==["labelmap","labeldrop"], pm' "the collector PodMonitor gives rpc.server.call.duration and its status label their underscore names (Prometheus 3 keeps the dots)"
 # external ClickHouse: no values for the collector keep today's render (the console's user and Secret, no gate); with them the collector uses its own user and Secret
 EXT=(--set evidence.enabled=true --set evidence.clickhouse.external.host=ch.example.com --set evidence.clickhouse.external.user=console_user --set evidence.clickhouse.external.passwordSecret=x-console-pw)
 ext=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "${EXT[@]}")

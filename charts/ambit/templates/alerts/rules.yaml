@@ -402,7 +402,18 @@ metadata:
   {{- end }}
 spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-otel-collector } }
-  podMetricsEndpoints: [{ port: metrics }{{ if include "ambit.export.enabled" . }}, { port: export-metrics }{{ end }}]
+  # Prometheus 3 keeps the dots of the collector's rpc.server.call.duration metric and its rpc.response.status_code label (UTF-8 names). The alert
+  # AmbitAuditSenderRefused reads the names with underscores, so the relabeling gives that metric and that label their underscore names; with
+  # Prometheus 2 (or an escaping scheme of underscores) the names already are that and nothing matches.
+  podMetricsEndpoints:
+    - port: metrics
+      metricRelabelings:
+        - { sourceLabels: [__name__], regex: 'rpc\.server\.call\.duration(.*)', targetLabel: __name__, replacement: 'rpc_server_call_duration${1}' }
+        - { action: labelmap, regex: 'rpc\.response\.status_code', replacement: rpc_response_status_code }
+        - { action: labeldrop, regex: 'rpc\.response\.status_code' }
+    {{- if include "ambit.export.enabled" . }}
+    - port: export-metrics
+    {{- end }}
 {{- if (.Values.capture | default dict).enabled }}
 ---
 apiVersion: monitoring.coreos.com/v1

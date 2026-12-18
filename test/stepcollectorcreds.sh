@@ -181,8 +181,13 @@ rules = [d for d in yaml.safe_load_all(open(f"{w}/alerts-render.yaml")) if d and
 r = [x for g in rules[0]["spec"]["groups"] for x in g["rules"] if x["alert"] == "AmbitAuditSenderRefused"]
 assert len(r) == 1, r
 open(f"{w}/alert-expr.txt", "w").write(r[0]["expr"].strip())
+# the collector's PodMonitor: its metricRelabelings go into the scrape config of the test Prometheus (Prometheus 3 keeps the dots of
+# rpc.server.call.duration and its status label; the alert reads the names with underscores)
+pm = [d for d in yaml.safe_load_all(open(f"{w}/alerts-render.yaml")) if d and d.get("kind") == "PodMonitor" and d["metadata"]["name"] == "ambit-otel-collector"]
+snake = {"sourceLabels": "source_labels", "targetLabel": "target_label"}
+relabel = [{snake.get(k, k): v for k, v in rc.items()} for rc in pm[0]["spec"]["podMetricsEndpoints"][0]["metricRelabelings"]]
 open(f"{w}/prom.yml", "w").write(yaml.safe_dump({"global": {"scrape_interval": "5s", "evaluation_interval": "5s"}, "scrape_configs": [{"job_name": "collector",
-  "static_configs": [{"targets": ["host.docker.internal:18888"], "labels": {"namespace": ns, "pod": pod}}]}]}))
+  "static_configs": [{"targets": ["host.docker.internal:18888"], "labels": {"namespace": ns, "pod": pod}}], "metric_relabel_configs": relabel}]}))
 PY
 kubectl -n "$NS" port-forward "pod/$(col_pod)" 18888:8888 >/dev/null 2>&1 & PF=$!
 sleep 3

@@ -18,10 +18,11 @@ runs:
       id: dirs
       shell: bash
       run: |
-        {
-          echo "mod=$(go env GOMODCACHE)"
-          echo "build=$(go env GOCACHE)"
-        } >> "$GITHUB_OUTPUT"
+        mod=$(go env GOMODCACHE)
+        build=$(go env GOCACHE)
+        [ -n "$mod" ] && [ -n "$build" ] || { echo "::error::go env printed no cache directory"; exit 1; }
+        echo "mod=$mod" >> "$GITHUB_OUTPUT"
+        echo "build=$build" >> "$GITHUB_OUTPUT"
     # A stale cache from an older go.mod or go.sum (restore-keys) still helps: Go's build cache is content-addressed.
     - name: Go cache (restore)
       if: runner.os == 'Linux' && inputs.save != 'true'

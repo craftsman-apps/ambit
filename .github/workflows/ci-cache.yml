@@ -5,7 +5,7 @@ name: ci-cache
 #    to ci.yml's.
 #  - go: the Linux Go module and build caches that .github/actions/go restores in every ci.yml job. Only this job saves
 #    them; pull requests and merge queue runs only restore.
-# Runs only when what the caches hold changes.
+# Runs only when what the caches hold changes, or by hand (a manual run saves under the ref it runs on: use main).
 on:
   push:
     branches: [main]

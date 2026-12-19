@@ -255,7 +255,7 @@ spec:
 ---
 {{- /* The Secrets that Ambit uses itself: the names and prefixes that api/v1alpha1/own_secrets.go lists (the drift test in
 internal/identity compares them) and the names that the values give. "@" in $isOwn stands for the expression of a Secret name. */}}
-{{- $ownNames := concat (list "ambit-console-keys" "ambit-initial-admin" "ambit-clickhouse" "ambit-router-credentials" "ambit-dex-config" "kgateway-xds-cert" "ambit-session-key" "ambit-public-session-key") (without (splitList "," (include "ambit.ownSecrets" .)) "") }}
+{{- $ownNames := concat (list "ambit-console-keys" "ambit-initial-admin" "ambit-clickhouse" "ambit-otel-collector-token" "ambit-otel-collector-clickhouse" "ambit-router-credentials" "ambit-dex-config" "kgateway-xds-cert" "ambit-session-key" "ambit-public-session-key") (without (splitList "," (include "ambit.ownSecrets" .)) "") }}
 {{- $ownPrefixes := list "ambit-capture-" "ambit-conn-" "ambit-llm-" "ambit-key-" "ambit-sso-" "sh.helm.release.v1." }}
 {{- $isOwn := "(@ in variables.ownNames || variables.ownPrefixes.exists(p, @.startsWith(p)))" }}
 {{- /* The volume types that hand a Secret to a node plugin, and the field that holds the Secret's name: policy 7 checks that name like any other. */}}

@@ -285,6 +285,27 @@ No manual step. The Dex pod starts again at the upgrade (its data is in Kubernet
 - **No new value.** A console that starts before the new Dex works: the old Dex does not read the token.
 - **Console and Dex of the same release.** The chart upgrades both together. A console of an older release does not send the token, so it cannot start while the new Dex runs. If you set `console.image.tag` yourself, it must be 0.9.0 or later: an older image has no `dex-api-proxy` command, and the new Dex pod then does not become ready.
 
+## To the release where the collector accepts audit records only from Ambit's own senders (0.9.0)
+
+**No manual step** with the ClickHouse and the collector that the chart installs (`evidence.enabled`, on by default). One `helm upgrade` does all of it:
+
+1. ClickHouse starts again once (a few seconds; the collector keeps its records in its queue meanwhile). The reason is a changed setting: the console's ClickHouse user may now make users.
+2. The new console starts. It makes the Secret `ambit-otel-collector-token` (the collector's token) and the Secret `ambit-otel-collector-clickhouse` (the password of the new ClickHouse user `ambit_collector`). In the background, once ClickHouse answers, it makes every summary view run with the rights of its owner (`SQL SECURITY DEFINER`), makes the user with the right to insert into `otel_logs` and nothing else, and writes the key `ready` into the Secret.
+3. The new collector pod waits for both Secrets and for that key. **A collector pod that stays in `CreateContainerConfigError` for a minute or two at the upgrade is normal**; the old pod keeps writing with the user `ambit` until the new one is ready, so the change of the ClickHouse user loses no record and writes none twice. Then the collector writes as `ambit_collector`.
+4. The gateways get the token as soon as the Secret exists. The new pods of the guard, the controller, the console and the sign-in service read it from a file. A pod of the old release that still runs when the new collector takes over is refused, and the refusal is counted; the records of that pod in these seconds (up to about a minute) are lost, because the old release sends no token. The upgrade replaces these pods, and the alert `AmbitAuditSenderRefused` does not fire for a refusal that stops within about 4 minutes.
+
+What else changes:
+
+- **The collector's own metrics are at level `detailed`** (about 34 more series for each collector pod), because that is the level that counts a refused call.
+- **A new alert, `AmbitAuditSenderRefused`** (warning), fires when the collector refused records from a sender in the last 10 minutes and this lasted 15 minutes. See [Alerts](alerts.md).
+- **The console's ClickHouse user may make users** in the ClickHouse that the chart installs (`CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` is `1`). It could already read, change and delete every table.
+- **Your own admission rules:** the pods of the senders now mount the Secret `ambit-otel-collector-token` (an optional volume), and the collector mounts it as a required volume and reads two keys of `ambit-otel-collector-clickhouse` from environment variables. Both names are on the list of Ambit's own Secrets, which an MCP server may not use.
+- **A `console.image.tag` of your own** must be 0.9.0 or later: an older console does not make the token, so the new collector pod never starts.
+
+**Your own ClickHouse** (`evidence.clickhouse.external`): nothing changes at the upgrade, and the collector keeps the user that it has. The console makes its summary views run with the rights of their owner at its start (it needs one more right for that, see [Install](install.md#a-separate-user-for-the-collector)); it logs an error that names a view it cannot change. A separate user for the collector is a second, optional step, with its own order: first upgrade, then check the views, then create the user and set `evidence.clickhouse.external.collector.user` and `.passwordSecret`.
+
+**Rolling back to 0.8.2:** `helm rollback` works; follow the controller steps of [Rolling back to an earlier chart](#rolling-back-to-an-earlier-chart) first (scale the controller to 0, delete the policy `ambit-access-log`, then roll back). The old collector does not ask for the token and writes as `ambit`, so records keep arriving. While the new collector pod still runs next to the old one (a minute at most), it refuses the records of a sender that no longer sends a token, and those records are lost. The user `ambit_collector` stays in ClickHouse and is not used. The summary views keep `SQL SECURITY DEFINER`, which the old console can use. The two Secrets stay; the next upgrade uses them again.
+
 ## To the release with ToolHive 0.80.0 (0.9.0)
 
 This release updates ToolHive (the operator and the proxy runner images) from 0.79.1 to 0.80.0. The chart templates and the roles are the same; the CRDs change only in descriptions. If you apply the CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first. `ambit upgrade` does it.

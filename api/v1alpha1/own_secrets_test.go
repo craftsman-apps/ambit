@@ -5,7 +5,7 @@ import "testing"
 func TestOwnSecretRefused(t *testing.T) {
 	configured := []string{"acme-hydra-system", "acme-clickhouse-password"}
 	for _, name := range []string{
-		"ambit-console-keys", "ambit-initial-admin", "ambit-clickhouse", "ambit-router-credentials", "ambit-dex-config", "kgateway-xds-cert", "ambit-session-key", "ambit-public-session-key",
+		"ambit-console-keys", "ambit-initial-admin", "ambit-clickhouse", "ambit-otel-collector-token", "ambit-otel-collector-clickhouse", "ambit-router-credentials", "ambit-dex-config", "kgateway-xds-cert", "ambit-session-key", "ambit-public-session-key",
 		"ambit-capture-ca-key", "ambit-capture-client", "ambit-capture-keys-w1a2b3", "ambit-capture-tls", "ambit-capture-clickhouse",
 		"ambit-conn-github", "ambit-llm-openrouter", "ambit-key-3f9a", "ambit-key-owner-ab12", "ambit-sso-okta",
 		"sh.helm.release.v1.ambit.v3", "acme-hydra-system", "acme-clickhouse-password",

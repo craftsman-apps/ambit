@@ -142,7 +142,14 @@ spec:
             {{- if .Values.evidence.enabled }}
             # Refused requests go to otel_logs through the collector (kind refusal, areas oauth-token, oauth-authorize and oauth-limit).
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
+            # The collector accepts only a call with its bearer token. The volume is optional: a pod never waits for the console to start
+            # (the guard is in the request path); the exporter holds records until the file has a token (docs/audit.md).
+            - { name: AMBIT_OTEL_TOKEN_FILE, value: /var/run/ambit/collector-token/token }
             {{- end }}
+          {{- if .Values.evidence.enabled }}
+          volumeMounts:
+            - { name: collector-token, mountPath: /var/run/ambit/collector-token, readOnly: true }
+          {{- end }}
           ports: [{ name: public, containerPort: 4444 }]
           readinessProbe: { httpGet: { path: /health/ready, port: public }, periodSeconds: 3 }
           # Removed from the Services at deletion; this wait lets the gateways see that before SIGTERM.
@@ -173,6 +180,9 @@ spec:
           securityContext: {{ $sc }}
           resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
       volumes:
+        {{- if .Values.evidence.enabled }}
+        - { name: collector-token, secret: { secretName: ambit-otel-collector-token, optional: true } }
+        {{- end }}
         - name: kube-api
           projected:
             sources:

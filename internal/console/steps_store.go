@@ -155,7 +155,7 @@ TTL toDateTime(ts) + INTERVAL ` + fmt.Sprint(days) + ` DAY`,
 		// the view's SELECT is replaced (ensureStepsView).
 		`ALTER TABLE ` + stepsTable + ` ADD COLUMN IF NOT EXISTS agent_mode LowCardinality(String), ADD COLUMN IF NOT EXISTS platform LowCardinality(String), ADD COLUMN IF NOT EXISTS client_program LowCardinality(String), ADD COLUMN IF NOT EXISTS subject String, ADD COLUMN IF NOT EXISTS issuer String`,
 		`CREATE TABLE IF NOT EXISTS ` + stepsState + ` (key String, value String, at DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY (key, at)`,
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + stepsView + ` TO ` + stepsTable + ` AS
+		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + stepsView + ` TO ` + stepsTable + ` ` + viewSecurity + ` AS
 ` + stepsViewSelect(cutover) + ` COMMENT '` + stepsViewComment(cutover) + `'`,
 	}
 }

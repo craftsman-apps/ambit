@@ -19,7 +19,7 @@ updates:
     directory: /charts/ambit
     schedule: { interval: weekly }
   - package-ecosystem: github-actions
-    directory: /
+    directories: [/, /.github/actions/go]  # the workflows, and the Go setup action they share
     schedule: { interval: weekly }
     # init and analyze must run the same version, so they move in one PR.
     groups: { codeql: { patterns: ["github/codeql-action*"] } }

@@ -1,0 +1,43 @@
+name: Go toolchain
+description: >-
+  The Go version of go.mod. setup-go's own cache is off: it saves a cache on every ref, so each pull request and each merge
+  queue run wrote its own copy (about 1.8 GB with the macOS and Windows legs) whenever go.sum changed. Here the Linux
+  module and build caches are only restored; ci-cache.yml saves them on main (save: "true"), where every ref can read
+  them. macOS and Windows use no cache.
+inputs:
+  save:
+    description: 'Save the Linux caches at the end of the job (ci-cache.yml on main only)'
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with: { go-version-file: go.mod, cache: false }
+    - name: Go cache directories
+      if: runner.os == 'Linux'
+      id: dirs
+      shell: bash
+      run: |
+        {
+          echo "mod=$(go env GOMODCACHE)"
+          echo "build=$(go env GOCACHE)"
+        } >> "$GITHUB_OUTPUT"
+    # A stale cache from an older go.mod or go.sum (restore-keys) still helps: Go's build cache is content-addressed.
+    - name: Go cache (restore)
+      if: runner.os == 'Linux' && inputs.save != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.dirs.outputs.mod }}
+          ${{ steps.dirs.outputs.build }}
+        key: go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-${{ runner.os }}-${{ runner.arch }}-
+    - name: Go cache (restore and save)
+      if: runner.os == 'Linux' && inputs.save == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.dirs.outputs.mod }}
+          ${{ steps.dirs.outputs.build }}
+        key: go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-${{ runner.os }}-${{ runner.arch }}-

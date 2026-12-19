@@ -82,7 +82,7 @@ func TestEveryChartSecretIsOnTheOwnSecretsList(t *testing.T) {
 		}
 	}
 	// The walk must find something: a renamed field must not make the test pass without looking.
-	for _, n := range []string{"ambit-dex-config", "ambit-console-keys", "ambit-capture-tls", "ambit-capture-clickhouse", "ambit-clickhouse", "ambit-otel-collector-token", "ambit-otel-collector-clickhouse", "ambit-router-credentials", "x-collector-clickhouse-password", "x-gateway-tls", "x-siem-token", "x-dex-env", "ambit-oauth-hydra"} {
+	for _, n := range []string{"ambit-dex-config", "ambit-console-keys", "ambit-capture-tls", "ambit-capture-clickhouse", "ambit-clickhouse", "ambit-valkey", "ambit-otel-collector-token", "ambit-otel-collector-clickhouse", "ambit-router-credentials", "x-collector-clickhouse-password", "x-gateway-tls", "x-siem-token", "x-dex-env", "ambit-oauth-hydra"} {
 		if !seen[n] {
 			t.Errorf("the chart no longer shows the Secret %q to the test: update the test or the values in test/ownsecrets/values.yaml", n)
 		}

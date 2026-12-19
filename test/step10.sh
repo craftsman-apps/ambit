@@ -51,7 +51,7 @@ rollout() {
 restore() {
   helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 5m >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "budgets.$G" eng soak --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true
+  valkey_sh "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true
 }
 trap 'rc=$?; restore; on_exit $rc' EXIT
 

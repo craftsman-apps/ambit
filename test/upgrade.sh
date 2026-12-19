@@ -210,7 +210,7 @@ count=""
 for _ in $(seq 1 60); do
   command curl -s -o /dev/null -H "Authorization: Bearer $A" -H 'Content-Type: application/json' \
     -d '{"model":"google/gemma-4-31b-it:free","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}' http://llm.localtest.me:$HOST_PORT/v1/chat/completions || true
-  count=$(kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "$key" 2>/dev/null || true)
+  count=$(valkey_cli GET "$key" 2>/dev/null || true)
   [[ -n "$count" ]] && break; sleep 3
 done
 [[ -n "$count" ]] || fail "state: no budget counter before the upgrade"
@@ -292,7 +292,7 @@ else
   session_note="session"
   [[ "$r" == *'"tools"'* ]] || state+=("user09's open MCP session no longer answers: ${r:-no response}")
 fi
-now=$(kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "$key" 2>/dev/null || true)
+now=$(valkey_cli GET "$key" 2>/dev/null || true)
 [[ -n "$now" && "$now" -ge "$count" ]] || state+=("budget count went from $count to '${now}'")
 pins_now=$(kubectl -n "$NS" get "servers.$G" -o jsonpath='{range .items[*]}{.metadata.name}={range .status.conditions[?(@.type=="ToolsPinned")]}{.status}{end} {end}')
 [[ "$pins_now" == "$pins" ]] || state+=("tool pins changed: $pins → $pins_now")

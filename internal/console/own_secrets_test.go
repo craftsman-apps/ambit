@@ -26,7 +26,7 @@ func TestApprovalRefusesAnEnvFromAmbitsOwnSecrets(t *testing.T) {
 		secret  string
 		refused bool
 	}{
-		{"ambit-console-keys", true}, {"ambit-initial-admin", true}, {"ambit-clickhouse", true}, {"ambit-otel-collector-token", true}, {"ambit-otel-collector-clickhouse", true}, {"ambit-router-credentials", true},
+		{"ambit-console-keys", true}, {"ambit-initial-admin", true}, {"ambit-clickhouse", true}, {"ambit-valkey", true}, {"ambit-otel-collector-token", true}, {"ambit-otel-collector-clickhouse", true}, {"ambit-router-credentials", true},
 		{"ambit-dex-config", true}, {"kgateway-xds-cert", true},
 		{"ambit-capture-ca-key", true}, {"ambit-capture-client", true}, {"ambit-capture-keys-w1a2b3", true},
 		{"ambit-conn-github", true}, {"ambit-llm-openrouter", true}, {"ambit-key-3f9a", true}, {"ambit-sso-okta", true},

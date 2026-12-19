@@ -241,7 +241,7 @@
     "actions": [
       "disable"
     ],
-    "reason": "The flagged env values are boolean or numeric settings, Secret names and the Valkey address; no credential value is in the chart.",
+    "reason": "The flagged env values are boolean or numeric settings, Secret names, the Valkey address and the bundled-Valkey flag; no credential value is in the chart.",
     "resources": [
       {
         "designatorType": "Attributes",
@@ -256,7 +256,8 @@
             "env[AMBIT_KEYS_INACTIVITY_DAYS]",
             "env[AMBIT_KEYS_MAX_DAYS]",
             "env[AMBIT_OWN_SECRETS]",
-            "env[AMBIT_VALKEY_ADDR]"
+            "env[AMBIT_VALKEY_ADDR]",
+            "env[AMBIT_VALKEY_BUNDLED]"
           ]
         }
       }

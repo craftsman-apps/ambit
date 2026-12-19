@@ -119,7 +119,7 @@ spec: { group: eng, userRequestsPerDay: 2, groupRequestsPerDay: 1000 }
 YAML
 kubectl -n "$NS" wait "budgets.$G" refusal-eng --for=condition=Ready --timeout=60s >/dev/null || fail "5 budget not enforced"
 wait_rl "$NS" "ambit-llm.group_eng.user: unit=DAY requests_per_unit=1,"
-kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true
+valkey_sh "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true
 hold_for_midnight 120
 c1=$(ask mock/echo -H "Authorization: Bearer $A"); sleep 2; c2=$(ask mock/echo -H "Authorization: Bearer $A"); sleep 2; c3=$(ask mock/echo -H "Authorization: Bearer $A")
 [[ "$c1" == 200 && "$c2" == 200 && "$c3" == 429 ]] || fail "5 user01's three requests: $c1 $c2 $c3 (want 200 200 429)"

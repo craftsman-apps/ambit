@@ -67,6 +67,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.9.0", "To the release with the audit trail on by default (0.9.0)"},
 	{"0.9.0", "To the release with ToolHive 0.80.0 (0.9.0)"},
 	{"0.9.0", "To the release with newer Dex, rate limit, ClickHouse and Valkey images (0.9.0)"},
+	{"0.9.0", "To the release with a password for the bundled Valkey (0.9.0)"},
 	{"0.9.0", "To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)"},
 }
 

@@ -31,11 +31,18 @@ spec:
       containers:
         - name: valkey
           image: {{ .Values.limits.valkey.image | quote }}
-          args: [--save, "", --appendonly, "no", --maxmemory, {{ $vk.maxMemory | quote }}, --maxmemory-policy, {{ $vk.maxMemoryPolicy | quote }}]
+          # The console makes Secret ambit-valkey at its first start (keys password and users.acl): this pod mounts only
+          # users.acl, which holds the hash of the password, and waits for it. No password is in the args or env.
+          args: [--save, "", --appendonly, "no", --maxmemory, {{ $vk.maxMemory | quote }}, --maxmemory-policy, {{ $vk.maxMemoryPolicy | quote }}, --aclfile, /etc/valkey/users.acl]
           ports: [{ name: redis, containerPort: 6379 }]
           readinessProbe: { tcpSocket: { port: redis } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { memory: 128Mi } }
+          volumeMounts:
+            - { name: acl, mountPath: /etc/valkey, readOnly: true }
+      volumes:
+        - name: acl
+          secret: { secretName: ambit-valkey, defaultMode: 0444, items: [{ key: users.acl, path: users.acl }] }
 ---
 apiVersion: v1
 kind: Service
@@ -67,17 +74,25 @@ spec:
           env:
             - { name: REDIS_SOCKET_TYPE, value: tcp }
             - { name: REDIS_URL, value: {{ include "ambit.valkey.address" . | quote }} }
+            {{- if .Values.limits.valkey.external.address }}
             {{- with .Values.limits.valkey.external }}
-            {{- if and .address .tls }}
+            {{- if .tls }}
             - { name: REDIS_TLS, value: "true" }
             {{- if include "ambit.valkey.ca" $ }}
             - { name: REDIS_TLS_CACERT, value: /etc/ambit/valkey-ca/ca.crt }
             {{- end }}
             {{- end }}
-            {{- if and .address .passwordSecret }}
+            {{- if .passwordSecret }}
             - name: REDIS_AUTH
               valueFrom: { secretKeyRef: { name: {{ .passwordSecret }}, key: password } }
             {{- end }}
+            {{- end }}
+            {{- else }}
+            # The console makes Secret ambit-valkey at its first start. REDIS_AUTH is AUTH default <password>:
+            # two arguments work against the old Valkey during an upgrade as well as the new one.
+            - name: VALKEY_PASSWORD
+              valueFrom: { secretKeyRef: { name: ambit-valkey, key: password } }
+            - { name: REDIS_AUTH, value: "default:$(VALKEY_PASSWORD)" }
             {{- end }}
             - { name: USE_STATSD, value: "false" }
             - { name: LOG_LEVEL, value: info }

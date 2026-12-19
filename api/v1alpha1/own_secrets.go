@@ -13,7 +13,7 @@ import (
 // names is matched by neither this list nor that variable.
 var (
 	ownSecretNames = []string{
-		"ambit-console-keys", "ambit-initial-admin", "ambit-clickhouse", "ambit-router-credentials", "ambit-dex-config",
+		"ambit-console-keys", "ambit-initial-admin", "ambit-clickhouse", "ambit-valkey", "ambit-router-credentials", "ambit-dex-config",
 		"ambit-otel-collector-token", "ambit-otel-collector-clickhouse", // the collector's bearer token, and its ClickHouse user's password
 		"kgateway-xds-cert",                             // agentgateway's certificate for its control plane
 		"ambit-session-key", "ambit-public-session-key", // agentgateway's MCP session keys (the gateway controller makes them)

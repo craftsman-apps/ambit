@@ -33,10 +33,10 @@ cleanup() {
   flush
 }
 trap 'rc=$?; cleanup; on_exit $rc' EXIT
-flush() { kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }
-vget() { kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "$1" 2>/dev/null | tr -d '\r'; }
+flush() { valkey_sh "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }
+vget() { valkey_cli GET "$1" 2>/dev/null | tr -d '\r'; }
 # vsum PATTERN: the sum of the Valkey counters whose keys match PATTERN
-vsum() { kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c "valkey-cli --scan --pattern '$1' | xargs -r -n1 valkey-cli GET" 2>/dev/null | tr -d '\r' | awk '{s+=$1} END {print s+0}'; }
+vsum() { valkey_sh "valkey-cli --scan --pattern '$1' | xargs -r -n1 valkey-cli GET" 2>/dev/null | tr -d '\r' | awk '{s+=$1} END {print s+0}'; }
 # chat TOKEN PROMPT [stream]: POST /v1/chat/completions to mock/echo; prints the status, body in $W/llm
 chat() {
   local s=false; [[ "${3:-}" == stream ]] && s=true

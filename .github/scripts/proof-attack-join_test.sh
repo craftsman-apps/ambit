@@ -5,7 +5,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/hack" "$tmp/test/attack" "$tmp/.github/scripts" "$tmp/rec/attack-e2e-a" "$tmp/rec/attack-release-contracts" "$tmp/rec/attack-cli-install"
+mkdir -p "$tmp/hack" "$tmp/test/attack" "$tmp/.github/scripts" "$tmp/rec/attack-e2e-a" "$tmp/rec/attack-release-contracts" "$tmp/rec/attack-workload-accounts"
 echo '{"cases":[]}' > "$tmp/test/attack/cases.json"
 cp "$root/.github/scripts/proof-attack-join.sh" "$tmp/.github/scripts/"
 cat > "$tmp/hack/attack-go.sh" <<'X'
@@ -44,9 +44,9 @@ X
 chmod +x "$tmp/hack/attack-go.sh"
 echo '{"id":"AT-A","result":"pass"}' > "$tmp/rec/attack-e2e-a/e2e-a.jsonl"
 echo '{"id":"AT-C8","result":"pass"}' > "$tmp/rec/attack-release-contracts/contracts.jsonl"
-echo '{"id":"AT-I","result":"pass"}' > "$tmp/rec/attack-cli-install/cli-install.jsonl"
+echo '{"id":"AT-I","result":"pass"}' > "$tmp/rec/attack-workload-accounts/workload-accounts.jsonl"
 # the same file name in two artifacts must not overwrite each other
-echo '{"id":"AT-B","result":"pass"}' > "$tmp/rec/attack-cli-install/e2e-a.jsonl"
+echo '{"id":"AT-B","result":"pass"}' > "$tmp/rec/attack-workload-accounts/e2e-a.jsonl"
 CAND=0123456789abcdef0123456789abcdef01234567
 WORKFLOW=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 run_join() { # run_join REC OUT COMMIT VERSION [APPROVAL]
@@ -78,7 +78,7 @@ grep -q "attack checks failed" "$tmp/join.out" || { echo "FAIL: failed gate mess
 echo "ok   a failed attack run still writes the report, including the Go failure, and the gate fails on failed checks"
 
 # Incomplete attack run: missing records still produce the report; without approval the gate fails on not_run.
-rm -rf "$tmp/rec/attack-e2e-a" "$tmp/rec/attack-cli-install" "$tmp/out"
+rm -rf "$tmp/rec/attack-e2e-a" "$tmp/rec/attack-workload-accounts" "$tmp/out"
 if REPORT_MODE=not_run run_join rec out "$CAND" 0.9.0; then echo "FAIL: missing checks without approval must fail the join"; exit 1; fi
 [[ -s "$tmp/out/attack-results.json" ]] || { echo "FAIL: the incomplete run did not write attack-results.json"; exit 1; }
 grep -q "not run without an owner-approved not_run reason" "$tmp/join.out" || { echo "FAIL: unapproved missing message: $(cat "$tmp/join.out")"; exit 1; }

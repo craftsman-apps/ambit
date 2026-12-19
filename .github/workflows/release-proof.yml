@@ -17,7 +17,7 @@ name: release-proof
 #     With measure_only (a dispatch only) the run does only plan, measure and collect, under the name "release-proof measure-only
 #     <ref>": release.yml does not accept it as the release run (proof-find.sh looks for "release-proof <ref>").
 #   - attack-tests, attack-join: ci.yml on the same commit through workflow_call with AMBIT_ATTACK_DIR set, so every e2e part,
-#     cli-install and cli-partial run in parallel and write their attack-*.jsonl records; the join adds the records of the
+#     workload-accounts and cli-partial run in parallel and write their attack-*.jsonl records; the join adds the records of the
 #     contracts run, runs the Go attack tests and writes ambit-proven/attack-results.json (design/ap5.md section 4.4).
 #     Until packages AP6 and AP7 are in the commit, the plan job sees that their files are missing and these two jobs are
 #     skipped with a notice.
@@ -393,7 +393,7 @@ jobs:
           echo "::error::a setup step failed (cluster, previous release or ambit upgrade); the collect job reports every suite"
           exit 1
 
-  # ci.yml on the release candidate through workflow_call (design/ap5.md section 4.4, decided A): every e2e part, cli-install and
+  # ci.yml on the release candidate through workflow_call (design/ap5.md section 4.4, decided A): every e2e part, workload-accounts and
   # cli-partial in parallel, each writing its attack-*.jsonl records to AMBIT_ATTACK_DIR (the upload of the records is in ci.yml).
   # The permissions are the most that any job of ci.yml asks for.
   attack-tests:

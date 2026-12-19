@@ -285,6 +285,17 @@ No manual step. The Dex pod starts again at the upgrade (its data is in Kubernet
 - **No new value.** A console that starts before the new Dex works: the old Dex does not read the token.
 - **Console and Dex of the same release.** The chart upgrades both together. A console of an older release does not send the token, so it cannot start while the new Dex runs. If you set `console.image.tag` yourself, it must be 0.9.0 or later: an older image has no `dex-api-proxy` command, and the new Dex pod then does not become ready.
 
+## To the release with ToolHive 0.80.0 (0.9.0)
+
+This release updates ToolHive (the operator and the proxy runner images) from 0.79.1 to 0.80.0. The chart templates and the roles are the same; the CRDs change only in descriptions. If you apply the CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first. `ambit upgrade` does it.
+
+- **The proxy of every image MCP server restarts once.** An open MCP session to a ToolHive-hosted server ends; the client has to start a new one. The restart starts about 20 s after `helm upgrade` has returned, and one call can fail with HTTP 500 while it runs: see [What you see while an upgrade runs](#what-you-see-while-an-upgrade-runs).
+- **A request with ambiguous member names is refused.** The proxy answers HTTP 400 with the JSON-RPC error `-32600` when a JSON object holds a member name that ToolHive would read in two ways: a name that ToolHive reads as another name once letter case, `_` and `-` are ignored, a name with U+0000, or two names in one object that differ only in the letters `İ`, `ı` and `i`. Normal requests are not affected.
+
+With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the ToolHive image tags of the old release, so the operator and the proxies would stay on 0.79.1.
+
+`helm rollback` to the previous release works.
+
 ## To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)
 
 No Helm value changes. `ambit check` has a new health check, H11. It lists each Deployment or StatefulSet made from a
@@ -296,17 +307,6 @@ Secret, a Secret volume or a projected Secret source, or a volume type that hand
 matches Secrets by name in every namespace; the admission policy `ambit-toolhive-workload-secrets` uses the same rule in
 the namespaces of its `namespaceSelector` only. H11 is a warning and does not change the exit code; without such a
 workload, or without ToolHive, it passes with no error.
-
-## To the release with ToolHive 0.80.0 (0.9.0)
-
-This release updates ToolHive (the operator and the proxy runner images) from 0.79.1 to 0.80.0. The chart templates and the roles are the same; the CRDs change only in descriptions. If you apply the CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first. `ambit upgrade` does it.
-
-- **The proxy of every image MCP server restarts once.** An open MCP session to a ToolHive-hosted server ends; the client has to start a new one. The restart starts about 20 s after `helm upgrade` has returned, and one call can fail with HTTP 500 while it runs: see [What you see while an upgrade runs](#what-you-see-while-an-upgrade-runs).
-- **A request with ambiguous member names is refused.** The proxy answers HTTP 400 with the JSON-RPC error `-32600` when a JSON object holds a member name that ToolHive would read in two ways: a name that ToolHive reads as another name once letter case, `_` and `-` are ignored, a name with U+0000, or two names in one object that differ only in the letters `İ`, `ı` and `i`. Normal requests are not affected.
-
-With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the ToolHive image tags of the old release, so the operator and the proxies would stay on 0.79.1.
-
-`helm rollback` to the previous release works.
 
 ## To the release where the chart refuses an empty gatewayNamespaces (0.9.0)
 

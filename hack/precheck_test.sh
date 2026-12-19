@@ -123,7 +123,7 @@ e2e "a step script: its part" "e" "" test/step5.sh
 e2e "the OAuth script: its three parts" "g1 g2 g3" "" test/stepoauth.sh
 e2e "one OAuth part script: that part" "g1" "" test/stepoauth1.sh
 e2e "a helper that a step names: that step's parts" "g1 g2 g3" "" test/oauth/helper.py
-e2e "web/: the part with Playwright" "a" "" web/src/App.tsx
+e2e "web/: the two parts with Playwright (its shards)" "a ui" "" web/src/App.tsx
 e2e "two step scripts: both parts, in matrix order" "a e" "" test/step5.sh test/step0.sh
 e2e "docs only: none" "" "" docs/guide.md
 e2e "a unit test script of test/: not an e2e input" "" "" test/lib-key_test.sh
@@ -146,7 +146,7 @@ FILES=$(printf '%s\n' internal/guard/guard.go web/src/App.tsx)
 out=$(run); rc=$?
 [ "$rc" = 0 ] && ok "a run where every check passes exits 0" || bad "pass run exit code $rc"
 case $out in *"PASS    0.0 min  go-vet"*"PASS    0.0 min  go-test"*) ok "the summary has PASS, the minutes and the name of each check" ;; *) bad "summary lines: $out" ;; esac
-case $out in *'gh workflow run ci.yml --ref feature -f parts="a"'*) ok "the summary has the exact command for the e2e parts" ;; *) bad "e2e command: $out" ;; esac
+case $out in *'gh workflow run ci.yml --ref feature -f parts="a ui"'*) ok "the summary has the exact command for the e2e parts" ;; *) bad "e2e command: $out" ;; esac
 case $out in *"total 0.0 min, none failed"*) ok "the summary has the total" ;; *) bad "total: $out" ;; esac
 runs=$(wc -l <"$RUNLOG" | tr -d ' ')
 [ "$runs" = 4 ] && ok "only the checks of the plan run (4 for this change)" || bad "ran $runs checks: $(cat "$RUNLOG")"

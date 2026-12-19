@@ -76,6 +76,7 @@ check cli-unit "${R_CLI_UNIT:-missing}" always
 check cli-unit-macos "${R_CLI_UNIT_MACOS:-missing}" always
 check cli-local "${R_CLI_LOCAL:-missing}" "${W_CLI_KIND:-missing}"
 check cli-install "${R_CLI_INSTALL:-missing}" "${W_CLI_KIND:-missing}"
+check workload-accounts "${R_WORKLOAD_ACCOUNTS:-missing}" "${W_CLI_KIND:-missing}"
 check cli-gitops-init "${R_CLI_GITOPS:-missing}" "${W_CLI_KIND:-missing}"
 check cli-install-k3s "${R_CLI_K3S:-missing}" "${W_CLI_KIND:-missing}"
 check cli-partial "${R_CLI_PARTIAL:-missing}" "${W_CLI_KIND:-missing}"

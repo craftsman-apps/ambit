@@ -77,7 +77,7 @@ def main():
             problems.append(message)
 
     lines = text.splitlines()
-    measure = block(text, "  measure:", "  # ci.yml on the release candidate through workflow_call (design/ap5.md section 4.4, decided A): every e2e part, cli-install and")
+    measure = block(text, "  measure:", "  # ci.yml on the release candidate through workflow_call (design/ap5.md section 4.4, decided A): every e2e part, workload-accounts and")
     steps = steps_of(measure[measure.index("    steps:") + 1:])
     names = [step_name(s) for s in steps]
     ids = [step_id(s) for s in steps]

@@ -12,6 +12,7 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 
 ## Guides
 
+- [The AI gateway stack on Kubernetes, layer by layer](https://ambitproject.dev/docs/ai-gateway-stack): the seven layers of an AI gateway, the open-source choices for each, and the joins between them that you must build and test.
 - [Connect your coding agents](https://ambitproject.dev/docs/guides/coding-tools): point Claude Code, Cursor, Codex and other tools at Ambit with a personal API key.
 - [Models per team](https://ambitproject.dev/docs/guides/models-per-team): access rules map identity provider groups to models; access is denied unless a rule allows it.
 - [Give an agent tools and apps](https://ambitproject.dev/docs/guides/mcp-apps): make an MCP server available and allow chosen tools to chosen groups.
@@ -48,8 +49,20 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 - [Offboard people and their AI agents](https://ambitproject.dev/docs/use-cases/offboard-people-and-ai-agents): SCIM deactivation ends keys and sessions and revokes app grants where a revocation address exists; agents are experimental and the call count needs audit on (on by default).
 - [Map Ambit to SOC 2, ISO 27001 and EU AI Act controls](https://ambitproject.dev/docs/use-cases/soc2-iso-27001-eu-ai-act-mapping): which controls Ambit's records support and your part; a mapping, not a certificate or a report.
 
+## Blog
+
+- [What we believe](https://ambitproject.dev/blog/what-we-believe): the Ambit project's point of view on AI gateways, open source and the work of joining the parts.
+- [An AI gateway is seven jobs, not one product](https://ambitproject.dev/blog/an-ai-gateway-is-seven-jobs): the seven jobs, the open-source choices for each, and the joins between them.
+- [Every refusal, recorded: the join nobody builds](https://ambitproject.dev/blog/every-refusal-recorded): what audit logs often miss, what Ambit 0.7.0 changed, and a test to run on any AI gateway.
+- [A part or a stack: LiteLLM, agentgateway, ToolHive and Ambit](https://ambitproject.dev/blog/a-part-or-a-stack): which projects are parts and which are stacks, where each is stronger, with dated sources.
+- [Ambit 0.8.2: security fixes and what changes on upgrade](https://ambitproject.dev/blog/ambit-0-8-2): the 0.8.2 release post.
+- [Ambit 0.8.0: sessions, content capture and upgrade changes](https://ambitproject.dev/blog/ambit-0-8-0): the 0.8.0 release post.
+- [Ambit 0.7.1: what changes when you upgrade from 0.7.0](https://ambitproject.dev/blog/ambit-0-7-1): the 0.7.1 release post.
+- [Ambit 0.7.0: what changes when you upgrade from 0.6.x](https://ambitproject.dev/blog/ambit-0-7-0): the 0.7.0 release post.
+
 ## Optional
 
+- [Why Ambit](https://ambitproject.dev/why): a short signpost to the Blog post "What we believe".
 - [Release notes](https://ambitproject.dev/releases)
 - [Source code and issues](https://github.com/craftsman-apps/ambit)
 - [Security policy](https://github.com/craftsman-apps/ambit/security/policy)

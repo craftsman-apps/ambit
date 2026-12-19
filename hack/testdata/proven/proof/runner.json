@@ -1,0 +1,30 @@
+{
+ "comparison": "the previous release and the candidate were measured one after the other in the same job, on the same runner",
+ "cpu": {
+  "count": 4,
+  "model": "AMD EPYC 7763 64-Core Processor"
+ },
+ "finished": "2026-12-18T14:31:44Z",
+ "image": {
+  "os": "ubuntu26",
+  "version": "20261214.36.1"
+ },
+ "kind_version": "kind v0.33.0 go1.26.7 linux/amd64",
+ "kubernetes_version": "v1.37.0",
+ "label": "ubuntu-latest",
+ "measured_on": "a GitHub-hosted runner",
+ "memory_kib": 16366600,
+ "run": {
+  "attempt": "1",
+  "id": "50300586887",
+  "url": "https://github.com/craftsman-apps/ambit/actions/runs/50300586887"
+ },
+ "runner": {
+  "arch": "X64",
+  "environment": "github-hosted",
+  "name": "GitHub Actions 1000053435",
+  "os": "Linux"
+ },
+ "schema": "ambit.release-proof-runner/v1",
+ "started": "2026-12-18T13:04:12Z"
+}

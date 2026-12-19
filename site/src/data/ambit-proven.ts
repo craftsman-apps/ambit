@@ -1,5 +1,6 @@
-// The Ambit Proven mark strip reads site/src/data/ambit-proven.json. The file is generated from the release report by
-// AP10 later; until then it holds the values the owner approved in round 5.
+// The Ambit Proven mark strip reads site/src/data/ambit-proven.json. `node scripts/proven-fetch.mjs <version>` writes it from the
+// release report (ambit-proven-<version>.json, made by hack/proven-report.py); until the first report is fetched it holds the
+// values the owner approved in round 5.
 // Shape of site/src/data/ambit-proven.json:
 // { version: string, checkedAt: string, marks: [{ id: string, label: string, value: string, detail: string, href: string }] }
 // A mark with an empty value is not rendered, and the strip has at most 8 marks.

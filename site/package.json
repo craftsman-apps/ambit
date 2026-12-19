@@ -20,7 +20,9 @@
     "check-readme-urls": "node scripts/check-readme-urls.mjs ../README.md build",
     "check-page-meta": "node scripts/check-page-meta.mjs build",
     "check-install-methods": "node scripts/check-install-methods.mjs build/docs/quick-start.html",
-    "check-install-version": "node scripts/check-install-version.mjs"
+    "check-install-version": "node scripts/check-install-version.mjs",
+    "check-proven": "node scripts/check-proven-pages.mjs build",
+    "proven-fetch": "node scripts/proven-fetch.mjs"
   },
   "dependencies": {
     "@docusaurus/core": "3.10.2",

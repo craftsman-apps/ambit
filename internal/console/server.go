@@ -107,6 +107,7 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 	if catalog != nil {
 		a.onRefused = func(r *http.Request, ev refusal.Event) { ev.Source = callerAddress(r); catalog.recorder().Refused(ev) }
 		if catalog.Keys != nil {
+			a.bind = catalog.Keys.BindPerson
 			a.offboarded = func(ctx context.Context, email string) (bool, error) {
 				list, err := readOffboardingList(ctx, catalog.Keys.Client, catalog.Keys.Namespace)
 				if err != nil {

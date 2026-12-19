@@ -185,7 +185,7 @@ the credential, refused requests included, shared by all gateway pods). A flood 
 | **registration** (`oauth.registration.dynamic.perSourcePerHour`) | 10 an hour | on the sign-in host: `/register` |
 | **bearer** (`oauth.rateLimit.bearerPerMinute`) | 1,200 a minute | on the MCP host, `/mcp`: a call with **no** `x-api-key` header and an `Authorization` header that is, as a whole, `Bearer` and a token in the shape of a JWT (three parts of base64url characters, the first starting with `eyJ`). The calls of a hosted platform, which sends the calls of many people from a few addresses (see below) |
 
-The bucket is chosen by the **host name**, the path, and the credential headers (whether they are there, and for **bearer** their shape), nothing else. The buckets of the sign-in host exist only on that host, and the discovery of the MCP host only there: a flood on the MCP host that uses sign-in paths (they are 404 there) stays in **mcp** and cannot spread over the other buckets. A request to any other host name is in **mcp**. The host is compared as the client wrote it, with or without a port.
+The bucket is chosen by the **host name**, the path, and the credential headers (whether they are there, and for **bearer** their shape), nothing else. The buckets of the sign-in host exist only on that host, and the discovery of the MCP host only there: a flood on the MCP host that uses sign-in paths (they are 404 there) stays in **mcp** and cannot spread over the other buckets. A request to any other host name is in **mcp**. The host is the **normalized host name** that the Gateway looked the route up with (`destination.hostname`: lower case, without a port, without a trailing dot, without user information), not the `Host` header as the client wrote it. So `AUTH.example.com`, `auth.example.com:443` and `someone@auth.example.com` are in the same bucket as `auth.example.com`, and the refusal reasons of the audit trail use the same name (`LLM.example.com` and `llm.example.com` give the same reason). If the Gateway has no name for a request, the request is in **mcp**, the bucket with the smallest limit. Check 19 of `test/stepoauth.sh` sends the sign-in host in five spellings and checks that they share one token bucket.
 `ambit-auth` counts the first two buckets and the registration again with the same numbers, as a second line when the ratelimit service is down.
 
 A request over a limit gets **429** (or, for an MCP request, `200` with a JSON-RPC error: agentgateway reports some errors of
@@ -299,15 +299,17 @@ The `frontDoor` setting of a server request is never used: an approved request c
 door. Only an admin, with `kubectl`, in GitOps, or in the console later, puts a running server there.
 
 **Taking a server off the front door** (remove `frontDoor`, or remove the acknowledgment) removes it from the public backend at
-once and the public access policy refuses its tools from then on. A public session that is already open can still send the
-server the messages that open a session (the server is contacted when the session was made), until the session ends; no tool call
-passes. The server's proxy pod loses the label that admits the public gateway.
+once and the public access policy refuses its tools from then on. The target list of the public backend changes, so an open
+public MCP session ends with HTTP 404 `session not found` and the client starts a new session. A new session lists only the
+servers still on the front door, and a call to a removed server's tool is refused as the unknown-name answer or 403 and
+recorded. The server's proxy pod loses the label that admits the public gateway.
 
 ### How the separation works
 
 The controller writes **a second backend**, `ambit-mcp-public`, that contains only the servers on the front door, and its own
-access policy `ambit-mcp-public-access`. The public route names that backend. The private route names `ambit-mcp`
-(every server). No header says which door a request came through, so no header can be forged.
+access policy `ambit-mcp-public-access` and mandatory-check policy `ambit-mcp-public-refuse`. The public route names that
+backend. The private route names `ambit-mcp` (every server). No header says which door a request came through, so no header
+can be forged.
 
 | What | On the public route |
 |---|---|
@@ -317,7 +319,7 @@ access policy `ambit-mcp-public-access`. The public route names that backend. Th
 | The guard (tool pinning, argument limits, masking) | the same guard, `FailClosed` |
 | Network | of the MCP server pods, the public gateway pods reach only the pods of front-door servers (network policy `ambit-mcp-servers-front-door`, pod label `ambitproject.dev/front-door`) |
 | The console's token broker (port 8082) | closed to the public gateway pods. The console's main port (8080) admits the private Gateway's pods only (network policy `ambit-console`). Its other ports and Dex keep the network policies they had; they are not routes of `ambit-public`, but they are not closed to a pod in the cluster. Add a network policy of your own if you need that. |
-| A header such as `x-ambit-ingress`, `X-Ambit-User` or `x-ambit-agent` sent by a client | no effect; the gateway removes `X-Ambit-User`, and nothing reads the others |
+| A header such as `x-ambit-ingress`, `X-Ambit-User`, `X-Ambit-Person` or `x-ambit-agent` sent by a client | no effect; the gateway removes `X-Ambit-User` everywhere and `X-Ambit-Person` on the private routes; on the public route nothing reads `X-Ambit-Person`, and nothing reads the others |
 | An MCP session id from the private gateway | unknown on the public gateway |
 
 The e2e test `test/stepfd.sh` runs every MCP method against a front-door server and a private server that the same person
@@ -357,7 +359,7 @@ What this feature adds, all of it experimental in 0.8.x:
   `FrontDoorNotAcknowledged` and `FrontDoorConnection`.
 - The objects `Gateway ambit-public`, `HTTPRoute ambit-mcp-public`, `AgentgatewayParameters ambit-public`,
   `ConfigMap ambit-ratelimit-front-door`, `ValidatingAdmissionPolicy ambit-public-routes`, the generated
-  `AgentgatewayBackend ambit-mcp-public` with its policy `ambit-mcp-public-access`, the network policy
+  `AgentgatewayBackend ambit-mcp-public` with its policies `ambit-mcp-public-access` and `ambit-mcp-public-refuse`, the network policy
   `ambit-mcp-servers-front-door` and the pod label `ambitproject.dev/front-door`, and the policies `ambit-mcp-public-auth`,
   `ambit-public-limits` and `ambit-public-access-log` (written by the controller).
 - The public route: exact path `/mcp` on `frontDoor.host`, with a key in `x-api-key` or `Authorization: Bearer ambit_...`.

@@ -80,21 +80,23 @@ the release unless all of this holds:
 - `results.json` is at most 7 days old and not dated in the future.
 - It names a full 40-character commit id that is an ancestor of the release commit.
 - Nothing under `api/v1alpha1`, `internal/console`, `internal/presets`, `cmd/presetcheck`,
-  `internal/controller/tools.go`, `go.mod` or `go.sum` has changed since that commit. The one exception is the `verified` and `verifiedOn`
+  `internal/controller/tools.go`, `go.mod` or `go.sum` has changed since that commit. Test files (`*_test.go`)
+  under these paths are ignored because they are not built into Ambit. The other exception is the `verified` and `verifiedOn`
   fields of the catalog.
 - The catalog hash matches the one in `results.json`.
 - Every preset with `verified: true` passed at its current `version`.
-- These 16 of the 18 initial presets are verified: github, linear, asana, monday, airtable, dropbox, canva, gmail,
+- These 15 of the 18 initial presets are verified: github, linear, asana, airtable, dropbox, canva, gmail,
   google-calendar, google-drive, google-docs, google-sheets, slack, zoom, hubspot, docusign.
 - The clone is not shallow. Any Git error fails the gate; it never skips the check.
 
 Setting `verified: false` is a deliberate change in Git. The release never does it.
 
-Not verified since 2026-11-09 (owner decision before 0.3.0), so the gate does not require them:
+Not verified (owner decisions: databricks and pagerduty on 2026-11-09, before 0.3.0; monday on 2026-12-17, before 0.9.0), so the gate does not require them:
 
 | Preset | Why |
 |---|---|
 | databricks | The test workspace's trial ended: sign-in works, but the read-only SQL call fails with `BAD_REQUEST: The request could not be processed by the warehouse` (the only warehouse is stopped). |
+| monday | The test account's trial ended: sign-in and refresh work, but the read-only call `get_user_context` fails with `The user’s monday.com trial has ended`. |
 | pagerduty | A new sign-in issues a token, but `mcp.pagerduty.com` refuses it on `initialize` with `Unauthorized`. The nightly contract check still passes. Most likely the test account lost the plan or Advanced Permissions access that the MCP server needs. |
 
 To verify one again: get a working test account, run `make preset-live APP=<id>`, set `verified: true` and

@@ -152,6 +152,30 @@ func AgentAttr(keyField, claim, tokenIssuer string) string {
 	return `((` + ValidKey + `) && has(apiKey.` + keyField + `)) ? apiKey.` + keyField + ` : ` + jwt
 }
 
+// PersonAttr is the x-ambit-person value that the gateway sends to the token broker, read from a verified credential only:
+// a valid key's apiKey.person ("" when the key has none, a legacy key); a token of Ambit's sign-in issuer's
+// jwt.ambit_person ("" when the claim is missing); and the literal "external" for a token of any other issuer (the
+// customer's own identity provider: docs/mcp-gateway.md, until FX8d). tokenIssuer "" means OAuth sign-in is off.
+func PersonAttr(tokenIssuer string) string {
+	other := `((has(jwt.sub)) ? "external" : "")`
+	jwt := other
+	if tokenIssuer != "" {
+		jwt = `((has(jwt.iss) && jwt.iss == ` + strconv.Quote(tokenIssuer) + `) ? ((has(jwt.ambit_person) && type(jwt.ambit_person) == string) ? jwt.ambit_person : "") : ` + other + `)`
+	}
+	return `((` + ValidKey + `) ? ((has(apiKey.person) && type(apiKey.person) == string) ? apiKey.person : "") : ` + jwt + `)`
+}
+
+// AccessLogPersonAttr is the access log's ambit.person (FX8c): a valid key's apiKey.person ("" when the key has none, a
+// legacy key); a token of Ambit's sign-in issuer's jwt.ambit_person ("" when the claim is missing); "" for any other token.
+// A request that presents a key never takes a JWT value, even when the key is not valid.
+func AccessLogPersonAttr(tokenIssuer string) string {
+	jwt := `""`
+	if tokenIssuer != "" {
+		jwt = `((has(jwt.iss) && jwt.iss == ` + strconv.Quote(tokenIssuer) + `) ? ((has(jwt.ambit_person) && type(jwt.ambit_person) == string) ? jwt.ambit_person : "") : "")`
+	}
+	return `((` + ValidKey + `) ? ((has(apiKey.person) && type(apiKey.person) == string) ? apiKey.person : "") : ((` + PresentedKey + `) ? "" : ` + jwt + `))`
+}
+
 // TokenIssuer is the access log's ambit.token_issuer: the validated issuer of a JWT, "" for keys and for requests
 // that carry no token.
 const TokenIssuer = `((` + PresentedKey + `) || !has(jwt.iss)) ? "" : jwt.iss`

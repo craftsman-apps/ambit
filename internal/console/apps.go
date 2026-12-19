@@ -212,7 +212,7 @@ func (c *Catalog) deleteApp(w http.ResponseWriter, r *http.Request, s Session) {
 		return
 	}
 	// Revoke every user's grant at the provider while the app (its URLs and secret) still exists.
-	grants, err := c.Conns.Store.List(r.Context(), "")
+	grants, err := c.Conns.Store.ListAny(r.Context(), "")
 	if err != nil {
 		serverErr(w, err)
 		return

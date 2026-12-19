@@ -64,7 +64,7 @@ const config: Config = {
       blog: {
         path: './generated-releases',   // made from CHANGELOG.md by scripts/releases-pages.mjs
         routeBasePath: 'releases',
-        blogTitle: 'Releases',
+        blogTitle: 'Ambit releases: notes for each version',
         blogDescription: 'Release notes of Ambit, the open-source MCP gateway and LLM gateway for Kubernetes: what is new in each version and what to do when you upgrade.',
         blogSidebarTitle: 'Releases',
         blogSidebarCount: 'ALL',
@@ -79,6 +79,7 @@ const config: Config = {
     } satisfies Preset.Options,
   ]],
   plugins: [
+    './plugins/proven.mjs',   // /proven and /proven/v<version> from src/data/proven/*.json (AP10)
     [
       '@docusaurus/plugin-content-blog',
       {
@@ -107,7 +108,7 @@ const config: Config = {
   themeConfig: {
     image: 'img/ambit-social.png',
     metadata: [
-      {name: 'description', content: 'Ambit is an open-source enterprise AI gateway stack for Kubernetes: agentgateway, ToolHive, Dex, Valkey and ClickHouse, assembled, tested and security-reviewed. Give each agent an owner, allowed tools, an audit trail, and a kill switch. No paid edition.'},
+      {name: 'description', content: 'Ambit is an open-source enterprise AI gateway stack for Kubernetes. Give each agent an owner, allowed tools, an audit trail, and a kill switch.'},
       {property: 'og:type', content: 'website'},
       {property: 'og:site_name', content: 'Ambit (ambitproject.dev)'},
     ],

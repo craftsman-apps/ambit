@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -21,8 +22,12 @@ import (
 
 // IDClaims are the facts of a verified ID token that Ambit uses.
 type IDClaims struct {
-	Issuer        string
-	Subject       string
+	Issuer  string
+	Subject string
+	// OID and TID are Microsoft Entra ID's object ID and tenant ID ("" from another provider): Entra's sub is per application,
+	// so the account is compared by its object ID oid, with the tenant in the issuer (M-1b: R13).
+	OID           string
+	TID           string
 	Email         string
 	EmailVerified bool
 	Groups        []string
@@ -183,7 +188,7 @@ func (s *Server) metadata(w http.ResponseWriter, _ *http.Request) {
 		"issuer": p, "authorization_endpoint": p + "/oauth2/auth", "token_endpoint": p + "/oauth2/token",
 		"revocation_endpoint": p + "/oauth2/revoke", "jwks_uri": p + "/.well-known/jwks.json",
 		"response_types_supported": []string{"code"}, "response_modes_supported": []string{"query"},
-		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
+		"grant_types_supported":                          Grants,
 		"code_challenge_methods_supported":               []string{"S256"},
 		"token_endpoint_auth_methods_supported":          []string{"none", "client_secret_basic"},
 		"scopes_supported":                               Scopes,
@@ -247,6 +252,10 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values(h); len(v) > 0 {
 			req.Header[h] = v
 		}
+	}
+	// The caller's address as the Gateway wrote it: the front in Hydra's pod records it when it refuses this request.
+	if v := r.Header.Get(ClientAddrHeader); v != "" {
+		req.Header.Set(ClientAddrHeader, v)
 	}
 	// Hydra's CSRF cookies are kept per sign-in (hydracookie.go): Hydra gets this sign-in's under its own name.
 	tag := signInTag(q)
@@ -326,6 +335,12 @@ func (s *Server) internalStep(u *url.URL) bool {
 
 // checkAuthorize returns a short reason (a metric label) and a message, or "".
 func (s *Server) checkAuthorize(q url.Values) (string, string) {
+	return CheckAuthorize(q, s.Cfg.Resource)
+}
+
+// CheckAuthorize is the check of ambit-auth's authorize front, which the front of Hydra's public port (PublicFront) makes again for
+// every request to /oauth2/auth: resource is the one MCP URL that a token is for.
+func CheckAuthorize(q url.Values, resource string) (string, string) {
 	for k, v := range q {
 		if len(v) > 1 && k != "resource" {
 			return "repeated_parameter", "the parameter " + k + " is sent more than once"
@@ -348,8 +363,8 @@ func (s *Server) checkAuthorize(q url.Values) (string, string) {
 	case q.Get("client_id") == "" || q.Get("redirect_uri") == "":
 		return "client", "client_id and redirect_uri are required"
 	}
-	if res := q["resource"]; len(res) != 1 || res[0] != s.Cfg.Resource {
-		return "resource", "invalid_target: the resource parameter must be given once, and be " + s.Cfg.Resource
+	if res := q["resource"]; len(res) != 1 || res[0] != resource {
+		return "resource", "invalid_target: the resource parameter must be given once, and be " + resource
 	}
 	if q.Has("scope") && !inScopes(strings.Fields(q.Get("scope"))) {
 		return "scope", "invalid_scope: the scopes are " + strings.Join(Scopes, " ")
@@ -464,8 +479,8 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, g := range in.GrantTypes {
-		if g != "authorization_code" && g != "refresh_token" {
-			reject("grant_types", "grant_types may be authorization_code and refresh_token only")
+		if !slices.Contains(Grants, g) {
+			reject("grant_types", "grant_types may be "+strings.Join(Grants, " and ")+" only")
 			return
 		}
 	}
@@ -529,7 +544,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now().UTC()
 	c, err := s.Hydra.CreateClient(ctx, Client{Name: in.ClientName, RedirectURIs: in.RedirectURIs,
-		GrantTypes: []string{"authorization_code", "refresh_token"}, ResponseType: []string{"code"}, AuthMethod: "none",
+		GrantTypes: Grants, ResponseType: []string{"code"}, AuthMethod: "none",
 		Scope: strings.Join(scope, " "), Audience: []string{s.Cfg.Resource},
 		Metadata: map[string]any{"registered_via": "dcr", "application_type": appType, "last_used": now.Format(time.RFC3339)}})
 	if err != nil {
@@ -550,6 +565,6 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	mRegs.WithLabelValues("created").Inc()
 	s.log().Info("client registered", "client_id", c.ID, "application_type", appType, "hosts", len(hosts))
 	writeJSON(w, 201, map[string]any{"client_id": c.ID, "client_id_issued_at": now.Unix(), "client_name": in.ClientName,
-		"redirect_uris": in.RedirectURIs, "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"},
+		"redirect_uris": in.RedirectURIs, "grant_types": Grants, "response_types": []string{"code"},
 		"token_endpoint_auth_method": "none", "scope": strings.Join(scope, " "), "application_type": appType})
 }

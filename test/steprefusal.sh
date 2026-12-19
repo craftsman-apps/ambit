@@ -17,6 +17,7 @@ START=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds a
 NEXT=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
 AGENTS=(); KEYIDS=()
 cleanup() {
+  kubectl -n "$NS" delete -f test/protection/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "budgets.$G" refusal-eng refusal-ml --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "accessrules.$G" refusal-everyone-mock --ignore-not-found >/dev/null 2>&1 || true
   local pw; pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' 2>/dev/null | base64 -d) || true
@@ -35,8 +36,9 @@ ask() {
 }
 # calls QUERY: the Audit API as the signed-in admin, for the calls since this script began; body in $W/api
 calls() { api GET "/api/audit?$1&from=$START&to=$NEXT&limit=200&protocol=false"; }
-# has_call QUERY PYTHON-CONDITION: an Audit call of the query matches the condition (c is the call)
-has_call() { [[ $(calls "$1") == 200 && $(field "sum(1 for c in d['calls'] if $2)") -ge 1 ]]; }
+# has_calls QUERY COUNT PYTHON-CONDITION: exactly COUNT Audit calls of the query match (c is the call); each request has one row
+has_calls() { [[ $(calls "$1") == 200 && $(field "sum(1 for c in d['calls'] if $3)") == "$2" ]]; }
+has_call() { has_calls "$1" 1 "$2"; }
 as_admin() { sign_in local admin@ambit.local "$PW" || fail "admin sign-in"; }
 
 ensure_llm_setup "$NS"
@@ -53,6 +55,7 @@ as_admin
 [[ $(api POST /api/test/keys/reset-limits '{}') == 204 ]] || fail "0 reset-limits hook: $(cat "$W/api")"
 A=$(token user01); M=$(token user09)   # user01: group eng; user09: group ml-research
 
+at_case_where 1 AT-AUDIT-02
 # 1 · no key and no token: no-credentials
 [[ $(ask mock/echo) == 403 ]] || fail "1 a request with no credentials: $(head -c 300 "$W/llm")"
 as_admin
@@ -60,6 +63,7 @@ wait_for 120 'has_call "refusal=no-credentials" "True"' || fail "1 no record wit
 [[ $(field 'sum(1 for c in d["calls"] if c["refusal"]=="no-credentials" and c["status"]=="403")') -ge 1 ]] || fail "1 the record: $(head -c 600 "$W/api")"
 pass "1 a request with no key and no token: 403, recorded as no-credentials"
 
+at_case_where 2 AT-AUDIT-02
 # 2 · a key that is not valid: invalid-key, and the record keeps the first 10 characters of the key, never more
 RND=$(openssl rand -hex 22); FAKE="ambit_${RND:0:43}"; PFX=${FAKE:0:10}   # 49 characters, as a real key
 [[ $(ask mock/echo -H "x-api-key: $FAKE") =~ ^40[13]$ ]] || fail "2 a made-up key: $(head -c 300 "$W/llm")"
@@ -70,8 +74,17 @@ wait_for 120 'has_call "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$PFX\" and
 # the same record, by its reason alone, through the filter; and the CSV carries the new columns
 [[ $(calls "refusal=any") == 200 && $(field 'sum(1 for c in d["calls"] if not c.get("refusal"))') == 0 ]] || fail "2 refusal=any lists a call with no reason"
 pass "2 a made-up key: refused, recorded as invalid-key with key_prefix $PFX (and none of the rest of the key)"
+# 2b · #940: the reason is chosen by the host name that the Gateway looked the route up with (destination.hostname: lower case, no port), not by the
+# spelling of the Host header: the same host in capital letters and with its port gets the same reason and the same record. If agentgateway did not set
+# the name, the expression would not know the host and the call would have no reason ("denied" is not counted: the check wants invalid-key).
+RND2=$(openssl rand -hex 22); FAKE2="ambit_${RND2:0:43}"; PFX2=${FAKE2:0:10}
+[[ $(ask mock/echo -H "Host: LLM.LocalTest.ME:$HOST_PORT" -H "x-api-key: $FAKE2") =~ ^40[13]$ ]] || fail "2b a made-up key to the host in capital letters and with its port: $(head -c 300 "$W/llm")"
+as_admin
+wait_for 120 'has_call "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$PFX2\""' || fail "2b no invalid-key record for the host written in capital letters with its port (destination.hostname is not set, or is not normalized?): $(head -c 800 "$W/api")"
+pass "2b the same host written in capital letters and with its port: the same reason (invalid-key) and record"
 
 # 3 · an access rule is missing: no-rule, for a JWT and for a key (the gateway removes the key headers after it checks the key)
+at_case_where 3 AT-SCOPE-01
 [[ $(ask "nvidia/nemotron-3-super-120b-a12b:free" -H "Authorization: Bearer $A") == 403 ]] || fail "3 user01 with a token asks a model of ml-research only: $(head -c 300 "$W/llm")"
 sign_in keycloak user01 user01-test-pass || fail "3 user01 sign-in"
 mkkey refusal-key llm; K1=$KEY; K1ID=$KID
@@ -80,7 +93,7 @@ wait_for 90 '[[ $(ask mock/echo -H "Authorization: Bearer $K1") == 200 ]]' || fa
 as_admin
 wait_for 120 'has_call "refusal=no-rule&email=user01@example.com" "c[\"identity\"]==\"jwt\"" && has_call "refusal=no-rule&key=$K1ID" "c[\"identity\"]==\"key\""' ||
   fail "3 no-rule records (jwt, key): $(head -c 800 "$W/api")"
-wait_for 120 'has_call "refusal=no-rule&email=user01@example.com&outcome=refused" "True"' || fail "3 the no-rule call is not counted as refused: $(head -c 800 "$W/api")"
+wait_for 120 'has_calls "refusal=no-rule&email=user01@example.com&outcome=refused" 2 "True"' || fail "3 the two no-rule calls (token, key) are not each counted once as refused: $(head -c 800 "$W/api")"
 pass "3 user01 asks a model no rule gives her: 403, no-rule for her token and for her key (a valid key is never logged as no-credentials)"
 
 # 4 · an unpriced model under a dollar limit: unpriced-model (user09's group has a dollar Budget; user01's has none)
@@ -97,7 +110,7 @@ as_admin
 wait_for 120 'has_call "refusal=unpriced-model&email=user09@example.com" "c[\"model\"]==\"mock/unpriced\""' || fail "4 no unpriced-model record: $(head -c 800 "$W/api")"
 pass "4 an unpriced model under a dollar limit: 403, recorded as unpriced-model; the group with no dollar limit is served"
 
-# 5 · a Budget 429 says which limit: a request limit of the person (eng: 2 a day), then a dollar limit of the group
+# 5 · a Budget 429 says which limit: a request limit of the person (eng: 2 a day)
 kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: $G/v1alpha1
 kind: Budget
@@ -106,7 +119,7 @@ spec: { group: eng, userRequestsPerDay: 2, groupRequestsPerDay: 1000 }
 YAML
 kubectl -n "$NS" wait "budgets.$G" refusal-eng --for=condition=Ready --timeout=60s >/dev/null || fail "5 budget not enforced"
 wait_rl "$NS" "ambit-llm.group_eng.user: unit=DAY requests_per_unit=1,"
-kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true
+valkey_sh "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true
 hold_for_midnight 120
 c1=$(ask mock/echo -H "Authorization: Bearer $A"); sleep 2; c2=$(ask mock/echo -H "Authorization: Bearer $A"); sleep 2; c3=$(ask mock/echo -H "Authorization: Bearer $A")
 [[ "$c1" == 200 && "$c2" == 200 && "$c3" == 429 ]] || fail "5 user01's three requests: $c1 $c2 $c3 (want 200 200 429)"
@@ -126,16 +139,16 @@ init() { command curl -s -o "$W/init" -w '%{http_code}' -H "Authorization: Beare
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"steprefusal","version":"1"}}}' "$MCP"; }
 wait_for 90 '[[ $(init "$AK") == 200 ]]' || fail "6 the agent's key is not accepted: $(cat "$W/init")"
 [[ $(ag POST "/api/agents/$AGENT/stop" '{}') == 202 ]] || fail "6 stop: $(cat "$W/api")"
-wait_for 120 '[[ $(init "$AK") =~ ^40[13]$ ]]' || fail "6 a stopped agent's key still works"
-# the stop deletes the key within a minute; from then on the call is an invalid key
 wait_for 180 '[[ $(ag GET "/api/agents/$AGENT") == 200 && $(field "d[\"state\"]") == stopped ]]' || fail "6 the agent is not stopped: $(cat "$W/api")"
-init "$AK" >/dev/null
+# The stop deleted the key; one call with it is an invalid key (one record below).
+[[ $(init "$AK") =~ ^40[13]$ ]] || fail "6 a stopped agent's key still works"
 as_admin
 wait_for 120 'has_call "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$APFX\" and c.get(\"keyAgent\")==\"$AGENT\" and not c.get(\"agent\")"' ||
   fail "6 no record of the deleted key names the agent $AGENT (prefix $APFX): $(head -c 1000 "$W/api")"
 pass "6 after the stop deleted its key, a call with it is an invalid key (prefix $APFX), and Audit names the agent $AGENT (ambit.agent stays empty)"
 
 # 7 · an agent key whose scope does not list the tool: agent-scope (MCP: the answer is a JSON-RPC error, not a 401)
+at_case_where 7 AT-SCOPE-02
 sign_in keycloak user09 user09-test-pass || fail "7 user09 sign-in"   # user09 (ml-research) may use every tool: the scope is what takes tools away
 c=$(ag POST /api/agents '{"displayName":"scope bot","scope":["time/get_current_time"]}'); [[ "$c" == 201 ]] || fail "7 create agent: HTTP $c"
 SAGENT=$(field 'd["name"]'); AGENTS+=("$SAGENT")
@@ -157,6 +170,7 @@ wait_for 120 'has_call "agent=$SAGENT&outcome=allowed" "c.get(\"tool\") and not 
 pass "8 the allowed tool call has no refusal reason"
 
 # 9 · a key used from an address outside its source ranges: source-range (a valid key; the gateway answers 403)
+at_case_where 9 AT-SCOPE-02
 sign_in keycloak user09 user09-test-pass || fail "9 user09 sign-in"
 c=$(ag POST "/api/agents/$SAGENT/keys" '{"name":"range","days":30,"sourceRanges":["192.0.2.0/24"]}'); [[ "$c" == 201 ]] || fail "9 key with a source range: HTTP $c"
 RK=$(field 'd["key"]'); KEYIDS+=("$(field 'd["view"]["id"]')")
@@ -166,5 +180,44 @@ wait_for 90 '[[ $(code) == 403 ]]' || fail "9 a key used outside its source rang
 as_admin
 wait_for 120 'has_call "refusal=source-range&agent=$SAGENT" "True"' || fail "9 no source-range record: $(head -c 1000 "$W/api")"
 pass "9 a key used from outside its source ranges: 403, recorded as source-range"
+
+# 10 · unknown MCP names (#949): an unknown server (the chart's response transformation) and an unknown tool of an
+#      allowed server (the guard defers it to the access check with unknownTool=1) are refused with the denied-tool
+#      answer and recorded as unknown-name, in the Audit API with their server and tool fields and counted as refused.
+#      A denied tool on a configured server stays no-rule and names its server and tool. A changed tool on a server
+#      user09 may not use is deferred by the guard with unknownTool=rule (#1088): it gets the same answer and is
+#      recorded as no-rule for the real tool, not unknown-name.
+kubectl -n "$NS" delete -f test/protection/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
+kubectl -n "$NS" apply -f test/protection/objects.yaml >/dev/null
+kubectl -n "$NS" rollout status deploy/crm --timeout=180s >/dev/null
+kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned --timeout=120s >/dev/null ||
+  fail "10 the crm fixture is not pinned: $(kubectl -n "$NS" get "servers.$G" crm -o yaml)"
+set_crm_description() { # the crm fixture's test-only admin endpoint, through a port-forward
+  kubectl -n "$NS" port-forward deploy/crm 18091:8080 >/dev/null 2>&1 & local pf=$!
+  for _ in $(seq 1 20); do command curl -s -o /dev/null localhost:18091/mcp 2>/dev/null && break; sleep 0.5; done
+  command curl -s -o /dev/null -w '%{http_code}' -X POST --data "$1" localhost:18091/admin/description
+  kill $pf 2>/dev/null || true
+}
+[[ $(set_crm_description "Look up a customer by id. Changed for the refusal check.") == 204 ]] || fail "10 could not change the crm description"
+kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned=false --timeout=120s >/dev/null ||
+  fail "10 the changed crm tool was not flagged: $(kubectl -n "$NS" get "servers.$G" crm -o yaml)"
+tools "$A"
+r=$(call nosuchserver_x '{}'); [[ "$r" == "error unknown resource" ]] || fail "10 an unknown server is not answered 'error unknown resource': $r"
+r=$(call time_convert_time '{"source_timezone":"UTC","time":"12:00","target_timezone":"UTC"}')
+[[ "$r" == "error unknown resource" ]] || fail "10 a denied tool is not answered 'error unknown resource': $r"
+tools "$M"
+r=$(call time_nosuch '{}'); [[ "$r" == "error unknown resource" ]] || fail "10 an unknown tool of an allowed server is not answered 'error unknown resource': $r"
+r=$(call crm_get_customer '{"id":"42"}')
+[[ "$r" == "error unknown resource" ]] || fail "10 a changed tool of a server the person may not use is not answered 'error unknown resource': $r"
+as_admin
+wait_for 120 'has_call "refusal=unknown-name&email=user01@example.com&outcome=refused" "c.get(\"status\")==\"400\" and not c.get(\"server\") and not c.get(\"tool\")"' ||
+  fail "10 no unknown-name refused record of the unknown server (HTTP 400, empty server and tool): $(head -c 1000 "$W/api")"
+wait_for 120 'has_call "refusal=unknown-name&email=user09@example.com&outcome=refused" "c.get(\"status\")==\"400\" and c.get(\"server\")==\"time\" and c.get(\"tool\")==\"nosuch\""' ||
+  fail "10 no unknown-name refused record of the unknown tool (server time, tool nosuch): $(head -c 1000 "$W/api")"
+wait_for 120 'has_call "refusal=no-rule&email=user01@example.com&outcome=refused" "c.get(\"status\")==\"400\" and c.get(\"server\")==\"time\" and c.get(\"tool\")==\"convert_time\""' ||
+  fail "10 no no-rule refused record of the denied tool (server time, tool convert_time): $(head -c 1000 "$W/api")"
+wait_for 120 'has_call "refusal=no-rule&email=user09@example.com&outcome=refused" "c.get(\"status\")==\"400\" and c.get(\"server\")==\"crm\" and c.get(\"tool\")==\"get_customer\""' ||
+  fail "10 no no-rule refused record of the deferred pin failure (server crm, tool get_customer): $(head -c 1000 "$W/api")"
+pass "10 an unknown server and an unknown tool of an allowed server: refused as 'unknown resource', recorded as unknown-name with empty server/tool and time/nosuch; the denied tool stays no-rule with time/convert_time; the changed tool of a server user09 may not use is also refused as 'unknown resource' and recorded as no-rule with crm/get_customer"
 
 done_step refusal

@@ -76,6 +76,8 @@ A router is a model name that clients can ask for. For each request the gateway 
 
 A `Connection` holds the OAuth settings of one work app. Each person opens "My connections" in the console and signs in to the app with their own account. Ambit stores that person's token and adds it to their calls. A `Connection` is bound to one MCP server through `serverURL`. When the person leaves the company, Ambit revokes the token at the vendor, if the vendor allows it. See [Offboarding](offboarding.md).
 
+**App connections belong to a person (0.9.0).** Each grant records the person ID of the signed-in holder (`person`). The token broker receives `x-ambit-person` from the gateway and gives a token only for a grant of that person; a grant of another person is not used and the repair revokes it at the provider and deletes it. A grant made before 0.9.0 (no `person`) counts only for the person bound by the first sign-in inside the 30-day migration window, and only while that window is open ([Upgrading](upgrading.md#to-the-release-that-binds-each-email-address-to-one-account-090)); a replacement person or a late sign-in never gets it. **Limit for tokens of your own identity provider:** for a token of the customer's own provider accepted directly by the gateway (`llm.jwt` or `mcp.jwt`, off by default; the gateway sends `external`), the broker looks the connection up by email for the address's current person, or a legacy grant only where the person-checked path accepts it (an eligible first bind, or an unbound address inside the window), unless the address is held (no token); a former person's grant is not given to the new holder. This is documented until a later release; the gateway does not compare such a token with the bound account.
+
 ## Who is calling: identity
 
 Ambit accepts three kinds of identity.
@@ -115,7 +117,7 @@ Clients call `https://<mcp host>/mcp`.
 1. **Identity.** The same three identity sources as above.
 2. **Server and tool access.** An `AccessRule` must allow the `Server` and the tool. (In audit-only mode the call goes on, and the record says whether it would have been refused.)
 3. **Guard.** With `protection.enabled`, `ambit-guard` refuses a tool whose definition changed (tool pinning), checks the `arguments` limits of the rule, makes the tool result smaller if the `Server` has `resultCompression`, and masks personal data in tool results (for example card numbers and national ID numbers).
-4. **Token broker.** For a `Server` that has a `connection`, Ambit adds the calling person's own app token. The console refreshes the token when it expires.
+4. **Token broker.** For a `Server` that has a `connection`, Ambit adds the calling person's own app token for the signed-in person (`x-ambit-person`), not only for the email address. The console refreshes the token when it expires.
 5. **MCP server.** The call reaches the remote server, or the server that ToolHive runs in your cluster. Only the gateway (and, for tool lists, the controller and the console) can reach the proxy pod of a server, and a proxy pod reaches only its own server's pod ([Network of MCP servers](install.md#network-of-mcp-servers)).
 6. **Audit.** With `evidence.enabled: true` the call is recorded, denied calls included, and so is a call that the guard refused (with the guard's reason) and a result in which the guard masked personal data (who, which call, how many places; never the data). With `evidence.enabled: false` nothing is recorded durably: see the step above for the model path.
 

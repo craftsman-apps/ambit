@@ -21,10 +21,37 @@ on:
         description: 'Which e2e parts to run: "all" (the default) or a space-separated list such as "f" or "a e" (parts are listed in .github/scripts/e2e-parts.sh)'
         default: all
         type: string
+  # release-proof.yml (the release run, package AP8) calls this workflow on the release candidate commit, so that every e2e part,
+  # cli-install and cli-partial run in parallel and write their attack records (design/ap5.md section 4.4). The caller
+  # grants contents: read and actions: read, as much as the jobs below ask for. The call has no base to compare with, so
+  # every job runs, as in a manual run.
+  workflow_call:
+    inputs:
+      ref:
+        description: "The commit to test: every checkout of this workflow takes it. Empty: the commit of the event."
+        required: true
+        type: string
+      attack_dir:
+        description: "AMBIT_ATTACK_DIR for every job: the folder where the test scripts write their attack-*.jsonl records (empty: no records)"
+        required: false
+        default: ""
+        type: string
 permissions: { contents: read }
+# The group of a call is the commit it tests, so a manual run of ci.yml on the branch that the caller was started on does not cancel it.
+# The merge queue builds a new branch (gh-readonly-queue/main/pr-<n>-<sha>) each time it rebuilds a group, and the run of the old branch
+# would go on although nobody needs it (it held runners for 40 minutes on the Free plan). A group per pull request cancels it. An expression
+# cannot cut the number out of the branch name, so the group is the message of the queue's commit ("Merge pull request #<n> from ..."), which is
+# the same for every build of one pull request (without a message, the branch name: the old behaviour). If the title of the pull request is edited between two builds, the
+# message changes, the entry has another group, and the old run is not cancelled (no worse than before; an expression cannot take only the first line).
+# (.github/scripts/ci-concurrency_test.sh evaluates this expression.)
+# A cancelled run fails the required checks of its queue entry, so a mistake here fails closed: the entry leaves the queue and is queued again. Do not re-run an old queue run by hand:
+# it would cancel the run of the current entry of the same pull request.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.event_name == 'merge_group' && format('ci-queue-{0}', github.event.merge_group.head_commit.message || github.event.merge_group.head_ref) || format('ci-{0}', inputs.ref || github.ref) }}
   cancel-in-progress: true
+env:
+  # test/lib.sh (package AP6) writes one JSONL record per attack case here; empty on every other event, and then nothing is written.
+  AMBIT_ATTACK_DIR: ${{ inputs.attack_dir }}
 
 jobs:
   changes:
@@ -41,7 +68,7 @@ jobs:
       e2e_parts: ${{ steps.parts.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0 }
       # No base (a push), or a diff that fails: an empty list, which runs every job. A merge group is compared with the
       # branch it merges into (changed-files.sh).
       - name: Which jobs does the change need?
@@ -50,6 +77,8 @@ jobs:
           BASE: "${{ github.event.pull_request.base.sha }}"
           HEAD: "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}"
           MERGE_GROUP_BASE_REF: "${{ github.event.merge_group.base_ref }}"
+        # pipefail: a failing changes.sh (or git) fails this step and the job; tee would hide it, and the jobs would be skipped by an empty output
+        shell: bash
         run: .github/scripts/changed-files.sh | .github/scripts/changes.sh | tee -a "$GITHUB_OUTPUT"
       # Only a manual run can name parts; a pull request and a merge group always get every part.
       - name: Which e2e parts?
@@ -69,16 +98,35 @@ jobs:
     uses: ./.github/workflows/scan.yml
     with:
       release: false
+      ref: ${{ inputs.ref }}
 
   # Its own job: a failure here must not skip the jobs that need `changes` (a skipped required job reports success).
   changes-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       - name: The path rules in .github/scripts/changes.sh pass their tests
         run: .github/scripts/changes_test.sh
       - name: The release workflow's highest-tag guard passes its tests
         run: .github/scripts/highest-tag_test.sh
+      # The image is pinned by digest (rhysd/actionlint 1.7.12). ci.yml has older shellcheck notes (SC2086, SC2155) that are not part
+      # of this check; the three workflows of the release path are checked with shellcheck as well.
+      - name: actionlint on the workflows of the release path
+        run: |
+          img=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          docker run --rm -v "$PWD:/repo" -w /repo "$img" -color .github/workflows/release-proof.yml .github/workflows/release.yml .github/workflows/scan.yml
+          docker run --rm -v "$PWD:/repo" -w /repo "$img" -color -ignore 'shellcheck reported issue' .github/workflows/ci.yml
+      - name: The release run's plan, runner record, summary, previous-release lookup, artifact download and attack join pass their tests
+        run: |
+          .github/scripts/proof-plan_test.sh
+          .github/scripts/proof-runner_test.sh
+          .github/scripts/proof-find_test.sh
+          .github/scripts/proof-artifact_test.sh
+          .github/scripts/proof-attack-join_test.sh
+          .github/scripts/proof-release-gate_test.sh
+          .github/scripts/proof-wait-terminating_test.sh
+          .github/scripts/proof-workflow_test.sh
       - name: The failure report of the e2e logs, and the E2E-FAIL line of the step scripts, pass their tests
         run: .github/scripts/e2e-failures_test.sh
       - name: A merge group runs the same jobs as a pull request, and the merge gate counts skipped jobs correctly
@@ -87,6 +135,8 @@ jobs:
           .github/scripts/changed-files_test.sh
       - name: A command that fails runs once more, a pass on the retry is recorded as flaky, and a second failure fails
         run: .github/scripts/retry-once_test.sh
+      - name: A transient network error is tried once more, and any other error fails at once
+        run: .github/scripts/retry-network_test.sh
       - name: The agent guard hook refuses commands against the maintainer's own cluster, and does nothing without its marker
         run: test/agent-guard_test.sh
       - name: The OTLP check of the evidence step tries again when kubectl run prints no answer, and shows the raw output
@@ -97,8 +147,28 @@ jobs:
         run: test/lib-kindnode_test.sh
       - name: test/upgrade.sh refuses the steps that cannot run inside it, before any cluster call
         run: test/upgrade-steps_test.sh
+      - name: The step scripts wait for ToolHive's restart of the MCP proxies, with a bound, and count the failed requests of an upgrade
+        run: test/lib-toolhive_test.sh
+      - name: The step scripts leave out pods that are being deleted when they list pods after a restart
+        run: test/lib-live-pods_test.sh
       - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
         run: test/lib-key_test.sh
+      - name: The attack case IDs print on PASS and FAIL lines, write one JSONL record per ID, and the registry is valid
+        run: |
+          test/lib-attack_test.sh
+          python3 test/attack/results_test.py
+          python3 test/attack/registry_test.py
+          python3 test/attack/registry_validator_test.py
+      - name: The attack report validator accepts the checked-in registry (every past case location declares its case)
+        run: python3 -I hack/attack-report.py --validate-registry
+      - name: The attack Go runner, results join and count read the registry, JSONL records and write attack-results.json
+        run: |
+          hack/attack-go_test.sh
+          python3 -I hack/attack-report_test.py
+          python3 -I hack/attack-count_test.py
+          python3 test/oauthtest/refusal_test.py
+      - name: The Ambit Proven report generator joins recorded results, marks a missing input "not run" and a failed check failed
+        run: python3 -I hack/proven-report_test.py
       - name: The load and reliability report writers, parsers, retry and restart flows and stress stop rule pass their tests
         run: |
           python3 test/ap9_report_test.py
@@ -106,10 +176,28 @@ jobs:
           test/ap9_restarts_flow_test.sh
       - name: The e2e matrix of a manual run can be limited to some parts
         run: .github/scripts/e2e-parts_test.sh
+      - name: The local precheck maps changed paths to the checks they need and prints the e2e parts they touch
+        run: hack/precheck_test.sh
+      - name: A run step that pipes into tee, grep or head needs shell bash or pipefail (the finder and its test)
+        run: .github/scripts/workflow-pipes_test.sh
+      - name: The merge queue's builds of one pull request share a concurrency group, so a new build cancels the old run
+        run: .github/scripts/ci-concurrency_test.sh
+      - name: The queue helper refuses a head or checks that are not the accepted ones and requeues once after an infrastructure failure (fake gh)
+        run: hack/queue-pr_test.sh
+      - name: No run step of any workflow pipes into tee, grep or head without shell bash or pipefail
+        run: python3 -I .github/scripts/workflow-pipes.py .github/workflows/*.yml
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets
         run: .github/scripts/release-skip_test.sh
       - name: The release check looks at the image by digest, and fails without one
         run: .github/scripts/check-image_test.sh
+      - name: The release check looks at each chart by digest, and fails without a signature or an attestation
+        run: .github/scripts/check-chart_test.sh
+      - name: The release check needs every release file, its .sigstore.json and its build provenance
+        run: .github/scripts/check-release-files_test.sh
+      - name: The draft release is found by tag, published once, and the latest only for the highest stable tag
+        run: .github/scripts/draft-release_test.sh
+      - name: The wait helper counts only the newest run of each workflow, and queue and merge states end the wait as documented (fake gh)
+        run: hack/wait-pr_test.sh
       - name: The govulncheck gate fails on a reachable finding and lists module-only findings
         run: .github/scripts/govulncheck-gate_test.sh
       - name: The Trivy/OpenVEX gate fails on an unexplained Critical and passes a reviewed statement
@@ -120,7 +208,7 @@ jobs:
         run: .github/scripts/pod-security-gate_test.sh
       - name: The Pod Security parser evaluates every Ambit pod and fails on partial API coverage
         run: .github/scripts/pod-security-parse_test.sh
-      - name: The release workflow stages the image and chart once and depends on a passing scan
+      - name: The release workflows build and sign only in release-build.yml, stage once, and wait for a passing scan
         run: .github/scripts/release-workflow_test.sh
       - name: The scan summary JSON has each tool's counts, scores and explained findings
         run: .github/scripts/scan-summary_test.sh
@@ -149,7 +237,7 @@ jobs:
     # may connect from any address: this container lives only for this job.
     services:
       clickhouse:
-        image: clickhouse/clickhouse-server:26.3.77.6@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf
+        image: clickhouse/clickhouse-server:26.3.78.119@sha256:cdca9a4d02996992b1ea312a737f6a95b806315c87d9ababcfe7ce02d441c0dd
         env: { CLICKHOUSE_SKIP_USER_SETUP: "1" }
         ports: ["8123:8123"]
         options: >-
@@ -157,7 +245,7 @@ jobs:
           --health-interval 3s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0 }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -192,8 +280,8 @@ jobs:
         run: .github/scripts/chart-images.sh --require-digests >/dev/null
       - name: govulncheck (reachable findings fail; module-only findings are listed)
         run: |
-          GOBIN="$RUNNER_TEMP/gobin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-          "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > "$RUNNER_TEMP/govulncheck.json"
+          GOBIN="$RUNNER_TEMP/gobin" .github/scripts/retry-network.sh "go install govulncheck" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          .github/scripts/retry-network.sh govulncheck "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > "$RUNNER_TEMP/govulncheck.json"
           python3 .github/scripts/govulncheck-gate.py --module github.com/craftsman-apps/ambit "$RUNNER_TEMP/govulncheck.json"
       - name: govulncheck JSON
         if: always()
@@ -213,7 +301,7 @@ jobs:
       # (internal/console/testdata/otel_logs.sql, the SHOW CREATE TABLE of the collector's table): on this ClickHouse a NOT IN subquery on
       # a LogAttributes value failed there and not on a table without the indexes, so no lost call was ever counted. Refresh the file when the
       # collector's schema changes (the e2e steps use the table the collector made itself).
-      - name: Go tests on a real ClickHouse (Audit filters, outcome table, refusal reasons, capture counters)
+      - name: Go tests on a real ClickHouse (Audit filters, outcome table, refusal reasons, capture counters, the collector's user)
         env:
           AMBIT_TEST_CLICKHOUSE_ADDR: "127.0.0.1:8123"
           AMBIT_TEST_CLICKHOUSE_USER: default
@@ -221,7 +309,9 @@ jobs:
         run: |
           set -o pipefail
           curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS capture_counters_test'
-          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse TestCaptureStoreOnClickHouse TestCaptureEraseOnClickHouse TestCaptureErasureFollowUpsOnClickHouse TestCaptureDeleteRowsOverTheDropLimitOnClickHouse"
+          curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS steps_test'
+          curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS tool_health'
+          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse TestCaptureStoreOnClickHouse TestCaptureEraseOnClickHouse TestCaptureEraseStepsDeletesBySubject TestCaptureErasureFollowUpsOnClickHouse TestCaptureDeleteRowsOverTheDropLimitOnClickHouse TestStepsTableOfThe081DDLGetsSubject TestStepsTableOfAnOlderConsoleGetsTheNewColumns TestStepsSubjectFillPersonRowsOnly TestStepsSubjectFillCoversWholeTable TestStepsSubjectFillFillsRowsWrittenLater TestStepsSubjectFillRunsTwiceAtOnce TestStepsSubjectFillWithLateViewRecord TestStepsSubjectFillTombstones TestStepsSubjectFillTombstoneDeleteRunsAfterUpdateFailure TestStepsTombstonesNeedStateTable TestStepsFindErasedSubjectsWithoutSessionsTable TestStepsTombstonesSaltChanged TestStepsSubjectFillPersonFromActorWithoutRaw TestStepsSubjectFillNoSensitiveInQueryLog TestStepsBackfillCopyErasedDuringResume TestStepsBackfillPersonScopedErasure TestStepsEraseLegacySubjectOnlyAgentRow TestStepsErasePersonPeriod TestStepsEraseSinglePersonRecordSubjects TestStepsEraseSubjectMatchOnlyWithoutEmail TestStepsEraseRowWithoutIssuerMatched TestStepsErasePersonActorIssuer TestStepsEraseLegacyRawKeyIssuer TestStepsEraseAmbiguousRawKey TestStepsEraseAmbiguousKeyTwoPeople TestStepsEraseUnicodeEmail TestStepsEraseSubjectOnlyPersonActor TestStepsEraseEmptyIssuerMatchesAnyIssuer TestStepsEraseManySubjectsInBatches TestCardsCountPeopleByOneRule TestCollectorUserOnClickHouse TestInsertWithoutSQLSecurityIsHalfDone TestViewsFollowTheConsoleUserOnClickHouse"
           go test -count=1 -v -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/console | tee /tmp/clickhouse-tests.log
           for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
       - name: Result compression saves tokens (offline tokenizer)
@@ -266,7 +356,7 @@ jobs:
     env: { CGO_ENABLED: "0" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0 }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -291,9 +381,10 @@ jobs:
       # The image for all e2e parts, built once: Docker builds inside the e2e jobs compiled everything again (6.4 min
       # each, 2026-10-08).
       # No -trimpath: it would change Go's cache keys and compile everything again; this image is for tests only
-      # (release.yml builds the released one from the Dockerfile).
+      # (release-build.yml builds the released one from the Dockerfile).
       - name: Build the Ambit image for the e2e and cli jobs
         id: images
+        shell: bash  # pipefail: a failing docker save must not leave a cut archive behind gzip
         run: |
           for c in ambit-console ambit-controller ambit ambit-guard ambit-capture ambit-router ambit-auth; do
             go build -ldflags="-s -w" -o "bin/$c" "./cmd/$c"
@@ -328,6 +419,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -346,6 +438,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
       # config). A background script writes the mirror file into each kind node, because the CLI and the test scripts
       # create their own clusters. Docker Hub is still the fallback.
@@ -358,6 +451,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: images, path: "${{ runner.temp }}" }
       - name: Quick start
+        shell: bash  # pipefail: a corrupt archive fails at gunzip, not only if docker load notices
         run: |
           gunzip -c "$RUNNER_TEMP/images.tar.gz" | docker load
           mkdir -p charts/ambit/charts && cp "$RUNNER_TEMP"/thirdparty/charts/*.tgz charts/ambit/charts/
@@ -399,6 +493,7 @@ jobs:
           df -h / | tail -1
           sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # test/stepsavings.sh and test/stepevidence.sh build the console's ClickHouse tests and run them in the ClickHouse pod.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: contains(matrix.part.steps, 'savings') || contains(matrix.part.steps, 'evidence') || contains(matrix.part.steps, 'agents')
@@ -434,6 +529,7 @@ jobs:
           kind load image-archive "$RUNNER_TEMP/thirdparty/agentgateway.tar" --name ambit
           nohup test/prepull.sh > "$RUNNER_TEMP/prepull.log" 2>&1 &
       - name: Install Ambit on kind
+        shell: bash  # pipefail: a corrupt archive fails at gunzip, not only if docker load notices
         run: |
           gunzip -c "$RUNNER_TEMP/images.tar.gz" | docker load
           kind load docker-image ambit-console:dev ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev ambit-stderrecho:dev --name ambit
@@ -460,16 +556,23 @@ jobs:
           if-no-files-found: ignore
       # One step script at a time, in the order of the part. A step that fails runs once more (retry-once.sh): when that run
       # passes, the part still passes but is recorded as flaky (an annotation and the job summary name the failing check
-      # and its first error); a step that fails twice fails the part. The Playwright run below has Playwright's own retry.
+      # and its first error); a step that fails twice fails the part. Step oauth1 is not retried: a second run on the same
+      # cluster timed out in the Helm upgrade in every failed e2e (g1) run (6 of 6), added about 30 minutes and hid the
+      # first error. It runs once and its first error is the job's result. The Playwright run below has Playwright's own retry.
       - name: Acceptance tests (part ${{ matrix.part.name }})
         id: tests
         run: |
           for s in ${{ matrix.part.steps }}; do
-            .github/scripts/retry-once.sh "e2e part ${{ matrix.part.name }}, step $s" make test STEPS="$s" || exit 1
+            if [ "$s" = oauth1 ]; then
+              make test STEPS="$s" || exit 1
+            else
+              .github/scripts/retry-once.sh "e2e part ${{ matrix.part.name }}, step $s" make test STEPS="$s" || exit 1
+            fi
           done
         env:
           OPENROUTER_USE_KEY: "1"  # the repository secret above (free models only); a local run needs this variable to use a key file (#924)
           AMBIT_SKIP_ARGO: "1"  # step 12's Argo CD check needs the GitHub App of step 4c, which CI does not have
+          AMBIT_ATTACK_JOB: "e2e-${{ matrix.part.name }}"
           # step 10's soak: samples 15 s apart (metrics-server refreshes every 15 s) from 90 s to about 150 s: 5 samples,
           # the growth check needs 4; 300 s locally.
           # The otel collector's memory climbs from 34 to about 50 MiB in the first 45 to 60 s of traffic (buffers
@@ -509,8 +612,9 @@ jobs:
         if: failure()
         run: |
           d=diagnostics; mkdir -p "$d"
-          df -h / | tee "$d/disk.txt"
-          kubectl get pods -A -o wide | tee "$d/pods.txt"
+          # The files first, then the log (a diagnostics step must go on when one command fails: no pipe into tee)
+          df -h / > "$d/disk.txt" 2>&1 || true; cat "$d/disk.txt"
+          kubectl get pods -A -o wide > "$d/pods.txt" 2>&1 || true; cat "$d/pods.txt"
           kubectl get events -A --sort-by=.lastTimestamp > "$d/events.txt" 2>&1 || true
           kubectl -n ambit-system describe pods > "$d/describe-pods.txt" 2>&1 || true
           kubectl top pods -A > "$d/top-pods.txt" 2>&1 || true
@@ -530,6 +634,11 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "diagnostics-${{ matrix.part.name }}", path: diagnostics, retention-days: 7, if-no-files-found: ignore }
+      # The attack-test records of this part (AMBIT_ATTACK_DIR is set by the release run of ci.yml; empty elsewhere).
+      - name: Attack test records
+        if: ${{ always() && env.AMBIT_ATTACK_DIR != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "attack-e2e-${{ matrix.part.name }}", path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
 
   # Spec 9.2: the CLI is built and unit-tested on all three systems, so Windows-only code (paths, the PowerShell
   # example, the install script) is compiled and tested on Windows. arm64 builds ship untested (docs say so).
@@ -546,6 +655,7 @@ jobs:
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
         if: env.RUN == 'true'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: env.RUN == 'true'
@@ -578,6 +688,7 @@ jobs:
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
         if: env.RUN == 'true'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: env.RUN == 'true'
@@ -605,6 +716,7 @@ jobs:
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
         if: env.RUN == 'true'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: env.RUN == 'true'
@@ -644,7 +756,7 @@ jobs:
           if { [ "$TRY1" = cancelled ] || [ "$TRY1" = abandoned ]; } && [ "$TRY2" = success ]; then
             # A job that hit its time limit also ends cancelled. Only a first try that never started a step lost its runner.
             steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
-              --jq '.jobs[] | select(.name == "cli-unit macos, first try") | (.steps | length)') || exit 1
+              --jq '.jobs[] | select(.name | endswith("cli-unit macos, first try")) | (.steps | length)') || exit 1
             [ "$steps" = 0 ] || { echo "::error::the first try started $steps steps and was cancelled (time limit?), not a lost runner"; exit 1; }
             echo "flaky=true" >> "$GITHUB_OUTPUT"
             echo "::warning title=flaky retry::cli-unit (macos-latest): the first try had no runner ($TRY1) and the second one passed"
@@ -665,6 +777,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
       # config). A background script writes the mirror file into each kind node, because the CLI and the test scripts
       # create their own clusters. Docker Hub is still the fallback.
@@ -703,6 +816,7 @@ jobs:
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
       # config). A background script writes the mirror file into each kind node, because the CLI and the test scripts
       # create their own clusters. Docker Hub is still the fallback.
@@ -741,7 +855,12 @@ jobs:
       - name: test/workload-accounts.sh (0.7.1 upgraded, fresh install, refusals, MCP server, router, restarts)
         env:
           WA_ARCHIVES: "${{ runner.temp }}/images.tar ${{ runner.temp }}/thirdparty/agentgateway.tar"
+          AMBIT_ATTACK_JOB: cli-install
         run: test/workload-accounts.sh  # prints the cluster's pods itself on a failure
+      - name: Attack test records
+        if: ${{ always() && env.AMBIT_ATTACK_DIR != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: attack-cli-install, path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
 
   # Spec D2 3.1.1: the files of ambit init --gitops argocd on Argo CD on kind; the console must become Ready. The
   # repository is served from the runner, so no GitHub repository or App is needed. Release charts and images.
@@ -752,6 +871,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
       # config). A background script writes the mirror file into each kind node, because the CLI and the test scripts
       # create their own clusters. Docker Hub is still the fallback.
@@ -774,6 +894,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -785,13 +906,14 @@ jobs:
           curl -fsSL "https://get.helm.sh/helm-$v-linux-amd64.tar.gz.sha256sum" | sha256sum --check --strict
           tar xzf "helm-$v-linux-amd64.tar.gz" && mv linux-amd64/helm helm && ./helm version --short
       - name: k3s (pinned, checked against the release's SHA-256), started on the runner
+        shell: bash
         run: |
           v=v1.33.5%2Bk3s1; d="$RUNNER_TEMP/k3s"; mkdir -p "$d"; cd "$d"
           curl -fsSLO "https://github.com/k3s-io/k3s/releases/download/$v/k3s"
           curl -fsSL "https://github.com/k3s-io/k3s/releases/download/$v/sha256sum-amd64.txt" | grep -E ' k3s$' | sha256sum --check --strict
           chmod +x k3s && sudo install k3s /usr/local/bin/k3s
           sudo sh -c 'nohup k3s server --disable traefik --write-kubeconfig-mode 644 > /tmp/k3s.log 2>&1 &'
-          for _ in $(seq 1 60); do [ -f /etc/rancher/k3s/k3s.yaml ] && k3s kubectl get nodes 2>/dev/null | grep -q ' Ready' && break; sleep 3; done
+          for _ in $(seq 1 60); do [ -f /etc/rancher/k3s/k3s.yaml ] && nodes=$(k3s kubectl get nodes 2>/dev/null) && [[ "$nodes" == *' Ready'* ]] && break; sleep 3; done
           k3s kubectl get nodes -o wide
           cp /etc/rancher/k3s/k3s.yaml "$RUNNER_TEMP/k3s.kubeconfig"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -824,6 +946,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
       # config). A background script writes the mirror file into each kind node, because the CLI and the test scripts
       # create their own clusters. Docker Hub is still the fallback.
@@ -853,12 +976,18 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: test/sa-token-secrets.sh and test/notify-secret.sh (admission policies on a cluster without Ambit)
+        env:
+          AMBIT_ATTACK_JOB: cli-partial
         run: |
           export KUBECONFIG="$RUNNER_TEMP/policy.kubeconfig"
           kind create cluster --name ambit-policy --wait 120s
           trap 'kind delete cluster --name ambit-policy' EXIT
           test/sa-token-secrets.sh
           test/notify-secret.sh
+      - name: Attack test records
+        if: ${{ always() && env.AMBIT_ATTACK_DIR != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: attack-cli-partial, path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
 
   # The release configuration still builds: GoReleaser checks .goreleaser.yaml and builds every archive without
   # publishing; it writes no Homebrew file (the formula comes from scripts/homebrew, Task 17); the linux amd64
@@ -869,7 +998,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0 }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       # GoReleaser names the build after the newest tag, which can be a site-* deploy tag; name it after a v* tag.
@@ -877,7 +1006,7 @@ jobs:
         run: |
           tag=$(git describe --tags --abbrev=0 --match 'v*') || { echo "::error::no v* tag is reachable from HEAD"; exit 1; }
           echo "GORELEASER_CURRENT_TAG=$tag" >> "$GITHUB_ENV"
-      # The `sboms:` section of .goreleaser.yaml runs syft (the same pinned version as release.yml).
+      # The `sboms:` section of .goreleaser.yaml runs syft (the same pinned version as release-build.yml).
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with: { syft-version: v1.57.2 }
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
@@ -885,6 +1014,7 @@ jobs:
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with: { distribution: goreleaser, version: v2.18.3, args: release --snapshot --clean }
       - name: Six archives, checksums, no Homebrew file from GoReleaser, a binary that runs
+        shell: bash
         run: |
           ls dist/ambit_{darwin,linux}_{amd64,arm64}.tar.gz dist/ambit_windows_{amd64,arm64}.zip dist/checksums.txt
           for a in dist/ambit_*.tar.gz dist/ambit_*.zip; do jq -e '.spdxVersion' "$a.sbom.json" > /dev/null; grep -q " $(basename "$a").sbom.json$" dist/checksums.txt; done
@@ -894,6 +1024,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26 }
       - name: npm packages from the snapshot archives; the launcher runs the linux x64 binary
+        shell: bash
         run: |
           node scripts/npm/publish.mjs --dir dist --version 0.0.0-snapshot --out "$RUNNER_TEMP/npm" --allow-prerelease
           m="$RUNNER_TEMP/try/node_modules/@craftsman-apps"
@@ -948,11 +1079,15 @@ jobs:
       QUEUE: ${{ vars.MERGE_QUEUE }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { sparse-checkout: .github/scripts }
+        with: { ref: "${{ inputs.ref }}", sparse-checkout: .github/scripts }
       # GitHub has reported a matrix job as passed when one leg was cancelled before it got a runner. The gate therefore
       # also reads the legs themselves.
       - name: The jobs of this run, leg by leg
-        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate --jq '.jobs[] | "\(.name)|\(.conclusion)"' > "$RUNNER_TEMP/jobs.txt"
+        # Called as a reusable workflow (release-proof.yml, or a workflow that calls it), every job of this workflow has the callers'
+        # job IDs as prefixes ("attack-tests / e2e (a)", "proof / attack-tests / e2e (a)"): without them the names are those
+        # that merge-gate.sh looks for.
+        env: { CALLED: "${{ inputs.ref != '' && 'true' || '' }}" }
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate --jq '.jobs[] | (.name | if env.CALLED == "true" then sub("^(.* / )?"; "") else . end) + "|\(.conclusion)"' > "$RUNNER_TEMP/jobs.txt"
       - name: Every job that must run ran and passed
         env: { JOBS_FILE: "${{ runner.temp }}/jobs.txt" }
         run: .github/scripts/merge-gate.sh

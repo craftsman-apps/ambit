@@ -1,0 +1,524 @@
+name: release-proof
+# The release run on a GitHub-hosted runner (package AP8). Start it before you ask for a release tag:
+#   gh workflow run release-proof.yml -f ref=<the full commit ID of the release candidate>
+# One run on the release candidate commit:
+#   - measure: a kind cluster on the runner. The previous release is installed from its published charts and image and
+#     measured (test/bench.sh); then `ambit upgrade` (built from the candidate) moves the same cluster to the candidate (the
+#     upgrade a customer makes), and the candidate is measured with the same settings, on the same cluster, right after the
+#     previous release. Both benches start after the same settle step (every pod Ready, then the same fixed wait: SETTLE of
+#     test/bench.sh). Only then does the candidate run the Pod Security check, test/contracts.sh, test/stress.sh and
+#     test/restarts.sh. A second, fresh cluster runs test/rollback.sh. A comparison of two releases is fair only when both
+#     were measured under the same conditions: before this order, the previous release was measured first on a fresh cluster and
+#     the candidate second, on another cluster, after the upgrade and the contracts, and every case of the candidate looked slower
+#     (the direct baselines, which do not pass Ambit, were 2.4 to 4 times slower at the 99th percentile too).
+#     test/bench.sh also records the scheduling lag of the sender and the CPU use of the node for every run (bench/*/runs.tsv,
+#     node-cpu.log); hack/proven-report.py shows the comparison only when the direct baselines of the two releases agree.
+#     Both versions run on the same runner in the same job.
+#     With measure_only (a dispatch only) the run does only plan, measure and collect, under the name "release-proof measure-only
+#     <ref>": release.yml does not accept it as the release run (proof-find.sh looks for "release-proof <ref>").
+#   - attack-tests, attack-join: ci.yml on the same commit through workflow_call with AMBIT_ATTACK_DIR set, so every e2e part,
+#     cli-install and cli-partial run in parallel and write their attack-*.jsonl records; the join adds the records of the
+#     contracts run, runs the Go attack tests and writes ambit-proven/attack-results.json (design/ap5.md section 4.4).
+#     Until packages AP6 and AP7 are in the commit, the plan job sees that their files are missing and these two jobs are
+#     skipped with a notice.
+#   - collect: one artifact ambit-proven-<commit> with runner.json, the bench results of both versions, the suite results
+#     (stress, restarts, rollback, pod-security, attack-results) and summary.json. The run fails when any suite failed.
+# release.yml (job proof) stops a release tag when no successful run of this workflow exists for the tagged commit. The run
+# is named "release-proof <commit>" so that it can be found (.github/scripts/proof-find.sh). The numbers say "measured on a
+# GitHub-hosted runner": the runner's label, image, CPU and memory are in runner.json.
+run-name: release-proof${{ inputs.measure_only && ' measure-only' || '' }} ${{ inputs.ref }}
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "The release candidate: the full 40-character commit ID"
+        required: true
+        type: string
+      previous:
+        description: "The previous release tag, such as v0.8.3 (default: the highest stable v* tag that is not on the candidate commit)"
+        required: false
+        default: ""
+        type: string
+      version:
+        description: "The candidate version written to attack-results.json (default: the first 12 characters of ref)"
+        required: false
+        default: ""
+        type: string
+      attack_not_run_approved:
+        description: "The owner's written reason accepting not_run attack cases (empty: no approval; missing checks fail the release proof)"
+        required: false
+        default: ""
+        type: string
+      measure_only:
+        description: "Run only the measure job (no attack tests): to check the measurements. Such a run is never accepted as the release run"
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      ref:
+        description: "The release candidate: the full 40-character commit ID"
+        required: true
+        type: string
+      previous:
+        description: "The previous release tag, such as v0.8.3 (default: the highest stable v* tag that is not on the candidate commit)"
+        required: false
+        default: ""
+        type: string
+      version:
+        description: "The candidate version written to attack-results.json (default: the first 12 characters of ref)"
+        required: false
+        default: ""
+        type: string
+      attack_not_run_approved:
+        description: "The owner's written reason accepting not_run attack cases (empty: no approval; missing checks fail the release proof)"
+        required: false
+        default: ""
+        type: string
+permissions: {}
+concurrency:
+  # A measure-only run waits for nobody and nobody waits for it: two of them may measure the same commit at the same time.
+  group: release-proof-${{ inputs.ref }}${{ inputs.measure_only && format('-measure-only-{0}', github.run_id) || '' }}
+  cancel-in-progress: false
+
+env:
+  # What test/bench.sh measures, for the previous release and the candidate alike. A cell is one case at one rate for one
+  # run; the summary takes the median of the RUNS runs. 2 rates x 6 cases x 3 runs x 40 s is about 30 minutes for each
+  # version. The laptop numbers of docs/performance.md use 10, 50 and 100 req/s and 70 s runs; this run drops 100 req/s so
+  # that the whole job fits in about 3.5 hours, and measures 30 s of each run after a 10 s warm-up.
+  BENCH_RATES: "10 50"
+  BENCH_RUNS: "3"
+  BENCH_DURATION: "40s"
+  BENCH_WARMUP: "10s"
+  # Seconds to wait, after every pod is Ready, before the first run of a bench; the same for both releases (test/bench.sh SETTLE).
+  BENCH_SETTLE: "60"
+  RUNNER_LABEL: ubuntu-latest
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    outputs:
+      sha: "${{ steps.plan.outputs.sha }}"
+      previous: "${{ steps.plan.outputs.previous }}"
+      attack: "${{ steps.plan.outputs.attack }}"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}", fetch-depth: 0, persist-credentials: false }
+      - name: The release candidate, the previous release, and which suites exist in this commit
+        id: plan
+        env: { REF: "${{ inputs.ref }}", PREVIOUS: "${{ inputs.previous }}", WORKFLOW_SHA: "${{ github.workflow_sha }}", GH_TOKEN: "${{ github.token }}", MEASURE_ONLY: "${{ inputs.measure_only }}" }
+        run: .github/scripts/proof-plan.sh
+      # The same check as release-build.yml, on the candidate commit, before any cluster starts (#961): a release that the preset
+      # gate would refuse after the tag must fail here, before the tag. A measure-only run measures only, and skips it. The gate needs
+      # no secret: it reads test/presets/results.json and the Git history (fetch-depth 0 above).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !inputs.measure_only }}
+        with: { go-version-file: go.mod, cache: false }
+      - name: Preset live results (make preset-live) are fresh and complete for this commit
+        id: preset_gate
+        if: ${{ !inputs.measure_only }}
+        shell: bash
+        run: |
+          set +e
+          go run ./cmd/presetcheck gate > "$RUNNER_TEMP/preset-gate.txt" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/preset-gate.txt"
+          { echo "### Preset gate (go run ./cmd/presetcheck gate)"; echo; echo '```'; cat "$RUNNER_TEMP/preset-gate.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::The preset gate refused this commit. release-build.yml would refuse the tag the same way. Run make preset-live, merge the new results, and start the release proof on the new commit."
+          fi
+          exit "$status"
+
+  measure:
+    needs: plan
+    runs-on: ubuntu-latest
+    # The job takes about 3.5 hours (GitHub's limit for a job is 6 hours). One job on one runner, and for the benches one cluster:
+    # both versions are measured on the same machine and the same cluster one after the other, which is what makes their numbers
+    # comparable.
+    timeout-minutes: 330
+    permissions: { contents: read }
+    outputs:
+      setup: "${{ steps.upgrade.outcome }}"
+      contracts: "${{ steps.contracts.outcome }}"
+      pod-security: "${{ steps.podsec.outcome }}"
+      stress: "${{ steps.stress.outcome }}"
+      restarts: "${{ steps.restarts.outcome }}"
+      rollback: "${{ steps.rollback.outcome }}"
+      bench-previous: "${{ steps.bench_previous.outcome }}"
+      bench-candidate: "${{ steps.bench_candidate.outcome }}"
+    env:
+      PROOF: ${{ github.workspace }}/ambit-proven
+      RUNNER_JSON: ${{ github.workspace }}/ambit-proven/runner.json
+      PREVIOUS_TAG: ${{ needs.plan.outputs.previous }}
+      OPENROUTER_KEY_FILE: /nonexistent
+    steps:
+      # The runner's disk held the kind images, the build cache and Go's caches until "no space left on device" in the
+      # e2e job (2026-10-08). Tools this job never uses are removed in the background.
+      - name: Free disk space
+        run: |
+          df -h / | tail -1
+          sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26, cache: npm, cache-dependency-path: web/package-lock.json }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with: { install_only: true }
+      - name: The runner (runner.json)
+        run: |
+          mkdir -p "$PROOF/bench/previous" "$PROOF/bench/candidate" "$PROOF/suites"
+          python3 -I .github/scripts/proof-runner.py begin "$RUNNER_JSON" --label "$RUNNER_LABEL"
+          mkdir -p "$HOME/.kube"
+          echo "KUBECONFIG=$HOME/.kube/config" >> "$GITHUB_ENV"
+      # cr.agentgateway.dev failed twice on 2026-10-10: its chart and images come from the cache that ci-cache.yml fills on main.
+      - name: Third-party chart dependencies and agentgateway images (cache)
+        id: thirdparty
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            charts/ambit/charts
+            ${{ runner.temp }}/thirdparty
+          key: thirdparty-${{ hashFiles('charts/ambit/Chart.lock', 'hack/thirdparty-cache.sh') }}
+      - name: Fetch them (cache miss)
+        if: steps.thirdparty.outputs.cache-hit != 'true'
+        run: hack/thirdparty-cache.sh "$RUNNER_TEMP/thirdparty/agentgateway.tar"
+      # The candidate image and the test images, built as the `image` job of ci.yml builds them (no -trimpath: Go's cache keys stay).
+      - name: Build the candidate image, the test images and the development CLI
+        env: { CGO_ENABLED: "0" }
+        run: |
+          (cd web && npm ci --no-fund --no-audit && npm run build)
+          for c in ambit-console ambit-controller ambit ambit-guard ambit-capture ambit-router ambit-auth; do
+            go build -ldflags="-s -w" -o "bin/$c" "./cmd/$c"
+          done
+          retry=.github/scripts/retry-once.sh
+          $retry "docker build ambit-console" docker build --target prebuilt -t ambit-console:dev .
+          $retry "docker build ambit-whoami" docker build -t ambit-whoami:dev -f test/whoami/Dockerfile .
+          $retry "docker build ambit-tokenhash" docker build -t ambit-tokenhash:dev -f test/tokenhash/Dockerfile .
+          $retry "docker build ambit-oauthtest" docker build -t ambit-oauthtest:dev -f test/oauthtest/Dockerfile .
+          $retry "docker build ambit-stderrecho" docker build -t ambit-stderrecho:dev -f test/stderrecho/Dockerfile .
+          # `ambit upgrade --chart-dir` and the rollback suite need the development build of the CLI (ruling S9). It is named
+          # `ambit` like the released CLI: Helm records the binary name as its field manager, and test/rollback.sh retries the
+          # release-owned field manager `ambit` with --force-conflicts (another name would be an unknown manager and fail).
+          go build -tags dev -o bin/ambit ./cmd/ambit
+      - name: kind config with a Docker Hub mirror
+        run: |
+          cp kind/cluster.yaml "$RUNNER_TEMP/kind-cluster.yaml"
+          printf '%s\n' 'containerdConfigPatches:' '  - |' '    [plugins."io.containerd.grpc.v1.cri".registry]' \
+            '      config_path = "/etc/containerd/certs.d"' >> "$RUNNER_TEMP/kind-cluster.yaml"
+
+      # ---- 1. One cluster: the previous release, then the candidate, measured back to back
+      - name: "Cluster 1: kind on the runner"
+        id: cluster1
+        run: .github/scripts/proof-cluster.sh create
+      - name: The previous release, installed from the published charts
+        id: install_previous
+        if: steps.cluster1.outcome == 'success'
+        timeout-minutes: 30
+        run: .github/scripts/proof-previous.sh install "${PREVIOUS_TAG#v}" "$RUNNER_TEMP/previous"
+      # AMBIT_CHART and AMBIT_EXTRA_VALUES (test/lib.sh) keep the previous chart and image when the suite runs `helm upgrade ambit charts/ambit`.
+      # SETTLE: the bench waits until every pod is Ready and then BENCH_SETTLE seconds, as it does for the candidate below.
+      - name: "Previous release: test/bench.sh"
+        id: bench_previous
+        if: steps.install_previous.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 90
+        env:
+          AMBIT_CHART: ${{ runner.temp }}/previous/ambit
+          AMBIT_EXTRA_VALUES: ${{ runner.temp }}/previous/values.yaml
+          RATES: ${{ env.BENCH_RATES }}
+          RUNS: ${{ env.BENCH_RUNS }}
+          DURATION: ${{ env.BENCH_DURATION }}
+          WARMUP: ${{ env.BENCH_WARMUP }}
+          SETTLE: ${{ env.BENCH_SETTLE }}
+          OUT: ${{ github.workspace }}/ambit-proven/bench/previous
+        run: test/bench.sh
+      # The candidate is reached the way a customer reaches it: the previous release, then `ambit upgrade`. It is the same cluster
+      # that the previous release was just measured on, so the two benches differ in the release only.
+      - name: ambit upgrade to the candidate
+        id: upgrade
+        if: steps.install_previous.outcome == 'success'
+        timeout-minutes: 30
+        run: |
+          cat > "$RUNNER_TEMP/candidate-image.yaml" <<'YAML'
+          console:
+            image:
+              repository: ambit-console
+              tag: dev
+              pullPolicy: Never
+          YAML
+          # Exit 3 is "installed and ready, a production check failed": a one-node kind cluster fails some production checks.
+          rc=0
+          bin/ambit --kubeconfig "$KUBECONFIG" --context kind-ambit --namespace ambit-system upgrade --reuse-values \
+            -f "$RUNNER_TEMP/candidate-image.yaml" --chart-dir charts --yes || rc=$?
+          [ "$rc" = 0 ] || [ "$rc" = 3 ] || { echo "::error::ambit upgrade exited $rc"; exit 1; }
+          kubectl -n ambit-system get deploy,statefulset -o wide
+          for r in $(kubectl -n ambit-system get deploy,statefulset -o name); do kubectl -n ambit-system rollout status "$r" --timeout=300s; done
+      # The same bench, the same settings, the same SETTLE; no AMBIT_CHART, so the suite's `helm upgrade` keeps the candidate chart.
+      - name: "Candidate: test/bench.sh"
+        id: bench_candidate
+        if: steps.upgrade.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 90
+        env:
+          RATES: ${{ env.BENCH_RATES }}
+          RUNS: ${{ env.BENCH_RUNS }}
+          DURATION: ${{ env.BENCH_DURATION }}
+          WARMUP: ${{ env.BENCH_WARMUP }}
+          SETTLE: ${{ env.BENCH_SETTLE }}
+          OUT: ${{ github.workspace }}/ambit-proven/bench/candidate
+        run: test/bench.sh
+      # After the benches, before the other suites: the suites add test pods to the namespace, and the check is of Ambit's own pods
+      # (the same place as in e2e part a of ci.yml).
+      - name: Pod Security restricted (the pods of the upgraded candidate)
+        id: podsec
+        if: steps.upgrade.outcome == 'success'
+        continue-on-error: true
+        run: |
+          kubectl -n ambit-system wait deploy -l gateway.networking.k8s.io/gateway-name=ambit --for=condition=Available --timeout=180s
+          # An old pod of the previous release may still be terminating after the upgrade, and so may the sender pod of the
+          # bench; the API server includes a terminating pod in the Pod Security warnings, so wait until no pod has a
+          # deletionTimestamp before checking.
+          .github/scripts/proof-wait-terminating.sh ambit-system 120
+          .github/scripts/pod-security.sh --output "$PROOF/suites/pod-security.json"
+      # test/contracts.sh calls ensure_llm_setup only at C14, after C8 and C9 need the model catalog and access rules of test/llm:
+      # the fixtures are made once first, with test/lib.sh's ensure_llm_setup (one `helm upgrade` of the candidate chart with the
+      # test values, as every suite does at its start). That the upgrade itself keeps a working install is checked before and apart
+      # from this helper: by the Pod Security check above, on the pods that ambit upgrade made, and by the after_upgrade phase of
+      # test/rollback.sh (a model call, an MCP call, an agent key, a budget, audit records).
+      - name: Test fixtures (ensure_llm_setup of test/lib.sh)
+        id: fixtures
+        if: steps.upgrade.outcome == 'success'
+        timeout-minutes: 20
+        run: bash -c 'source test/lib.sh && ensure_llm_setup ambit-system && done_step fixtures'
+      # C8, C9 and C14 are attack-case records (design/ap5.md): AMBIT_ATTACK_DIR makes the script write them (package AP6; without it nothing is written).
+      - name: "Candidate: test/contracts.sh"
+        id: contracts
+        if: steps.fixtures.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 40
+        env: { AMBIT_ATTACK_DIR: "${{ runner.temp }}/attack-contracts" }
+        run: |
+          mkdir -p "$AMBIT_ATTACK_DIR"
+          test/contracts.sh
+      - name: The attack records of the contracts run
+        if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: attack-release-contracts
+          path: ${{ runner.temp }}/attack-contracts
+          retention-days: 7
+          if-no-files-found: warn
+      # AP9: stress first, then restarts, on the upgraded candidate cluster. The suites write $OUT/<suite>.json and exit 0 when
+      # they wrote it (pass is read from the file); a non-zero exit is a setup error.
+      - name: "Candidate: test/stress.sh (breaking point)"
+        id: stress
+        if: steps.upgrade.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 45
+        env:
+          OUT: "${{ github.workspace }}/ambit-proven/suites"
+          # The sender pod shares the runner's 4 CPUs with Ambit. With the default 2048 requests in flight a fast runner reaches
+          # 800 req/s with 8-10 s latencies, the sender skips ticks and the step is an invalid measurement, not a breaking point
+          # ("breaking point unknown"); 32768 in flight lets the rate be sent as planned until the candidate itself fails.
+          MAX_IN_FLIGHT: "32768"
+        run: test/stress.sh
+      - name: "Candidate: test/restarts.sh (restarts under load)"
+        id: restarts
+        if: steps.upgrade.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 75
+        env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }
+        run: test/restarts.sh
+      - name: "Cluster 1: diagnostics"
+        if: ${{ !cancelled() && (steps.cluster1.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.bench_previous.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' || steps.contracts.outcome == 'failure' || steps.bench_candidate.outcome == 'failure' || steps.stress.outcome == 'failure' || steps.restarts.outcome == 'failure') }}
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n ambit-system get events --sort-by=.lastTimestamp | tail -60 || true
+          kubectl -n ambit-system logs deploy/ambit-console --tail=100 || true
+          cat "$RUNNER_TEMP/prepull.log" 2>/dev/null || true
+      - name: "Cluster 1: delete"
+        if: ${{ !cancelled() && steps.cluster1.outcome != 'skipped' }}
+        run: .github/scripts/proof-cluster.sh delete
+
+      # ---- 2. Rollback to the previous release: a fresh cluster with no Ambit release
+      - name: "Cluster 2: kind on the runner"
+        id: cluster2
+        if: ${{ !cancelled() }}
+        run: .github/scripts/proof-cluster.sh create
+      - name: "Candidate: test/rollback.sh"
+        id: rollback
+        if: steps.cluster2.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+          CANDIDATE_IMAGE: ambit-console:dev
+          AMBIT_BIN: ${{ github.workspace }}/bin/ambit
+          OUT: ${{ github.workspace }}/ambit-proven/suites
+        run: |
+          PREVIOUS="${PREVIOUS#v}" test/rollback.sh
+      - name: "Cluster 2: diagnostics (a failed rollback)"
+        if: ${{ !cancelled() && steps.cluster2.outcome == 'success' }}
+        run: |
+          if jq -e '.pass == true' "$PROOF/suites/rollback.json" >/dev/null 2>&1; then exit 0; fi
+          kubectl get pods -A -o wide || true
+          kubectl -n ambit-system describe deploy ambit-console ambit-dex || true
+          kubectl -n ambit-system get events --sort-by=.lastTimestamp | tail -60 || true
+          kubectl -n ambit-system logs deploy/ambit-console --tail=120 || true
+          kubectl -n ambit-system logs deploy/ambit-dex -c dex --tail=120 || true
+      - name: "Cluster 2: delete"
+        if: ${{ !cancelled() && steps.cluster2.outcome != 'skipped' }}
+        run: .github/scripts/proof-cluster.sh delete
+
+      - name: The end of the run (runner.json)
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/scripts/proof-runner.py end "$RUNNER_JSON"
+      - name: What the run measured
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-measure
+          path: ${{ github.workspace }}/ambit-proven
+          retention-days: 7
+          if-no-files-found: error
+      # A step with continue-on-error shows its failure as a red mark but not as a failed job: the collect job fails the run.
+      - name: A setup step failed
+        if: ${{ steps.cluster1.outcome == 'failure' || steps.cluster2.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' }}
+        run: |
+          echo "::error::a setup step failed (cluster, previous release or ambit upgrade); the collect job reports every suite"
+          exit 1
+
+  # ci.yml on the release candidate through workflow_call (design/ap5.md section 4.4, decided A): every e2e part, cli-install and
+  # cli-partial in parallel, each writing its attack-*.jsonl records to AMBIT_ATTACK_DIR (the upload of the records is in ci.yml).
+  # The permissions are the most that any job of ci.yml asks for.
+  attack-tests:
+    needs: plan
+    # not in a measure-only run, whatever the plan of the candidate commit says (an older commit has no MEASURE_ONLY in its plan script)
+    if: ${{ needs.plan.outputs.attack == 'true' && !inputs.measure_only }}
+    permissions: { contents: read, actions: read }
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      attack_dir: /tmp/ambit-attack
+
+  attack-join:
+    needs: [plan, measure, attack-tests]
+    # Run after failed or incomplete attack jobs too: the report must explain the run, and the gate in the join
+    # distinguishes failed checks from missing checks without an owner-approved not_run reason.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.attack == 'true' && !inputs.measure_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: go.mod }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      # The Go attack test TestAdmissionFencesAccessLogBase renders the chart, so it needs the same third-party chart
+      # dependencies that ci.yml's build and this workflow's measure job fetch.
+      - name: Third-party chart dependencies and agentgateway images (cache)
+        id: thirdparty
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            charts/ambit/charts
+            ${{ runner.temp }}/thirdparty
+          key: thirdparty-${{ hashFiles('charts/ambit/Chart.lock', 'hack/thirdparty-cache.sh') }}
+      - name: Fetch them (cache miss)
+        if: steps.thirdparty.outputs.cache-hit != 'true'
+        run: hack/thirdparty-cache.sh "$RUNNER_TEMP/thirdparty/agentgateway.tar"
+      # Missing artifacts are possible after a failed/incomplete run; the join writes the report from what exists.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with: { pattern: "attack-*", path: records }
+      - name: The records that exist, the Go attack tests, the report, and the separate failure/missing gate
+        env:
+          CANDIDATE_SHA: "${{ needs.plan.outputs.sha }}"
+          CANDIDATE_VERSION: "${{ inputs.version }}"
+          ATTACK_NOT_RUN_APPROVED: "${{ inputs.attack_not_run_approved }}"
+        run: |
+          KUBEBUILDER_ASSETS=$(make -s envtest-assets)
+          export KUBEBUILDER_ASSETS
+          version="${CANDIDATE_VERSION:-${CANDIDATE_SHA:0:12}}"
+          .github/scripts/proof-attack-join.sh records out "$CANDIDATE_SHA" "$version" "$ATTACK_NOT_RUN_APPROVED"
+      # Publish the report even when the gate below failed: that is the run the report is meant to explain.
+      - if: ${{ always() && needs.plan.outputs.attack == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: proof-attack, path: out, retention-days: 7, if-no-files-found: warn }
+
+  collect:
+    needs: [plan, measure, attack-tests, attack-join]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.measure.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: read }
+    env:
+      SHA: ${{ needs.plan.outputs.sha }}
+      PREVIOUS_TAG: ${{ needs.plan.outputs.previous }}
+      MEASURE_ONLY: ${{ inputs.measure_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ needs.plan.outputs.sha }}", sparse-checkout: .github/scripts, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: proof-measure, path: ambit-proven }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' }}
+        continue-on-error: true
+        with: { name: proof-attack, path: ambit-proven }
+      - name: summary.json
+        id: summary
+        continue-on-error: true
+        env:
+          M_SETUP: ${{ needs.measure.outputs.setup }}
+          M_CONTRACTS: ${{ needs.measure.outputs.contracts }}
+          M_PODSEC: ${{ needs.measure.outputs.pod-security }}
+          M_STRESS: ${{ needs.measure.outputs.stress }}
+          M_RESTARTS: ${{ needs.measure.outputs.restarts }}
+          M_ROLLBACK: ${{ needs.measure.outputs.rollback }}
+          M_BENCH_PREVIOUS: ${{ needs.measure.outputs.bench-previous }}
+          M_BENCH_CANDIDATE: ${{ needs.measure.outputs.bench-candidate }}
+          ATTACK_PLAN: ${{ needs.plan.outputs.attack }}
+          ATTACK_CALL: ${{ needs.attack-tests.result }}
+        run: |
+          # The report is the attack gate: proof-summary reads attack-results.json and fails on any failed case or item,
+          # or on not_run cases/items without an owner-approved not_run reason. A missing report fails the same way.
+          # The job result of the call of ci.yml also counts: summary.json cannot say attack passed when attack-tests
+          # failed (for example a step after the last recorded case), so its real result is passed, not success.
+          attack=(--skipped "attack=packages AP6 and AP7 are not in this commit")
+          if [ "$ATTACK_PLAN" = true ]; then attack=(--outcome "attack=$ATTACK_CALL"); fi
+          # last: an older candidate's plan script does not know measure_only and may say attack=true, but the attack jobs did not run
+          if [ "$MEASURE_ONLY" = true ]; then attack=(--skipped "attack=a measure-only run: the attack tests were not started"); fi
+          rc=0
+          python3 -I .github/scripts/proof-summary.py --dir ambit-proven --commit "$SHA" --previous "${PREVIOUS_TAG#v}" --candidate "${SHA:0:12}" \
+            --bench-settings "RATES=$BENCH_RATES RUNS=$BENCH_RUNS DURATION=$BENCH_DURATION WARMUP=$BENCH_WARMUP SETTLE=$BENCH_SETTLE" --rates "$BENCH_RATES" --runs "$BENCH_RUNS" \
+            --outcome contracts="$M_CONTRACTS" --outcome pod-security="$M_PODSEC" --outcome stress="$M_STRESS" --outcome restarts="$M_RESTARTS" \
+            --outcome rollback="$M_ROLLBACK" --outcome bench-previous="$M_BENCH_PREVIOUS" --outcome bench-candidate="$M_BENCH_CANDIDATE" "${attack[@]}" || rc=$?
+          # Also when a suite failed (summary.py exits 1): the job summary lists every suite and its reason.
+          if [ -f ambit-proven/summary.json ]; then
+            jq -r '"Measured on a GitHub-hosted runner (" + .label + ")\n" + (.suites | to_entries | map("- " + .key + ": " + .value.status + (if .value.reason != "" then " (" + .value.reason + ")" else "" end)) | join("\n"))' ambit-proven/summary.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+      - name: ambit-proven-${{ needs.plan.outputs.sha }}
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ambit-proven-${{ needs.plan.outputs.sha }}
+          path: ambit-proven
+          # release.yml reads this artifact at the tag, which can come days after this run.
+          retention-days: 90
+          if-no-files-found: error
+      - name: The run fails when a suite failed or the runner could not be set up
+        if: ${{ !cancelled() }}
+        env:
+          SUMMARY: ${{ steps.summary.outcome }}
+          SETUP: ${{ needs.measure.outputs.setup }}
+          MEASURE: ${{ needs.measure.result }}
+        run: |
+          [ "$SUMMARY" = success ] || { echo "::error::summary.json: at least one suite failed (see the step above and the job summary)"; exit 1; }
+          [ "$MEASURE" = success ] || { echo "::error::the measure job ended with $MEASURE"; exit 1; }

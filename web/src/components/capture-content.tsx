@@ -26,7 +26,7 @@ export function PasswordStep({ onDone, onCancel }: { onDone: () => void; onCance
     <div role="group" aria-label="Type your password again" className="grid gap-2 rounded-md border border-line p-3" data-testid="password-step"
       onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onCancel(); } if (e.key === "Enter") { e.preventDefault(); if (pw && !send.isPending) send.mutate(); } }}>
       <label htmlFor={id} className="font-semibold">Type the password of this account again</label>
-      <p className="text-small text-muted">This account signs in with a local password. Capture asks for it again when you start a window or read content. It is checked once and not kept.</p>
+      <p className="text-small text-muted">This account signs in with a local password. Capture asks for it again when you start a window, read content or erase a person. It is checked once and not kept.</p>
       <input id={id} autoFocus type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} className={inputClass} aria-describedby={send.isError ? `${id}-err` : undefined} aria-invalid={send.isError || undefined} />
       {send.isError && <p id={`${id}-err`} role="alert" className="text-bad">{send.error.message}</p>}
       <div className="flex flex-wrap gap-2">

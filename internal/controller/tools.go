@@ -497,6 +497,22 @@ func dropDuplicateTools(tools []v1.Tool) (kept []v1.Tool, clashing []string) {
 	return kept, slices.Sorted(maps.Keys(clash))
 }
 
+// mergeClashing returns the sorted union of names whose definitions clashed in earlier and current reads, so a
+// status written before ClashingTools existed keeps them known to the guard until a read lists them cleanly.
+func mergeClashing(old, current []string) []string {
+	if len(current) == 0 {
+		return old
+	}
+	all := map[string]bool{}
+	for _, n := range old {
+		all[n] = true
+	}
+	for _, n := range current {
+		all[n] = true
+	}
+	return slices.Sorted(maps.Keys(all))
+}
+
 // ClashingNames are the names that a list has more than once with different fingerprints.
 func ClashingNames(tools []v1.Tool) map[string]bool {
 	first := map[string]string{}

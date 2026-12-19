@@ -1,6 +1,6 @@
 ---
-title: "A part or a stack: LiteLLM, agentgateway, ToolHive, Obot and Ambit"
-description: "LiteLLM, agentgateway and ToolHive each do one job of an AI gateway, while Obot and Ambit install a stack. Which to choose, and where each is stronger, with dated sources."
+title: "A part or a stack: LiteLLM, agentgateway, ToolHive and Ambit"
+description: "LiteLLM, agentgateway and ToolHive each do one job; Obot and Ambit are stacks. Which to choose and where each is stronger, with dated sources."
 date: 2026-12-14
 authors: [ambit]
 tags: [comparison]

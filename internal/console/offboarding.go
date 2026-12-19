@@ -39,11 +39,14 @@ const (
 
 type offboardingList struct {
 	emails map[string]bool
+	// held are the addresses that wait for an admin's decision (key held, written by BindPerson): their open console sessions end,
+	// as an offboarded person's do. A sign-in is told apart from an offboarded one (BindPerson refuses it with its own sentence).
+	held   map[string]bool
 	before map[string]int64
 }
 
 func emptyOffboardingList() offboardingList {
-	return offboardingList{emails: map[string]bool{}, before: map[string]int64{}}
+	return offboardingList{emails: map[string]bool{}, held: map[string]bool{}, before: map[string]int64{}}
 }
 
 // decodeSessionsBefore parses data.sessionsBefore (a JSON map of email to unix seconds). A null entry, a null map
@@ -90,6 +93,13 @@ func parseOffboardingList(cm *corev1.ConfigMap) (offboardingList, error) {
 			}
 		}
 	}
+	held, err := readHeldList(cm)
+	if err != nil {
+		return out, err
+	}
+	for _, e := range held {
+		out.held[e] = true
+	}
 	if raw := cm.Data[offboardedSessionsBeforeKey]; raw != "" {
 		before, err := decodeSessionsBefore(raw)
 		if err != nil {
@@ -121,7 +131,7 @@ func (l offboardingList) blocks(email string, signedIn int64) bool {
 	if !ok {
 		return false
 	}
-	if l.emails[canonical] {
+	if l.emails[canonical] || l.held[canonical] {
 		return true
 	}
 	at, ok := l.before[canonical]

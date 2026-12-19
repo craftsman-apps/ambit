@@ -27,7 +27,9 @@ while IFS= read -r f; do
     docs/presets.md) add build ;;                                            # internal/presets test
     # Unrelated to every job here.
     docs/* | site/* | *.md | .gitignore | .github/dependabot.yml) ;;
-    .github/workflows/site.yml | .github/workflows/release.yml | .github/workflows/codeql.yml) ;;
+    .github/workflows/site.yml | .github/workflows/release.yml | .github/workflows/release-build.yml | .github/workflows/codeql.yml) ;;
+    .github/workflows/release-proof.yml) ;;  # the release run (AP8): it runs only by hand and before a release tag
+    .github/scripts/proof-*) ;;  # release-proof.yml and release.yml use them; their tests run in changes-test
     .github/workflows/presets-contract.yml | .github/workflows/ci-cache.yml | .github/workflows/winget-first.yml) ;;
     .github/workflows/versions.yml | .github/workflows/scorecard.yml) ;;
     .github/scripts/highest-tag.sh | .github/scripts/highest-tag_test.sh) ;;  # release.yml; tested in changes-test
@@ -35,6 +37,8 @@ while IFS= read -r f; do
     .github/scripts/crd-versions_test.sh) ;;  # tested in changes-test
     .github/scripts/e2e-failures.sh | .github/scripts/e2e-failures_test.sh) ;;  # a report for maintainers; tested in changes-test
     .github/scripts/release-workflow_test.py | .github/scripts/release-workflow_test.sh) ;;  # tested in changes-test
+    # The release checks of release.yml and their tests (the tests run in build).
+    .github/scripts/check-image.sh | .github/scripts/check-image_test.sh | .github/scripts/check-chart.sh | .github/scripts/check-chart_test.sh | .github/scripts/check-release-files.sh | .github/scripts/check-release-files_test.sh | .github/scripts/draft-release.sh | .github/scripts/draft-release_test.sh | .github/scripts/oci-digest.sh) add build ;;
     .github/scripts/chart-images.sh | .github/scripts/chart-images_test.sh | .github/scripts/chart-images-parse.py | .github/scripts/image-digest.py) add build scan ;;  # tested in build; scan uses them
     .github/scripts/scanlib.py | .github/scripts/vex-gate.py | .github/scripts/vex-gate_test.sh | .github/scripts/kubescape-gate.py | .github/scripts/kubescape-gate_test.sh | .github/scripts/govulncheck-gate.py | .github/scripts/govulncheck-gate_test.sh | .github/scripts/scan-summary.py | .github/scripts/scan-summary_test.sh | .github/scripts/scan-results-check.py | .github/scripts/scan-result.py | .github/scripts/scan-results_test.sh | .github/scripts/scan-targets.sh | .github/scripts/kubescape-scan.sh | .github/scripts/scan-targets_test.sh) add scan ;;  # gate tests in changes-test; scan workflow uses them
     .github/scripts/image-digest_test.py | .github/scripts/image-digest_test.sh) ;;  # tested in changes-test
@@ -51,7 +55,10 @@ while IFS= read -r f; do
     web/*) add $IMAGE scan ;;
     # internal/cli/checks tests read the charts; the scan renders the chart and lists its images.
     charts/*) add $IMAGE cli_unit scan ;;
+    # The release report generator (AP10) and its recorded inputs are tested in build.
+    hack/proven-report.py | hack/proven-report_test.py | hack/proven-allowed-not-run.json | hack/testdata/proven/*) add build ;;
     # The versions script and its recorded answers are tested in build.
+    hack/queue-pr.sh | hack/queue-pr_test.sh | hack/wait-pr.sh | hack/wait-pr_test.sh) ;;  # the merge helpers of the maintainers; tested in changes-test
     hack/versions.py | hack/versions_test.py | hack/testdata/versions/*) add build ;;
     # The Dockerfile builds the console image the scan scans.
     Dockerfile | .dockerignore) add $IMAGE scan ;;

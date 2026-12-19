@@ -40,11 +40,14 @@ check "Pod Security script" "build scan e2e" .github/scripts/pod-security.sh
 check "release workflow test" "" .github/scripts/release-workflow_test.py
 check "e2e step script" "build e2e" test/step5.sh test/keycloak/values-sso.yaml
 check "the agent guard hook, its settings and its test" "" .claude/settings.json hack/agent-guard.sh hack/agent-guard.py test/agent-guard_test.sh
+check "the queue and wait helpers and their tests" "" hack/queue-pr.sh hack/queue-pr_test.sh hack/wait-pr.sh hack/wait-pr_test.sh
+check "another hack script still runs the image jobs" "build cli_kind quickstart e2e" hack/ci-kind-mirror.sh
 check "the failure report script and its test" "" .github/scripts/e2e-failures.sh .github/scripts/e2e-failures_test.sh
 check "the CRD version check" "build" .github/scripts/crd-versions.sh
 check "the CRD version check test" "" .github/scripts/crd-versions_test.sh
 check "the versions workflow" "" .github/workflows/versions.yml
 check "the versions script and its recorded answers" "build" hack/versions.py hack/versions_test.py hack/testdata/versions/toolhive_advisories.json
+check "the release report generator, its test and recorded inputs" "build" hack/proven-report.py hack/proven-report_test.py hack/proven-allowed-not-run.json hack/testdata/proven/scorecard.json
 check "quickstart script" "build quickstart" test/quickstart.sh
 check "cli-local script" "build cli_kind" test/cli-local.sh
 check "workload-accounts script" "build cli_kind" test/workload-accounts.sh
@@ -53,6 +56,9 @@ check "alert rules" "build" test/alerts/tests.yaml
 check "ci.yml" "$ALL" .github/workflows/ci.yml
 check "this script" "$ALL" .github/scripts/changes.sh
 check "release.yml" "" .github/workflows/release.yml
+check "release-build.yml" "" .github/workflows/release-build.yml
+check "release-proof.yml and its scripts and tests" "" .github/workflows/release-proof.yml .github/scripts/proof-plan.sh .github/scripts/proof-plan_test.sh .github/scripts/proof-find.sh .github/scripts/proof-find_test.sh .github/scripts/proof-artifact.sh .github/scripts/proof-artifact_test.sh .github/scripts/proof-runner.py .github/scripts/proof-runner_test.sh .github/scripts/proof-summary.py .github/scripts/proof-cluster.sh .github/scripts/proof-previous.sh .github/scripts/proof-attack-join.sh .github/scripts/proof-attack-join_test.sh .github/scripts/proof-release-gate.py .github/scripts/proof-release-gate_test.sh .github/scripts/proof-wait-terminating.sh .github/scripts/proof-wait-terminating_test.sh
+check "release check scripts and their tests" "build" .github/scripts/check-image.sh .github/scripts/check-chart_test.sh .github/scripts/check-release-files.sh .github/scripts/draft-release.sh .github/scripts/oci-digest.sh
 check "scorecard.yml" "" .github/workflows/scorecard.yml
 check "unknown top-level file" "$ALL" README.md newtool.toml
 check "new top-level directory" "$ALL" tools/gen/main.go

@@ -25,7 +25,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw "not a stable release version: $env:VERSION" }
           gh release download "v$env:VERSION" -p checksums.txt -D rel
-          gh attestation verify rel/checksums.txt --repo craftsman-apps/ambit --signer-workflow craftsman-apps/ambit/.github/workflows/release.yml
+          # From 0.9.0 the build workflow is release-build.yml; earlier releases were attested by release.yml.
+          gh attestation verify rel/checksums.txt --repo craftsman-apps/ambit --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml --source-ref "refs/tags/v$env:VERSION"
+          if ($LASTEXITCODE -ne 0) { gh attestation verify rel/checksums.txt --repo craftsman-apps/ambit --signer-workflow craftsman-apps/ambit/.github/workflows/release.yml --source-ref "refs/tags/v$env:VERSION" }
+          if ($LASTEXITCODE -ne 0) { throw "checksums.txt has no build provenance from the release workflows" }
           node scripts/winget/manifest.mjs --checksums rel/checksums.txt --version $env:VERSION --out winget
       - name: wingetcreate (pinned by version and SHA-256), validate, submit
         env: { WINGET_TOKEN: "${{ secrets.WINGET_TOKEN }}", VERSION: "${{ inputs.version }}" }

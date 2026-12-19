@@ -21,7 +21,7 @@ The top of the page lists what needs you. One line is one kind of problem, with 
 | Severity | Meaning | Examples |
 |---|---|---|
 | **Fails now** | Something is not working. | A part of Ambit does not answer; a model or an MCP server is not ready; an access rule is not applied; an agent's stop is not confirmed by every gateway; one of your connections is broken |
-| **Waits for you** | Something waits for a decision. | MCP server requests (for admins and approvers); an MCP server whose tools changed; a model or app that was not added completely; an agent that lost its owner; an access change that is not active yet |
+| **Waits for you** | Something waits for a decision. | MCP server requests (for admins and approvers); an MCP server whose tools changed; held email addresses; a model or app that was not added completely; an agent that lost its owner; an access change that is not active yet |
 | **Stops soon** | A key stops within 7 days. | An agent key; a service account key; one of your own keys |
 | **Near limit** | A limit is almost reached. | A budget at 80% or more of today's limit |
 
@@ -29,7 +29,7 @@ Lines are in this order: Fails now, Waits for you, Stops soon, Near limit. Sever
 
 The list shows at most 5 lines (3 on a phone). If more lines exist, **Show all 12 · 2 more lines: 1 Stops soon, 2 Near limit** opens them in place, and **Show fewer** closes them. If only one line would be hidden, it is shown. The number next to the title (`Needs you 12`) counts problems, not lines, and the dots and badges in the menu count the same problems. When nothing needs you, the list is one line: **Nothing needs you.** If a list could not be read, the strip does not say that: it says **Some checks could not be read: …** with the names, and **Retry** reads them again.
 
-The two kinds that wait for an admin (MCP server requests and MCP servers whose tools changed) can also be sent to a team channel: see [Notifications](notifications.md).
+The three kinds that wait for an admin (MCP server requests, MCP servers whose tools changed and held addresses) can also be sent to a team channel: see [Notifications](notifications.md). A held address line names the address (for admins) and its button opens **Settings → Offboarding**.
 
 Admins also see a note at the bottom when personal keys of other people stop within 7 days. It is a count only. It is not an action for you: each owner sees a notice on every page.
 
@@ -63,6 +63,50 @@ You see your own areas: the models and MCP servers your access rules give you, y
 ![The Overview at 390 pixels wide: one column, with the chart before the cards.](assets/console/overview-phone.png)
 
 On a phone the cards are one column and show the title, the status word, the number and the link; the problems are in **Needs you**. The chart is shown with rounded totals. In the strip, in the cards and in the chart link, every button and link can be reached with the Tab key.
+
+### Held addresses
+
+![The Overview at 1280 pixels wide with a held address in the Needs you list: Waits for you, one email address is on hold for an admin's decision: alice@example.com, and the Review button.](assets/console/overview-held-light.png)
+
+![The same Overview in the dark color mode.](assets/console/overview-held-dark.png)
+
+When a sign-in arrives with an email address that already belonged to another account of the same identity provider, the address is **held** until an admin decides. On the Overview it is a **Waits for you** line (**An email address is on hold for an admin's decision**, with the addresses and a **Review** button). The line links to **Settings → Offboarding**, where the **Held addresses** section lists each held address with the identity provider, the time of the refused sign-in and a **Review** button. A notification with the text "An email address is on hold because it arrived with another account. An admin must decide in Ambit." goes to the channel set in [Notifications](notifications.md) once for each newly held address; it does not name the address.
+
+![Settings, Offboarding: the Held addresses section with two addresses and their Review buttons, above the SCIM connection and the records.](assets/console/offboarding-held-light.png)
+
+![Settings, Offboarding: one held address in the decision dialog at 1280 pixels wide: the known and refused account IDs, the known first and last sign-in, the time and way of the refused sign-in, the counts of keys, agents and app connections, links to the access rules and capture windows that name the address, and the actions "The same person", "A new person" (with the access-rules tick), "Not this account", and the bulk action for every held address of the identity provider.](assets/console/held-dialog-light.png)
+
+![The decision dialog in the dark color mode.](assets/console/held-dialog-dark.png)
+
+The dialog (a panel that opens from **Review**; Esc or **Close** closes it and returns focus to the button) shows:
+
+- the **address**, the **identity provider** (source), the **known account ID** (or **an earlier account** when only its hash is kept), the **refused account ID**, the first and last sign-in of the known account, and the time and way of the refused sign-in (console sign-in or OAuth sign-in);
+- what the address owns: **keys**, **agents** and **app connections** as counts, the **AccessRules** that name it in `users` as links, and the **capture windows** that name it as links;
+- the actions:
+  - **The same person**: the identity provider changed the account ID of the same person; the person ID, keys, agents and app connections stay.
+  - **A new person**: offboards the former person first (keys deleted, agents stopped or put on the orphan clock, app connections revoked, sessions ended, the access rules it names checked). **A new person** stays disabled until the box **I checked the access rules that name this address** is ticked.
+  - **Not this account**: refuses the refused account and keeps the current person; its later sign-ins are refused without holding the address again or ending the person's sessions again. A hold whose refused account is one of the address's earlier accounts shows a warning; "The same person" is not offered for it.
+  - **Every held address of this identity provider**: the same-person decision for every held address of the source, enabled only after the source is typed into the field to confirm. Holds whose refused account is an earlier account are skipped and the answer says so.
+
+Every action needs a sign-in of the last 5 minutes. When the console answers that the sign-in is too old, the dialog shows the reason and **Sign in again**, which goes through the sign-in and returns to the same open dialog. The bootstrap admin types its password again in the dialog (a wrong password shows its reason). Every other error is shown with its reason too. On a phone the dialog is 390 pixels wide with no sideways scroll; it works with the keyboard alone and passes WCAG AA in light and dark.
+
+![The held-address dialog on a phone (390 pixels wide).](assets/console/held-dialog-phone-light.png)
+
+![The held-address dialog on a phone in the dark color mode.](assets/console/held-dialog-phone-dark.png)
+
+![The Held addresses section on a phone (390 pixels wide).](assets/console/offboarding-held-phone-light.png)
+
+![The Held addresses section on a phone in the dark color mode.](assets/console/offboarding-held-phone-dark.png)
+
+**The sign-in refusal page.** A sign-in that is refused because the address belonged to another account lands on the login page with the sentence "Sign-in refused: this email address belonged to another account before. An admin of Ambit must confirm that it now belongs to you." in the same plain layout as the login page (light and dark, 390 pixels wide, keyboard). It names no account ID and offers **Back to sign in**.
+
+![The login page with the sign-in refusal sentence at 1280 pixels wide.](assets/console/sign-in-refused-light.png)
+
+![The sign-in refusal page in the dark color mode.](assets/console/sign-in-refused-dark.png)
+
+![The sign-in refusal page on a phone (390 pixels wide).](assets/console/sign-in-refused-phone-light.png)
+
+![The sign-in refusal page on a phone in the dark color mode.](assets/console/sign-in-refused-phone-dark.png)
 
 ## The Usage page
 
@@ -126,8 +170,8 @@ If the sessions table is still being filled with older calls, the page says so. 
 
 Two cards sit above the list. Both are for admins and show **metadata only**. They count **whole UTC days**, like [Usage](usage.md#tool-health-and-most-refused-sessions-page-cards): "7 days" is the last seven days up to today, so the numbers can differ a little from a rolling "last 7 days" in the list. How each number is made, and the API, are in [Usage](usage.md#tool-health-and-most-refused-sessions-page-cards).
 
-- **Tool health** lists the tools with at least one failed call, or at least one call that took more than 2 seconds. Each row has the tool and its server, the **failed** calls and their share of all calls of the tool, the calls over 2 s and over 10 s, and the **people affected** (people with at least one failed call, counted by the same rule as the **People** of Most refused; hover the number for the definition). Every bar has its exact number written beside it. A tool with fewer than 20 calls shows "2 of 7", not a percentage. Failed is amber, refused is red; the words are always there, so colour is never the only sign. **A row opens the Sessions list** with the sessions that have a failed call of that tool in the same days. If the tool has no failed call, the row opens the sessions with any call of it. A server or tool name that looks like a key is shown as a placeholder and is not linked.
-- **Most refused** lists the tools and models that were refused most, one row for each reason: "No access rule lets this person use the model, server or tool", "A Budget limit was reached", "The prompt guard refused the request", "No reason was recorded" and so on (the same words as in [Audit](audit.md)). Each row has the number of refused calls, the people and the sessions. A row opens the Sessions list with the sessions that have such a refused call. The number of sessions in the list is the number on the row. A server, tool or model name that looks like a key is shown as a placeholder and is not linked.
+- **Tool health** lists the tools with at least one failed call, or at least one call that took more than 2 seconds. Each row has the tool and its server, the **failed** calls and their share of all calls of the tool, the calls over 2 s and over 10 s, and the **people affected** (people with at least one failed call, counted by the same rule as the **People** of Most refused: the email, else the token subject, whatever agent made the call; hover the number for the definition). Every bar has its exact number written beside it. A tool with fewer than 20 calls shows "2 of 7", not a percentage. Failed is amber, refused is red; the words are always there, so colour is never the only sign. **A row opens the Sessions list** with the sessions that have a failed call of that tool in the same days. If the tool has no failed call, the row opens the sessions with any call of it. A server or tool name that looks like a key is shown as a placeholder and is not linked.
+- **Most refused** lists the tools and models that were refused most, one row for each reason: "No access rule lets this person use the model, server or tool", "A Budget limit was reached", "The prompt guard refused the request", "No reason was recorded" and so on (the same words as in [Audit](audit.md)). Each row has the number of refused calls, the people (counted by the email of the call, else its token subject, whatever agent made the call) and the sessions. A row opens the Sessions list with the sessions that have such a refused call. The number of sessions in the list is the number on the row. A server, tool or model name that looks like a key is shown as a placeholder and is not linked.
 
   Two buttons can be on a row, for admins only, and only when they fit:
   - **Add a rule** opens the new access rule form with the server and **exactly that one tool** chosen (or the model) A model row is matched to a Model by the Model's own name first, then by the provider model ID. When two or more Models have that provider model ID and the row names none of them, the form opens with no Model chosen: choose the Model in the form. It is not shown for a Budget limit or a prompt-guard refusal, because an access rule does not change those. If the server does not list the tool, the form opens with nothing chosen, never with all tools. A row whose server, tool or model name looks like a key gets no **Add a rule** link and shows a placeholder instead of the name: a key value is never put in an address or shown in the console.
@@ -172,6 +216,15 @@ Names that come from the gateway (an agent, a server, a tool) are always shown a
 - **The status line** says how many windows are on and that outside a window no content is stored. With capture off it says how to turn it on (`capture.enabled`).
 - **Windows.** One block for each window, newest first: the name (`cw-` and random letters and digits; it opens the page of the window at `/settings/capture/<name>`), the state (**Active**, **Ended**, **Stopped** or **Deleted**) with the reason in words, the scope, the time in UTC, how long the content is kept, who started it and the reason, a bar for the time used and one for the retention that is left, the calls, size, people, **views and downloads**, and **Stop now** while the window is Active. An Active window that the controller has not put into the gateway's filter shows the badge **Active · not capturing** and a warning block with the reason (this window stores no content meanwhile: `ambit-capture` stores a call in a window only while the controller lists the window as capturing, also when the call fits the scope of the window and another window exports it); the status line at the top counts such windows, and the line "N on, M not on" does not count them as on. **Stop now** asks "Stop window cw-… now?" first, and Escape or **Keep it running** leaves it on. A **Deleted** window shows when its key was destroyed, **rows after deletion: 0** and how many downloaded copies exist (the deletion does not cover them). A person of the window's scope who was erased is named with the date and the admin.
 - **Start a capture window.** The scope kind (Person, Group, Agent, Server, Model), 1 to 20 values, the end (UTC), the hours to keep the content and the reason or case number (at most 200 characters). The **expected reach** (last 7 days: "1 person · 412 calls") follows the scope. The form shows the five sentences about what a window does (agents of a person or group, the model that served a call, `[start, end)` on the call's start time, cut at `capture.maxItemBytes` (256 KB by default), 2 MiB never captured) and the sentence that masking is pattern-based. Right after capture is first turned on, the console needs a few seconds to make the audit table. A start in that time is not written and the form shows **Capture is starting. Try again in a few seconds.** (HTTP 503, `Retry-After: 5`, code `capture-starting`); press the button again. A start needs a sign-in of the last 5 minutes: if yours is older, the button says **Sign in again and start**, the page sends you through the sign-in, and brings you back with the form as it was. The bootstrap admin types its password in a box instead. A person who was erased from capture is named before you press the button, and the button stays "still to do".
+- **Erase a person.** **Erase a person** opens the erasure dialog (a right-hand panel; Esc or **Close** closes it and returns focus to the button). It asks for the email address and the reason or case number and shows the one-way hash sentence: "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash." If the address belonged to more than one person, it asks "Which person of this address?" with "the current person (since <date>)" and "the former person (until <date>)"; otherwise there is no choice. Every error shows its reason (missing fields, the person choice, a server error, and a sign-in older than 5 minutes with **Sign in again**; the bootstrap admin types the password again). The result shows the captured rows and Sessions rows deleted and the statements for an admin of ClickHouse to run. The captured content is erased for the whole email address (both persons), as the dialog and the guide say.
+
+![Settings, Content capture: the Erase a person dialog for an address that belonged to two persons, with the current/former choice and the one-way hash sentence.](assets/console/erase-dialog-light.png)
+
+![The erasure dialog in the dark color mode.](assets/console/erase-dialog-dark.png)
+
+![The erasure dialog on a phone (390 pixels wide).](assets/console/erase-dialog-phone-light.png)
+
+![The erasure dialog on a phone in the dark color mode.](assets/console/erase-dialog-phone-dark.png)
 
 ![The same page in the dark color mode.](assets/console/capture-dark.png)
 

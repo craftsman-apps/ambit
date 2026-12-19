@@ -92,6 +92,9 @@ spec:
             {{- if .Values.evidence.enabled }}
             # Refused sign-ins, consents, token requests and limited requests go to otel_logs through the collector (kind refusal).
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
+            # The collector accepts only a call with its bearer token. The volume is optional: a pod never waits for the console to start
+            # (the guard is in the request path); the exporter holds records until the file has a token (docs/audit.md).
+            - { name: AMBIT_OTEL_TOKEN_FILE, value: /var/run/ambit/collector-token/token }
             {{- end }}
             - { name: AMBIT_AUTH_HYDRA_ADMIN, value: "http://ambit-hydra-admin:4445" }
             - { name: AMBIT_AUTH_HYDRA_ADMIN_TOKEN_FILE, value: /var/run/ambit/hydra-admin/token }
@@ -105,7 +108,11 @@ spec:
             - { name: AMBIT_AUTH_VALKEY_CA, value: /etc/ambit/valkey-ca/ca.crt }
             {{- end }}
             {{- end }}
-            {{- if and $valkey.address $valkey.passwordSecret }}
+            {{- if not $valkey.address }}
+            # The console makes Secret ambit-valkey at its first start; go-redis sends AUTH default <password>.
+            - name: AMBIT_AUTH_VALKEY_PASSWORD
+              valueFrom: { secretKeyRef: { name: ambit-valkey, key: password } }
+            {{- else if $valkey.passwordSecret }}
             - name: AMBIT_AUTH_VALKEY_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ $valkey.passwordSecret | quote }}, key: password } }
             {{- end }}
@@ -150,6 +157,9 @@ spec:
             {{- if $si.caSecret }}
             - { name: idp-ca, mountPath: /etc/ambit/idp-ca, readOnly: true }
             {{- end }}
+            {{- if .Values.evidence.enabled }}
+            - { name: collector-token, mountPath: /var/run/ambit/collector-token, readOnly: true }
+            {{- end }}
       volumes:
         - name: console-token
           projected:
@@ -164,6 +174,9 @@ spec:
         {{- end }}
         {{- if $si.caSecret }}
         - { name: idp-ca, secret: { secretName: {{ $si.caSecret | quote }}, items: [{ key: ca.crt, path: ca.crt }] } }
+        {{- end }}
+        {{- if .Values.evidence.enabled }}
+        - { name: collector-token, secret: { secretName: ambit-otel-collector-token, optional: true } }
         {{- end }}
 ---
 # The console may check ambit-auth's token, and the proxy in Hydra's pods the tokens of ambit-auth and the console (TokenReview),

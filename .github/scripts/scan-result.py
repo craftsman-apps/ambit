@@ -4,7 +4,10 @@ skipped, when a required result file is missing, or when scan-summary.json recor
 
 Step outcomes come from SCAN_OUTCOME_* environment variables (success/failure/skipped/...).
 
-Usage: scan-result.py --results-dir scan-results
+Usage: scan-result.py --results-dir scan-results [--image-only]
+
+With --image-only (the daily scheduled image scan) only the image collection, Trivy, the
+VEX gate and the summary are required; the other scanners and the report check are skipped.
 """
 
 from __future__ import annotations
@@ -30,36 +33,49 @@ REQUIRED_OUTCOMES = (
     "reports",
     "summary",
 )
+IMAGE_ONLY_OUTCOMES = (
+    "chart",
+    "console",
+    "images",
+    "targets",
+    "trivy",
+    "vex_gate",
+    "summary",
+)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results-dir", required=True)
+    parser.add_argument("--image-only", action="store_true", help="the daily scheduled image scan")
     args = parser.parse_args(argv)
     results = args.results_dir
     failures = []
 
-    for name in REQUIRED_OUTCOMES:
+    outcomes = IMAGE_ONLY_OUTCOMES if args.image_only else REQUIRED_OUTCOMES
+    for name in outcomes:
         key = "SCAN_OUTCOME_" + name.upper()
         outcome = os.environ.get(key, "").strip().lower()
         if outcome != "success":
             failures.append(f"step {name}: outcome '{outcome or 'missing'}'")
 
-    required_files = [
-        "images.txt",
-        "targets.txt",
-        "govulncheck.json",
-        "kubescape-default.json",
-        "kubescape-all.json",
-        "scan-summary.json",
-    ]
+    required_files = ["images.txt", "targets.txt", "scan-summary.json"]
+    if not args.image_only:
+        required_files = [
+            "images.txt",
+            "targets.txt",
+            "govulncheck.json",
+            "kubescape-default.json",
+            "kubescape-all.json",
+            "scan-summary.json",
+        ]
     for name in required_files:
         path = os.path.join(results, name)
         if not os.path.isfile(path) or os.path.getsize(path) == 0:
             failures.append(f"missing or empty result file: {name}")
     if not glob.glob(os.path.join(results, "trivy", "*.json")):
         failures.append("no Trivy reports")
-    if not glob.glob(os.path.join(results, "grype", "*.json")):
+    if not args.image_only and not glob.glob(os.path.join(results, "grype", "*.json")):
         failures.append("no Grype reports")
 
     summary_path = os.path.join(results, "scan-summary.json")

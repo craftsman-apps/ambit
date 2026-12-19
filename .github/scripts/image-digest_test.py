@@ -9,9 +9,12 @@ import http.server
 import importlib.util
 import json
 import os
+import socket
+import struct
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,6 +54,59 @@ check(not mod.valid_token_realm("http://auth.example.invalid/token", "ghcr.io"),
 check(mod.valid_token_realm("http://127.0.0.1:5000/token", "127.0.0.1:5000"), "plain http token realm is accepted only for a loopback registry")
 check(not mod.valid_token_realm("file:///tmp/token", "127.0.0.1:5000"), "a file: token realm is rejected")
 check(not mod.valid_token_realm("ftp://127.0.0.1/token", "127.0.0.1:5000"), "an ftp: token realm is rejected")
+
+# Network retry: only "connection reset by peer" and "read operation timed out" get one retry.
+check(mod.is_transient_network_error(ConnectionResetError(54, "Connection reset by peer")),
+      "connection reset by peer is a transient network error")
+check(mod.is_transient_network_error(TimeoutError("The read operation timed out")),
+      "read operation timed out is a transient network error")
+check(mod.is_transient_network_error(urllib.error.URLError(ConnectionResetError(54, "Connection reset by peer"))),
+      "a URLError that wraps a connection reset is transient")
+check(not mod.is_transient_network_error(ValueError("GET https://registry.example/v2/x: HTTP 400 Bad Request")),
+      "an HTTP error is not retried")
+check(not mod.is_transient_network_error(TimeoutError("timed out")),
+      "a timeout without the read-operation wording is not retried")
+os.environ["RETRY_PAUSE"] = "0"
+retry_calls = []
+
+
+def flaky_reset():
+    retry_calls.append(1)
+    if len(retry_calls) == 1:
+        raise ConnectionResetError(54, "Connection reset by peer")
+    return "retry result"
+
+
+check(mod.with_network_retry(flaky_reset) == "retry result" and len(retry_calls) == 2,
+      "with_network_retry returns the result of the one retry")
+retry_calls.clear()
+
+
+def http_error():
+    retry_calls.append(1)
+    raise ValueError("GET https://registry.example/v2/x: HTTP 400 Bad Request")
+
+
+try:
+    mod.with_network_retry(http_error)
+    other_failed = False
+except ValueError:
+    other_failed = True
+check(other_failed and len(retry_calls) == 1, "with_network_retry fails at once on any other error")
+retry_calls.clear()
+
+
+def always_timeout():
+    retry_calls.append(1)
+    raise TimeoutError("The read operation timed out")
+
+
+try:
+    mod.with_network_retry(always_timeout)
+    twice_failed = False
+except TimeoutError:
+    twice_failed = True
+check(twice_failed and len(retry_calls) == 2, "with_network_retry never runs a third time")
 
 config_amd = json.dumps({"os": "linux", "architecture": "amd64"}).encode()
 config_arm = json.dumps({"os": "linux", "architecture": "arm64"}).encode()
@@ -136,6 +192,8 @@ wrong_config_body = json.dumps({"os": "linux", "architecture": "ppc64le"}).encod
 ROUTES = {
     "/v2/test/manifests/good": (manifest, GOOD),
     f"/v2/test/manifests/{GOOD}": (manifest, GOOD),
+    "/v2/test/manifests/flaky-reset": (manifest, GOOD),
+    "/v2/test/manifests/flaky-404": (manifest, GOOD),
     "/v2/test/manifests/missing-arm": (missing_arm_index, MISSING),
     f"/v2/test/manifests/{MISSING}": (missing_arm_index, MISSING),
     "/v2/test/manifests/single": (single, SINGLE),
@@ -160,11 +218,22 @@ ROUTES = {
     f"/v2/badchilddigest/manifests/{BADCHILDDIGEST_INDEX}": (badchilddigest_index, BADCHILDDIGEST_INDEX),
 }
 AUTH_BAD = "/v2/anonauth/manifests/ghttp"
+FLAKY_HITS = {}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.unquote(self.path.split("?", 1)[0])
+        FLAKY_HITS[path] = FLAKY_HITS.get(path, 0) + 1
+        if path == "/v2/test/manifests/flaky-reset" and FLAKY_HITS[path] == 1:
+            # Reset the connection (SO_LINGER with a zero timeout) instead of answering.
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            self.connection.close()
+            return
+        if path == "/v2/test/manifests/flaky-404" and FLAKY_HITS[path] == 1:
+            self.send_response(404)
+            self.end_headers()
+            return
         if path == AUTH_BAD:
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Bearer realm="http://auth.example.invalid/realm",service="test",scope="repository:anonauth:pull"')
@@ -194,6 +263,18 @@ base = f"127.0.0.1:{port}/test"
 run = lambda *args: subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True)  # noqa: E731
 out = run(f"{base}:good")
 check(out.returncode == 0 and out.stdout.strip() == GOOD, "a tag resolves to the sha256 of the manifest body")
+retry_env = dict(os.environ, RETRY_PAUSE="0")
+out = subprocess.run([sys.executable, SCRIPT, f"{base}:flaky-reset"], capture_output=True, text=True, env=retry_env)
+check(out.returncode == 0 and out.stdout.strip() == GOOD, "a connection reset is retried once and the digest is returned")
+check(FLAKY_HITS.get("/v2/test/manifests/flaky-reset") == 2 and "transient network error" in out.stderr,
+      "the connection reset took exactly two requests and the retry is named on stderr")
+out = subprocess.run([sys.executable, SCRIPT, f"{base}:flaky-404"], capture_output=True, text=True, env=retry_env)
+check(out.returncode == 1 and "HTTP 404" in out.stderr, "an HTTP 404 fails the command")
+check(FLAKY_HITS.get("/v2/test/manifests/flaky-404") == 1, "an HTTP 404 is not retried")
+FLAKY_HITS.pop("/v2/test/manifests/flaky-reset", None)
+out = subprocess.run([sys.executable, SCRIPT, "--platforms", f"{base}:flaky-reset"], capture_output=True, text=True, env=retry_env)
+check(out.returncode == 0 and out.stdout.splitlines() == [f"linux/amd64\t{CHILD_AMD}", f"linux/arm64\t{CHILD_ARM}"],
+      "--platforms retries a connection reset once too")
 out = run(f"{base}:bad")
 check(out.returncode == 1 and "advertised digest" in out.stderr, "a Docker-Content-Digest that differs from the body hash fails")
 out = run(f"{base}@sha256:{'a' * 64}")
@@ -224,6 +305,61 @@ out = run("--platforms", f"{host}/badchilddigest:index")
 check(out.returncode == 1 and "child manifest digest" in out.stderr, "a child digest that is not a sha256 digest fails")
 out = run(f"{host}/anonauth:ghttp")
 check(out.returncode == 1 and "https URL" in out.stderr, "a non-loopback http token realm is rejected")
+
+# Registry token with a blob redirect: the token goes to the registry only, never to the redirect target.
+BLOB = b"blob-behind-a-redirect"
+storage_seen = []
+registry_seen = []
+
+
+class Storage(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        storage_seen.append(self.headers.get("Authorization"))
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(BLOB)))
+        self.end_headers()
+        self.wfile.write(BLOB)
+
+    def log_message(self, *_args):
+        pass
+
+
+storage = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Storage)
+threading.Thread(target=storage.serve_forever, daemon=True).start()
+
+
+class Registry(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/token"):
+            body = b'{"token": "secret-token"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        auth = self.headers.get("Authorization")
+        registry_seen.append(auth)
+        if auth != "Bearer secret-token":
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", f'Bearer realm="http://127.0.0.1:{registry.server_address[1]}/token",service="test"')
+            self.end_headers()
+            return
+        self.send_response(307)
+        self.send_header("Location", f"http://127.0.0.1:{storage.server_address[1]}/signed-blob")
+        self.end_headers()
+
+    def log_message(self, *_args):
+        pass
+
+
+registry = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
+threading.Thread(target=registry.serve_forever, daemon=True).start()
+body, _headers = mod._fetch(f"127.0.0.1:{registry.server_address[1]}", "redir", "blobs/" + digest(BLOB), accept="*/*")
+check(body == BLOB, "a blob behind a redirect is read")
+check(registry_seen == [None, "Bearer secret-token"], "the registry request carries the token after the 401 challenge")
+check(storage_seen == [None], "the redirect target gets no Authorization header")
+registry.shutdown()
+storage.shutdown()
 
 server.shutdown()
 if fails:

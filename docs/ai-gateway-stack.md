@@ -1,7 +1,7 @@
 ---
 title: "The AI gateway stack on Kubernetes, layer by layer"
 sidebar_label: The AI gateway stack
-description: "How to build an AI gateway on Kubernetes: the seven layers (traffic, MCP servers, sign-in, budgets, audit, guards, cluster policy), the open-source choices for each, and the joins between them that you must build and test."
+description: "How to build an AI gateway on Kubernetes: the seven layers, the open-source choices for each, and the joins between them that you must build and test."
 ---
 
 # The AI gateway stack on Kubernetes, layer by layer

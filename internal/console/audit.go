@@ -43,6 +43,10 @@ type Audit struct {
 	// KeyAgents returns the keys that a stop deleted, by displayed prefix, with the agent and the time of the stop (key history);
 	// nil means none are known. Audit adds the agent to a call made with such a key after the stop (Call.KeyAgent), as a hint.
 	KeyAgents func(ctx context.Context) (map[string][]DeletedKey, error)
+	// CaptureKeys gives the install salt for the salted tombstones of erased subjects and the deleted rows of the copy.
+	CaptureKeys *CaptureKeys
+	// People returns the persons of an address (oldest first), for the current/former choice of the Audit page; nil: none known.
+	People func(ctx context.Context, email string) ([]PersonAt, error)
 
 	sumMu sync.Mutex
 	sum   summaryState
@@ -98,10 +102,12 @@ type Call struct {
 	Label       string `json:"label"`
 	LabelReason string `json:"labelReason"`
 	// KeyID is the personal API key id of a call made with a key; Identity says how the caller was identified
-	// (key or JWT); Subject is the token's jwt.sub (empty for keys).
+	// (key or JWT); Subject is the token's jwt.sub (empty for keys and for every call that carries Person; a call without a
+	// person keeps its subject); Person is the random person ID (ambit.person), empty for calls before 0.9.0 or without a person.
 	KeyID    string `json:"keyId"`
 	Identity string `json:"identity"`
 	Subject  string `json:"subject"`
+	Person   string `json:"person"`
 	// AccessMode is ambit.accessMode, Mark the verdict written when the request was served (empty when absent),
 	// RulesVersion the rules it was judged by, and Outcome the class of auditmode.go: refused, would-refuse,
 	// allow, other-model, mark-missing, no-mark or n/a.
@@ -265,6 +271,7 @@ const callsWhere = `WHERE LogAttributes['ambit.kind'] = '' -- gateway records on
        -- Some refusals (e.g. a model the user may not use) are logged with the token's subject but
        -- without the email attribute; match them through the subjects seen with this email.
        OR (LogAttributes['jwt.email'] = '' AND has({subs:Array(String)}, LogAttributes['jwt.sub'])))
+  AND ({person:String} = '' OR LogAttributes['ambit.person'] = {person:String})
   AND ({agent:String} = '' OR LogAttributes['ambit.agent'] = {agent:String})
   AND ({platform:String} = '' OR LogAttributes['ambit.platform_declared'] = {platform:String})
   AND ({ingress:String} = '' OR LogAttributes['ambit.ingress'] = {ingress:String}
@@ -296,7 +303,7 @@ SELECT Timestamp,
        LogAttributes['ambit.router'], LogAttributes['ambit.route'], LogAttributes['ambit.routeReason'],
        LogAttributes['ambit.key_id'], LogAttributes['ambit.identity'], LogAttributes['jwt.sub'],
        LogAttributes['ambit.accessMode'], c_mark, LogAttributes['ambit.rulesVersion'], c_outcome, LogAttributes['url.path'],
-       ` + promptGuardSQL + `, LogAttributes['ambit.call_id'], ` + agentColumns + `
+       ` + promptGuardSQL + `, LogAttributes['ambit.call_id'], ` + agentColumns + `, LogAttributes['ambit.person']
 FROM otel_logs
 ` + callsWhere + `
 ORDER BY Timestamp DESC, LogAttributes['ambit.call_id'] DESC -- the second key keeps calls of the same instant in one order from page to page
@@ -320,6 +327,35 @@ LIMIT {limit:UInt32}`
 const subsSQL = `SELECT DISTINCT LogAttributes['jwt.sub'] FROM otel_logs
 WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['jwt.email'] = {email:String} AND LogAttributes['jwt.sub'] != '' LIMIT 100`
 
+// AuditPerson is one person of the address in the Audit email filter: the random person ID and the period the person held
+// the address (since the end of the person before it; until the end of a former person's period). It holds no account ID.
+type AuditPerson struct {
+	Person  string `json:"person"`
+	Current bool   `json:"current"`
+	Since   string `json:"since,omitempty"`
+	Until   string `json:"until,omitempty"`
+}
+
+// auditPeopleView is the current/former choice of the Audit page: empty when the address had fewer than two persons (one
+// person needs no choice), and never the raw account IDs (PersonAt.Subjects stays internal).
+func auditPeopleView(ps []PersonAt) []AuditPerson {
+	out := []AuditPerson{}
+	if len(ps) < 2 {
+		return out
+	}
+	for _, p := range ps {
+		v := AuditPerson{Person: p.Person, Current: p.Current}
+		if !p.Since.IsZero() {
+			v.Since = p.Since.UTC().Format(time.RFC3339)
+		}
+		if !p.Current && !p.Until.IsZero() {
+			v.Until = p.Until.UTC().Format(time.RFC3339)
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
 // CallFilter narrows Calls. An empty field does not filter. Agent is an agent's name, Platform a declared platform, Ingress
 // private or public; Model, Server and Tool are names as the rows show them (an unknown name gives no calls); Outcome is
 // allowed, refused, failed or would-refuse; Key is a key ID, never a key; Identity is the recorded kind of the caller
@@ -328,6 +364,7 @@ WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['jwt.email'] = {email:S
 // rejected in audit mode, or masked); it is how the Overview counts guard findings.
 type CallFilter struct {
 	Agent, Platform, Ingress, Model, Server, Tool, Outcome, Key, Identity, Guard, Call, Refusal string
+	Person                                                                                      string
 	CallsOnly                                                                                   bool
 	Offset                                                                                      int
 }
@@ -360,8 +397,16 @@ func (f CallFilter) params(email string, subs []string, from, to time.Time) clic
 		calls = "1"
 	}
 	return clickhouse.Parameters{"email": chString(email), "subs": arrayLiteral(subs), "agent": f.Agent, "platform": f.Platform, "ingress": f.Ingress,
-		"model": chString(f.Model), "server": chString(f.Server), "tool": chString(f.Tool), "outcome": f.Outcome, "key": f.Key, "identity": f.Identity, "guard": f.Guard, "call": chString(f.Call), "refusal": f.Refusal, "calls_only": calls,
+		"model": chString(f.Model), "server": chString(f.Server), "tool": chString(f.Tool), "outcome": f.Outcome, "key": f.Key, "identity": f.Identity, "guard": f.Guard, "call": chString(f.Call), "refusal": f.Refusal, "person": f.Person, "calls_only": calls,
 		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000")}
+}
+
+// maskSubject hides the raw token subject when a call carries a person ID: the API and calls.csv use person for it. A
+// call without a person (a token of another issuer, or a call before 0.9.0) keeps its subject as before.
+func (c *Call) maskSubject() {
+	if c.Person != "" {
+		c.Subject = ""
+	}
 }
 
 // CountCalls counts the calls Calls would list for the same filter, without paging.
@@ -397,10 +442,11 @@ func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, lim
 		if err := rows.Scan(&c.Time, &c.Email, &c.Route, &c.Method, &c.Server, &c.Tool, &c.Model, &c.Status, &c.Error, &c.InputTokens, &c.OutputTokens,
 			&requested, &c.Label, &c.LabelReason, &c.KeyID, &c.Identity, &c.Subject, &c.AccessMode, &c.Mark, &c.RulesVersion, &c.Outcome, &c.Path, &c.PromptGuard, &c.CallID,
 			&c.Agent, &c.AgentMode, &c.AgentOwnerAtIssue, &c.PlatformDeclared, &c.GrantID, &c.TokenIssuer, &c.Ingress, &c.ConsoleTest,
-			&c.Refusal, &c.Limit, &c.LimitGroup, &c.KeyPrefix); err != nil {
+			&c.Refusal, &c.Limit, &c.LimitGroup, &c.KeyPrefix, &c.Person); err != nil {
 			return nil, err
 		}
 		c.Router = routerOf(requested, c.Model)
+		c.maskSubject()
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -914,14 +960,17 @@ var identities = map[string]string{"": "", "key": "key", "service-account": "ser
 // newest calls. A key must be a key ID: a pasted key is refused without being repeated.
 func callFilter(q url.Values) (CallFilter, int, error) {
 	f := CallFilter{Agent: q.Get("agent"), Platform: q.Get("platform_declared"), Ingress: q.Get("ingress"), Model: q.Get("model"),
-		Server: q.Get("server"), Tool: q.Get("tool"), Outcome: q.Get("outcome"), Key: q.Get("key"), Identity: q.Get("identity"), Guard: q.Get("guard"), Call: q.Get("call"), Refusal: q.Get("refusal")}
+		Server: q.Get("server"), Tool: q.Get("tool"), Outcome: q.Get("outcome"), Key: q.Get("key"), Identity: q.Get("identity"), Guard: q.Get("guard"), Call: q.Get("call"), Refusal: q.Get("refusal"), Person: strings.TrimSpace(q.Get("person"))}
 	if f.Guard != "" && f.Guard != "any" {
 		return f, 0, fmt.Errorf("guard is any")
 	}
-	for _, v := range []string{q.Get("email"), f.Agent, f.Platform, f.Model, f.Server, f.Tool, f.Call} {
+	for _, v := range []string{q.Get("email"), f.Person, f.Agent, f.Platform, f.Model, f.Server, f.Tool, f.Call} {
 		if keyShaped.MatchString(v) {
 			return f, 0, errKeyValue
 		}
+	}
+	if f.Person != "" && !personIDPattern.MatchString(f.Person) {
+		return f, 0, fmt.Errorf("person is a person ID (p- and 24 characters)")
 	}
 	if !filterValue.MatchString(f.Agent) || !filterValue.MatchString(f.Platform) {
 		return f, 0, fmt.Errorf("agent and platform_declared are names (letters, digits, . _ -)")
@@ -1082,10 +1131,20 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 			}
 		}
 		a.addKeyAgents(r.Context(), calls)
+		// When the address in the email filter had more than one person, the page offers the current person and the former
+		// person (the random person IDs only; never a provider account ID).
+		people := []AuditPerson{}
+		if email != "" && a.People != nil {
+			if ps, perr := a.People(r.Context(), email); perr != nil {
+				slog.Warn("audit: the persons of the address could not be read", "err", perr)
+			} else {
+				people = auditPeopleView(ps)
+			}
+		}
 		// limited: more calls match than this answer holds (the next page, or a narrower period).
 		writeJSON(w, http.StatusOK, map[string]any{"email": email, "agent": f.Agent, "platform_declared": f.Platform, "ingress": f.Ingress,
 			"model": f.Model, "server": f.Server, "tool": f.Tool, "call": f.Call, "outcome": f.Outcome, "key": f.Key, "identity": q.Get("identity"),
-			"from": from, "to": to, "calls": calls, "total": total, "limit": limit, "offset": f.Offset, "limited": more})
+			"person": f.Person, "people": people, "from": from, "to": to, "calls": calls, "total": total, "limit": limit, "offset": f.Offset, "limited": more})
 	}))
 	// Deprecated since 0.7.0 (docs/usage.md): GET /api/usage/summary answers the same question and more. It stays one release.
 	mux.HandleFunc("GET /api/usage", admin(func(w http.ResponseWriter, r *http.Request, _ Session) {

@@ -217,6 +217,13 @@ spec:
                   - name
                   type: object
                 type: array
+              clashingTools:
+                description: 'ClashingTools are tool names the last read listed more than once with different definitions (#675).
+
+                  They are left out of Tools, are never pinned, and ambit-guard refuses calls to them.'
+                items:
+                  type: string
+                type: array
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current state of this API Resource.

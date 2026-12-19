@@ -77,6 +77,13 @@ whose tokens may carry agent claims ("" in 0.6.0 before OAuth). */}}
 {{- define "ambit.identity.tokenIssuer" -}}
 (({{ include "ambit.identity.presented" . }}) || !has(jwt.iss)) ? "" : jwt.iss
 {{- end -}}
+{{/* identity.AccessLogPersonAttr: the access log's ambit.person: a valid key's person, an Ambit token's ambit_person, "" for any other token (never a JWT value on a key request). */}}
+{{- define "ambit.identity.personAttr" -}}
+{{- $iss := include "ambit.agents.tokenIssuer" . -}}
+{{- $jwt := `""` -}}
+{{- if $iss -}}{{- $jwt = printf `((has(jwt.iss) && jwt.iss == %s) ? ((has(jwt.ambit_person) && type(jwt.ambit_person) == string) ? jwt.ambit_person : "") : "")` ($iss | toJson) -}}{{- end -}}
+(({{ include "ambit.identity.validKey" . }}) ? ((has(apiKey.person) && type(apiKey.person) == string) ? apiKey.person : "") : (({{ include "ambit.identity.presented" . }}) ? "" : {{ $jwt }}))
+{{- end -}}
 {{- define "ambit.identity.sourceRanges" -}}
 !has(apiKey.sourceRanges) || apiKey.sourceRanges.exists(r, cidr(r).containsIP(source.address))
 {{- end -}}

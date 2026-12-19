@@ -3,8 +3,8 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-17T00:00:00Z",
-  "version": 2,
+  "timestamp": "2026-12-19T08:15:59Z",
+  "version": 7,
   "statements": [
     {
       "vulnerability": {
@@ -12,12 +12,12 @@
       },
       "products": [
         {
-          "@id": "pkg:oci/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf?repository_url=index.docker.io/clickhouse/clickhouse-server&arch=amd64"
+          "@id": "pkg:oci/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695?repository_url=cr.agentgateway.dev/agentgateway&arch=amd64"
         }
       ],
       "status": "not_affected",
-      "justification": "inline_mitigations_already_exist",
-      "impact_statement": "The container runs as a non-root user with privilege escalation turned off, so no program in it runs with raised privileges."
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The affected code matters only for programs that gain privileges when they start: this image has no setuid, setgid or file-capability program, and the agentgateway controller starts the proxy as a non-root user with privilege escalation turned off. The proxy never sets a locale, so glibc never translates its messages or reads OUTPUT_CHARSET."
     },
     {
       "vulnerability": {
@@ -25,12 +25,12 @@
       },
       "products": [
         {
-          "@id": "pkg:oci/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf?repository_url=index.docker.io/clickhouse/clickhouse-server&arch=arm64"
+          "@id": "pkg:oci/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695?repository_url=cr.agentgateway.dev/agentgateway&arch=arm64"
         }
       ],
       "status": "not_affected",
-      "justification": "inline_mitigations_already_exist",
-      "impact_statement": "The container runs as a non-root user with privilege escalation turned off, so no program in it runs with raised privileges."
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The affected code matters only for programs that gain privileges when they start: this image has no setuid, setgid or file-capability program, and the agentgateway controller starts the proxy as a non-root user with privilege escalation turned off. The proxy never sets a locale, so glibc never translates its messages or reads OUTPUT_CHARSET."
     },
     {
       "vulnerability": {
@@ -473,6 +473,32 @@
       "status": "not_affected",
       "justification": "vulnerable_code_not_in_execute_path",
       "impact_statement": "No port that this controller opens to other pods parses request forms or multipart bodies, and its debug server listens only inside the pod."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller decodes JSON only from the Kubernetes API, from key sets at addresses that Ambit's settings or the cluster operator set, and from configuration feedback of Ambit's gateways, whose xDS port the network policy ambit-agentgateway-controller opens only to Ambit's gateway, controller and console pods."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller decodes JSON only from the Kubernetes API, from key sets at addresses that Ambit's settings or the cluster operator set, and from configuration feedback of Ambit's gateways, whose xDS port the network policy ambit-agentgateway-controller opens only to Ambit's gateway, controller and console pods."
     },
     {
       "vulnerability": {
@@ -1091,6 +1117,30 @@
       ],
       "status": "affected",
       "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Only Dex's user info and token introspection paths decode JSON from a request; Ambit's Gateway does not route them and the ambit-dex network policy admits only Ambit's own pods. Ambit moves to the first Dex release built with Go 1.27.5 or later (tracked in https://github.com/craftsman-apps/ambit/issues/1085)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Only Dex's user info and token introspection paths decode JSON from a request; Ambit's Gateway does not route them and the ambit-dex network policy admits only Ambit's own pods. Ambit moves to the first Dex release built with Go 1.27.5 or later (tracked in https://github.com/craftsman-apps/ambit/issues/1085)."
     },
     {
       "vulnerability": {
@@ -3200,6 +3250,32 @@
     },
     {
       "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
         "name": "CVE-2026-97053"
       },
       "products": [
@@ -3223,6 +3299,32 @@
       "status": "not_affected",
       "justification": "vulnerable_code_not_in_execute_path",
       "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-124747"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee?repository_url=index.docker.io/valkey/valkey&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit starts this image through its entrypoint and runs only the Valkey server; no process invokes BusyBox wget, so its FTP resume code is never reached."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-124747"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee?repository_url=index.docker.io/valkey/valkey&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit starts this image through its entrypoint and runs only the Valkey server; no process invokes BusyBox wget, so its FTP resume code is never reached."
     },
     {
       "vulnerability": {

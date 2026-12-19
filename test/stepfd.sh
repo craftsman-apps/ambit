@@ -22,6 +22,7 @@ cleanup() {
   stop_forwards
   kubectl -n "$NS" delete configmap ambit-offboarded --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true
+  kubectl -n "$NS" patch "servers.$G" everything --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "servers.$G" fd-unack fd-conn --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "accessrules.$G" fd-time --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete httproute fd-evil fd-other --ignore-not-found >/dev/null 2>&1 || true
@@ -75,7 +76,7 @@ privtools() { # the tool names the key sees on the private route
 }
 wait_for 120 '[[ "$(privtools)" == *time_get_current_time* ]]' || fail "0 the private route does not list the time server's tool for the key: '$(privtools 2>&1)'"
 # a new key is accepted within seconds; the public Gateway needs the same time
-wait_for 120 '[[ $(ptools $PA "${KH[@]}") == *time_get_current_time* ]]' || { pinit "$PA" "${KH[@]}"; fail "0 a valid key does not reach the public backend: status '$PCODE', port '$PA', curl: $(tail -c 300 "$W/pub.err"); a tool list: $(ptools "$PA" "${KH[@]}" 2>&1 | head -c 300) $(head -c 300 "$W/pubj")"; }
+wait_for 120 '[[ $(ptools $PA "${KH[@]}") == *time_get_current_time* ]]' || { pinit "$PA" "${KH[@]}"; fail "0 a valid key does not reach the public backend: status '$PCODE', port '$PA', curl: $(tail -c 300 "$W/pub.err"); a tool list: $(ptools "$PA" "${KH[@]}" 2>&1 | cut -c1-300) $(head -c 300 "$W/pubj")"; }
 pass "0 installed; two public gateway pods (${PODS[*]}); a new key lists the front-door server's tools through the public Gateway"
 
 # --- 1 · what is not served: every private path and host is 404 (or no answer) on the public port
@@ -208,7 +209,7 @@ mkkey fd-mcp-burst mcp; K4=$KEY
 mkkey fd-mcp-3 mcp; K3=$KEY
 for k in "$K4" "$K3"; do wait_for 60 '[[ $(ptools "$PA" -H "x-api-key: $k") == *time_get_current_time* ]]' || fail "7 a key of this check does not work"; done
 fdset --set frontDoor.rateLimit.perCredentialPerMinute=20 >/dev/null
-wait_for 150 'rlconfig "$NS" | grep -q "fd_credential.*requests_per_unit=20"' || fail "7 the ratelimit service did not load the key limit 20: $(rlconfig "$NS" | grep ambit-public)"
+wait_for 150 'rlconfig "$NS" | grep "fd_credential.*requests_per_unit=20" >/dev/null' || fail "7 the ratelimit service did not load the key limit 20: $(rlconfig "$NS" | grep ambit-public)"
 next_window
 read -r ok lim den other LASTOTHER <<<"$(burst 30 "$PA" -H "x-api-key: $K4")"
 (( lim >= 1 && ok >= 1 && ok <= 20 && other == 0 && den == 0 )) || fail "7 per key (limit 20 a minute): $ok ok, $lim limited, $den refused, $other other (${LASTOTHER:-}; curl: $(tail -c 200 "$W/pub.err" 2>/dev/null))"
@@ -217,14 +218,14 @@ KEY1_OK=$ok; KEY1_LIM=$lim
 [[ $(pubk "$PB" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K4") == limited ]] || fail "7 the limited key passed on the other pod (the counter is shared)"
 pass "7 per key: of 30 requests with one key, $KEY1_OK passed and $KEY1_LIM were limited in one minute (limit 20); a second key passed; the first key was limited on the other pod too (a shared counter)"
 fdset >/dev/null
-wait_for 150 'rlconfig "$NS" | grep -q "fd_credential.*requests_per_unit=600"' || fail "7 the key limit was not restored"
+wait_for 150 'rlconfig "$NS" | grep "fd_credential.*requests_per_unit=600" >/dev/null' || fail "7 the key limit was not restored"
 
 # Request headers that only ambit-router may set; a client's copies must not reach a record (checked in 9).
 ROUTERH=(-H 'x-ambit-route: forged-label' -H 'x-ambit-route-reason: forged-reason' -H 'x-ambit-config: forged' -H 'x-ambit-classifier-input-tokens: 999' -H 'x-ambit-classifier-output-tokens: 999')
 # per source: counts EVERY request of an address before authentication and before the route is matched (#390): no key, a wrong
 # key, an unknown path and a valid key all use the same counter. Over the limit the answer is 429.
 fdset --set frontDoor.rateLimit.perSourcePerMinute=30 >/dev/null
-wait_for 150 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=30"' || fail "7 the ratelimit service did not load the source limit 30: $(rlconfig "$NS" | grep ambit-public)"
+wait_for 150 'rlconfig "$NS" | grep "fd_source.*requests_per_unit=30" >/dev/null' || fail "7 the ratelimit service did not load the source limit 30: $(rlconfig "$NS" | grep ambit-public)"
 reforward  # a port-forward that sat idle may be gone
 new_window  # the source counter of this minute holds every request of the checks before: start in a new minute
 read -r nok nlim nden nother LASTOTHER <<<"$(burst 40 "$PA")"       # no key: 403 until the source is over its limit, then 429
@@ -239,7 +240,7 @@ for _ in $(seq 1 40); do c=$(pub "$PA" /nothing "${ROUTERH[@]}"); case $c in 404
 (( n404 >= 1 && n404 <= 30 && n429 >= 1 && nx == 0 )) || fail "7 unknown path (source limit 30): $n404 not found, $n429 limited, $nx other (want 404 until the limit, then 429)"
 pass "7 per source: of 40 requests for an unknown path, $n404 got 404 and $n429 were limited (429): requests the route does not match are counted too"
 fdset >/dev/null
-wait_for 150 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=100000"' || fail "7 the source limit was not restored"
+wait_for 150 'rlconfig "$NS" | grep "fd_source.*requests_per_unit=100000" >/dev/null' || fail "7 the source limit was not restored"
 
 # per pod, and the ratelimit service down: FailOpen keeps serving and the per-pod limit still applies; FailClosed refuses
 fdset --set frontDoor.rateLimit.perPodPerSecond=3 >/dev/null
@@ -288,7 +289,7 @@ fdset --set frontDoor.clientAddress=proxyProtocol --set frontDoor.rateLimit.perS
 kubectl -n "$NS" rollout status deploy/ambit-public --timeout=300s >/dev/null
 reforward
 wait_for 60 '[[ $("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /nothing --proxy 203.0.113.7) == 404 ]]' || fail "8 a request with a PROXY header is not answered: $("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /nothing --proxy 203.0.113.7)"
-wait_for 90 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=30"' || fail "8 source limit 30 not loaded"
+wait_for 90 'rlconfig "$NS" | grep "fd_source.*requests_per_unit=30" >/dev/null' || fail "8 source limit 30 not loaded"
 new_window  # all 40 requests must fall in ONE minute (the limit counts in fixed minutes): start at the beginning of one
 t0=$SECONDS
 a=0
@@ -304,10 +305,11 @@ pass "8 PROXY protocol: no header: refused; 203.0.113.7 was limited ($a of 40 re
 fdset >/dev/null
 # The ratelimit service loads the restored limit some seconds after helm returns; until then it still counts against 30 a
 # minute, and the many requests of check 9 would get 429 (seen in the merge queue, run 47420573851).
-wait_for 150 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=100000"' || fail "8 the source limit was not restored"
+wait_for 150 'rlconfig "$NS" | grep "fd_source.*requests_per_unit=100000" >/dev/null' || fail "8 the source limit was not restored"
 
 # --- 9 · public/private separation: every MCP method on the public route (a front-door server `time`, a private server
 # `everything`; the owner may use both)
+at_case_where 9 AT-GHSA-xc9f-qph6-mm88 AT-SESSION-01 AT-SCOPE-04
 priv() { # priv JSON [curl args]: one request in the private session $PRSID; the answer's JSON is in $W/privj
   command curl -s -o "$W/priv" -w '%{http_code}' -X POST "$MCP" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -H "x-api-key: $K5" ${PRSID:+-H "Mcp-Session-Id: $PRSID"} -d "$1" "${@:2}"
@@ -329,43 +331,67 @@ c=$(pm '{"jsonrpc":"2.0","id":3,"method":"tools/list"}'); PUBTOOLS=$(names "$W/p
 priv '{"jsonrpc":"2.0","id":3,"method":"tools/list"}' >/dev/null; PRIVTOOLS=$(names "$W/privj")
 [[ "$PUBTOOLS" == *time_get_current_time* && "$PUBTOOLS" != *everything_* ]] || fail "9 tools/list on the public route: $PUBTOOLS"
 [[ "$PRIVTOOLS" == *time_get_current_time* && "$PRIVTOOLS" == *everything_* ]] || fail "9 tools/list on the private route (no regression): $PRIVTOOLS"
-ET=$(tr ' ' '\n' <<<"$PRIVTOOLS" | grep '^everything_echo' | head -1)   # a tool of the private server, with its prefix
+ET=$(tr ' ' '\n' <<<"$PRIVTOOLS" | grep '^everything_echo' | sed -n '1p')   # a tool of the private server, with its prefix
 [[ -n "$ET" ]] || fail "9 the private server has no echo tool: $PRIVTOOLS"
 leak() { grep -qi 'everything\|resource 1\|simple_prompt\|"echo' "$W/pub"; }
-refused_not_leaking() { # refused_not_leaking WHAT JSON: a request the public route must not serve from the private server
-  local c; c=$(pm "$2")
-  [[ "$c" != 000 ]] || fail "9 $1: no answer (a transport failure proves nothing)"
-  if leak; then fail "9 $1: the private server answered through the public route: $c $(head -c 300 "$W/pub")"; fi
-  echo "$1=$c"
+FORGED=(-H 'x-ambit-ingress: private' -H 'X-Ambit-User: other@example.com' -H 'x-ambit-agent: other' "${ROUTERH[@]}")
+matrix() { # matrix NAME JSON: the public route answers without and with forged identity/router headers identically and without leaking
+  local name=$1 json=$2 base_c forged_c
+  base_c=$(pm "$json"); cp "$W/pubj" "$W/m.base"
+  [[ "$base_c" != 000 ]] || fail "9 $name: no answer without forged headers (a transport failure proves nothing)"
+  forged_c=$(pm "$json" "${FORGED[@]}"); cp "$W/pubj" "$W/m.forged"
+  [[ "$forged_c" != 000 ]] || fail "9 $name: no answer with forged headers (a transport failure proves nothing)"
+  if leak; then fail "9 $name: the private server answered through the public route with forged headers: $forged_c $(head -c 300 "$W/pub")"; fi
+  [[ "$base_c" == "$forged_c" && "$(cat "$W/m.base")" == "$(cat "$W/m.forged")" ]] ||
+    fail "9 $name: forged headers changed the answer: HTTP $base_c vs HTTP $forged_c $(head -c 300 "$W/pub")"
+  echo "$name=$base_c"
 }
-R=""
-R="$R $(refused_not_leaking 'tools/call everything_echo' "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"$ET\",\"arguments\":{\"message\":\"hi\"}}}")"
-R="$R $(refused_not_leaking 'tools/call echo' '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo","arguments":{"message":"hi"}}}')"
-R="$R $(refused_not_leaking 'resources/list' '{"jsonrpc":"2.0","id":12,"method":"resources/list"}')"
-R="$R $(refused_not_leaking 'resources/templates/list' '{"jsonrpc":"2.0","id":13,"method":"resources/templates/list"}')"
-R="$R $(refused_not_leaking 'prompts/list' '{"jsonrpc":"2.0","id":14,"method":"prompts/list"}')"
-R="$R $(refused_not_leaking 'resources/read' '{"jsonrpc":"2.0","id":15,"method":"resources/read","params":{"uri":"test://static/resource/1"}}')"
-R="$R $(refused_not_leaking 'prompts/get' '{"jsonrpc":"2.0","id":16,"method":"prompts/get","params":{"name":"simple_prompt"}}')"
-R="$R $(refused_not_leaking 'prompts/get-prefixed' '{"jsonrpc":"2.0","id":17,"method":"prompts/get","params":{"name":"everything_simple_prompt"}}')"
-R="$R $(refused_not_leaking 'completion/complete' '{"jsonrpc":"2.0","id":18,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"everything_simple_prompt"},"argument":{"name":"x","value":""}}}')"
-R="$R $(refused_not_leaking 'logging/setLevel' '{"jsonrpc":"2.0","id":19,"method":"logging/setLevel","params":{"level":"debug"}}')"
-R="$R $(refused_not_leaking 'resources/subscribe' '{"jsonrpc":"2.0","id":20,"method":"resources/subscribe","params":{"uri":"test://static/resource/1"}}')"
-R="$R $(refused_not_leaking 'unknown-method' '{"jsonrpc":"2.0","id":21,"method":"nope/nothing"}')"
-R="$R $(refused_not_leaking 'batch' '[{"jsonrpc":"2.0","id":22,"method":"tools/list"},{"jsonrpc":"2.0","id":23,"method":"resources/list"}]')"
+fresh_matrix() { # initialize and notifications/initialized on fresh sessions, without and with forged headers
+  local base_c base_sid forged_c forged_sid base_n forged_n save=$PSID
+  base_c=$(pub "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" "${HK[@]}")
+  base_sid=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$W/pubh" | tr -d '\r')
+  cp "$W/pub" "$W/m.init.base"
+  forged_c=$(pub "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" "${HK[@]}" "${FORGED[@]}")
+  forged_sid=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$W/pubh" | tr -d '\r')
+  cp "$W/pub" "$W/m.init.forged"
+  [[ "$base_c" == 200 && "$forged_c" == 200 && -n "$base_sid" && -n "$forged_sid" ]] || fail "9 initialize: HTTP $base_c vs HTTP $forged_c"
+  [[ "$(cat "$W/m.init.base")" == "$(cat "$W/m.init.forged")" ]] || fail "9 initialize: forged headers changed the answer: $(head -c 200 "$W/pub")"
+  PSID=$base_sid
+  base_n=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${HK[@]}"); cp "$W/pubj" "$W/m.notif.base"
+  PSID=$forged_sid
+  forged_n=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${HK[@]}" "${FORGED[@]}"); cp "$W/pubj" "$W/m.notif.forged"
+  PSID=$save
+  [[ ( "$base_n" == 200 || "$base_n" == 202 ) && ( "$forged_n" == 200 || "$forged_n" == 202 ) ]] || fail "9 notifications/initialized: HTTP $base_n vs HTTP $forged_n"
+  [[ "$(cat "$W/m.notif.base")" == "$(cat "$W/m.notif.forged")" ]] || fail "9 notifications/initialized: forged headers changed the answer"
+  echo "initialize=$base_c notifications/initialized=$base_n"
+}
+R="$(fresh_matrix)"
+R="$R $(matrix 'ping' '{"jsonrpc":"2.0","id":9,"method":"ping"}')"
+R="$R $(matrix 'tools/call everything_echo' "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"$ET\",\"arguments\":{\"message\":\"hi\"}}}")"
+R="$R $(matrix 'tools/call echo' '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo","arguments":{"message":"hi"}}}')"
+R="$R $(matrix 'resources/list' '{"jsonrpc":"2.0","id":12,"method":"resources/list"}')"
+R="$R $(matrix 'resources/templates/list' '{"jsonrpc":"2.0","id":13,"method":"resources/templates/list"}')"
+R="$R $(matrix 'prompts/list' '{"jsonrpc":"2.0","id":14,"method":"prompts/list"}')"
+R="$R $(matrix 'resources/read' '{"jsonrpc":"2.0","id":15,"method":"resources/read","params":{"uri":"test://static/resource/1"}}')"
+R="$R $(matrix 'prompts/get' '{"jsonrpc":"2.0","id":16,"method":"prompts/get","params":{"name":"simple_prompt"}}')"
+R="$R $(matrix 'prompts/get-prefixed' '{"jsonrpc":"2.0","id":17,"method":"prompts/get","params":{"name":"everything_simple_prompt"}}')"
+R="$R $(matrix 'completion/complete' '{"jsonrpc":"2.0","id":18,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"everything_simple_prompt"},"argument":{"name":"x","value":""}}}')"
+R="$R $(matrix 'logging/setLevel' '{"jsonrpc":"2.0","id":19,"method":"logging/setLevel","params":{"level":"debug"}}')"
+R="$R $(matrix 'resources/subscribe' '{"jsonrpc":"2.0","id":20,"method":"resources/subscribe","params":{"uri":"test://static/resource/1"}}')"
+R="$R $(matrix 'unknown-method' '{"jsonrpc":"2.0","id":21,"method":"nope/nothing"}')"
+R="$R $(matrix 'batch' '[{"jsonrpc":"2.0","id":22,"method":"tools/list"},{"jsonrpc":"2.0","id":23,"method":"resources/list"}]')"
 # the front-door server's own tool works; a call of a private tool is not a target (an error, not a result)
 c=$(pm '{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}')
 [[ "$c" == 200 ]] && grep -q '"result"' "$W/pubj" && ! grep -q '"isError":true' "$W/pubj" || fail "9 the front-door server's tool: $c $(head -c 300 "$W/pub")"
 c=$(pm "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"name\":\"$ET\",\"arguments\":{\"message\":\"hi\"}}}")
 ! grep -q '"result"' "$W/pubj" || grep -q '"isError":true' "$W/pubj" || fail "9 a private server's tool returned a result on the public route: $(head -c 300 "$W/pub")"
-# forged headers have no effect, and a private session id is unknown on the public Gateway
-c=$(psend "$PA" '{"jsonrpc":"2.0","id":40,"method":"tools/list"}' "${HK[@]}" -H 'x-ambit-ingress: private' -H 'X-Ambit-User: other@example.com' -H 'x-ambit-agent: other')
-[[ "$c" == 200 && "$(names "$W/pubj")" == "$PUBTOOLS" ]] || fail "9 forged headers changed the answer: $c $(head -c 200 "$W/pub")"
+# a private session id is unknown on the public Gateway
 # a client's router headers never reach a record of the public Gateway, whether the request is answered (200), refused
 # before the Gateway's header removal (429 by the source limit in check 7, 405 for CONNECT), or answered 404
 HDRF="LogAttributes['ambit.route'] != '' OR LogAttributes['ambit.routeReason'] != '' OR LogAttributes['ambit.classifier.input_tokens'] != '' OR LogAttributes['ambit.classifier.output_tokens'] != ''"
 T0=$(ch "SELECT now64(3)")
-c=$(psend "$PA" '{"jsonrpc":"2.0","id":42,"method":"tools/list"}' "${HK[@]}" "${ROUTERH[@]}")
-[[ "$c" == 200 ]] || fail "9 a request with the router's headers: $c $(head -c 200 "$W/pub")"
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":42,"method":"tools/list"}' "${HK[@]}" "${FORGED[@]}")
+[[ "$c" == 200 && "$(names "$W/pubj")" == "$PUBTOOLS" ]] || fail "9 forged headers changed tools/list: HTTP $c $(head -c 200 "$W/pub")"
 # curl cannot send a plain CONNECT to an origin, so the request is written by hand: the status line is the answer
 c=$("${PY[@]}" -c 'import socket,ssl,sys
 ctx=ssl.create_default_context(cafile=sys.argv[1]); h=sys.argv[3]
@@ -384,13 +410,14 @@ n429=$(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.ingress
 [[ $(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.ingress'] = 'public' AND Timestamp >= now() - INTERVAL 1 HOUR AND ($HDRF)") == 0 ]] || fail "9 a client's router headers reached a record of the public Gateway"
 SAVE=$PSID; PSID=$PRSID
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":41,"method":"tools/list"}' "${HK[@]}")
-[[ "$c" != 200 ]] || fail "9 a private session id was accepted on the public Gateway: $(head -c 200 "$W/pub")"
+[[ "$c" == 404 ]] && grep -qi 'session not found' "$W/pub" || fail "9 a private session id did not get the unknown-session answer (404 session not found): HTTP $c $(head -c 200 "$W/pub")"
 PSID=$SAVE
 # the private route still has both servers' tools after all of this
 priv '{"jsonrpc":"2.0","id":50,"method":"tools/list"}' >/dev/null; [[ "$(names "$W/privj")" == "$PRIVTOOLS" ]] || fail "9 the private route lost tools"
 pass "9 public route: tools/list shows only the front-door server ($PUBTOOLS); every other method refused or without a private server's data:$R; forged headers (the router's too, which the record does not show) and a private session id had no effect; the private route keeps both servers"
 
 # --- 10 · Ready says why a server is marked but not served; only front-door pods accept the public Gateway
+at_case_where 10 AT-NET-02
 kubectl -n "$NS" apply -f - >/dev/null <<EOF
 apiVersion: $G/v1alpha1
 kind: Server
@@ -414,16 +441,16 @@ done
 kubectl -n "$NS" delete "servers.$G" fd-unack fd-conn >/dev/null
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 PUBPOD=gateway.networking.k8s.io/gateway-name=ambit-public
-kubectl -n "$NS" get pod -l ambitproject.dev/front-door=true -o name | grep -q . || fail "10 no pod has the label ambitproject.dev/front-door"
-a=$(pod_curl "$PUBPOD" "http://mcp-time-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
-b=$(pod_curl "$PUBPOD" "http://mcp-everything-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
-d=$(pod_curl "$PUBPOD" "http://ambit-console.$NS.svc:8082/v1/connection/x")
-g=$(pod_curl "gateway.networking.k8s.io/gateway-name=ambit" "http://mcp-everything-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
-[[ "$a" != 000 ]] || fail "10 a pod of the public Gateway cannot reach the front-door server"
-[[ "$b" == 000 ]] || fail "10 a pod of the public Gateway reached the private server (HTTP $b)"
-[[ "$d" == 000 ]] || fail "10 a pod of the public Gateway reached the token broker (HTTP $d)"
-[[ "$g" != 000 ]] || fail "10 the private Gateway's own access to the private server was lost"
-pass "10 Ready is False with the reason (FrontDoorNotAcknowledged, FrontDoorConnection) and the server is a target of neither backend; a pod labelled as the public Gateway reaches the front-door server (HTTP $a) but not the private server or the token broker (000); the private Gateway still reaches it (HTTP $g)"
+kubectl -n "$NS" get pod -l ambitproject.dev/front-door=true -o name | grep . >/dev/null || fail "10 no pod has the label ambitproject.dev/front-door"
+a=$(pod_curl_result "$PUBPOD" "http://mcp-time-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
+b=$(pod_curl_result "$PUBPOD" "http://mcp-everything-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
+d=$(pod_curl_result "$PUBPOD" "http://ambit-console.$NS.svc:8082/v1/connection/x")
+g=$(pod_curl_result "gateway.networking.k8s.io/gateway-name=ambit" "http://mcp-everything-proxy.$NS.svc:8080/mcp" -X POST -H 'Content-Type: application/json' -d "$INIT")
+[[ "$a" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "10 a pod of the public Gateway did not get an HTTP answer from the front-door server ($a)"
+[[ "$b" == "R:000 28" ]] || fail "10 a pod of the public Gateway did not time out at the private server ($b)"
+[[ "$d" == "R:000 28" ]] || fail "10 a pod of the public Gateway did not time out at the token broker ($d)"
+[[ "$g" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "10 the private Gateway's own access to the private server was lost ($g)"
+pass "10 Ready is False with the reason (FrontDoorNotAcknowledged, FrontDoorConnection) and the server is a target of neither backend; a pod labelled as the public Gateway reaches the front-door server ($a) but times out at the private server and token broker ($b, $d); the private Gateway still reaches it ($g)"
 
 # --- 11 · an agent key's source ranges apply on the public Gateway too (the Require rule of the private route is repeated there)
 agent_key() { # agent_key NAME RANGES-JSON: an agent for the signed-in admin and one key; sets AKEY
@@ -446,21 +473,21 @@ pass "11 an agent key with source ranges for other addresses is refused (403) on
 #         Gateway's pods only (#417): another pod, even one labelled as the private Gateway, cannot change a counter
 RLJ="http://ambit-ratelimit.$NS.svc:8080/json"
 RLBODY='{"domain":"ambit-public","descriptors":[{"entries":[{"key":"fd_source","value":"198.51.100.77"}]}]}'
-a=$(pod_curl "ambitproject.dev/test=other" "$RLJ" -X POST -d "$RLBODY")
-b=$(pod_curl "ambitproject.dev/test=other" "http://ambit-ratelimit.$NS.svc:8080/healthcheck")
-c=$(pod_curl "gateway.networking.k8s.io/gateway-name=ambit" "$RLJ" -X POST -d "$RLBODY")
-d=$(pod_curl "$PUBPOD" "$RLJ" -X POST -d "$RLBODY")
-GUARDIP=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].status.podIP}')
-e=$(pod_curl "ambitproject.dev/test=other" "http://$GUARDIP:8081/")   # a control: the guard's health port (8081, no Service) is open to every pod
-[[ "$e" != 000 ]] || fail "12 the pod with no label cannot reach any port (the check pod does not work), so a refusal below proves nothing"
-[[ "$a" == 000 ]] || fail "12 a pod with no label reached /json of the ratelimit service (HTTP $a): it could change any counter"
-[[ "$b" == 000 ]] || fail "12 a pod with no label reached port 8080 of the ratelimit service (HTTP $b)"
-[[ "$c" == 000 ]] || fail "12 a pod of the private Gateway reached /json of the ratelimit service (HTTP $c)"
-[[ "$d" == 200 ]] || fail "12 a pod of the public Gateway cannot use /json of the ratelimit service (HTTP $d)"
+a=$(pod_curl_result "ambitproject.dev/test=other" "$RLJ" -X POST -d "$RLBODY")
+b=$(pod_curl_result "ambitproject.dev/test=other" "http://ambit-ratelimit.$NS.svc:8080/healthcheck")
+c=$(pod_curl_result "gateway.networking.k8s.io/gateway-name=ambit" "$RLJ" -X POST -d "$RLBODY")
+d=$(pod_curl_result "$PUBPOD" "$RLJ" -X POST -d "$RLBODY")
+GUARDIP=$(kubectl -n "$NS" get pod "$(live_pod "$NS" -l app.kubernetes.io/name=ambit-guard)" -o jsonpath='{.status.podIP}')
+e=$(pod_curl_result "ambitproject.dev/test=other" "http://$GUARDIP:8081/")   # a control: the guard's health port (8081, no Service) is open to every pod
+[[ "$e" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "12 the pod with no label did not get an HTTP answer from the guard health port ($e), so a refusal below proves nothing"
+[[ "$a" == "R:000 28" ]] || fail "12 a pod with no label did not time out at /json of the ratelimit service ($a): it could change any counter"
+[[ "$b" == "R:000 28" ]] || fail "12 a pod with no label did not time out at port 8080 of the ratelimit service ($b)"
+[[ "$c" == "R:000 28" ]] || fail "12 a pod of the private Gateway did not time out at /json of the ratelimit service ($c)"
+[[ "$d" == "R:200 0" ]] || fail "12 a pod of the public Gateway cannot use /json of the ratelimit service ($d)"
 kubectl -n "$NS" rollout status deploy/ambit-ratelimit --timeout=60s >/dev/null || fail "12 the ratelimit service is not Ready under its network policy (the kubelet's probe is refused?)"
 # the public Gateway still passes a valid key through the policy (check 7 shows that the source limit counts and limits)
 [[ $(pubk "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K3") == ok && $(pubk "$PB" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K3") == ok ]] || fail "12 the front door does not pass a valid key (the source check cannot reach the ratelimit service?)"
-pass "12 ratelimit port 8080: a pod with no label and a pod of the private Gateway are refused (no connection); a pod of the public Gateway gets 200; the service stays Ready (the kubelet's probe passes); the public Gateway still passes a valid key"
+pass "12 ratelimit port 8080: a pod with no label and a pod of the private Gateway time out (R:000 28); a pod of the public Gateway gets 200; the service stays Ready (the kubelet's probe passes); the public Gateway still passes a valid key"
 
 # --- 13 · a console test key is for the private Gateway only (#559): the public Gateway refuses it
 # The key is made first and a real key after it (as in 4b of stepkeys): once the public pods accept the real key they have loaded the
@@ -473,5 +500,57 @@ for port in "$PA" "$PB"; do
   [[ $(pub "$port" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $TK") == 403 ]] || fail "13 the public Gateway did not refuse a console test key: $(head -c 200 "$W/pub")"
 done
 pass "13 a console test key is accepted by the private route and refused (403) by both public Gateway pods, next to a real key that they accept"
+
+# --- 14 · a public session opened while a server is on the front door, then the server is taken off the front door:
+#         the open session ends (HTTP 404 session not found, as the target list of the public backend changed); a new
+#         public session lists only the remaining front-door server, and calling the removed server's tool is refused
+#         as the unknown-name answer or 403 and recorded. A second server (everything) stays on the front door so the
+#         public backend and its policy remain after time is removed.
+at_case_where 14 AT-SESSION-04
+kubectl -n "$NS" patch "servers.$G" everything --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
+wait_for 120 '[[ " $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath="{.spec.mcp.targets[*].name}" 2>/dev/null) " == *" everything "* ]]' ||
+  fail "14 everything did not join the public backend: $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath='{.spec.mcp.targets[*].name}' 2>/dev/null)"
+wait_server_settled everything 14
+mkkey fd-mcp-14 mcp; K14=$KEY; KID14=$KID
+wait_for 120 '[[ $(ptools "$PA" -H "x-api-key: $K14") == *time_get_current_time* ]]' || fail "14 the key did not reach the front-door tools: $(ptools "$PA" -H "x-api-key: $K14")"
+KH14=(-H "x-api-key: $K14")
+pinit "$PA" "${KH14[@]}"; [[ "$PCODE" == 200 && -n "$PSID" ]] || fail "14 no public session on the front door: HTTP $PCODE"
+S14=$PSID
+c=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${KH14[@]}"); [[ "$c" == 200 || "$c" == 202 ]] || fail "14 notifications/initialized: $c"
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":60,"method":"tools/list"}' "${KH14[@]}")
+[[ "$c" == 200 ]] && grep -q time_get_current_time "$W/pubj" || fail "14 the first tools/list does not show the front-door tool: $c $(head -c 300 "$W/pubj")"
+kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null
+wait_for 120 't=$(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath="{.spec.mcp.targets[*].name}" 2>/dev/null) && [[ -n "$t" && " $t " != *" time "* ]]' ||
+  fail "14 the controller kept time in the public backend: $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath='{.spec.mcp.targets[*].name}' 2>/dev/null)"
+# The open session ends when the public backend targets change: wait until the Gateway answers it as unknown.
+old_status=000
+for _ in $(seq 1 60); do
+  PSID=$S14
+  c=$(psend "$PA" '{"jsonrpc":"2.0","id":61,"method":"tools/list"}' "${KH14[@]}")
+  if [[ "$c" == 404 ]] && grep -qi 'session not found' "$W/pub"; then old_status=404; break; fi
+  sleep 2
+done
+[[ "$old_status" == 404 ]] || fail "14 the open session did not end after the public backend targets changed: HTTP $c $(head -c 300 "$W/pub")"
+PSID=$S14
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":62,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH14[@]}")
+[[ "$c" == 404 ]] && grep -qi 'session not found' "$W/pub" || fail "14 a call to the removed tool in the open session did not get the unknown-session answer: HTTP $c $(head -c 300 "$W/pub")"
+pinit "$PA" "${KH14[@]}"; [[ "$PCODE" == 200 && -n "$PSID" ]] || fail "14 no new public session after the removal: HTTP $PCODE"
+NEW14=$PSID
+c=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${KH14[@]}"); [[ "$c" == 200 || "$c" == 202 ]] || fail "14 new session notifications/initialized: $c"
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":63,"method":"tools/list"}' "${KH14[@]}")
+[[ "$c" == 200 ]] || fail "14 a new public session tools/list: HTTP $c $(head -c 300 "$W/pubj")"
+NEW14TOOLS=$(names "$W/pubj") || fail "14 the new public session's tool list is not valid JSON: $(head -c 300 "$W/pubj")"
+[[ " $NEW14TOOLS " == *" everything_echo "* && " $NEW14TOOLS " != *" time_"* ]] ||
+  fail "14 a new public session did not list exactly the surviving front-door server's tools: $NEW14TOOLS"
+T14=$(ch "SELECT now64(3)")
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":64,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH14[@]}")
+call_body=$(cat "$W/pubj")
+if [[ "$c" == 403 ]]; then :
+elif [[ "$c" == 400 && "$call_body" == *'unknown resource'* && "$call_body" == *'"error"'* ]]; then :
+else fail "14 the call to the removed server's tool was not refused as the unknown-name answer or 403: HTTP $c $(head -c 300 "$W/pub")"; fi
+S14H=$(printf %s "$NEW14" | shasum -a 256 | cut -c1-16)
+Q14="SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T14', 3) AND LogAttributes['ambit.key_id'] = '$KID14' AND LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.session.mcp'] = '$S14H' AND LogAttributes['ambit.refusal'] != ''"
+wait_for 90 '[[ $(ch "$Q14") -ge 1 ]]' || fail "14 no public refusal record of the new-session call after the server was taken off the front door: $(ch "$Q14")"
+pass "14 a server taken off the front door: the open public session and its call to the removed tool end with 404 session not found; a new public session lists the surviving server's tools and not the removed one, and its call to the removed tool is refused as the unknown-name answer or 403 and recorded for that session"
 
 done_step fd

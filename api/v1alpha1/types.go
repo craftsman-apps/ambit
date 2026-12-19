@@ -433,6 +433,10 @@ type ServerStatus struct {
 	// definition differs, or a new tool, is hidden and refused until an admin approves it again.
 	// +optional
 	ApprovedTools []ToolPin `json:"approvedTools,omitempty"`
+	// ClashingTools are tool names the last read listed more than once with different definitions (#675).
+	// They are left out of Tools, are never pinned, and ambit-guard refuses calls to them.
+	// +optional
+	ClashingTools []string `json:"clashingTools,omitempty"`
 	// ToolPinningRequired is true once approval of a per-person server's tools is on: from the first successful read of its tools (even
 	// an empty list), or from the moment an admin chose a reader for it (the console says so when its read fails), whichever
 	// comes first. A per-person server counts as pinned from then on, so an empty or failed later read hides its tools

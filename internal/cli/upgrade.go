@@ -67,6 +67,8 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.9.0", "To the release with the audit trail on by default (0.9.0)"},
 	{"0.9.0", "To the release with ToolHive 0.80.0 (0.9.0)"},
 	{"0.9.0", "To the release with newer Dex, rate limit, ClickHouse and Valkey images (0.9.0)"},
+	{"0.9.0", "To the release with a password for the bundled Valkey (0.9.0)"},
+	{"0.9.0", "To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)"},
 }
 
 type upgradeFlags struct {
@@ -322,6 +324,7 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 		p.Line("%s", l)
 	}
 	a.warnServerNames(ctx, p, c, h)
+	a.warnToolHiveWorkloads(ctx, p, c, h)
 	a.warnAuditOn(ctx, p, c, h, app, vals)
 	warnGatewayNamespaces(p, ns, vals)
 	if f.dryRun {
@@ -396,6 +399,37 @@ func (a *app) warnServerNames(ctx context.Context, p *out.Printer, c *kube.Clien
 	case r.Status == checks.Fail && r.Next != "":
 		p.Line("  Read %s before you upgrade.", r.Next)
 	case r.Next != "":
+		p.Line("  next: %s", r.Next)
+	}
+}
+
+// warnToolHiveWorkloads shows, before the question, the Deployments and StatefulSets made from ToolHive objects that use
+// Ambit's own Secrets: the same list as check H11. It says nothing when there is none; a person who may not list
+// Deployments and StatefulSets sees why the check was skipped.
+func (a *app) warnToolHiveWorkloads(ctx context.Context, p *out.Printer, c *kube.Clients, h helmx.Client) {
+	r, ok := checks.RunID(ctx, a.checksEnv(c, h, nil), "H11")
+	if !ok || r.Status == checks.Pass || r.Status == checks.NA {
+		return
+	}
+	mark := p.Mark("warn")
+	switch r.Status {
+	case checks.Unknown:
+		mark = "?"
+	case checks.Fail:
+		mark = p.Mark("fail")
+	}
+	p.Line("%s %s %s", mark, r.ID, r.Message)
+	for _, l := range r.Lines {
+		lineMark := p.Mark("warn")
+		switch l.Status {
+		case checks.Unknown:
+			lineMark = "?"
+		case checks.Fail:
+			lineMark = p.Mark("fail")
+		}
+		p.Line("  %s %s", lineMark, l.Message)
+	}
+	if r.Next != "" {
 		p.Line("  next: %s", r.Next)
 	}
 }

@@ -88,6 +88,9 @@ run 1 "the list of jobs cannot be read" JOBS_FILE=/nonexistent
 for part in $(./e2e-parts.sh | jq -r '.[].name'); do
   all_legs | grep -vxF "e2e ($part)|success" > "$JOBS"; run 1 "the gate requires leg $part of the matrix" JOBS_FILE="$JOBS"
 done
+# the refusal part carries the attack step too (its steps are in e2e-parts.sh, one list for both the job and the gate)
+steps=$(./e2e-parts.sh refusal | jq -r '.[0].steps')
+if [ "$steps" = "refusal attack1 attack2" ]; then echo "ok   the refusal part runs refusal, attack1 and attack2"; else echo "FAIL the refusal part steps: want 'refusal attack1 attack2', got '$steps'"; fails=$((fails + 1)); fi
 # ci.yml takes its matrix from e2e-parts.sh (the one list)
 grep -q 'part: ${{ fromJSON(needs.changes.outputs.e2e_parts) }}' ../workflows/ci.yml && echo "ok   ci.yml: the e2e matrix comes from e2e-parts.sh" || { echo "FAIL ci.yml e2e matrix is not from e2e-parts.sh"; fails=$((fails + 1)); }
 # ci.yml: the check "cli-unit (macos-latest)" comes from the job cli-unit-macos (two tries), not from the cli-unit matrix, and the gate waits for it
@@ -97,6 +100,14 @@ grep -q 'R_CLI_UNIT_MACOS: ${{ needs.cli-unit-macos.result }}' ../workflows/ci.y
 # ci.yml: the scan runs as a reusable workflow on pull requests and merge groups, and the gate waits for it
 grep -q 'uses: ./.github/workflows/scan.yml' ../workflows/ci.yml && echo "ok   ci.yml: the scan job calls the reusable scan workflow" || { echo "FAIL ci.yml scan job"; fails=$((fails + 1)); }
 grep -q 'R_SCAN: ${{ needs.scan.result }}' ../workflows/ci.yml && awk '/^  merge-gate:/{f=1} f&&/^    needs: .*scan,/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: the gate needs scan and gets its result" || { echo "FAIL ci.yml gate does not use scan"; fails=$((fails + 1)); }
+# ci.yml: called as a reusable workflow, the caller prefix is stripped from job names at every level of nesting
+filter=$(grep -F -- '--jq' ../workflows/ci.yml | grep -F 'jobs.txt' | sed -E "s/.*--jq '([^']*)'.*/\1/")
+if [ -z "$filter" ]; then echo "FAIL: ci.yml gate jq filter not found"; fails=$((fails + 1)); fi
+recorded=$(printf '%s\n' '{"jobs":[{"name":"proof / attack-tests / e2e (a)","conclusion":"success"},{"name":"ci-call / cli-unit (ubuntu-latest)","conclusion":"success"},{"name":"merge-gate","conclusion":"success"}]}' | CALLED=true jq -r "$filter")
+want=$(printf '%s\n' 'e2e (a)|success' 'cli-unit (ubuntu-latest)|success' 'merge-gate|success')
+[ "$recorded" = "$want" ] && echo "ok   ci.yml: called by another workflow, job names lose every caller prefix (nested calls too)" || { echo "FAIL: prefixes: $recorded"; fails=$((fails + 1)); }
+recorded=$(printf '%s\n' '{"jobs":[{"name":"e2e (a)","conclusion":"success"}]}' | CALLED= jq -r "$filter")
+[ "$recorded" = 'e2e (a)|success' ] && echo "ok   ci.yml: not called, job names stay as they are" || { echo "FAIL: direct names: $recorded"; fails=$((fails + 1)); }
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

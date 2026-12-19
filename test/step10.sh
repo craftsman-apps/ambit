@@ -51,7 +51,7 @@ rollout() {
 restore() {
   helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 5m >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "budgets.$G" eng soak --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true
+  valkey_sh "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true
 }
 trap 'rc=$?; restore; on_exit $rc' EXIT
 
@@ -72,7 +72,7 @@ for _ in $(seq 1 60); do [[ $(gw_pods | wc -l | tr -d ' ') == 3 ]] && break; sle
 [[ $(kubectl -n "$NS" get pdb -o jsonpath='{.items[*].spec.minAvailable}') == *1* ]] || fail "0 no PodDisruptionBudget for the gateway"
 nolimit=$(kubectl -n "$NS" get pods --field-selector=status.phase=Running -o json | uv run --no-project python -c '
 import json, sys
-print(" ".join(p["metadata"]["name"] + "/" + c["name"] for p in json.load(sys.stdin)["items"]
+print(" ".join(p["metadata"]["name"] + "/" + c["name"] for p in json.load(sys.stdin)["items"] if not p["metadata"].get("deletionTimestamp")
                for c in p["spec"]["containers"] if not c.get("resources", {}).get("limits", {}).get("memory")))')
 [[ -z "$nolimit" ]] || fail "0 containers without a memory limit: $nolimit"
 pass "0 gateway at 3 replicas with a PodDisruptionBudget (minAvailable 1); every container has a memory limit"
@@ -137,7 +137,7 @@ spec: { group: ml-research, groupDollarsPerDay: "1000" }
 YAML
 SOAK_SAMPLE=${SOAK_SAMPLE:-$(( SOAK_SECONDS >= 7200 ? 300 : 15 ))}
 restarts() { # "pod=restarts ..." for Ambit's own pods, all containers summed
-  kubectl -n "$NS" get pods -o jsonpath='{range .items[*]}{.metadata.name}{range .status.containerStatuses[*]} {.restartCount}{end}{"\n"}{end}' |
+  kubectl -n "$NS" get pods -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{range .status.containerStatuses}} {{.restartCount}}{{end}}{{"\n"}}{{end}}{{end}}' |
     awk '$1 ~ /^ambit/ {s=0; for (i=2; i<=NF; i++) s+=$i; printf "%s=%d ", $1, s}'
 }
 ch_failed_inserts() { # inserts ClickHouse refused since $1 (epoch seconds)

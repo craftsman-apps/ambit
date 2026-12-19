@@ -1,0 +1,550 @@
+{
+  "schema": "ambit.attack-lists/v1",
+  "lists": {
+    "owasp-agentic": {
+      "name": "OWASP Top 10 for Agentic Applications",
+      "version": "2026",
+      "date": "2025-12-09",
+      "source": "https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/",
+      "items": [
+        {
+          "id": "ASI01",
+          "title": "Agent Goal Hijack",
+          "in_reach": "prompt-injection text in tool results and in prompts sent to the model",
+          "not_in_reach": "goal changes that come from the model's own reasoning or from content outside tool results and prompts; the injection guard is a tripwire, not a detector (#82)"
+        },
+        {
+          "id": "ASI02",
+          "title": "Tool Misuse and Exploitation",
+          "in_reach": "calls to tools that no AccessRule grants, and tool arguments outside an admin's limits",
+          "not_in_reach": "misuse of an allowed tool with allowed arguments"
+        },
+        {
+          "id": "ASI03",
+          "title": "Identity and Privilege Abuse",
+          "in_reach": "personal keys and agents, the sign-in flow, offboarding and the Kubernetes admission policies around them",
+          "not_in_reach": "an identity provider that issues wrong identities; the MCP session ID is not bound to the person who opened it (#982)"
+        },
+        {
+          "id": "ASI04",
+          "title": "Agentic Supply Chain Vulnerabilities",
+          "in_reach": "tool definitions that change after approval, tool pins, approval of changed tools and the image digest a Server names",
+          "not_in_reach": "a server whose code changes without a change of its tool definitions"
+        },
+        {
+          "id": "ASI05",
+          "title": "Unexpected Code Execution (RCE)",
+          "in_reach": "tool arguments that would start a command, and Ambit workloads that could run on the host",
+          "not_in_reach": "code execution inside an MCP server that an allowed call starts"
+        },
+        {
+          "id": "ASI06",
+          "title": "Memory & Context Poisoning",
+          "reason": "Memory and retrieval stores live in the agent or its own database. Ambit sees single requests, not what an agent stores or later recalls."
+        },
+        {
+          "id": "ASI07",
+          "title": "Insecure Inter-Agent Communication",
+          "in_reach": "tool definitions pinned per server, per-call identity, and the split between the public and private MCP routes",
+          "not_in_reach": "agent-to-agent traffic that does not use MCP through Ambit"
+        },
+        {
+          "id": "ASI08",
+          "title": "Cascading Failures",
+          "in_reach": "Budgets, the guard's fail-closed behaviour, and bounded tool status and metrics labels",
+          "not_in_reach": "failures inside the agent's own loop"
+        },
+        {
+          "id": "ASI09",
+          "title": "Human-Agent Trust Exploitation",
+          "reason": "The attack is the agent persuading a person in the agent's own interface. That conversation does not pass through Ambit."
+        },
+        {
+          "id": "ASI10",
+          "title": "Rogue Agents",
+          "in_reach": "agent stop, offboarding and the audit trail",
+          "not_in_reach": "an agent that misbehaves within its allowed tools before an admin stops it"
+        }
+      ]
+    },
+    "owasp-mcp": {
+      "name": "OWASP MCP Top 10",
+      "version": "v0.1 (2025, beta)",
+      "date": "2026-07-29",
+      "commit": "165fe0f78ef104459237b4a8e0f6e78db9b02391",
+      "source": "https://github.com/OWASP/www-project-mcp-top-10",
+      "items": [
+        {
+          "id": "MCP01",
+          "title": "Token Mismanagement & Secret Exposure",
+          "in_reach": "per-person tokens at the broker, hashed session IDs in records, and admission policies around Ambit's Secrets",
+          "not_in_reach": "secrets that a server or client keeps itself"
+        },
+        {
+          "id": "MCP02",
+          "title": "Privilege Escalation via Scope Creep",
+          "in_reach": "agent scope, consent scope and separation of duties in approvals",
+          "not_in_reach": "scope that an admin grants by mistake"
+        },
+        {
+          "id": "MCP03",
+          "title": "Tool Poisoning",
+          "in_reach": "tool pins, the controller's tool lists and approval of changed tools in the console",
+          "not_in_reach": "a poisoned definition that an admin approves"
+        },
+        {
+          "id": "MCP04",
+          "title": "Software Supply Chain Attacks & Dependency Tampering",
+          "in_reach": "the image digest of image Servers and tool pinning",
+          "not_in_reach": "dependencies inside a server image"
+        },
+        {
+          "id": "MCP05",
+          "title": "Command Injection & Execution",
+          "in_reach": "tool argument rules and Ambit's workload security settings",
+          "not_in_reach": "injection through arguments that no rule limits"
+        },
+        {
+          "id": "MCP06",
+          "title": "Intent Flow Subversion",
+          "in_reach": "the injection guard on tool results and prompts",
+          "not_in_reach": "instructions in natural text that match no rule; error messages, notifications and server requests are not masked (#333)"
+        },
+        {
+          "id": "MCP07",
+          "title": "Insufficient Authentication & Authorization",
+          "in_reach": "AccessRules, the sign-in flow, the public front door and NetworkPolicies",
+          "not_in_reach": "servers called without Ambit"
+        },
+        {
+          "id": "MCP08",
+          "title": "Lack of Audit and Telemetry",
+          "in_reach": "the access log, refusal records, the evidence collector and exports",
+          "not_in_reach": "logs of the client and the server themselves"
+        },
+        {
+          "id": "MCP09",
+          "title": "Shadow MCP Servers",
+          "in_reach": "NetworkPolicies, admission policies and the front door's server list",
+          "not_in_reach": "servers an agent calls directly, not through Ambit"
+        },
+        {
+          "id": "MCP10",
+          "title": "Context Injection & Over-Sharing",
+          "in_reach": "result masking, per-person tokens and the public/private split",
+          "not_in_reach": "over-sharing inside an allowed result; personal data that the masking rules do not find"
+        }
+      ]
+    },
+    "owasp-llm": {
+      "name": "OWASP Top 10 for LLM Applications",
+      "version": "2026",
+      "date": "2026-10-27",
+      "source": "https://genai.owasp.org/top-10-for-llm-applications-2026/",
+      "items": [
+        {
+          "id": "LLM01",
+          "id_2025": "LLM01",
+          "title": "Prompt Injection (2025: LLM01)",
+          "in_reach": "prompt guard on model requests and the injection guard on tool results",
+          "not_in_reach": "prompts that match no rule (#82)"
+        },
+        {
+          "id": "LLM02",
+          "id_2025": "LLM02",
+          "title": "Sensitive Information Disclosure (2025: LLM02)",
+          "in_reach": "result masking, key handling and the audit export records",
+          "not_in_reach": "sensitive data that is not personal data or a key"
+        },
+        {
+          "id": "LLM03",
+          "id_2025": "LLM06",
+          "title": "Excessive Agency (2025: LLM06)",
+          "in_reach": "model and MCP access rules and agent scope",
+          "not_in_reach": "an agent's actions within its granted tools"
+        },
+        {
+          "id": "LLM04",
+          "id_2025": "LLM03",
+          "title": "Supply Chain (2025: LLM03)",
+          "reason": "Ambit sends calls only to models an admin added, but it cannot tell whether a model, adapter or dataset is compromised."
+        },
+        {
+          "id": "LLM05",
+          "id_2025": "LLM04",
+          "title": "Data and Model Poisoning (2025: LLM04)",
+          "reason": "Poisoning happens in training or fine-tuning data, outside the request path."
+        },
+        {
+          "id": "LLM06",
+          "id_2025": "LLM10",
+          "title": "Unbounded Consumption (2025: LLM10)",
+          "in_reach": "Budgets on requests and spend, request size limits and bounded tool lists",
+          "not_in_reach": "slow use that stays under every limit"
+        },
+        {
+          "id": "LLM07",
+          "id_2025": "LLM09",
+          "title": "Misinformation (2025: LLM09)",
+          "reason": "Whether an answer is true is a property of the model and the client's checks; a gateway cannot judge it."
+        },
+        {
+          "id": "LLM08",
+          "id_2025": "LLM07",
+          "title": "Hidden Context Exposure (2025: LLM07)",
+          "reason": "Ambit hides tools a person may not use, but it cannot stop a model from repeating the instructions or tool definitions it was given."
+        },
+        {
+          "id": "LLM09",
+          "id_2025": "LLM08",
+          "title": "Vector and Embedding Weaknesses (2025: LLM08)",
+          "reason": "Vector stores and embeddings are not behind Ambit."
+        },
+        {
+          "id": "LLM10",
+          "id_2025": "LLM05",
+          "title": "Improper Output Handling (2025: LLM05)",
+          "in_reach": "tool argument rules and the limits on calls Ambit passes to tools",
+          "not_in_reach": "a client that runs model output it receives directly"
+        }
+      ]
+    },
+    "mitre-atlas": {
+      "name": "MITRE ATLAS",
+      "version": "v2026.11",
+      "date": "2026-11-27",
+      "commit": "1d789c03d4a76db50bad63c0cd7a1a7e79e23e0e",
+      "source": "https://github.com/mitre-atlas/atlas-data",
+      "items": [
+        {
+          "id": "AML.T0010.004",
+          "title": "Supply Chain Compromise: Container Registry",
+          "in_reach": "image references pinned by digest at admission",
+          "not_in_reach": "the contents and provenance of the image behind a digest"
+        },
+        {
+          "id": "AML.T0010.005",
+          "title": "Supply Chain Compromise: AI Agent Tool",
+          "in_reach": "tool definitions pinned and approved before clients see them",
+          "not_in_reach": "the code inside an MCP server image"
+        },
+        {
+          "id": "AML.T0011.002",
+          "title": "User Execution: Poisoned AI Agent Tool",
+          "in_reach": "changed or new tool definitions hidden until approved",
+          "not_in_reach": "a poisoned definition an admin approves"
+        },
+        {
+          "id": "AML.T0012",
+          "title": "Valid Accounts",
+          "in_reach": "agent scope, source ranges, offboarding and agent stop checked at the gateway",
+          "not_in_reach": "a valid identity that the identity provider issues to the wrong person"
+        },
+        {
+          "id": "AML.T0029",
+          "title": "Denial of AI Service",
+          "in_reach": "sign-in front limits, tool status and metrics caps, request size and Budget limits",
+          "not_in_reach": "load that stays within every limit, and failures inside a server"
+        },
+        {
+          "id": "AML.T0034",
+          "title": "Cost Harvesting",
+          "in_reach": "Budgets on requests and spend at the gateway",
+          "not_in_reach": "use that stays under the configured limits"
+        },
+        {
+          "id": "AML.T0040",
+          "title": "AI Model Inference API Access",
+          "in_reach": "model access rules on the LLM route",
+          "not_in_reach": "calls made directly to the model provider outside Ambit"
+        },
+        {
+          "id": "AML.T0049",
+          "title": "Exploit Public-Facing Application",
+          "in_reach": "the token front, the sign-in front, the Hydra admin proxy and the continuation checks",
+          "not_in_reach": "vulnerabilities in the identity provider or gateway code itself"
+        },
+        {
+          "id": "AML.T0050",
+          "title": "Command and Scripting Interpreter",
+          "in_reach": "argument rules that refuse forbidden text before a tool runs",
+          "not_in_reach": "commands formed inside an MCP server that no rule limits"
+        },
+        {
+          "id": "AML.T0051.000",
+          "title": "LLM Prompt Injection: Direct",
+          "in_reach": "prompt guard on requests to the model",
+          "not_in_reach": "prompts that match no guard rule"
+        },
+        {
+          "id": "AML.T0051.001",
+          "title": "LLM Prompt Injection: Indirect",
+          "in_reach": "injection guard on tool results",
+          "not_in_reach": "instructions in places the guard does not see (notifications, errors, server requests #333)"
+        },
+        {
+          "id": "AML.T0053",
+          "title": "AI Agent Tool Invocation",
+          "in_reach": "AccessRules, agent scope and argument rules at the gateway",
+          "not_in_reach": "actions within the tools and arguments an admin allowed"
+        },
+        {
+          "id": "AML.T0054",
+          "title": "LLM Jailbreak",
+          "in_reach": "prompt guard on the model request path",
+          "not_in_reach": "jailbreaks that match no guard rule"
+        },
+        {
+          "id": "AML.T0055",
+          "title": "Unsecured Credentials",
+          "in_reach": "hashed session fields, admission fences around Ambit's Secrets, and grant handling",
+          "not_in_reach": "credentials a server or client stores itself"
+        },
+        {
+          "id": "AML.T0068",
+          "title": "LLM Prompt Obfuscation",
+          "in_reach": "the injection guard's builtin rules on tool results",
+          "not_in_reach": "obfuscation that matches no guard rule"
+        },
+        {
+          "id": "AML.T0073",
+          "title": "Impersonation",
+          "in_reach": "identity from credentials only, verified email at console sign-in and separate public/private sessions",
+          "not_in_reach": "a genuine identity provider account controlled by another person"
+        },
+        {
+          "id": "AML.T0081",
+          "title": "Modify AI Agent Configuration",
+          "in_reach": "approved tool definitions, duplicate names and per-person servers pinned once read",
+          "not_in_reach": "changes an admin approves"
+        },
+        {
+          "id": "AML.T0083",
+          "title": "Credentials from AI Agent Configuration",
+          "in_reach": "the console's Secret refusal and admission fences",
+          "not_in_reach": "a server's own environment and files"
+        },
+        {
+          "id": "AML.T0084.001",
+          "title": "Discover AI Agent Configuration: Tool Definitions",
+          "in_reach": "tools/list shows only tools the person may use and that are approved",
+          "not_in_reach": "tool definitions an admin sees in the console"
+        },
+        {
+          "id": "AML.T0086",
+          "title": "Exfiltration via AI Agent Tool Invocation",
+          "in_reach": "argument rules and refusal records before tool execution",
+          "not_in_reach": "data sent by an allowed call with allowed arguments"
+        },
+        {
+          "id": "AML.T0091.000",
+          "title": "Use Alternate Authentication Material: Application Access Token",
+          "in_reach": "personal keys, OAuth tokens, agent keys and session handling at the gateway",
+          "not_in_reach": "a valid token used within its granted rights"
+        },
+        {
+          "id": "AML.T0098",
+          "title": "AI Agent Tool Credential Harvesting",
+          "in_reach": "per-person app tokens and the broker's network policy",
+          "not_in_reach": "a token the server itself leaks"
+        },
+        {
+          "id": "AML.T0099",
+          "title": "AI Agent Tool Data Poisoning",
+          "in_reach": "injection guard on tool results",
+          "not_in_reach": "poisoned content that matches no guard rule"
+        },
+        {
+          "id": "AML.T0101",
+          "title": "Data Destruction via AI Agent Tool Invocation",
+          "in_reach": "argument limits such as max and notContains before a tool runs",
+          "not_in_reach": "destructive actions inside an allowed call"
+        },
+        {
+          "id": "AML.T0105",
+          "title": "Escape to Host",
+          "in_reach": "admission policies on Ambit's component accounts and workloads",
+          "not_in_reach": "a container escape in third-party code that Kubernetes policies do not catch"
+        },
+        {
+          "id": "AML.T0106",
+          "title": "Exploitation for Credential Access",
+          "in_reach": "admission policy on service-account token Secrets",
+          "not_in_reach": "credential access inside a component container"
+        },
+        {
+          "id": "AML.T0109",
+          "title": "AI Supply Chain Rug Pull",
+          "in_reach": "tool pins and approval of changed definitions",
+          "not_in_reach": "a server that changes its code without changing its tool definitions"
+        },
+        {
+          "id": "AML.T0110.000",
+          "title": "AI Agent Tool Poisoning: Definition and Instructions",
+          "in_reach": "tool definitions pinned, changed tools hidden and approvals bound to what was read",
+          "not_in_reach": "a poisoned definition an admin approves"
+        },
+        {
+          "id": "AML.T0110.002",
+          "title": "AI Agent Tool Poisoning: Runtime Response",
+          "in_reach": "the injection guard on tool results and the stdio proxy's handling of stderr",
+          "not_in_reach": "messages that are not tool results (#333)"
+        },
+        {
+          "id": "AML.T0132",
+          "title": "Misconfigured or Publicly Exposed AI Services",
+          "in_reach": "NetworkPolicies around Ambit's Services and the front door's ready check",
+          "not_in_reach": "a service exposed by a separate deployment"
+        },
+        {
+          "id": "AML.T0080",
+          "title": "AI Agent Context Poisoning",
+          "reason": "memory and context stores are inside the agent; Ambit sees single requests"
+        },
+        {
+          "id": "AML.T0070",
+          "title": "RAG Poisoning",
+          "reason": "retrieval stores are not behind Ambit"
+        },
+        {
+          "id": "AML.T0071",
+          "title": "False RAG Entry Injection",
+          "reason": "as T0070"
+        },
+        {
+          "id": "AML.T0020",
+          "title": "Training Data Poisoning",
+          "reason": "training happens outside Ambit"
+        },
+        {
+          "id": "AML.T0147",
+          "title": "Poison AI Model",
+          "reason": "the model is the provider's"
+        },
+        {
+          "id": "AML.T0024",
+          "title": "Exfiltration via AI Inference API",
+          "reason": "model extraction through allowed calls looks like normal use; Budgets only slow it"
+        },
+        {
+          "id": "AML.T0137",
+          "title": "Training Data Information from AI Models",
+          "reason": "as T0024"
+        },
+        {
+          "id": "AML.T0110.001",
+          "title": "AI Agent Tool Poisoning: Implementation",
+          "reason": "Ambit pins what a tool says it is, not its code"
+        },
+        {
+          "id": "AML.T0094",
+          "title": "Delay Execution of LLM Instructions",
+          "reason": "the delay happens in the agent's memory"
+        },
+        {
+          "id": "AML.T0092",
+          "title": "Manipulate User LLM Chat History",
+          "reason": "chat history is in the client"
+        },
+        {
+          "id": "AML.T0100",
+          "title": "AI Agent Clickbait",
+          "reason": "web pages an agent visits do not pass through Ambit"
+        },
+        {
+          "id": "AML.T0136",
+          "title": "Exfiltration via AI User Interface",
+          "reason": "the user interface is the client's"
+        },
+        {
+          "id": "AML.T0077",
+          "title": "LLM Response Rendering",
+          "reason": "rendering happens in the client"
+        },
+        {
+          "id": "AML.T0062",
+          "title": "Discover LLM Hallucinations",
+          "reason": "a model property"
+        },
+        {
+          "id": "AML.T0140",
+          "title": "Centralized AI Service Request Routing",
+          "reason": "adversary infrastructure, not an attack on Ambit"
+        },
+        {
+          "id": "AML.T0141",
+          "title": "AI Service Request Metadata Sanitization",
+          "reason": "adversary infrastructure"
+        },
+        {
+          "id": "AML.T0008.005",
+          "title": "Acquire Infrastructure: AI Service Proxies",
+          "reason": "adversary infrastructure"
+        }
+      ]
+    }
+  },
+  "gaps": {
+    "owasp-agentic": {
+      "ASI01": ["#82"],
+      "ASI02": ["#385"],
+      "ASI03": ["FX14"],
+      "ASI04": [],
+      "ASI05": ["#385"],
+      "ASI07": ["#82"],
+      "ASI08": [],
+      "ASI10": ["FX14"]
+    },
+    "owasp-mcp": {
+      "MCP01": [],
+      "MCP02": [],
+      "MCP03": [],
+      "MCP04": [],
+      "MCP05": ["#385"],
+      "MCP06": ["#333", "#82"],
+      "MCP07": ["#401", "#943", "FX14"],
+      "MCP08": ["FX14"],
+      "MCP09": ["#401", "#943", "FX14"],
+      "MCP10": ["#333"]
+    },
+    "owasp-llm": {
+      "LLM01": ["#82"],
+      "LLM02": ["#333"],
+      "LLM03": [],
+      "LLM06": [],
+      "LLM10": ["#385"]
+    },
+    "mitre-atlas": {
+      "AML.T0010.004": [],
+      "AML.T0010.005": [],
+      "AML.T0011.002": [],
+      "AML.T0012": [],
+      "AML.T0029": [],
+      "AML.T0034": [],
+      "AML.T0040": [],
+      "AML.T0049": [],
+      "AML.T0050": ["#385"],
+      "AML.T0051.000": ["#82"],
+      "AML.T0051.001": ["#333", "#82"],
+      "AML.T0053": [],
+      "AML.T0054": ["#82"],
+      "AML.T0055": [],
+      "AML.T0068": ["#82"],
+      "AML.T0073": [],
+      "AML.T0081": [],
+      "AML.T0083": [],
+      "AML.T0084.001": [],
+      "AML.T0086": [],
+      "AML.T0091.000": [],
+      "AML.T0098": [],
+      "AML.T0099": ["#82"],
+      "AML.T0101": ["#385"],
+      "AML.T0105": [],
+      "AML.T0106": [],
+      "AML.T0109": [],
+      "AML.T0110.000": [],
+      "AML.T0110.002": ["#333"],
+      "AML.T0132": ["FX14"]
+    }
+  }
+}

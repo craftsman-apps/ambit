@@ -5,6 +5,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -35,6 +37,7 @@ func TestAdmissionLimitsMCPServerProxyAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, rendered)
 	}
+	rendered = withoutWorkloadCreators(rendered)
 	env := &envtest.Environment{}
 	cfg, err := env.Start()
 	if err != nil {
@@ -105,16 +108,16 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 	outside := admClient(t, cfg, "system:serviceaccount:"+otherNS+":demo-proxy-runner", "")
 	person := admClient(t, cfg, "someone", "")
 	const (
-		msgName   = "may create or change only the StatefulSet named like its server"
-		msgSpec   = "has to run as <server>-sa and may not have a PersistentVolumeClaim"
-		msgOwner  = "may not change a Service that another object owns"
-		msgPod    = "may carry only the label app=<server>"
-		msgSvc    = "has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs"
-		msgAttach = "may attach only to the pods of its own StatefulSet"
-		msgSuffix = "may not make Services for a server whose name ends in -proxy or -headless"
-		msgSecret = "may take only the Secret keys that its MCPServer names"
-		msgOwn    = "may not use a Secret that Ambit uses itself"
-		msgPlugin = "may not have a volume of a type that hands a Secret to a node plugin"
+		msgName    = "may create or change only the StatefulSet named like its server"
+		msgSpec    = "has to run as <server>-sa and may not have a PersistentVolumeClaim"
+		msgOwner   = "may not change a Service that another object owns"
+		msgPod     = "may carry only the label app=<server>"
+		msgSvc     = "has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs"
+		msgAttach  = "may attach only to the pods of its own StatefulSet"
+		msgSuffix  = "may not make Services for a server whose name ends in -proxy or -headless"
+		msgSecret  = "may take only the Secret keys that its MCPServer names"
+		msgOwn     = "may not use a Secret that Ambit uses itself"
+		msgVolumes = "may have only emptyDir, configMap, downwardAPI, projected and secret volumes"
 	)
 	refused := func(err error, msg string) bool { return err != nil && strings.Contains(err.Error(), msg) }
 	sts := func(ns, name, account string, volumes ...corev1.Volume) *appsv1.StatefulSet {
@@ -394,23 +397,27 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 			p.Volumes = []corev1.Volume{volume("tok", corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "t", Audience: "https://vault.example.com"}}}}})}
 		}),
 		"an image pull Secret": secretCase(func(p *corev1.PodSpec) { p.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "registry-creds"}} }),
-		"a CSI volume": secretCase(func(p *corev1.PodSpec) {
-			p.Volumes = []corev1.Volume{volume("c", corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{Driver: "secrets-store.csi.k8s.io"}})}
-		}),
-		"an NFS volume": secretCase(func(p *corev1.PodSpec) {
-			p.Volumes = []corev1.Volume{volume("n", corev1.VolumeSource{NFS: &corev1.NFSVolumeSource{Server: "nfs.example.com", Path: "/"}})}
-		}),
 	} {
-		want := msgSecret
-		if what == "a CSI volume" { // policy 5 and policy 6 both refuse it; the API server reports the first
-			want = msgPlugin
-		}
-		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, want) {
+		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgSecret) {
 			t.Errorf("%s must be refused, got %v", what, err)
 		}
 	}
-	// Volume types that hand a Secret to a node plugin (#918): refused whatever the Secret's name, also without an MCPServer.
-	for what, src := range map[string]corev1.VolumeSource{
+	// A volume type outside the allow list (policy 5): with an MCPServer both policy 5 and policy 6 refuse it, and the API server reports one of them.
+	nfs := secretCase(func(p *corev1.PodSpec) {
+		p.Volumes = []corev1.Volume{volume("n", corev1.VolumeSource{NFS: &corev1.NFSVolumeSource{Server: "nfs.example.com", Path: "/"}})}
+	})
+	if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, nfs, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgVolumes) && !refused(err, msgSecret) {
+		t.Errorf("an NFS volume must be refused, got %v", err)
+	}
+	// Volume types that hand a Secret to a node plugin (#918), and others outside the allow list (nfs, image), are refused whatever the Secret's name,
+	// also without an MCPServer. The server has no MCPServer, so policy 6 allows the object and only policy 5 refuses it.
+	plugin := admClient(t, cfg, "system:serviceaccount:"+admNS+":plugin-proxy-runner", "")
+	pluginCase := func(f func(*corev1.PodSpec)) *appsv1.StatefulSet {
+		x := sts(admNS, "plugin", "plugin-sa")
+		f(&x.Spec.Template.Spec)
+		return x
+	}
+	pluginVolumes := map[string]corev1.VolumeSource{
 		"csi":        {CSI: &corev1.CSIVolumeSource{Driver: "x.example.com"}},
 		"flexVolume": {FlexVolume: &corev1.FlexVolumeSource{Driver: "x.example.com/flex"}},
 		"cephfs":     {CephFS: &corev1.CephFSVolumeSource{Monitors: []string{"m.example.com"}}},
@@ -420,10 +427,37 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		"cinder":     {Cinder: &corev1.CinderVolumeSource{VolumeID: "v"}},
 		"scaleIO":    {ScaleIO: &corev1.ScaleIOVolumeSource{Gateway: "g.example.com", System: "s", SecretRef: &corev1.LocalObjectReference{Name: "any"}, VolumeName: "v"}},
 		"storageos":  {StorageOS: &corev1.StorageOSVolumeSource{VolumeName: "v", SecretRef: &corev1.LocalObjectReference{Name: "any"}}},
+		"nfs":        {NFS: &corev1.NFSVolumeSource{Server: "nfs.example.com", Path: "/"}},
+		"image":      {Image: &corev1.ImageVolumeSource{Reference: "example.com/data:1"}},
+	}
+	for what, src := range pluginVolumes {
+		x := pluginCase(func(p *corev1.PodSpec) { p.Volumes = []corev1.Volume{volume("v", src)} })
+		if _, err := plugin.AppsV1().StatefulSets(admNS).Create(ctx, x, metav1.CreateOptions{DryRun: []string{"All"}}); !refused(err, msgVolumes) {
+			t.Errorf("a %s volume must be refused with %q, got %v", what, msgVolumes, err)
+		}
+	}
+	// #1025: since ToolHive 0.79 the proxy's own write is a patch of the StatefulSet that the operator made. A patch that adds a volume of
+	// each of the nine types is refused as well, also without an MCPServer.
+	must(admin.Create(ctx, sts(admNS, "plugin", "plugin-sa")))
+	for what, src := range pluginVolumes {
+		b, err := json.Marshal(corev1.Volume{Name: "v", VolumeSource: src})
+		must(err)
+		patch := []byte(`{"spec":{"template":{"spec":{"volumes":[` + string(b) + `]}}}}`)
+		if _, err := plugin.AppsV1().StatefulSets(admNS).Patch(ctx, "plugin", types.StrategicMergePatchType, patch, metav1.PatchOptions{DryRun: []string{"All"}}); !refused(err, msgVolumes) {
+			t.Errorf("a patch that adds a %s volume must be refused with %q, got %v", what, msgVolumes, err)
+		}
+	}
+	// The five types of the allow list pass when no MCPServer exists, with a Secret of the customer's own for the Secret volume.
+	for what, src := range map[string]corev1.VolumeSource{
+		"emptyDir":    {EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		"configMap":   {ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "customer-config"}}},
+		"downwardAPI": {DownwardAPI: &corev1.DownwardAPIVolumeSource{}},
+		"projected":   {Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "t"}}}}},
+		"secret":      {Secret: &corev1.SecretVolumeSource{SecretName: "customer-token"}},
 	} {
-		x := secretCase(func(p *corev1.PodSpec) { p.Volumes = []corev1.Volume{volume("v", src)} })
-		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgPlugin) {
-			t.Errorf("a %s volume must be refused with %q, got %v", what, msgPlugin, err)
+		x := pluginCase(func(p *corev1.PodSpec) { p.Volumes = []corev1.Volume{volume("v", src)} })
+		if _, err := plugin.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); err != nil {
+			t.Errorf("a %s volume is in the allow list and must pass without an MCPServer, got %v", what, err)
 		}
 	}
 	// A Secret that Ambit uses itself: refused by policy 5 also when the MCPServer does not exist yet (policy 6 allows a missing
@@ -482,7 +516,7 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		}
 	}
 
-	// Other objects: another name, another account, no account, a PersistentVolumeClaim volume.
+	// Other objects: another name, another account, no account.
 	for _, c := range []struct {
 		what string
 		s    *appsv1.StatefulSet
@@ -492,8 +526,6 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		{"a StatefulSet that runs as another account", sts(admNS, "demo-2", "other-sa"), msgName},
 		{"a StatefulSet named like the server with another account", sts(admNS, "demo", "other-sa"), msgSpec},
 		{"a StatefulSet without an account (the default account)", sts(admNS, "demo", ""), msgSpec},
-		// Two policies refuse a PersistentVolumeClaim volume of "demo" (it has an MCPServer); either message will do.
-		{"a StatefulSet with a PersistentVolumeClaim volume", sts(admNS, "demo", "demo-sa", pvc), "ValidatingAdmissionPolicy"},
 	} {
 		var err error
 		if c.s.Name == "demo" {
@@ -506,7 +538,11 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		}
 	}
 	// A new StatefulSet (the API server checks an update of an existing one for immutable fields before admission).
+	// The server "vol" has no MCPServer, so policy 6 allows these objects and only policy 5 refuses them.
 	vol := admClient(t, cfg, "system:serviceaccount:"+admNS+":vol-proxy-runner", "")
+	if _, err := vol.AppsV1().StatefulSets(admNS).Create(ctx, sts(admNS, "vol", "vol-sa", pvc), metav1.CreateOptions{DryRun: []string{"All"}}); !refused(err, msgSpec) {
+		t.Errorf("a StatefulSet with a PersistentVolumeClaim volume must be refused, got %v", err)
+	}
 	if _, err := vol.AppsV1().StatefulSets(admNS).Create(ctx, sts(admNS, "vol", "vol-sa", ephemeral), metav1.CreateOptions{}); !refused(err, msgSpec) {
 		t.Errorf("a StatefulSet with a generic ephemeral volume must be refused, got %v", err)
 	}
@@ -618,6 +654,7 @@ func TestAdmissionSecretsPolicyWithoutMCPServerCRD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, rendered)
 	}
+	rendered = withoutWorkloadCreators(rendered)
 	env := &envtest.Environment{}
 	cfg, err := env.Start()
 	if err != nil {

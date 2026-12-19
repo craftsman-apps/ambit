@@ -16,7 +16,7 @@ if [[ -z "${CI:-}" && "${AMBIT_ALLOW_DEFAULT_PORT:-}" != 1 ]]; then
       8080|8443) echo "FAIL the address $_u uses port 8080 or 8443, the ports of a shared local Ambit. Run on a cluster of your own: set BASE=http://console.localtest.me:<its host port> (and KEYCLOAK, MCP, AMBIT_LLM_URL if you set them)."; exit 1 ;;
     esac
   done
-  if [[ -f "${BASH_SOURCE[1]:-}" ]] && grep -v '^[[:space:]]*#' "${BASH_SOURCE[1]}" | grep -Eq '(localtest\.me|localhost|127\.0\.0\.1):(8080|8443)'; then
+  if [[ -f "${BASH_SOURCE[1]:-}" ]] && grep -v '^[[:space:]]*#' "${BASH_SOURCE[1]}" | grep -E '(localtest\.me|localhost|127\.0\.0\.1):(8080|8443)' >/dev/null; then
     echo "FAIL ${BASH_SOURCE[1]} has an address on port 8080 or 8443 in its code, the ports of a shared local Ambit, and is not converted to run on a cluster of its own yet (set AMBIT_ALLOW_DEFAULT_PORT=1 only on a machine that has no other Ambit)."
     exit 1
   fi
@@ -85,8 +85,16 @@ rendered() {
   local o; mkdir -p "$W/rendered"; o="$W/rendered/$(basename "$1")"
   sed -e "s/localtest\\.me:8080/localtest.me:$HOST_PORT/g" -e "s/localtest\\.me:8443/localtest.me:${HTTPS_PORT:-8443}/g" "$1" > "$o"; echo "$o"
 }
-pass() { echo "PASS $1"; }
-fail() { echo "FAIL $1"; e2e_fail_line "$1"; [[ -t 1 ]] || { echo "FAIL $1" >&2; e2e_fail_line "$1" >&2; }; exit 1; }  # also stderr: stdout may be captured
+# Attack-test case IDs: at_case (and at_case_where) tag the next pass or fail; see test/lib-attack.sh.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-attack.sh"
+pass() {
+  echo "PASS $1$(_at_ids_suffix)"
+  _at_record pass "$1" "${BASH_SOURCE[1]:-$0}" || exit 1
+}
+fail() {
+  echo "FAIL $1$(_at_ids_suffix)"; e2e_fail_line "$1"; [[ -t 1 ]] || { echo "FAIL $1$(_at_ids_suffix)" >&2; e2e_fail_line "$1" >&2; }
+  _at_record fail "$1" "${BASH_SOURCE[1]:-$0}" || true; exit 1
+}  # also stderr: stdout may be captured
 
 # hop METHOD URL [curl args]: one request with the shared cookie jar; sets CODE and LOC.
 hop() {
@@ -101,7 +109,7 @@ hop() {
 follow() { local n=0; while [[ "$CODE" =~ ^30 && $n -lt 15 ]]; do hop GET "$LOC"; n=$((n+1)); done; }
 # form_action: the first <form action> on the last page, made absolute.
 form_action() {
-  local a; a=$(grep -o 'action="[^"]*"' "$W/body" | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
+  local a; a=$(grep -o 'action="[^"]*"' "$W/body" | sed -n '1p' | cut -d'"' -f2 | sed 's/&amp;/\&/g')
   [[ -z "$a" || "$a" == http* ]] && echo "$a" || echo "$BASE$a"
 }
 # sign_in CONNECTOR USER PASSWORD: Dex local form (login=) or Keycloak form (username=).
@@ -126,6 +134,19 @@ api() {
   [[ $# -ge 3 ]] && a+=(-H 'Content-Type: application/json' -d "$3")
   command curl "${a[@]}" "$BASE$2"
 }
+# valkey_cli ARGS...: valkey-cli in the bundled Valkey pod, authenticated with the password of this test cluster
+# (Secret ambit-valkey). The plain password is not in the Valkey pod's own environment; REDISCLI_AUTH is set for this
+# one command only.
+valkey_cli() {
+  local pw; pw=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d)
+  printf '%s\n' "$pw" | kubectl -n "$NS" exec -i deploy/ambit-valkey -- sh -c 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec valkey-cli "$@"' sh "$@"
+}
+# valkey_sh SCRIPT: a shell command in the bundled Valkey pod with REDISCLI_AUTH set (for example a pipeline of
+# valkey-cli commands).
+valkey_sh() {
+  local pw; pw=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d)
+  printf '%s\n' "$pw" | kubectl -n "$NS" exec -i deploy/ambit-valkey -- sh -c 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec sh -c "$1"' sh "$1"
+}
 # object_version PATH: the version that an edit form opened now would send, from GET PATH. It works for a rule
 # (GET /api/access-rules/NAME) and for an agent (GET /api/agents/NAME). A budget has no route of its own: read it from the list
 # (GET /api/budgets). A PUT of a rule or a budget, and a PATCH of an agent, must carry the version ("version"); without it the
@@ -144,6 +165,12 @@ reached_provider() {
   fi
   return 1
 }
+# live_pods NS [KUBECTL-GET-ARGS...]: the names of the pods that are not being deleted, one per line. A rollout restart,
+# a Helm upgrade or a pod delete leaves the old pod in the list (with a deletion timestamp, often still "Running") until
+# it has ended, so a step that counts pods, takes the first one or forwards a port to each one right after a restart reads
+# only these (#957). live_pod NS [ARGS...] is the first of them. Example: live_pods "$NS" -l app.kubernetes.io/name=ambit-guard
+live_pods() { local ns=$1; shift; kubectl -n "$ns" get pods "$@" -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}'; }
+live_pod() { live_pods "$@" | sed -n 1p; }
 # sso_settled NS: after a Helm upgrade that restarts Dex or the console, wait until sign-in reaches only the new pods
 # (#242). rollout status returns when an old pod is marked for deletion, not when it stops: Dex rolls with a surge pod,
 # so the old Dex, with the old connectors and issuer, can still answer for a moment, and even after it is gone the
@@ -165,13 +192,13 @@ me_status() { curl -s ${CURL_CA:+--cacert "$CURL_CA"} -o "$W/me" -w '%{http_code
 # API server's pod proxy. Its image has no shell tools, so the mounted ConfigMap cannot be read with exec.
 # Lines look like "ambit-llm.spend_group_eng: unit=DAY requests_per_unit=5, shadow_mode: false, ...".
 rlconfig() {
-  local pod; pod=$(kubectl -n "$1" get pod -l app.kubernetes.io/name=ambit-ratelimit --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+  local pod; pod=$(live_pod "$1" -l app.kubernetes.io/name=ambit-ratelimit --field-selector=status.phase=Running 2>/dev/null)
   [[ -n "$pod" ]] && kubectl get --raw "/api/v1/namespaces/$1/pods/$pod:6070/proxy/rlconfig" 2>/dev/null
 }
 # wait_rl NS TEXT: wait until the loaded limits contain TEXT; fail after 3 minutes (ConfigMaps reach pods in up to ~2)
 wait_rl() {
   for _ in $(seq 1 60); do [[ "$(rlconfig "$1")" == *"$2"* ]] && return 0; sleep 3; done
-  fail "ratelimit did not load '$2' (loaded: $(rlconfig "$1" | head -5 | tr '\n' ' '))"
+  fail "ratelimit did not load '$2' (loaded: $(rlconfig "$1" | sed -n '1,5p' | tr '\n' ' '))"
 }
 # ensure_llm_setup NS: Keycloak test IdP, SSO + LLM chart values, provider key Secret, test catalog.
 # Every LLM test calls this, so each can run on its own after `make install`.
@@ -221,7 +248,7 @@ mcp_status() {
 # (charts/ambit/templates/keys/admission.yaml); step 4c acts as the namespace controller the same way.
 console_kubectl() {
   kubectl -n "$NS" --as="system:serviceaccount:$NS:ambit-console" \
-    --as-user-extra="authentication.kubernetes.io/pod-name=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-console -o jsonpath='{.items[0].metadata.name}')" "$@"
+    --as-user-extra="authentication.kubernetes.io/pod-name=$(live_pod "$NS" -l app.kubernetes.io/name=ambit-console)" "$@"
 }
 # forge_test_key EMAIL GROUPS-JSON TARGETS-JSON SECONDS: a console test key made the way the console makes it
 # (docs/maintainers/console-test-key.md). The console never gives the key to a browser, so a test that holds the gateway to the
@@ -274,6 +301,83 @@ mcp_ready() {
   kubectl -n "$1" wait "accessrules.ambitproject.dev" --all --for=condition=Ready --timeout=60s >/dev/null || fail "access rules not Ready"
   kubectl -n "$1" wait agentgatewaybackend/ambit-mcp --for=condition=Accepted --timeout=60s >/dev/null || fail "MCP backend not accepted"
 }
+# toolhive_settled NS [SECS]: ToolHive's operator has finished restarting what it owns for the image MCP servers: every Server that has
+# an image has its proxy Deployment, which runs the operator's runner image (TOOLHIVE_RUNNER_IMAGE) and is rolled out, every server
+# StatefulSet is rolled out, and no pod of them is still terminating (an old proxy that is shutting down still takes requests that the
+# gateway sends to its old address: this is when the HTTP 500 of issue #1045 happens). After a `helm upgrade` that moves ToolHive, the
+# operator starts that restart about 20 s after Helm has returned (measured on kind), so `helm --wait` and the rollout of Ambit's own
+# Deployments are over before it begins; a check that runs then meets the restart. Bounded: 1 (and a message on stderr) after SECS
+# seconds, default 300. 0 at once when there is no operator (mcp.enabled false). 1 at once when kubectl cannot be read or the operator
+# does not name its runner image: never a silent pass. Sets TOOLHIVE_RESTART_FROM to the Unix time of the poll before the one that first saw
+# a proxy on the new image (the restart began after it), or leaves it empty when the first poll already saw one (it began earlier).
+toolhive_settled() {
+  local ns=$1 secs=${2:-300} end op want servers pending nnew first=1 prev last=
+  end=$((SECONDS + secs)); TOOLHIVE_RESTART_FROM=
+  op=$(kubectl --request-timeout=20s -n "$ns" get deploy -l app.kubernetes.io/name=toolhive-operator -o jsonpath='{.items[*].metadata.name}') ||
+    { echo "toolhive_settled: kubectl cannot list the ToolHive operator" >&2; return 1; }
+  op=${op%% *}
+  [[ -n "$op" ]] || return 0
+  want=$(kubectl --request-timeout=20s -n "$ns" get deploy "$op" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="TOOLHIVE_RUNNER_IMAGE")].value}') || want=
+  [[ -n "$want" ]] || { echo "toolhive_settled: the operator $op has no env TOOLHIVE_RUNNER_IMAGE" >&2; return 1; }
+  while :; do
+    prev=$(date -u +%s)
+    # The Servers that have an image are read in every round: a failed read is "not settled", never an empty list.
+    servers=$(kubectl --request-timeout=20s -n "$ns" get servers.ambitproject.dev -o jsonpath='{range .items[?(@.spec.image)]}{.metadata.name}{" "}{end}' 2>/dev/null) || servers="servers-lookup-failed"
+    pending=$( (kubectl --request-timeout=20s -n "$ns" get deploy,statefulset,pods -o json 2>/dev/null || echo "") | python3 -c '
+import json, sys
+want, servers = sys.argv[1], sys.argv[2].split()
+try:
+    items = json.load(sys.stdin)["items"]
+except Exception:
+    print("kubectl-failed|0"); sys.exit()
+out, proxies, owned, new = [], set(), set(), 0
+for o in items:
+    if o["kind"] == "Pod" or not any(r.get("kind") == "MCPServer" for r in o["metadata"].get("ownerReferences", [])):
+        continue
+    s, sp, name = o.get("status", {}), o["spec"], o["metadata"]["name"]
+    n = sp.get("replicas", 1)
+    owned.add(name)
+    if o["kind"] == "Deployment":
+        proxies.add(name)
+        new += sp["template"]["spec"]["containers"][0]["image"] == want
+    if s.get("observedGeneration") != o["metadata"].get("generation"):
+        out.append(name)
+    elif o["kind"] == "Deployment":
+        if sp["template"]["spec"]["containers"][0]["image"] != want or not (s.get("updatedReplicas", 0) == s.get("replicas", 0) == s.get("availableReplicas", 0) == n):
+            out.append(name)
+    elif s.get("currentRevision") != s.get("updateRevision") or s.get("readyReplicas", 0) != n:
+        out.append(name)
+# a pod of a proxy (<deployment>-<hash>-<id>) or of a server (<statefulset>-<n>) that is still shutting down
+for o in items:
+    if o["kind"] == "Pod" and o["metadata"].get("deletionTimestamp") and any(o["metadata"]["name"].startswith(w + "-") for w in owned):
+        out.append(o["metadata"]["name"] + "(terminating)")
+out += [x + "(no proxy yet)" for x in servers if x not in proxies]
+print(" ".join(out) + "|" + str(new))' "$want" "$servers") || pending="check-failed|0"
+    nnew=${pending##*|}; pending=${pending%|*}
+    if [[ -z "$TOOLHIVE_RESTART_FROM" && "$nnew" =~ ^[0-9]+$ ]] && (( nnew > 0 )) && (( first == 0 )); then TOOLHIVE_RESTART_FROM=$last; fi
+    [[ -z "$pending" && "$servers" != *servers-lookup-failed* ]] && return 0
+    (( SECONDS < end )) || { echo "ToolHive is still restarting these after $secs s: $pending$([[ "$servers" == *servers-lookup-failed* ]] && echo " (the Servers could not be read)")" >&2; return 1; }
+    first=0; last=$prev
+    sleep 2
+  done
+}
+# toolhive_candidate_values TGZ: a values file (on stdout) that gives the operator, the proxy runner and vmcp the images that the ToolHive chart
+# TGZ ships. The Ambit chart pins these three images itself (values.yaml, toolhive-operator.operator.*), so a candidate chart alone would
+# keep the old ones and the upgrade would move nothing but the chart. 1 (and a message on stderr) when one of them is not in the chart.
+toolhive_candidate_values() {
+  local k v out=$'toolhive-operator:\n  operator:\n'
+  for k in image toolhiveRunnerImage vmcpImage; do
+    v=$(tar -xzOf "$1" toolhive-operator/values.yaml 2>/dev/null | sed -n "s/^  $k: *\([^ #]*\).*/\1/p" | sed -n '1p')
+    [[ -n "$v" ]] || { echo "toolhive_candidate_values: no operator.$k in $1" >&2; return 1; }
+    out+="    $k: $v"$'\n'
+  done
+  printf %s "$out"
+}
+# upgrade_bad_counts FILE FROM TO: FILE has one line "<unix time> <HTTP status>" for every request that failed (test/upgrade.sh).
+# Prints "<failed from FROM to TO> <failed at any other time>".
+upgrade_bad_counts() {
+  awk -v from="$2" -v to="$3" 'NF >= 2 { if ($1 >= from && $1 <= to) i++; else o++ } END { print i + 0, o + 0 }' "$1" 2>/dev/null || echo "0 0"
+}
 tools() {
   mcp_open "$1"
   TOOLS=$(mcp_send '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' |
@@ -325,6 +429,18 @@ pod_curl() {
       curl -s -m 3 -o /dev/null -w '%{http_code}' "$@" "$url" 2>"$W/pod_curl.err") || true   # kubectl errors stay in $W/pod_curl.err
     out=${out: -3}
     [[ $out =~ ^[0-9]{3}$ ]] && { echo "$out"; return; }
+  done
+  echo ERR
+}
+# pod_curl_result LABELS URL [CURL ARGS...]: "R:<http code> <curl exit>" of a request seen from a pod; R:000 28 is a
+# timeout (no answer), while R:000 7 is connection refused and R:<1-5xx> 0 is a real HTTP answer.
+pod_curl_result() {
+  local out labels=$1 url=$2 try; shift 2
+  for try in 1 2 3; do
+    out=$(kubectl -n "$NS" run "probe-$RANDOM" --rm -i --restart=Never --quiet --image="$CURL_IMAGE" --labels="$labels" --command -- \
+      curl -s -m 3 -o /dev/null -w 'R:%{http_code} %{exitcode}' "$@" "$url" 2>"$W/pod_curl.err") || true
+    out=$(grep -o 'R:[0-9][0-9][0-9] [0-9]*' <<<"$out" | tail -1 || true)
+    [[ $out =~ ^R:[0-9]{3}\ [0-9]+$ ]] && { echo "$out"; return; }
   done
   echo ERR
 }

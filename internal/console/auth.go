@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +39,10 @@ type AuthConfig struct {
 	// Offboarding is the cached offboarding list (data.emails and data.sessionsBefore) that every signed-in request
 	// checks; nil leaves open sessions unchecked (tests of other parts). Set by the console server.
 	Offboarding *OffboardingCache
+	// ConnectorIssuers maps the ID of a Dex connector of type oidc, whose user ID is the provider's own sub, to the issuer of that
+	// provider (the chart renders it from sso.connectors into AMBIT_DEX_CONNECTOR_ISSUERS). Such a connector gives the same
+	// account source as ambit-auth's sign-in at that issuer; every other connector's source is dex:<connector ID>.
+	ConnectorIssuers map[string]string
 }
 
 type Auth struct {
@@ -56,6 +62,10 @@ type Auth struct {
 	offboarded func(ctx context.Context, email string) (bool, error)
 	// offboarding checks open sessions against the offboarding list and the per-person void marks.
 	offboarding *OffboardingCache
+	// bind is KeyService.BindPerson (set by the console server): the one place that binds the address to the account. nil in tests of
+	// the sign-in alone: such a session has no person.
+	bind             func(ctx context.Context, email string, id SignInIdentity, via string) (string, error)
+	connectorIssuers map[string]string
 }
 
 // loginTx is kept in a short-lived signed cookie between /auth/login and /auth/callback.
@@ -96,7 +106,7 @@ func NewAuth(ctx context.Context, c AuthConfig) (*Auth, error) {
 		codec:    Codec{Key: c.SessionKey},
 		ttl:      c.SessionTTL,
 		secure:   strings.HasPrefix(c.PublicURL, "https://"),
-		onSignIn: c.OnSignIn, authTimeOptional: c.TokenMayLackAuthTime, offboarding: c.Offboarding,
+		onSignIn: c.OnSignIn, authTimeOptional: c.TokenMayLackAuthTime, offboarding: c.Offboarding, connectorIssuers: c.ConnectorIssuers,
 	}
 	a.bindOffboarding()
 	return a, nil
@@ -230,6 +240,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		Groups        []string `json:"groups"`
 		Federated     struct {
 			ConnectorID string `json:"connector_id"`
+			UserID      string `json:"user_id"`
 		} `json:"federated_claims"`
 	}
 	if err := idt.Claims(&cl); err != nil || cl.Email == "" {
@@ -279,8 +290,23 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		a.finishStepUp(w, r, tx, idt.Subject, cl.Email, roleFor(cl.Federated.ConnectorID, cl.Email, cl.Groups), cl.AuthTime)
 		return
 	}
+	// The last check: bind the address to the account that signed in. Every check above (signature, issuer, nonce, audience, expiry,
+	// verified email, service domain, offboarding list) has passed, so a refused sign-in never holds an address.
+	person := ""
+	if a.bind != nil {
+		id, ok := signInIdentity(a.connectorIssuers, cl.Federated.ConnectorID, cl.Federated.UserID)
+		if !ok { // Dex always sends federated_claims; a token without them cannot be compared with the account of the address
+			fail("no-federated-claims", "ID token has no account", nil)
+			return
+		}
+		var err error
+		if person, err = a.bind(r.Context(), cl.Email, id, ViaConsole); err != nil {
+			a.refuseBind(w, r, cl.Email, err)
+			return
+		}
+	}
 	now := a.clock()
-	s := Session{ID: randomString(), Sub: idt.Subject, Email: cl.Email, Name: cl.Name, Groups: cl.Groups, Bootstrap: boot,
+	s := Session{ID: randomString(), Sub: idt.Subject, Email: cl.Email, Name: cl.Name, Groups: cl.Groups, Bootstrap: boot, Person: person,
 		Role: roleFor(cl.Federated.ConnectorID, cl.Email, cl.Groups), Exp: now.Add(a.ttl).Unix(), SignedIn: now.Unix()}
 	a.Sessions.AddSession(s)
 	// The sign-in just made is a fresh sign-in, unless the identity provider says the person authenticated earlier (a silent sign-in).
@@ -291,6 +317,45 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		a.onSignIn(context.WithoutCancel(r.Context()), s)
 	}
 	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// signInIdentity is the account of a console sign-in: the upstream issuer and the provider's own account ID for a connector in the
+// map (so a Dex connector for issuer X and ambit-auth signing in at X give one identity), else dex:<connector ID> and the user ID
+// that Dex's connector gave. ok is false when the token named no connector or no user.
+func signInIdentity(issuers map[string]string, connectorID, userID string) (SignInIdentity, bool) {
+	if connectorID == "" || userID == "" {
+		return SignInIdentity{}, false
+	}
+	if iss := issuers[connectorID]; iss != "" {
+		return SignInIdentity{Source: NormalizeSource(iss), Subject: userID}, true // M-1c: a trailing slash is not another source
+	}
+	return SignInIdentity{Source: "dex:" + connectorID, Subject: userID}, true
+}
+
+// refuseBind answers a sign-in that BindPerson did not let in. A refused address gets the sentence of the hold and a refusal record;
+// anything else (no key Lease, an unreadable record) is a 503: the sign-in is not allowed when the account cannot be checked.
+func (a *Auth) refuseBind(w http.ResponseWriter, r *http.Request, email string, err error) {
+	reason := ""
+	switch {
+	case errors.Is(err, ErrAddressReused):
+		reason = "address-reused"
+	case errors.Is(err, ErrAddressHeld):
+		reason = "address-held"
+	}
+	if reason == "" {
+		slog.Error("sign-in: the address could not be bound to the account", "email", email, "err", err)
+		if a.onRefused != nil {
+			a.onRefused(r, refusal.Event{Area: refusal.ConsoleSignIn, Reason: "person-unavailable", Actor: email, Status: http.StatusServiceUnavailable})
+		}
+		http.Error(w, SignInUnavailableText, http.StatusServiceUnavailable)
+		return
+	}
+	slog.Warn("sign-in refused", "reason", reason, "email", email)
+	if a.onRefused != nil {
+		a.onRefused(r, refusal.Event{Area: refusal.ConsoleSignIn, Reason: reason, Actor: email, Status: http.StatusForbidden})
+	}
+	// The login page shows the sentence of the hold in its plain layout and the person can start again from there.
+	http.Redirect(w, r, "/login?error="+url.QueryEscape(reason), http.StatusSeeOther)
 }
 
 func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {

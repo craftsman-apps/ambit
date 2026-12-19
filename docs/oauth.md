@@ -125,7 +125,7 @@ provider whose certificate your cluster does not trust gets its CA in `oauth.sig
 
 Consent creates a **person-mode agent** for the person (see [Agents](agents.md)) named after the platform, and a grant
 (`g-...`). The token carries `ambit_agent`, `ambit_grant`, `ambit_scope` (the ticked servers), `ambit_agent_mode`,
-`ambit_agent_owner_at_issue` and `ambit_platform_declared`. The platform is declared by the platform's redirect host
+`ambit_agent_owner_at_issue`, `ambit_person` and `ambit_platform_declared`. The platform is declared by the platform's redirect host
 (`chatgpt.com` is `chatgpt`); an unknown host is `other`. It is a label, never a proof.
 
 **What a request must look like.** Only the code flow, PKCE with `S256`, the query response mode, and **exactly one**
@@ -326,6 +326,63 @@ request is incomplete (no agent, grant, email or grant type), or the console doe
 already issued are not affected). **The groups in a token are those of the sign-in** (the console does not know a person's groups between
 sign-ins): a group that the person loses at your identity provider counts until the grant ends, at most `oauth.maxGrantDays`; lower it if that
 is too long.
+
+## One address, one account
+
+Ambit binds each email address to **one account at your identity provider**. The first sign-in with an address (in the console, with
+`ambit key create`, or here for a platform) records the account: the identity provider and the account's own ID at it (for OIDC, the `sub` of the ID token).
+The address then gets a **person ID** (`p-` and 24 letters and digits), which is the same for every later sign-in with that account. Keys, agents and
+grants belong to the person ID, and the email stays what it is today: the name that your AccessRules and groups use, and the subject of the tokens.
+
+The console and Ambit's sign-in host (`ambit-auth`) share one rule, `BindPerson` in the console, for every sign-in:
+
+| The sign-in | What happens |
+|---|---|
+| The address has no person ID yet | The account is recorded and the address gets a person ID. Only a first sign-in before `windowEnd` (30 days after the first 0.9.0 start) marks keys, agents and app connections of earlier releases as the person's (M2); a sign-in after the deadline marks nothing |
+| The same account as the recorded one of that identity provider | The sign-in is let in. The time of the last sign-in is written at most once a day |
+| An identity provider that the person has not used yet | It is added to the person; the person ID stays |
+| Another account of an identity provider that the person has used | The sign-in is **refused and the address is held** |
+| An address that is held | Every sign-in with it is refused until an admin decides |
+
+The bootstrap admin of the install (`admin@ambit.local`, the local connector of Dex) is never held.
+
+The first sign-in of an address writes its record, and only the console that holds the key Lease writes. A console that has just started takes the Lease about 15 seconds after the old one stops, and in that time the first sign-in of an address that is not bound yet is answered with "try again" (503, refusal reason `person-unavailable`). Addresses that are bound already sign in as before.
+
+**The source of an account.** For a sign-in of a platform, it is the issuer of the ID token that your identity provider signed. For a console sign-in,
+it is the issuer of the connector in `sso.connectors`: for an OIDC connector with a literal `config.issuer` whose Dex user ID is the provider's `sub`; for a Dex
+`google` connector, `https://accounts.google.com` (Google's `sub`); for a Dex `microsoft` connector, the tenant's Entra issuer `https://login.microsoftonline.com/<tenant>/v2.0`
+(the Microsoft Graph object ID). The `microsoft` connector maps its tenant only when `config.tenant` is a literal tenant GUID (upper or lower case; the source is lower-cased);
+`common`, `organizations` and a domain name cannot name the token's issuer and are left as `dex:<id>`. A Dex `oidc` connector for Entra maps to the same source only when its
+`config.userIDKey` is `oid` (Dex's default `sub` differs from the object ID); set `userIDKey: oid` for an Entra OIDC connector that should match the platform sign-in.
+A trailing slash in an issuer is ignored on both sides, and the tenant GUID of an Entra v2 issuer is compared without regard to case. The chart passes the map to the console
+in the environment variable `AMBIT_DEX_CONNECTOR_ISSUERS`; there is no value to set. Then one person who signs in at the console with Dex and at a platform through
+`ambit-auth` at the same identity provider is one account. Any other connector is the source `dex:<connector id>` (a console sign-in only). Ambit keeps only a keyed hash
+of the account ID (HMAC-SHA256 with a key derived from the console's session key) for the comparison; the raw ID is in the person record and in the held list that an admin
+sees, and nowhere else (not in History, logs or metrics).
+
+**Rotating the session key.** The hash of an account depends on the console's session key. After a rotation, the next sign-in of an account that is already bound is let in by the account ID that its record still has, and the record gets the new hash. A record whose account ID was erased (only the hash is left) cannot be compared after a rotation: that address is held at its next sign-in, and an admin decides. The accounts of a former person (`previous[].accounts`) and the accounts an admin refused with "not this account" (`refused[]`) are kept only as keyed hashes too: after a rotation of the session key they can no longer be compared. A sign-in with a former account is then linked to the person instead of holding the address, and a sign-in with a refused account can hold the address again for an admin to decide. Rotate the session key only when no address changed hands.
+
+**Accounts that differ by application.** Some identity providers give each application registration its own account ID for one person (pairwise `sub`; Microsoft Entra ID does it when the registrations differ). For Microsoft Entra ID, Ambit compares the object ID (`oid`, with the tenant ID in the issuer) on both sides instead of the per-application `sub`; two registrations of one tenant are the same account. On the platform sign-in (`ambit-auth`) the ID token must come from `login.microsoftonline.com/<tenant>/v2.0` and its `tid` must be that tenant and its `oid` non-empty; otherwise the sign-in is refused as `idp-exchange`. A Dex `microsoft` connector needs the tenant as a literal GUID in `config.tenant`, and a Dex `oidc` connector for Entra needs `config.userIDKey: oid`. For other providers, register Dex and `ambit-auth` as **one** application, or use an account ID that is the same in both.
+
+**One provider under two names (limit).** A reuse is found only within the sign-in path that the former holder used. When the console and the sign-in host reach your identity provider under different names (for example a Dex connector not in the map above, or one configured with another issuer spelling), the first sign-in on the other path is linked as a new source to the person instead of being held. Use one connector in the mapped paths for both the console and `ambit-auth`, or do not reuse addresses across those paths.
+
+**Connectors that cannot tell two accounts apart.** Ambit compares the account ID that the connector gives. These settings make the account ID the email address, so two
+accounts with one address look like one account, and Ambit cannot hold the address: OIDC `userIDKey: email`, GitHub and GitLab `useLoginAsID: true`, LDAP
+`userSearch.idAttr: mail`, SAML with a NameID that is the email, and an authproxy whose header is the email. Use an account ID that does not change and is never reused
+(`sub`, the numeric ID, `entryUUID`, a persistent NameID) where you can.
+
+**A held address.**
+
+- The console and `ambit-auth` show: *"Sign-in refused: this email address belonged to another account before. An admin of Ambit must confirm that it now belongs to you."*
+  and record the refusal (`address-reused` for the sign-in that holds the address, `address-held` for the sign-ins after it, areas `console-sign-in` and `oauth-sign-in`; see [Compliance](compliance.md#refused-sign-ins-and-console-requests)).
+- The address goes into the key `held` of the ConfigMap `ambit-offboarded`. Both Gateways refuse its keys and tokens with the reason `address-held`, the token hook refuses its refresh, the console ends its
+  sessions, it makes no key or agent, the sign-in host offers it no server, and capture windows that an admin of that address started stop.
+- The History has the event `address-held` (and `person-bound`, `person-linked` and `person-resolved`).
+- An admin decides in the console API: see [Offboarding](offboarding.md#an-address-that-arrives-with-another-account).
+
+The token carries `ambit_person`. A refresh of a token whose person is no longer the person of the address is refused, and so is a consent that arrives without it.
+Tokens made before this release have no `ambit_person`; they keep working until their grants end (the console's token hook allows their refresh while the migration window is open, when the agent is legacy or stamped with the address's current person and that person is the address's eligible first-bound person; after the window they are refused). Keys and tokens of your own identity provider for the private route (`llm.jwt` and `mcp.jwt`) are
+refused while the address is held (with `requireEmail: true`, the default), but they are not compared with the recorded account: the gateway does not know the account behind them. The token broker gets `X-Ambit-Person` from the gateway: a key's `person`, an Ambit token's `ambit_person`, or `external` for one of those tokens; for `external` it gives an app connection token by email for the address's current person, or a legacy grant only where the person-checked path accepts it (an eligible first bind, or an unbound address inside the window), unless the address is held (a documented limit until a later release; a former person's grant is not given to the new holder).
 
 ## If a signing key may be stolen
 
@@ -624,7 +681,7 @@ again (`POST /register`). Tested in CI (check 17 and the unit tests).
 ### Rotating the password and the CA
 
 **The database password:** (1) change the role's password in the database; (2) change the Secret `oauth.database.dsnSecret` (a URL-safe password); (3) roll the pods one at a time:
-`kubectl -n ambit-system rollout restart statefulset/ambit-hydra`. A connection that exists keeps working (a password is checked when a connection starts), so only new
+`kubectl -n ambit-system rollout restart statefulset/ambit-hydra` (the chart cannot see a change of that Secret, so Hydra reads it again only when its pods restart). A connection that exists keeps working (a password is checked when a connection starts), so only new
 connections fail between step 1 and the end of step 3. The janitor Job reads the Secret each time it runs, and starts with the same database check as Hydra's pods (a wrong address is refused with a fixed message). *Measured:* 0 error probes of 184 in a run of 100 s; Hydra on the new password; a connection refreshed; no Hydra log held a password. (CI, one run.)
 **The CA:** put the old and the new CA, one after the other, in the file of `oauth.database.caSecret` (a file with several certificates is accepted: tested), change the
 server's certificate, roll the pods, then remove the old CA from the file and roll again. A rotation of the server's own certificate by a real service is not tested.
@@ -659,9 +716,11 @@ Hydra's **public API** listens on the pod's loopback address too (`127.0.0.1:444
 (Service `ambit-hydra-public`) and checks the two requests that make Hydra parse a token: `POST /oauth2/token` and `POST /oauth2/revoke`.
 Ambit's clients use the client authentication methods `none` and `client_secret_basic`, so `hydra-public` refuses a request that
 carries `client_assertion`, `client_assertion_type` or `assertion`, a form of another type than `application/x-www-form-urlencoded`,
-a body of more than 32 KiB, and a revoked `token` that is a JWS with a key (`jwk`) in its header, with `400` and `invalid_request`
-(`413` for the body), before Hydra reads it. Hydra reads `/oauth2/token/` like `/oauth2/token`, so the checks apply to both. It passes on as they are, with Hydra's answer, only `GET /health/ready`, `GET /health/alive`, `GET /.well-known/jwks.json` and `GET /oauth2/auth` (the authorize front of `ambit-auth`); every other request answers `404`. Every refusal is recorded like
-`ambit-auth`'s (area `oauth-token`, see [Compliance](compliance.md)): the reason, the OAuth client ID when the request names one (only a UUID, which is what Hydra makes; any other value is shown as `(not shown)`) and
+a body of more than 32 KiB, a `grant_type` at `POST /oauth2/token` that is not one of the grants of Ambit (below), and a revoked `token` that is a JWS with a key (`jwk`) in its header, with `400` and `invalid_request`
+(`413` for the body), before Hydra reads it. **The grants that Ambit uses are `authorization_code` and `refresh_token`**, and nothing else: a request with another grant (for example `client_credentials`, `password`, the device or token exchange grants), with no `grant_type`, or with more than one, is refused. The list is one value in the code (`oauth.Grants`); the metadata document (`grant_types_supported`), the registration (`grant_types`) and the clients that Ambit makes use the same list.
+`hydra-public` checks `GET /oauth2/auth` as `ambit-auth` does (code flow, PKCE with `S256`, `response_mode=query`, the one `resource` of this install, only the scopes `mcp` and `offline_access`, no request object, no `id_token_hint`, no parameter twice) and answers a request that `ambit-auth` would refuse with the same `400` and text, before Hydra: a pod or a person that reaches port 4444 directly has no way around the check. The container gets the MCP URL from the environment variable `AMBIT_AUTH_RESOURCE` (the chart sets it to the same value as for `ambit-auth`).
+**Limits of the front.** The request line and the headers are limited to 16 KiB (the server answers `431` when they are more than about 20 KiB), and at most 128 requests are served at the same time (the health checks of the kubelet and the Gateway have 16 places of their own): a request over that limit gets `503` with `Retry-After: 1`, is not passed on, and is recorded (area `oauth-limit`, reason `in-progress`). The body of a token or revoke request (32 KiB at most) must arrive within 5 seconds, and it is read before the request takes one of the 128 places, so a caller that sends a body slowly does not use up the places of the others. A request to Hydra that gets no answer headers in 15 seconds ends with `502` and frees its place. A request that the front passes on never takes its body along (these are `GET` requests; Hydra would read the form fields of a body too). These are fixed values, not Helm values. Each refusal writes one log line (the record writes it) with the area, the reason, the client ID and the caller's address. Refusals of one kind that repeat are written as for `ambit-auth`: the first five, then one summary line every 10 seconds with the number left out (when the allowance comes back, a normal line can be followed at once by a summary line). A request with headers over the limit is answered `431` by the server before the front sees it, so it has no record. The front cannot check the signature that `ambit-auth` puts on the requests that come back from the sign-in (it does not have the key): that check stays in `ambit-auth`, and Hydra itself checks its own login and consent verifiers. Hydra reads `/oauth2/token/` like `/oauth2/token`, so the checks apply to both. It passes on as they are, with Hydra's answer, only `GET /health/ready`, `GET /health/alive`, `GET /.well-known/jwks.json` and `GET /oauth2/auth` (the authorize front of `ambit-auth`); every other request answers `404`. Every refusal is recorded like
+`ambit-auth`'s (area `oauth-token`, `oauth-authorize` or `oauth-limit`, see [Compliance](compliance.md)): the reason, the OAuth client ID when the request names one (only a UUID, which is what Hydra makes; any other value is shown as `(not shown)`) and
 the caller's address, never the token or the assertion. The pod is Ready when Hydra answers `/health/ready` through `hydra-public`.
 
 The **admin API can read Hydra's private keys.** Hydra serves it on the pod's loopback address only (`127.0.0.1:4446`). From outside
@@ -670,7 +729,7 @@ when it carries a service account token of `ambit-auth` or of the console of the
 that the API server reports as bound to a pod (the two get such a token as a projected volume; a token that is bound to no pod is
 refused). It asks the API server (TokenReview) and removes the token before Hydra sees the call. Everything else gets `401`; when the
 API server cannot be asked, `503`. An accepted token is remembered for 30 seconds (never past its expiry), so a token stays accepted
-for up to 30 seconds after its pod is gone. The admin API is never routed, and the network policy admits only the pods of the two
+for up to 30 seconds after its pod is gone. **Limits of the proxy.** Many calls with the same new token at the same moment make one TokenReview (the others wait for its answer). A caller address may start at most 5 reviews of new tokens a second (10 at once): a caller over that limit gets `429` with `Retry-After: 1` and the refused calls cost the API server nothing, so an address that sends many invalid tokens cannot use up the reviews of `ambit-auth` and the console (they come from other pod addresses). The console checks the tokens of its internal API with a client of its own that allows 50 reviews a second (the default of the Kubernetes client is 5). The proxy holds at most 256 connections at a time, reads a request in 30 seconds and must send its answer in 30 seconds (`WriteTimeout`). A refusal of the token check (`401`, `429`, `503`) closes the connection, so a caller that is refused does not keep one of the 256 places. The Dex API proxy in Dex's pod uses the same token check, with the same review limits. The admin API is never routed, and the network policy admits only the pods of the two
 callers to port 4445. `hydra-admin` is the only container of Hydra's pods with a token for the API server, and its service account
 may only check tokens. For a task by hand, `kubectl -n ambit-system port-forward pod/ambit-hydra-0 4446` reaches Hydra's admin API
 directly (that needs the right to forward ports in this namespace).
@@ -761,7 +820,7 @@ registered, last use) and deletes one with `DELETE /api/admin/oauth/clients/{id}
 - Helm values `oauth.rateLimit.bearerPerMinute` (new: 1,200) and the changed defaults `oauth.registration.dynamic.globalPerHour` (200, was 15) and
   `oauth.registration.dynamic.neverUsedClientHours` (1, was 24); the rule that `globalPerHour` x (`neverUsedClientHours` + 1) is at most `maxClients`, which the chart enforces.
 - The routes rule names `keys` and `oauth` of `HTTPRoute ambit-mcp-public`, the policy `ambit-mcp-public-oauth`, and `oauth.emergencyBlock`, `oauth.maxGrantDays`.
-- The access token claims `email`, `groups`, `ambit_agent`, `ambit_agent_mode`, `ambit_agent_owner_at_issue`,
+- The access token claims `email`, `groups`, `ambit_agent`, `ambit_agent_mode`, `ambit_agent_owner_at_issue`, `ambit_person`,
   `ambit_platform_declared`, `ambit_grant`, `ambit_scope`.
 - Helm values `oauth.signIn.*`, `oauth.cookieSecret`, `oauth.registration.*`, `oauth.auth.*`.
 - The internal console API above, and the command `ambit-auth` (`serve`, `check-database`, `hydra-keys`, `hydra-admin-proxy`) in the Ambit image.

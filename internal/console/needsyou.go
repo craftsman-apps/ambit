@@ -9,6 +9,8 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/console/notify"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -19,10 +21,12 @@ import (
 type NeedsYou struct {
 	Requests     []string // names of the requests with no decision
 	ChangedTools []string // "<server>:<changed tools>" for each server with changed tools
+	Held         []string // addresses held for an admin's decision (key held of ambit-offboarded)
 }
 
-func needsYou(requests []v1.ServerRequest, servers []v1.Server) NeedsYou {
+func needsYou(requests []v1.ServerRequest, servers []v1.Server, held []string) NeedsYou {
 	var n NeedsYou
+	n.Held = slices.Sorted(slices.Values(held))
 	for _, q := range requests {
 		if q.Status.Decision == "" {
 			n.Requests = append(n.Requests, q.Name)
@@ -59,13 +63,27 @@ func (w *NeedsYouWatcher) Poll(ctx context.Context) error {
 	if err := w.Client.List(ctx, &ss, client.InNamespace(w.Namespace)); err != nil {
 		return err
 	}
-	now := needsYou(qs.Items, ss.Items)
+	var cm corev1.ConfigMap
+	err := w.Client.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: OffboardedConfigMap}, &cm)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	var held []string
+	if err == nil {
+		if held, err = readHeldList(&cm); err != nil {
+			return err // an unreadable list keeps the last look: it does not announce everything again
+		}
+	}
+	now := needsYou(qs.Items, ss.Items, held)
 	current := map[string]notify.Event{}
 	for _, k := range now.Requests {
 		current["request:"+k] = notify.ServerRequestWaiting
 	}
 	for _, k := range now.ChangedTools {
 		current["tools:"+k] = notify.ServerToolsChanged
+	}
+	for _, k := range now.Held {
+		current["held:"+k] = notify.AddressHeld
 	}
 	for k, ev := range current {
 		if w.primed && !w.seen[k] {

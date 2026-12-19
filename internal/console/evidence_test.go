@@ -279,9 +279,13 @@ func seededCall(i int) []driver.Value {
 	if i%6 == 1 {
 		captureWindow = "win-a"
 	}
+	person := "p-aaaaaaaaaaaaaaaaaaaaaaaa" // 0.9.0: the random person ID; an invalid-key call has no person
+	if email == "" {
+		person = ""
+	}
 	return []driver.Value{evT0.Add(time.Duration(i) * 3 * time.Hour), email, "ambit-system/ambit-llm", method, "", tool, "gpt-5", status, errText,
 		int64(12), int64(3), "", "", "", "k1", identity, "sub-ana", mode, "", rules, "n/a", "/v1/chat/completions", "", client, fmt.Sprintf("call-%d", i),
-		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", "", session, captureWindow}
+		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", "", session, captureWindow, person}
 }
 
 type evidenceFixture struct {
@@ -447,7 +451,6 @@ func TestEvidenceRefusalsBeforeTheFirstByte(t *testing.T) {
 		{"over 366 days", "/api/evidence/audit.zip?from=2025-01-01&to=2026-12-31", nil, 400, "366 days"},
 		{"over maxRows", "/api/evidence/audit.zip?from=2026-10-01&to=2026-12-31", func(e *evidenceFixture) { e.ch.count = 1001 }, 413, "split the period"},
 		{"store down", "/api/evidence/audit.zip?from=2026-10-01&to=2026-12-31", func(e *evidenceFixture) { e.ch.countErr = errors.New("dial tcp: refused") }, 502, "ClickHouse"},
-		{"one at a time", "/api/evidence/audit.zip?from=2026-10-01&to=2026-12-31", func(e *evidenceFixture) { e.cat.Evidence.running.Store(true) }, 409, "another"},
 		{"no audit store", "/api/evidence/audit.zip?from=2026-10-01&to=2026-12-31", func(e *evidenceFixture) { e.cat.Audit = nil }, 404, "evidence.enabled"},
 	}
 	for _, c := range cases {
@@ -463,10 +466,77 @@ func TestEvidenceRefusalsBeforeTheFirstByte(t *testing.T) {
 			if resp.Header.Get("Content-Type") == "application/zip" || len(e.history(t)) != 0 {
 				t.Errorf("refusal started an export: %v %v", resp.Header, e.history(t))
 			}
-			if c.want != 409 && e.cat.Evidence.running.Load() {
+			if e.cat.Evidence.running.Load() {
 				t.Error("the export slot stayed taken")
 			}
 		})
+	}
+}
+
+// A second export started while one is running is refused with 409 before it sends any query to ClickHouse.
+func TestSecondExportIsRefusedWhileOneRuns(t *testing.T) {
+	ch := goodCH(5000)
+	ch.count, ch.blockAt = 5000, 10
+	ch.blocked, ch.canceled = make(chan struct{}), make(chan struct{})
+	e := newEvidenceFixture(t, ch)
+	e.cat.Evidence.MaxRows = 10000
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, "GET", e.srv.URL+"/api/evidence/audit.zip?from=2026-10-01&to=2026-10-01", nil)
+		req.AddCookie(e.admin)
+		resp, err := e.srv.Client().Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		first <- err
+	}()
+	select {
+	case <-ch.blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first export did not reach the calls query")
+	}
+	ch.mu.Lock()
+	before := len(ch.queries)
+	ch.mu.Unlock()
+	resp, body, err := e.get(t, t.Context(), "/api/evidence/audit.zip?from=2026-10-01&to=2026-10-01", e.admin)
+	if err != nil || resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "another evidence export is running") {
+		t.Fatalf("second export: %v %v %s", resp.StatusCode, err, body)
+	}
+	if bytes.HasPrefix(body, []byte("PK")) {
+		t.Error("the refused export sent ZIP bytes")
+	}
+	ch.mu.Lock()
+	after := len(ch.queries)
+	ch.mu.Unlock()
+	if after != before {
+		t.Errorf("the refused export ran %d ClickHouse queries", after-before)
+	}
+	if !e.cat.Evidence.running.Load() {
+		t.Error("the running export gave up its slot before it finished")
+	}
+	cancel()
+	select {
+	case <-first:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first export did not stop after its client left")
+	}
+	var h []exportEvent
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if h = e.history(t); len(h) == 2 && !e.cat.Evidence.running.Load() {
+			break
+		}
+	}
+	if len(h) != 2 || h[0].Result != "started" || h[1].Result != "failed" {
+		t.Fatalf("history after the first export left %+v", h)
+	}
+	if e.cat.Evidence.running.Load() {
+		t.Fatal("the export slot stayed held after the first export ended")
+	}
+	resp, body, err = e.get(t, t.Context(), "/api/evidence/audit.zip?from=2026-10-01&to=2026-10-01", e.admin)
+	if err != nil || resp.StatusCode != http.StatusOK || !bytes.HasPrefix(body, []byte("PK")) {
+		t.Fatalf("the next export after the slot was released: %v %v %s", resp.StatusCode, err, body)
 	}
 }
 
@@ -558,8 +628,27 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	if got := callsHeader[:25]; strings.Join(got, ",") != "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id" {
 		t.Errorf("the first 25 columns changed: %v", got)
 	}
-	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent,session,capture_window" {
+	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent,session,capture_window,person" {
 		t.Errorf("appended columns: %s", got)
+	}
+	if callsHeader[len(callsHeader)-1] != "person" {
+		t.Errorf("person is not the last column: %v", callsHeader)
+	}
+	for i, r := range calls[1:] {
+		want := "p-aaaaaaaaaaaaaaaaaaaaaaaa"
+		if r[col["identity"]] == "invalid key" {
+			want = ""
+		}
+		if got := r[col["person"]]; got != want {
+			t.Errorf("row %d person %q, want %q", i, got, want)
+		}
+		// A call with a person has no raw token subject; a call without one keeps its subject.
+		if want != "" && r[col["subject"]] != "" {
+			t.Errorf("row %d has person %q and raw subject %q", i, want, r[col["subject"]])
+		}
+		if want == "" && r[col["subject"]] != "sub-ana" {
+			t.Errorf("row %d without a person lost its subject: %q", i, r[col["subject"]])
+		}
 	}
 	for i, r := range calls[1:] { // the seeded calls are in time order: every 9th (from the 4th) is a test-button call
 		if want := fmt.Sprint(i%9 == 4); r[col["console_test"]] != want {
@@ -678,7 +767,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	}
 }
 
-// One person only: the email reaches the query as a parameter; the manifest names the subjects used.
+// One person only: the email reaches the query as a parameter; the manifest holds only the count of the subjects used.
 func TestAuditExportForOnePerson(t *testing.T) {
 	ch := goodCH(2)
 	ch.subjects = []string{"sub-ana"}
@@ -687,10 +776,14 @@ func TestAuditExportForOnePerson(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("%v %v", resp.StatusCode, err)
 	}
+	files := readZip(t, body)
 	var m manifest
-	_ = json.Unmarshal(readZip(t, body)["manifest.json"], &m)
-	if m.Parameters["email"] != "ana@example.com" || m.Parameters["subjects"] != `["sub-ana"]` || !strings.Contains(strings.Join(m.Notes, " "), "Limited to ana@example.com") {
+	_ = json.Unmarshal(files["manifest.json"], &m)
+	if m.Parameters["email"] != "ana@example.com" || m.Parameters["subject_count"] != "1" || !strings.Contains(strings.Join(m.Notes, " "), "Limited to ana@example.com") {
 		t.Errorf("manifest %+v", m)
+	}
+	if _, ok := m.Parameters["subjects"]; ok || strings.Contains(string(files["manifest.json"]), "sub-ana") {
+		t.Errorf("the manifest holds the raw subject list: %s", files["manifest.json"])
 	}
 }
 

@@ -39,7 +39,11 @@ func (k KubePins) Pins(ctx context.Context, server string) (approved, current ma
 	for _, p := range s.Status.ApprovedTools {
 		approved[p.Name] = p.Fingerprint
 	}
-	for name := range controller.ClashingNames(s.Status.Tools) {
+	clash := controller.ClashingNames(s.Status.Tools)
+	for _, name := range s.Status.ClashingTools {
+		clash[name] = true
+	}
+	for name := range clash {
 		current[name] = "" // two definitions: no pin matches, the calls are refused (#675)
 	}
 	for _, t := range s.Status.Tools {

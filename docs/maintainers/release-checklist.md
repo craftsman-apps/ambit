@@ -30,21 +30,63 @@ deploys nothing.
 2. Merge every pull request for the release into `main`, including its docs.
    Run `node site/scripts/changelog-assemble.mjs 0.2.0 2026-10-20` (your version and date). It moves the files in `changelog/unreleased/` into a new section of `CHANGELOG.md` and deletes them.
    In the same PR, update the version in `docs/install-by-hand.md` and `docs/install.md`; the site build fails otherwise.
+   In `docs/install.md`, the section "Verify a download" has the version in its commands too (`0.8.2`, `v0.8.2`): replace every one.
    The homepage shows the date of that heading as the release date: use the day you push the tag, and correct the
    heading if the tag is pushed later. Also check the experimental features that the homepage names
    (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.8.x").
    The site Releases section (one page per version) is generated from `CHANGELOG.md` (without "Unreleased") and appears at the next `v*` or `site-*` tag.
    The release post is a Blog post in `site/blog/` with the date, the tag `release`, `release_version` and `description` in its front matter, and an image under `site/static/img/blog/`; the release page `/releases/v<version>` keeps the changelog and links to that post instead of repeating it.
-3. Push the tag on that commit: `git tag v0.2.0 <commit>` then `git push origin v0.2.0`. The `release` workflow
+3. Run the release run, then push the tag on that commit. The release run measures the commit on a kind cluster on a
+   GitHub-hosted runner, together with the previous release on the same runner (package AP8, `.github/workflows/release-proof.yml`).
+   Start it before you ask for the tag, with the full 40-character commit ID (a short ID or a branch name is refused):
+
+   ```sh
+   gh workflow run release-proof.yml -f ref=<the full commit ID of the release commit>
+   gh run watch   # choose the run; it takes about 3.5 hours
+   ```
+
+   `previous` is the highest stable `v*` tag that is not on the release commit (`-f previous=v0.8.3` names another one; on a
+   `release-X.Y` branch it is the highest published tag of that line, and a tag on the candidate commit itself is refused).
+   Start the run on `main` or on the release branch of the tag's line (`v0.9.0` and `v0.9.0-rc.1` use `release-0.9`), while the
+   release commit is the newest commit there: the release workflow counts only a run started on that branch whose workflow file
+   is the one the release commit contains.
+   The run installs the previous release from its published charts and image and measures it with `test/bench.sh`, then runs
+   `ambit upgrade` to the commit on the same cluster (the upgrade a customer makes) and measures it with `test/bench.sh` and the
+   same settings, both after the same settle step; then it runs the Pod Security check, `test/contracts.sh`, the breaking-point and
+   restart suites, and (on a second, fresh cluster) the rollback to the previous release. `-f measure_only=true` runs only the
+   measure job, under the name "release-proof measure-only <commit>", which the release workflow never accepts. In parallel it calls `ci.yml` on the commit for the attack tests
+   (skipped, with a notice, while their files are not in the commit); its `attack-join` job writes and uploads the attack
+   report even after failed or incomplete jobs and fails on any failed check or on any `not_run` check without the owner's
+   written reason in the `attack_not_run_approved` input (empty by default: no approval). The run fails when any suite fails. Read the
+   job summary and download the artifact `ambit-proven-<commit>`: `summary.json` (pass or fail per suite; the medians of both
+   versions; the label "measured on a GitHub-hosted runner"), `runner.json` (runner label, image, CPU, memory, kind and
+   Kubernetes versions, start and end time), `bench/previous` and `bench/candidate` (`runs.tsv` with the sender lag and node CPU of each run, `node-cpu.log`, `summary.md`) and `suites/`
+   (`stress.json`, `restarts.json`, `rollback.json`, `pod-security.json`; with the attack tests also `attack-results.json`).
+   The artifact is kept 90 days. Do not push the tag when the run failed: fix the cause, and run it again on the new commit.
+   The first job of a full run, `plan`, runs the preset gate (`go run ./cmd/presetcheck gate`, the same check as `release-build.yml`) on the
+   commit, before any cluster starts; a measure-only run skips it. Before any tag, release candidate tags (`v0.9.0-rc.1`) included, confirm that the
+   run for the exact tag commit passed the step "Preset live results (make preset-live) are fresh and complete for this commit" of the `plan` job.
+   The gate refuses `test/presets/results.json` when it is older than 7 days, and the proof run does not renew it: run the gate by hand again just before every tag, whatever the age of the proof run.
+   A passing gate step is part of the proof: `release-build.yml` runs the same gate after the tag, where a failure cannot be undone quietly.
+   To run the gate by hand, in a fresh worktree of that commit (the gate needs the full history, not a shallow clone):
+   `git worktree add ../gate-check <commit> && (cd ../gate-check && go run ./cmd/presetcheck gate)`, then `git worktree remove ../gate-check`.
+   If it refuses (results older than 7 days, or code that the gate watches changed since the last full run), run `make preset-live`,
+   merge the new `test/presets/results.json`, and start the release run again on the new commit (see `docs/maintainers/preset-testing.md`).
+   The `release` workflow stops before it builds anything when no successful run exists for the tagged commit (job `proof`
+   of `release.yml`), and takes the artifact into the release run for the release report (package AP10).
+
+   Push the tag on that commit: `git tag v0.2.0 <commit>` then `git push origin v0.2.0`. The `release` workflow
    publishes the image, the charts and the CLI; the `site` workflow deploys ambitproject.dev from the same commit.
    A prerelease tag (`v0.2.0-rc.1`) publishes to GitHub only and does not deploy the site.
-   The release workflow stages the image by digest and packages the chart once, and the `scan` job
+   The `release` workflow calls the reusable workflow `.github/workflows/release-build.yml`, which makes
+   everything that is built, signed or attested (SLSA Build level 3; see step 5). It stages the image by digest and
+   packages the chart once (job `stage`), and its job `scan`
    calls `.github/workflows/scan.yml` on that staged console image digest and chart archive before any
-   release tag, chart push or GitHub release: govulncheck, Trivy with `security/ambit.openvex.json`
+   release tag, chart push, signature or GitHub release: govulncheck, Trivy with `security/ambit.openvex.json`
    (Grype as a second opinion) on both platforms, Kubescape with `security/kubescape-exceptions.json`,
-   and the released chart's images. A failed scan fails the release and stops `publish`, CLI
-   upload/latest promotion, `cli-channels` and `cli-windows`. The staged image is pushed under a
-   `scan-<run>-<attempt>` tag that is not a release; only `publish`, after the scan passes, creates the
+   and the released chart's images. A failed scan fails the release and stops every job after it: the CLI build, the attestations,
+   `publish-oci`, the draft release, `supply-chain-check`, `publish-release`, `cli-channels` and `cli-windows`. The staged
+   image is pushed under a `scan-<run>-<attempt>` tag that is not a release; only `publish-oci`, after the scan passes, creates the
    version tag. Before pushing the tag, check that every Critical or High finding of the images or a
    failed Kubescape control has a reviewed statement or exception in `security/` (no
    `under_investigation` statement: it fails a release). An `affected` finding with no upstream fix yet
@@ -53,9 +95,10 @@ deploys nothing.
    those entries after approval, and the file stays empty on `main` otherwise. The JSON results,
    `releaseExceptions` and `scan-summary.json` are in the run's `scan-results` artifact for the release
    report. The release
-   run on a kind cluster (package AP8) also runs the Pod Security restricted check
-   (`.github/scripts/pod-security.sh`) and its `pod-security.json` goes into `scan-results` before the
-   summary is written; until then the summary records Pod Security as "not run".
+   run on a kind cluster (step 3 above) also runs the Pod Security restricted check
+   (`.github/scripts/pod-security.sh`) on the upgraded candidate. Its `pod-security.json` goes into `scan-results` before the
+   summary is written, and `scan-summary.py --release` fails the release when the file is missing or a pod and rule
+   in it have no reviewed exception.
 4. Approve the `cli-channels` job (Homebrew, npm, Scoop and winget) after the checksum check passes. Before it
    writes any channel, the job proves with `gh attestation verify` that `checksums.txt` was made by this repository's
    release workflow. Only the highest stable tag reaches the channels: a re-run of an older tag's workflow is not
@@ -64,13 +107,94 @@ deploys nothing.
    `scoop install ambit/ambit` and `winget validate` of the manifests.
    Record here: "winget PR merged (link)". The release does not wait for Microsoft's review.
 
-5. The `supply-chain-check` job runs after the `cli` job and must be green before `cli-channels` can start. It fails when an
-   SBOM is missing (one per CLI archive, listed in `checksums.txt`, and one per image platform on the release), when a CLI
-   file has no build-provenance attestation, or when the image has no SBOM, no provenance or no valid cosign signature in
-   the registry. The image is checked by the digest that the `publish` job pushed (`.github/scripts/check-image.sh`), not by
-   its tag, so a re-run checks the same image even if the tag has moved; with no digest the job fails.
-   The `cli` job also stops before it marks the release as the latest when an archive has no SBOM.
-   By hand, for one archive and the image: the commands in `docs/install.md` (Verify a download).
+5. The `supply-chain-check` job runs after `release-build.yml` has made a **draft** release, and must be green before
+   `publish-release` publishes it, and so before `cli-channels` can start. The jobs of `release-build.yml` run in this order:
+   `stage`, `scan`, `files` (GoReleaser with `--skip=publish`, the image SBOMs, the quick-start files), `attest` (build
+   provenance of all 18 files, and a `<file>.sigstore.json` for each), `publish-oci` (the image tag, both charts, a cosign signature and an
+   attestation for the image and for each chart, by digest), and `draft` (the GitHub release as a draft, with all 36 files).
+   `supply-chain-check` reads the draft and the registry and fails when:
+   - the draft does not hold exactly the 18 files and one `.sigstore.json` for each, or an SBOM is missing or is not SPDX
+     (one per CLI archive, listed in `checksums.txt`, and one per image platform), or a file does not match `checksums.txt`;
+   - a file has no build provenance from `release-build.yml` on this tag, online (`gh attestation verify --repo ... --signer-workflow
+     .../release-build.yml --source-ref refs/tags/<tag>`) or from its `.sigstore.json` (`--bundle`)
+     (`.github/scripts/check-release-files.sh`);
+   - the image has no SBOM, no provenance, no attestation or no valid cosign signature in the registry
+     (`.github/scripts/check-image.sh`), or a chart has no valid cosign signature or attestation
+     (`.github/scripts/check-chart.sh`). The image and the charts are checked by the digests that `release-build.yml` pushed, not by
+     tag, so a re-run checks the same objects even if a tag has moved; with no digest the job fails.
+   By hand, for one file, the image and a chart: the commands in `docs/compliance.md` (Supply chain).
+   **Immutable releases.** `publish-release` is the only step that publishes the release, and it is the last change to it
+   (`.github/scripts/draft-release.sh publish`); it also marks the release as the latest, for the highest stable tag only.
+   A published release cannot get another file, so nothing is uploaded after it. `publish-release` publishes a draft only if its
+   files still have the hash of the files that `supply-chain-check` verified. If a job up to `supply-chain-check` fails, the release is
+   still a draft. Use "Re-run failed jobs" first: it rebuilds nothing and moves no tag. It is enough when a job failed for a
+   reason outside the build (a network error, a runner failure); the one-day artifacts must not have expired. When the draft or a
+   build output is wrong, only "Re-run all jobs" helps: it builds everything again, the `draft` job replaces the old draft, and
+   **the public version tags of the image and both charts move** to the new digests (both builds are scanned and signed, but someone
+   may have pulled the old tag). For a stable tag, prefer a new patch tag over "Re-run all jobs".
+   After `publish-release`, re-run only the failed channel jobs; a re-run of the whole workflow fails at its
+   first job, because the release is already published.
+   Artifact Hub reads the charts from the registry: `publish-oci` pushes `charts/<chart>/artifacthub-repo.yml` to the tag
+   `artifacthub.io` of each chart (the file holds only the `repositoryID` line of the verified publisher: no owners, names, e-mail addresses or comments).
+
+6. The `proven-report` job runs after `supply-chain-check` and before `publish-release` (package AP10). It joins the results of
+   every check of the release into one file, `ambit-proven-<version>.json`, with `hack/proven-report.py`, and uploads it
+   to the **draft** release together with the raw results (`ambit-proven-<version>-scan-summary.json`, `-proof-summary.json`,
+   `-runner.json`, `-stress.json`, `-restarts.json`, `-rollback.json`, `-pod-security.json`, `-attack-results.json`,
+   `-versions.json`, `-scorecard.json`, `-best-practices.json`, `-codeql-alerts.json`). Its inputs: the `release-proof` and
+   `scan-results` artifacts of this run, `hack/versions.py`, the Scorecard score (api.scorecard.dev), the Best Practices answer
+   (bestpractices.dev, looked up by the repository address), the open CodeQL alerts and the files of the draft. Immutable releases
+   take no file after publication, so this is the only moment to add it. The `ambit-proven-*` files are not release files: they have no
+   `.sigstore.json` and no attestation. `publish-release` publishes the draft only when its 36 release files and its
+   `ambit-proven-*` files have the hashes that `supply-chain-check` and `proven-report` computed.
+   A check whose input cannot be read is written as "not run" with the reason. **What stops the release:** the job fails, and
+   `publish-release` does not run (the draft stays unpublished), when
+   - a check failed (Trivy and SLSA follow the launch fallbacks in step 7: a warning, not a failure, in the cases named there);
+   - a check did not run and is not on the allow list `hack/proven-allowed-not-run.json`. The list has one entry per check id, each
+     with a written reason that the report page shows next to the check (today: `bestpractices`, until the OpenSSF Best Practices
+     form is submitted). Remove the entry when the badge exists. An entry for a check that does not exist, or without a reason, is an error;
+   - CodeQL has an open alert of Critical, High or Medium severity. Fix it, or dismiss a false positive in GitHub with a reason, before
+     you push the tag. Open Low alerts are a warning.
+
+   Warnings with a written reason, and the "not covered yet" items, do not stop the release. The report is uploaded to the draft
+   before the job fails, and the job summary lists each blocking check with its reason. Read the job summary before you approve
+   `cli-channels`. To see the file again before the release is public: the artifact `ambit-proven-report`
+   of the run (kept 30 days). Re-run only this job with "Re-run failed jobs"; it replaces the files of the earlier attempt.
+7. The site page. After the tag and before the site tag (the site goes live one day after the release tag), open a small pull
+   request that adds the released report to the site. It needs no network during the site build:
+
+   ```sh
+   cd site
+   node scripts/proven-fetch.mjs 0.9.0      # your version, without "v"
+   git status                               # site/src/data/proven/0.9.0.json and site/src/data/ambit-proven.json
+   npm run build && npm run check-proven    # /proven/v0.9.0 and /proven exist, with the title and the h1
+   ```
+
+   The script downloads `ambit-proven-<version>.json` from the GitHub release (`gh release download`), checks it, copies it to
+   `site/src/data/proven/<version>.json` and, when it is the newest report, writes `site/src/data/ambit-proven.json`: the
+   marks of the homepage strip. A mark shows only a result that a check of that release produced. Older reports stay in
+   `site/src/data/proven/`, and each keeps its page `/proven/v<version>`. Do not edit a report by hand. If a mark is missing,
+   read the check in the report: its reason says why. The owner's launch fallbacks, which keep two checks from stopping the release:
+   - Trivy. The numbers are the ones of the release gate: the report reads the scan summary of the release run (`scan-summary.py
+     --release`, the same rule as `vex-gate.py`). A hit passes with a statement that is fixed, not affected, or affected with an
+     approved, dated entry in `security/release-exceptions.json`. A summary that was not made in release mode makes the check "not
+     run". Because `scan.yml` fails the release on any hit without such a statement, a release does not reach this job with one.
+     The check passes ("0 that affect Ambit") only when every hit is fixed or not affected. Hits that are accepted through an
+     "affected" statement do affect the image: the check is a warning ("46 Critical and High hits in upstream images are accepted
+     until <date>, each with a dated exception"), and the page lists them by image and vulnerability with the end date and the
+     tracking issue. The strip then shows "Ambit's own image: 0 Critical, 0 High", but only when the images that Ambit builds have no
+     hit except fixed or not affected ones; otherwise there is no Trivy mark. The check fails only for a hit without a statement in an
+     image that Ambit builds, or when the scan had errors.
+   - SLSA. The check warns, and its mark names the kinds that have Build L3 (for example "Build L3: CLI files and image"), when Build L3
+     is verified for some file kinds but not all; it fails only when no file kind has verified provenance or the verification itself
+     failed.
+   The site build checks the homepage strip (`site/scripts/check-proven-pages.mjs`, in `site.yml`). On a site tag (`site-...`)
+   `site/src/data/ambit-proven.json` must be exactly the strip of the newest report in `site/src/data/proven/`, or the build fails and
+   the placeholder cannot go live. The report is made by the release run and added by this step after the tag, so the build of the
+   release tag (`v1.2.3`) has no report of its version yet: the site job then prints a notice, does not deploy, and succeeds. The site
+   goes live from the site tag that follows this step's pull request. If the report of that version is in the repository and the strip
+   is not its strip, the build of the release tag fails too.
+   Set the Best Practices answer once the badge exists: the job finds the project by the repository address.
 
 ## npm trusted publishing (#148)
 
@@ -90,9 +214,9 @@ packages of 0.5.0, 0.6.0, 0.7.0 and 0.7.1.
 
 A new package (a new platform) cannot use trusted publishing for its first publish; a maintainer publishes it once by hand (`npm publish --access public` with two-factor sign-in), then adds the trusted publisher.
 
-If the `cli` job fails, the release stays not-latest (the `cli` job uploads the CLI archives, attests them, and only then marks
-the release as the latest), and `install.sh` and `install.ps1` keep installing the previous release. Re-run the job.
-If you fixed the cause by hand instead, run `gh release edit <tag> --latest`.
+If a job before `publish-release` fails, the release stays a draft and is not the latest (the draft is published, and marked as the
+latest, only after every check), so `install.sh` and `install.ps1` keep installing the previous release. Re-run the failed jobs first (step 5 says when that is not enough).
+If you published a draft by hand, mark it with `gh release edit <tag> --latest`.
 
 To publish a homepage or docs fix between releases, push a site tag: `git tag site-2026-10-20 <commit>` then
 `git push origin site-2026-10-20`. The site tag publishes every page on that commit, so pick a commit whose docs do
@@ -108,7 +232,7 @@ Do these once, before the tag `v0.2.0` is pushed. `v0.1.0` had no CLI, so none o
    - Create the Environment `release-channels` with the maintainer as required reviewer.
    - Create the npm organization `craftsman-apps` and owner rights for a maintainer, who publishes any new package by hand once. The release workflow uses trusted publishing only, with no token.
    - Make `cli-unit`, `cli-local` and `cli-partial` required checks of `main`.
-3. At the first tag, confirm in the `cli` job log that `attest-build-provenance` attested every archive (its `subject-path` is a comma-separated list, which runs for the first time there): `gh attestation verify <archive> --repo craftsman-apps/ambit` passes for one archive of each system.
+3. At the first tag, confirm in the `attest` job log of `release-build.yml` that `attest-build-provenance` attested every file: `gh attestation verify <archive> --repo craftsman-apps/ambit --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml` passes for one archive of each system.
 
 ## Scoop and winget (spec D2 8.4)
 

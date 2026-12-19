@@ -75,7 +75,7 @@ func TestAgentsAtTheLimitsEnvtest(t *testing.T) {
 		t.Errorf("the admin list of 2,000 agents took %s", d)
 	}
 	var mine []Agent
-	d = timed("list one person's agents (label selector)", func() (err error) { mine, err = s.AgentsOf(ctx, "user007@acme.com"); return })
+	d = timed("list one person's agents (label selector)", func() (err error) { mine, err = s.AgentsOf(ctx, "user007@acme.com", ""); return })
 	if len(mine) != 10 {
 		t.Fatalf("%d agents of one person", len(mine))
 	}
@@ -108,4 +108,68 @@ func TestAgentsAtTheLimitsEnvtest(t *testing.T) {
 	}
 	// The repair reads every record and key once.
 	timed("repair with 2,000 agents", func() error { _, err := s.Repair(ctx); return err })
+}
+
+// E2: an agent record whose ownerPerson was changed by another writer fails agentFromRecord (the signature covers it) and
+// the repair deletes the record.
+func TestAgentRecordOwnerPersonAgainstTheAPIServer(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS not set (run make test-go)")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Stop()
+	c, err := client.New(cfg, client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ambit-system"}}); err != nil {
+		t.Fatal(err)
+	}
+	s := &KeyService{Client: c, Namespace: "ambit-system", Settings: KeySettings{Enabled: true, InactivityDays: 30, MaxDays: 365},
+		Services: ServiceSettings{Enabled: true, MaxDays: 90, ExposureDays: 7}, Agents: defaultAgents, RecordKey: testRecordKey, PersonKey: testPersonKey, Now: time.Now}
+	if err := s.StartTerm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const pA, pB = "p-aaaaaaaaaaaaaaaaaaaaaaaa", "p-bbbbbbbbbbbbbbbbbbbbbbbb"
+	a := Agent{Name: "planned-agent", DisplayName: "Planned", Owner: "alice@acme.test", OwnerPerson: pA, Mode: ModePerson, Platform: "other",
+		Scope: []string{}, ConnectionConsent: []string{}, State: StateActive, Rev: 1, Created: time.Now()}
+	if err := c.Create(ctx, s.record(a)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetAgent(ctx, a.Name)
+	if err != nil || got.OwnerPerson != pA {
+		t.Fatalf("created record: %+v %v", got, err)
+	}
+	// another writer changes ownerPerson in the stored JSON (no console signature)
+	var cm corev1.ConfigMap
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "ambit-system", Name: agentRecordPrefix + a.Name}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["agent.json"] = strings.Replace(cm.Data["agent.json"], pA, pB, 1)
+	if err := c.Update(ctx, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.agentFromRecord(&cm); err == nil {
+		t.Fatalf("a changed ownerPerson passed the signature check: %+v", cm.Data["agent.json"])
+	}
+	if _, err := s.GetAgent(ctx, a.Name); !errors.Is(err, ErrNoAgent) {
+		t.Fatalf("GetAgent of the tampered record: %v", err)
+	}
+	if _, err := s.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "ambit-system", Name: agentRecordPrefix + a.Name}, &corev1.ConfigMap{}); err == nil {
+		t.Fatal("the tampered agent record was not deleted by the repair")
+	} else if !apierrorsIsNotFound(err) {
+		t.Fatalf("read after repair: %v", err)
+	}
+}
+
+func apierrorsIsNotFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "not found")
 }

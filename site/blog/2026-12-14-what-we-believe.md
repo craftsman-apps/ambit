@@ -1,6 +1,6 @@
 ---
 title: "What we believe"
-description: "The Ambit project believes that an AI gateway for a company is seven jobs, that open-source projects already do each job well, and that the hard work is joining them and checking the result at every release. Ambit does that work once, in the open, so that a company can read and change its own AI gateway cluster."
+description: "The Ambit project believes an AI gateway is seven jobs, open source does each well, and the hard work is joining and testing them. Ambit does that in the open."
 date: 2026-12-14
 authors: [ambit]
 tags: [point-of-view]

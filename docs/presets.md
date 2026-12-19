@@ -84,8 +84,8 @@ form does not offer them):
   of a Secret in Ambit's namespace). Put a secret value only in a Secret. A Secret key becomes the variable; two
   variables cannot use the same Secret (use one Secret for each). Names that ToolHive sets (`TOOLHIVE_*`,
   `MCP_TRANSPORT`, `MCP_PORT`, `FASTMCP_PORT`, `MCP_HOST`) are refused. At most 16 variables. A variable may not take its value from a
-  Secret that Ambit uses itself: the Secrets that Ambit makes (`ambit-console-keys`, `ambit-initial-admin`, `ambit-clickhouse`,
-  `ambit-router-credentials`, `ambit-dex-config`, `kgateway-xds-cert`, `ambit-session-key`, `ambit-public-session-key`, and the names that start with `ambit-capture-`, `ambit-conn-`,
+  Secret that Ambit uses itself: the Secrets that Ambit makes (`ambit-console-keys`, `ambit-initial-admin`, `ambit-clickhouse`, `ambit-valkey`,
+  `ambit-otel-collector-token`, `ambit-otel-collector-clickhouse`, `ambit-router-credentials`, `ambit-dex-config`, `kgateway-xds-cert`, `ambit-session-key`, `ambit-public-session-key`, and the names that start with `ambit-capture-`, `ambit-conn-`,
   `ambit-llm-`, `ambit-key-`, `ambit-sso-` or `sh.helm.release.v1.`) and every Secret that your values name (certificates,
   database passwords, the OAuth Secrets, the GitOps key, the notification address), including the Secrets that the environment of the
   Ambit components takes from the subcharts (agentgateway and the ToolHive operator), and every Secret that a `Model`, one of its
@@ -235,7 +235,7 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
 | github | GitHub | api.githubcopilot.com | yes |  | 2026-10-07 |
 | linear | Linear | mcp.linear.app | yes |  | 2026-10-07 |
 | asana | Asana | mcp.asana.com | yes |  | 2026-10-07 |
-| monday | monday.com | mcp.monday.com | yes |  | 2026-10-07 |
+| monday | monday.com | mcp.monday.com | yes |  | not now (see below) |
 | airtable | Airtable | mcp.airtable.com | no |  | 2026-10-07 |
 | box | Box | mcp.box.com | yes |  | not yet |
 | dropbox | Dropbox | mcp.dropbox.com | no |  | 2026-10-07 |
@@ -308,8 +308,9 @@ every tool list and tool call, check these things first.
 
 Databricks and PagerDuty passed the live check on 2026-10-07, but are not offered in the console since 0.3.0: their
 test accounts stopped working (the Databricks trial ended; PagerDuty refuses the test account's token), so they could
-not be checked again before the release. A `Server` you already made from either preset is not changed. They come
-back when they pass the live check again.
+not be checked again before the release. monday.com passed on 2026-10-07 and is not offered since 0.9.0 for the same
+reason: the trial of its test account ended. A `Server` you already made from one of these presets is not changed. They
+come back when they pass the live check again.
 
 PayPal is not in the initial list: its MCP server accepts only clients that register themselves (dynamic client
 registration), which Ambit adds in phase 2.

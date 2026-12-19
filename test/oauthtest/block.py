@@ -77,7 +77,7 @@ def connect_wait(*a):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-cid, t0 = connect_wait("alice", ("time",), "BlockTest")
+cid, t0 = connect_wait("alice-new", ("time",), "BlockTest")
 tok.update(cid=cid, access_token=t0["access_token"], refresh_token=t0["refresh_token"])
 check("N0 a connection works on every pod before anything is blocked", accepted_everywhere(tok["access_token"], 120))
 

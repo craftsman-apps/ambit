@@ -29,7 +29,7 @@ while the entry is there), with 5 minutes to spare for clocks and for the policy
   "strategies" (dict "access_token" "jwt")
   "ttl" (dict "access_token" (printf "%dm" (int $o.accessTokenMinutes)) "refresh_token" (printf "%dh" (mul 24 (int $o.refreshTokenIdleDays))) "auth_code" "1m" "login_consent_request" "10m")
   "oauth2" (dict "pkce" (dict "enforced" true "enforced_for_public_clients" true) "expose_internal_errors" false "mirror_top_level_claims" false
-    "allowed_top_level_claims" (list "email" "email_verified" "groups" "ambit_agent" "ambit_agent_mode" "ambit_agent_owner_at_issue" "ambit_grant" "ambit_scope" "ambit_platform_declared")
+    "allowed_top_level_claims" (list "email" "email_verified" "groups" "ambit_agent" "ambit_agent_mode" "ambit_agent_owner_at_issue" "ambit_person" "ambit_grant" "ambit_scope" "ambit_platform_declared")
     "token_hook" (dict "url" (printf "http://ambit-auth.%s.svc:8081/hooks/token" .Release.Namespace)))
   "oidc" (dict "dynamic_client_registration" (dict "enabled" false))
   "webfinger" (dict "jwks" (dict "broadcast_keys" (list "hydra.jwt.access-token")))
@@ -128,17 +128,27 @@ spec:
           securityContext: {{ $sc }}
           resources: {{- toYaml $h.resources | nindent 12 }}
         # Hydra's public API for the rest of the cluster (Service ambit-hydra-public, port 4444): the token and revoke requests are
-        # checked first (no client assertion, no assertion grant, no JWS key in a revoked token, a limited body), and every refusal is
-        # recorded like ambit-auth's. All other requests (the health endpoints, the key set, ambit-auth's authorize front) pass as
-        # they are. It is the pod's readiness through Hydra's /health/ready: a pod whose Hydra or database is down receives no request.
+        # checked first (no client assertion, no assertion grant, only the grants of Ambit, no JWS key in a revoked token, a limited body),
+        # /oauth2/auth is checked like ambit-auth checks it, the headers and the number of requests in progress are limited, and every
+        # refusal is recorded like ambit-auth's. All other requests (the health endpoints, the key set) pass as they are.
+        # It is the pod's readiness through Hydra's /health/ready: a pod whose Hydra or database is down receives no request.
         - name: hydra-public
           image: {{ $img | quote }}
           imagePullPolicy: {{ .Values.console.image.pullPolicy }}
           command: [/ambit-auth, hydra-public-front, --listen=:4444, --public=http://127.0.0.1:4443]
-          {{- if .Values.evidence.enabled }}
           env:
-            # Refused token and revoke requests go to otel_logs through the collector (kind refusal, area oauth-token).
+            # The MCP URL that a token is for: the same value as ambit-auth's (oauth-auth.yaml). The front checks /oauth2/auth with it.
+            - { name: AMBIT_AUTH_RESOURCE, value: {{ printf "https://%s/mcp" $fd.host | quote }} }
+            {{- if .Values.evidence.enabled }}
+            # Refused requests go to otel_logs through the collector (kind refusal, areas oauth-token, oauth-authorize and oauth-limit).
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
+            # The collector accepts only a call with its bearer token. The volume is optional: a pod never waits for the console to start
+            # (the guard is in the request path); the exporter holds records until the file has a token (docs/audit.md).
+            - { name: AMBIT_OTEL_TOKEN_FILE, value: /var/run/ambit/collector-token/token }
+            {{- end }}
+          {{- if .Values.evidence.enabled }}
+          volumeMounts:
+            - { name: collector-token, mountPath: /var/run/ambit/collector-token, readOnly: true }
           {{- end }}
           ports: [{ name: public, containerPort: 4444 }]
           readinessProbe: { httpGet: { path: /health/ready, port: public }, periodSeconds: 3 }
@@ -170,6 +180,9 @@ spec:
           securityContext: {{ $sc }}
           resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
       volumes:
+        {{- if .Values.evidence.enabled }}
+        - { name: collector-token, secret: { secretName: ambit-otel-collector-token, optional: true } }
+        {{- end }}
         - name: kube-api
           projected:
             sources:

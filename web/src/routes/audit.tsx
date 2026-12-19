@@ -51,12 +51,12 @@ const th = "px-3 py-2 text-left font-mono text-label font-medium uppercase track
 const today = () => new Date().toISOString().slice(0, 10);
 
 function csv(calls: Call[]) {
-  // The compression columns are at the end, so existing spreadsheets keep their positions (#203).
+  // The compression columns are at the end, so existing spreadsheets keep their positions (#203). Person is appended in 0.9.0.
   const rows = calls.map((c) => csvRow([utc(c.time), c.email || "no person", what(c), target(c), outcome(c), c.status, c.error, c.inputTokens, c.outputTokens, c.mark ?? "", c.rulesVersion ?? "",
     c.compression?.bytesIn ?? "", c.compression?.bytesOut ?? "", c.compression?.parts.map((p) => `${c.compression!.mode} ${p.type} ${p.omitted}`).join("; ") ?? "",
     c.injection ? `${c.injection.action}: ${c.injection.rules.join("; ")}` : "",
-    c.agent ?? "", c.agentMode ?? "", c.agentOwnerAtIssue ?? "", c.agentOwnerNow ?? "", c.platformDeclared ?? "", c.grantId ?? "", c.tokenIssuer ?? "", c.ingress ?? "", c.callId ?? "", c.masking?.count ?? "", c.withheld?.reason ?? "", c.refusal ?? "", c.limit ?? "", c.limitGroup ?? "", c.keyPrefix ?? "", c.keyAgent ?? ""]));
-  return ["time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id,masked_places,withheld_reason,refusal,limit,limit_group,key_prefix,key_agent", ...rows].join("\n") + "\n";
+    c.agent ?? "", c.agentMode ?? "", c.agentOwnerAtIssue ?? "", c.agentOwnerNow ?? "", c.platformDeclared ?? "", c.grantId ?? "", c.tokenIssuer ?? "", c.ingress ?? "", c.callId ?? "", c.masking?.count ?? "", c.withheld?.reason ?? "", c.refusal ?? "", c.limit ?? "", c.limitGroup ?? "", c.keyPrefix ?? "", c.keyAgent ?? "", c.person ?? ""]));
+  return ["time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id,masked_places,withheld_reason,refusal,limit,limit_group,key_prefix,key_agent,person", ...rows].join("\n") + "\n";
 }
 function download(name: string, text: string) {
   const a = document.createElement("a");
@@ -68,11 +68,13 @@ function download(name: string, text: string) {
 
 // The search state is in the address (#480): every field of the form, the period and the page, so a search can be shared
 // and Back works. A key is its ID, never the key itself.
-const searchKeys = ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "refusal", "from", "to", "page", "mode", "protocol", "call"] as const;
+const searchKeys = ["email", "person", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "refusal", "from", "to", "page", "mode", "protocol", "call"] as const;
+type AuditPerson = { person: string; current: boolean; since?: string; until?: string };
+const personId = (v?: string) => (v && /^p-[a-z2-7]{24}$/.test(v) ? v : undefined);
 export type AuditSearch = Partial<Record<(typeof searchKeys)[number], string>>;
 export const auditSearch = (s: Record<string, unknown>): AuditSearch => Object.fromEntries(searchKeys.map((k) => [k, typeof s[k] === "string" ? s[k] : undefined])) as AuditSearch;
 
-type Form = { invalidKey: boolean; approvals: boolean; refusals: boolean; tests: boolean; email: string; agent: string; platform: string; ingress: string; model: string; server: string; tool: string;
+type Form = { invalidKey: boolean; approvals: boolean; refusals: boolean; tests: boolean; email: string; person: string; agent: string; platform: string; ingress: string; model: string; server: string; tool: string;
   outcome: string; key: string; identity: string; refusal: string; from: string; to: string };
 const pageSize = 100;
 const maxPage = 10_001; // the API's offset ends at 1,000,000
@@ -85,7 +87,7 @@ const outcomes: [string, string][] = [["allowed", "OK"], ["refused", "Refused by
 const refusals: [string, string][] = [["any", "Any reason"], ...Object.entries(refusalText).map(([v, t]) => [v, t] as [string, string])];
 const identities: [string, string][] = [["service-account", "Service accounts"], ["key", "Personal and agent keys"], ["jwt", "Sign-in tokens"]];
 const yesterday = () => new Date(Date.now() - 864e5).toISOString().slice(0, 10);
-const blank = (): Form => ({ invalidKey: false, approvals: false, refusals: false, tests: false, email: "", agent: "", platform: "", ingress: "", model: "", server: "", tool: "", outcome: "", key: "", identity: "", refusal: "", from: yesterday(), to: today() });
+const blank = (): Form => ({ invalidKey: false, approvals: false, refusals: false, tests: false, email: "", person: "", agent: "", platform: "", ingress: "", model: "", server: "", tool: "", outcome: "", key: "", identity: "", refusal: "", from: yesterday(), to: today() });
 // A key's secret, wherever it is in a value: no field takes one, and one in a link is dropped.
 const keyShaped = (v?: string) => !!v && /ambit_[0-9A-Za-z]{10,}/.test(v);
 const noText = (v?: string) => (v && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v) && !keyShaped(v) ? v : "");
@@ -100,7 +102,7 @@ function fromAddress(g: AuditSearch): { form: Form; page: number; protocol: bool
   const d = blank();
   return { badKey: (g.key !== undefined && !okKey(g.key)) || [g.email, g.model, g.server, g.tool, g.agent, g.platform, g.call].some(keyShaped),
     page: Math.min(maxPage, Math.max(1, Math.floor(Number(g.page)) || 1)), protocol: g.protocol === "true", form: {
-    invalidKey: g.mode === "invalid", approvals: g.mode === "approvals", refusals: g.mode === "refusals", tests: g.mode === "tests", email: keyShaped(g.email) ? "" : g.email ?? "", agent: okName(g.agent) ?? "", platform: okName(g.platform) ?? "",
+    invalidKey: g.mode === "invalid", approvals: g.mode === "approvals", refusals: g.mode === "refusals", tests: g.mode === "tests", email: keyShaped(g.email) ? "" : g.email ?? "", person: personId(g.person) ?? "", agent: okName(g.agent) ?? "", platform: okName(g.platform) ?? "",
     ingress: oneOf(g.ingress, ["private", "public"]), model: noText(g.model), server: noText(g.server), tool: noText(g.tool),
     outcome: oneOf(g.outcome, [...outcomes.map(([v]) => v), "would-refuse"]), key: okKey(g.key) ?? "", identity: oneOf(g.identity, identities.map(([v]) => v)), refusal: oneOf(g.refusal, refusals.map(([v]) => v)),
     from: date(g.from, d.from), to: date(g.to, d.to) } };
@@ -113,6 +115,7 @@ function toAddress(f: Form, page: number, protocol: boolean): AuditSearch {
   if (f.refusals) return { ...a, mode: "refusals", email: f.email.trim() || undefined };
   if (f.tests) return { ...a, mode: "tests", email: f.email.trim() || undefined };
   for (const k of ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "refusal"] as const) a[k] = f[k].trim() || undefined;
+  if (f.email.trim() && f.person) a.person = f.person;
   if (protocol) a.protocol = "true";
   if (page > 1) a.page = String(page);
   return a;
@@ -120,7 +123,7 @@ function toAddress(f: Form, page: number, protocol: boolean): AuditSearch {
 // The request for one page of a search. Protocol messages (tools/list, initialize) are left out unless asked for.
 const callsParams = (q: Form, offset: number, limit: number, protocol: boolean, until?: string) => new URLSearchParams({
   ...(q.invalidKey ? { invalidKey: "true" } : {
-    ...(q.email && { email: q.email }), ...(q.agent && { agent: q.agent }), ...(q.platform && { platform_declared: q.platform }), ...(q.ingress && { ingress: q.ingress }),
+    ...(q.email && { email: q.email }), ...(q.email && q.person && { person: q.person }), ...(q.agent && { agent: q.agent }), ...(q.platform && { platform_declared: q.platform }), ...(q.ingress && { ingress: q.ingress }),
     ...(q.model && { model: q.model }), ...(q.server && { server: q.server }), ...(q.tool && { tool: q.tool }), ...(q.outcome && { outcome: q.outcome }),
     ...(q.key && { key: q.key }), ...(q.identity && { identity: q.identity }), ...(q.refusal && { refusal: q.refusal }), ...(!protocol && { protocol: "false" }), limit: String(limit), offset: String(offset) }),
   from: q.from, to: until ?? nextDay(q.to) });
@@ -129,7 +132,7 @@ type KeyChoice = { id: string; name: string; prefix: string; owner?: string };
 const keyText = (k: KeyChoice, all: KeyChoice[]) => `${k.name || k.prefix}${all.filter((o) => o.name === k.name).length > 1 ? ` (${[k.owner, k.prefix].filter(Boolean).join(", ")})` : ""}`;
 
 // "by a@b, of the agent x, with the model m, ..." for the empty answer.
-const describe = (q: Form, keys: KeyChoice[]) => [q.email && `by ${q.email}`, q.agent && `of the agent ${q.agent}`, q.platform && `with the declared platform ${q.platform}`,
+const describe = (q: Form, keys: KeyChoice[]) => [q.email && `by ${q.email}`, q.email && q.person && `of person ${q.person}`, q.agent && `of the agent ${q.agent}`, q.platform && `with the declared platform ${q.platform}`,
   q.model && `of the model ${q.model}`, q.server && `to the server ${q.server}`, q.tool && `of the tool ${q.tool}`, q.key && `made with the key ${keys.find((k) => k.id === q.key)?.name ?? q.key}`,
   q.identity && `from ${identities.find(([v]) => v === q.identity)?.[1].toLowerCase()}`, q.outcome && `with the outcome ${q.outcome === "would-refuse" ? "would be refused" : outcomes.find(([v]) => v === q.outcome)?.[1]}`,
   q.refusal && `refused for the reason ${q.refusal}`, q.ingress && `through the ${q.ingress} entrance`].filter(Boolean).join(", ");
@@ -162,8 +165,10 @@ export function AuditPage() {
   }, [addr?.badKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const res = useQuery({
     queryKey: ["audit", q, page, protocol], enabled: !!q && !q.approvals && !q.refusals && !q.tests, retry: false, placeholderData: keepPreviousData,
-    queryFn: () => get<{ calls: Call[]; limited: boolean; total?: number | null }>(`/api/audit?${callsParams(q!, (page - 1) * pageSize, pageSize, protocol)}`),
+    queryFn: () => get<{ calls: Call[]; limited: boolean; total?: number | null; people?: AuditPerson[] }>(`/api/audit?${callsParams(q!, (page - 1) * pageSize, pageSize, protocol)}`),
   });
+  const people = res.data?.people ?? [];
+  const personDate = (s?: string) => (s ? s.slice(0, 10) : "");
   const apps = useQuery({
     queryKey: ["audit-approvals", q], enabled: !!q?.approvals, retry: false,
     queryFn: () => get<{ events: AppEvent[]; limited: boolean }>(`/api/audit?${new URLSearchParams({ approvals: "true", email: q!.email, from: q!.from, to: nextDay(q!.to) })}`),
@@ -228,7 +233,17 @@ export function AuditPage() {
             <select id="audit-mode" className={field} value={form.approvals ? "approvals" : form.refusals ? "refusals" : form.tests ? "tests" : form.invalidKey ? "invalid" : "email"} onChange={(e) => setForm({ ...form, invalidKey: e.target.value === "invalid", approvals: e.target.value === "approvals", refusals: e.target.value === "refusals", tests: e.target.value === "tests" })}>
               <option value="email">Calls</option><option value="invalid">Requests with an invalid key</option><option value="approvals">MCP app requests and approvals</option><option value="refusals">Refused sign-ins and console requests</option><option value="tests">Console test presses</option>
             </select></label>
-          {!form.invalidKey && <label><span className="mb-1 block text-muted">Email (optional)</span><input id="audit-email" className={field} value={form.email} onChange={set("email")} placeholder="user01@acme.com" /></label>}
+          {!form.invalidKey && <label><span className="mb-1 block text-muted">Email (optional)</span><input id="audit-email" className={field} value={form.email} onChange={(e) => {
+            if (keyShaped(e.target.value)) { setDroppedKey(true); return; }
+            setForm({ ...form, email: e.target.value.trim(), person: "" });
+          }} placeholder="user01@acme.com" /></label>}
+          {!form.invalidKey && !form.approvals && !form.refusals && !form.tests && q?.email === form.email.trim() && people.length > 1 && (
+            <label><span className="mb-1 block text-muted" title="This address belonged to more than one person. Choose one, or all calls of the address.">Person</span>
+              <select id="audit-person" className={field} value={form.person} onChange={(e) => { const next = { ...form, person: e.target.value }; setForm(next); go(next, 1, protocol); }}>
+                <option value="">All people of the address</option>
+                {people.map((p) => <option key={p.person} value={p.person}>{p.current ? `Current person (since ${personDate(p.since)})` : `Former person (until ${personDate(p.until)})`}</option>)}
+              </select></label>
+          )}
           {!form.invalidKey && !form.approvals && !form.refusals && !form.tests && <>
             <label><span className="mb-1 block text-muted">Model (optional)</span><input id="audit-model" className={field} maxLength={200} value={form.model} onChange={set("model")} placeholder="mock/echo" /></label>
             <label><span className="mb-1 block text-muted">MCP server (optional)</span><input id="audit-server" className={field} maxLength={200} value={form.server} onChange={set("server")} placeholder="github" /></label>
@@ -280,11 +295,12 @@ export function AuditPage() {
             {exporting && exporting !== "Exporting…" && <p className="text-small text-muted" role="status" data-testid="export-note">{exporting}</p>}
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-body">
-                <thead><tr className="border-b border-line"><th className={th}>Time (UTC)</th><th className={th}>What</th><th className={th}>{q.invalidKey ? "Client" : "Server / model"}</th><th className={th}>Outcome</th><th className={th}>Tokens</th></tr></thead>
+                <thead><tr className="border-b border-line"><th className={th}>Time (UTC)</th><th className={th}>Person</th><th className={th}>What</th><th className={th}>{q.invalidKey ? "Client" : "Server / model"}</th><th className={th}>Outcome</th><th className={th}>Tokens</th></tr></thead>
                 <tbody>
                   {shown.map((c, i) => (
                     <tr key={callKey(c) + i} {...ql.rowProps(callKey(c))} {...(shown.findIndex((x) => callKey(x) === callKey(c)) < i ? { tabIndex: -1 } : {})} className={ql.rowClass(callKey(c))} data-testid="audit-row">
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-small">{utc(c.time)}</td>
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small" data-testid="audit-person">{c.person || <span className="text-muted">—</span>}</td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono">{what(c)}{c.identity === "service account" && (
                         <span data-testid="sa-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={`Called with the service account key ${c.keyId ?? ""}`}>service account</span>)}
                         {c.agent && <span data-testid="agent-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted"
@@ -300,7 +316,7 @@ export function AuditPage() {
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-small tabular-nums">{c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : ""}</td>
                     </tr>
                   ))}
-                  {shown.length === 0 && <tr><td colSpan={5} className="px-3 py-6 text-muted">{q.invalidKey ? "No requests with an invalid key in this period." : `No calls${describe(q, keyList) ? " " + describe(q, keyList) : ""} in this period.`}</td></tr>}
+                  {shown.length === 0 && <tr><td colSpan={6} className="px-3 py-6 text-muted">{q.invalidKey ? "No requests with an invalid key in this period." : `No calls${describe(q, keyList) ? " " + describe(q, keyList) : ""} in this period.`}</td></tr>}
                 </tbody>
               </table>
             </div>

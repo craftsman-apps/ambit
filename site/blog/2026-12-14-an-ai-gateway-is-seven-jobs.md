@@ -1,6 +1,6 @@
 ---
 title: "An AI gateway is seven jobs, not one product"
-description: "A company AI gateway needs seven jobs done: traffic, MCP servers, sign-in, budgets, audit, guards and cluster policy. Here are the open-source choices for each, and the joins between them."
+description: "A company AI gateway needs seven jobs: traffic, MCP servers, sign-in, budgets, audit, guards and cluster policy. Here are the open-source choices for each."
 date: 2026-12-14
 authors: [ambit]
 tags: [stack]

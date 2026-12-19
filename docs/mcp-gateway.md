@@ -1,6 +1,6 @@
 ---
-title: "What is an MCP gateway? A plain explanation and 10 questions to ask"
-description: An MCP gateway (also called an MCP proxy) sits between AI agents and MCP servers. What it does, how it differs from an API gateway and an LLM gateway, and a checklist.
+title: "What is an MCP gateway? A plain explanation and 10 questions"
+description: An MCP gateway (also called an MCP proxy) sits between AI agents and MCP servers. What it does, how it differs from API and LLM gateways, and a checklist.
 ---
 
 # What is an MCP gateway?
@@ -55,6 +55,12 @@ Ambit answers the 10 questions like this. Each answer has its condition, and eac
 | 8 | Stop agent (experimental): Stopped shows only after every gateway confirmed, and a call already on its way can still be accepted until then; the calls accepted after the request are counted when audit is on. See [Agents](agents.md#stopping-an-agent). |
 | 9 | SCIM offboarding ends sessions and keys, revokes app grants where the provider has a revocation address, and the export lists the calls accepted afterwards (from the audit records, so audit must be on). See [Offboard someone who leaves](guides/someone-leaves.md). |
 | 10 | Open source (Apache-2.0), self-hosted on Kubernetes only, alpha. About 1.3 ms added at the median to a model call with a personal key, at 10 requests per second on a test cluster; the method is in [Performance](performance.md). Hosted platforms are not yet tested with live accounts. |
+
+An open MCP session stops working when a `Server` is created or deleted: the next request of a session that started before gets HTTP 404 `session not found`. The client starts a new session, as the MCP specification says.
+
+An MCP call to a server name that does not exist (`tools/call`, `prompts/get`, `resources/read`, `resources/subscribe` and `resources/unsubscribe` where that protocol version has them, `tasks/get`, `tasks/update`, `tasks/cancel`, `completion/complete`, `skills/get`, `resources/directory/read` and `subscriptions/listen`), and a `tools/call` to a tool name that does not exist on a server whose tool definitions are pinned (the guard is on and at least one tool definition was approved or listed), get the same answer as a call to a tool the person may not use: HTTP 400 with the JSON-RPC error `-32602` "unknown resource" and the request id. When a tool's pin check fails (a changed tool, an unapproved tool, a once-approved tool that is no longer listed, or a server with no approved tool definitions read) and no AccessRule grants the tool to the caller, the guard defers it to the access check, which gives the same answer; a caller with a rule for the tool or the whole server keeps the guard's refusal text. A per-person server without pins, or a server with no tool definitions read for a caller whose rule grants it, keeps the gateway's or server's own answer for an unknown tool; with the guard off, the gateway's access check decides. Audit records unknown names with the reason `unknown-name` and deferred pin failures with `no-rule`; see [Upgrading](upgrading.md#to-the-release-with-one-answer-for-mcp-names-that-cannot-be-used-090).
+
+Ambit does not support MCP tasks yet: a `tools/call` that carries the `task` parameter runs normally without a task, and the task methods `tasks/get`, `tasks/result`, `tasks/cancel` and `tasks/list` (and `tasks/update`) are refused in every access mode.
 
 ## Where Ambit does not fit
 

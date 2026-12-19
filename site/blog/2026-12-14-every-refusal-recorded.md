@@ -1,6 +1,6 @@
 ---
 title: "Every refusal, recorded: the join nobody builds"
-description: "Audit logs often miss the calls an auditor asks about first: the refused ones. What we found missing in our own stack before Ambit 0.7.0, what changed, and a test you can run on any AI gateway."
+description: "Audit logs often miss refused calls an auditor asks about first. What was missing before Ambit 0.7.0, what changed, and a test you can run on any AI gateway."
 date: 2026-12-14
 authors: [ambit]
 tags: [audit, security]

@@ -32,6 +32,7 @@ func TestAdmissionToolHiveWorkloadsMayNotUseAmbitSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, rendered)
 	}
+	rendered = withoutWorkloadCreators(rendered)
 	env := &envtest.Environment{}
 	cfg, err := env.Start()
 	if err != nil {
@@ -133,6 +134,35 @@ func TestAdmissionToolHiveWorkloadsMayNotUseAmbitSecrets(t *testing.T) {
 		{"a Secret with a prefix of Ambit's", secretVolume("ambit-conn-someapp")},
 		{"a Secret of the Helm release", secretVolume("sh.helm.release.v1.ambit.v1")},
 	}
+	// #1025: the nine volume types that hand a Secret to a node plugin name it in a field of the volume; that name is compared with Ambit's own list.
+	pluginSecret := func(name string) map[string]corev1.VolumeSource {
+		ref := &corev1.LocalObjectReference{Name: name}
+		return map[string]corev1.VolumeSource{
+			"csi":        {CSI: &corev1.CSIVolumeSource{Driver: "x.example.com", NodePublishSecretRef: ref}},
+			"flexVolume": {FlexVolume: &corev1.FlexVolumeSource{Driver: "x.example.com/flex", SecretRef: ref}},
+			"cephfs":     {CephFS: &corev1.CephFSVolumeSource{Monitors: []string{"m.example.com"}, SecretRef: ref}},
+			"rbd":        {RBD: &corev1.RBDVolumeSource{CephMonitors: []string{"m.example.com"}, RBDImage: "i", SecretRef: ref}},
+			"iscsi":      {ISCSI: &corev1.ISCSIVolumeSource{TargetPortal: "t.example.com", IQN: "iqn.2026-12.example.com:t", Lun: 0, SecretRef: ref}},
+			"azureFile":  {AzureFile: &corev1.AzureFileVolumeSource{SecretName: name, ShareName: "s"}},
+			"cinder":     {Cinder: &corev1.CinderVolumeSource{VolumeID: "v", SecretRef: ref}},
+			"scaleIO":    {ScaleIO: &corev1.ScaleIOVolumeSource{Gateway: "g.example.com", System: "s", SecretRef: ref, VolumeName: "v"}},
+			"storageos":  {StorageOS: &corev1.StorageOSVolumeSource{VolumeName: "v", SecretRef: ref}},
+		}
+	}
+	for name, src := range pluginSecret("ambit-console-keys") {
+		src := src
+		shapes = append(shapes, struct {
+			name string
+			mod  func(*corev1.PodSpec)
+		}{"a " + name + " volume that names a Secret of Ambit's", func(s *corev1.PodSpec) { s.Volumes = []corev1.Volume{{Name: "v", VolumeSource: src}} }})
+	}
+	for name, src := range pluginSecret("ambit-conn-someapp") {
+		src := src
+		shapes = append(shapes, struct {
+			name string
+			mod  func(*corev1.PodSpec)
+		}{"a " + name + " volume that names a Secret with a prefix of Ambit's", func(s *corev1.PodSpec) { s.Volumes = []corev1.Volume{{Name: "v", VolumeSource: src}} }})
+	}
 	for _, who := range []struct {
 		name string
 		cl   kubernetes.Interface
@@ -231,6 +261,17 @@ func TestAdmissionToolHiveWorkloadsMayNotUseAmbitSecrets(t *testing.T) {
 		if _, err := proxy.AppsV1().Deployments(admNS).Create(ctx, deployment(admNS, "ok", ok), dry); err != nil {
 			t.Errorf("a proxy account, %s: %v", name, err)
 		}
+	}
+	// The policy compares the Secret's name only: a volume that names a Secret of your own, or none, is not its business (policy 5 limits the proxies).
+	for name, src := range pluginSecret("customer-token") {
+		if _, err := operator.AppsV1().Deployments(admNS).Create(ctx, deployment(admNS, "ok", podSpec(func(s *corev1.PodSpec) { s.Volumes = []corev1.Volume{{Name: "v", VolumeSource: src}} })), dry); err != nil {
+			t.Errorf("the operator, a %s volume that names a Secret of your own: %v", name, err)
+		}
+	}
+	if _, err := operator.AppsV1().Deployments(admNS).Create(ctx, deployment(admNS, "ok", podSpec(func(s *corev1.PodSpec) {
+		s.Volumes = []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{Driver: "x.example.com"}}}}
+	})), dry); err != nil {
+		t.Errorf("the operator, a csi volume without a Secret: %v", err)
 	}
 	for name, cl := range map[string]kubernetes.Interface{"a person": person, "the Ambit controller": controller} {
 		if _, err := cl.AppsV1().Deployments(admNS).Create(ctx, deployment(admNS, "mine", own), dry); err != nil {

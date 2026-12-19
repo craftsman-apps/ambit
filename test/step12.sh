@@ -104,7 +104,7 @@ pod_config() {
   for _ in $(seq 1 20); do command curl -s "localhost:$port/config" 2>/dev/null && break; sleep 0.2; done
   kill $pf 2>/dev/null; wait $pf 2>/dev/null || true
 }
-router_pods() { live_pods "$NS" -l app.kubernetes.io/name=ambit-router --field-selector=status.phase=Running | tr '\n' ' '; }
+router_pods() { live_pods "$NS" -l app.kubernetes.io/name=ambit-router --field-selector=status.phase=Running | paste -sd' ' -; }
 coding='please fix this code'
 # argo_check: a real Argo CD sync of ambit-router's Deployment, with the documented ignoreDifferences rule, leaves
 # the replicas to the controller (2 while a type-LLM router exists, then 0). Needs the GitHub App of step 4c; set

@@ -298,7 +298,7 @@ at_case_where 1i AT-GHSA-gjh7-vwc6-fh2q
 #      calls with 3,000 different tool names of an existing server: every gateway pod's /metrics is read before and after; together the pods
 #      counted at least 3,000 more tools/call requests (so the metric was read and the calls were counted), no pod has more than 1,000
 #      different `resource` labels, no gateway or guard pod restarts, and the gateway still answers. A pod that cannot be read fails the check.
-gwpods=$(live_pods "$NS" -l gateway.networking.k8s.io/gateway-name=ambit | tr '\n' ' ')
+gwpods=$(live_pods "$NS" -l gateway.networking.k8s.io/gateway-name=ambit | paste -sd' ' -)
 [[ -n "$gwpods" ]] || fail "1i no gateway pod"
 # Pods that are being deleted are left out: a Deployment that was restarted earlier (the mock servers) can still have its old pod in the list.
 restarts() { kubectl -n "$NS" get pods -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}={{with .status.containerStatuses}}{{(index . 0).restartCount}}{{else}}-{{end}} {{end}}{{end}}'; }

@@ -1,0 +1,232 @@
+{
+ "bench": {
+  "candidate": {
+   "llm-direct@10": {
+    "errors": 0,
+    "p50_ms": 4.5,
+    "p95_ms": 10.6,
+    "p99_ms": 14.2,
+    "runs": 3
+   },
+   "llm-direct@50": {
+    "errors": 0,
+    "p50_ms": 4.0,
+    "p95_ms": 10.6,
+    "p99_ms": 16.9,
+    "runs": 3
+   },
+   "llm-jwt@10": {
+    "errors": 0,
+    "p50_ms": 5.9,
+    "p95_ms": 13.7,
+    "p99_ms": 21.7,
+    "runs": 3
+   },
+   "llm-jwt@50": {
+    "errors": 0,
+    "p50_ms": 5.4,
+    "p95_ms": 15.8,
+    "p99_ms": 25.4,
+    "runs": 3
+   },
+   "llm-key@10": {
+    "errors": 0,
+    "p50_ms": 6.0,
+    "p95_ms": 14.4,
+    "p99_ms": 19.5,
+    "runs": 3
+   },
+   "llm-key@50": {
+    "errors": 0,
+    "p50_ms": 5.4,
+    "p95_ms": 13.8,
+    "p99_ms": 24.5,
+    "runs": 3
+   },
+   "mcp-compress@10": {
+    "errors": 0,
+    "p50_ms": 6.8,
+    "p95_ms": 15.4,
+    "p99_ms": 24.3,
+    "runs": 3
+   },
+   "mcp-compress@50": {
+    "errors": 0,
+    "p50_ms": 6.1,
+    "p95_ms": 16.5,
+    "p99_ms": 36.9,
+    "runs": 3
+   },
+   "mcp-direct@10": {
+    "errors": 0,
+    "p50_ms": 2.0,
+    "p95_ms": 3.7,
+    "p99_ms": 7.3,
+    "runs": 3
+   },
+   "mcp-direct@50": {
+    "errors": 0,
+    "p50_ms": 1.8,
+    "p95_ms": 3.8,
+    "p99_ms": 8.6,
+    "runs": 3
+   },
+   "mcp-mask@10": {
+    "errors": 0,
+    "p50_ms": 6.9,
+    "p95_ms": 16.2,
+    "p99_ms": 25.7,
+    "runs": 3
+   },
+   "mcp-mask@50": {
+    "errors": 0,
+    "p50_ms": 6.3,
+    "p95_ms": 19.5,
+    "p99_ms": 44.2,
+    "runs": 3
+   }
+  },
+  "delta_p50_ms": {
+   "llm-direct@10": 1.3,
+   "llm-direct@50": 1.2,
+   "llm-jwt@10": 1.5,
+   "llm-jwt@50": 1.7,
+   "llm-key@10": 1.6,
+   "llm-key@50": 1.9,
+   "mcp-compress@10": 1.6,
+   "mcp-compress@50": 1.6,
+   "mcp-direct@10": 0.4,
+   "mcp-direct@50": 0.3,
+   "mcp-mask@10": 1.6,
+   "mcp-mask@50": 1.7
+  },
+  "previous": {
+   "llm-direct@10": {
+    "errors": 0,
+    "p50_ms": 3.2,
+    "p95_ms": 4.0,
+    "p99_ms": 4.9,
+    "runs": 3
+   },
+   "llm-direct@50": {
+    "errors": 0,
+    "p50_ms": 2.8,
+    "p95_ms": 3.8,
+    "p99_ms": 4.5,
+    "runs": 3
+   },
+   "llm-jwt@10": {
+    "errors": 0,
+    "p50_ms": 4.4,
+    "p95_ms": 5.4,
+    "p99_ms": 6.3,
+    "runs": 3
+   },
+   "llm-jwt@50": {
+    "errors": 0,
+    "p50_ms": 3.7,
+    "p95_ms": 5.0,
+    "p99_ms": 6.5,
+    "runs": 3
+   },
+   "llm-key@10": {
+    "errors": 0,
+    "p50_ms": 4.4,
+    "p95_ms": 5.4,
+    "p99_ms": 6.5,
+    "runs": 3
+   },
+   "llm-key@50": {
+    "errors": 0,
+    "p50_ms": 3.5,
+    "p95_ms": 5.1,
+    "p99_ms": 6.3,
+    "runs": 3
+   },
+   "mcp-compress@10": {
+    "errors": 0,
+    "p50_ms": 5.2,
+    "p95_ms": 6.6,
+    "p99_ms": 8.5,
+    "runs": 3
+   },
+   "mcp-compress@50": {
+    "errors": 0,
+    "p50_ms": 4.5,
+    "p95_ms": 6.0,
+    "p99_ms": 7.7,
+    "runs": 3
+   },
+   "mcp-direct@10": {
+    "errors": 0,
+    "p50_ms": 1.6,
+    "p95_ms": 2.1,
+    "p99_ms": 2.4,
+    "runs": 3
+   },
+   "mcp-direct@50": {
+    "errors": 0,
+    "p50_ms": 1.5,
+    "p95_ms": 2.0,
+    "p99_ms": 2.3,
+    "runs": 3
+   },
+   "mcp-mask@10": {
+    "errors": 0,
+    "p50_ms": 5.3,
+    "p95_ms": 6.6,
+    "p99_ms": 7.8,
+    "runs": 3
+   },
+   "mcp-mask@50": {
+    "errors": 0,
+    "p50_ms": 4.6,
+    "p95_ms": 6.2,
+    "p99_ms": 7.3,
+    "runs": 3
+   }
+  },
+  "settings": "RATES=10 50 RUNS=3 DURATION=40s WARMUP=10s"
+ },
+ "candidate": "9c1689a55fd4",
+ "commit": "9c1689a55fd4ef78398d9b9104443a8867385efe",
+ "failed": [],
+ "label": "measured on a GitHub-hosted runner",
+ "pass": true,
+ "previous": "0.8.3",
+ "schema": "ambit.release-proof/v1",
+ "suites": {
+  "attack": {
+   "reason": "",
+   "status": "pass"
+  },
+  "bench-candidate": {
+   "reason": "",
+   "status": "pass"
+  },
+  "bench-previous": {
+   "reason": "",
+   "status": "pass"
+  },
+  "contracts": {
+   "reason": "",
+   "status": "pass"
+  },
+  "pod-security": {
+   "reason": "",
+   "status": "pass"
+  },
+  "restarts": {
+   "reason": "",
+   "status": "pass"
+  },
+  "rollback": {
+   "reason": "",
+   "status": "pass"
+  },
+  "stress": {
+   "reason": "",
+   "status": "pass"
+  }
+ }
+}

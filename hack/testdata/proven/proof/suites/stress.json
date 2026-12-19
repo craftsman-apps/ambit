@@ -1,0 +1,73 @@
+{
+ "candidate": {
+  "chart_version": "0.0.1",
+  "commit": "9c1689a",
+  "image": "ambit-console:dev"
+ },
+ "finished": "2026-12-18T14:10:56Z",
+ "pass": true,
+ "paths": {
+  "llm-key": {
+   "breaking_point": {
+    "first_failed_rate": 400,
+    "invalid_steps": 0,
+    "known": true,
+    "last_passed_rate": 200,
+    "limiting_pod": {
+     "component": "gateway",
+     "cpu_limit_millicores": null,
+     "cpu_millicores_max": 615.0,
+     "memory_bytes_max": 83886080,
+     "memory_limit_bytes": 536870912,
+     "oom_killed_delta": 0,
+     "pod": "ambit-597b4fcb7f-8nvfg",
+     "rate": 400,
+     "reason": "cpu",
+     "restarts_delta": 0
+    },
+    "measurement_valid": true
+   },
+   "first_failed_rate": 400,
+   "invalid_steps": 0,
+   "last_passed_rate": 200,
+   "measurement_valid": true,
+   "steps": []
+  },
+  "mcp-mask": {
+   "breaking_point": {
+    "first_failed_rate": 400,
+    "invalid_steps": 0,
+    "known": true,
+    "last_passed_rate": 200,
+    "limiting_pod": {
+     "component": "guard",
+     "cpu_limit_millicores": null,
+     "cpu_millicores_max": 731.0,
+     "memory_bytes_max": 42991616,
+     "memory_limit_bytes": 536870912,
+     "oom_killed_delta": 0,
+     "pod": "ambit-guard-6996759bdd-vpknh",
+     "rate": 400,
+     "reason": "cpu",
+     "restarts_delta": 0
+    },
+    "measurement_valid": true
+   },
+   "first_failed_rate": 400,
+   "invalid_steps": 0,
+   "last_passed_rate": 200,
+   "measurement_valid": true,
+   "steps": []
+  }
+ },
+ "previous": null,
+ "reason": "",
+ "rule": {
+  "fail_if": "a valid step fails when errors/offered > 1% or p99 > 1000 ms; a step whose sender could not sustain the requested rate is an invalid measurement (retried up to SENDER_ATTEMPTS) and leaves the breaking point unknown",
+  "limiter_rule": "first an OOMKilled or restarted watched pod, then a pod at 80% or more of a memory or CPU limit, then the highest CPU use, then the highest memory use",
+  "max_error_rate_pct": 1.0,
+  "max_p99_ms": 1000.0
+ },
+ "started": "2026-12-18T14:06:05Z",
+ "suite": "stress"
+}

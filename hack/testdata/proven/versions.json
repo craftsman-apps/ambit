@@ -1,0 +1,727 @@
+{
+ "day_zero": "the day upstream publishes a release that contains the fix",
+ "generated_at": "2026-12-18T18:00:50Z",
+ "parts": [
+  {
+   "advisories": [],
+   "id": "image:ghcr.io/craftsman-apps/ambit-console",
+   "image_date": null,
+   "kind": "image",
+   "line": "0.0",
+   "name": "Ambit console",
+   "newest": {
+    "date": "2026-12-16",
+    "tag": "v0.8.3",
+    "url": "https://github.com/craftsman-apps/ambit/releases/tag/v0.8.3",
+    "version": "0.8.3"
+   },
+   "not_version_tag": false,
+   "pinned": "0.0.1",
+   "pinned_date": null,
+   "pinned_version": "0.0.1",
+   "same_line": null,
+   "source": "charts/ambit/values.yaml:44",
+   "upstream": {
+    "github": "craftsman-apps/ambit",
+    "registry": "ghcr.io",
+    "repository": "craftsman-apps/ambit-console"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:docker.io/oryd/hydra",
+   "image_date": null,
+   "kind": "image",
+   "line": "26.2",
+   "name": "Ory Hydra",
+   "newest": {
+    "date": "2026-03-20",
+    "tag": "v26.2.0",
+    "url": "https://github.com/ory/hydra/releases/tag/v26.2.0",
+    "version": "26.2.0"
+   },
+   "not_version_tag": false,
+   "pinned": "v26.2.0",
+   "pinned_date": "2026-03-20",
+   "pinned_version": "26.2.0",
+   "same_line": {
+    "date": "2026-03-20",
+    "tag": "v26.2.0",
+    "url": "https://github.com/ory/hydra/releases/tag/v26.2.0",
+    "version": "26.2.0"
+   },
+   "source": "charts/ambit/values.yaml:283",
+   "upstream": {
+    "github": "ory/hydra",
+    "registry": "docker.io",
+    "repository": "oryd/hydra"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:docker.io/clickhouse/clickhouse-server",
+   "image_date": null,
+   "kind": "image",
+   "line": "26.3",
+   "name": "ClickHouse server",
+   "newest": {
+    "date": "2026-12-18",
+    "tag": "v26.11.24.18-stable",
+    "url": "https://github.com/ClickHouse/ClickHouse/releases/tag/v26.11.24.18-stable",
+    "version": "26.11.24.18"
+   },
+   "not_version_tag": false,
+   "pinned": "26.3.78.119",
+   "pinned_date": "2026-12-17",
+   "pinned_version": "26.3.78.119",
+   "same_line": {
+    "date": "2026-12-18",
+    "tag": "v26.3.79.6-lts",
+    "url": "https://github.com/ClickHouse/ClickHouse/releases/tag/v26.3.79.6-lts",
+    "version": "26.3.79.6"
+   },
+   "source": "charts/ambit/values.yaml:407",
+   "upstream": {
+    "github": "ClickHouse/ClickHouse",
+    "registry": "docker.io",
+    "repository": "clickhouse/clickhouse-server"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:docker.io/otel/opentelemetry-collector-contrib",
+   "image_date": null,
+   "kind": "image",
+   "line": "0.167",
+   "name": "OpenTelemetry Collector Contrib",
+   "newest": {
+    "date": "2026-12-10",
+    "tag": "v0.167.0",
+    "url": "https://github.com/open-telemetry/opentelemetry-collector-contrib/releases/tag/v0.167.0",
+    "version": "0.167.0"
+   },
+   "not_version_tag": false,
+   "pinned": "0.167.0",
+   "pinned_date": "2026-12-10",
+   "pinned_version": "0.167.0",
+   "same_line": {
+    "date": "2026-12-10",
+    "tag": "v0.167.0",
+    "url": "https://github.com/open-telemetry/opentelemetry-collector-contrib/releases/tag/v0.167.0",
+    "version": "0.167.0"
+   },
+   "source": "charts/ambit/values.yaml:454",
+   "upstream": {
+    "github": "open-telemetry/opentelemetry-collector-contrib",
+    "registry": "docker.io",
+    "repository": "otel/opentelemetry-collector-contrib"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:docker.io/envoyproxy/ratelimit",
+   "image_date": "2026-12-15",
+   "kind": "image",
+   "line": null,
+   "name": "Envoy rate limit service",
+   "newest": null,
+   "not_version_tag": true,
+   "pinned": "1a27121a",
+   "pinned_date": "2026-12-15",
+   "pinned_version": null,
+   "same_line": null,
+   "source": "charts/ambit/values.yaml:591",
+   "upstream": {
+    "github": "envoyproxy/ratelimit",
+    "registry": "docker.io",
+    "repository": "envoyproxy/ratelimit"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:docker.io/valkey/valkey",
+   "image_date": null,
+   "kind": "image",
+   "line": "9.1",
+   "name": "Valkey",
+   "newest": {
+    "date": "2026-12-09",
+    "tag": "9.2.2",
+    "url": "https://github.com/valkey-io/valkey/releases/tag/9.2.2",
+    "version": "9.2.2"
+   },
+   "not_version_tag": false,
+   "pinned": "9.1.5-alpine",
+   "pinned_date": "2026-12-09",
+   "pinned_version": "9.1.5",
+   "same_line": {
+    "date": "2026-12-09",
+    "tag": "9.1.5",
+    "url": "https://github.com/valkey-io/valkey/releases/tag/9.1.5",
+    "version": "9.1.5"
+   },
+   "source": "charts/ambit/values.yaml:593",
+   "upstream": {
+    "github": "valkey-io/valkey",
+    "registry": "docker.io",
+    "repository": "valkey/valkey"
+   },
+   "variant": "alpine"
+  },
+  {
+   "advisories": [],
+   "id": "image:ghcr.io/stacklok/toolhive/operator",
+   "image_date": null,
+   "kind": "image",
+   "line": "0.80",
+   "name": "ToolHive operator",
+   "newest": {
+    "date": "2026-12-17",
+    "tag": "v0.81.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.81.0",
+    "version": "0.81.0"
+   },
+   "not_version_tag": false,
+   "pinned": "v0.80.0",
+   "pinned_date": "2026-12-14",
+   "pinned_version": "0.80.0",
+   "same_line": {
+    "date": "2026-12-14",
+    "tag": "v0.80.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.80.0",
+    "version": "0.80.0"
+   },
+   "source": "charts/ambit/values.yaml:622",
+   "upstream": {
+    "github": "stacklok/toolhive",
+    "registry": "ghcr.io",
+    "repository": "stacklok/toolhive/operator"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:ghcr.io/stacklok/thv-registry-api",
+   "image_date": null,
+   "kind": "image",
+   "line": "1.5",
+   "name": "ToolHive registry API",
+   "newest": {
+    "date": "2026-12-18",
+    "tag": "v1.9.0",
+    "url": "https://github.com/stacklok/toolhive-registry-server/releases/tag/v1.9.0",
+    "version": "1.9.0"
+   },
+   "not_version_tag": false,
+   "pinned": "v1.5.4",
+   "pinned_date": "2026-11-16",
+   "pinned_version": "1.5.4",
+   "same_line": {
+    "date": "2026-11-16",
+    "tag": "v1.5.4",
+    "url": "https://github.com/stacklok/toolhive-registry-server/releases/tag/v1.5.4",
+    "version": "1.5.4"
+   },
+   "source": "charts/ambit/values.yaml:633",
+   "upstream": {
+    "github": "stacklok/toolhive-registry-server",
+    "registry": "ghcr.io",
+    "repository": "stacklok/thv-registry-api"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:ghcr.io/dexidp/dex",
+   "image_date": null,
+   "kind": "image",
+   "line": "2.46",
+   "name": "Dex",
+   "newest": {
+    "date": "2026-10-21",
+    "tag": "v2.46.1",
+    "url": "https://github.com/dexidp/dex/releases/tag/v2.46.1",
+    "version": "2.46.1"
+   },
+   "not_version_tag": false,
+   "pinned": "v2.46.1-distroless",
+   "pinned_date": "2026-10-21",
+   "pinned_version": "2.46.1",
+   "same_line": {
+    "date": "2026-10-21",
+    "tag": "v2.46.1",
+    "url": "https://github.com/dexidp/dex/releases/tag/v2.46.1",
+    "version": "2.46.1"
+   },
+   "source": "charts/ambit/values.yaml:673",
+   "upstream": {
+    "github": "dexidp/dex",
+    "registry": "ghcr.io",
+    "repository": "dexidp/dex"
+   },
+   "variant": "distroless"
+  },
+  {
+   "advisories": [],
+   "id": "chart:agentgateway",
+   "image_date": null,
+   "kind": "chart",
+   "line": "1.8",
+   "name": "agentgateway chart",
+   "newest": {
+    "date": "2026-12-01",
+    "tag": "v1.8.1",
+    "url": "https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1",
+    "version": "1.8.1"
+   },
+   "not_version_tag": false,
+   "pinned": "v1.8.1",
+   "pinned_date": "2026-12-01",
+   "pinned_version": "1.8.1",
+   "same_line": {
+    "date": "2026-12-01",
+    "tag": "v1.8.1",
+    "url": "https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1",
+    "version": "1.8.1"
+   },
+   "source": "charts/ambit/Chart.yaml:22",
+   "upstream": {
+    "github": "agentgateway/agentgateway",
+    "registry": null,
+    "repository": null
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:cr.agentgateway.dev/controller",
+   "image_date": null,
+   "kind": "image",
+   "line": "1.8",
+   "name": "agentgateway controller",
+   "newest": {
+    "date": "2026-12-01",
+    "tag": "v1.8.1",
+    "url": "https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1",
+    "version": "1.8.1"
+   },
+   "not_version_tag": false,
+   "pinned": "v1.8.1",
+   "pinned_date": "2026-12-01",
+   "pinned_version": "1.8.1",
+   "same_line": {
+    "date": "2026-12-01",
+    "tag": "v1.8.1",
+    "url": "https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1",
+    "version": "1.8.1"
+   },
+   "source": "charts/ambit/charts/agentgateway-v1.8.1.tgz:81",
+   "upstream": {
+    "github": "agentgateway/agentgateway",
+    "registry": "cr.agentgateway.dev",
+    "repository": "controller"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:cr.agentgateway.dev/agentgateway",
+   "image_date": null,
+   "kind": "image",
+   "line": "1.8",
+   "name": "agentgateway proxy",
+   "newest": {
+    "date": "2026-12-01",
+    "tag": "v1.8.1",
+    "url": "https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1",
+    "version": "1.8.1"
+   },
+   "not_version_tag": false,
+   "pinned": "v1.8.1",
+   "pinned_date": "2026-12-01",
+   "pinned_version": "1.8.1",
+   "same_line": {
+    "date": "2026-12-01",
+    "tag": "v1.8.1",
+    "url": "https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1",
+    "version": "1.8.1"
+   },
+   "source": "charts/ambit/charts/agentgateway-v1.8.1.tgz:215",
+   "upstream": {
+    "github": "agentgateway/agentgateway",
+    "registry": "cr.agentgateway.dev",
+    "repository": "agentgateway"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "chart:toolhive-operator",
+   "image_date": null,
+   "kind": "chart",
+   "line": "0.80",
+   "name": "toolhive-operator chart",
+   "newest": {
+    "date": "2026-12-17",
+    "tag": "v0.81.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.81.0",
+    "version": "0.81.0"
+   },
+   "not_version_tag": false,
+   "pinned": "0.80.0",
+   "pinned_date": "2026-12-14",
+   "pinned_version": "0.80.0",
+   "same_line": {
+    "date": "2026-12-14",
+    "tag": "v0.80.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.80.0",
+    "version": "0.80.0"
+   },
+   "source": "charts/ambit/Chart.yaml:25",
+   "upstream": {
+    "github": "stacklok/toolhive",
+    "registry": null,
+    "repository": null
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:ghcr.io/stacklok/toolhive/operator",
+   "image_date": null,
+   "kind": "image",
+   "line": "0.80",
+   "name": "ToolHive operator",
+   "newest": {
+    "date": "2026-12-17",
+    "tag": "v0.81.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.81.0",
+    "version": "0.81.0"
+   },
+   "not_version_tag": false,
+   "pinned": "v0.80.0",
+   "pinned_date": "2026-12-14",
+   "pinned_version": "0.80.0",
+   "same_line": {
+    "date": "2026-12-14",
+    "tag": "v0.80.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.80.0",
+    "version": "0.80.0"
+   },
+   "source": "charts/ambit/charts/toolhive-operator-0.80.0.tgz:65",
+   "upstream": {
+    "github": "stacklok/toolhive",
+    "registry": "ghcr.io",
+    "repository": "stacklok/toolhive/operator"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:ghcr.io/stacklok/toolhive/proxyrunner",
+   "image_date": null,
+   "kind": "image",
+   "line": "0.80",
+   "name": "ToolHive proxy runner",
+   "newest": {
+    "date": "2026-12-17",
+    "tag": "v0.81.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.81.0",
+    "version": "0.81.0"
+   },
+   "not_version_tag": false,
+   "pinned": "v0.80.0",
+   "pinned_date": "2026-12-14",
+   "pinned_version": "0.80.0",
+   "same_line": {
+    "date": "2026-12-14",
+    "tag": "v0.80.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.80.0",
+    "version": "0.80.0"
+   },
+   "source": "charts/ambit/charts/toolhive-operator-0.80.0.tgz:71",
+   "upstream": {
+    "github": "stacklok/toolhive",
+    "registry": "ghcr.io",
+    "repository": "stacklok/toolhive/proxyrunner"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:ghcr.io/stacklok/toolhive/vmcp",
+   "image_date": null,
+   "kind": "image",
+   "line": "0.80",
+   "name": "ToolHive vMCP",
+   "newest": {
+    "date": "2026-12-17",
+    "tag": "v0.81.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.81.0",
+    "version": "0.81.0"
+   },
+   "not_version_tag": false,
+   "pinned": "v0.80.0",
+   "pinned_date": "2026-12-14",
+   "pinned_version": "0.80.0",
+   "same_line": {
+    "date": "2026-12-14",
+    "tag": "v0.80.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.80.0",
+    "version": "0.80.0"
+   },
+   "source": "charts/ambit/charts/toolhive-operator-0.80.0.tgz:75",
+   "upstream": {
+    "github": "stacklok/toolhive",
+    "registry": "ghcr.io",
+    "repository": "stacklok/toolhive/vmcp"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "image:ghcr.io/stacklok/thv-registry-api",
+   "image_date": null,
+   "kind": "image",
+   "line": "1.5",
+   "name": "ToolHive registry API",
+   "newest": {
+    "date": "2026-12-18",
+    "tag": "v1.9.0",
+    "url": "https://github.com/stacklok/toolhive-registry-server/releases/tag/v1.9.0",
+    "version": "1.9.0"
+   },
+   "not_version_tag": false,
+   "pinned": "v1.5.4",
+   "pinned_date": "2026-11-16",
+   "pinned_version": "1.5.4",
+   "same_line": {
+    "date": "2026-11-16",
+    "tag": "v1.5.4",
+    "url": "https://github.com/stacklok/toolhive-registry-server/releases/tag/v1.5.4",
+    "version": "1.5.4"
+   },
+   "source": "charts/ambit/charts/toolhive-operator-0.80.0.tgz:288",
+   "upstream": {
+    "github": "stacklok/toolhive-registry-server",
+    "registry": "ghcr.io",
+    "repository": "stacklok/thv-registry-api"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "crds:gateway-api",
+   "image_date": null,
+   "kind": "crds",
+   "line": "1.7",
+   "name": "Gateway API CRDs",
+   "newest": {
+    "date": "2026-10-29",
+    "tag": "v1.7.0",
+    "url": "https://github.com/kubernetes-sigs/gateway-api/releases/tag/v1.7.0",
+    "version": "1.7.0"
+   },
+   "not_version_tag": false,
+   "pinned": "v1.7.0",
+   "pinned_date": "2026-10-29",
+   "pinned_version": "1.7.0",
+   "same_line": {
+    "date": "2026-10-29",
+    "tag": "v1.7.0",
+    "url": "https://github.com/kubernetes-sigs/gateway-api/releases/tag/v1.7.0",
+    "version": "1.7.0"
+   },
+   "source": "Makefile:3",
+   "upstream": {
+    "github": "kubernetes-sigs/gateway-api",
+    "registry": null,
+    "repository": null
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "crds:agentgateway",
+   "image_date": null,
+   "kind": "crds",
+   "line": "1.8",
+   "name": "agentgateway CRDs",
+   "newest": {
+    "date": "2026-12-01",
+    "tag": "v1.8.1",
+    "url": "https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1",
+    "version": "1.8.1"
+   },
+   "not_version_tag": false,
+   "pinned": "v1.8.1",
+   "pinned_date": "2026-12-01",
+   "pinned_version": "1.8.1",
+   "same_line": {
+    "date": "2026-12-01",
+    "tag": "v1.8.1",
+    "url": "https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1",
+    "version": "1.8.1"
+   },
+   "source": "Makefile:4",
+   "upstream": {
+    "github": "agentgateway/agentgateway",
+    "registry": null,
+    "repository": null
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "crds:toolhive",
+   "image_date": null,
+   "kind": "crds",
+   "line": "0.80",
+   "name": "ToolHive CRDs",
+   "newest": {
+    "date": "2026-12-17",
+    "tag": "v0.81.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.81.0",
+    "version": "0.81.0"
+   },
+   "not_version_tag": false,
+   "pinned": "0.80.0",
+   "pinned_date": "2026-12-14",
+   "pinned_version": "0.80.0",
+   "same_line": {
+    "date": "2026-12-14",
+    "tag": "v0.80.0",
+    "url": "https://github.com/stacklok/toolhive/releases/tag/v0.80.0",
+    "version": "0.80.0"
+   },
+   "source": "Makefile:5",
+   "upstream": {
+    "github": "stacklok/toolhive",
+    "registry": null,
+    "repository": null
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "toolchain:go",
+   "image_date": null,
+   "kind": "toolchain",
+   "line": "1.27",
+   "name": "Go toolchain",
+   "newest": {
+    "date": "2026-12-08",
+    "tag": "go1.27.5",
+    "url": "https://go.dev/doc/devel/release",
+    "version": "1.27.5"
+   },
+   "not_version_tag": false,
+   "pinned": "1.27.5",
+   "pinned_date": "2026-12-08",
+   "pinned_version": "1.27.5",
+   "same_line": {
+    "date": "2026-12-08",
+    "tag": "go1.27.5",
+    "url": "https://go.dev/doc/devel/release",
+    "version": "1.27.5"
+   },
+   "source": "go.mod:3",
+   "upstream": {
+    "github": null,
+    "registry": null,
+    "repository": null
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "base-image:docker.io/library/node",
+   "image_date": "2026-12-17",
+   "kind": "base-image",
+   "line": "26",
+   "name": "Node.js base image",
+   "newest": {
+    "date": "2026-12-17",
+    "tag": "v26.15.1",
+    "url": "https://github.com/nodejs/node/releases/tag/v26.15.1",
+    "version": "26.15.1"
+   },
+   "not_version_tag": false,
+   "pinned": "26-alpine",
+   "pinned_date": "2026-12-17",
+   "pinned_version": "26",
+   "same_line": {
+    "date": "2026-12-17",
+    "tag": "v26.15.1",
+    "url": "https://github.com/nodejs/node/releases/tag/v26.15.1",
+    "version": "26.15.1"
+   },
+   "source": "Dockerfile:3",
+   "upstream": {
+    "github": "nodejs/node",
+    "registry": "docker.io",
+    "repository": "library/node"
+   },
+   "variant": "alpine"
+  },
+  {
+   "advisories": [],
+   "id": "base-image:docker.io/library/golang",
+   "image_date": "2026-12-11",
+   "kind": "base-image",
+   "line": "1.27",
+   "name": "Go base image",
+   "newest": {
+    "date": "2026-12-08",
+    "tag": "go1.27.5",
+    "url": "https://go.dev/doc/devel/release",
+    "version": "1.27.5"
+   },
+   "not_version_tag": false,
+   "pinned": "1.27.5",
+   "pinned_date": "2026-12-08",
+   "pinned_version": "1.27.5",
+   "same_line": {
+    "date": "2026-12-08",
+    "tag": "go1.27.5",
+    "url": "https://go.dev/doc/devel/release",
+    "version": "1.27.5"
+   },
+   "source": "Dockerfile:10",
+   "upstream": {
+    "github": null,
+    "registry": "docker.io",
+    "repository": "library/golang"
+   },
+   "variant": null
+  },
+  {
+   "advisories": [],
+   "id": "base-image:gcr.io/distroless/static-debian13",
+   "image_date": null,
+   "kind": "base-image",
+   "line": null,
+   "name": "distroless static (nonroot)",
+   "newest": null,
+   "not_version_tag": true,
+   "pinned": "nonroot",
+   "pinned_date": null,
+   "pinned_version": null,
+   "same_line": null,
+   "source": "Dockerfile:36",
+   "upstream": {
+    "github": null,
+    "registry": "gcr.io",
+    "repository": "distroless/static-debian13"
+   },
+   "variant": null
+  }
+ ],
+ "schema": 1,
+ "today": "2026-12-18"
+}

@@ -1,0 +1,1 @@
+- Each release publishes an Ambit Proven report with the results of its checks: one file, `ambit-proven-<version>.json`, on the release, and one page, `/proven/v<version>`, on the site.

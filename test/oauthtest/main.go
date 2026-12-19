@@ -56,15 +56,21 @@ func main() {
 	}
 }
 
-// saas is the test-only SaaS app for the app connections of test/stepoauth.sh: it approves every authorization as "alice" and
-// issues a fixed access token and refresh token. Test only; never for a real install.
-func saas() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
+// saasAuthorize approves every authorization as "alice" and sends the browser back to the redirect URI of the request, but only to one the app
+// was registered with (SAAS_REDIRECT_URIS, comma separated: the console's callback). Any other redirect URI is refused with 400, so the test
+// app is not an open redirect. The URL it redirects to is the registered one (from the list), not the text of the request.
+func saasAuthorize(registered []string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		to, err := url.Parse(q.Get("redirect_uri"))
-		if err != nil || to.Scheme == "" {
-			http.Error(w, "bad redirect_uri", 400)
+		var target string
+		for _, ru := range registered {
+			if ru != "" && ru == q.Get("redirect_uri") {
+				target = ru
+			}
+		}
+		to, err := url.Parse(target)
+		if target == "" || err != nil || to.Scheme == "" {
+			http.Error(w, "redirect_uri is not registered", http.StatusBadRequest)
 			return
 		}
 		out := to.Query()
@@ -72,7 +78,14 @@ func saas() {
 		out.Set("state", q.Get("state"))
 		to.RawQuery = out.Encode()
 		http.Redirect(w, r, to.String(), http.StatusFound)
-	})
+	}
+}
+
+// saas is the test-only SaaS app for the app connections of test/stepoauth.sh: it approves every authorization as "alice" and
+// issues a fixed access token and refresh token. Test only; never for a real install.
+func saas() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /authorize", saasAuthorize(strings.Split(os.Getenv("SAAS_REDIRECT_URIS"), ",")))
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		w.Header().Set("Content-Type", "application/json")

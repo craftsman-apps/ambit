@@ -182,6 +182,8 @@ jobs:
         run: .github/scripts/workflow-pipes_test.sh
       - name: The merge queue's builds of one pull request share a concurrency group, so a new build cancels the old run
         run: .github/scripts/ci-concurrency_test.sh
+      - name: The quick checks of the build job come before the slow ones, and none is missing
+        run: .github/scripts/build-order_test.sh
       - name: The queue helper refuses a head or checks that are not the accepted ones and requeues once after an infrastructure failure (fake gh)
         run: hack/queue-pr_test.sh
       - name: No run step of any workflow pipes into tee, grep or head without shell bash or pipefail
@@ -304,6 +306,40 @@ jobs:
         env:
           CONSOLE_IMAGE: "ghcr.io/craftsman-apps/ambit-console@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         run: .github/scripts/chart-images.sh --require-digests >/dev/null
+      # The checks that take seconds come first (measured 2026-12-19: about 70 s together), the ones that take minutes after them (Go tests
+      # 6.5 min, OTLP export 3.8 min, ClickHouse tests 1.1 min, chart rules 1.1 min): a change that breaks a quick check fails after about 3 minutes,
+      # not after 11. Every check still runs; .github/scripts/build-order_test.sh keeps the quick ones in front.
+      # In the queue the base is the commit the entry is built on (main, or the entry ahead), see preset-base.sh.
+      - name: Preset versions bumped
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: go run ./cmd/presetcheck lockcheck --base "$(.github/scripts/preset-base.sh)"
+      - name: Generated CRDs and deepcopy code are up to date
+        # An untracked file counts as a difference: a CRD file that was not committed would otherwise be made by `make generate` here, and
+        # the Go tests below would no longer notice that it is missing.
+        run: |
+          make generate && git diff --exit-code -- api charts/ambit-crds internal/validate/crds
+          [ -z "$(git status --porcelain -- api charts/ambit-crds internal/validate/crds)" ] \
+            || { git status --short -- api charts/ambit-crds internal/validate/crds; echo "::error::generated files are not committed"; exit 1; }
+      - name: CRD files match the versions in Chart.yaml and the Makefile
+        run: .github/scripts/crd-versions.sh
+      - name: Versions script tests (recorded API answers, no network)
+        run: python3 hack/versions_test.py
+      - name: Helm lint and deterministic render
+        run: |
+          make lint DEPS=
+          helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml > /tmp/r1
+          helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml > /tmp/r2
+          cmp /tmp/r1 /tmp/r2
+      - name: Alert rules (promtool unit tests)
+        run: test/alerts.sh
+      - name: Collector hashes the session IDs (the chart's collector config, in its pinned image)
+        run: test/collector-session.sh
+      - name: Result compression saves tokens (offline tokenizer)
+        run: go test -count=1 -tags tokencheck -run TestTokenRatios ./internal/guard
       - name: govulncheck (reachable findings fail; module-only findings are listed)
         run: |
           GOBIN="$RUNNER_TEMP/gobin" .github/scripts/retry-network.sh "go install govulncheck" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
@@ -340,34 +376,8 @@ jobs:
           tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse TestCaptureStoreOnClickHouse TestCaptureEraseOnClickHouse TestCaptureEraseStepsDeletesBySubject TestCaptureErasureFollowUpsOnClickHouse TestCaptureDeleteRowsOverTheDropLimitOnClickHouse TestStepsTableOfThe081DDLGetsSubject TestStepsTableOfAnOlderConsoleGetsTheNewColumns TestStepsSubjectFillPersonRowsOnly TestStepsSubjectFillCoversWholeTable TestStepsSubjectFillFillsRowsWrittenLater TestStepsSubjectFillRunsTwiceAtOnce TestStepsSubjectFillWithLateViewRecord TestStepsSubjectFillTombstones TestStepsSubjectFillTombstoneDeleteRunsAfterUpdateFailure TestStepsTombstonesNeedStateTable TestStepsFindErasedSubjectsWithoutSessionsTable TestStepsTombstonesSaltChanged TestStepsSubjectFillPersonFromActorWithoutRaw TestStepsSubjectFillNoSensitiveInQueryLog TestStepsBackfillCopyErasedDuringResume TestStepsBackfillPersonScopedErasure TestStepsEraseLegacySubjectOnlyAgentRow TestStepsErasePersonPeriod TestStepsEraseSinglePersonRecordSubjects TestStepsEraseSubjectMatchOnlyWithoutEmail TestStepsEraseRowWithoutIssuerMatched TestStepsErasePersonActorIssuer TestStepsEraseLegacyRawKeyIssuer TestStepsEraseAmbiguousRawKey TestStepsEraseAmbiguousKeyTwoPeople TestStepsEraseUnicodeEmail TestStepsEraseSubjectOnlyPersonActor TestStepsEraseEmptyIssuerMatchesAnyIssuer TestStepsEraseManySubjectsInBatches TestCardsCountPeopleByOneRule TestCollectorUserOnClickHouse TestInsertWithoutSQLSecurityIsHalfDone TestViewsFollowTheConsoleUserOnClickHouse"
           go test -count=1 -v -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/console | tee /tmp/clickhouse-tests.log
           for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
-      - name: Result compression saves tokens (offline tokenizer)
-        run: go test -count=1 -tags tokencheck -run TestTokenRatios ./internal/guard
-      # In the queue the base is the commit the entry is built on (main, or the entry ahead), see preset-base.sh.
-      - name: Preset versions bumped
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-        run: go run ./cmd/presetcheck lockcheck --base "$(.github/scripts/preset-base.sh)"
-      - name: Generated CRDs and deepcopy code are up to date
-        run: make generate && git diff --exit-code -- api charts/ambit-crds internal/validate/crds
-      - name: CRD files match the versions in Chart.yaml and the Makefile
-        run: .github/scripts/crd-versions.sh
-      - name: Versions script tests (recorded API answers, no network)
-        run: python3 hack/versions_test.py
-      - name: Helm lint and deterministic render
-        run: |
-          make lint DEPS=
-          helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml > /tmp/r1
-          helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml > /tmp/r2
-          cmp /tmp/r1 /tmp/r2
-      - name: Alert rules (promtool unit tests)
-        run: test/alerts.sh
       - name: Chart rules (ambit-router shape and RBAC)
         run: test/chart.sh
-      - name: Collector hashes the session IDs (the chart's collector config, in its pinned image)
-        run: test/collector-session.sh
       - name: OTLP export of the audit records (allow-list, TLS, dead and slow receiver; the chart's collector config, in its pinned image)
         run: test/collector-export.sh
 

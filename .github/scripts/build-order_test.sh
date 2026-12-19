@@ -62,7 +62,7 @@ unknown=""
 while IFS= read -r s; do
   [ -n "$s" ] || continue
   case $s in
-    actions/checkout@* | actions/setup-go@* | actions/setup-node@* | astral-sh/setup-uv@* | azure/setup-helm@*) continue ;;
+    actions/checkout@* | ./.github/actions/go | actions/setup-node@* | astral-sh/setup-uv@* | azure/setup-helm@*) continue ;;
     "Third-party chart dependencies and agentgateway images (cache)" | "Fetch them (cache miss)") continue ;;
   esac
   grep -qxF -- "$s" <<<"$known" || unknown="$unknown$s"$'\n'

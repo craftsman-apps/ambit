@@ -115,7 +115,7 @@ def main():
     check(re.search(r"^\s*status=\$\?$", gate, re.M) is not None, "the gate step keeps the exit status of the gate")
     for job in ("measure", "attack-tests"):
         jt = "\n".join(block(text, f"  {job}:", None))[:600]
-        check(re.search(r"^    if: .*(cancelled|always)", jt.split("    steps:")[0], re.M) is None, f"{job} has no always() or !cancelled() condition: a failed gate stops it")
+        check(re.search(r"^    if: .*(cancelled|always|failure)", jt.split("    steps:")[0], re.M) is None, f"{job} has no always() or !cancelled() condition: a failed gate stops it")
     check("needs.plan.result == 'success'" in "\n".join(block(text, "  attack-join:", "  collect:")), "attack-join (which runs after failures) still needs a successful plan job")
     check("continue-on-error" not in plan_text, "no step of the plan job may continue on error")
 

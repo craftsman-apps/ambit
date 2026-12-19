@@ -65,7 +65,7 @@ deploys nothing.
    The first job of a full run, `plan`, runs the preset gate (`go run ./cmd/presetcheck gate`, the same check as `release-build.yml`) on the
    commit, before any cluster starts; a measure-only run skips it. Before any tag, release candidate tags (`v0.9.0-rc.1`) included, confirm that the
    run for the exact tag commit passed the step "Preset live results (make preset-live) are fresh and complete for this commit" of the `plan` job.
-   The gate refuses results older than 7 days: if the proof run is older than that when you tag, run the gate by hand again just before the tag.
+   The gate refuses `test/presets/results.json` when it is older than 7 days, and the proof run does not renew it: run the gate by hand again just before every tag, whatever the age of the proof run.
    A passing gate step is part of the proof: `release-build.yml` runs the same gate after the tag, where a failure cannot be undone quietly.
    To run the gate by hand, in a fresh worktree of that commit (the gate needs the full history, not a shallow clone):
    `git worktree add ../gate-check <commit> && (cd ../gate-check && go run ./cmd/presetcheck gate)`, then `git worktree remove ../gate-check`.

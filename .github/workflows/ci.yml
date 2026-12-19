@@ -41,7 +41,9 @@ permissions: { contents: read }
 # The merge queue builds a new branch (gh-readonly-queue/main/pr-<n>-<sha>) each time it rebuilds a group, and the run of the old branch
 # would go on although nobody needs it (it held runners for 40 minutes on the Free plan). A group per pull request cancels it. An expression
 # cannot cut the number out of the branch name, so the group is the message of the queue's commit ("Merge pull request #<n> from ..."), which is
-# the same for every build of one pull request (without a message, the branch name: the old behaviour). (.github/scripts/ci-concurrency_test.sh evaluates this expression.)
+# the same for every build of one pull request (without a message, the branch name: the old behaviour). If the title of the pull request is edited between two builds, the
+# message changes, the entry has another group, and the old run is not cancelled (no worse than before; an expression cannot take only the first line).
+# (.github/scripts/ci-concurrency_test.sh evaluates this expression.)
 # A cancelled run fails the required checks of its queue entry, so a mistake here fails closed: the entry leaves the queue and is queued again. Do not re-run an old queue run by hand:
 # it would cancel the run of the current entry of the same pull request.
 concurrency:

@@ -410,7 +410,7 @@ jobs:
     needs: [plan, measure, attack-tests]
     # Run after failed or incomplete attack jobs too: the report must explain the run, and the gate in the join
     # distinguishes failed checks from missing checks without an owner-approved not_run reason.
-    if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' && !inputs.measure_only }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.attack == 'true' && !inputs.measure_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions: { contents: read }

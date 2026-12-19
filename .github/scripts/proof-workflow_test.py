@@ -111,6 +111,12 @@ def main():
     check("go-version-file: go.mod" in plan_text and plan_text.count("if: ${{ !inputs.measure_only }}") == 2, "setup-go and the gate are both skipped in a measure-only run")
     check(len(re.findall(r"^    needs: plan$", text, re.M)) >= 2 and "    needs: [plan, measure, attack-tests]" in text,
           "measure and the attack jobs wait for the plan job, so a failed gate stops them before any cluster starts")
+    check("fetch-depth: 0" in plan_text, "the plan job checks out the full history (the gate refuses a shallow clone)")
+    check(re.search(r"^\s*status=\$\?$", gate, re.M) is not None, "the gate step keeps the exit status of the gate")
+    for job in ("measure", "attack-tests"):
+        jt = "\n".join(block(text, f"  {job}:", None))[:600]
+        check(re.search(r"^    if: .*(cancelled|always)", jt.split("    steps:")[0], re.M) is None, f"{job} has no always() or !cancelled() condition: a failed gate stops it")
+    check("needs.plan.result == 'success'" in "\n".join(block(text, "  attack-join:", "  collect:")), "attack-join (which runs after failures) still needs a successful plan job")
     check("continue-on-error" not in plan_text, "no step of the plan job may continue on error")
 
     # clusters
@@ -147,7 +153,7 @@ def main():
           "a measure-only run is named `release-proof measure-only <ref>`, which release.yml (proof-find.sh) does not accept as the release run")
     check('MEASURE_ONLY: "${{ inputs.measure_only }}"' in text, "the plan job passes measure_only to proof-plan.sh, which turns the attack tests off")
     check("if: ${{ needs.plan.outputs.attack == 'true' && !inputs.measure_only }}" in text
-          and "if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' && !inputs.measure_only }}" in text,
+          and "if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.attack == 'true' && !inputs.measure_only }}" in text,
           "the attack jobs run only when the plan says so and the run is not measure-only")
     collect = "\n".join(block(text, "  collect:", None))
     check(collect.find('if [ "$ATTACK_PLAN" = true ]') != -1 and collect.find('if [ "$MEASURE_ONLY" = true ]') > collect.find('if [ "$ATTACK_PLAN" = true ]'),

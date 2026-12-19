@@ -43,4 +43,18 @@ for v in nogate:"preset_gate" swallow:"failed gate fails its step" always:"skipp
   grep -q "$msg" "$tmp/err" || { echo "FAIL: $f: '$msg' is not named"; cat "$tmp/err"; exit 1; }
   echo "ok   $f is refused"
 done
+python3 -I - .github/workflows/release-proof.yml "$tmp/status0.yml" "$tmp/shallow.yml" "$tmp/mAlways.yml" "$tmp/join.yml" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(t.replace("status=$?\n", "status=0\n", 1))
+open(sys.argv[3], "w").write(t.replace("fetch-depth: 0, persist", "fetch-depth: 1, persist", 1))
+open(sys.argv[4], "w").write(t.replace("  measure:\n    needs: plan\n", "  measure:\n    needs: plan\n    if: ${{ !cancelled() }}\n", 1))
+open(sys.argv[5], "w").write(t.replace("!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.attack == 'true' && !inputs.measure_only", "!cancelled() && needs.plan.outputs.attack == 'true' && !inputs.measure_only", 1))
+PY
+for v in status0:"keeps the exit status" shallow:"full history" mAlways:"a failed gate stops it" join:"attack-join"; do
+  f=${v%%:*}; msg=${v#*:}
+  if python3 -I .github/scripts/proof-workflow_test.py "$tmp/$f.yml" 2>"$tmp/err"; then echo "FAIL: $f must fail the test"; exit 1; fi
+  grep -q "$msg" "$tmp/err" || { echo "FAIL: $f: '$msg' is not named"; cat "$tmp/err"; exit 1; }
+  echo "ok   $f is refused"
+done
 echo "PASS proof-workflow_test"

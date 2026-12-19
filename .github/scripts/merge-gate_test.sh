@@ -81,6 +81,11 @@ awk '/^  merge-gate:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/^    needs: .*workload-ac
 awk '/^  workload-accounts:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/run: test\/workload-accounts.sh/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: the job workload-accounts runs test/workload-accounts.sh" || { echo "FAIL ci.yml: workload-accounts does not run its script"; fails=$((fails + 1)); }
 [ "$(grep -c 'run: test/workload-accounts.sh' ../workflows/ci.yml)" = 1 ] && echo "ok   ci.yml: test/workload-accounts.sh runs in one job only" || { echo "FAIL ci.yml: test/workload-accounts.sh runs in $(grep -c 'run: test/workload-accounts.sh' ../workflows/ci.yml) steps"; fails=$((fails + 1)); }
 awk '/^  cli-install:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/test\/cli-install.sh/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: cli-install still runs test/cli-install.sh" || { echo "FAIL ci.yml: cli-install lost its script"; fails=$((fails + 1)); }
+# The attack records: each job that writes them uploads attack-<AMBIT_ATTACK_JOB>, the release run collects "attack-*", and nothing is named attack-cli-install
+for j in workload-accounts cli-partial; do
+  awk -v j="$j" '$0 == "  " j ":"{f=1;next} f&&/^  [a-z]/{f=0} f&&$0 ~ "AMBIT_ATTACK_JOB: " j "$"{a=1} f&&$0 ~ "name: attack-" j ","{u=1} END{exit !(a&&u)}' ../workflows/ci.yml && echo "ok   ci.yml: $j writes its records as AMBIT_ATTACK_JOB $j and uploads attack-$j" || { echo "FAIL ci.yml: $j job name and attack artifact do not match"; fails=$((fails + 1)); }
+done
+grep -q 'pattern: "attack-\*"' ../workflows/release-proof.yml && ! grep -q 'attack-cli-install' ../workflows/ci.yml ../workflows/release-proof.yml && echo "ok   release-proof.yml collects attack-*; no attack-cli-install is expected" || { echo "FAIL release-proof.yml attack-* collection or a stale attack-cli-install"; fails=$((fails + 1)); }
 # ci.yml: the gate always runs, even when a job it needs failed or was skipped
 awk '/^  merge-gate:/{f=1} f&&/^    if: always\(\)/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: merge-gate runs always()" || { echo "FAIL merge-gate has no if: always()"; fails=$((fails + 1)); }
 # ci.yml: e2e leaves the pull request only when MERGE_QUEUE is "true", and the gate gets the event and the variable

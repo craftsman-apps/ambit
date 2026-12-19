@@ -467,8 +467,9 @@ jobs:
   # Five parallel parts, each on its own runner and kind cluster: a step sets up what it needs (ensure_llm_setup in
   # test/lib.sh), but some need more, which fixes the packing (trial run, PR 174): step 0 first (it expects the fresh
   # install), 1 before 2 (2 restores the bootstrap admin that 1 uses), 6 and 7 after 4a-5 (7 found no audit record of a
-  # refused model call on a cluster that only ran 1-3c), Playwright last in part a, after `args` (the UI tests expect
-  # the `time` MCP server of test/mcp/objects.yaml, which `args` applies and waits for) and after every `helm upgrade`.
+  # refused model call on a cluster that only ran 1-3c), Playwright last in a part that has run `args` (the UI tests expect
+  # the `time` MCP server of test/mcp/objects.yaml, which `args` applies and waits for) and after every `helm upgrade`. The specs
+  # run as two shards: part ui (step args only, shard 1/2) and part a (all its steps, shard 2/2).
   # Measured 2026-10-19: step 8 takes 7 min, 10 and 12 4.5 min each, 4a 3.5 min, the others 20 s to 2 min; each part
   # adds about 2.5 min of setup.
   # Step oauth took 33 min (2026-11-29); it runs as three parts, g1 to g3 (steps oauth1 to oauth3, test/stepoauth.sh), so that no part takes more than
@@ -597,11 +598,16 @@ jobs:
       - name: Show test presets in the console
         if: matrix.part.ui
         run: helm upgrade ambit charts/ambit -n ambit-system --reuse-values --set console.testPresets=true --wait --timeout 5m
-      - name: UI tests (Playwright)
+      # One shard of the specs ("N/M" of the part, e2e-parts.sh): the other shard runs in another part.
+      - name: UI tests (Playwright, shard ${{ matrix.part.shard }})
         if: matrix.part.ui
+        env: { PW_SHARD: "${{ matrix.part.shard }}" }
         run: |
+          # Without the password the live specs skip themselves and the step would still pass.
+          [ -n "$(kubectl --context kind-ambit -n ambit-system get secret ambit-initial-admin -o jsonpath='{.data.password}')" ] \
+            || { echo "::error::no bootstrap admin password in the secret ambit-initial-admin: the live specs would skip"; exit 1; }
           cd web && npm ci --no-fund --no-audit && npx playwright install --with-deps chromium
-          cd .. && CI=true AMBIT_PRESETS_E2E=1 make test-ui
+          cd .. && CI=true AMBIT_PRESETS_E2E=1 make test-ui UI_ARGS="--shard=$PW_SHARD"
       - name: Playwright traces on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

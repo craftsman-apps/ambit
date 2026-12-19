@@ -235,7 +235,7 @@ func (f *nativeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // TestAuditExportMemoryWithManyRows exports gateway records of one day from a fake ClickHouse that sends native
 // blocks, and checks that the console's heap does not grow with the number of rows (#1123). With ClickHouse's
 // default block size and the client's default two-block buffer the old code grew by hundreds of MiB; with the export's
-// block settings the live heap grows by 4 to 15 MiB (measured on this test; the sampler collects before it reads the heap, so garbage that has not been freed yet does not count: with HeapInuse the number was 49 to 75 MiB on a CI runner, #1155). The wide rows put 8 KiB in each of the two
+// block settings the live heap grows by 4 to 15 MiB (measured on this test; the sampler collects before it reads the heap, so garbage that has not been freed yet does not count: with HeapInuse the growth was 69 and 75 MiB on a CI runner, #1155). The wide rows put 8 KiB in each of the two
 // long text columns (error and path) of every record.
 func TestAuditExportMemoryWithManyRows(t *testing.T) {
 	const maxGrowth = 64 << 20

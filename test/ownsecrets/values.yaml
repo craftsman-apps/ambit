@@ -16,6 +16,7 @@ evidence:
       host: clickhouse.example.com
       passwordSecret: x-clickhouse-password
       caSecret: x-clickhouse-ca
+      collector: { user: x_collector, passwordSecret: x-collector-clickhouse-password }
   export:
     otlp:
       enabled: true

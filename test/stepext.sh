@@ -32,7 +32,7 @@ trap 'rc=$?; restore; on_exit $rc' EXIT
 #     does TLS whenever it has a CA file).
 render() { helm template ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml "$@"; }
 r=$(render --set evidence.clickhouse.external.user=other --set evidence.clickhouse.external.database=other --set evidence.clickhouse.external.caSecret=ext-ca)
-[[ "$r" == *"username: ambit"* && "$r" == *"database: otel"* && "$r" != *ca_file* && "$r" != *clickhouse-ca* && "$r" == *"kind: StatefulSet"* ]] ||
+[[ "$r" == *'username: "ambit_collector"'* && "$r" != *"username: \"other\""* && "$r" == *"database: otel"* && "$r" != *ca_file* && "$r" != *clickhouse-ca* && "$r" == *"kind: StatefulSet"* ]] ||
   fail "R external ClickHouse settings without a host leak into the bundled setup"
 r=$(render --set evidence.clickhouse.external.host=ch.example --set evidence.clickhouse.external.tls=false --set evidence.clickhouse.external.nativePort=9000 \
   --set evidence.clickhouse.external.httpPort=8123 --set evidence.clickhouse.external.passwordSecret=pw --set evidence.clickhouse.external.caSecret=ca)

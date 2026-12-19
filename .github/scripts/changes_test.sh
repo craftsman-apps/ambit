@@ -45,6 +45,7 @@ check "another hack script still runs the image jobs" "build cli_kind quickstart
 check "the failure report script and its test" "" .github/scripts/e2e-failures.sh .github/scripts/e2e-failures_test.sh
 check "the CRD version check" "build" .github/scripts/crd-versions.sh
 check "the CRD version check test" "" .github/scripts/crd-versions_test.sh
+check "the release tool version check and its test" "" .github/scripts/release-tools-check.sh .github/scripts/release-tools-check.py .github/scripts/release-tools-check_test.sh
 check "the versions workflow" "" .github/workflows/versions.yml
 check "the versions script and its recorded answers" "build" hack/versions.py hack/versions_test.py hack/testdata/versions/toolhive_advisories.json
 check "the release report generator, its test and recorded inputs" "build" hack/proven-report.py hack/proven-report_test.py hack/proven-allowed-not-run.json hack/testdata/proven/scorecard.json

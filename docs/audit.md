@@ -302,6 +302,28 @@ A queued batch takes more heap than its size on the wire (the queue counts the s
 
 **Use HTTPS, and a receiver that does not redirect.** With `protocol: http`, the collector follows up to 10 redirects from the receiver and sends the configured headers (and, for a 307 or 308, also the records) again to the new address, whatever its host or scheme. A receiver or a load balancer that redirects to another address would get your token and the records. Use an endpoint that answers directly, or use `grpc`, which does not follow redirects.
 
+## Who can write records, and with which ClickHouse user
+
+The collector (`ambit-otel-collector`) takes records from Ambit's own senders only: the gateways, the guard, the controller, the console and the sign-in service of OAuth (`ambit-auth` and the front of its Hydra pods). Two things hold this, one on top of the other:
+
+- **The network policy** `ambit-otel-collector` admits only the pods of those senders to the OTLP port.
+- **A token.** The collector's receiver refuses every call that has no `authorization: Bearer <token>` header with the right token, before it reads the body of the call. The console makes the token once, at its first start, in the Secret `ambit-otel-collector-token` (key `token`). The gateways send it through the policy `ambit-otel-collector-auth` (an `AgentgatewayPolicy` on the Service `ambit-otel-collector`); the other senders read it from a file that the chart mounts from the same Secret. One token is for every sender: it shows that a record comes from a component of Ambit, not which one.
+
+The collector writes to ClickHouse with its own user, `ambit_collector`, which the console makes in the bundled ClickHouse. The user can **insert** into `otel_logs` and create that one table, and nothing else: it cannot read, change or delete any row or table. The console keeps its own user, `ambit`, for the summaries, the retention and the capture tables. The summary views of the console (Usage, Sessions, Savings) run with the rights of that user, so an insert by the collector still fills them. With your own ClickHouse, the collector uses the console's user unless you set `evidence.clickhouse.external.collector.user`: see [Install](install.md#a-separate-user-for-the-collector).
+
+**When a sender is refused.** The sender's records are lost: a sender does not send a record again after a refusal for its token. Where it is counted:
+
+| Sender | Counted at the sender | Alert |
+|---|---|---|
+| the gateways | nowhere (the gateway has no counter for a refused export) | `AmbitAuditSenderRefused` |
+| the guard, the console, the controller, `ambit-auth`, the Hydra front | their own counters (`..._dropped_total`, `..._send_failures_total`) | `AmbitAuditSenderRefused`, and the alert of the sender where it has one |
+
+The collector counts the refusals in its own metrics, `rpc_server_call_duration_count` with `rpc_response_status_code="UNAUTHENTICATED"`. Prometheus 3 keeps the dots of the collector's names (`rpc.server.call.duration_count`, label `rpc.response.status_code`); the PodMonitor `ambit-otel-collector` that the chart installs with `alerts.enabled` gives them the underscore names that the alert reads. The chart sets the collector's metrics level to `detailed` for this (about 34 more series for each collector pod); at the default level a refused call is not counted at all. The alert [`AmbitAuditSenderRefused`](alerts.md) fires when a refusal is counted in the last 10 minutes and this lasts 15 minutes (so it also fires for a sender that is refused only every few minutes, and not for the refusals of old pods that an upgrade replaces).
+
+A sender that starts before the console has made the token (the first seconds of an install) keeps its batch and sends it when the token file has a value; records that come in meanwhile wait in its queue of 1,000 records, and a full queue drops the new record and counts it (`..._dropped_total`, reason `queue_full`). As before, a sender gives up a batch after its retries when the collector itself is not yet running (the collector of a first install starts after the console has made the ClickHouse user). The guard, the controller and the other senders start without waiting for the console.
+
+**To change the token,** delete the Secret and restart the console; it makes a new one. The gateways get the new value at once, and the collector and the other senders read the new file at the next sync of the kubelet (up to about a minute). Records that are sent while the two sides have different tokens are refused and lost, so change it when traffic is low. Ambit does not change the token by itself.
+
 ## Attributes that are never added to the access log
 
 The access log is not under the controls of the [capture windows](concepts.md#sessions-and-capture): every call has a row, and the rows are kept for the retention time. For this reason the controller leaves the content of a call, and the credentials of a call, out of it. The static part of the access-log policy is the ConfigMap `ambit-access-log-base`. The controller reads each expression in its `frontend.accessLog.attributes.add` as CEL. If the expression reads one of the values below, the controller does not write that attribute into the policy, writes the line `the access-log base was changed by the controller` into its log, and names the attribute and why in the annotation `ambitproject.dev/access-log-base-changes` of the policy. These are refused too:

@@ -13,7 +13,7 @@ here; internal/identity/chart_ownsecrets_test.go fails when one is missing. Keys
     ($v.console | default dict).caBundleSecret
     ((($v.gateway | default dict).tls) | default dict).certificateSecret
     ((($v.frontDoor | default dict).tls) | default dict).certificateSecret
-    $ch.passwordSecret $ch.caSecret
+    $ch.passwordSecret $ch.caSecret (($ch.collector | default dict).passwordSecret)
     (($ex.tls) | default dict).caSecret
     ((($v.capture | default dict).clickhouse) | default dict).passwordSecret
     ((($v.notifications | default dict).webhook) | default dict).existingSecret

@@ -208,11 +208,50 @@ The ClickHouse user needs `CREATE TABLE`, `CREATE VIEW`, `ALTER` (`ALTER MODIFY 
 
 - **Whole days.** The console rounds the retention up to whole days (`36h` is 2 days), so the TTL of `otel_logs` can differ from the Helm value (the collector writes `toIntervalHour(36)`). A daily row of the Usage and Savings tables is removed only when its whole UTC day is older than the retention. A retention over 20000 days (about 54 years) is cut to 20000 days.
 - **`0s` or less keeps everything** in `otel_logs`, Usage (`ambit_calls_daily_v3`) and Sessions (`ambit_steps_v1`): the collector sets no TTL on `otel_logs` and the console removes no row from these three tables. The three Savings tables still follow `evidence.summaryRetention`. In the Helm values, `0`, an empty value and `null` all mean the same for the collector and the console.
-- **Rights.** The ClickHouse user needs, on the database: `ALTER MODIFY TTL` (set the retention), `ALTER DELETE` (remove old rows, and drop a whole old day partition of `otel_logs` and `ambit_steps_v1`; ClickHouse checks `DROP PARTITION` against this grant), `ALTER UPDATE` (the person-row fill), `ALTER ADD COLUMN` (the new columns on an older table), `CREATE TABLE` and `CREATE VIEW` (the console's tables and views), `INSERT` (rows and salted tombstones) and `SELECT`. `KILL MUTATION` is needed for the retention cleanup (it follows `ALTER DELETE`). There are no temporary map tables any more, so `DROP TABLE` is not needed for the fill or the erasure (only for removing the console's own old tables). `SELECT` is needed on the tables and on `system.tables`, `system.columns`, `system.parts`, `system.mutations` and `system.processes`. Without a grant the console logs a warning (`retention: cannot set the TTL of otel_logs` or `retention: cannot remove old rows`) and goes on: nothing crashes, but old rows stay until ClickHouse removes them with its own merges, or until you remove them.
+- **Rights.** The ClickHouse user needs, on the database: `ALTER VIEW MODIFY SQL SECURITY` (the console makes its summary views run with the rights of their owner, `SQL SECURITY DEFINER`; it is part of `ALTER` and of `ALTER VIEW`), `ALTER MODIFY TTL` (set the retention), `ALTER DELETE` (remove old rows, and drop a whole old day partition of `otel_logs` and `ambit_steps_v1`; ClickHouse checks `DROP PARTITION` against this grant), `ALTER UPDATE` (the person-row fill), `ALTER ADD COLUMN` (the new columns on an older table), `CREATE TABLE` and `CREATE VIEW` (the console's tables and views), `INSERT` (rows and salted tombstones) and `SELECT`. `KILL MUTATION` is needed for the retention cleanup (it follows `ALTER DELETE`). There are no temporary map tables any more, so `DROP TABLE` is not needed for the fill or the erasure (only for removing the console's own old tables). `SELECT` is needed on the tables and on `system.tables`, `system.columns`, `system.parts`, `system.mutations` and `system.processes`. Without a grant the console logs a warning (`retention: cannot set the TTL of otel_logs` or `retention: cannot remove old rows`) and goes on: nothing crashes, but old rows stay until ClickHouse removes them with its own merges, or until you remove them.
 - **Large partitions.** ClickHouse refuses `DROP PARTITION` for a partition larger than 50 GB (`max_partition_size_to_drop`). The console then logs the warning for that table and does not remove that day; raise the server setting once, or delete the day by hand.
 - **A delete that failed.** A table with an unfinished mutation (a running one, or one that fails and is retried) gets no new delete. A failed mutation is logged as a warning with ClickHouse's reason; end it with `KILL MUTATION`. **A longer retention cancels a delete that is not done:** when you make `evidence.retention` longer while a delete of an earlier, shorter retention is still running (or failing and being retried), the next start of the console cancels that delete with `KILL MUTATION` before it looks at the table (`retention: cancelled an unfinished delete ...`, `ambit_retention_purge_total{action="killed_mutation"}`). It cancels only deletes that this code started and whose cut-off is later than the new one; rows that such a delete already removed stay removed. The ClickHouse user needs `KILL MUTATION` (it follows `ALTER DELETE`). Without it the console logs `retention: cannot look at the unfinished deletes` and goes on.
 
 Valkey holds the budget counters (see [Budgets](budgets.md)). The Valkey that the chart installs has no persistence: a restart sets today's counters to zero. An external Valkey with persistence keeps them.
+
+### A separate user for the collector
+
+With the ClickHouse that the chart installs, the collector writes with its own user, `ambit_collector`, which can only insert: nothing to do. With your own ClickHouse, the collector uses the same user as the console (`evidence.clickhouse.external.user`), as before 0.9.0. To give it a user that can only insert, do these steps **in this order** (the order matters: the collector's inserts also fill the summary views, and a view that still runs with the rights of the inserting user would refuse them):
+
+1. Upgrade to 0.9.0 with the values you have now. At its start, the console makes every materialized view of the database run with the rights of its owner (`SQL SECURITY DEFINER`). The console's user needs the right `ALTER VIEW MODIFY SQL SECURITY` for that (see the rights above); a view that it cannot change is named in an error line of the console's log at every start (`kubectl -n <namespace> logs deploy/ambit-console`).
+2. Check that no view is left without it. The query returns no row when all is well:
+
+   ```sql
+   SELECT name FROM system.tables
+   WHERE database = 'otel' AND engine = 'MaterializedView' AND position(create_table_query, 'SQL SECURITY DEFINER') = 0
+   ```
+
+3. Create the user (use the database name of your values for `otel`), and a Secret in the release namespace with the key `password`:
+
+   ```sql
+   CREATE USER ambit_collector IDENTIFIED WITH sha256_password BY '<password>';
+   GRANT CREATE DATABASE ON otel.* TO ambit_collector;
+   GRANT CREATE TABLE, INSERT ON otel.otel_logs TO ambit_collector;
+   ```
+
+   `CREATE DATABASE` on `otel.*` is needed because the collector runs `CREATE DATABASE IF NOT EXISTS otel` at every start (it does not create another database). The user needs no `SELECT` and no other right.
+
+4. Set the values and run `helm upgrade`:
+
+   ```yaml
+   evidence:
+     clickhouse:
+       external:
+         collector:
+           user: ambit_collector
+           passwordSecret: ambit-collector-clickhouse-password   # a Secret with the key "password"
+   ```
+
+   Both values go together; with only one of them the chart does not render. The console keeps `external.user` and `external.passwordSecret`. Without `collector.user` nothing changes.
+
+**If you change `evidence.clickhouse.external.user` later** (for example to rotate the console's credentials), the summary views run with the rights of the console's ClickHouse user, so they must follow it: at its next start the console moves its own five views to the new user (the new user needs the same rights, including `ALTER VIEW MODIFY SQL SECURITY`). Do not drop the old user before that start has finished. A view that you made yourself, with another definer, is not changed: the console writes an error that names it at every start.
+
+`SQL SECURITY DEFINER` on a materialized view needs ClickHouse 24.2 or later; Ambit is tested with the version of the chart (26.3). Use a server of the same major version as the chart's.
 
 ## ClickHouse disk size
 
@@ -564,7 +603,9 @@ These are the Secrets that a `Server` may not take values from ([Presets](preset
 | Secret | What to do |
 |---|---|
 | `ambit-initial-admin` | The password of the bootstrap admin. Delete the Secret and restart the console: it makes a new password, sets it in Dex and writes the Secret again. |
-| `ambit-clickhouse` | The password of the audit store, made once by the console and read by ClickHouse, the collector and the console. A new value needs the same change in the ClickHouse user. With your own ClickHouse (`evidence.clickhouse.external`), change it at its source and in the Secret that your values name. |
+| `ambit-clickhouse` | The password of the audit store's user `ambit`, made once by the console and read by ClickHouse and the console. (The collector has its own user and Secret, below.) A new value needs the same change in the ClickHouse user. With your own ClickHouse (`evidence.clickhouse.external`), change it at its source and in the Secret that your values name. |
+| `ambit-otel-collector-token` | The token that the collector's receiver asks for from every sender, made once by the console (key `token`). To change it, delete the Secret and restart the console; records sent while the senders and the collector have different tokens (up to about a minute) are refused. See [Audit](audit.md#who-can-write-records-and-with-which-clickhouse-user). |
+| `ambit-otel-collector-clickhouse` | The password of the ClickHouse user `ambit_collector` (key `password`, made once by the console) and the key `ready`, which the console writes after the user exists: the collector starts only then. To change the password, delete the Secret, restart the console (it makes a new password, sets it in ClickHouse and writes `ready`), then restart the collector. Records wait in the collector's queue meanwhile or are refused by ClickHouse, so do it when traffic is low. |
 | `ambit-router-credentials` | The controller copies the key of each classifier `Model` into it. Change the key at the provider and in the Secret of the `Model`; the copy follows. |
 | `ambit-dex-config` | Made from your values by the chart. Change the values (the connector secrets) at the identity provider and in your values, then run `helm upgrade`. |
 | `kgateway-xds-cert` | The certificate of the agentgateway control plane. It renews itself (24 hours of life), and the controller asks for a renewal when it did not happen. Nothing to do. |

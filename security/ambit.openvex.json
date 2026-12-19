@@ -3,9 +3,35 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-18T06:01:57Z",
-  "version": 6,
+  "timestamp": "2026-12-19T08:15:59Z",
+  "version": 7,
   "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-136270"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695?repository_url=cr.agentgateway.dev/agentgateway&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The affected code matters only for programs that gain privileges when they start: this image has no setuid, setgid or file-capability program, and the agentgateway controller starts the proxy as a non-root user with privilege escalation turned off. The proxy never sets a locale, so glibc never translates its messages or reads OUTPUT_CHARSET."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-136270"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695?repository_url=cr.agentgateway.dev/agentgateway&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The affected code matters only for programs that gain privileges when they start: this image has no setuid, setgid or file-capability program, and the agentgateway controller starts the proxy as a non-root user with privilege escalation turned off. The proxy never sets a locale, so glibc never translates its messages or reads OUTPUT_CHARSET."
+    },
     {
       "vulnerability": {
         "name": "CVE-2019-14993"

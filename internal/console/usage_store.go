@@ -109,7 +109,7 @@ func callsDDL(days int) []string {
 ) ENGINE = SummingMergeTree
 ORDER BY (day, kind, model, server, tool, outcome, email, subject, key_id, agent, ingress, platform_declared, identity, router, groups)
 TTL day + INTERVAL {days} DAY`,
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + callsView + ` TO ` + callsTable + ` AS
+		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + callsView + ` TO ` + callsTable + ` ` + viewSecurity + ` AS
 ` + callsSelect("") + ` COMMENT '` + callsViewRevision() + `'`,
 	}
 	for i := range stmts {

@@ -9,7 +9,7 @@ run() { # run <want rc> <name> [VAR=value...]   (starts from "everything succeed
   local want=$1 name=$2; shift 2
   local rc=0
   env R_CHANGES=success R_CHANGES_TEST=success R_BUILD=success R_SCAN=success R_IMAGE=success R_INTEROP=success R_CLI_UNIT=success R_CLI_UNIT_MACOS=success \
-    R_CLI_LOCAL=success R_CLI_INSTALL=success R_CLI_GITOPS=success R_CLI_K3S=success R_CLI_PARTIAL=success \
+    R_CLI_LOCAL=success R_CLI_INSTALL=success R_WORKLOAD_ACCOUNTS=success R_CLI_GITOPS=success R_CLI_K3S=success R_CLI_PARTIAL=success \
     R_CLI_SNAPSHOT=success R_QUICKSTART=success R_E2E=success \
     W_BUILD=true W_SCAN=true W_INTEROP=true W_CLI_KIND=true W_SNAPSHOT=true W_QUICKSTART=true W_E2E=true DRAFT=false \
     "$@" ./merge-gate.sh >/dev/null || rc=$?
@@ -26,7 +26,7 @@ run 0 "scan skipped on purpose (documentation only)" R_SCAN=skipped W_SCAN=false
 run 1 "quickstart skipped although needed" R_QUICKSTART=skipped
 run 0 "e2e skipped on purpose (documentation only)" R_E2E=skipped W_E2E=false
 run 0 "a documentation-only change skips everything" R_BUILD=skipped W_BUILD=false R_SCAN=skipped W_SCAN=false R_IMAGE=skipped R_INTEROP=skipped W_INTEROP=false \
-  R_CLI_LOCAL=skipped R_CLI_INSTALL=skipped R_CLI_GITOPS=skipped R_CLI_K3S=skipped R_CLI_PARTIAL=skipped W_CLI_KIND=false \
+  R_CLI_LOCAL=skipped R_CLI_INSTALL=skipped R_WORKLOAD_ACCOUNTS=skipped R_CLI_GITOPS=skipped R_CLI_K3S=skipped R_CLI_PARTIAL=skipped W_CLI_KIND=false \
   R_CLI_SNAPSHOT=skipped W_SNAPSHOT=false R_QUICKSTART=skipped W_QUICKSTART=false R_E2E=skipped W_E2E=false
 run 0 "draft pull request: quickstart and e2e skipped" DRAFT=true R_QUICKSTART=skipped R_E2E=skipped
 run 1 "draft pull request: build still has to pass" DRAFT=true R_BUILD=failure
@@ -42,6 +42,18 @@ run 1 "the macOS leg of cli-unit has no result" R_CLI_UNIT_MACOS=
 run 1 "changes failed" R_CHANGES=failure
 run 1 "changes-test skipped" R_CHANGES_TEST=skipped
 run 1 "a result that is missing" R_CLI_PARTIAL=
+# workload-accounts was a step of cli-install; as its own job the gate requires it exactly as it requires cli-install
+run 1 "workload-accounts failed" R_WORKLOAD_ACCOUNTS=failure
+run 1 "workload-accounts cancelled" R_WORKLOAD_ACCOUNTS=cancelled
+run 1 "workload-accounts skipped although changes.sh says it is needed" R_WORKLOAD_ACCOUNTS=skipped
+run 1 "workload-accounts has no result" R_WORKLOAD_ACCOUNTS=
+run 1 "workload-accounts timed out (a job result the gate does not know)" R_WORKLOAD_ACCOUNTS=timed_out
+run 0 "workload-accounts skipped on purpose (cli_kind false)" R_WORKLOAD_ACCOUNTS=skipped R_CLI_INSTALL=skipped W_CLI_KIND=false R_CLI_LOCAL=skipped R_CLI_GITOPS=skipped R_CLI_K3S=skipped R_CLI_PARTIAL=skipped
+run 1 "workload-accounts skipped while cli-install ran (cli_kind true)" R_WORKLOAD_ACCOUNTS=skipped R_CLI_INSTALL=success
+run 1 "cli-install failed although workload-accounts passed" R_CLI_INSTALL=failure
+run 1 "cli-install skipped although needed" R_CLI_INSTALL=skipped
+run 0 "a draft pull request: both jobs ran and passed" DRAFT=true
+run 1 "a draft pull request: workload-accounts may not be skipped when needed" DRAFT=true R_WORKLOAD_ACCOUNTS=skipped
 run 1 "an unknown wanted value counts as needed" R_E2E=skipped W_E2E=
 
 # The full e2e runs in the merge queue (MERGE_QUEUE is "true"): a pull request may skip it, nothing else may.
@@ -58,6 +70,17 @@ run 0 "merge queue run: documentation only skips e2e on purpose" EVENT=merge_gro
 run 0 "pull request, QUEUE=TRUE (Actions ignores case): e2e not run there" EVENT=pull_request QUEUE=TRUE R_E2E=skipped
 run 1 "a draft flag on a merge queue run does not excuse a skipped e2e" EVENT=merge_group DRAFT=true R_E2E=skipped
 run 1 "a draft flag on a manual run does not excuse a skipped quickstart" EVENT=workflow_dispatch DRAFT=true R_QUICKSTART=skipped
+# ci.yml: workload-accounts is a job with the condition of cli-install, the gate needs it and gets its result, and cli-install no longer runs the script
+wa_if=$(awk '/^  workload-accounts:/{f=1;next} f&&/^    if:/{print;exit}' ../workflows/ci.yml)
+ci_if=$(awk '/^  cli-install:/{f=1;next} f&&/^    if:/{print;exit}' ../workflows/ci.yml)
+[ -n "$wa_if" ] && [ "$wa_if" = "$ci_if" ] && echo "ok   ci.yml: workload-accounts has the condition of cli-install" || { echo "FAIL ci.yml: workload-accounts if '$wa_if' vs cli-install '$ci_if'"; fails=$((fails + 1)); }
+wa_needs=$(awk '/^  workload-accounts:/{f=1;next} f&&/^    needs:/{print;exit}' ../workflows/ci.yml)
+ci_needs=$(awk '/^  cli-install:/{f=1;next} f&&/^    needs:/{print;exit}' ../workflows/ci.yml)
+[ -n "$wa_needs" ] && [ "$wa_needs" = "$ci_needs" ] && echo "ok   ci.yml: workload-accounts needs what cli-install needs" || { echo "FAIL ci.yml: workload-accounts needs '$wa_needs' vs '$ci_needs'"; fails=$((fails + 1)); }
+awk '/^  merge-gate:/{f=1} f&&/^    needs: .*workload-accounts,/{found=1} END{exit !found}' ../workflows/ci.yml && grep -q 'R_WORKLOAD_ACCOUNTS: ${{ needs.workload-accounts.result }}' ../workflows/ci.yml && echo "ok   ci.yml: the gate needs workload-accounts and gets its result" || { echo "FAIL ci.yml: the gate does not get workload-accounts"; fails=$((fails + 1)); }
+awk '/^  workload-accounts:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/run: test\/workload-accounts.sh/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: the job workload-accounts runs test/workload-accounts.sh" || { echo "FAIL ci.yml: workload-accounts does not run its script"; fails=$((fails + 1)); }
+[ "$(grep -c 'run: test/workload-accounts.sh' ../workflows/ci.yml)" = 1 ] && echo "ok   ci.yml: test/workload-accounts.sh runs in one job only" || { echo "FAIL ci.yml: test/workload-accounts.sh runs in $(grep -c 'run: test/workload-accounts.sh' ../workflows/ci.yml) steps"; fails=$((fails + 1)); }
+awk '/^  cli-install:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/test\/cli-install.sh/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: cli-install still runs test/cli-install.sh" || { echo "FAIL ci.yml: cli-install lost its script"; fails=$((fails + 1)); }
 # ci.yml: the gate always runs, even when a job it needs failed or was skipped
 awk '/^  merge-gate:/{f=1} f&&/^    if: always\(\)/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: merge-gate runs always()" || { echo "FAIL merge-gate has no if: always()"; fails=$((fails + 1)); }
 # ci.yml: e2e leaves the pull request only when MERGE_QUEUE is "true", and the gate gets the event and the variable

@@ -133,7 +133,9 @@ gh workflow run ci.yml --ref <your branch> -f parts="a e"
 ```
 
 `parts` is `all` (the default) or a space-separated list of part names. An unknown name stops the run at once. It
-limits only a manual run: a pull request and the merge queue always run every part. The other jobs (build, image,
+limits only a manual run: a pull request and the merge queue always run every part. The Playwright specs run as two shards
+in two parts: `ui` (shard 1/2) and `a` (shard 2/2, after the steps of part a); to run all of them by hand, name both:
+`-f parts="a ui"`. The other jobs (build, image,
 cli-*) run as usual. A manual run is not the required check for merging; it is for you to learn early.
 
 ## Wait with one script

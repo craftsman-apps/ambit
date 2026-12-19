@@ -55,6 +55,8 @@ while IFS= read -r f; do
     web/*) add $IMAGE scan ;;
     # internal/cli/checks tests read the charts; the scan renders the chart and lists its images.
     charts/*) add $IMAGE cli_unit scan ;;
+    # The release report generator (AP10) and its recorded inputs are tested in build.
+    hack/proven-report.py | hack/proven-report_test.py | hack/proven-allowed-not-run.json | hack/testdata/proven/*) add build ;;
     # The versions script and its recorded answers are tested in build.
     hack/queue-pr.sh | hack/queue-pr_test.sh) ;;  # the merge helper of the maintainers; tested in changes-test
     hack/versions.py | hack/versions_test.py | hack/testdata/versions/*) add build ;;

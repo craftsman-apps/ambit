@@ -1,0 +1,2970 @@
+{
+ "commit": "9c1689a55fd4ef78398d9b9104443a8867385efe",
+ "createdAt": "2026-12-18T15:38:15Z",
+ "errors": [],
+ "images": [
+  "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+  "cr.agentgateway.dev/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695"
+ ],
+ "release": true,
+ "releaseExceptions": [
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+    "repository": "ghcr.io/dexidp/dex"
+   },
+   "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-116587"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+    "repository": "ghcr.io/dexidp/dex"
+   },
+   "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-116587"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-25679"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-25679"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-25681"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-25681"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-27136"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-27136"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-39820"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-39820"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-42499"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-42499"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-56851"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-56851"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-56852"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-56852"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-56858"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-56858"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-56859"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-56859"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-56860"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-56860"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-78661"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-78661"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-81193"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1055",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "The fix is not yet in a Hydra image; Ambit moves to the first Hydra image built with the fixed versions.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-81193"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+    "repository": "ghcr.io/dexidp/dex"
+   },
+   "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-97048"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+    "repository": "ghcr.io/dexidp/dex"
+   },
+   "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-97048"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1056",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "Ambit's front for Hydra sends a fixed Content-Type header, so Hydra receives only media types that Ambit accepts.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-97048"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1056",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+    "repository": "oryd/hydra"
+   },
+   "reason": "Ambit's front for Hydra sends a fixed Content-Type header, so Hydra receives only media types that Ambit accepts.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-97048"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+    "repository": "ghcr.io/dexidp/dex"
+   },
+   "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-97049"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+    "repository": "ghcr.io/dexidp/dex"
+   },
+   "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-97049"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1085",
+   "product": {
+    "arch": "amd64",
+    "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+    "repository": "ghcr.io/dexidp/dex"
+   },
+   "reason": "Dex decodes request JSON only on user info and token introspection paths that the Gateway does not route and that only Ambit's pods can reach, and Ambit moves to the first Dex release built with Go 1.27.5 or later.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-97050"
+  },
+  {
+   "issue": "https://github.com/craftsman-apps/ambit/issues/1085",
+   "product": {
+    "arch": "arm64",
+    "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+    "repository": "ghcr.io/dexidp/dex"
+   },
+   "reason": "Dex decodes request JSON only on user info and token introspection paths that the Gateway does not route and that only Ambit's pods can reach, and Ambit moves to the first Dex release built with Go 1.27.5 or later.",
+   "review_by": "2027-01-31",
+   "vulnerability": "CVE-2026-97050"
+  }
+ ],
+ "schemaVersion": 1,
+ "toolFailures": [],
+ "tools": {
+  "govulncheck": {
+   "findings": 0,
+   "moduleOnly": 0,
+   "moduleOnlyFindings": [],
+   "packageOnly": 0,
+   "packageOnlyFindings": [],
+   "reachable": 0
+  },
+  "grype": {
+   "counts": {
+    "critical": 30,
+    "high": 324,
+    "low": 86,
+    "medium": 636,
+    "negligible": 18,
+    "unknown": 10
+   },
+   "images": 26,
+   "platforms": [
+    {
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "platform": "linux/arm64"
+    }
+   ],
+   "version": "0.122.1"
+  },
+  "kubescape": {
+   "explained": [
+    {
+     "controlID": "C-0007",
+     "controlName": "Roles with delete capabilities",
+     "reason": "The agentgateway controller deletes and recreates Gateway Deployments, Services and Secrets in the release namespace.",
+     "render": "all",
+     "resource": "ambit-system/ServiceAccount/ambit-agentgateway",
+     "severity": "Medium"
+    },
+    {
+     "controlID": "C-0007",
+     "controlName": "Roles with delete capabilities",
+     "reason": "The console deletes the Secrets of app connections that admins remove, in the grants namespace only.",
+     "render": "all",
+     "resource": "ambit-system/ServiceAccount/ambit-console",
+     "severity": "Medium"
+    },
+    {
+     "controlID": "C-0007",
+     "controlName": "Roles with delete capabilities",
+     "reason": "The ToolHive operator deletes the MCP server Deployments, Services and Secrets it manages.",
+     "render": "all",
+     "resource": "ambit-system/ServiceAccount/toolhive-operator",
+     "severity": "Medium"
+    }
+   ],
+   "renders": {
+    "all": {
+     "excepted": 52,
+     "failed": 52,
+     "scores": {
+      "MITRE": {
+       "complianceScore": 89.480965,
+       "score": 11.709103,
+       "status": "failed"
+      },
+      "NSA": {
+       "complianceScore": 91.23921,
+       "score": 12.828075,
+       "status": "failed"
+      }
+     },
+     "unexplained": 0
+    },
+    "default": {
+     "excepted": 25,
+     "failed": 25,
+     "scores": {
+      "MITRE": {
+       "complianceScore": 89.21568,
+       "score": 13.627993,
+       "status": "failed"
+      },
+      "NSA": {
+       "complianceScore": 89.21212,
+       "score": 15.20548,
+       "status": "failed"
+      }
+     },
+     "unexplained": 0
+    }
+   }
+  },
+  "podSecurity": {
+   "excepted": 0,
+   "explained": [],
+   "findings": 0,
+   "namespaces": [
+    "ambit-system"
+   ],
+   "profile": "restricted",
+   "status": "ran",
+   "unexplained": 0
+  },
+  "trivy": {
+   "counts": {
+    "critical": 8,
+    "high": 342,
+    "low": 98,
+    "medium": 546,
+    "unknown": 18
+   },
+   "explained": [
+    {
+     "findings": 3,
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "justification": "inline_mitigations_already_exist",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-136270"
+    },
+    {
+     "findings": 3,
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "justification": "inline_mitigations_already_exist",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-136270"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2019-14993"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2021-39155"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2021-39156"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2022-23635"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145238"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145240"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145364"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145366"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145368"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145370"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145371"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145372"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78661"
+    },
+    {
+     "findings": 2,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97044"
+    },
+    {
+     "findings": 2,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97047"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97048"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97049"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97050"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97053"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2019-14993"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2021-39155"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2021-39156"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2022-23635"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145238"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145240"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145364"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145366"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145368"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145370"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145371"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-145372"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78661"
+    },
+    {
+     "findings": 2,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97044"
+    },
+    {
+     "findings": 2,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97047"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97048"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97049"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97050"
+    },
+    {
+     "findings": 1,
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97053"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-111943"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33818"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39821"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-46600"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56851"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56853"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56854"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56858"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56859"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56860"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56862"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-71556"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78661"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78667"
+    },
+    {
+     "findings": 3,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78669"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-84304"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-84445"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97031"
+    },
+    {
+     "findings": 5,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97044"
+    },
+    {
+     "findings": 5,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97047"
+    },
+    {
+     "findings": 3,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-97048"
+    },
+    {
+     "findings": 3,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-97049"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-97050"
+    },
+    {
+     "findings": 3,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97053"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "GHSA-hrxh-6v49-42gf"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-111943"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33818"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39821"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-46600"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56851"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56853"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56854"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56858"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56859"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56860"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56862"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-71556"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78661"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78667"
+    },
+    {
+     "findings": 3,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78669"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-84304"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-84445"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97031"
+    },
+    {
+     "findings": 5,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97044"
+    },
+    {
+     "findings": 5,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97047"
+    },
+    {
+     "findings": 3,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-97048"
+    },
+    {
+     "findings": 3,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-97049"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-97050"
+    },
+    {
+     "findings": 3,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97053"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "GHSA-hrxh-6v49-42gf"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97044"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97047"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97048"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97049"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97050"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97053"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97044"
+    },
+    {
+     "findings": 2,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97047"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97048"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97049"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97050"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97053"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/toolhive/operator@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/toolhive/operator@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/toolhive/proxyrunner@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/toolhive/proxyrunner@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/toolhive/vmcp@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 1,
+     "image": "ghcr.io/stacklok/toolhive/vmcp@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-107891"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-111943"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "inline_mitigations_already_exist",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 3,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-140044"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-22184"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-25679"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-25681"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-27136"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-27137"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-27145"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-28387"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-28388"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-28389"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-28390"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "inline_mitigations_already_exist",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-29181"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "CRITICAL",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-31789"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-32280"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-32281"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-32283"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-32286"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33810"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33811"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33814"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "CRITICAL",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33815"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "CRITICAL",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33816"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33818"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-34986"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-39820"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39821"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39822"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39828"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39829"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39830"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39831"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39832"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39835"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39836"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39883"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-40200"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-41567"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-42306"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-42499"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-42504"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-42508"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-45447"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-46595"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-46597"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-46600"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-56851"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-56852"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56853"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56854"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-56858"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-56859"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-56860"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56862"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56864"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56865"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-78661"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78667"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78669"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-81193"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-84304"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-84445"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-84782"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-85091"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97031"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97044"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97047"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-97048"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "inline_mitigations_already_exist",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97049"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97053"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "GHSA-hrxh-6v49-42gf"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-107891"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-111943"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "inline_mitigations_already_exist",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-116587"
+    },
+    {
+     "findings": 3,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-140044"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-22184"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-25679"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-25681"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-27136"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-27137"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-27145"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-28387"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-28388"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-28389"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-28390"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "inline_mitigations_already_exist",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-29181"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "CRITICAL",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-31789"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-32280"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-32281"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-32283"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-32286"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33810"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33811"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33814"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "CRITICAL",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33815"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "CRITICAL",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33816"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-33818"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-34986"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-39820"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39821"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39822"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39828"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39829"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39830"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39831"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39832"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39835"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39836"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-39883"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-40200"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-41567"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-42306"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-42499"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-42504"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-42508"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-45447"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-46595"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-46597"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-46600"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-56851"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-56852"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56853"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56854"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-56858"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-56859"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-56860"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56862"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56864"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-56865"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-78661"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_present",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78667"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-78669"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-81193"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-84304"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-84445"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-84782"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-85091"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97031"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97044"
+    },
+    {
+     "findings": 2,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97047"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "affected",
+     "vulnerability": "CVE-2026-97048"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "inline_mitigations_already_exist",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97049"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-97053"
+    },
+    {
+     "findings": 1,
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "GHSA-hrxh-6v49-42gf"
+    },
+    {
+     "findings": 3,
+     "image": "valkey/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/amd64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-124747"
+    },
+    {
+     "findings": 3,
+     "image": "valkey/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee",
+     "justification": "vulnerable_code_not_in_execute_path",
+     "platform": "linux/arm64",
+     "severity": "HIGH",
+     "status": "not_affected",
+     "vulnerability": "CVE-2026-124747"
+    }
+   ],
+   "images": 26,
+   "platforms": [
+    {
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "clickhouse/clickhouse-server@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "cr.agentgateway.dev/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "cr.agentgateway.dev/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "cr.agentgateway.dev/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "envoyproxy/ratelimit@sha256:2eaa3f1e1d01f22352fc058624a6e98637f708e8bd6d53d6ef74a857afe8d6c2",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "envoyproxy/ratelimit@sha256:2eaa3f1e1d01f22352fc058624a6e98637f708e8bd6d53d6ef74a857afe8d6c2",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/craftsman-apps/ambit-console@sha256:e2944d9a8e20c575cb3a2a39fe31be91ee52313c45275319a14d598cb4c70f88",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/craftsman-apps/ambit-console@sha256:e2944d9a8e20c575cb3a2a39fe31be91ee52313c45275319a14d598cb4c70f88",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/dexidp/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/stacklok/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/operator@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/operator@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/proxyrunner@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/proxyrunner@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/vmcp@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "ghcr.io/stacklok/toolhive/vmcp@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "otel/opentelemetry-collector-contrib@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "otel/opentelemetry-collector-contrib@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0",
+     "platform": "linux/arm64"
+    },
+    {
+     "image": "valkey/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee",
+     "platform": "linux/amd64"
+    },
+    {
+     "image": "valkey/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee",
+     "platform": "linux/arm64"
+    }
+   ],
+   "remainingCriticalHigh": 0
+  }
+ },
+ "warnings": [
+  {
+   "image": "cr.agentgateway.dev/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695",
+   "platform": "linux/amd64",
+   "severity": "HIGH",
+   "source": "grype",
+   "vulnerability": "CVE-2026-136270"
+  },
+  {
+   "image": "cr.agentgateway.dev/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695",
+   "platform": "linux/amd64",
+   "severity": "HIGH",
+   "source": "grype",
+   "vulnerability": "CVE-2026-146837"
+  }
+ ]
+}

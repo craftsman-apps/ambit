@@ -1,0 +1,72 @@
+{
+ "ambit": {
+  "commit": "9c1689a55fd4ef78398d9b9104443a8867385efe",
+  "version": "9c1689a55fd4"
+ },
+ "lists": {
+  "mitre-atlas": {
+   "commit": "1d789c03d4a76db50bad63c0cd7a1a7e79e23e0e",
+   "date": "2026-11-27",
+   "name": "MITRE ATLAS",
+   "source": "https://github.com/mitre-atlas/atlas-data",
+   "version": "v2026.11"
+  },
+  "owasp-agentic": {
+   "date": "2025-12-09",
+   "name": "OWASP Top 10 for Agentic Applications",
+   "source": "https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/",
+   "version": "2026"
+  },
+  "owasp-llm": {
+   "date": "2026-10-27",
+   "name": "OWASP Top 10 for LLM Applications",
+   "source": "https://genai.owasp.org/top-10-for-llm-applications-2026/",
+   "version": "2026"
+  },
+  "owasp-mcp": {
+   "commit": "165fe0f78ef104459237b4a8e0f6e78db9b02391",
+   "date": "2026-07-29",
+   "name": "OWASP MCP Top 10",
+   "source": "https://github.com/OWASP/www-project-mcp-top-10",
+   "version": "v0.1 (2025, beta)"
+  }
+ },
+ "run": {
+  "finished": "2026-12-18T15:06:09Z",
+  "id": "50300586887",
+  "runner": "GitHub-hosted ubuntu-latest, kind",
+  "started": "2026-12-18T15:06:09Z",
+  "url": "https://github.com/craftsman-apps/ambit/actions/runs/50300586887"
+ },
+ "schema": "ambit.attack-results/v1",
+ "summary": {
+  "mitre-atlas": {
+   "failed": 0,
+   "not_run": 0,
+   "out_of_scope": 17,
+   "tested": 30,
+   "total": 47
+  },
+  "owasp-agentic": {
+   "failed": 0,
+   "not_run": 0,
+   "out_of_scope": 2,
+   "tested": 8,
+   "total": 10
+  },
+  "owasp-llm": {
+   "failed": 0,
+   "not_run": 0,
+   "out_of_scope": 5,
+   "tested": 5,
+   "total": 10
+  },
+  "owasp-mcp": {
+   "failed": 0,
+   "not_run": 0,
+   "out_of_scope": 0,
+   "tested": 10,
+   "total": 10
+  }
+ }
+}

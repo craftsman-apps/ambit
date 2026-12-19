@@ -235,7 +235,7 @@ func (f *nativeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // TestAuditExportMemoryWithManyRows exports gateway records of one day from a fake ClickHouse that sends native
 // blocks, and checks that the console's heap does not grow with the number of rows (#1123). With ClickHouse's
 // default block size and the client's default two-block buffer the old code grew by hundreds of MiB; with the export's
-// block settings it grows by about 30 MiB (measured on this test, GOGC=100). The wide rows put 8 KiB in each of the two
+// block settings the live heap grows by 4 to 15 MiB (measured on this test; the sampler collects before it reads the heap, so garbage that has not been freed yet does not count: with HeapInuse the growth was 69 and 75 MiB on a CI runner, #1155). The wide rows put 8 KiB in each of the two
 // long text columns (error and path) of every record.
 func TestAuditExportMemoryWithManyRows(t *testing.T) {
 	const maxGrowth = 64 << 20
@@ -280,10 +280,13 @@ func TestAuditExportMemoryWithManyRows(t *testing.T) {
 					select {
 					case <-stop:
 						return
-					case <-time.After(20 * time.Millisecond):
+					case <-time.After(50 * time.Millisecond):
+						// The live heap after a collection: HeapInuse also counts garbage that the collector has not freed
+						// yet, which grew the number by 10 to 25 MiB on a loaded CI runner (#1155).
+						runtime.GC()
 						runtime.ReadMemStats(&m)
-						if m.HeapInuse > peak {
-							peak = m.HeapInuse
+						if m.HeapAlloc > peak {
+							peak = m.HeapAlloc
 						}
 					}
 				}
@@ -312,9 +315,9 @@ func TestAuditExportMemoryWithManyRows(t *testing.T) {
 			f.mu.Lock()
 			block := f.blockSize
 			f.mu.Unlock()
-			growth := int64(peak) - int64(base.HeapInuse)
-			t.Logf("exported %d rows (wide %d) in %v (ZIP %d MiB), max_block_size %d; Go heap in use: %d MiB before, peak %d MiB, growth %d MiB",
-				tc.rows, tc.wide, time.Since(t0).Round(time.Millisecond), size>>20, block, base.HeapInuse>>20, peak>>20, growth>>20)
+			growth := int64(peak) - int64(base.HeapAlloc)
+			t.Logf("exported %d rows (wide %d) in %v (ZIP %d MiB), max_block_size %d; live Go heap: %d MiB before, peak %d MiB, growth %d MiB",
+				tc.rows, tc.wide, time.Since(t0).Round(time.Millisecond), size>>20, block, base.HeapAlloc>>20, peak>>20, growth>>20)
 			if growth >= maxGrowth {
 				t.Errorf("heap grew by %d MiB, want under %d MiB (max_block_size %d)", growth>>20, maxGrowth>>20, block)
 			}

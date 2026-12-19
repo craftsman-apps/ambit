@@ -124,6 +124,7 @@ jobs:
           .github/scripts/proof-attack-join_test.sh
           .github/scripts/proof-release-gate_test.sh
           .github/scripts/proof-wait-terminating_test.sh
+          .github/scripts/proof-workflow_test.sh
       - name: The failure report of the e2e logs, and the E2E-FAIL line of the step scripts, pass their tests
         run: .github/scripts/e2e-failures_test.sh
       - name: A merge group runs the same jobs as a pull request, and the merge gate counts skipped jobs correctly
@@ -146,6 +147,8 @@ jobs:
         run: test/upgrade-steps_test.sh
       - name: The step scripts wait for ToolHive's restart of the MCP proxies, with a bound, and count the failed requests of an upgrade
         run: test/lib-toolhive_test.sh
+      - name: The step scripts leave out pods that are being deleted when they list pods after a restart
+        run: test/lib-live-pods_test.sh
       - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
         run: test/lib-key_test.sh
       - name: The attack case IDs print on PASS and FAIL lines, write one JSONL record per ID, and the registry is valid
@@ -177,6 +180,8 @@ jobs:
         run: .github/scripts/workflow-pipes_test.sh
       - name: The merge queue's builds of one pull request share a concurrency group, so a new build cancels the old run
         run: .github/scripts/ci-concurrency_test.sh
+      - name: The queue helper refuses a head or checks that are not the accepted ones and requeues once after an infrastructure failure (fake gh)
+        run: hack/queue-pr_test.sh
       - name: No run step of any workflow pipes into tee, grep or head without shell bash or pipefail
         run: python3 -I .github/scripts/workflow-pipes.py .github/workflows/*.yml
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets

@@ -80,6 +80,19 @@ echo '{"profile":"restricted","coverage":{"complete":true},"findings":[]}' > "$d
 : > "$d/bench/candidate/runs.tsv"
 if python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null 2>&1; then echo "FAIL: an empty bench result must fail"; exit 1; fi
 echo "ok   an empty bench result fails"
+# the sender lag and node CPU columns of test/bench.sh (runs.tsv with 10 or 12 columns): kept as medians; a cell with a run without them has none
+printf 'llm-direct 10 1 1.0 2.0 3.0 300 0 0.1 0.5 40 55\nllm-direct 10 2 3.0 4.0 5.0 300 0 0.3 2.5 60 90\nllm-direct 10 3 2.0 3.0 4.0 300 0 0.2 1.5 50 70\nllm-key 10 1 3.0 4.0 5.0 300 0 0.2 0.9 - -\nllm-key 10 2 3.0 4.0 5.0 300 0 0.2 0.9 50 60\nllm-key 10 3 3.0 4.0 5.0 300 0 0.2 0.9 50 60\nmcp-direct 10 1 1.0 2.0 3.0 300 0\nmcp-direct 10 2 1.0 2.0 3.0 300 0 0.1 0.2\nmcp-direct 10 3 1.0 2.0 3.0 300 0 0.1 0.2\n' > "$d/bench/candidate/runs.tsv"
+for c in llm-direct llm-key mcp-direct; do for r in 1 2 3; do echo "$c 10 $r 1.0 2.0 3.0 300 0"; done; done > "$d/bench/previous/runs.tsv"
+python3 -I .github/scripts/proof-summary.py "${common[@]}" --bench-cases "llm-direct llm-key mcp-direct" --skipped attack=x >/dev/null
+python3 -I - "$d/summary.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))["bench"]["candidate"]
+assert c["llm-direct@10"]["lag_p50_ms"] == 0.2 and c["llm-direct@10"]["lag_p99_ms"] == 1.5, c["llm-direct@10"]
+assert c["llm-direct@10"]["node_cpu_mean_pct"] == 50 and c["llm-direct@10"]["node_cpu_max_pct"] == 90, c["llm-direct@10"]
+assert c["llm-key@10"]["lag_p99_ms"] == 0.9 and "node_cpu_mean_pct" not in c["llm-key@10"], c["llm-key@10"]
+assert "lag_p50_ms" not in c["mcp-direct@10"], c["mcp-direct@10"]  # one run has no lag column: no median is made up
+PY
+echo "ok   the sender lag and the node CPU of each cell are medians of its runs, and a cell with a missing value has none"
 # a version with a missing cell or fewer runs than RUNS does not pass, whichever version it is
 printf 'llm-direct 10 1 2.0 3.0 4.0 300 0\nllm-direct 10 2 4.0 5.0 6.0 300 0\n' > "$d/bench/candidate/runs.tsv"
 if python3 -I .github/scripts/proof-summary.py "${common[@]}" --skipped attack=x >/dev/null 2>"$tmp/err"; then echo "FAIL: 2 of 3 runs must fail"; exit 1; fi

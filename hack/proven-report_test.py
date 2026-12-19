@@ -117,21 +117,29 @@ class Full(unittest.TestCase):
         self.assertEqual(rows[("mcp-mask", 50)]["p50_ms"], 4.5)
         self.assertEqual(self.by["added"]["value"], "1.4 ms added to a model call (median)")
 
-    def test_the_comparison_has_both_releases(self):
+    def test_the_recorded_run_is_not_comparable_because_its_direct_baselines_moved(self):
+        """Release-proof run 50300586887 measured the previous release on cluster 1 and the candidate on cluster 2. The direct baselines
+        (no Ambit in the path) went from 2.3 to 8.6 ms at the 99th percentile (mcp-direct at 50 requests per second) and from 3.2 to 4.5 ms at
+        the median (llm-direct at 10), so no row of the comparison is shown, and each says why with the direct numbers."""
         c = self.report["comparison"]
-        self.assertEqual(c["previous"], "0.8.3")
-        self.assertNotIn("llm-direct", [r["case"] for r in c["rows"]])  # the direct baseline is not a case of its own: it is subtracted
-        row = next(r for r in c["rows"] if r["case"] == "llm-key" and r["rate"] == 10)
-        self.assertEqual((row["candidate"]["p50_ms"], row["previous"]["p50_ms"]), (1.5, 1.2))
+        self.assertEqual((c["previous"], c["rows"]), ("0.8.3", []))
+        got = {(n["baseline"], n["rate"]): n for n in c["notComparable"]}
+        self.assertEqual(sorted(got), [("llm-direct", 10), ("llm-direct", 50), ("mcp-direct", 10), ("mcp-direct", 50)])
+        n = got[("mcp-direct", 50)]
+        self.assertEqual((n["previous"], n["candidate"]), ({"p50_ms": 1.5, "p99_ms": 2.3}, {"p50_ms": 1.8, "p99_ms": 8.6}))
+        self.assertEqual(n["cases"], ["mcp-mask", "mcp-compress"])
+        self.assertIn("mcp-direct (the same requests without Ambit)", n["reason"])
+        self.assertIn("99th percentile 2.3 ms against 8.6 ms", n["reason"])
+        self.assertIn("Ambit is not in that path", n["reason"])
+        self.assertEqual(got[("llm-direct", 10)]["cases"], ["llm-jwt", "llm-key"])
+        self.assertEqual(self.by["added"]["status"], "pass")  # the added time of this release is its own measurement; only the comparison is withheld
 
-    def test_the_comparison_is_the_added_time_of_each_release_not_the_raw_time(self):
-        """mcp-mask at 50 requests per second: the raw 99th percentile went from 7.3 to 44.2 ms, but the direct baseline went from 2.3 to
-        8.6 ms on the same runner kind, so the added time is 5.0 ms before and 35.6 ms now."""
-        row = next(r for r in self.report["comparison"]["rows"] if r["case"] == "mcp-mask" and r["rate"] == 50)
-        self.assertEqual((row["previous"]["p99_ms"], row["candidate"]["p99_ms"]), (5.0, 35.6))
-        self.assertEqual((row["previous"]["p50_ms"], row["candidate"]["p50_ms"]), (3.1, 4.5))
-        rows = {(r["case"], r["rate"]): r for r in self.by["added"]["detail"]["added"]}
-        self.assertEqual(rows[("mcp-mask", 50)]["p99_ms"], row["candidate"]["p99_ms"])
+    def test_a_99th_percentile_needs_the_recorded_lateness_of_the_sender(self):
+        """The recorded run has no sender lag (it is from before the bench recorded it): the median is shown, the 99th percentile is not."""
+        row = next(r for r in self.by["added"]["detail"]["added"] if r["case"] == "mcp-mask" and r["rate"] == 50)
+        self.assertEqual(row["p50_ms"], 4.5)
+        self.assertIsNone(row["p99_ms"])
+        self.assertIn("was not recorded", row["p99Reason"])
 
     def test_each_part_is_listed_once_and_ambits_own_parts_are_left_out(self):
         names = [v["name"] for v in self.report["versions"]]
@@ -176,6 +184,98 @@ class Full(unittest.TestCase):
     def test_scorecard_and_best_practices_have_no_gate(self):
         for cid in ("scorecard", "bestpractices"):
             self.assertEqual((self.by[cid]["status"], self.by[cid]["gate"]), ("info", False))
+
+
+class Fair(unittest.TestCase):
+    """The comparison with the previous release (package BF): shown only for baselines that agree, and a 99th percentile only from
+    a sender that was on time. The recorded summary is changed per test: both releases get the same direct baselines, and a sender lag."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        shutil.copytree(os.path.join(DATA, "proof"), os.path.join(self.tmp, "proof"))
+        self.proof = os.path.join(self.tmp, "proof")
+        self.path = os.path.join(self.proof, "summary.json")
+        doc = load(self.path)
+        bench = doc["bench"]
+        for key, cell in bench["candidate"].items():  # the candidate ran on the same cluster: the same direct baselines as the previous release
+            if key.endswith("direct@10") or key.endswith("direct@50"):
+                cell.update({m: bench["previous"][key][m] for m in ("p50_ms", "p95_ms", "p99_ms")})
+        for which in ("previous", "candidate"):
+            for cell in bench[which].values():
+                cell.update(lag_p50_ms=0.6, lag_p99_ms=1.1, node_cpu_mean_pct=40, node_cpu_max_pct=60)
+        self.doc = doc
+
+    def build(self):
+        write(self.path, self.doc)
+        r = pr.build(args(proof_dir=self.proof))
+        return r, {c["id"]: c for c in r["checks"]}
+
+    def test_agreeing_baselines_and_an_on_time_sender_show_every_row_with_its_99th_percentile(self):
+        r, by = self.build()
+        c = r["comparison"]
+        self.assertEqual(c["notComparable"], [])
+        self.assertEqual(len(c["rows"]), 8)  # 4 cases x 2 rates
+        row = next(x for x in c["rows"] if x["case"] == "mcp-mask" and x["rate"] == 50)
+        self.assertEqual((row["previous"]["p99_ms"], row["candidate"]["p99_ms"]), (5.0, 41.9))  # 7.3 - 2.3 and 44.2 - 2.3: the same direct baseline
+        self.assertNotIn("p99Reason", row)
+        self.assertIn("late by at most 2.0 ms", c["rule"])
+        self.assertTrue(all(x["p99_ms"] is not None for x in by["added"]["detail"]["added"]))
+        self.assertEqual(by["added"]["detail"]["noise"]["senderLagP99Ms"]["candidate"]["llm-key@10"], 1.1)
+
+    def test_baselines_inside_the_limits_agree(self):
+        """Just inside: a median 10 % apart and a 99th percentile 25 % apart; and the floors: 0.2 ms at the median, 0.5 ms at the 99th percentile."""
+        cand, prev = self.doc["bench"]["candidate"], self.doc["bench"]["previous"]
+        cand["llm-direct@10"].update(p50_ms=round(prev["llm-direct@10"]["p50_ms"] * 1.10, 2), p99_ms=round(prev["llm-direct@10"]["p99_ms"] * 1.25, 2))  # 3.2 -> 3.52, 4.9 -> 6.12
+        cand["mcp-direct@10"].update(p50_ms=prev["mcp-direct@10"]["p50_ms"] + 0.2, p99_ms=prev["mcp-direct@10"]["p99_ms"] + 0.5)  # 1.6 -> 1.8, 2.4 -> 2.9: 12 % and 21 %
+        r, _ = self.build()
+        self.assertEqual([n for n in r["comparison"]["notComparable"] if n["rate"] == 10], [])
+
+    def test_a_baseline_just_outside_the_limits_is_not_comparable_and_names_the_direct_numbers(self):
+        cand, prev = self.doc["bench"]["candidate"], self.doc["bench"]["previous"]
+        cand["llm-direct@50"].update(p99_ms=5.9)  # 4.5 -> 5.9 (+1.4 ms, 31 %)
+        r, _ = self.build()
+        c = r["comparison"]
+        self.assertEqual([(n["baseline"], n["rate"]) for n in c["notComparable"]], [("llm-direct", 50)])
+        self.assertEqual({(x["case"], x["rate"]) for x in c["rows"]}, {(case, rate) for case in ("llm-jwt", "llm-key", "mcp-mask", "mcp-compress") for rate in (10, 50)} - {("llm-jwt", 50), ("llm-key", 50)})
+        n = c["notComparable"][0]
+        self.assertEqual((n["previous"]["p99_ms"], n["candidate"]["p99_ms"]), (4.5, 5.9))
+        self.assertIn("99th percentile 4.5 ms against 5.9 ms (more than 25 % apart)", n["reason"])
+        self.assertNotIn("median", n["reason"])
+
+    def test_a_median_that_moved_makes_the_baseline_not_comparable_even_when_the_tail_agrees(self):
+        self.doc["bench"]["candidate"]["mcp-direct@10"]["p50_ms"] = 2.0  # 1.6 -> 2.0: 25 % and 0.4 ms
+        r, _ = self.build()
+        n = r["comparison"]["notComparable"][0]
+        self.assertEqual((n["baseline"], n["rate"], n["cases"]), ("mcp-direct", 10, ["mcp-mask", "mcp-compress"]))
+        self.assertIn("median 1.6 ms against 2.0 ms (more than 10 % apart)", n["reason"])
+        self.assertNotIn("99th percentile", n["reason"])
+
+    def test_a_late_sender_hides_the_99th_percentile_of_its_cells_and_keeps_the_median(self):
+        self.doc["bench"]["candidate"]["mcp-mask@50"]["lag_p99_ms"] = 2.5
+        r, by = self.build()
+        row = next(x for x in r["comparison"]["rows"] if x["case"] == "mcp-mask" and x["rate"] == 50)
+        self.assertEqual((row["previous"]["p99_ms"], row["candidate"]["p99_ms"]), (None, None))
+        self.assertIsNotNone(row["candidate"]["p50_ms"])
+        self.assertIn("late by 2.5 ms at the 99th percentile in mcp-mask@50", row["p99Reason"])
+        added = next(x for x in by["added"]["detail"]["added"] if x["case"] == "mcp-mask" and x["rate"] == 50)
+        self.assertIsNone(added["p99_ms"])
+        self.assertIsNotNone(added["p50_ms"])
+        other = next(x for x in r["comparison"]["rows"] if x["case"] == "mcp-compress" and x["rate"] == 50)
+        self.assertIsNotNone(other["candidate"]["p99_ms"])
+
+    def test_a_late_sender_of_the_direct_baseline_hides_the_99th_percentile_of_every_case_that_uses_it(self):
+        self.doc["bench"]["previous"]["llm-direct@10"]["lag_p99_ms"] = 2.5
+        r, _ = self.build()
+        rows = {(x["case"], x["rate"]): x for x in r["comparison"]["rows"]}
+        self.assertIsNone(rows[("llm-jwt", 10)]["candidate"]["p99_ms"])
+        self.assertIsNone(rows[("llm-key", 10)]["previous"]["p99_ms"])
+        self.assertIsNotNone(rows[("llm-key", 50)]["candidate"]["p99_ms"])
+
+    def test_the_lag_limit_itself_is_allowed(self):
+        self.doc["bench"]["candidate"]["llm-key@10"]["lag_p99_ms"] = 2.0
+        r, _ = self.build()
+        self.assertIsNotNone(next(x for x in r["comparison"]["rows"] if x["case"] == "llm-key" and x["rate"] == 10)["candidate"]["p99_ms"])
 
 
 class Missing(unittest.TestCase):

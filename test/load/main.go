@@ -115,6 +115,7 @@ type senderStats struct {
 	Dispatched   int     `json:"dispatched"`
 	AchievedRate float64 `json:"achieved_rate"`
 	MaxLagMS     float64 `json:"max_lag_ms"`
+	P50LagMS     float64 `json:"p50_lag_ms"`
 	P99LagMS     float64 `json:"p99_lag_ms"`
 	Sustained    bool    `json:"sustained"`
 }
@@ -357,7 +358,7 @@ func runSchedule(start time.Time, interval, dur, warm time.Duration, stop <-chan
 		}
 		st.MaxLagMS = float64(maxLag.Microseconds()) / 1000
 		p := percentiles(lags)
-		st.P99LagMS = p[99]
+		st.P50LagMS, st.P99LagMS = p[50], p[99]
 		st.Sustained = st.Offered == planned && maxLag <= time.Second
 		return st
 	}

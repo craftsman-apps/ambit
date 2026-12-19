@@ -604,7 +604,7 @@ spec:
     - expression: >-
         variables.server || variables.unchanged
       messageExpression: >-
-        "Ambit does not use " + request.kind.kind + ", and its spec can name a Secret or give a service account access to Secrets: it may not be created in Ambit's namespaces, and its spec may not change"
+        "Ambit does not use " + request.kind.kind + ": it may not be created in Ambit's namespaces, and its spec may not change"
     - expression: >-
         !variables.server || variables.unchanged || !object.?spec.?sessionStorage.?passwordRef.hasValue()
       message: "an MCPServer in Ambit's namespaces may not set spec.sessionStorage.passwordRef: it names a Secret, and Ambit does not use it (Ambit's MCP servers take Secret keys only through spec.secrets)"

@@ -71,10 +71,32 @@ On 2026-11-10, in a first full run that was not published, one run (`mcp-mask` a
 
 The tables above come from one laptop and stay as they are: they are reference numbers for that machine. Every release is also
 measured by the workflow `release-proof.yml` on a kind cluster on a GitHub-hosted runner, together with the **previous release on
-the same runner**. These numbers are **measured on a GitHub-hosted runner**. The workflow installs the previous release from its
-published charts and image and runs `test/bench.sh`; it then deletes the cluster, installs the previous release again on a new
-cluster, upgrades it to the release candidate with `ambit upgrade`, and runs `test/bench.sh` again with the same settings. Both
-versions run in one job on one runner, one after the other, so a difference between them is not a difference between two computers.
+the same cluster**. These numbers are **measured on a GitHub-hosted runner**. The workflow installs the previous release from its
+published charts and image on a kind cluster, waits until every pod is Ready and then a fixed 60 seconds, and runs `test/bench.sh`.
+Then it upgrades the same cluster to the release candidate with `ambit upgrade`, waits the same way, and runs `test/bench.sh` again
+with the same settings. Only after both benches does the candidate run the other checks (Pod Security, `test/contracts.sh`, the
+breaking-point and restart tests). Both versions run in one job, on one runner and one cluster, one right after the other, with the same settings and the same
+settle step, so a difference between them is not a difference between two computers or two clusters. One difference cannot be
+removed: the candidate is measured second, on a cluster that already holds the audit records that the first bench left. The direct
+baselines show whether that mattered, and the comparison is shown only when they agree (below).
+(Before 0.9.0 the candidate was measured on a second cluster, after the upgrade and the other checks;
+its direct baselines were 2.4 to 4 times worse at the 99th percentile, so the comparison was not fair.)
+
+**What is recorded about the noise.** Every run records how late the sender was (`test/load` measures from the time a request was
+scheduled, so a sender that is late adds its lateness to the request: the median and the 99th percentile of the lateness, in
+`runs.tsv`), and the CPU use of the node (sampled every 10 seconds; the mean and the highest value for each run in `runs.tsv`, all
+samples in `node-cpu.log`). Both are in the artifact.
+
+**When the comparison is not shown.** Each case is measured together with a direct baseline: the same requests without Ambit (the
+mock model or the test MCP server). Ambit is not in that path, so if a direct baseline is not the same in the two measurements, the
+cluster was not in the same state, and the added times cannot be compared. The Ambit Proven report therefore shows the comparison of
+a baseline at a rate only when the two releases agree on it: the median is at most 10 % apart (or 0.2 ms) and the 99th percentile
+at most 25 % apart (or 0.5 ms). Otherwise the report says that the two measurements are not comparable in this run and shows the
+direct numbers of both releases. A 99th percentile is shown only when the sender was late by at most 2 ms at its own 99th percentile
+(in both cells it is made from; the sender's own floor is about 1.1 ms); otherwise only the median is shown. The numbers of this release alone (the added time of each case)
+are always shown. The limits come from the five release runs made before the change: the direct baselines of the two releases
+differed by 1.1 to 1.5 times at the median and by 2.4 to 4.6 times at the 99th percentile in all 20 pairs, while the three runs of
+one cell differ by 6 % at the median and 15 % at the 99th percentile (the middle value over 40 cells).
 
 The settings are `RATES` `10 50` (requests per second), `RUNS` `3`, `DURATION` `40s` and `WARMUP` `10s`, so each cell is the median of
 three runs of 30 measured seconds. This is shorter than the laptop run (`10 50 100`, 70 s) so that the whole release run, with the
@@ -82,7 +104,7 @@ load and reliability tests below, takes about 3.5 hours. The result is in the ar
 `summary.json` has the median p50, p95 and p99 of every case and rate for both versions and the difference of the medians (p50), and
 `runner.json` has the runner label (`ubuntu-latest`), the runner image and its version, the CPU model and count, the memory, and the
 kind and Kubernetes versions. A GitHub-hosted runner is a shared virtual machine: compare the two versions of one run with each
-other, and do not compare a runner number with a laptop number or with the runner number of another release run.
+other (when the report says they are comparable), and do not compare a runner number with a laptop number or with the runner number of another release run.
 
 ## Load and reliability tests (each release)
 

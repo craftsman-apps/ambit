@@ -1550,6 +1550,7 @@ $WA_SAME9" "workload accounts: a release name that contains agentgateway"
 WA_RENDER=$(helm template my-toolhive-operator charts/ambit -n ambit-system -f deploy/quickstart.yaml) wa "sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
 op=var('ambit-workload-creators','operator').strip('\"').split(':')[-1]
 assert op in sas and op.startswith('toolhive-operator'), (op, sorted(sas))
+assert var('ambit-toolhive-workload-secrets','operator')==var('ambit-workload-creators','operator')==var('ambit-mcpserver-proxy-accounts','operator'), var('ambit-toolhive-workload-secrets','operator')
 $WA_SAME9" "workload accounts: a release name that contains toolhive-operator"
 # Without an account made by the agentgateway chart, its controller runs as "default": that account makes the gateway workloads.
 WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set agentgateway.serviceAccount.create=false) wa "comp=json.loads(var('ambit-component-accounts','components'))

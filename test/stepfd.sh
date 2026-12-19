@@ -477,7 +477,7 @@ a=$(pod_curl_result "ambitproject.dev/test=other" "$RLJ" -X POST -d "$RLBODY")
 b=$(pod_curl_result "ambitproject.dev/test=other" "http://ambit-ratelimit.$NS.svc:8080/healthcheck")
 c=$(pod_curl_result "gateway.networking.k8s.io/gateway-name=ambit" "$RLJ" -X POST -d "$RLBODY")
 d=$(pod_curl_result "$PUBPOD" "$RLJ" -X POST -d "$RLBODY")
-GUARDIP=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].status.podIP}')
+GUARDIP=$(kubectl -n "$NS" get pod "$(live_pod "$NS" -l app.kubernetes.io/name=ambit-guard)" -o jsonpath='{.status.podIP}')
 e=$(pod_curl_result "ambitproject.dev/test=other" "http://$GUARDIP:8081/")   # a control: the guard's health port (8081, no Service) is open to every pod
 [[ "$e" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "12 the pod with no label did not get an HTTP answer from the guard health port ($e), so a refusal below proves nothing"
 [[ "$a" == "R:000 28" ]] || fail "12 a pod with no label did not time out at /json of the ratelimit service ($a): it could change any counter"

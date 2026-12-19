@@ -49,18 +49,28 @@ deploys nothing.
    Start the run on `main` or on the release branch of the tag's line (`v0.9.0` and `v0.9.0-rc.1` use `release-0.9`), while the
    release commit is the newest commit there: the release workflow counts only a run started on that branch whose workflow file
    is the one the release commit contains.
-   The run installs the previous release from its published charts and image, measures it with `test/bench.sh`, then on a new
-   cluster installs the previous release again, runs `ambit upgrade` to the commit (the upgrade a customer makes), and runs
-   `test/contracts.sh`, the Pod Security check, `test/bench.sh` with the same settings, the breaking-point and restart suites, and
-   (on a third cluster) the rollback to the previous release. In parallel it calls `ci.yml` on the commit for the attack tests
+   The run installs the previous release from its published charts and image and measures it with `test/bench.sh`, then runs
+   `ambit upgrade` to the commit on the same cluster (the upgrade a customer makes) and measures it with `test/bench.sh` and the
+   same settings, both after the same settle step; then it runs the Pod Security check, `test/contracts.sh`, the breaking-point and
+   restart suites, and (on a second, fresh cluster) the rollback to the previous release. `-f measure_only=true` runs only the
+   measure job, under the name "release-proof measure-only <commit>", which the release workflow never accepts. In parallel it calls `ci.yml` on the commit for the attack tests
    (skipped, with a notice, while their files are not in the commit); its `attack-join` job writes and uploads the attack
    report even after failed or incomplete jobs and fails on any failed check or on any `not_run` check without the owner's
    written reason in the `attack_not_run_approved` input (empty by default: no approval). The run fails when any suite fails. Read the
    job summary and download the artifact `ambit-proven-<commit>`: `summary.json` (pass or fail per suite; the medians of both
    versions; the label "measured on a GitHub-hosted runner"), `runner.json` (runner label, image, CPU, memory, kind and
-   Kubernetes versions, start and end time), `bench/previous` and `bench/candidate` (`runs.tsv` and `summary.md`) and `suites/`
+   Kubernetes versions, start and end time), `bench/previous` and `bench/candidate` (`runs.tsv` with the sender lag and node CPU of each run, `node-cpu.log`, `summary.md`) and `suites/`
    (`stress.json`, `restarts.json`, `rollback.json`, `pod-security.json`; with the attack tests also `attack-results.json`).
    The artifact is kept 90 days. Do not push the tag when the run failed: fix the cause, and run it again on the new commit.
+   The first job of a full run, `plan`, runs the preset gate (`go run ./cmd/presetcheck gate`, the same check as `release-build.yml`) on the
+   commit, before any cluster starts; a measure-only run skips it. Before any tag, release candidate tags (`v0.9.0-rc.1`) included, confirm that the
+   run for the exact tag commit passed the step "Preset live results (make preset-live) are fresh and complete for this commit" of the `plan` job.
+   The gate refuses `test/presets/results.json` when it is older than 7 days, and the proof run does not renew it: run the gate by hand again just before every tag, whatever the age of the proof run.
+   A passing gate step is part of the proof: `release-build.yml` runs the same gate after the tag, where a failure cannot be undone quietly.
+   To run the gate by hand, in a fresh worktree of that commit (the gate needs the full history, not a shallow clone):
+   `git worktree add ../gate-check <commit> && (cd ../gate-check && go run ./cmd/presetcheck gate)`, then `git worktree remove ../gate-check`.
+   If it refuses (results older than 7 days, or code that the gate watches changed since the last full run), run `make preset-live`,
+   merge the new `test/presets/results.json`, and start the release run again on the new commit (see `docs/maintainers/preset-testing.md`).
    The `release` workflow stops before it builds anything when no successful run exists for the tagged commit (job `proof`
    of `release.yml`), and takes the artifact into the release run for the release report (package AP10).
 

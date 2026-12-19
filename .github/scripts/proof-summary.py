@@ -7,7 +7,9 @@
 
 The directory holds what the run collected:
   runner.json                    proof-runner.py
-  bench/previous/runs.tsv        test/bench.sh OUT of the previous release   (case rate run p50 p95 p99 completed errors)
+  bench/previous/runs.tsv        test/bench.sh OUT of the previous release   (case rate run p50 p95 p99 completed errors
+                                 sender_lag_p50 sender_lag_p99 node_cpu_mean node_cpu_max; the last four are missing in older runs,
+                                 and the cpu columns are "-" when no sample fell in the run)
   bench/candidate/runs.tsv       the same for the candidate
   suites/stress.json restarts.json rollback.json     test/stress.sh, restarts.sh, rollback.sh (field `pass`)
   suites/pod-security.json       .github/scripts/pod-security.sh (the findings that no exception explains)
@@ -49,16 +51,21 @@ def read_json(path):
 
 
 def bench_medians(path):
-    """{ "case@rate": {p50, p95, p99, runs, errors} }: the median of the runs of each cell, from runs.tsv."""
+    """{ "case@rate": {p50, p95, p99, runs, errors, ...} }: the median of the runs of each cell, from runs.tsv. A cell whose runs
+    all have the sender lag also has lag_p50_ms and lag_p99_ms (the median of the runs), and one whose runs all have a CPU sample
+    has node_cpu_mean_pct (the median of the means) and node_cpu_max_pct (the highest of the runs). A cell without them is shown
+    by the report as "not recorded"."""
     cells = collections.defaultdict(list)
     try:
         with open(path, encoding="utf-8") as f:
             for line in f:
                 parts = line.split()
-                if len(parts) != 8:
+                if len(parts) not in (8, 10, 12):
                     continue
-                case, rate, _run, p50, p95, p99, done, err = parts
-                cells[(case, int(rate))].append((float(p50), float(p95), float(p99), int(done), int(err)))
+                case, rate, _run, p50, p95, p99, done, err = parts[:8]
+                lag = (float(parts[8]), float(parts[9])) if len(parts) >= 10 else None
+                cpu = (float(parts[10]), float(parts[11])) if len(parts) == 12 and "-" not in parts[10:] else None
+                cells[(case, int(rate))].append((float(p50), float(p95), float(p99), int(done), int(err), lag, cpu))
     except (OSError, ValueError):
         return None
     out = {}
@@ -70,6 +77,12 @@ def bench_medians(path):
             "runs": len(rows),
             "errors": sum(r[4] for r in rows),
         }
+        if all(r[5] for r in rows):
+            out[f"{case}@{rate}"]["lag_p50_ms"] = round(statistics.median(r[5][0] for r in rows), 3)
+            out[f"{case}@{rate}"]["lag_p99_ms"] = round(statistics.median(r[5][1] for r in rows), 3)
+        if all(r[6] for r in rows):
+            out[f"{case}@{rate}"]["node_cpu_mean_pct"] = round(statistics.median(r[6][0] for r in rows))
+            out[f"{case}@{rate}"]["node_cpu_max_pct"] = round(max(r[6][1] for r in rows))
     return out or None
 
 

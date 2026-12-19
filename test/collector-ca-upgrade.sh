@@ -152,7 +152,7 @@ uv run --no-project python "$W/watch.py" "$NS" >> "$W/watch.txt" & watcher=$!
 echo "upgrade to this tree: tls.caSecret=siem-ca"
 helm upgrade ambit "$W/to/ambit" -n "$NS" "${COMMON[@]}" --set evidence.export.otlp.tls.caSecret=siem-ca --wait --timeout 8m >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-otel-collector --timeout=240s >/dev/null
-NEW_POD=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-otel-collector -o jsonpath='{.items[0].metadata.name}'); [[ "$NEW_POD" != "$OLD_POD" ]] || fail "the collector pod was not replaced"
+NEW_POD=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | sed -n 1p); [[ "$NEW_POD" != "$OLD_POD" ]] || fail "the collector pod was not replaced"
 NEW_IP=$(kubectl -n "$NS" get pod "$NEW_POD" -o jsonpath='{.status.podIP}')
 BEFORE=$(n_records)
 for _ in $(seq 60); do [[ $(n_records) -gt $BEFORE ]] && break; sleep 1; done

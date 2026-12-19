@@ -289,10 +289,11 @@ if has 'test/collector*' 'charts/ambit/files/otel-*' 'charts/ambit/templates/evi
   add collector-session "[ -n \"\${OTELCOL:-}\" ] || { $nodocker; }; test/collector-session.sh"
   add collector-export "$nodocker; test/collector-export.sh"
 fi
-has 'scripts/*' && add node-scripts "node --test scripts/npm/ scripts/homebrew/ scripts/scoop/ scripts/winget/"
+# The test files are named, not the folders: Node 25 does not take a folder for `node --test` (Node 26 does).
+has 'scripts/*' && add node-scripts "node --test \$(find scripts/npm scripts/homebrew scripts/scoop scripts/winget -name '*.test.mjs' | sort)"
 if has 'web/*'; then
   if has 'web/package.json' 'web/package-lock.json'; then ci='npm ci --no-fund --no-audit'; else ci='{ [ -d node_modules ] || npm ci --no-fund --no-audit; }'; fi
-  add front-end "cd web && $ci && npm run build && npm test"
+  add front-end "cd web && $ci && npm run build && node --test \$(find scripts -name '*.test.mjs' | sort)"
 fi
 
 # Go: the packages of the changed Go files; the package that embeds or tests with a changed data file (the nearest folder
@@ -404,6 +405,8 @@ fi
 nfiles=$(printf '%s\n' "$changed" | sed '/^$/d' | wc -l | tr -d ' ')
 echo "precheck: $nfiles changed file(s) against $BASE"
 logdir=$(mktemp -d) || die "mktemp failed"
+# The front end build rewrites web/tsconfig.tsbuildinfo, a file that git tracks: put it back at the end unless it had changes of its own.
+ts_clean=false; git diff --quiet -- web/tsconfig.tsbuildinfo 2>/dev/null && ts_clean=true
 results=""; failed=0; total=0
 n=$(printf '%s' "$CHECKS" | sed '/^$/d' | wc -l | tr -d ' '); i=0
 while IFS=$'\t' read -r name cmd; do
@@ -424,6 +427,10 @@ while IFS=$'\t' read -r name cmd; do
 "
 done <<<"$CHECKS"
 rmdir "$logdir" 2>/dev/null
+if $ts_clean; then
+  git diff --quiet -- web/tsconfig.tsbuildinfo 2>/dev/null; [ $? != 1 ] || git checkout -- web/tsconfig.tsbuildinfo 2>/dev/null ||
+    echo "precheck: could not put web/tsconfig.tsbuildinfo back (git checkout -- web/tsconfig.tsbuildinfo)"
+fi
 
 echo
 echo "==== precheck summary ===="

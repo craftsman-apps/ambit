@@ -152,6 +152,12 @@ reached_provider() {
   fi
   return 1
 }
+# live_pods NS [KUBECTL-GET-ARGS...]: the names of the pods that are not being deleted, one per line. A rollout restart,
+# a Helm upgrade or a pod delete leaves the old pod in the list (with a deletion timestamp, often still "Running") until
+# it has ended, so a step that counts pods, takes the first one or forwards a port to each one right after a restart reads
+# only these (#957). live_pod NS [ARGS...] is the first of them. Example: live_pods "$NS" -l app.kubernetes.io/name=ambit-guard
+live_pods() { local ns=$1; shift; kubectl -n "$ns" get pods "$@" -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}'; }
+live_pod() { live_pods "$@" | sed -n 1p; }
 # sso_settled NS: after a Helm upgrade that restarts Dex or the console, wait until sign-in reaches only the new pods
 # (#242). rollout status returns when an old pod is marked for deletion, not when it stops: Dex rolls with a surge pod,
 # so the old Dex, with the old connectors and issuer, can still answer for a moment, and even after it is gone the
@@ -173,7 +179,7 @@ me_status() { curl -s ${CURL_CA:+--cacert "$CURL_CA"} -o "$W/me" -w '%{http_code
 # API server's pod proxy. Its image has no shell tools, so the mounted ConfigMap cannot be read with exec.
 # Lines look like "ambit-llm.spend_group_eng: unit=DAY requests_per_unit=5, shadow_mode: false, ...".
 rlconfig() {
-  local pod; pod=$(kubectl -n "$1" get pod -l app.kubernetes.io/name=ambit-ratelimit --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+  local pod; pod=$(live_pod "$1" -l app.kubernetes.io/name=ambit-ratelimit --field-selector=status.phase=Running 2>/dev/null)
   [[ -n "$pod" ]] && kubectl get --raw "/api/v1/namespaces/$1/pods/$pod:6070/proxy/rlconfig" 2>/dev/null
 }
 # wait_rl NS TEXT: wait until the loaded limits contain TEXT; fail after 3 minutes (ConfigMaps reach pods in up to ~2)
@@ -229,7 +235,7 @@ mcp_status() {
 # (charts/ambit/templates/keys/admission.yaml); step 4c acts as the namespace controller the same way.
 console_kubectl() {
   kubectl -n "$NS" --as="system:serviceaccount:$NS:ambit-console" \
-    --as-user-extra="authentication.kubernetes.io/pod-name=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-console -o jsonpath='{.items[0].metadata.name}')" "$@"
+    --as-user-extra="authentication.kubernetes.io/pod-name=$(live_pod "$NS" -l app.kubernetes.io/name=ambit-console)" "$@"
 }
 # forge_test_key EMAIL GROUPS-JSON TARGETS-JSON SECONDS: a console test key made the way the console makes it
 # (docs/maintainers/console-test-key.md). The console never gives the key to a browser, so a test that holds the gateway to the

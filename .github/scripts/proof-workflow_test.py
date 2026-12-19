@@ -11,6 +11,8 @@ This test checks:
   - nothing runs between the two benches except `ambit upgrade`;
   - both benches get the same RATES, RUNS, DURATION, WARMUP and SETTLE, from the same env values of the workflow, and only the
     previous one keeps the previous chart (AMBIT_CHART, AMBIT_EXTRA_VALUES);
+  - the preset gate (#961) is a step of the plan job, after proof-plan.sh, with no secret, skipped in a measure-only run, and a failed
+    gate fails the step; the measure job and the attack jobs wait for the plan job, so no cluster starts after a failed gate;
   - measure_only is a dispatch input that is off by default, names the run differently, and skips the attack jobs.
 """
 
@@ -94,6 +96,29 @@ def main():
         check(between == [names[pos["upgrade"]]], f"between the two benches only `ambit upgrade` may run, found: {between}")
         check(pos["bench_previous"] == pos["install_previous"] + 1, "the previous release must be measured right after its installation")
 
+    # the preset gate (#961): before any cluster, in a full run only
+    plan = steps_of(block(text, "  plan:", "  measure:")[block(text, "  plan:", "  measure:").index("    steps:") + 1:])
+    gate = next((s for s in plan if step_id(s) == "preset_gate"), "")
+    check(gate != "", "the plan job has no step with id preset_gate (go run ./cmd/presetcheck gate)")
+    if gate:
+        check([step_id(s) for s in plan].index("preset_gate") > [step_id(s) for s in plan].index("plan"), "the preset gate runs after the plan step")
+        check("go run ./cmd/presetcheck gate > " in gate, "the gate step runs go run ./cmd/presetcheck gate")
+        check("if: ${{ !inputs.measure_only }}" in gate, "the gate is skipped in a measure-only run")
+        check('exit "$status"' in gate and "set +e" in gate and "continue-on-error" not in gate, "a failed gate fails its step (the exit status of the gate is the status of the step)")
+        check("GITHUB_STEP_SUMMARY" in gate, "the gate's own message goes to the step summary")
+        check("secrets." not in gate and "KEY" not in gate and "TOKEN" not in gate, "the gate step gets no secret")
+    plan_text = "\n".join(block(text, "  plan:", "  measure:"))
+    check("go-version-file: go.mod" in plan_text and plan_text.count("if: ${{ !inputs.measure_only }}") == 2, "setup-go and the gate are both skipped in a measure-only run")
+    check(len(re.findall(r"^    needs: plan$", text, re.M)) >= 2 and "    needs: [plan, measure, attack-tests]" in text,
+          "measure and the attack jobs wait for the plan job, so a failed gate stops them before any cluster starts")
+    check("fetch-depth: 0" in plan_text, "the plan job checks out the full history (the gate refuses a shallow clone)")
+    check(re.search(r"^\s*status=\$\?$", gate, re.M) is not None, "the gate step keeps the exit status of the gate")
+    for job in ("measure", "attack-tests"):
+        jt = "\n".join(block(text, f"  {job}:", None))[:600]
+        check(re.search(r"^    if: .*(cancelled|always|failure)", jt.split("    steps:")[0], re.M) is None, f"{job} has no always() or !cancelled() condition: a failed gate stops it")
+    check("needs.plan.result == 'success'" in "\n".join(block(text, "  attack-join:", "  collect:")), "attack-join (which runs after failures) still needs a successful plan job")
+    check("continue-on-error" not in plan_text, "no step of the plan job may continue on error")
+
     # clusters
     creates = len(re.findall(r"proof-cluster\.sh create", "\n".join(steps)))
     deletes = len(re.findall(r"proof-cluster\.sh delete", "\n".join(steps)))
@@ -128,7 +153,7 @@ def main():
           "a measure-only run is named `release-proof measure-only <ref>`, which release.yml (proof-find.sh) does not accept as the release run")
     check('MEASURE_ONLY: "${{ inputs.measure_only }}"' in text, "the plan job passes measure_only to proof-plan.sh, which turns the attack tests off")
     check("if: ${{ needs.plan.outputs.attack == 'true' && !inputs.measure_only }}" in text
-          and "if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' && !inputs.measure_only }}" in text,
+          and "if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.attack == 'true' && !inputs.measure_only }}" in text,
           "the attack jobs run only when the plan says so and the run is not measure-only")
     collect = "\n".join(block(text, "  collect:", None))
     check(collect.find('if [ "$ATTACK_PLAN" = true ]') != -1 and collect.find('if [ "$MEASURE_ONLY" = true ]') > collect.find('if [ "$ATTACK_PLAN" = true ]'),

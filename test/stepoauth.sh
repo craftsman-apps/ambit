@@ -124,9 +124,21 @@ if [[ -n "${OAUTH_TEST_IMAGE:-}" ]]; then # own cluster: use the test images wit
   done
 fi
 for d in ambit-oauth-idp ambit-oauth-console; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=300s >/dev/null; done
+# A retry (the e2e runs a failed step once more): the cleanup removed the PostgreSQL servers and their Secrets, and this run made new passwords, roles and Secrets.
+# Hydra and ambit-auth of the first attempt are still there with the old ones (they read the Secrets when they start, and the chart's pod templates
+# do not change when a Secret does), so they never become ready. Restart them now; on a first run they do not exist yet.
+# The chart's templates go first (the first attempt may have stopped while Hydra named another Secret, as in check 5), then Hydra's pods are deleted, not
+# rolled: a StatefulSet that has a pod that is not ready does not replace it by a rollout (check 5 deletes the pod too).
+if kubectl -n "$NS" get sts/ambit-hydra >/dev/null 2>&1; then
+  oaset
+  kubectl -n "$NS" delete pod -l app.kubernetes.io/name=ambit-hydra --ignore-not-found --wait=false >/dev/null
+  if kubectl -n "$NS" get deploy/ambit-auth >/dev/null 2>&1; then kubectl -n "$NS" rollout restart deploy/ambit-auth >/dev/null; fi
+fi
 oaset --wait --timeout 8m
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
 kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
+wait_for 120 '[[ "$(hydra_ready ambit-hydra-0)" == True && "$(hydra_ready ambit-hydra-1)" == True ]]' ||
+  fail "0 Hydra is not ready after the install: it may run with an older database password than the one of this run (a Secret change is read only at a restart of the pods): $(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-hydra 2>&1)"
 pass "0 installed: PostgreSQL 17 and 15 with TLS only, Hydra on 17 (2 pods), ambit-auth (2 pods), the public Gateway with the sign-in host"
 cat "$W/ca.pem" "$W/dbca.pem" > "$W/allca.pem"
 HYIMG=$(kubectl -n "$NS" get sts ambit-hydra -o jsonpath='{.spec.template.spec.containers[?(@.name=="hydra")].image}')
@@ -956,6 +968,8 @@ if runs 22; then
 #             person, none to another person or without X-Ambit-Person. O3: a grant without ambit_person (a 0.8 consent) refreshes while
 #             the window is open; after the window end is moved with the test hook the hook refuses it as agent-inactive while a current
 #             grant still refreshes.
+# The test SaaS app redirects only to the redirect URI it is registered with: the console's callback (the redirect URI the console sends is its public URL).
+kubectl -n "$NS" set env deploy/ambit-oauth-saas "SAAS_REDIRECT_URIS=$BASE/connections/callback" >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-oauth-saas --timeout=120s >/dev/null || fail "22 the test SaaS app is not running"
 go build -o "$W/oauthtest" ./test/oauthtest || fail "22 build test/oauthtest"
 ALICE_PW=$(rnd 16)

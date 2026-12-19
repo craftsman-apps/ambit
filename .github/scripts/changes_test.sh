@@ -40,8 +40,8 @@ check "Pod Security script" "build scan e2e" .github/scripts/pod-security.sh
 check "release workflow test" "" .github/scripts/release-workflow_test.py
 check "e2e step script" "build e2e" test/step5.sh test/keycloak/values-sso.yaml
 check "the agent guard hook, its settings and its test" "" .claude/settings.json hack/agent-guard.sh hack/agent-guard.py test/agent-guard_test.sh
-check "the queue helper and its test" "" hack/queue-pr.sh hack/queue-pr_test.sh
-check "another hack script still runs the image jobs" "build cli_kind quickstart e2e" hack/wait-pr.sh
+check "the queue and wait helpers and their tests" "" hack/queue-pr.sh hack/queue-pr_test.sh hack/wait-pr.sh hack/wait-pr_test.sh
+check "another hack script still runs the image jobs" "build cli_kind quickstart e2e" hack/ci-kind-mirror.sh
 check "the failure report script and its test" "" .github/scripts/e2e-failures.sh .github/scripts/e2e-failures_test.sh
 check "the CRD version check" "build" .github/scripts/crd-versions.sh
 check "the CRD version check test" "" .github/scripts/crd-versions_test.sh

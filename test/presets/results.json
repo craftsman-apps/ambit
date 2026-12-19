@@ -1,6 +1,6 @@
 {
-  "date": "2026-12-18T08:01:18.231582Z",
-  "commit": "fb5bcd6a6ac1d3f0ce78e83985afaec08a3e7a5f",
+  "date": "2026-12-19T10:35:17.346952Z",
+  "commit": "b3797c791dc3ea84b612650baa5482893fdadc68",
   "catalogHash": "0663c40dce06a3b9f6b30e428c61d3415826754b7d595305f9a0594ab71e1f72",
   "presets": [
     {
@@ -402,6 +402,7 @@
         "discover_hubspot_schema",
         "get_aeo_metrics",
         "get_campaign_attribution_reports",
+        "get_connected_accounts",
         "get_content_analytics_report",
         "get_conversation_channel_metadata",
         "get_crm_objects",

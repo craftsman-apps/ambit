@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -53,9 +53,9 @@ test('every report in the data folder has its page and /proven is the newest', (
   } finally { rmSync(root, {recursive: true, force: true}); }
 });
 
-test('the reports committed in src/data/proven are valid', () => {
+test('the reports committed in src/data/proven are valid (the folder is absent until the first release report)', () => {
   const dir = fileURLToPath(new URL('../src/data/proven', import.meta.url));
-  assert.doesNotThrow(() => readReports(dir));
+  assert.doesNotThrow(() => existsSync(dir) && readReports(dir));
 });
 
 
@@ -105,7 +105,8 @@ test('the check writes deploy=false to GITHUB_OUTPUT for a release tag without i
     mkdirSync(join(build, 'proven'), {recursive: true});
     // The committed data of the repository: readReports of src/data/proven decides what pages are needed; use an empty build for no reports.
     const env = (ref) => ({...process.env, GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: ref, GITHUB_OUTPUT: out});
-    const reports = readReports(fileURLToPath(new URL('../src/data/proven', import.meta.url)));
+    const dataDir = fileURLToPath(new URL('../src/data/proven', import.meta.url));
+    const reports = existsSync(dataDir) ? readReports(dataDir) : [];
     for (const r of reports) { writeFileSync(join(build, 'proven', `v${r.version}.html`), page(r.version)); }
     if (reports.length) writeFileSync(join(build, 'proven.html'), page(reports[0].version));
     const release = spawnSync(process.execPath, [script, build], {encoding: 'utf8', env: env('v99.0.0')});

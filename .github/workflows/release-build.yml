@@ -313,7 +313,7 @@ jobs:
         run: |
           for c in ambit-crds ambit; do
             if [ ! -s "charts/$c/artifacthub-repo.yml" ]; then echo "::notice::charts/$c/artifacthub-repo.yml does not exist: no Artifact Hub metadata pushed for $c"; continue; fi
-            if grep -v -E '^(repositoryID: [0-9a-f-]+)?$' "charts/$c/artifacthub-repo.yml" | grep -q .; then
+            if grep -qvE '^(repositoryID: [0-9a-f-]+)?$' "charts/$c/artifacthub-repo.yml"; then
               echo "::error::charts/$c/artifacthub-repo.yml may hold only repositoryID (no owners, names or e-mail addresses)"; exit 1
             fi
             grep -q '^repositoryID: ' "charts/$c/artifacthub-repo.yml" || { echo "::error::charts/$c/artifacthub-repo.yml has no repositoryID"; exit 1; }

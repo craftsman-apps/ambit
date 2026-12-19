@@ -296,6 +296,18 @@ With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): 
 
 `helm rollback` to the previous release works.
 
+## To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)
+
+No Helm value changes. `ambit check` has a new health check, H11. It lists each Deployment or StatefulSet made from a
+ToolHive object that uses one of Ambit's own Secrets: its namespace, the ToolHive object it was made from, and the Secret
+name. `ambit upgrade` prints the same list as a warning before the question. The check needs `list` on Deployments and
+StatefulSets in all namespaces. It reads only metadata and pod templates, never Secret data, and prints no Secret value.
+A workload is listed when its pod template uses an Ambit Secret as an environment variable, `envFrom`, an image pull
+Secret, a Secret volume or a projected Secret source, or a volume type that hands a Secret to a node plugin. The check
+matches Secrets by name in every namespace; the admission policy `ambit-toolhive-workload-secrets` uses the same rule in
+the namespaces of its `namespaceSelector` only. H11 is a warning and does not change the exit code; without such a
+workload, or without ToolHive, it passes with no error.
+
 ## To the release where the chart refuses an empty gatewayNamespaces (0.9.0)
 
 Read this if you use `helm upgrade --reuse-values` (plain Helm, not `ambit upgrade`) from a release before 0.8.0, or if your values set `agentgateway.rbac.gatewayNamespaces` to an empty list.

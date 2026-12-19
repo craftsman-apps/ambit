@@ -19,6 +19,7 @@ export function hardCodedVersions(files) {
 test('no file under site/src writes a version like vX.Y.Z', () => {
   const files = Object.fromEntries(readdirSync(src, {recursive: true, withFileTypes: true})
     .filter(e => e.isFile())
+    .filter(e => !`${e.parentPath}/`.includes('/data/proven/'))   // released reports (proven-fetch.mjs) hold tags and tool versions as data
     .map(e => {
       const path = `${e.parentPath}/${e.name}`;
       return [path.slice(src.pathname.length), readFileSync(path, 'utf8')];

@@ -22,7 +22,7 @@ on:
         default: all
         type: string
   # release-proof.yml (the release run, package AP8) calls this workflow on the release candidate commit, so that every e2e part,
-  # cli-install and cli-partial run in parallel and write their attack records (design/ap5.md section 4.4). The caller
+  # workload-accounts and cli-partial run in parallel and write their attack records (design/ap5.md section 4.4). The caller
   # grants contents: read and actions: read, as much as the jobs below ask for. The call has no base to compare with, so
   # every job runs, as in a manual run.
   workflow_call:
@@ -850,17 +850,43 @@ jobs:
           HELM4: "${{ runner.temp }}/helm4/helm"
           CLI_PREVIOUS: "0.4.0"
         run: test/cli-install.sh  # prints the cluster's pods itself on a failure
-      # Issue 780: the Pod Security level and the three workload account policies, on a new cluster: Ambit 0.7.1 by Helm, then ambit upgrade;
-      # then ambit install. Each refusal, an MCP server start, the LLM router scaling and a restart of every component.
+  # Issue 780: the Pod Security level and the three workload account policies, on a new cluster of its own: Ambit 0.7.1 by Helm, then ambit
+  # upgrade; then ambit install. Each refusal, an MCP server start, the LLM router scaling and a restart of every component. It was a step of
+  # cli-install (about 20 of its 26 minutes); its own job runs in parallel with cli-install, with the same condition (cli_kind) and the same
+  # inputs, and merge-gate requires it exactly as it requires cli-install.
+  workload-accounts:
+    needs: [changes, image]
+    if: needs.changes.outputs.cli_kind == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
+      # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323), as in cli-install.
+      - name: Docker Hub mirror for the kind nodes (background)
+        run: nohup hack/ci-kind-mirror.sh > "$RUNNER_TEMP/kind-mirror.log" 2>&1 &
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: go.mod }
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with: { install_only: true }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with: { version: v3.22.0 }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: images, path: "${{ runner.temp }}" }
+      - name: The CLI (dev build), the branch images and the chart dependencies
+        run: |
+          go build -tags dev -o bin/ambit ./cmd/ambit
+          gunzip -c "$RUNNER_TEMP/images.tar.gz" > "$RUNNER_TEMP/images.tar"
+          mkdir -p charts/ambit/charts && cp "$RUNNER_TEMP"/thirdparty/charts/*.tgz charts/ambit/charts/
       - name: test/workload-accounts.sh (0.7.1 upgraded, fresh install, refusals, MCP server, router, restarts)
         env:
           WA_ARCHIVES: "${{ runner.temp }}/images.tar ${{ runner.temp }}/thirdparty/agentgateway.tar"
-          AMBIT_ATTACK_JOB: cli-install
+          AMBIT_ATTACK_JOB: workload-accounts
         run: test/workload-accounts.sh  # prints the cluster's pods itself on a failure
       - name: Attack test records
         if: ${{ always() && env.AMBIT_ATTACK_DIR != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: attack-cli-install, path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
+        with: { name: attack-workload-accounts, path: "${{ env.AMBIT_ATTACK_DIR }}", retention-days: 7, if-no-files-found: ignore }
 
   # Spec D2 3.1.1: the files of ambit init --gitops argocd on Argo CD on kind; the console must become Ready. The
   # repository is served from the runner, so no GitHub repository or App is needed. Release charts and images.
@@ -1043,7 +1069,7 @@ jobs:
   # (for example e2e for a documentation-only change) counts as passed. The matrix job e2e cannot be required by its
   # part names: skipped, it reports only as "e2e (${{ matrix.part.name }})", and the part names would never arrive.
   merge-gate:
-    needs: [changes, scan, changes-test, build, image, cli-helm-interop, cli-unit, cli-unit-macos, cli-local, cli-install, cli-gitops-init, cli-install-k3s, cli-partial, cli-snapshot, quickstart, e2e]
+    needs: [changes, scan, changes-test, build, image, cli-helm-interop, cli-unit, cli-unit-macos, cli-local, cli-install, workload-accounts, cli-gitops-init, cli-install-k3s, cli-partial, cli-snapshot, quickstart, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1061,6 +1087,7 @@ jobs:
       R_CLI_UNIT_MACOS: ${{ needs.cli-unit-macos.result }}
       R_CLI_LOCAL: ${{ needs.cli-local.result }}
       R_CLI_INSTALL: ${{ needs.cli-install.result }}
+      R_WORKLOAD_ACCOUNTS: ${{ needs.workload-accounts.result }}
       R_CLI_GITOPS: ${{ needs.cli-gitops-init.result }}
       R_CLI_K3S: ${{ needs.cli-install-k3s.result }}
       R_CLI_PARTIAL: ${{ needs.cli-partial.result }}

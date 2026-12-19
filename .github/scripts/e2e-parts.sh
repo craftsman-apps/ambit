@@ -8,6 +8,9 @@
 # shard 1/2 and part a (after its steps) is shard 2/2. "ui" needs only step args: it applies the MCP servers of test/mcp/objects.yaml
 # that the specs expect (and sets up Keycloak and the LLM route through ensure_llm_setup). A part with "ui":true has a "shard"
 # "N/M"; e2e-parts_test.sh checks that the shards together are 1/M to M/M, so no spec stops running.
+# Measured in queue run 50481577497 (2026-12-19, minutes of the job: about 3 of setup, then the steps): d 31.6 was the longest part
+# (steps 12 5.6, ext 1.8, savings 6.1, guardrec 0.8, evidence 8.3, collectorcreds 5.6). Step evidence (8.3) runs last in part refusal
+# (7.5 -> about 16) so that no part is over about 25 minutes. e2e-parts_test.sh checks that no step is lost or runs twice.
 set -euo pipefail
 parts=${1:-all}; [ -n "${parts// /}" ] || parts=all
 all='[
@@ -16,12 +19,12 @@ all='[
   {"name":"b","steps":"8 fallback","ui":false},
   {"name":"c","steps":"10 keys 9 c8 compress sa","ui":false},
   {"name":"f","steps":"agents agentconn stderr","ui":false},
-  {"name":"d","steps":"12 ext savings guardrec evidence collectorcreds","ui":false},
+  {"name":"d","steps":"12 ext savings guardrec collectorcreds","ui":false},
   {"name":"e","steps":"4a 4b 4c 4d 5 6 7 guard fd platforms rotate","ui":false},
   {"name":"g1","steps":"oauth1","ui":false},
   {"name":"g2","steps":"oauth2","ui":false},
   {"name":"g3","steps":"oauth3","ui":false},
-  {"name":"refusal","steps":"refusal attack1 attack2","ui":false},
+  {"name":"refusal","steps":"refusal attack1 attack2 evidence","ui":false},
   {"name":"capture","steps":"capture","ui":false}
 ]'
 if [ "$parts" = all ]; then jq -c . <<<"$all"; exit 0; fi

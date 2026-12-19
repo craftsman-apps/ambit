@@ -614,7 +614,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 		switch err {
 		case nil:
 			if info.First { // one record for each request, however often the person looks again
-				c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, "cli-signin-open", info.detail())
+				_ = c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, "cli-signin-open", info.detail())
 			}
 			writeJSON(w, http.StatusOK, v)
 		case ErrNotFound:
@@ -645,7 +645,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			if approve {
 				action = "cli-signin-confirm"
 			}
-			c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, action, info.detail())
+			_ = c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, action, info.detail())
 			w.WriteHeader(http.StatusNoContent)
 		})
 	}

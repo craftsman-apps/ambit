@@ -141,6 +141,8 @@ jobs:
         run: test/upgrade-steps_test.sh
       - name: The step scripts wait for ToolHive's restart of the MCP proxies, with a bound, and count the failed requests of an upgrade
         run: test/lib-toolhive_test.sh
+      - name: The step scripts leave out pods that are being deleted when they list pods after a restart
+        run: test/lib-live-pods_test.sh
       - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
         run: test/lib-key_test.sh
       - name: The attack case IDs print on PASS and FAIL lines, write one JSONL record per ID, and the registry is valid

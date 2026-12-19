@@ -49,7 +49,7 @@ for m in re.finditer(r"uses: actions/cache(?:/save)?@[^\n]*\n(?:\s+[^\n]*\n)*?\s
     need(not re.search(r"go-build|pkg/mod|GOCACHE|GOMODCACHE|/go/", m.group(1)), "ci.yml saves no Go directory itself")
 # Nothing in ci.yml or codeql.yml asks the action to save.
 for name in ("ci.yml", "codeql.yml"):
-    need(not re.search(r"save:\s*\"?true", read(f".github/workflows/{name}")), f"{name} never sets save: true")
+    need(not re.search(r"save:\s*[\"']?true", read(f".github/workflows/{name}")), f"{name} never sets save: true")
 # ci-cache.yml saves, on main only.
 cc = read(".github/workflows/ci-cache.yml")
 need(re.search(r"on:\n  push:\n    branches: \[main\]\n    paths: \[[^\]]*\bgo\.mod\b[^\]]*\bgo\.sum\b[^\]]*\]", cc), "ci-cache.yml runs on pushes to main that change go.mod or go.sum")
@@ -58,7 +58,7 @@ need("pull_request" not in cc and "merge_group" not in cc, "ci-cache.yml runs fo
 # Only ci-cache.yml may set save: true.
 for p in sorted(glob.glob(f"{root}/.github/workflows/*.yml")):
     if not p.endswith("/ci-cache.yml"):
-        need(not re.search(r"save:\s*\"?true", open(p).read()), p.split("/")[-1] + " does not save the Go cache")
+        need(not re.search(r"save:\s*[\"']?true", open(p).read()), p.split("/")[-1] + " does not save the Go cache")
 print("\n".join("FAIL " + b for b in bad))
 sys.exit(1 if bad else 0)
 PY

@@ -71,13 +71,13 @@ run 0 "pull request, QUEUE=TRUE (Actions ignores case): e2e not run there" EVENT
 run 1 "a draft flag on a merge queue run does not excuse a skipped e2e" EVENT=merge_group DRAFT=true R_E2E=skipped
 run 1 "a draft flag on a manual run does not excuse a skipped quickstart" EVENT=workflow_dispatch DRAFT=true R_QUICKSTART=skipped
 # ci.yml: workload-accounts is a job with the condition of cli-install, the gate needs it and gets its result, and cli-install no longer runs the script
-wa_if=$(awk '/^  workload-accounts:/{f=1;next} f&&/^    if:/{print;exit}' ../workflows/ci.yml)
-ci_if=$(awk '/^  cli-install:/{f=1;next} f&&/^    if:/{print;exit}' ../workflows/ci.yml)
+wa_if=$(awk '/^  workload-accounts:/{f=1;next} f&&/^  [a-z]/{exit} f&&/^    if:/{print;exit}' ../workflows/ci.yml)
+ci_if=$(awk '/^  cli-install:/{f=1;next} f&&/^  [a-z]/{exit} f&&/^    if:/{print;exit}' ../workflows/ci.yml)
 [ -n "$wa_if" ] && [ "$wa_if" = "$ci_if" ] && echo "ok   ci.yml: workload-accounts has the condition of cli-install" || { echo "FAIL ci.yml: workload-accounts if '$wa_if' vs cli-install '$ci_if'"; fails=$((fails + 1)); }
-wa_needs=$(awk '/^  workload-accounts:/{f=1;next} f&&/^    needs:/{print;exit}' ../workflows/ci.yml)
-ci_needs=$(awk '/^  cli-install:/{f=1;next} f&&/^    needs:/{print;exit}' ../workflows/ci.yml)
+wa_needs=$(awk '/^  workload-accounts:/{f=1;next} f&&/^  [a-z]/{exit} f&&/^    needs:/{print;exit}' ../workflows/ci.yml)
+ci_needs=$(awk '/^  cli-install:/{f=1;next} f&&/^  [a-z]/{exit} f&&/^    needs:/{print;exit}' ../workflows/ci.yml)
 [ -n "$wa_needs" ] && [ "$wa_needs" = "$ci_needs" ] && echo "ok   ci.yml: workload-accounts needs what cli-install needs" || { echo "FAIL ci.yml: workload-accounts needs '$wa_needs' vs '$ci_needs'"; fails=$((fails + 1)); }
-awk '/^  merge-gate:/{f=1} f&&/^    needs: .*workload-accounts,/{found=1} END{exit !found}' ../workflows/ci.yml && grep -q 'R_WORKLOAD_ACCOUNTS: ${{ needs.workload-accounts.result }}' ../workflows/ci.yml && echo "ok   ci.yml: the gate needs workload-accounts and gets its result" || { echo "FAIL ci.yml: the gate does not get workload-accounts"; fails=$((fails + 1)); }
+awk '/^  merge-gate:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/^    needs: .*workload-accounts,/{n=1} f&&/R_WORKLOAD_ACCOUNTS: \$\{\{ needs.workload-accounts.result \}\}/{r=1} END{exit !(n&&r)}' ../workflows/ci.yml && echo "ok   ci.yml: the gate needs workload-accounts and gets its result" || { echo "FAIL ci.yml: the gate does not get workload-accounts"; fails=$((fails + 1)); }
 awk '/^  workload-accounts:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/run: test\/workload-accounts.sh/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: the job workload-accounts runs test/workload-accounts.sh" || { echo "FAIL ci.yml: workload-accounts does not run its script"; fails=$((fails + 1)); }
 [ "$(grep -c 'run: test/workload-accounts.sh' ../workflows/ci.yml)" = 1 ] && echo "ok   ci.yml: test/workload-accounts.sh runs in one job only" || { echo "FAIL ci.yml: test/workload-accounts.sh runs in $(grep -c 'run: test/workload-accounts.sh' ../workflows/ci.yml) steps"; fails=$((fails + 1)); }
 awk '/^  cli-install:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/test\/cli-install.sh/{found=1} END{exit !found}' ../workflows/ci.yml && echo "ok   ci.yml: cli-install still runs test/cli-install.sh" || { echo "FAIL ci.yml: cli-install lost its script"; fails=$((fails + 1)); }

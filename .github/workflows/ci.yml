@@ -118,6 +118,7 @@ jobs:
           .github/scripts/proof-attack-join_test.sh
           .github/scripts/proof-release-gate_test.sh
           .github/scripts/proof-wait-terminating_test.sh
+          .github/scripts/proof-workflow_test.sh
       - name: The failure report of the e2e logs, and the E2E-FAIL line of the step scripts, pass their tests
         run: .github/scripts/e2e-failures_test.sh
       - name: A merge group runs the same jobs as a pull request, and the merge gate counts skipped jobs correctly

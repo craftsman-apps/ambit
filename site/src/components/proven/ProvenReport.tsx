@@ -107,8 +107,11 @@ function Detail({check, report}: {check: Check; report: Report}): ReactNode {
       );
     case 'added':
       return (
-        <Table head={['Case', 'Requests per second', 'Added, median (ms)', 'Added, 95th percentile (ms)', 'Added, 99th percentile (ms)']}
-          rows={(d.added ?? []).map((r: any) => [r.case, r.rate, ms(r.p50_ms), ms(r.p95_ms), ms(r.p99_ms)])} />
+        <>
+          <Table head={['Case', 'Requests per second', 'Added, median (ms)', 'Added, 95th percentile (ms)', 'Added, 99th percentile (ms)']}
+            rows={(d.added ?? []).map((r: any) => [r.case, r.rate, ms(r.p50_ms), ms(r.p95_ms), ms(r.p99_ms)])} />
+          {(d.added ?? []).some((r: any) => r.p99Reason) ? <p className="ev">99th percentile not shown: {(d.added ?? []).filter((r: any) => r.p99Reason).map((r: any) => `${r.case} at ${r.rate} requests per second (${r.p99Reason})`).join('; ')}.</p> : null}
+        </>
       );
     case 'stress':
       return (
@@ -163,15 +166,27 @@ function Versions({report}: {report: Report}) {
 
 function Comparison({report}: {report: Report}) {
   const c = report.comparison;
-  if (!c || c.rows.length === 0) return null;
-  const delta = (a: number, b: number) => { const x = b - a; return `${x > 0 ? '+' : ''}${x.toFixed(1)}`; };
+  const notComparable = c?.notComparable ?? [];  // a report made before this field existed has none
+  if (!c || (c.rows.length === 0 && notComparable.length === 0)) return null;
+  const delta = (a: number | null, b: number | null) => { if (a === null || b === null) return '–'; const x = b - a; return `${x > 0 ? '+' : ''}${x.toFixed(1)}`; };
+  const late = c.rows.filter((r) => r.p99Reason);
   return (
     <>
       <div className="tcap"><h3 id="compare">Compared with the previous release{c.previous ? `, v${c.previous}` : ''}</h3></div>
-      <p className="who">Both releases were measured one after the other in the same job, on the same runner. The table compares the time that Ambit adds: the time of a case minus the time of the direct baseline (the same requests without Ambit) of the same release, at the same requests per second. This removes the changes of the runner itself. Times are in milliseconds; a negative change is faster. The raw times of both releases are in the raw file of the release.</p>
-      <Table head={['Case', 'Requests per second', 'Added, median: previous → this', 'Change', 'Added, 99th percentile: previous → this', 'Change']}
-        rows={c.rows.map((r) => [r.case, r.rate, `${ms(r.previous.p50_ms)} → ${ms(r.candidate.p50_ms)}`, delta(r.previous.p50_ms, r.candidate.p50_ms),
-          `${ms(r.previous.p99_ms)} → ${ms(r.candidate.p99_ms)}`, delta(r.previous.p99_ms, r.candidate.p99_ms)])} />
+      <p className="who">Both releases were measured one after the other in the same job, on the same runner. The table compares the time that Ambit adds: the time of a case minus the time of the direct baseline (the same requests without Ambit) of the same release, at the same requests per second. Times are in milliseconds; a negative change is faster. The raw times of both releases are in the raw file of the release. {c.rule ?? ''}</p>
+      {c.rows.length > 0 ? (
+        <Table head={['Case', 'Requests per second', 'Added, median: previous → this', 'Change', 'Added, 99th percentile: previous → this', 'Change']}
+          rows={c.rows.map((r) => [r.case, r.rate, `${ms(r.previous.p50_ms)} → ${ms(r.candidate.p50_ms)}`, delta(r.previous.p50_ms, r.candidate.p50_ms),
+            `${ms(r.previous.p99_ms)} → ${ms(r.candidate.p99_ms)}`, delta(r.previous.p99_ms, r.candidate.p99_ms)])} />
+      ) : null}
+      {late.length > 0 ? <p className="ev">99th percentile not shown: {late.map((r) => `${r.case} at ${r.rate} requests per second (${r.p99Reason})`).join('; ')}.</p> : null}
+      {notComparable.length > 0 ? (
+        <>
+          <p className="why1"><b>Not comparable in this run: </b>the two measurements of the cases below cannot be compared, because the direct baseline, which does not pass Ambit, was not the same in the two measurements. The direct numbers are shown.</p>
+          <Table head={['Direct baseline', 'Requests per second', 'Cases that use it', 'Direct median: previous → this', 'Direct 99th percentile: previous → this']}
+            rows={notComparable.map((n) => [n.baseline, n.rate, n.cases.join(', '), `${ms(n.previous.p50_ms)} → ${ms(n.candidate.p50_ms)}`, `${ms(n.previous.p99_ms)} → ${ms(n.candidate.p99_ms)}`])} />
+        </>
+      ) : null}
     </>
   );
 }

@@ -38,10 +38,17 @@ Fields of the report (schema "ambit.proven-report/v1"):
                                       entry per check id with a written reason): the reason why it may stay not run, else absent
       detail                          numbers for the page (differs by check)
       raw                             {file, url} of the raw result attached to the release, or null
-  comparison                          the previous release and this one, measured one after the other on the same runner
-                                      (previous, rows[{case, rate, previous{p50_ms,p95_ms,p99_ms}, candidate{...}}]), or null. The values
-                                      are the added time of each release: the case minus the direct baseline of the same release at
-                                      the same rate; the raw times stay in the raw file ambit-proven-<version>-proof-summary.json
+  comparison                          the previous release and this one, measured one after the other on the same cluster
+                                      (previous, rows[{case, rate, previous{p50_ms,p95_ms,p99_ms}, candidate{...}, p99Reason}],
+                                      notComparable[{baseline, rate, cases, reason, previous{p50_ms,p99_ms}, candidate{...}}], rule),
+                                      or null. The values are the added time of each release: the case minus the direct baseline of the
+                                      same release at the same rate; the raw times stay in the raw file
+                                      ambit-proven-<version>-proof-summary.json. Only what is comparable is shown: the rows of a
+                                      baseline (llm-direct or mcp-direct) at a rate are in `rows` only when the two releases agree on
+                                      that direct baseline (see BASELINE_LIMITS); otherwise they are in `notComparable` with the direct
+                                      numbers of both releases and the reason. A 99th percentile is null, with a p99Reason, when the
+                                      sender of a measurement was late by more than MAX_SENDER_LAG_P99_MS at its own 99th percentile,
+                                      or its lag was not recorded (see lag_problem). `added` rows follow the same p99 rule.
   versions                            rows of hack/versions.py for the parts of other projects, each part once (name, pinned, newest on its
                                       line, newest overall, advisories), or null; Ambit's own parts are left out
   attack                              counts of the four lists (tested, out_of_scope, failed, not_run, total) and the link to
@@ -66,6 +73,24 @@ LABEL = "measured on a GitHub-hosted runner"
 MAX_MARKS = 8
 REPO = "craftsman-apps/ambit"
 ATTACK_DOC = "/docs/attack-tests"
+# What makes two releases comparable (package BF). The previous release and this one are measured on one cluster, one after the other,
+# and each has the direct baselines (llm-direct, mcp-direct: the same requests without Ambit). Ambit is not in that path, so a baseline
+# that moved between the two measurements moved because the cluster did, and the added times are not comparable. The comparison of a
+# baseline at a rate is shown only when, for the median and the 99th percentile, the larger value is at most `ratio` above the smaller
+# or at most `floor_ms` above it (the floor is two steps of the 0.1 ms the tool prints: below it a ratio only counts rounding).
+# Evidence (the five release runs 50210385163, 50221393689, 50269774236, 50300586887 and 50345211681, which measured the previous
+# release on cluster 1 and the candidate on cluster 2): the 20 baseline pairs (4 baselines x 5 runs) moved by 11 to 48 % at the median
+# (1.1 to 1.5 times) and by 2.4 to 4.6 times at the 99th percentile, so all 20 are outside these limits; the spread between the three
+# runs of one cell of one release (highest minus lowest, over the median) is 6 % at the median and 15 % at the 99th percentile for half
+# of the 40 direct cells, so the limits accept ordinary noise and refuse a cluster that is 2 to 4 times worse.
+BASELINE_LIMITS = {"p50_ms": {"ratio": 0.10, "floor_ms": 0.2}, "p99_ms": {"ratio": 0.25, "floor_ms": 0.5}}
+# A 99th percentile is claimed only from measurements whose sender (test/load) was late by at most this at its own 99th percentile:
+# the load tool measures from the scheduled time of a request, so a late sender adds its lateness to the requests of the tail. The sender
+# has a floor: in the two measure-only runs of package BF (50378248743, 50378266927; 48 cells of 3 runs each, on a quiet runner with the
+# node at 5 to 24 % CPU) the median of the three runs of every cell had a lag at the 99th percentile of 1.06 to 1.08 ms (single runs 1.0 to
+# 1.6 ms), the same for the direct baselines and for the cases. 2 ms is about twice that floor: a late wake-up of a busy node is caught, the
+# floor is not, and it is below the 99th percentile of the quietest direct baseline (2.3 ms).
+MAX_SENDER_LAG_P99_MS = 2.0
 BENCH_PAIRS = (("llm-jwt", "llm-direct"), ("llm-key", "llm-direct"), ("mcp-mask", "mcp-direct"), ("mcp-compress", "mcp-direct"))
 LISTS = (
     ("owasp-agentic", "OWASP Top 10 for Agentic Applications"),
@@ -461,6 +486,33 @@ def suite_status(summary, name):
     return (s.get("status"), s.get("reason") or "") if isinstance(s, dict) else (None, "")
 
 
+def lag_problem(cells, *keys):
+    """Why a 99th percentile cannot be claimed from these cells of one release ("" when it can): the sender lag was not recorded,
+    or the sender was late by more than MAX_SENDER_LAG_P99_MS at its 99th percentile in one of them."""
+    for key in keys:
+        lag = (cells.get(key) or {}).get("lag_p99_ms")
+        if lag is None:
+            return f"the lateness of the load sender was not recorded for {key}"
+        if lag > MAX_SENDER_LAG_P99_MS:
+            return f"the load sender was late by {lag:g} ms at the 99th percentile in {key}, more than the {MAX_SENDER_LAG_P99_MS:g} ms that a 99th percentile can bear"
+    return ""
+
+
+def baseline_gap(prev, cand, key):
+    """Why the direct baseline `key` (such as llm-direct@10) of the two releases does not agree ("" when it does)."""
+    names = {"p50_ms": "median", "p99_ms": "99th percentile"}
+    gaps = []
+    for m, lim in BASELINE_LIMITS.items():
+        lo, hi = sorted((prev[key][m], cand[key][m]))
+        if hi - lo > max(lim["ratio"] * lo, lim["floor_ms"]) + 1e-9:  # 1e-9: the limits themselves agree
+            gaps.append(f"{names[m]} {num(prev[key][m])} ms against {num(cand[key][m])} ms (more than {round(lim['ratio'] * 100)} % apart)")
+    if not gaps:
+        return ""
+    base, rate = key.split("@")
+    return (f"The direct baseline {base} (the same requests without Ambit) is not the same in the two measurements at {rate} requests per second: "
+            + "; ".join(gaps) + ". Ambit is not in that path, so the cluster was not in the same state.")
+
+
 def bench_checks(proof_dir, summary, raw):
     title = "Time Ambit adds"
     if summary is None:
@@ -470,31 +522,57 @@ def bench_checks(proof_dir, summary, raw):
         return not_run("added", "measured", title, "the bench numbers of this release or of the previous one are missing"), None
     st = [suite_status(summary, n) for n in ("bench-candidate", "bench-previous")]
     ok = all(s[0] == "pass" for s in st)
-    rows, comp = [], []
+    ordered = sorted(cand, key=lambda k: (k.split("@")[0], int(k.split("@")[1])))
+    rows, comp, not_comparable = [], [], {}
     for case, base in BENCH_PAIRS:
-        for key in sorted(cand, key=lambda k: (k.split("@")[0], int(k.split("@")[1]))):
+        for key in ordered:
             c, rate = key.split("@")
             if c != case or f"{base}@{rate}" not in cand:
                 continue
             added = {m: round(cand[key][m] - cand[f"{base}@{rate}"][m], 2) for m in ("p50_ms", "p95_ms", "p99_ms")}
-            rows.append({"case": case, "rate": int(rate), "p50_ms": added["p50_ms"], "p95_ms": added["p95_ms"], "p99_ms": added["p99_ms"]})
+            row = {"case": case, "rate": int(rate), "p50_ms": added["p50_ms"], "p95_ms": added["p95_ms"], "p99_ms": added["p99_ms"]}
+            problem = lag_problem(cand, key, f"{base}@{rate}")
+            if problem:
+                row["p99_ms"], row["p99Reason"] = None, problem
+            rows.append(row)
     for case, base in BENCH_PAIRS:
-        for key in sorted(cand, key=lambda k: (k.split("@")[0], int(k.split("@")[1]))):
+        for key in ordered:
             c, rate = key.split("@")
             direct = f"{base}@{rate}"
             if c != case or key not in prev or direct not in prev or direct not in cand:
                 continue
-            comp.append({"case": case, "rate": int(rate),
-                         "previous": {m: round(prev[key][m] - prev[direct][m], 2) for m in ("p50_ms", "p95_ms", "p99_ms")},
-                         "candidate": {m: round(cand[key][m] - cand[direct][m], 2) for m in ("p50_ms", "p95_ms", "p99_ms")}})
+            gap = baseline_gap(prev, cand, direct)
+            if gap:
+                entry = not_comparable.setdefault(direct, {"baseline": base, "rate": int(rate), "cases": [], "reason": gap,
+                                                          "previous": {m: prev[direct][m] for m in ("p50_ms", "p99_ms")},
+                                                          "candidate": {m: cand[direct][m] for m in ("p50_ms", "p99_ms")}})
+                entry["cases"].append(case)
+                continue
+            row = {"case": case, "rate": int(rate),
+                   "previous": {m: round(prev[key][m] - prev[direct][m], 2) for m in ("p50_ms", "p95_ms", "p99_ms")},
+                   "candidate": {m: round(cand[key][m] - cand[direct][m], 2) for m in ("p50_ms", "p95_ms", "p99_ms")}}
+            problem = lag_problem(prev, key, direct) or lag_problem(cand, key, direct)
+            if problem:
+                row["previous"]["p99_ms"] = row["candidate"]["p99_ms"] = None
+                row["p99Reason"] = problem
+            comp.append(row)
     key = next((r for r in rows if r["case"] == "llm-key" and r["rate"] == max(x["rate"] for x in rows if x["case"] == "llm-key")), None) if rows else None
     value = f"{num(key['p50_ms'])} ms added to a model call (median)" if key else "see the table"
     previous = summary.get("previous")
     out = check("added", "measured", title, "pass" if ok else "fail", value,
-                "The same requests with and without Ambit, on the same runner, one after the other. Added time is the median of the runs of a case minus the median of its direct baseline.",
+                "The same requests with and without Ambit, on the same cluster. Added time is the median of the runs of a case minus the median of its direct baseline. "
+                "A 99th percentile is shown only when the load sender was on time (lateness recorded in the raw file).",
                 "" if ok else "; ".join(f"{n}: {s[1] or s[0]}" for n, s in zip(("this release", "previous release"), st) if s[0] != "pass"),
-                {"added": rows}, raw=raw.add("proof-summary.json", os.path.join(proof_dir, "summary.json")))
-    return out, {"previous": previous, "rows": comp}
+                {"added": rows, "maxSenderLagP99Ms": MAX_SENDER_LAG_P99_MS}, raw=raw.add("proof-summary.json", os.path.join(proof_dir, "summary.json")))
+    noise = {"senderLagP99Ms": {w: {k: v["lag_p99_ms"] for k, v in sorted(cells.items()) if "lag_p99_ms" in v} for w, cells in (("previous", prev), ("candidate", cand))},
+             "nodeCpuMaxPct": {w: {k: v["node_cpu_max_pct"] for k, v in sorted(cells.items()) if "node_cpu_max_pct" in v} for w, cells in (("previous", prev), ("candidate", cand))}}
+    out["detail"]["noise"] = noise
+    if not comp and not not_comparable:
+        return out, None
+    rule = (f"Shown only when the direct baselines of the two releases agree: at most {round(BASELINE_LIMITS['p50_ms']['ratio'] * 100)} % apart at the median and "
+            f"{round(BASELINE_LIMITS['p99_ms']['ratio'] * 100)} % at the 99th percentile (or {num(BASELINE_LIMITS['p50_ms']['floor_ms'])} and {num(BASELINE_LIMITS['p99_ms']['floor_ms'])} ms), "
+            f"and a 99th percentile only when the load sender was late by at most {num(MAX_SENDER_LAG_P99_MS)} ms at its own 99th percentile.")
+    return out, {"previous": previous, "rows": comp, "notComparable": sorted(not_comparable.values(), key=lambda e: (e["baseline"], e["rate"])), "rule": rule}
 
 
 def stress_check(proof_dir, summary, raw):

@@ -186,6 +186,8 @@ jobs:
         run: .github/scripts/check-release-files_test.sh
       - name: The draft release is found by tag, published once, and the latest only for the highest stable tag
         run: .github/scripts/draft-release_test.sh
+      - name: The wait helper counts only the newest run of each workflow, and queue and merge states end the wait as documented (fake gh)
+        run: hack/wait-pr_test.sh
       - name: The govulncheck gate fails on a reachable finding and lists module-only findings
         run: .github/scripts/govulncheck-gate_test.sh
       - name: The Trivy/OpenVEX gate fails on an unexplained Critical and passes a reviewed statement

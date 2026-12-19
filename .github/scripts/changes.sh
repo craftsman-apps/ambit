@@ -58,7 +58,7 @@ while IFS= read -r f; do
     # The release report generator (AP10) and its recorded inputs are tested in build.
     hack/proven-report.py | hack/proven-report_test.py | hack/proven-allowed-not-run.json | hack/testdata/proven/*) add build ;;
     # The versions script and its recorded answers are tested in build.
-    hack/queue-pr.sh | hack/queue-pr_test.sh) ;;  # the merge helper of the maintainers; tested in changes-test
+    hack/queue-pr.sh | hack/queue-pr_test.sh | hack/wait-pr.sh | hack/wait-pr_test.sh) ;;  # the merge helpers of the maintainers; tested in changes-test
     hack/versions.py | hack/versions_test.py | hack/testdata/versions/*) add build ;;
     # The Dockerfile builds the console image the scan scans.
     Dockerfile | .dockerignore) add $IMAGE scan ;;

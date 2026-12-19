@@ -58,10 +58,10 @@ case $CASE in
   # PR 1144: the first run of the head (3 s before the second) was cancelled when the PR was marked ready; the second run is green. The
   # cancelled run has a job (cli-unit) that the second run does not have, and the other workflow (CodeQL) has its own single run.
   cancelled_then_green) echo "{\"state\":\"OPEN\",\"mergedAt\":null,$q,\"statusCheckRollup\":[
-      {\"name\":\"cli-unit\",\"workflowName\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"CANCELLED\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/50441120326/job/155637407550\"},
-      {\"name\":\"changes\",\"workflowName\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"CANCELLED\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/50441120326/job/155637380307\"},
       {\"name\":\"changes\",\"workflowName\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/50441127600/job/155637423841\"},
       {\"name\":\"build\",\"workflowName\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/50441127600/job/155637424002\"},
+      {\"name\":\"cli-unit\",\"workflowName\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"CANCELLED\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/50441120326/job/155637407550\"},
+      {\"name\":\"changes\",\"workflowName\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"CANCELLED\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/50441120326/job/155637380307\"},
       {\"name\":\"analyze (go)\",\"workflowName\":\"CodeQL\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/50441120100/job/155637400000\"}]}" ;;
   # the newest run is the cancelled one (an older run of the same head was green): that is a failure, the old green run does not count
   newest_cancelled) echo "{\"state\":\"OPEN\",\"mergedAt\":null,$q,\"statusCheckRollup\":[
@@ -101,7 +101,7 @@ check 1 "usage" merged --interval 5x
 check 6 "TIMEOUT #7" pending --timeout 1s --interval 60   # a short timeout is not stretched by a long interval
 check 6 "TIMEOUT #7" pending --timeout 2s --interval 08   # a leading zero is decimal
 check 0 "CHECKS GREEN #7" superseded --checks --timeout 5s # a job of an older, cancelled run is not a failure
-check 0 "CHECKS GREEN #7" cancelled_then_green --checks --timeout 5s    # PR 1144: a cancelled run, then a green run of the same head
+check 0 "CHECKS GREEN #7 (3 checks)" cancelled_then_green --checks --timeout 5s  # PR 1144: a cancelled run, then a green run of the same head; the 3 checks are changes, build (newest run, listed first) and CodeQL
 check 5 "CHECK FAILED #7" newest_cancelled --checks --timeout 5s         # the newest run cancelled is red even if an older run was green
 check 6 "TIMEOUT #7" cancelled_then_running --checks --timeout 2s        # the older cancelled run is not a failure; the newer one is not done
 check 5 "CHECK FAILED #7" action_required --timeout 5s

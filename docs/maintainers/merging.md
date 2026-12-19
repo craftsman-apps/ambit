@@ -194,7 +194,7 @@ summary block. A change to one Go package takes a few minutes; the checks below 
 | `charts/` | `helm lint`, a render that gives the same text twice, `test/chart.sh`, `python3 hack/versions_test.py`; the alert rules and the two collector tests when their inputs change (`values*.yaml`, the alert and collector files; they need Docker, and are a SKIP when it is not running; the collector session test also runs with `OTELCOL` set) |
 | `internal/presets/` | `presetcheck lockcheck` against `origin/main` |
 | `api/`, `hack/keep_crds.py`, a new `CONTROLLER_GEN_VERSION` | `make generate` changes nothing, then `.github/scripts/crd-versions.sh` |
-| `web/` | front end build and `npm test` (`npm ci` first when the lock file changed) |
+| `web/` | front end build and `node --test` with the `*.test.mjs` files found under `web/scripts` (named one by one: Node 25 does not take a folder; `npm ci` first when the lock file changed). The build changes the tracked file `web/tsconfig.tsbuildinfo`; precheck puts it back at the end unless it had changes of its own |
 | `hack/NAME.sh` or `hack/NAME_test.sh` | `hack/NAME_test.sh` |
 
 It cannot run an e2e part. It prints the parts your change touches (from the step scripts in `.github/scripts/e2e-parts.sh`:

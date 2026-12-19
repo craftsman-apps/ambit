@@ -147,11 +147,12 @@ rc=0; "$AMBIT" check --kubeconfig "$W/view.kubeconfig" --production --verbose --
 python3 - "$O/view.json" <<'PY' || fail "6 restricted results"
 import json, sys
 rs = json.load(open(sys.argv[1]))
-assert len(rs) == 24, len(rs)                      # H1-H10 and P1-P14
+assert len(rs) == 25, len(rs)                      # H1-H11 and P1-P14
 for r in rs:
     assert r["status"] in ("pass", "warn", "fail", "unknown", "n/a"), r
     if r["status"] == "unknown":
         assert "cannot " in r["message"], r       # names the missing permission
+assert any(r["id"] == "H11" for r in rs)            # H11 is present
 assert any(r["status"] == "unknown" for r in rs)   # view cannot read Secrets, so some checks could not look
 PY
 pass "6 check with view only: every line ends in a valid status; unknown lines name the permission"

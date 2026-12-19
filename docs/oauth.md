@@ -681,7 +681,7 @@ again (`POST /register`). Tested in CI (check 17 and the unit tests).
 ### Rotating the password and the CA
 
 **The database password:** (1) change the role's password in the database; (2) change the Secret `oauth.database.dsnSecret` (a URL-safe password); (3) roll the pods one at a time:
-`kubectl -n ambit-system rollout restart statefulset/ambit-hydra`. A connection that exists keeps working (a password is checked when a connection starts), so only new
+`kubectl -n ambit-system rollout restart statefulset/ambit-hydra` (the chart cannot see a change of that Secret, so Hydra reads it again only when its pods restart). A connection that exists keeps working (a password is checked when a connection starts), so only new
 connections fail between step 1 and the end of step 3. The janitor Job reads the Secret each time it runs, and starts with the same database check as Hydra's pods (a wrong address is refused with a fixed message). *Measured:* 0 error probes of 184 in a run of 100 s; Hydra on the new password; a connection refreshed; no Hydra log held a password. (CI, one run.)
 **The CA:** put the old and the new CA, one after the other, in the file of `oauth.database.caSecret` (a file with several certificates is accepted: tested), change the
 server's certificate, roll the pods, then remove the old CA from the file and roll again. A rotation of the server's own certificate by a real service is not tested.

@@ -299,7 +299,9 @@ check_qs "r=one('Role','ambit-console')['rules']
 named=[x for x in r if x['apiGroups']==[''] and x.get('resources')==['secrets'] and x.get('resourceNames')]
 a=[x for x in named if x['resourceNames']==['ambit-initial-admin']]
 assert len(a)==1 and set(a[0]['verbs'])=={'get','update','delete'}, named
-assert {n for x in named for n in x['resourceNames']}=={'ambit-console-keys','ambit-initial-admin','ambit-clickhouse','ambit-valkey'}, named
+assert {n for x in named for n in x['resourceNames']}=={'ambit-console-keys','ambit-initial-admin','ambit-clickhouse','ambit-valkey','ambit-otel-collector-token','ambit-otel-collector-clickhouse'}, named
+verbs={n:set(x['verbs']) for x in named for n in x['resourceNames']}
+assert verbs['ambit-otel-collector-token']=={'get'} and verbs['ambit-otel-collector-clickhouse']=={'get','update'}, verbs  # the token is read, the gate key is written
 assert all(not {'list','watch','create'}&set(x['verbs']) for x in named), named" "console Role: the rule for the bootstrap admin Secret names it (get, update, delete; no list or watch)"
 check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
@@ -585,7 +587,7 @@ assert [x for x in dep["containers"][0]["env"] if x["name"]=="CLICKHOUSE_PASSWOR
 # #881, #883, #884: alerts, ports and the second metrics endpoint. The warning for a failed export exists only with the export on; the alert for a collector with no pod does not depend on it.
 exq 'names=[x["alert"] for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]]
 assert "AmbitAuditCollectorDown" in names and "AmbitAuditLogsDropped" in names and "AmbitAuditExportFailing" not in names, names
-pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; assert pm==[{"port":"metrics"}], pm
+pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; assert [e["port"] for e in pm]==["metrics"], pm
 assert [i["ports"] for i in one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133}]]
 assert all(p["name"]!="export-metrics" for p in dep["containers"][0]["ports"]), dep["containers"][0]["ports"]' "$(ex --set alerts.enabled=true)" "without the export: no export alert, one metrics endpoint, no port 8889"
 exq 'names=[x["alert"] for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]]
@@ -593,7 +595,7 @@ assert "AmbitAuditCollectorDown" in names and "AmbitAuditLogsDropped" in names a
 rules={x["alert"]:x for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]}
 assert "exporter=\"clickhouse\"" in rules["AmbitAuditLogsDropped"]["expr"] and "receiver=\"otlp\"" in rules["AmbitAuditLogsDropped"]["expr"], rules["AmbitAuditLogsDropped"]
 assert rules["AmbitAuditExportFailing"]["labels"]["severity"]=="warning" and rules["AmbitAuditCollectorDown"]["labels"]["severity"]=="critical"
-pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; assert pm==[{"port":"metrics"},{"port":"export-metrics"}], pm
+pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"]; assert pm[0]["port"]=="metrics" and pm[1:]==[{"port":"export-metrics"}], pm
 assert [i["ports"] for i in one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133},{"port":8889}]]
 assert {"name":"export-metrics","containerPort":8889} in dep["containers"][0]["ports"], dep["containers"][0]["ports"]
 p=c["service"]["pipelines"]; assert p["metrics/export"]=={"receivers":["count/export"],"processors":["delta_to_cumulative"],"exporters":["prometheus/export"]}, p
@@ -738,6 +740,87 @@ out=$evdef check 'ch=one("StatefulSet","ambit-clickhouse")["spec"]
 c=ch["template"]["spec"]["containers"][0]
 assert c["resources"]["limits"]["memory"]=="2048Mi" and c["resources"]["requests"]["memory"]=="512Mi", c["resources"]
 assert ch["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"]=="10Gi", ch["volumeClaimTemplates"]' "default render: ClickHouse limit 2048Mi, volume 10Gi"
+# FX14-b, FX14-c (docs/audit.md, docs/install.md): the collector's receiver asks for a bearer token; every Go sender has the token file; the collector writes with
+# its own ClickHouse user that the console makes. Default render (bundled ClickHouse, evidence on), and a render with every sender.
+out=$evdef check 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector-*")["data"]["config.yaml"])
+assert c["receivers"]["otlp"]["protocols"]["grpc"]["auth"]=={"authenticator":"bearertokenauth"}, c["receivers"]
+assert c["extensions"]["bearertokenauth"]=={"filename":"/var/run/ambit/collector-token/token"}, c["extensions"]
+assert c["service"]["extensions"]==["health_check","bearertokenauth"], c["service"]["extensions"]
+assert c["service"]["telemetry"]["metrics"]["level"]=="detailed", c["service"]["telemetry"]
+assert c["exporters"]["clickhouse"]["username"]=="ambit_collector" and c["exporters"]["clickhouse"]["database"]=="otel", c["exporters"]["clickhouse"]
+pod=one("Deployment","ambit-otel-collector")["spec"]["template"]["spec"]
+tok=[v for v in pod["volumes"] if v["name"]=="collector-token"][0]["secret"]
+assert tok=={"secretName":"ambit-otel-collector-token"}, tok  # not optional: the collector starts once the console has made the token
+assert {"name":"collector-token","mountPath":"/var/run/ambit/collector-token","readOnly":True} in pod["containers"][0]["volumeMounts"]
+env={e["name"]:e for e in pod["containers"][0]["env"]}
+assert env["CLICKHOUSE_PASSWORD"]["valueFrom"]["secretKeyRef"]=={"name":"ambit-otel-collector-clickhouse","key":"password"}, env["CLICKHOUSE_PASSWORD"]
+assert env["AMBIT_COLLECTOR_CLICKHOUSE_READY"]["valueFrom"]["secretKeyRef"]=={"name":"ambit-otel-collector-clickhouse","key":"ready"}, env["AMBIT_COLLECTOR_CLICKHOUSE_READY"]' "the collector's receiver asks for the token; it writes as ambit_collector, with a password and a gate that are not optional"
+out=$evdef check 'p=one("AgentgatewayPolicy","ambit-otel-collector-auth")["spec"]
+assert p=={"targetRefs":[{"group":"","kind":"Service","name":"ambit-otel-collector"}],"backend":{"auth":{"secretRef":{"name":"ambit-otel-collector-token","key":"token"}}}}, p
+base=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])
+o=base["frontend"]["accessLog"]["otlp"]
+assert o["backendRef"]=={"name":"ambit-otel-collector","port":4317} and "url" not in o, o  # a url gets no backend policy: the token would not be sent' "the gateways send the token through an AgentgatewayPolicy on the collector Service, and the access log keeps backendRef"
+out=$evdef check 'sts=one("StatefulSet","ambit-clickhouse")["spec"]["template"]["spec"]["containers"][0]
+env={e["name"]:e for e in sts["env"]}
+assert env["CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT"]["value"]=="1", env  # the console makes the collector user with it
+assert env["CLICKHOUSE_USER"]["value"]=="ambit"' "bundled ClickHouse: access management for the console's user"
+# every ClickHouse password in an env of a workload is required: an unset variable gives a users.xml user an empty password, and a missing Secret must keep the pod from starting
+CAP=(--set capture.enabled=true --set evidence.enabled=true)
+cap=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "${CAP[@]}")
+out=$cap check 'found=[]
+for d in docs:
+    if d["kind"] not in ("Deployment","StatefulSet"): continue
+    for c in d["spec"]["template"]["spec"].get("containers",[]):
+        for e in c.get("env",[]):
+            r=(e.get("valueFrom") or {}).get("secretKeyRef")
+            if r and (r["name"] in ("ambit-clickhouse","ambit-capture-clickhouse","ambit-otel-collector-clickhouse") or ("CLICKHOUSE" in e["name"] and "PASSWORD" in e["name"])):
+                found.append((d["metadata"]["name"],e["name"]))
+                assert r.get("optional") is not True, (d["metadata"]["name"],e["name"],r)
+names={n for _,n in found}
+assert {"CLICKHOUSE_PASSWORD","AMBIT_CAPTURE_CLICKHOUSE_PASSWORD","AMBIT_COLLECTOR_CLICKHOUSE_READY"}<=names, found' "every ClickHouse password variable (the three users) is not optional"
+# every Go sender has the token file: the guard, the controller, the console, ambit-auth and the front of the Hydra pods (an optional Secret volume: no sender waits for the console to start)
+snd=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/frontdoor/values.yaml -f test/oauth/values.yaml --set evidence.enabled=true,protection.enabled=true,mcp.enabled=true)
+out=$snd check 'want={"ambit-guard","ambit-controller","ambit-console","ambit-auth","ambit-hydra"}
+got=set()
+for d in docs:
+    if d["kind"] not in ("Deployment","StatefulSet"): continue
+    pod=d["spec"]["template"]["spec"]
+    for c in pod["containers"]:
+        env={e["name"]:e.get("value") for e in c.get("env",[])}
+        if "AMBIT_OTLP_ENDPOINT" not in env: continue
+        got.add((d["metadata"]["name"],c["name"]))
+        assert env.get("AMBIT_OTEL_TOKEN_FILE")=="/var/run/ambit/collector-token/token", (d["metadata"]["name"],c["name"],env)
+        assert {"name":"collector-token","mountPath":"/var/run/ambit/collector-token","readOnly":True} in c.get("volumeMounts",[]), (d["metadata"]["name"],c["name"])
+        v=[v for v in pod["volumes"] if v["name"]=="collector-token"]
+        assert v and v[0]["secret"]=={"secretName":"ambit-otel-collector-token","optional":True}, (d["metadata"]["name"],v)
+assert {n for n,_ in got}==want, (got,want)' "every sender has the token file and an optional token volume"
+# the alert for a refused sender
+al=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set alerts.enabled=true,evidence.enabled=true)
+out=$al check 'r=[x for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"] if x["alert"]=="AmbitAuditSenderRefused"]
+assert len(r)==1 and r[0]["for"]=="15m" and r[0]["labels"]["severity"]=="warning" and "UNAUTHENTICATED" in r[0]["expr"], r' "alert AmbitAuditSenderRefused renders"
+out=$al check 'pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"][0]
+rc=pm["metricRelabelings"]
+assert pm["port"]=="metrics" and rc[0]["targetLabel"]=="__name__" and rc[0]["replacement"].startswith("rpc_server_call_duration") and [x.get("action") for x in rc[1:]]==["labelmap","labeldrop"], pm' "the collector PodMonitor gives rpc.server.call.duration and its status label their underscore names (Prometheus 3 keeps the dots)"
+# external ClickHouse: no values for the collector keep today's render (the console's user and Secret, no gate); with them the collector uses its own user and Secret
+EXT=(--set evidence.enabled=true --set evidence.clickhouse.external.host=ch.example.com --set evidence.clickhouse.external.user=console_user --set evidence.clickhouse.external.passwordSecret=x-console-pw)
+ext=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "${EXT[@]}")
+out=$ext check 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector-*")["data"]["config.yaml"])
+assert c["exporters"]["clickhouse"]["username"]=="console_user", c["exporters"]["clickhouse"]
+env={e["name"]:e for e in one("Deployment","ambit-otel-collector")["spec"]["template"]["spec"]["containers"][0]["env"]}
+assert env["CLICKHOUSE_PASSWORD"]["valueFrom"]["secretKeyRef"]=={"name":"x-console-pw","key":"password"} and "AMBIT_COLLECTOR_CLICKHOUSE_READY" not in env, env
+cenv={e["name"] for e in one("Deployment","ambit-console")["spec"]["template"]["spec"]["containers"][0]["env"]}
+assert "AMBIT_CLICKHOUSE_COLLECTOR_USER" not in cenv, cenv
+assert not [d for d in docs if d["kind"]=="StatefulSet" and d["metadata"]["name"]=="ambit-clickhouse"]' "external ClickHouse without collector values: the collector uses the console's user and Secret, as before"
+extc=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "${EXT[@]}" --set evidence.clickhouse.external.collector.user=ambit_collector --set evidence.clickhouse.external.collector.passwordSecret=x-collector-pw)
+out=$extc check 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector-*")["data"]["config.yaml"])
+assert c["exporters"]["clickhouse"]["username"]=="ambit_collector", c["exporters"]["clickhouse"]
+env={e["name"]:e for e in one("Deployment","ambit-otel-collector")["spec"]["template"]["spec"]["containers"][0]["env"]}
+assert env["CLICKHOUSE_PASSWORD"]["valueFrom"]["secretKeyRef"]=={"name":"x-collector-pw","key":"password"} and "AMBIT_COLLECTOR_CLICKHOUSE_READY" not in env, env
+cenv={e["name"]:e.get("value") for e in one("Deployment","ambit-console")["spec"]["template"]["spec"]["containers"][0]["env"]}
+assert cenv["AMBIT_CLICKHOUSE_COLLECTOR_USER"]=="ambit_collector" and cenv["AMBIT_CLICKHOUSE_PASSWORD"] is None, cenv  # the console keeps its own user and password' "external ClickHouse with collector.user: the collector uses its own user and Secret; the console keeps its own"
+! helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "${EXT[@]}" --set evidence.clickhouse.external.collector.user=ambit_collector >/dev/null 2>&1 || { echo "FAIL chart: evidence.clickhouse.external.collector.user without collector.passwordSecret must not render"; exit 1; }
+msg=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "${EXT[@]}" --set evidence.clickhouse.external.collector.passwordSecret=x-collector-pw 2>&1 >/dev/null) && { echo "FAIL chart: evidence.clickhouse.external.collector.passwordSecret without collector.user must not render"; exit 1; }
+grep -q "collector.passwordSecret is set without evidence.clickhouse.external.collector.user" <<<"$msg" || { echo "FAIL chart: the error for a collector.passwordSecret without collector.user does not name the fix: $msg"; exit 1; }
 evoff=$(helm template ambit charts/ambit -n ambit-system --set evidence.enabled=false) || { echo "FAIL chart: a render with evidence.enabled=false must work"; exit 1; }
 [ -z "$(evnames <<<"$evoff")" ] || { echo "FAIL chart: evidence.enabled=false must remove ClickHouse, the collector and the access-log base"; exit 1; }
 # Without evidence the gateway's pod log must still not hold the raw MCP session ID: a small policy replaces it by the hash. With
@@ -1069,7 +1152,7 @@ ar=[e["value"] for c in one("Deployment","ambit-auth")["spec"]["template"]["spec
 ar=ar[0]
 # The DSN and the system secret come from Secrets only, never as a value (the proxy reads only its namespace).
 for c in p["initContainers"]+p["containers"]:
-  for e in c.get("env",[]): assert ("valueFrom" in e and "secretKeyRef" in e["valueFrom"] and "value" not in e) or (c["name"]=="hydra-admin" and e=={"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}}) or (c["name"]=="hydra-public" and e in ({"name":"AMBIT_OTLP_ENDPOINT","value":"ambit-otel-collector:4317"},{"name":"AMBIT_AUTH_RESOURCE","value":ar})) or (c["name"]=="hydra" and e in ({"name":"SERVE_PUBLIC_HOST","value":"127.0.0.1"},{"name":"SERVE_PUBLIC_PORT","value":"4443"})), (c["name"],e)
+  for e in c.get("env",[]): assert ("valueFrom" in e and "secretKeyRef" in e["valueFrom"] and "value" not in e) or (c["name"]=="hydra-admin" and e=={"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}}) or (c["name"]=="hydra-public" and e in ({"name":"AMBIT_OTLP_ENDPOINT","value":"ambit-otel-collector:4317"},{"name":"AMBIT_OTEL_TOKEN_FILE","value":"/var/run/ambit/collector-token/token"},{"name":"AMBIT_AUTH_RESOURCE","value":ar})) or (c["name"]=="hydra" and e in ({"name":"SERVE_PUBLIC_HOST","value":"127.0.0.1"},{"name":"SERVE_PUBLIC_PORT","value":"4443"})), (c["name"],e)
 hy=[c for c in p["containers"] if c["name"]=="hydra"][0]
 assert {e["name"] for e in hy["env"]}=={"DSN","SECRETS_SYSTEM","SERVE_PUBLIC_HOST","SERVE_PUBLIC_PORT"}, hy["env"]
 assert [c for c in p["containers"] if c["name"]=="hydra-keys"][0]["readinessProbe"]["httpGet"]["path"]=="/readyz"' "Hydra pods start one at a time, check the database first, migrate, run read-only and non-root, and take every secret from a Secret"
@@ -1111,7 +1194,7 @@ assert cs["hydra"]["startupProbe"]=={"httpGet":{"path":"/health/alive","port":44
 assert all("livenessProbe" not in c for n,c in cs.items() if n=="hydra-public"), "the front has none"
 f=cs["hydra-public"]; assert f["command"]==["/ambit-auth","hydra-public-front","--listen=:4444","--public=http://127.0.0.1:4443"] and f["ports"]==[{"name":"public","containerPort":4444}], f
 assert f["readinessProbe"]["httpGet"]=={"path":"/health/ready","port":"public"} and f["lifecycle"]["preStop"]["sleep"]["seconds"]==5, f
-assert f["securityContext"]["readOnlyRootFilesystem"] is True and not f.get("volumeMounts"), f  # no token, no secret, no CA
+assert f["securityContext"]["readOnlyRootFilesystem"] is True and [m["name"] for m in f.get("volumeMounts",[])] in ([],["collector-token"]), f  # no service account token, no secret, no CA: only the bearer token of the collector (an optional Secret volume, with evidence)
 assert {"name":"AMBIT_OTLP_ENDPOINT","value":"ambit-otel-collector:4317"} in f["env"], f  # quickstart has evidence on
 assert one("Service","ambit-hydra-public")["spec"]["ports"]==[{"name":"public","port":4444,"targetPort":"public"}]
 assert one("StatefulSet","ambit-hydra")["spec"]["updateStrategy"]=={"type":"RollingUpdate"} and one("StatefulSet","ambit-hydra")["spec"]["podManagementPolicy"]=="OrderedReady"

@@ -52,7 +52,7 @@ func summaryDDL(days int) []string {
   TTL day + INTERVAL {days} DAY`,
 		// router is '' for a direct request (the router name equals the model name or is empty). The filter is the
 		// one of the Usage query: a record without jwt.groups is in neither.
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + llmView + ` TO ` + llmTable + ` AS
+		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + llmView + ` TO ` + llmTable + ` ` + viewSecurity + ` AS
 SELECT toDate(Timestamp, 'UTC') AS day,
        grp,
        if(LogAttributes['ambit.router'] = LogAttributes['gen_ai.request.model'], '', LogAttributes['ambit.router']) AS router,
@@ -69,7 +69,7 @@ GROUP BY day, grp, router, model`,
   results UInt64, bytes_in UInt64, bytes_out UInt64, omitted UInt64
 ) ENGINE = SummingMergeTree ORDER BY (day, grp, server, type)
   TTL day + INTERVAL {days} DAY`,
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + compressView + ` TO ` + compressTable + ` AS
+		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + compressView + ` TO ` + compressTable + ` ` + viewSecurity + ` AS
 SELECT toDate(Timestamp, 'UTC') AS day,
        grp,
        LogAttributes['mcp.target'] AS server,
@@ -88,7 +88,7 @@ GROUP BY day, grp, server, type`,
 ) ENGINE = SummingMergeTree ORDER BY (day, grp, router)
   TTL day + INTERVAL {days} DAY`,
 		// The router sets the classifier's tokens on the request it labels; the access log copies them (#216).
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + classifierView + ` TO ` + classifierTable + ` AS
+		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + classifierView + ` TO ` + classifierTable + ` ` + viewSecurity + ` AS
 SELECT toDate(Timestamp, 'UTC') AS day,
        grp,
        LogAttributes['ambit.router'] AS router,

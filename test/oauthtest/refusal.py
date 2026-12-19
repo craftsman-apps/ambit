@@ -1,4 +1,5 @@
-"""The exact refusal for an MCP tool call outside the granted scope (test/oauthtest/gateway.py, AT-SCOPE-05)."""
+"""The exact refusal for an MCP tool call outside the granted scope (test/oauthtest/gateway.py, AT-SCOPE-05), and the pod log line of a refused token request."""
+import re
 
 
 def unknown_resource_refusal(init_status, status, data):
@@ -14,3 +15,13 @@ def unknown_resource_refusal(init_status, status, data):
         return False
     error = data["error"]
     return error.get("code") == -32602 and error.get("message") == "unknown resource"
+
+
+def token_refusal_line(line, reason, agent, grant):
+    """True for the pod log line of a token request that ambit-auth refused with this reason for this agent and grant.
+    A grant ID may end in "-" (base64url): the value ends where no word character or "-" follows, which \\b does not see."""
+    if "refused" not in line or "repeats are not recorded" in line:
+        return False
+    def has(key, value):
+        return re.search(r'\b' + key + r'"?[=:]"?' + re.escape(value) + r'(?![\w-])', line) is not None
+    return has("area", "oauth-token") and has("reason", reason) and has("agent", agent) and has("grant", grant)

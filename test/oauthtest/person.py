@@ -11,6 +11,7 @@ Environment: as gateway.py, plus CONSOLE_BASE (the real console), ALICE_PW (a De
 ADMIN_PW (the bootstrap admin), BROKER_PORT (a port-forward to the console's token broker), HADM_PORT (Hydra's admin API),
 STATE_FILE. Modes: o2, o3a, o3b."""
 import html, http.client, http.cookiejar, os, re, sys, time, urllib.error, urllib.request
+from refusal import token_refusal_line
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("PERSON_MODE", "")
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "flow.py")).read().split("# 1 · discovery and registration")[0]
@@ -173,7 +174,14 @@ def _private_mcp(key, method, params=None, sid=None, notify=False):
 def o2_private_mcp(key, label):
     """A real per-user MCP request through the private Gateway: the gateway names alice and her person to the broker,
     the broker gives her app token, and the saas test app answers with it (never with the API key)."""
-    st, hd, data, raw = _private_mcp(key, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "person.py", "version": "1"}})
+    # The end of the hold reaches the private Gateway as a policy update (the offboarded list, pushed by xDS), a moment after the admin's decision:
+    # until it arrives the Gateway refuses the person (403). Ask again for up to 30 s, like the checks after the other decisions; the last answer is the failure.
+    end = time.time() + 30
+    while True:
+        st, hd, data, raw = _private_mcp(key, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "person.py", "version": "1"}})
+        if (st == 200 and "result" in data and hd.get("mcp-session-id")) or time.time() > end:
+            break
+        time.sleep(1)
     check(f"O2 the real per-user MCP request initializes through the gateway ({label})", st == 200 and "result" in data and hd.get("mcp-session-id"), (st, raw[:200]))
     sid = hd.get("mcp-session-id")
     _private_mcp(key, "notifications/initialized", sid=sid, notify=True)
@@ -318,8 +326,15 @@ def o3a():
     # Hydra's admin API with the same access token claims but without ambit_person.
     st, _, reg = register(REDIRECT, "LegacyMint")
     cidL = reg["client_id"]
-    b = Browser()
-    kind, detail = sign_in(b, cidL, "person180-new", consent=False)
+    # O3 starts about a second after O2's same-person decision: a pod of ambit-auth may still have the old held list (it reads it every 3 s)
+    # and refuse this sign-in with the sentence of the hold, writing no hold. That is "not yet": sign in again (a fresh browser) for at most 60 s.
+    end = time.time() + 60
+    while True:
+        b = Browser()
+        kind, detail = sign_in(b, cidL, "person180-new", consent=False)
+        if kind == "consent" or "belonged to another account" not in str(detail) or time.time() >= end:
+            break
+        time.sleep(2)
     check("O3 the consent page of the legacy sign-in is reached", kind == "consent", (kind, detail if kind != "consent" else ""))
     if kind == "consent":
         stc, body, url, verifier, state = detail
@@ -352,12 +367,7 @@ def o3b():
 
     def refused_log():
         logs = kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since-time=" + t_before)
-        for l in logs.splitlines():
-            if "refused" not in l or not re.search(r'\barea"?[=:]"?oauth-token\b', l) or not re.search(r'\breason"?[=:]"?agent-inactive\b', l):
-                continue
-            if re.search(r'\bagent"?[=:]"?' + re.escape(agent) + r'\b', l) and re.search(r'\bgrant"?[=:]"?' + re.escape(grant) + r'\b', l):
-                return True
-        return False
+        return any(token_refusal_line(l, "agent-inactive", agent, grant) for l in logs.splitlines())
     check("O3 the token hook refused that same grant with agent-inactive", wait(refused_log, 20), (agent, grant))
     st, cur = token(s["cidCurrent"], grant_type="refresh_token", refresh_token=s["refreshCurrent"])
     check("O3 the current person's grant still refreshes after the window end", st == 200 and bool(cur.get("access_token")) and jwt_claims(cur["access_token"]).get("ambit_person") == s.get("person"), (st, cur.get("error"), cur.get("error_description")))

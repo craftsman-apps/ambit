@@ -126,6 +126,7 @@ def start_sender(name, rport, extra=(), ca=True, memory=None, export=True, heade
     cm, dep, _ = render(*sets)
     c = yaml.safe_load(cm["data"]["config.yaml"])
     c["exporters"]["file/ch"] = {"path": "/w/ch.jsonl", "flush_interval": "200ms"}; del c["exporters"]["clickhouse"]
+    c["extensions"].pop("bearertokenauth", None); c["service"]["extensions"].remove("bearertokenauth")  # the sender token is tested on the cluster (stepcollectorcreds.sh); the test receiver is HTTP without it
     c["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": "0.0.0.0:4318"}}
     pl = c["service"]["pipelines"]; pl["logs"]["exporters"] = ["file/ch" if e == "clickhouse" else e for e in pl["logs"]["exporters"]]
     memory = memory or dep["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"].replace("Mi", "m")  # the limit the chart sets
@@ -602,6 +603,7 @@ cm, dep, _ = render("evidence.export.otlp.enabled=true", f"evidence.export.otlp.
 c = yaml.safe_load(cm["data"]["config.yaml"]); check("otlp/export" in c["exporters"] and "logs/export" in c["service"]["pipelines"], "grpc export in the render")
 s5 = None
 c["exporters"]["file/ch"] = {"path": "/w/ch.jsonl", "flush_interval": "200ms"}; del c["exporters"]["clickhouse"]
+c["extensions"].pop("bearertokenauth", None); c["service"]["extensions"].remove("bearertokenauth")  # the sender token is tested on the cluster (stepcollectorcreds.sh); the test receiver is HTTP without it
 c["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": "0.0.0.0:4318"}}; c["service"]["pipelines"]["logs"]["exporters"] = ["file/ch" if e == "clickhouse" else e for e in c["service"]["pipelines"]["logs"]["exporters"]]
 d = W / "grpc"; d.mkdir(); os.chmod(d, 0o777); (d / "config.yaml").write_text(yaml.safe_dump(c)); (d / "ch.jsonl").write_text(""); os.chmod(d / "ch.jsonl", 0o666)
 pin = port(); start_container("ambit-export-grpc", ["docker", "run", "-d", "--name", "ambit-export-grpc", "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}", "-p", f"127.0.0.1:{pin}:4318", "-v", f"{d}:/w", img, "--config=/w/config.yaml"])

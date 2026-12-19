@@ -86,7 +86,7 @@ func TestCauseSummaryLists(t *testing.T) {
 // The -stats-file document: totals over the cohorts, status counts with the codes as text (0 = no HTTP answer),
 // the merged percentiles and the sender schedule.
 func TestStatsDocument(t *testing.T) {
-	sender := senderStats{Planned: 5, Offered: 5, AchievedRate: 50, MaxLagMS: 2, P99LagMS: 5, Sustained: true}
+	sender := senderStats{Planned: 5, Offered: 5, AchievedRate: 50, MaxLagMS: 2, P50LagMS: 1, P99LagMS: 5, Sustained: true}
 	doc := statsOf([]int{3, 2}, []int{2, 1}, []int{1, 1}, [][]float64{{10, 20, 30}, {40, 50}}, map[int]int{200: 3, 502: 1, 0: 1}, sender)
 	want := statsDoc{Offered: 5, Completed: 3, Errors: 2, P50MS: 30, P95MS: 50, P99MS: 50,
 		Statuses: map[string]int{"200": 3, "502": 1, "0": 1}, Sender: sender}
@@ -204,6 +204,10 @@ func TestPlannedMeasuredAndSchedule(t *testing.T) {
 		})
 	if len(scheduled) != 10 || st.Offered != 10 || st.Planned != 10 || !st.Sustained {
 		t.Fatalf("sent=%d stats=%+v", len(scheduled), st)
+	}
+	// The ticker woke 1 s late: the ten ticks were sent 900, 800, ... 0 ms after their scheduled time (nearest rank).
+	if st.P50LagMS != 400 || st.P99LagMS != 900 || st.MaxLagMS != 900 {
+		t.Fatalf("lag p50=%v p99=%v max=%v", st.P50LagMS, st.P99LagMS, st.MaxLagMS)
 	}
 	for i, s := range scheduled {
 		if !s.Equal(start.Add(time.Duration(i+1) * interval)) {

@@ -95,7 +95,7 @@ precheck:
 ci-scripts-test:
 	@set -e; \
 	if ! ls charts/ambit/charts/*.tgz >/dev/null 2>&1; then $(MAKE) deps; fi; \
-	for t in .github/scripts/*_test.sh test/*_test.sh hack/precheck_test.sh; do echo "== $$t"; "$$t"; done; \
+	for t in .github/scripts/*_test.sh test/*_test.sh hack/precheck_test.sh hack/queue-pr_test.sh; do echo "== $$t"; "$$t"; done; \
 	echo "== test/oauthtest/refusal_test.py"; python3 test/oauthtest/refusal_test.py
 
 envtest-assets:
@@ -126,7 +126,7 @@ test-presidio:
 	  curl -sf http://127.0.0.1:$(PRESIDIO_PORT)/health >/dev/null && \
 	  AMBIT_PRESIDIO_TEST_URL=http://127.0.0.1:$(PRESIDIO_PORT) go test -count=1 -v -run TestPresidioRecall ./internal/guard'
 
-STEPS ?= 0 1 2 3 3b 3c 4a 4b 4c 4d 5 6 7 8 9 10 12 keys ext args fallback compress savings guardrec guard sa agents agentconn stderr evidence fd platforms rotate refusal attack1 attack2 capture oauth
+STEPS ?= 0 1 2 3 3b 3c 4a 4b 4c 4d 5 6 7 8 9 10 12 keys ext args fallback compress savings guardrec guard sa agents agentconn stderr evidence collectorcreds fd platforms rotate refusal attack1 attack2 capture oauth
 # make test            -> every step; make test STEPS=3b -> one step (each sets up what it needs)
 test:
 	@for s in $(STEPS); do ./test/step$$s.sh $(NS) || exit 1; done

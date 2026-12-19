@@ -1,0 +1,13 @@
+{
+ "coverage": {
+  "complete": true,
+  "podsChecked": 11,
+  "problems": []
+ },
+ "findings": [],
+ "namespaces": [
+  "ambit-system"
+ ],
+ "profile": "restricted",
+ "tool": "pod-security"
+}

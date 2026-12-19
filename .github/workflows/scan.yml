@@ -102,7 +102,8 @@ jobs:
             done
             mkdir -p "$RUNNER_TEMP/chart-dist"
             helm package charts/ambit -d "$RUNNER_TEMP/chart-dist" >/dev/null
-            archive=$(find "$RUNNER_TEMP/chart-dist" -maxdepth 1 -name 'ambit-*.tgz' | head -1)
+            archive=$(find "$RUNNER_TEMP/chart-dist" -maxdepth 1 -name 'ambit-*.tgz' -print -quit)
+            [ -n "$archive" ] || { echo "::error::helm package made no archive"; exit 1; }
           fi
           echo "CHART_PATH=$archive" >> "$GITHUB_ENV"
 

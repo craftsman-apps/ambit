@@ -126,6 +126,12 @@ if run 0 "attack with upload" "$c5" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c5
   [[ "$(val attack)" == true ]] || bad "attack with upload: $(val attack)"
   ok "attack tests run only when the candidate has their files, test/lib-attack.sh sourced by test/lib.sh, and ci.yml at the workflow revision uploads their records"
 fi
+# a measure-only dispatch switches the attack tests off, whatever the candidate has
+if run 0 "measure only" "$c5" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c5" MEASURE_ONLY=true; then
+  [[ "$(val attack)" == false ]] || bad "measure only: attack $(val attack)"
+  has "this is a measure-only run" || bad "measure only: notice"
+  ok "measure_only turns the attack tests off even when the candidate has them"
+fi
 # inconsistent recorder layout: report tools in the candidate but test/lib.sh does not source test/lib-attack.sh
 git update-ref refs/remotes/origin/main "$c_bad"
 run 1 "inconsistent recorder" "$c_bad" GITHUB_REF=refs/heads/main WORKFLOW_SHA="$c_bad" || true

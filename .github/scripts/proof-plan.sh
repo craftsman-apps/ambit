@@ -7,6 +7,7 @@
 # On a release-X.Y branch the previous release is a tag of that line (vX.Y.z): a maintenance release must not be compared with
 # a newer release of another line. The previous release must not be the candidate commit itself, must exist as a tag and must
 # have a published GitHub release.
+# MEASURE_ONLY=true (a measure-only dispatch) turns the attack tests off whatever the candidate has.
 # The attack tests run when the candidate has their files (test/attack/cases.json, hack/attack-go.sh, hack/attack-report.py and
 # the recorder in test/lib-attack.sh, sourced by test/lib.sh) AND ci.yml at the workflow revision (WORKFLOW_SHA: the commit
 # whose ci.yml the call runs) uploads their records (a step of package AP6). A candidate with the files but without that
@@ -59,7 +60,10 @@ published "$previous" || die "previous release $previous has no published GitHub
 
 # --- attack tests (packages AP6 and AP7): the files in the candidate and the record upload in ci.yml at the workflow revision
 attack=false
-if [ -e test/attack/cases.json ] || [ -e hack/attack-go.sh ] || [ -e hack/attack-report.py ] || [ -e test/lib-attack.sh ]; then
+if [ "${MEASURE_ONLY:-}" = true ]; then
+  # A measure-only dispatch (release-proof.yml, input measure_only) measures only; the attack jobs are skipped.
+  note "Attack tests skipped: this is a measure-only run."
+elif [ -e test/attack/cases.json ] || [ -e hack/attack-go.sh ] || [ -e hack/attack-report.py ] || [ -e test/lib-attack.sh ]; then
   # A partial set of the attack files must never switch the suite off silently: any one of them present requires all of them.
   missing=""
   add_missing() { missing="${missing:+$missing; }$1"; }

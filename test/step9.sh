@@ -87,7 +87,7 @@ pass "1 masked: $(uv run --no-project python -c 'import json,sys;print(json.load
 
 # 1b · a tool result over 4 MiB (grpc-go's default limit) is still checked and masked: 5 MiB, and 16 and 30 MiB near the
 # 32 MiB the gateway buffers. The guard must not run out of memory (issue 190), so it must not restart.
-restarts() { kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}'; }
+restarts() { kubectl -n "$NS" get pod "$(live_pod "$NS" -l app.kubernetes.io/name=ambit-guard)" -o jsonpath='{.status.containerStatuses[0].restartCount}'; }
 before=$(restarts)
 for mib in 5 16 30; do
   big=$(raw_call crm_get_report "{\"mib\":$mib}")
@@ -298,7 +298,7 @@ at_case_where 1i AT-GHSA-gjh7-vwc6-fh2q
 #      calls with 3,000 different tool names of an existing server: every gateway pod's /metrics is read before and after; together the pods
 #      counted at least 3,000 more tools/call requests (so the metric was read and the calls were counted), no pod has more than 1,000
 #      different `resource` labels, no gateway or guard pod restarts, and the gateway still answers. A pod that cannot be read fails the check.
-gwpods=$(kubectl -n "$NS" get pod -l gateway.networking.k8s.io/gateway-name=ambit -o jsonpath='{.items[*].metadata.name}')
+gwpods=$(live_pods "$NS" -l gateway.networking.k8s.io/gateway-name=ambit | paste -sd' ' -)
 [[ -n "$gwpods" ]] || fail "1i no gateway pod"
 # Pods that are being deleted are left out: a Deployment that was restarted earlier (the mock servers) can still have its old pod in the list.
 restarts() { kubectl -n "$NS" get pods -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}={{with .status.containerStatuses}}{{(index . 0).restartCount}}{{else}}-{{end}} {{end}}{{end}}'; }
@@ -364,7 +364,7 @@ injection() { kubectl -n "$NS" set env deploy/ambit-guard "AMBIT_INJECTION_GUARD
 # (a failed read must never count as 0, #672). Callers: found=$(metric found) || fail "...: $found".
 metric() {
   local pod raw i
-  pod=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) && [[ -n "$pod" ]] || { echo "the guard pod is not found"; return 1; }
+  pod=$(live_pod "$NS" -l app.kubernetes.io/name=ambit-guard 2>/dev/null) && [[ -n "$pod" ]] || { echo "the guard pod is not found"; return 1; }
   for i in 1 2 3; do
     raw=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8081/proxy/metrics" 2>&1) && break
     [[ $i == 3 ]] && { echo "metrics of $pod: ${raw:0:300}"; return 1; }
@@ -383,7 +383,7 @@ q="SELECT count(), countIf(LogAttributes['ambit.injection.rule'] = 'ignore-previ
 # On failure say whether the guard found and sent the records (#415: a merge queue run had only "0 0 0 0 0"): its counters
 # for findings and for dropped records, and its last log lines.
 guard_diag() {
-  local p; p=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}' 2>&1)
+  local p; p=$(live_pod "$NS" -l app.kubernetes.io/name=ambit-guard --field-selector=status.phase=Running 2>&1)
   echo "guard pod $p: $(kubectl get --raw "/api/v1/namespaces/$NS/pods/$p:8081/proxy/metrics" 2>&1 | grep -E '^ambit_guard_(injection|record_dropped)_total' | tr '\n' ' ') log: $(kubectl -n "$NS" logs "$p" --tail=20 2>&1 | tr '\n' ' ')"
 }
 wait_for 120 '[[ $(ch "$q" | cut -f1) -ge 2 ]]' || fail "1g no injection records within 120 s: $(ch "$q"); $(guard_diag)"

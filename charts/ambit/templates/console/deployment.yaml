@@ -171,6 +171,9 @@ spec:
             {{- if .Values.evidence.enabled }}
             # MCP app requests and decisions go to otel_logs through the collector, like the gateway's records.
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
+            # The collector accepts only a call with its bearer token. The volume is optional: a pod never waits for the console to start
+            # (the guard is in the request path); the exporter holds records until the file has a token (docs/audit.md).
+            - { name: AMBIT_OTEL_TOKEN_FILE, value: /var/run/ambit/collector-token/token }
             - { name: AMBIT_CLICKHOUSE_ADDR, value: {{ include "ambit.clickhouse.http" . | quote }} }
             {{- if eq (toString $exports.enabled) "false" }}
             # The Usage summary table keeps each person's email and key ID for the raw records' retention (the exports block sets it too).
@@ -190,6 +193,10 @@ spec:
             {{- end }}
             {{- if include "ambit.clickhouse.ca" $ }}
             - { name: AMBIT_CLICKHOUSE_CA, value: /etc/ambit/clickhouse-ca/ca.crt }
+            {{- end }}
+            {{- if include "ambit.clickhouse.collectorSeparate" $ }}
+            # The collector has its own user: the console logs, at every start, the views that do not run with their owner's rights.
+            - { name: AMBIT_CLICKHOUSE_COLLECTOR_USER, value: {{ include "ambit.clickhouse.collectorUser" $ | quote }} }
             {{- end }}
             {{- end }}{{ end }}
             {{- end }}
@@ -227,6 +234,9 @@ spec:
             {{- end }}
             {{- end }}{{ end }}
           volumeMounts:
+            {{- if .Values.evidence.enabled }}
+            - { name: collector-token, mountPath: /var/run/ambit/collector-token, readOnly: true }
+            {{- end }}
             {{- if and .Values.evidence.enabled (include "ambit.clickhouse.ca" .) }}
             - { name: clickhouse-ca, mountPath: /etc/ambit/clickhouse-ca, readOnly: true }
             {{- end }}
@@ -256,6 +266,9 @@ spec:
             requests: { cpu: 20m, memory: 32Mi }
             limits: { memory: 128Mi }
       volumes:
+        {{- if .Values.evidence.enabled }}
+        - { name: collector-token, secret: { secretName: ambit-otel-collector-token, optional: true } }
+        {{- end }}
         - name: dex-api-token
           projected:
             sources:

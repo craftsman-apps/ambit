@@ -369,7 +369,7 @@ helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f tes
   --set evidence.export.otlp.retry.maxInterval=1s --set evidence.export.otlp.retry.maxElapsedTime=3s --wait --timeout 6m >/dev/null \
   || fail "8 helm upgrade with the export on and a CA Secret that does not exist"
 user_calls() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['jwt.email'] = 'user09@example.com'"; }
-col_pod() { kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}'; }
+col_pod() { live_pod "$NS" -l app.kubernetes.io/name=ambit-otel-collector --field-selector=status.phase=Running; }
 col_failed() { # the export's failed records, from the collector's own metrics (through the API server: the image has no shell)
   kubectl get --raw "/api/v1/namespaces/$NS/pods/$(col_pod):8888/proxy/metrics" | awk '/^otelcol_exporter_send_failed_log_records(_total)?\{/ && /exporter="otlphttp\/export"/ {s += $NF} END {print s + 0}'
 }

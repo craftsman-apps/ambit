@@ -71,6 +71,9 @@ spec:
             {{- if .Values.evidence.enabled }}
             # Access snapshots (the AccessRules in force, for evidence exports) go to otel_logs through the collector.
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
+            # The collector accepts only a call with its bearer token. The volume is optional: a pod never waits for the console to start
+            # (the guard is in the request path); the exporter holds records until the file has a token (docs/audit.md).
+            - { name: AMBIT_OTEL_TOKEN_FILE, value: /var/run/ambit/collector-token/token }
             {{- end }}
           ports: [{ name: probes, containerPort: 8081 }, { name: metrics, containerPort: 8080 }]
           readinessProbe: { httpGet: { path: /readyz, port: probes } }
@@ -82,3 +85,11 @@ spec:
           resources:
             requests: { cpu: 20m, memory: 48Mi }
             limits: { memory: 192Mi }
+          {{- if .Values.evidence.enabled }}
+          volumeMounts:
+            - { name: collector-token, mountPath: /var/run/ambit/collector-token, readOnly: true }
+          {{- end }}
+      {{- if .Values.evidence.enabled }}
+      volumes:
+        - { name: collector-token, secret: { secretName: ambit-otel-collector-token, optional: true } }
+      {{- end }}

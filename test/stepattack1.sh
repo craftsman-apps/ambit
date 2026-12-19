@@ -94,7 +94,7 @@ START=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds a
 NEXT=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
 calls() { api GET "/api/audit?$1&from=$START&to=$NEXT&limit=200&protocol=false"; }
 has_call() { [[ $(calls "$1") == 200 && $(field "sum(1 for c in d['calls'] if $2)") -ge 1 ]]; }
-llm_code() { command curl -s -o "$W/llm" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
+llm_code() { command curl -s --max-time 30 -o "$W/llm" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
   -d '{"model":"mock/echo","messages":[{"role":"user","content":"hi"}]}' "$LLM"; }
 wait_llm_code() { # wait_llm_code TOKEN WANT [SECS]: polls without putting the token into eval source
   local tok=$1 want=$2 end=$((SECONDS + ${3:-90}))
@@ -155,6 +155,16 @@ A9=$(fixture_token)
 wait_llm_code "$A9" 200 90 || fail "vv6c the fixture token is not accepted before offboarding: $(head -c 300 "$W/llm")"
 [[ $(scim PATCH "/Users/$FIXTURE_ID" "$PATCH_OFF") == 200 ]] || fail "vv6c offboard: $(cat "$W/api")"
 wait_llm_code "$A9" 403 30 || fail "vv6c the offboarded fixture token was not refused: $(llm_code "$A9") $(head -c 300 "$W/llm")"
+# The first 403 can still be "no-rule": the person's access is gone, but the route policy ambit-offboarded has not reached the gateway yet.
+# Reactivating then would leave no call refused as offboarded. Keep calling until the audit shows a refusal "offboarded", and only then reactivate.
+end=$((SECONDS + 60))
+until has_call "refusal=offboarded&email=$FIXTURE_EMAIL&outcome=refused" "c.get(\"status\")==\"403\""; do
+  if (( SECONDS >= end )); then
+    calls "email=$FIXTURE_EMAIL&outcome=refused" >/dev/null
+    fail "vv6c no call of the offboarded fixture person was refused as offboarded within 60 s; the refusals seen: $(head -c 800 "$W/api")"
+  fi
+  llm_code "$A9" >/dev/null || true; sleep 2
+done
 [[ $(scim PATCH "/Users/$FIXTURE_ID" "$PATCH_ON") == 200 ]] || fail "vv6c reactivate: $(cat "$W/api")"
 wait_llm_code "$(fixture_token)" 200 30 || fail "vv6c reactivation did not let the fixture person call again"
 sign_in local admin@ambit.local "$PW"

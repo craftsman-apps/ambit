@@ -10,7 +10,9 @@
 # "N/M"; e2e-parts_test.sh checks that the shards together are 1/M to M/M, so no spec stops running.
 # Measured in queue run 50481577497 (2026-12-19, minutes of the job: about 3 of setup, then the steps): d 31.6 was the longest part
 # (steps 12 5.6, ext 1.8, savings 6.1, guardrec 0.8, evidence 8.3, collectorcreds 5.6). Step evidence (8.3) runs last in part refusal
-# (7.5 -> about 16) so that no part is over about 25 minutes. e2e-parts_test.sh checks that no step is lost or runs twice.
+# (7.5 -> 21.6: its Go build is cold there, +3.5 min) and step collectorcreds (5.6) runs last in part f (11.8 -> 21.5), so that no part is
+# over about 25 minutes. Manual runs 2026-12-19: d 25.9 without evidence, 19.5 without evidence and collectorcreds. The longest part is
+# now c (24.5). e2e-parts_test.sh checks that no step is lost or runs twice.
 set -euo pipefail
 parts=${1:-all}; [ -n "${parts// /}" ] || parts=all
 all='[
@@ -18,8 +20,8 @@ all='[
   {"name":"ui","steps":"args","ui":true,"shard":"1/2"},
   {"name":"b","steps":"8 fallback","ui":false},
   {"name":"c","steps":"10 keys 9 c8 compress sa","ui":false},
-  {"name":"f","steps":"agents agentconn stderr","ui":false},
-  {"name":"d","steps":"12 ext savings guardrec collectorcreds","ui":false},
+  {"name":"f","steps":"agents agentconn stderr collectorcreds","ui":false},
+  {"name":"d","steps":"12 ext savings guardrec","ui":false},
   {"name":"e","steps":"4a 4b 4c 4d 5 6 7 guard fd platforms rotate","ui":false},
   {"name":"g1","steps":"oauth1","ui":false},
   {"name":"g2","steps":"oauth2","ui":false},

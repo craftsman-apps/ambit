@@ -35,6 +35,9 @@ jobs:
       - name: The install pages name the latest release
         run: npm run check-install-version
         working-directory: site
+      - name: The Blog build has feeds, structured data and release links
+        run: node --test scripts/blog-build.test.mjs
+        working-directory: site
       - name: Every Ambit Proven report has its page, and a build for a release or site tag has the homepage marks of a report
         id: proven
         run: npm run check-proven

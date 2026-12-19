@@ -225,6 +225,32 @@ jobs:
         run: |
           grep -rnE '[N]PM_TOKEN|[N]ODE_AUTH_TOKEN' .github/workflows && exit 1  # exit 1 of grep (no match) is the pass
           [ $? = 1 ]
+      # The tool versions that release-build.yml and release.yml pin (an action knows only some versions: setup-oras v2.0.4 knows
+      # ORAS 1.4.0, not 1.5.0). The steps below install each tool with the same action commit and the same version as the release,
+      # and publish nothing: a version that its action cannot install fails the pull request, not the release run. The script
+      # fails when a release workflow pins a version that no step here resolves, so the two lists stay equal.
+      - name: Every tool version that the release workflows pin has a step below with the same action and version
+        run: |
+          .github/scripts/release-tools-check_test.sh
+          .github/scripts/release-tools-check.sh .github/workflows/ci.yml changes-test .github/workflows/release-build.yml .github/workflows/release.yml
+      - name: The release tools resolve - helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with: { version: v4.3.3 }
+      - name: The release tools resolve - syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with: { syft-version: v1.57.2 }
+      - name: The release tools resolve - goreleaser (prints its version, builds nothing)
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with: { distribution: goreleaser, version: v2.18.3, args: --version }
+      - name: The release tools resolve - cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with: { cosign-release: v3.1.3 }
+      - name: The release tools resolve - oras
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with: { version: 1.4.0 }
+      - name: The release tools resolve - node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26 }
 
   build:
     needs: changes

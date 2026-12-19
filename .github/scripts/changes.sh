@@ -33,6 +33,7 @@ while IFS= read -r f; do
     .github/workflows/presets-contract.yml | .github/workflows/ci-cache.yml | .github/workflows/winget-first.yml) ;;
     .github/workflows/versions.yml | .github/workflows/scorecard.yml) ;;
     .github/scripts/highest-tag.sh | .github/scripts/highest-tag_test.sh) ;;  # release.yml; tested in changes-test
+    .github/scripts/release-tools-check.sh | .github/scripts/release-tools-check.py | .github/scripts/release-tools-check_test.sh) ;;  # the release tool versions; run in changes-test
     .github/scripts/crd-versions.sh) add build ;;  # the CRD version check in build; tested in changes-test
     .github/scripts/crd-versions_test.sh) ;;  # tested in changes-test
     .github/scripts/e2e-failures.sh | .github/scripts/e2e-failures_test.sh) ;;  # a report for maintainers; tested in changes-test

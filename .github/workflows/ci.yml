@@ -69,6 +69,8 @@ jobs:
           BASE: "${{ github.event.pull_request.base.sha }}"
           HEAD: "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}"
           MERGE_GROUP_BASE_REF: "${{ github.event.merge_group.base_ref }}"
+        # pipefail: a failing changes.sh (or git) fails this step and the job; tee would hide it, and the jobs would be skipped by an empty output
+        shell: bash
         run: .github/scripts/changed-files.sh | .github/scripts/changes.sh | tee -a "$GITHUB_OUTPUT"
       # Only a manual run can name parts; a pull request and a merge group always get every part.
       - name: Which e2e parts?
@@ -167,6 +169,8 @@ jobs:
         run: hack/precheck_test.sh
       - name: A run step that pipes into tee, grep or head needs shell bash or pipefail (the finder and its test)
         run: .github/scripts/workflow-pipes_test.sh
+      - name: No run step of any workflow pipes into tee, grep or head without shell bash or pipefail
+        run: python3 -I .github/scripts/workflow-pipes.py .github/workflows/*.yml
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets
         run: .github/scripts/release-skip_test.sh
       - name: The release check looks at the image by digest, and fails without one
@@ -363,6 +367,7 @@ jobs:
       # (release-build.yml builds the released one from the Dockerfile).
       - name: Build the Ambit image for the e2e and cli jobs
         id: images
+        shell: bash  # pipefail: a failing docker save must not leave a cut archive behind gzip
         run: |
           for c in ambit-console ambit-controller ambit ambit-guard ambit-capture ambit-router ambit-auth; do
             go build -ldflags="-s -w" -o "bin/$c" "./cmd/$c"
@@ -429,6 +434,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: images, path: "${{ runner.temp }}" }
       - name: Quick start
+        shell: bash  # pipefail: a corrupt archive fails at gunzip, not only if docker load notices
         run: |
           gunzip -c "$RUNNER_TEMP/images.tar.gz" | docker load
           mkdir -p charts/ambit/charts && cp "$RUNNER_TEMP"/thirdparty/charts/*.tgz charts/ambit/charts/
@@ -506,6 +512,7 @@ jobs:
           kind load image-archive "$RUNNER_TEMP/thirdparty/agentgateway.tar" --name ambit
           nohup test/prepull.sh > "$RUNNER_TEMP/prepull.log" 2>&1 &
       - name: Install Ambit on kind
+        shell: bash  # pipefail: a corrupt archive fails at gunzip, not only if docker load notices
         run: |
           gunzip -c "$RUNNER_TEMP/images.tar.gz" | docker load
           kind load docker-image ambit-console:dev ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev ambit-stderrecho:dev --name ambit
@@ -588,8 +595,9 @@ jobs:
         if: failure()
         run: |
           d=diagnostics; mkdir -p "$d"
-          df -h / | tee "$d/disk.txt"
-          kubectl get pods -A -o wide | tee "$d/pods.txt"
+          # The files first, then the log (a diagnostics step must go on when one command fails: no pipe into tee)
+          df -h / > "$d/disk.txt" 2>&1 || true; cat "$d/disk.txt"
+          kubectl get pods -A -o wide > "$d/pods.txt" 2>&1 || true; cat "$d/pods.txt"
           kubectl get events -A --sort-by=.lastTimestamp > "$d/events.txt" 2>&1 || true
           kubectl -n ambit-system describe pods > "$d/describe-pods.txt" 2>&1 || true
           kubectl top pods -A > "$d/top-pods.txt" 2>&1 || true
@@ -881,13 +889,14 @@ jobs:
           curl -fsSL "https://get.helm.sh/helm-$v-linux-amd64.tar.gz.sha256sum" | sha256sum --check --strict
           tar xzf "helm-$v-linux-amd64.tar.gz" && mv linux-amd64/helm helm && ./helm version --short
       - name: k3s (pinned, checked against the release's SHA-256), started on the runner
+        shell: bash
         run: |
           v=v1.33.5%2Bk3s1; d="$RUNNER_TEMP/k3s"; mkdir -p "$d"; cd "$d"
           curl -fsSLO "https://github.com/k3s-io/k3s/releases/download/$v/k3s"
           curl -fsSL "https://github.com/k3s-io/k3s/releases/download/$v/sha256sum-amd64.txt" | grep -E ' k3s$' | sha256sum --check --strict
           chmod +x k3s && sudo install k3s /usr/local/bin/k3s
           sudo sh -c 'nohup k3s server --disable traefik --write-kubeconfig-mode 644 > /tmp/k3s.log 2>&1 &'
-          for _ in $(seq 1 60); do [ -f /etc/rancher/k3s/k3s.yaml ] && k3s kubectl get nodes 2>/dev/null | grep -q ' Ready' && break; sleep 3; done
+          for _ in $(seq 1 60); do [ -f /etc/rancher/k3s/k3s.yaml ] && nodes=$(k3s kubectl get nodes 2>/dev/null) && [[ "$nodes" == *' Ready'* ]] && break; sleep 3; done
           k3s kubectl get nodes -o wide
           cp /etc/rancher/k3s/k3s.yaml "$RUNNER_TEMP/k3s.kubeconfig"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -988,6 +997,7 @@ jobs:
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with: { distribution: goreleaser, version: v2.18.3, args: release --snapshot --clean }
       - name: Six archives, checksums, no Homebrew file from GoReleaser, a binary that runs
+        shell: bash
         run: |
           ls dist/ambit_{darwin,linux}_{amd64,arm64}.tar.gz dist/ambit_windows_{amd64,arm64}.zip dist/checksums.txt
           for a in dist/ambit_*.tar.gz dist/ambit_*.zip; do jq -e '.spdxVersion' "$a.sbom.json" > /dev/null; grep -q " $(basename "$a").sbom.json$" dist/checksums.txt; done
@@ -997,6 +1007,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26 }
       - name: npm packages from the snapshot archives; the launcher runs the linux x64 binary
+        shell: bash
         run: |
           node scripts/npm/publish.mjs --dir dist --version 0.0.0-snapshot --out "$RUNNER_TEMP/npm" --allow-prerelease
           m="$RUNNER_TEMP/try/node_modules/@craftsman-apps"

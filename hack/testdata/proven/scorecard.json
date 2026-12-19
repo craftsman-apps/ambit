@@ -1,0 +1,86 @@
+{
+ "checks": [
+  {
+   "name": "Code-Review",
+   "score": 0
+  },
+  {
+   "name": "Dependency-Update-Tool",
+   "score": 10
+  },
+  {
+   "name": "Security-Policy",
+   "score": 10
+  },
+  {
+   "name": "Maintained",
+   "score": 0
+  },
+  {
+   "name": "Dangerous-Workflow",
+   "score": 10
+  },
+  {
+   "name": "Binary-Artifacts",
+   "score": 10
+  },
+  {
+   "name": "Token-Permissions",
+   "score": 10
+  },
+  {
+   "name": "License",
+   "score": 10
+  },
+  {
+   "name": "CII-Best-Practices",
+   "score": 0
+  },
+  {
+   "name": "Pinned-Dependencies",
+   "score": 10
+  },
+  {
+   "name": "SAST",
+   "score": -1
+  },
+  {
+   "name": "CI-Tests",
+   "score": -1
+  },
+  {
+   "name": "Fuzzing",
+   "score": 10
+  },
+  {
+   "name": "Vulnerabilities",
+   "score": 10
+  },
+  {
+   "name": "Packaging",
+   "score": 10
+  },
+  {
+   "name": "Signed-Releases",
+   "score": 0
+  },
+  {
+   "name": "Branch-Protection",
+   "score": 3
+  },
+  {
+   "name": "Contributors",
+   "score": 0
+  }
+ ],
+ "date": "2026-12-18T17:33:15Z",
+ "repo": {
+  "commit": "ea8e6ef632989904b5f8bf14987c8c17a9a9d20a",
+  "name": "github.com/craftsman-apps/ambit"
+ },
+ "score": 6.6,
+ "scorecard": {
+  "commit": "d7552fb3cdc05e9f6426177d3328887304fce554",
+  "version": "v5.7.0"
+ }
+}

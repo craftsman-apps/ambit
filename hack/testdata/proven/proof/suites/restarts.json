@@ -1,0 +1,103 @@
+{
+ "pass": true,
+ "reason": "",
+ "stops": [
+  {
+   "calls_sent": 2772,
+   "errors": 0,
+   "id": "gateway",
+   "kind": "stop",
+   "lost_records": 0,
+   "method": "delete-pod",
+   "not_answered": 0,
+   "ready_after_seconds": 3.06,
+   "target": "gateway"
+  },
+  {
+   "calls_sent": 2773,
+   "errors": 39,
+   "id": "guard",
+   "kind": "stop",
+   "lost_records": 0,
+   "method": "delete-pod",
+   "not_answered": 0,
+   "ready_after_seconds": 2.99,
+   "target": "guard"
+  },
+  {
+   "calls_sent": 2831,
+   "errors": 0,
+   "id": "collector",
+   "kind": "stop",
+   "lost_records": 150,
+   "method": "delete-pod",
+   "not_answered": 0,
+   "ready_after_seconds": 4.31,
+   "target": "collector"
+  },
+  {
+   "calls_sent": 3295,
+   "errors": 0,
+   "id": "clickhouse",
+   "kind": "stop",
+   "lost_records": 0,
+   "method": "delete-pod",
+   "not_answered": 0,
+   "ready_after_seconds": 13.41,
+   "target": "clickhouse"
+  },
+  {
+   "calls_sent": 2779,
+   "errors": 0,
+   "id": "console",
+   "kind": "stop",
+   "lost_records": 0,
+   "method": "delete-pod",
+   "not_answered": 0,
+   "ready_after_seconds": 3.2,
+   "target": "console"
+  },
+  {
+   "calls_sent": 2692,
+   "errors": 0,
+   "id": "controller",
+   "kind": "stop",
+   "lost_records": 0,
+   "method": "delete-pod",
+   "not_answered": 0,
+   "ready_after_seconds": 1.66,
+   "target": "controller"
+  },
+  {
+   "calls_sent": 2765,
+   "errors": 25,
+   "id": "container-gateway",
+   "kind": "stop",
+   "lost_records": 32,
+   "method": "crictl-kill",
+   "not_answered": 24,
+   "ready_after_seconds": 2.91,
+   "target": "gateway"
+  }
+ ],
+ "suite": "restarts",
+ "totals": {
+  "calls_sent": 19907,
+  "calls_skipped": 0,
+  "completed": 19843,
+  "duplicate_hashes": 0,
+  "duplicate_records": 0,
+  "errors": 64,
+  "extra_records": 0,
+  "lost_records": 182,
+  "missing_records": 182,
+  "records_distinct": 19725,
+  "records_stored": 19725,
+  "statuses": {
+   "0": 24,
+   "200": 19883
+  },
+  "unconfirmed_windows": [],
+  "unrelated_session_rows": 0
+ }
+}

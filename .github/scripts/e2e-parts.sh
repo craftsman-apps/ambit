@@ -4,10 +4,15 @@
 # An unknown part name is an error, so a typo never runs an empty matrix. This list is the one place where the parts
 # are defined; .github/scripts/merge-gate_test.sh compares it with the legs the gate expects. g1 to g3 are the three
 # parts of step oauth, which took 33 minutes as one part (test/stepoauth.sh says which checks are in which part).
+# The Playwright specs (web/e2e) take 19 minutes on one runner, so they run as two shards of `playwright test --shard`: "ui" is
+# shard 1/2 and part a (after its steps) is shard 2/2. "ui" needs only step args: it applies the MCP servers of test/mcp/objects.yaml
+# that the specs expect (and sets up Keycloak and the LLM route through ensure_llm_setup). A part with "ui":true has a "shard"
+# "N/M"; e2e-parts_test.sh checks that the shards together are 1/M to M/M, so no spec stops running.
 set -euo pipefail
 parts=${1:-all}; [ -n "${parts// /}" ] || parts=all
 all='[
-  {"name":"a","steps":"0 1 2 3 3b 3c args","ui":true},
+  {"name":"a","steps":"0 1 2 3 3b 3c args","ui":true,"shard":"2/2"},
+  {"name":"ui","steps":"args","ui":true,"shard":"1/2"},
   {"name":"b","steps":"8 fallback","ui":false},
   {"name":"c","steps":"10 keys 9 c8 compress sa","ui":false},
   {"name":"f","steps":"agents agentconn stderr","ui":false},

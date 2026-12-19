@@ -61,7 +61,7 @@ auth() {
   local port=$1 m=$2 p=$3; shift 3
   command curl -s -o "$W/au" -D "$W/auh" -w '%{http_code}' --max-time 15 --cacert "$W/ca.pem" --path-as-is --connect-to "$AUTH:443:127.0.0.1:$port" -X "$m" "$@" "https://$AUTH$p" || true
 }
-pubpods() { kubectl -n "$NS" get pods -l gateway.networking.k8s.io/gateway-name=ambit-public --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'; }
+pubpods() { live_pods "$NS" -l gateway.networking.k8s.io/gateway-name=ambit-public --field-selector=status.phase=Running | paste -sd' ' -; }
 hydra_ready() { kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null; }
 IMG=$(kubectl -n "$NS" get deploy ambit-console -o jsonpath='{.spec.template.spec.containers[0].image}')
 
@@ -973,7 +973,7 @@ kubectl -n "$NS" set env deploy/ambit-oauth-saas "SAAS_REDIRECT_URIS=$BASE/conne
 kubectl -n "$NS" rollout status deploy/ambit-oauth-saas --timeout=120s >/dev/null || fail "22 the test SaaS app is not running"
 go build -o "$W/oauthtest" ./test/oauthtest || fail "22 build test/oauthtest"
 ALICE_PW=$(rnd 16)
-CPOD=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-console -o jsonpath='{.items[0].metadata.name}')
+CPOD=$(live_pod "$NS" -l app.kubernetes.io/name=ambit-console)
 [[ -n "$CPOD" ]] || fail "22 no console pod"
 CPUID=$(kubectl -n "$NS" get pod "$CPOD" -o jsonpath='{.metadata.uid}')
 # The dex-api proxy in Dex's pod accepts only the console's token for ambit-dex-api bound to the console pod.

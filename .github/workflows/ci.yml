@@ -38,8 +38,14 @@ on:
         type: string
 permissions: { contents: read }
 # The group of a call is the commit it tests, so a manual run of ci.yml on the branch that the caller was started on does not cancel it.
+# The merge queue builds a new branch (gh-readonly-queue/main/pr-<n>-<sha>) each time it rebuilds a group, and the run of the old branch
+# would go on although nobody needs it (it held runners for 40 minutes on the Free plan). A group per pull request cancels it. An expression
+# cannot cut the number out of the branch name, so the group is the message of the queue's commit ("Merge pull request #<n> from ..."), which is
+# the same for every build of one pull request (without a message, the branch name: the old behaviour). (.github/scripts/ci-concurrency_test.sh evaluates this expression.)
+# A cancelled run fails the required checks of its queue entry, so a mistake here fails closed: the entry leaves the queue and is queued again. Do not re-run an old queue run by hand:
+# it would cancel the run of the current entry of the same pull request.
 concurrency:
-  group: ci-${{ inputs.ref || github.ref }}
+  group: ${{ github.event_name == 'merge_group' && format('ci-queue-{0}', github.event.merge_group.head_commit.message || github.event.merge_group.head_ref) || format('ci-{0}', inputs.ref || github.ref) }}
   cancel-in-progress: true
 env:
   # test/lib.sh (package AP6) writes one JSONL record per attack case here; empty on every other event, and then nothing is written.
@@ -172,6 +178,8 @@ jobs:
         run: hack/precheck_test.sh
       - name: A run step that pipes into tee, grep or head needs shell bash or pipefail (the finder and its test)
         run: .github/scripts/workflow-pipes_test.sh
+      - name: The merge queue's builds of one pull request share a concurrency group, so a new build cancels the old run
+        run: .github/scripts/ci-concurrency_test.sh
       - name: The queue helper refuses a head or checks that are not the accepted ones and requeues once after an infrastructure failure (fake gh)
         run: hack/queue-pr_test.sh
       - name: No run step of any workflow pipes into tee, grep or head without shell bash or pipefail

@@ -172,6 +172,8 @@ jobs:
         run: hack/precheck_test.sh
       - name: A run step that pipes into tee, grep or head needs shell bash or pipefail (the finder and its test)
         run: .github/scripts/workflow-pipes_test.sh
+      - name: The queue helper refuses a head or checks that are not the accepted ones and requeues once after an infrastructure failure (fake gh)
+        run: hack/queue-pr_test.sh
       - name: No run step of any workflow pipes into tee, grep or head without shell bash or pipefail
         run: python3 -I .github/scripts/workflow-pipes.py .github/workflows/*.yml
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets

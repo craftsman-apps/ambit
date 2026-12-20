@@ -405,6 +405,44 @@ func TestUpgradeLinksFrom080To081NameTheSections(t *testing.T) {
 	}
 }
 
+// The 0.9.0 notes are printed for an upgrade from 0.8.2 or 0.8.3: the short list first, then every section of 0.9.0 that docs/upgrading.md has.
+func TestUpgradeLinksTo090NameTheShortListAndEverySection(t *testing.T) {
+	b, err := os.ReadFile("../../docs/upgrading.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var headings []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(l, "## ") && strings.HasSuffix(l, "(0.9.0)") {
+			headings = append(headings, strings.TrimPrefix(l, "## "))
+		}
+	}
+	for _, from := range []string{"0.8.2", "0.8.3"} {
+		got := upgradeLinks(from, "0.9.0")
+		if len(got) != len(headings)+1 { // the line that introduces them, and each section of 0.9.0
+			t.Fatalf("from %s: %d links, want %d (one for each (0.9.0) heading of docs/upgrading.md): %q", from, len(got), len(headings)+1, got)
+		}
+		if want := "To 0.9.0: what to do, in order (0.9.0): https://ambitproject.dev/docs/upgrading#to-090-what-to-do-in-order-090"; !strings.HasSuffix(got[1], want) {
+			t.Errorf("from %s: first link = %q, want it to end with %q", from, got[1], want)
+		}
+		for _, h := range headings {
+			found := false
+			for _, l := range got {
+				found = found || strings.Contains(l, h+": https://ambitproject.dev/docs/upgrading#"+anchor(h))
+			}
+			if !found {
+				t.Errorf("from %s: no link for the section %q", from, h)
+			}
+		}
+	}
+	if got := upgradeLinks("0.9.0", "0.9.0"); len(got) != 0 {
+		t.Errorf("a cluster that is on 0.9.0 already gets 0.9.0 notes: %q", got)
+	}
+	if got := upgradeLinks("0.8.2", "0.8.3"); len(got) != 0 {
+		t.Errorf("a target of 0.8.3 gets 0.9.0 notes: %q", got)
+	}
+}
+
 func TestUpgradeLinksNameEachVersionOnce(t *testing.T) {
 	got := upgradeLinks("0.4.0", "0.5.0")
 	if len(got) != 2 || !strings.HasSuffix(got[1], "service accounts (0.5.0): https://ambitproject.dev/docs/upgrading#to-the-release-with-service-accounts-050") {

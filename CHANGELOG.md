@@ -10,6 +10,258 @@ Each pull request adds a file in changelog/unreleased/ (see its README); the rel
 
 ## 0.9.0 (2026-12-21)
 
+Ambit 0.9.0 is a minor release after 0.8.2 (0.8.3 was a security-only patch). Upgrade from 0.8.2 or 0.8.3 with `ambit upgrade`.
+**The audit trail is on by default from this release**: an install that never set `evidence.enabled` gets it at the upgrade and
+needs about 2 GiB more memory and a default StorageClass (an install that set it to `false` keeps it off). Every release now
+publishes **Ambit Proven**, a report of the checks that the release passed. Each email address is bound to one account at your
+identity provider, and the bundled Valkey, the audit collector and Dex's management API are protected with their own
+credentials. The release has **security fixes in several areas; advisories will be published after the release.**
+**Read the upgrade notes**: open MCP sessions end during the upgrade, several pods restart, and several rules are stricter than in 0.8.2.
+The agents, the public front door, OAuth sign-in, the injection guard and the Sessions API are still experimental.
+
+### What is new
+
+**Security fixes**
+
+- Security fixes in sign-in and identity, in content capture, in the audit trail and its collector, in the bundled services
+  (Valkey, ClickHouse and Dex), and in the rules for MCP servers and for the accounts of workloads. Advisories will be
+  published after the release. Some of these fixes change what you see: they are listed in the upgrade notes.
+
+**Ambit Proven**
+
+- Each release publishes an **Ambit Proven report**: one file, `ambit-proven-<version>.json`, on the release page, and one
+  page, `/proven/v<version>`, on the website. It joins the results of the checks of that release and says which check did
+  not run and why. A check that failed stops the release.
+- What it checks: the OpenSSF Scorecard of the repository; SLSA Build level 3 provenance and Sigstore signatures for every
+  release file, the console image and both Helm charts (see [Verify a download](docs/install.md#verify-a-download)); scans
+  with govulncheck, Trivy, Grype and Kubescape, with a reviewed VEX file that explains each finding that does not affect
+  Ambit; the Pod Security restricted check; and attack tests that map to the OWASP Top 10 lists for agentic applications, MCP
+  and LLM applications, and to MITRE ATLAS (see [Attack tests](docs/attack-tests.md)).
+- The release run installs the previous release on a kind cluster of a GitHub-hosted runner, measures it, upgrades it to the
+  release candidate on the same cluster, and measures that too: the time Ambit adds to a call, the breaking point, restarts
+  under load, and the rollback to the previous release. The numbers say "measured on a GitHub-hosted runner". The report shows
+  the comparison with the previous release only when the baselines of the two measurements agree.
+- A public versions table shows every upstream part Ambit ships, its newest release and the security fixes since the pin. The
+  written rule for how fast Ambit follows upstream security fixes is in [Compliance and audits](docs/compliance.md).
+  Dependabot proposes updates for the chart pins.
+
+**Upstream updates**
+
+- **ToolHive 0.80.0** (operator, proxy runner, vMCP image and CRDs; it was 0.79.1). The proxy of every image MCP server
+  restarts once. A request with ambiguous member names is refused (HTTP 400, JSON-RPC error `-32600`).
+- **Gateway API CRDs v1.7.1** (the standard install; it was v1.7.0).
+- **ClickHouse 26.3.80.13** (it was 26.3.36.6 in 0.8.2), pinned by its digest.
+- **Dex v2.46.1** (the distroless build), the rate limit service build `1a27121a` and **Valkey 9.1.5-alpine**, pinned by their
+  digests. These are the images of 0.8.3: an install that runs 0.8.3 has them already.
+- The images of ToolHive and agentgateway are pinned by digest in the chart's values. The console image is built with
+  Node.js 26.15.1 (it was 26.13.1).
+- agentgateway stays at v1.8.1, the OpenTelemetry Collector at 0.167.0 and Go at 1.27.5.
+
+**Identity: one address, one account**
+
+- The first sign-in with an email address records the account at your identity provider and gives the address a **person
+  ID**. Keys, agents and app connections belong to that person. A sign-in with the same address and another account of the
+  same identity provider is refused and the address is **held** until an admin decides (the same person, a new person, or
+  not this account). A new holder of an address does not see the former holder's agents and keys, and the token broker does
+  not give them the former holder's app tokens.
+- Objects made before 0.9.0 belong to the person who signs in first with the address within **30 days** of the upgrade;
+  after that, legacy keys and agents with no person are retired (see the upgrade notes).
+- Offboarding records, the audit trail and the erasure of a person name the person (a random person ID), not the account ID
+  at the identity provider. Erasing one person of an address that had more than one is possible, and the erasure proof says
+  what is kept (a one-way hash of the account IDs).
+- Adding a person to the offboarding list, or a SCIM deactivation or deletion, ends their open console sessions and CLI
+  device sign-ins within a few seconds.
+
+**Credentials for the bundled services**
+
+- The audit collector accepts audit records only from Ambit's own senders, and writes them with its own ClickHouse user, which
+  can only insert. The bundled Valkey requires a password. Dex's management API accepts only the console's service account
+  token. Nothing to do by hand with the bundled services; with your own ClickHouse, two optional values give the collector its
+  own user. New alert: `AmbitAuditSenderRefused`.
+- The sign-in front in the Hydra pods and the proxies in front of Hydra's admin API and Dex's API limit the size and the number
+  of requests, pass on only the grants Ambit uses, and normalize the host name of a request.
+
+**MCP**
+
+- MCP tasks are not supported yet: the gateway removes the `task` parameter from a tool call, and refuses the task methods.
+- An MCP call to a server name or a tool name that does not exist gets the same answer as a call to a tool the person may not
+  use (HTTP 400, JSON-RPC error `-32602`). Audit shows the new refusal reason `unknown-name`.
+
+**New admission rules**
+
+- `ambit-workload-creators` gives the ToolHive operator, the proxy of an MCP server and the agentgateway controller an allow
+  list for the pods they may start in Ambit's namespaces. Four cases of your own are refused (see the upgrade notes).
+- `ambit-mcpserver-proxy-accounts` allows only the volume types `emptyDir`, `configMap`, `downwardAPI`, `projected` and
+  `secret` in the StatefulSet that an MCP server proxy writes. `ambit-toolhive-workload-secrets` also checks the Secret name
+  of a volume for a node plugin. The chart refuses a ToolHive operator or an agentgateway controller that would run as the
+  account `default`.
+
+**Console and CLI changes**
+
+- The Overview's **Needs you** list and **Settings → Offboarding** show held addresses with a dialog to decide. The Content
+  capture page has an **Erase a person** dialog, and the Audit page shows the person of each call.
+- Sessions keeps the token subject and the issuer of a call in their own columns, and Tool health and Most refused count a
+  person by email, else by token subject.
+- Most refused and Tool health no longer put a name that looks like a key in a link. The audit log export of a busy day no
+  longer stops the console. The console no longer offers the monday.com preset (its test account stopped working; a `Server`
+  made from it is not changed).
+- `ambit upgrade` warns before the question when the upgrade turns the audit trail on, when the cluster has no default
+  StorageClass for the ClickHouse volume, when `agentgateway.rbac.gatewayNamespaces` is empty, and when a workload made from
+  a ToolHive object uses one of Ambit's own Secrets. `ambit check` lists such workloads (H11); checks R4, P13 and P14 changed.
+
+**Content capture and the audit export**
+
+- Capture: the receiver counts the identity strings of a call in its memory budget, a window is not "capturing" when the
+  gateway's TLS policy does not name the client certificate, the capture CA moves with an overlap of 24 hours, and the receiver
+  stores a call only while the controller lists its window as capturing. The metric `ambit_capture_connections_refused_total`
+  counts refused connections.
+- The erasure of a person no longer depends on ClickHouse timing (the console looks again every 10 minutes), and it also
+  deletes the person's Sessions rows.
+- The OTLP export no longer sends trace and span IDs, cuts long strings, removes numbers that cannot be written as JSON, and
+  survives a missing or invalid CA Secret. New alerts `AmbitAuditExportFailing` and `AmbitAuditCollectorDown`; the alert
+  `AmbitAuditLogsDropped` now reads the real counter names.
+- The controller writes the collector target of the access log itself and leaves out of the policy every attribute of
+  `ambit-access-log-base` that reads the content of a call or a credential.
+
+**Chart changes**
+
+- New defaults: `evidence.enabled: true`, and `evidence.clickhouse.resources.limits.memory: 2048Mi` (it was `1536Mi`).
+- New values: `agentgateway.rbac.allowAllGatewayNamespaces` (default `false`), `evidence.clickhouse.external.collector.user`
+  and `evidence.clickhouse.external.collector.passwordSecret` (both optional). The chart refuses an empty or unset
+  `agentgateway.rbac.gatewayNamespaces` (before, it warned).
+- Pinned by digest in the values: the ToolHive operator, proxy runner, vMCP and registry API images, and the agentgateway
+  controller and proxy images. With Helm, use `--reset-then-reuse-values` so these pins move (`ambit upgrade` does).
+- The CRD of `Server` has one new optional status field, `clashingTools`. The Dex pod has a new container `dex-api`, and the
+  Hydra pods have a probe on `/health/alive`. The ConfigMap of the audit collector is named `ambit-otel-collector-<checksum>`.
+- New alerts: `AmbitAuditExportFailing`, `AmbitAuditCollectorDown` and `AmbitAuditSenderRefused`. The chart makes the Secrets
+  `ambit-valkey`, `ambit-otel-collector-token` and `ambit-otel-collector-clickhouse` (the console writes them at its start).
+
+**Docs and website**
+
+- The website has a new homepage with the Ambit Proven checks of each release, and a Blog with the project's posts and the
+  release posts. The release page of a version keeps the changelog and links to its release post.
+- Documentation: what you see while ToolHive restarts its MCP proxies after an upgrade; Helm upgrade lines use
+  `--reset-then-reuse-values`, with a table of what each flag keeps; rolling back an install that was made with Helm 4;
+  the attack tests page; the upstream fix rule; the guide "Models per team" uses `ambit upgrade`.
+
+### Upgrade notes
+
+Run `ambit upgrade` (or `ambit upgrade --local`). It upgrades the dependency CRDs (the Gateway API CRDs v1.7.1, the agentgateway
+CRDs v1.8.1 and the ToolHive CRDs 0.80.0), then `ambit-crds` (one new optional field in the status of `Server`), then `ambit`,
+keeps your Helm values, and lists the sections of [Upgrading](docs/upgrading.md) that apply. With Helm only, keep that order
+and use `--reset-then-reuse-values` (not `--reuse-values`). If you use the `ambit validate` workflow, raise its image tag to
+`0.9.0`. These behaviours change:
+
+- **The audit trail turns on unless you set it off.** The chart's default is `evidence.enabled: true`, with ClickHouse at a
+  memory limit of 2048Mi and a volume of 10Gi from the default StorageClass. An install that set `evidence.enabled: false`
+  keeps it off, as long as that value reaches the upgrade (`ambit upgrade -f <file>` alone replaces all values: the file
+  has to set it too). `ambit upgrade` warns before the question and shows how to keep it off. An install that has the audit
+  trail on and sets no ClickHouse memory restarts the ClickHouse pod once, with the new limit.
+- **Open MCP sessions end during the upgrade.** The gateway pod restarts once, and the proxy of every MCP server that runs
+  from an image restarts once (ToolHive 0.80.0), about 20 seconds after Helm returns. The client starts a new session
+  (HTTP 404 "session not found"), and a request that arrives while a proxy is replaced can fail once (HTTP 500). Do the
+  upgrade at a quiet time. An open session can also end when an MCP server is created or deleted (agentgateway v1.8).
+- **Several pods restart once.** ClickHouse (new image and settings), the bundled Valkey (new image and a password), Dex (new
+  container), the rate limit service, the audit collector and the console. The budget counts of the current minute and day
+  start again, sign-ins in progress start again, and a few audit records that arrive at that moment can be lost. A collector pod
+  that waits in `CreateContainerConfigError` for a minute or two is normal.
+- **Everyone who uses a key or an agent must sign in once within 30 days.** Objects made before 0.9.0 belong to the person who
+  signs in first with their address in the 30-day window. After it, keys with no person are deleted, person-mode agents are
+  stopped, itself-mode agents start the orphan clock and app connections are revoked. A sign-in with another account of the
+  same identity provider is refused and the address is held until an admin decides. **Decide held addresses before a rollback.**
+- **A `console.image.tag` of your own must be 0.9.0 or later.** An older console does not make the Secrets of Valkey and the
+  collector, so those pods do not start, and it does not send the token that Dex's management API needs.
+- **Four cases of your own are refused from the controller's next write** (`ambit-workload-creators`): an `MCPServer` with
+  a `spec.serviceAccount` other than `<server>-sa`, a Deployment of a ToolHive kind that Ambit already refuses, a gateway that
+  does not run as the account of its own name, and a tool of yours that starts pods as `<server>-proxy-runner`. A volume of
+  another type than the five above in an MCP server proxy's StatefulSet is refused. The commands to find them are in Upgrading.
+- **The chart refuses** an empty or unset `agentgateway.rbac.gatewayNamespaces` (set the list, or
+  `agentgateway.rbac.allowAllGatewayNamespaces: true` on purpose), a ToolHive operator or an agentgateway controller that
+  would run as the account `default`, and the other combinations named in the section "To the release where the chart refuses
+  an empty gatewayNamespaces" of Upgrading.
+- **MCP answers change.** A call to a name that does not exist now gets HTTP 400 with `-32602` "unknown resource", like a call
+  to a tool that is not allowed; a script that checked for another answer must check for `-32602`. The `task` parameter of a
+  tool call is removed and the task methods are refused. The ToolHive proxy answers HTTP 400 with `-32600` for ambiguous member names.
+- **New and changed files and columns.** `calls.csv` and `offboarding.csv` have a new last column `person`,
+  `capture-erasures.csv` has a new last column `erase_id`, and `GET /api/audit` returns `person`. `subject` is empty for calls
+  that carry a person. A script that reads these files by position is not affected; one that reads the last column is.
+- **Sessions and external ClickHouse.** `ambit_steps_v1` gets the columns `subject` and `issuer`, and each start of the console
+  fills `subject` of person rows in place. A ClickHouse user of your own needs `ALTER UPDATE` for it. People counts in
+  Tool health and Most refused can be higher than in 0.8.x.
+- **Audit collector and ClickHouse user.** The console makes the token and the user `ambit_collector` at its start. With your
+  own ClickHouse, nothing changes at the upgrade; a separate collector user is an optional second step (see Install).
+- **`valkey-cli` in the Valkey pod needs the password** (`--askpass`, from the Secret `ambit-valkey`). With your own Valkey
+  nothing changes.
+- **A tool of yours that reads the collector's ConfigMap by its old name** must use `ambit-otel-collector-<checksum>`; the old
+  ConfigMap is removed.
+- **Only if you edited `ambit-access-log-base`:** the controller replaces the collector target and the protocol, and leaves out
+  attributes that read the content of a call or a credential (the policy carries the annotation
+  `ambitproject.dev/access-log-base-changes`).
+- **Only with content capture on (`capture.enabled`):** upgrade the chart and the image together. A window that the controller
+  lists as "Active · not capturing" stores nothing. Starting a window right after capture is turned on can answer `503`
+  (`capture-starting`, `Retry-After: 5`).
+- **Only with the OTLP export on:** the copy has no trace or span IDs, strings are cut to 256 bytes and a list over 8192
+  characters is removed. Check a rule at your receiver that reads them.
+- **Only with OAuth sign-in on (`oauth.enabled`, experimental):** the sign-in front limits headers (about 16 KiB) and requests
+  in progress (128), passes on only `authorization_code` and `refresh_token` at `POST /oauth2/token`, and sends Hydra a fixed
+  `Content-Type`. A sign-in in progress can fail once at the upgrade; the person signs in again.
+- **Rollback.** `helm rollback` to 0.8.2 or 0.8.3 works. Roll back an install made with Helm 4 with `helm rollback
+  --server-side=false`. Follow the controller steps in [Upgrading](docs/upgrading.md#rolling-back-to-an-earlier-chart) first.
+  The Secrets `ambit-valkey` and `ambit-otel-collector-*` stay; delete `ambit-valkey` after the rollback.
+
+### Verify the image signature
+
+With cosign 3 or newer:
+
+```sh
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.9.0 \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.9.0 \
+  --certificate-github-workflow-repository craftsman-apps/ambit \
+  --certificate-github-workflow-trigger push \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The same command with `ghcr.io/craftsman-apps/charts/ambit:0.9.0` or `ghcr.io/craftsman-apps/charts/ambit-crds:0.9.0` verifies a chart.
+Every release file has a `.sigstore.json` file and a build provenance that `gh attestation verify` checks; see
+[Verify a download](docs/install.md#verify-a-download).
+
+### Known limits and open issues
+
+- **MCP server proxies in one namespace can read each other's pod specs.** Run MCP servers that must not see each other in
+  separate namespaces. See [Pod Security and service accounts](docs/install.md#pod-security-and-service-accounts).
+- **Free text that an admin writes is stored as written.** The reason of a capture window and the case reference of a view
+  are not masked, and they appear in the capture records and in the audit export. Do not write personal data in them.
+- **Capture has limits.** One admin can start capture alone, and the captured person is not told. Masking is pattern-based.
+  A file that an admin downloads is outside the retention. Images, embeddings and the raw request to the model provider are
+  not captured. See [Compliance](docs/compliance.md#limits).
+- **The Sessions API and the Sessions page are experimental**, and they need the audit trail (`evidence.enabled`, on by default).
+- **Tool approval limits.** The earlier approvals of tools that a server no longer lists are kept up to 2000 approvals or
+  256 KiB of stored names and fingerprints. A tool whose definition is above 32 KiB waits until the server makes it shorter.
+  A per-person server with no reader chosen is not pinned: its tools pass without approval.
+- **The MCP guard does not see JSON-RPC errors, log and progress notifications, and sampling or elicitation requests from an
+  MCP server**; they reach the client unmasked, because agentgateway sends only successful results to the guard
+  ([agentgateway issue 4245](https://github.com/agentgateway/agentgateway/issues/4245), Ambit #333). This is why a server on
+  the front door needs the written acknowledgment.
+- **Delivery of audit records is best effort** (a record can be dropped). A connection refused before any HTTP request (no
+  PROXY protocol header, a wrong TLS name) is not recorded.
+- **MCP sessions end when an MCP server is added or removed** (agentgateway v1.8, #943). A client that follows the MCP
+  specification starts a new session.
+- **Upstream findings that are accepted for now.** The images of Dex (#1054, #1085) and Hydra (#1055) are built with an older Go
+  standard library than the newest fix. Each has a dated entry with a reason in the Ambit Proven report and moves to the first
+  upstream release that fixes it.
+- **Tokens of your own identity provider** (`llm.jwt`, `mcp.jwt`) are still looked up by email for an address's current person
+  (see Upgrading, "binds each email address to one account").
+- Front door: an MCP session that is already open keeps a server that was taken off the front door until the session ends; its
+  tool calls are still refused (#401). The stop of an agent with a key has not been measured on the public gateway (#410).
+- **No hosted platform has been tested with a live account**, neither with a key nor with OAuth.
+- **Google presets:** Google's MCP servers refuse tokens of an OAuth client that is not marked "Use this client for an
+  AI-powered agent". A run of a Google preset through the console has not been done (#947). See [MCP servers and apps](docs/presets.md).
+- The monday.com, Databricks and PagerDuty presets are not offered in the console until they pass the live check again (#244).
+- winget and Scoop are available only when the maintainers have set them up; the release skips them with a notice otherwise.
+  On Windows, use `install.ps1` or npm.
+
+### All changes
+
 - The repository publishes an OpenSSF Scorecard result, with a badge in the README. See [Compliance and audits](docs/compliance.md#openssf-scorecard).
 - Each release publishes an Ambit Proven report with the results of its checks: one file, `ambit-proven-<version>.json`, on the release, and one page, `/proven/v<version>`, on the site.
 - Release files, the console image and both Helm charts carry SLSA Build level 3 provenance and Sigstore signatures; docs/compliance.md shows how to check them.
@@ -29,7 +281,8 @@ Each pull request adds a file in changelog/unreleased/ (see its README); the rel
 - **Sessions keeps the token subject and issuer in their own columns.** `ambit_steps_v1` has two new columns `subject` (from `LogAttributes['jwt.sub']`) and `issuer` (from `LogAttributes['ambit.token_issuer']`), filled by the view for new calls. At each start of the 0.9.0 console a deterministic person-row fill sets `subject = actor` in place on person rows with no email (`subject = '' AND email = '' AND actor_kind = 'person'`), over the whole table (the table TTL bounds it), leaving `issuer` empty there (an empty issuer means "cannot tell"); older agent rows keep an empty subject, with no `otel_logs` lookup, watermark or temporary table, so it works the same on a Replicated table. Agent calls with a subject and no email count as a person from the upgrade on; older agent calls are not counted. An external ClickHouse user therefore needs `ALTER UPDATE` for the fill (in addition to the other Ambit table rights); no temporary tables are used.
 - **Tool health and Most refused count a person by email, else token subject.** **People affected** and **People** can be higher than in 0.8.x for new agent calls with a token subject and no email; the subject can be the agent's own identity when the agent signs in with its own token without an email. A key call has no token subject (the collector clears `jwt.sub` on every request that presents a key).
 - **Erasing a person from capture also deletes their Sessions rows with deterministic DELETEs.** `POST /api/capture/erase` matches ASCII email and actor exactly and non-ASCII addresses with `lowerUTF8`; reads the subjects of email records in one scan and takes legacy keys only from the person's raw calls with no email, limited to the time range of legacy Sessions rows (`email = ''`, `subject = ''`, `actor_kind = 'agent'`; skipped when there are none); matches rows with no email by `(issuer, subject)` pair (a row with an empty issuer matches by subject; an empty issuer on the erased pair matches any issuer), person-actor rows by actor under the same issuer rule, and legacy rows with an empty subject by their raw call's identifier only when every raw call with that key in the whole `otel_logs` (of any person, with or without a subject) belongs to the person and the row's issuer matches. It finds the subjects in the Sessions table (when it exists) and in all retained `otel_logs`, stores salted tombstones and a fingerprint of the capture salt in `ambit_steps_state_v1` before deleting (a missing state table or a changed capture salt is an error), and runs bounded batches of at most 100 values per statement with server-side parameter arrays and no temporary or Join tables, so it works the same on a Replicated external ClickHouse; each row is counted once and a failed batch can be asked again. Every fill pass and each copied day of the creation copy deletes rows matching the tombstones; the copy hashes the day's distinct email values in Go against the erased marks and deletes matches with a parameter array (no salt in the SQL), so an erasure during the copy stays complete. The printed `otel_logs` and `ambit_calls_daily_v3` statements are issuer-aware (including the empty-issuer "cannot tell" rule) and use `lowerUTF8` too. The SELECT lookups run with `log_queries = 0`; the DELETE commands keep the email, subjects and issuers in `system.mutations` (the last 100 finished mutations of `ambit_steps_v1`, `finished_mutations_to_keep`, which on `ambit_steps_v1` can mean months) and in Keeper for a `Replicated` table, and in `system.query_log` and likely the server log until their own retention. The capture salt never reaches ClickHouse SQL: tombstone and erased-mark matches are computed in Go and deleted by value; the salt fingerprint is stored with the first tombstone and a changed salt logs an error and counts in `ambit_steps_subject_salt_changed_total`. There are no temporary tables, so an external ClickHouse user no longer needs `DROP TABLE` for the fill or the erasure.
-- Changed: ClickHouse 26.3.36.6 → 26.3.78.119, pinned by its digest; the bundled ClickHouse pod restarts once at the upgrade. See [Upgrading](docs/upgrading.md).
+- Changed: ClickHouse 26.3.36.6 → 26.3.80.13, pinned by its digest; the bundled ClickHouse pod restarts once at the upgrade. See [Upgrading](docs/upgrading.md).
+- Changed: the Gateway API CRDs (standard install) v1.7.0 → v1.7.1. Apply the new dependency CRDs first (`ambit upgrade` does). The standard CRDs change only in a version annotation and one message text.
 - Changed: the Node.js build image of the console 26.13.1 → 26.15.1, pinned by its digest.
 - Changed: Dex's management API (port 5557) now accepts only the console's service account token. Dex listens on the pod's loopback address (127.0.0.1), and a new container `dex-api` in the Dex pod passes the console's calls on and refuses the others (the metric `ambit_dex_api_refused_total` counts them). Dex's service account may create TokenReviews for this check. The Dex pod starts again at the upgrade; no manual step, and sign-ins in progress may need to start again.
 - Added: the audit collector accepts audit records only from Ambit's own senders and writes them with its own ClickHouse user, which can only insert. The console makes the token (Secret `ambit-otel-collector-token`) and the user (`ambit_collector`, Secret `ambit-otel-collector-clickhouse`) at its start, so an upgrade needs no manual step with the bundled ClickHouse. The new alert `AmbitAuditSenderRefused` shows a sender that the collector refused. With your own ClickHouse, the new optional values `evidence.clickhouse.external.collector.user` and `.passwordSecret` give the collector its own user. See [Upgrading](docs/upgrading.md) and [Install](docs/install.md).
@@ -99,6 +352,10 @@ Each pull request adds a file in changelog/unreleased/ (see its README); the rel
 - The website has clearer titles on the releases list and the notifications page.
 - The message of the admission policy `ambit-toolhive-secret-refs` for the ToolHive kinds that Ambit does not use is shorter: "Ambit does not use <kind>: it may not be created in Ambit's namespaces, and its spec may not change".
 - Changed: update ToolHive to 0.80.0 (operator, proxy runner and CRDs). The proxy of every image MCP server restarts once, which ends its open MCP sessions. The proxy now refuses a request with ambiguous member names (HTTP 400, JSON-RPC error `-32600`).
+
+## 0.8.3 (2026-12-16)
+
+Security update. Dex moves to v2.46.1 and the rate limit service to a newer build; both contain upstream security fixes. If you use SAML company sign-in, upgrade soon. No other change; upgrade with `ambit upgrade`.
 
 ## 0.8.2 (2026-12-15)
 

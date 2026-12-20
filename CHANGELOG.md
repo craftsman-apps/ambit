@@ -69,7 +69,8 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
   after that, legacy keys and agents with no person are retired (see the upgrade notes).
 - Offboarding records, the audit trail and the erasure of a person name the person (a random person ID), not the account ID
   at the identity provider. Erasing one person of an address that had more than one is possible, and the erasure proof says
-  what is kept (a one-way hash of the account IDs).
+  what is kept (a one-way hash of the account IDs). The captured content is keyed by the address, so erasing either person
+  erases the captured content of the address.
 - Adding a person to the offboarding list, or a SCIM deactivation or deletion, ends their open console sessions and CLI
   device sign-ins within a few seconds.
 
@@ -86,7 +87,8 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
 
 - MCP tasks are not supported yet: the gateway removes the `task` parameter from a tool call, and refuses the task methods.
 - An MCP call to a server name or a tool name that does not exist gets the same answer as a call to a tool the person may not
-  use (HTTP 400, JSON-RPC error `-32602`). Audit shows the new refusal reason `unknown-name`.
+  use (HTTP 400, JSON-RPC error `-32602`), for a server whose tool definitions are pinned; a per-person server without pins keeps its own
+  answer. Audit shows the new refusal reason `unknown-name`.
 
 **New admission rules**
 
@@ -130,13 +132,13 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
 - New values: `agentgateway.rbac.allowAllGatewayNamespaces` (default `false`), `evidence.clickhouse.external.collector.user`
   and `evidence.clickhouse.external.collector.passwordSecret` (both optional). The chart refuses an empty or unset
   `agentgateway.rbac.gatewayNamespaces` (before, it warned).
-- The agentgateway pods get `podSecurityContext.seccompProfile: RuntimeDefault` (`agentgateway.podSecurityContext`).
+- New default: `agentgateway.podSecurityContext.seccompProfile.type: RuntimeDefault` for the agentgateway pods.
 - Pinned by digest in the values: the ToolHive operator, proxy runner, vMCP and registry API images, and the agentgateway
   controller and proxy images. With Helm, use `--reset-then-reuse-values` so these pins move (`ambit upgrade` does).
 - The CRD of `Server` has one new optional status field, `clashingTools`. The Dex pod has a new container `dex-api`, and the
   Hydra pods have a probe on `/health/alive`. The ConfigMap of the audit collector is named `ambit-otel-collector-<checksum>`.
-- New alerts: `AmbitAuditExportFailing`, `AmbitAuditCollectorDown` and `AmbitAuditSenderRefused`. The chart makes the Secrets
-  `ambit-valkey`, `ambit-otel-collector-token` and `ambit-otel-collector-clickhouse` (the console writes them at its start).
+- New alerts: `AmbitAuditExportFailing`, `AmbitAuditCollectorDown` and `AmbitAuditSenderRefused`. The Secrets
+  `ambit-valkey`, `ambit-otel-collector-token` and `ambit-otel-collector-clickhouse`: the console makes them at its start, not the chart.
 
 **Docs and website**
 

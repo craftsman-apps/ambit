@@ -1,1 +1,0 @@
-- The preset release gate ignores test files (`*_test.go`) under the watched paths, so a change to tests alone does not require a new live run.

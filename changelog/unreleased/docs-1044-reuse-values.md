@@ -1,1 +1,0 @@
-- Docs: the Helm lines in Upgrading now use `--reset-then-reuse-values` where `--reuse-values` would keep the old release's default values (for example the ToolHive image tags). A new table says what each flag keeps.

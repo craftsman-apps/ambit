@@ -1,1 +1,0 @@
-- The message of the admission policy `ambit-toolhive-secret-refs` for the ToolHive kinds that Ambit does not use is shorter: "Ambit does not use <kind>: it may not be created in Ambit's namespaces, and its spec may not change".

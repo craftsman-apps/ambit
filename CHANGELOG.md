@@ -51,8 +51,9 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
   restarts once. A request with ambiguous member names is refused (HTTP 400, JSON-RPC error `-32600`).
 - **Gateway API CRDs v1.7.1** (the standard install; it was v1.7.0).
 - **ClickHouse 26.3.80.13** (it was 26.3.36.6 in 0.8.2), pinned by its digest.
-- **Dex v2.46.1** (the distroless build), the rate limit service build `1a27121a` and **Valkey 9.1.5-alpine**, pinned by their
-  digests. These are the images of 0.8.3: an install that runs 0.8.3 has them already.
+- **Dex v2.46.1** (the distroless build) and the rate limit service build `1a27121a`, pinned by their digests: these are the
+  images of 0.8.3, so an install that runs 0.8.3 has them already. **Valkey 9.1.5-alpine** (the Alpine build, also pinned by its
+  digest) is new in 0.9.0.
 - The images of ToolHive and agentgateway are pinned by digest in the chart's values. The console image is built with
   Node.js 26.15.1 (it was 26.13.1).
 - agentgateway stays at v1.8.1, the OpenTelemetry Collector at 0.167.0 and Go at 1.27.5.
@@ -167,7 +168,8 @@ and use `--reset-then-reuse-values` (not `--reuse-values`). If you use the `ambi
   that waits in `CreateContainerConfigError` for a minute or two is normal.
 - **Everyone who uses a key or an agent must sign in once within 30 days.** Objects made before 0.9.0 belong to the person who
   signs in first with their address in the 30-day window. After it, keys with no person are deleted, person-mode agents are
-  stopped, itself-mode agents start the orphan clock and app connections are revoked. A sign-in with another account of the
+  stopped, itself-mode agents start the orphan clock and app connections are revoked (service accounts and group-owned agents
+  are not touched). A sign-in with another account of the
   same identity provider is refused and the address is held until an admin decides. **Decide held addresses before a rollback.**
 - **A `console.image.tag` of your own must be 0.9.0 or later.** An older console does not make the Secrets of Valkey and the
   collector, so those pods do not start, and it does not send the token that Dex's management API needs.
@@ -182,11 +184,12 @@ and use `--reset-then-reuse-values` (not `--reuse-values`). If you use the `ambi
 - **MCP answers change.** A call to a name that does not exist now gets HTTP 400 with `-32602` "unknown resource", like a call
   to a tool that is not allowed; a script that checked for another answer must check for `-32602`. The `task` parameter of a
   tool call is removed and the task methods are refused. The ToolHive proxy answers HTTP 400 with `-32600` for ambiguous member names.
-- **New and changed files and columns.** `calls.csv` and `offboarding.csv` have a new last column `person`,
+- **New and changed files and columns.** `calls.csv`, `calls-after.csv` and `offboarding.csv` have a new last column `person`,
   `capture-erasures.csv` has a new last column `erase_id`, and `GET /api/audit` returns `person`. `subject` is empty for calls
   that carry a person. A script that reads these files by position is not affected; one that reads the last column is.
 - **Sessions and external ClickHouse.** `ambit_steps_v1` gets the columns `subject` and `issuer`, and each start of the console
-  fills `subject` of person rows in place. A ClickHouse user of your own needs `ALTER UPDATE` for it. People counts in
+  fills `subject` of person rows in place. A ClickHouse user of your own needs `ALTER UPDATE` for it, and one more right so that
+  the console can make the summary views run with the rights of their owner (see Upgrading and Install). People counts in
   Tool health and Most refused can be higher than in 0.8.x.
 - **Audit collector and ClickHouse user.** The console makes the token and the user `ambit_collector` at its start. With your
   own ClickHouse, nothing changes at the upgrade; a separate collector user is an optional second step (see Install).

@@ -322,7 +322,7 @@ test("tool health: failed, refused and slow shares with a bar and the exact numb
   await expect(files.getByText("Refused", { exact: true })).toBeVisible();
   await expect(page.getByTestId("tool-health-note")).toContainText("75 tool calls to 7 tools, 2 failed. Days are whole UTC days: Last 24 hours is yesterday and today.");
   await expect(page.getByTestId("tool-health-people")).toHaveCount(2);
-  await expect(page.getByTestId("tool-health-people").first()).toHaveAttribute("title", /People with .* counted by email .* no agent and no key/);
+  await expect(page.getByTestId("tool-health-people").first()).toHaveAttribute("title", "People with at least one failed call to this tool in these days, counted by email, or by the token's subject when a call has no email. Most refused counts people by the same rule.");
 });
 
 test("tool health: a row opens the sessions with a failed call to the tool, for the days of the card, and the same sessions are listed", async ({ page }) => {
@@ -528,8 +528,9 @@ test("the cards show a tool or server name that holds HTML as text, and a name t
   await expect(mrCard(page).getByRole("link", { name })).toBeVisible();
   await expect(page.locator("main img")).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
-  await expect(thCard(page)).toContainText("wiki2 · ambit_abcdefghijklmnopqrstuvwxyz");
+  await expect(thCard(page)).toContainText("wiki2 · (hidden: looks like a key)");
   await expect(thCard(page)).toContainText("(not linked: the name looks like a key)");
+  await expect(thCard(page)).not.toContainText("ambit_abcdefghijklmnopqrstuvwxyz");
   await expect(page.getByRole("link", { name: /ambit_/ })).toHaveCount(0);
   expect(seen.filter((u) => /ambit_[0-9A-Za-z]{10}/.test(u))).toEqual([]);
 });

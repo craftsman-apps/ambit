@@ -34,7 +34,7 @@ spec:
       labels: { app.kubernetes.io/name: ambit-guard }
     spec:
       serviceAccountName: ambit-guard
-      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: guard
           image: "{{ .Values.console.image.repository }}:{{ .Values.console.image.tag | default .Chart.AppVersion }}"
@@ -48,6 +48,9 @@ spec:
             {{- if .Values.evidence.enabled }}
             # One record per compressed tool result text (sizes and groups) for the Savings page.
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
+            # The collector accepts only a call with its bearer token. The volume is optional: a pod never waits for the console to start
+            # (the guard is in the request path); the exporter holds records until the file has a token (docs/audit.md).
+            - { name: AMBIT_OTEL_TOKEN_FILE, value: /var/run/ambit/collector-token/token }
             {{- end }}
             {{- with .Values.protection.presidio }}{{ if .analyzerURL }}
             - { name: AMBIT_PRESIDIO_ANALYZER_URL, value: {{ .analyzerURL | quote }} }
@@ -83,6 +86,14 @@ spec:
           readinessProbe: { httpGet: { path: /, port: health } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { memory: {{ .Values.protection.memoryLimitMiB }}Mi } }
+          {{- if .Values.evidence.enabled }}
+          volumeMounts:
+            - { name: collector-token, mountPath: /var/run/ambit/collector-token, readOnly: true }
+          {{- end }}
+      {{- if .Values.evidence.enabled }}
+      volumes:
+        - { name: collector-token, secret: { secretName: ambit-otel-collector-token, optional: true } }
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -137,7 +148,7 @@ spec:
                 keyId: {{ include "ambit.identity.logKeyId" . | quote }}
                 {{- end }}
               # The guard needs no credentials.
-              disallowedRequestHeaders: [authorization, cookie, x-ambit-user]
+              disallowedRequestHeaders: [authorization, cookie, x-ambit-user, x-ambit-person]
             methods:
               tools/list: Response
               tools/call: Full

@@ -48,4 +48,14 @@ spec:
     # Tool lists of per-user servers (metadata only), for the controller.
     - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: ambit-controller } } }]
       ports: [{ port: 8083 }]
+---
+# The grants namespace holds no pods: deny all ingress and egress by default.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ambit-grants-default-deny
+  namespace: {{ $grants }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
 {{- end }}

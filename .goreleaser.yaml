@@ -1,7 +1,9 @@
-# The ambit CLI release (spec 6). The release workflow's `publish` job creates the GitHub release with the quick-start
-# files; its `cli` job runs `goreleaser release`, which adds the archives and checksums.txt to that release and writes
-# nothing else. The Homebrew formula is written from checksums.txt by scripts/homebrew/formula.mjs (GoReleaser's own
-# formula publisher, `brews`, is deprecated in v2 and fails `goreleaser check`; ruling S6).
+# The ambit CLI release (spec 6). The reusable workflow release-build.yml (job `files`) runs `goreleaser release
+# --skip=publish`: GoReleaser builds the archives, the SBOMs and checksums.txt into dist/ and uploads nothing. The
+# workflow attests the files and uploads them all, with the quick-start files, to a draft GitHub release; release.yml
+# publishes that draft last (a published release is immutable). The Homebrew formula is written from checksums.txt
+# by scripts/homebrew/formula.mjs (GoReleaser's own formula publisher, `brews`, is deprecated in v2 and fails
+# `goreleaser check`; ruling S6).
 version: 2
 project_name: ambit
 
@@ -29,22 +31,11 @@ archives:
 checksum:
   name_template: checksums.txt
 
-# One SPDX JSON SBOM per archive (ambit_linux_amd64.tar.gz.sbom.json), made by syft (the cli job installs a pinned
-# version). The checksums below list the SBOM files, and the cli job attests them like the archives.
+# One SPDX JSON SBOM per archive (ambit_linux_amd64.tar.gz.sbom.json), made by syft (the files job installs a pinned
+# version). The checksums below list the SBOM files, and the build workflow attests them like the archives.
 sboms:
   - id: archive
     artifacts: archive
 
 changelog:
   disable: true
-
-release:
-  # The publish job already created the release (with --generate-notes); add the files, keep its notes.
-  mode: keep-existing
-  # A tag with a '-' (v0.2.0-rc.1) is marked as a prerelease on GitHub.
-  prerelease: auto
-  # The release workflow's cli job marks the release as the latest after the upload; GoReleaser must not do it
-  # (or undo it) earlier.
-  make_latest: "false"
-  # A re-run of the cli job replaces the files it uploaded before.
-  replace_existing_artifacts: true

@@ -4,6 +4,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -206,6 +207,14 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The chart's own Valkey gets its password from the Secret the console creates once (ambit-valkey); it is made
+	// before the Dex bootstrap so the Valkey pod can start while the console waits for Dex.
+	var valkeyPassword string
+	if os.Getenv("AMBIT_VALKEY_ADDR") != "" && os.Getenv("AMBIT_VALKEY_BUNDLED") == "true" {
+		if valkeyPassword, err = console.EnsureValkeyPassword(ctx, kube, ns); err != nil {
+			return err
+		}
+	}
 	scheme := runtime.NewScheme()
 	// Core types for the Secrets the Connect SSO page creates; Ambit types for the catalog.
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -214,12 +223,21 @@ func run(ctx context.Context) error {
 	if err := v1.AddToScheme(scheme); err != nil {
 		return err
 	}
-	objects, err := client.New(cfg, client.Options{Scheme: scheme})
+	// The token broker reads the owner record, held list, migration state and agent record on every request: the client's
+	// default 5 requests a second would stall a per-user MCP session behind its own authorization checks.
+	objCfg := rest.CopyConfig(cfg)
+	objCfg.QPS, objCfg.Burst = 50, 100
+	objects, err := client.New(objCfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return err
 	}
-	// ponytail: plaintext gRPC inside the cluster, limited by NetworkPolicy; add mTLS for EKS.
-	conn, err := grpc.NewClient(env("AMBIT_DEX_GRPC", "ambit-dex:5557"), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// Plain gRPC inside the cluster. The proxy in Dex's pod passes a call only with this pod's service account token (audience
+	// ambit-dex-api), which is read from its file at each call; NetworkPolicy is the second layer.
+	dexOpts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	if f := os.Getenv("AMBIT_DEX_TOKEN_FILE"); f != "" {
+		dexOpts = append(dexOpts, grpc.WithPerRPCCredentials(oauth.DexTokenFile(f)))
+	}
+	conn, err := grpc.NewClient(env("AMBIT_DEX_GRPC", "ambit-dex:5557"), dexOpts...)
 	if err != nil {
 		return err
 	}
@@ -251,9 +269,15 @@ func run(ctx context.Context) error {
 	var hydra *oauth.HydraAdmin // set with OAuth sign-in
 	keySvc := &console.KeyService{Client: objects, Namespace: ns, Now: time.Now, Settings: keySettings, Services: services, Agents: agents}
 	keySvc.RecordKey = console.AgentRecordKey(keys.SessionKey)
+	keySvc.PersonKey = console.PersonIdentityKey(keys.SessionKey)
 	if addr := os.Getenv("AMBIT_OAUTH_ADDR"); addr != "" {
 		// The internal API of OAuth sign-in (docs/oauth.md): only ambit-auth's own service account token is accepted.
-		api := &console.OAuthAPI{Keys: keySvc, Client: objects, Review: objects, Namespace: ns, Audience: "ambit-console", Subject: console.OAuthSubject(ns)}
+		// TokenReviews of the guard have a client of their own: the shared one allows 5 a second, the guard's limit for one address.
+		reviews, err := client.New(reviewConfig(cfg), client.Options{Scheme: scheme})
+		if err != nil {
+			return err
+		}
+		api := &console.OAuthAPI{Keys: keySvc, Client: objects, Review: reviews, Namespace: ns, Audience: "ambit-console", Subject: console.OAuthSubject(ns)}
 		osrv := &http.Server{Addr: addr, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			if err := osrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -270,7 +294,17 @@ func run(ctx context.Context) error {
 			hydra = &oauth.HydraAdmin{Base: h, TokenFile: os.Getenv("AMBIT_HYDRA_ADMIN_TOKEN_FILE")}
 		}
 	}
-	go console.RunLeader(ctx, kube, ns, podName, keySvc.StartTerm, keySvc.EndTerm)
+	// The grant store is wired before the key Lease starts: the migration retirement (M4) must see grants on its first
+	// repair and cannot race the assignment. With the app connections feature off (no AMBIT_GRANTS_NAMESPACE) M4 retires
+	// keys and agents with grants=0 and writes retiredAt; a later start with the feature on revokes leftover legacy grants
+	// in the hourly repair (legacy-window-ended).
+	gns := os.Getenv("AMBIT_GRANTS_NAMESPACE")
+	var conns *console.Connections
+	if gns != "" {
+		conns = &console.Connections{Client: objects, Namespace: ns, PublicURL: publicURL, Codec: console.Codec{Key: keys.SessionKey},
+			Store: &console.GrantStore{Client: objects, Namespace: gns, Key: keys.GrantKey}, Keys: keySvc}
+		keySvc.Conns, keySvc.Grants = conns, conns.Store
+	}
 	captureSettings, err := captureSettingsFromEnv()
 	if err != nil {
 		return err
@@ -332,13 +366,24 @@ func run(ctx context.Context) error {
 	}()
 	groupStore := &console.GroupStore{Client: objects, Namespace: ns}
 	approverStore := &console.ApproverStore{Client: objects, Namespace: ns}
+	// The Dex connectors whose account IDs are the provider's own (the chart renders them from sso.connectors): their accounts have the
+	// provider's issuer as their source, as the OAuth sign-in's do. A value that cannot be read stops the start: guessing would give two
+	// sources to one account.
+	var connectorIssuers map[string]string
+	if raw := os.Getenv("AMBIT_DEX_CONNECTOR_ISSUERS"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &connectorIssuers); err != nil {
+			return fmt.Errorf("AMBIT_DEX_CONNECTOR_ISSUERS: %w", err)
+		}
+	}
+	// Open sessions check the offboarding list and the void marks from one cached snapshot (at most one ConfigMap GET per second).
+	offboarding := console.NewOffboardingCache(objects, ns)
 	var auth *console.Auth
 	if err := retry(ctx, "dex discovery", func() (e error) {
 		auth, e = console.NewAuth(ctx, console.AuthConfig{
 			Issuer: publicURL + "/dex", InternalIssuer: os.Getenv("AMBIT_DEX_URL"), ClientID: console.ClientID, ClientSecret: keys.ClientSecret,
-			PublicURL: publicURL, SessionKey: keys.SessionKey, SessionTTL: time.Duration(hours) * time.Hour,
+			PublicURL: publicURL, SessionKey: keys.SessionKey, SessionTTL: time.Duration(hours) * time.Hour, ConnectorIssuers: connectorIssuers,
 			// The identity provider is this install's own Dex, which sends no auth_time (capture_stepup.go).
-			TokenMayLackAuthTime: true,
+			TokenMayLackAuthTime: true, Offboarding: offboarding,
 			OnSignIn: func(c context.Context, sess console.Session) {
 				groupStore.RecordAsync(c, sess.Groups)
 				approverStore.RecordAsync(c, sess)
@@ -357,11 +402,8 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	var conns *console.Connections
 	var reader *console.ToolReader
-	if gns := os.Getenv("AMBIT_GRANTS_NAMESPACE"); gns != "" {
-		conns = &console.Connections{Client: objects, Namespace: ns, PublicURL: publicURL, Codec: console.Codec{Key: keys.SessionKey},
-			Store: &console.GrantStore{Client: objects, Namespace: gns, Key: keys.GrantKey}}
+	if gns != "" {
 		go conns.RunChecks(ctx)
 		{
 			broker := &console.Broker{Conns: conns, Agents: keySvc}
@@ -373,7 +415,7 @@ func run(ctx context.Context) error {
 			}()
 			go func() { <-ctx.Done(); bsrv.Close() }()
 			slog.Info("token broker ready", "grants", gns)
-			reader = &console.ToolReader{Conns: conns, Namespace: ns, List: controller.ListToolsAt, TTL: 10 * time.Minute}
+			reader = &console.ToolReader{Conns: conns, Namespace: ns, Keys: keySvc, List: controller.ListToolsAt, TTL: 10 * time.Minute}
 			tsrv := &http.Server{Addr: ":8083", Handler: reader.Handler(), ReadHeaderTimeout: 10 * time.Second}
 			go func() {
 				if err := tsrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -383,6 +425,8 @@ func run(ctx context.Context) error {
 			go func() { <-ctx.Done(); tsrv.Close() }()
 		}
 	}
+	// Start the key Lease only after the grant store is wired: the first repair (M4) must see grants.
+	go console.RunLeader(ctx, kube, ns, podName, keySvc.StartTerm, keySvc.EndTerm)
 	gitops, err := gitopsFromEnv()
 	if err != nil {
 		return err
@@ -401,6 +445,16 @@ func run(ctx context.Context) error {
 				return err
 			}
 		}
+		// The collector's bearer token (the gateways, the guard, the controller, the console and the sign-in service send it) and, with
+		// the bundled ClickHouse, the password of the collector's own ClickHouse user. The collector starts once both exist.
+		if err := console.EnsureCollectorToken(ctx, kube, ns); err != nil {
+			return err
+		}
+		if !external {
+			if _, err := console.EnsureCollectorClickHousePassword(ctx, kube, ns); err != nil {
+				return err
+			}
+		}
 		tlsc, err := console.TLSConfig(os.Getenv("AMBIT_CLICKHOUSE_TLS") == "true", os.Getenv("AMBIT_CLICKHOUSE_CA"))
 		if err != nil {
 			return fmt.Errorf("ClickHouse TLS: %w", err)
@@ -409,6 +463,8 @@ func run(ctx context.Context) error {
 			Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE"), Password: pw, TLS: tlsc})
 		audit.AgentOwners = keySvc.AgentOwners
 		audit.KeyAgents = keySvc.AgentKeyPrefixes
+		audit.CaptureKeys = captureKeys
+		audit.People = keySvc.PeopleAt
 		audit.Prices = func(ctx context.Context) map[string]v1.ModelPrice { // by the model name clients send
 			var l v1.ModelList
 			if objects.List(ctx, &l, client.InNamespace(ns)) != nil {
@@ -448,7 +504,15 @@ func run(ctx context.Context) error {
 		}
 		audit.LogsRetentionOff = keepAll
 		days = min(days, console.MaxRetentionDays)
+		if external {
+			go console.RunViewSecurity(ctx, audit.DB, os.Getenv("AMBIT_CLICKHOUSE_COLLECTOR_USER") != "", 15*time.Second)
+		} else { // views first, then the collector's user, then the key "ready" that the collector waits for; it does not need otel_logs
+			go console.RunCollectorAccess(ctx, kube, ns, audit.DB, cmp.Or(os.Getenv("AMBIT_CLICKHOUSE_DATABASE"), "otel"), 15*time.Second)
+		}
 		go audit.RunSummaries(ctx, days, callDays, 15*time.Second) // retries until the collector has created otel_logs
+		keySvc.SetOnLeader(func(lead context.Context) {            // the steps copies/fills and only the leader runs them
+			audit.RunStepsBackfill(lead, callDays, 15*time.Second)
+		})
 		if captureSettings.Enabled {
 			if !external {
 				if err := console.EnsureCaptureClickHousePassword(ctx, kube, ns); err != nil {
@@ -456,6 +520,8 @@ func run(ctx context.Context) error {
 				}
 			}
 			go audit.RunCapture(ctx, captureWindows, captureKeys, captureSettings.MaxBytes, callDays, 15*time.Second)
+		} else {
+			go audit.RunAuditColumn(ctx, 15*time.Second) // an audit table of an older release still gets erase_id: expiry and erasure write proofs with capture off
 		}
 	}
 	if captureSettings.Enabled { // the certificate of ambit-capture: made here, and made again 30 days before it ends
@@ -481,8 +547,19 @@ func run(ctx context.Context) error {
 		}
 		captureEmit = emit
 		go (&console.CaptureExpiry{Windows: captureWindows, Keys: captureKeys, Store: store, Emit: emit, Margin: 10 * time.Minute}).Run(ctx)
-		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
-		go captureErase.RunResume(ctx) // an erasure that the last run did not finish is finished by its hash
+		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, People: keySvc, Emit: emit, Settle: 45 * time.Second, Enabled: captureSettings.Enabled, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
+		firstTry := make(chan struct{})
+		go captureErase.RunResume(ctx, firstTry) // an erasure that the last run did not finish is finished by its hash
+		// For as long as the console runs: rows of erased people that ClickHouse stored after the erasure (a write that the receiver gave up on).
+		// It starts after the first attempt of the recovery (so that the recovery counts the rows of an erasure that it finishes, and the sweep does not
+		// record them as late), and apart from it: a recovery that keeps failing must not stop the sweep of the other people.
+		go func() {
+			select {
+			case <-firstTry:
+				captureErase.RunSweep(ctx, 10*time.Minute)
+			case <-ctx.Done():
+			}
+		}()
 	}
 	// Notifications (docs/notifications.md): off unless the chart sets notifications.enabled. The address comes from a Secret
 	// file; no console screen sets it. Nothing starts when it is off.
@@ -511,9 +588,6 @@ func run(ctx context.Context) error {
 		if notifier != nil {
 			captureConsole.Notify = notifier
 		}
-		if bootstrapAdmin {
-			captureConsole.Password = &console.PasswordStep{Check: console.BootstrapPasswordCheck(kube, ns)}
-		}
 		captureWindows.Record = captureConsole.RecordStart // the start is on record before the window exists
 	}
 	if appAudit != nil || notifier != nil || captureSettings.Enabled {
@@ -533,12 +607,40 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("Valkey TLS: %w", err)
 		}
-		budgets = &console.Budgets{Client: objects, Namespace: ns,
-			Valkey: console.Valkey{Addr: addr, Password: os.Getenv("AMBIT_VALKEY_PASSWORD"), TLS: tlsc}}
+		// The chart's own Valkey uses the password made before the Dex bootstrap; an external Valkey keeps its own
+		// password from AMBIT_VALKEY_PASSWORD, and the one-argument AUTH.
+		vk := console.Valkey{Addr: addr, Password: os.Getenv("AMBIT_VALKEY_PASSWORD"), TLS: tlsc}
+		if valkeyPassword != "" {
+			vk.Username, vk.Password = "default", valkeyPassword
+		}
+		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk}
+	}
+	keySvc.Sessions = auth.Sessions // a hold ends the console sessions of the address
+	// One password step for capture and for the people decisions (L-2): one failure counter per 5 minutes, not two.
+	var passwordStep *console.PasswordStep
+	if bootstrapAdmin {
+		passwordStep = &console.PasswordStep{Check: console.BootstrapPasswordCheck(kube, ns)}
+	}
+	if captureConsole != nil && passwordStep != nil {
+		captureConsole.Password = passwordStep
 	}
 	var scim *console.SCIM
+	var people *console.People
 	if conns != nil {
-		scim = &console.SCIM{Client: objects, Namespace: ns, Token: keys.SCIMToken, Conns: conns, Sessions: auth.Sessions, Keys: keySvc}
+		scim = &console.SCIM{Client: objects, Namespace: ns, Token: keys.SCIMToken, Conns: conns, Sessions: auth.Sessions, Keys: keySvc, Windows: captureWindows}
+	}
+	if keySvc != nil {
+		// The decision on a held address must work without the app connections feature too: its offboarding then has no grants to
+		// revoke, and writes its record in the namespace of the console.
+		offboarder := scim
+		peopleConns := conns
+		if offboarder == nil {
+			peopleConns = &console.Connections{Client: objects, Namespace: ns, Store: &console.GrantStore{Client: objects, Namespace: ns, Key: keys.GrantKey}, Keys: keySvc}
+			offboarder = &console.SCIM{Client: objects, Namespace: ns, Conns: peopleConns, Sessions: auth.Sessions, Keys: keySvc, Windows: captureWindows}
+		}
+		people = &console.People{Keys: keySvc, SCIM: offboarder, Windows: captureWindows, Conns: peopleConns, Client: objects, Namespace: ns}
+		people.Password = passwordStep
+		keySvc.SetAfterRepair(people.Resume)
 	}
 	catalogPresets, err := presets.All()
 	if err != nil {
@@ -582,7 +684,7 @@ func run(ctx context.Context) error {
 		testCalls = &console.TestCalls{Gateway: gw}
 	}
 	srv := &http.Server{Addr: ":8080", Handler: console.NewServer(auth, web.FS(), loginOpts,
-		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, OwnSecrets: v1.ParseOwnSecrets(os.Getenv("AMBIT_OWN_SECRETS")), Erase: captureErase, Capture: captureConsole, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
+		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, OwnSecrets: v1.ParseOwnSecrets(os.Getenv("AMBIT_OWN_SECRETS")), Erase: captureErase, Capture: captureConsole, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, People: people, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
 			Groups: groupStore, Approvers: approverStore, Keys: keySvc, TestCalls: testCalls, LLMURL: os.Getenv("AMBIT_LLM_URL"), MCPURL: os.Getenv("AMBIT_MCP_URL")}), ReadHeaderTimeout: 10 * time.Second}
 	shutDone := make(chan struct{})
 	go func() {
@@ -598,4 +700,13 @@ func run(ctx context.Context) error {
 	}
 	<-shutDone // ListenAndServe returns when Shutdown starts; wait for running requests, so their audit records are queued before the recorder closes
 	return nil
+}
+
+// reviewConfig is the API client configuration for the TokenReviews of the OAuth internal API. client-go's default is 5 requests a
+// second (burst 10), which equals the guard's limit for one source address (internal/oauth guardReviewRate): one address could use up
+// all reviews, and ambit-auth's own review (needed every 30 seconds) would wait. 50 a second (burst 100) is what ambit-auth's proxies use.
+func reviewConfig(cfg *rest.Config) *rest.Config {
+	rc := rest.CopyConfig(cfg)
+	rc.QPS, rc.Burst = 50, 100
+	return rc
 }

@@ -1,0 +1,66 @@
+{
+ "generationTime": "2026-12-16T00:00:00Z",
+ "summaryDetails": {
+  "frameworks": [
+   {
+    "name": "NSA",
+    "status": "failed",
+    "score": 50,
+    "complianceScore": 80,
+    "controls": {
+     "C-0270": {
+      "controlID": "C-0270",
+      "status": "failed"
+     }
+    }
+   },
+   {
+    "name": "MITRE",
+    "status": "failed",
+    "score": 50,
+    "complianceScore": 80,
+    "controls": {
+     "C-0270": {
+      "controlID": "C-0270",
+      "status": "failed"
+     }
+    }
+   }
+  ]
+ },
+ "resources": [
+  {
+   "resourceID": "path=123/api=apps/v1//Deployment/ambit-console",
+   "object": {
+    "apiVersion": "apps/v1",
+    "kind": "Deployment",
+    "metadata": {
+     "name": "ambit-console"
+    },
+    "spec": {}
+   }
+  }
+ ],
+ "results": [
+  {
+   "resourceID": "path=123/api=apps/v1//Deployment/ambit-console",
+   "controls": [
+    {
+     "controlID": "C-0270",
+     "name": "Ensure CPU limits are set",
+     "status": {
+      "status": "failed"
+     },
+     "severity": "High",
+     "rules": [
+      {
+       "name": "resources-cpu-limits",
+       "status": "failed",
+       "subStatus": ""
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

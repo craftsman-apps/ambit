@@ -109,9 +109,10 @@ pass "2c ambit upgrade --local: stored values stay, -f --reuse-values layers"
 
 # 3 · check --deep --production: one test call per model, and the collector sends that call's record to ClickHouse (P4)
 PW=$("$AMBIT" local password --name "$NAME")
-TOK=$(curl -s "http://console.localtest.me:$PORT/dex/token" -d grant_type=password -d client_id=ambit-cli \
-  -d scope="openid email profile" --data-urlencode username=admin@ambit.local --data-urlencode password="$PW" \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+curl -s "http://console.localtest.me:$PORT/dex/token" -d grant_type=password -d client_id=ambit-cli \
+  -d scope="openid email profile" --data-urlencode username=admin@ambit.local --data-urlencode password="$PW" > "$O/dex-token.json"
+TOK=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["access_token"])' "$O/dex-token.json")
+rm -f "$O/dex-token.json"
 AMBIT_TOKEN=$TOK "$AMBIT" check --context "$CTX" --deep --production --verbose --output json > "$O/deep.json" 2> "$O/deep.err" || true
 python3 - "$O/deep.json" <<'PY' || { cat "$O/deep.err"; fail "3 --deep results"; }
 import json, sys
@@ -146,11 +147,12 @@ rc=0; "$AMBIT" check --kubeconfig "$W/view.kubeconfig" --production --verbose --
 python3 - "$O/view.json" <<'PY' || fail "6 restricted results"
 import json, sys
 rs = json.load(open(sys.argv[1]))
-assert len(rs) == 24, len(rs)                      # H1-H10 and P1-P14
+assert len(rs) == 25, len(rs)                      # H1-H11 and P1-P14
 for r in rs:
     assert r["status"] in ("pass", "warn", "fail", "unknown", "n/a"), r
     if r["status"] == "unknown":
         assert "cannot " in r["message"], r       # names the missing permission
+assert any(r["id"] == "H11" for r in rs)            # H11 is present
 assert any(r["status"] == "unknown" for r in rs)   # view cannot read Secrets, so some checks could not look
 PY
 pass "6 check with view only: every line ends in a valid status; unknown lines name the permission"

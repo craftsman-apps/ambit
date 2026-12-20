@@ -115,14 +115,17 @@ func r3Installed(_ context.Context, e *Env) Result {
 	}
 }
 
-// R4: a default StorageClass exists when the chart's own ClickHouse is on (it keeps its data on a volume). The
+// R4: a default StorageClass exists when the chart's own ClickHouse is on (it keeps its data on a volume; it is on unless the
+// values say evidence.enabled: false). The
 // chart's Valkey keeps no data on disk, so it needs none (ruling S11).
 func r4StorageClass(ctx context.Context, e *Env) Result {
 	v := e.ValuesFile
 	if v == nil {
 		return res(NA, "values", "no values file given (-f values.yaml)")
 	}
-	if !boolean(v, "evidence.enabled") || str(v, "evidence.clickhouse.external.host") != "" {
+	// A values file that does not set evidence.enabled gets the chart's default, which is on since 0.9.0.
+	// An explicit false, or a null (Helm drops the default of a key that the values set to null), is off.
+	if on, set := get(v, "evidence.enabled"); (set && (on == false || on == nil)) || str(v, "evidence.clickhouse.external.host") != "" {
 		return res(NA, "values", "the chart's own ClickHouse is not used")
 	}
 	var list storagev1.StorageClassList

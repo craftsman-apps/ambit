@@ -16,8 +16,12 @@ type SessionStore struct {
 }
 
 type storedSession struct {
-	email string
-	exp   int64
+	email     string
+	exp       int64
+	bootstrap bool
+	// signedIn is the unix second the session was issued at (the cookie's signedIn); it is compared with the
+	// offboarding void mark, including for sessions of people who are idle.
+	signedIn int64
 	// fresh is the unix time of the last sign-in that the console accepts as fresh (a sign-in, or a step-up, with the identity
 	// provider; capture_stepup.go). pwAt is the time of the last password step of the bootstrap admin. grant is the end of the 15-minute
 	// content grant. All three live here, not in the cookie: a sign-out, a revocation or a restart ends them, and a copy of the cookie
@@ -28,15 +32,24 @@ type storedSession struct {
 func NewSessionStore() *SessionStore { return &SessionStore{byID: map[string]storedSession{}} }
 
 func (s *SessionStore) Add(id, email string, exp int64) {
+	s.add(id, storedSession{email: email, exp: exp})
+}
+
+// AddSession stores a session with its sign-in time and bootstrap flag, for the offboarding check of idle sessions.
+func (s *SessionStore) AddSession(sess Session) {
+	s.add(sess.ID, storedSession{email: sess.Email, exp: sess.Exp, signedIn: sess.SignedIn, bootstrap: sess.Bootstrap})
+}
+
+func (s *SessionStore) add(id string, v storedSession) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().Unix()
-	for k, v := range s.byID { // drop expired entries so the map cannot grow without bound
-		if v.exp < now {
+	for k, old := range s.byID { // drop expired entries so the map cannot grow without bound
+		if old.exp < now {
 			delete(s.byID, k)
 		}
 	}
-	s.byID[id] = storedSession{email: email, exp: exp}
+	s.byID[id] = v
 }
 
 // SessionProof is what a session has proved: see storedSession.
@@ -98,6 +111,24 @@ func (s *SessionStore) Remove(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.byID, id)
+}
+
+// EndWhere removes every stored session whose person and sign-in time match blocked. The offboarding check calls it
+// with each readable snapshot, so a person added to the list by hand also ends their idle sessions without a request.
+func (s *SessionStore) EndWhere(blocked func(email string, signedIn int64) bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for k, v := range s.byID {
+		if v.bootstrap {
+			continue // the bootstrap admin is not a person of the identity provider: it is exempt, as at sign-in
+		}
+		if blocked(v.email, v.signedIn) {
+			delete(s.byID, k)
+			n++
+		}
+	}
+	return n
 }
 
 // RevokeUser ends every session of one person; offboarding (step 6) calls this. Email addresses are compared without regard to case:

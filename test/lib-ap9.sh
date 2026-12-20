@@ -1,0 +1,372 @@
+# shellcheck shell=bash
+# Shared helpers of the AP9 load and reliability suites (test/stress.sh, test/restarts.sh, test/rollback.sh).
+# Source after test/lib.sh (NS, fail, kind_node and on_exit come from there).
+
+# Refuse a kubeconfig that does not name a local kind cluster of this test, before any change. The selected context
+# must be kind-<name>, the cluster <name> must exist in kind, and the selected API endpoint and CA must match the
+# kubeconfig that kind writes for that cluster (so a kubeconfig whose context name and endpoint belong to two
+# different clusters cannot pass). The validated context is then pinned in a private copy of the kubeconfig, used for
+# every later kubectl and helm call through KUBECONFIG, so mutations cannot move to another context.
+ap9_require_kind_cluster() {
+  [[ -s "${KUBECONFIG:-}" ]] || fail "KUBECONFIG must point to the kubeconfig file of a kind cluster of this test"
+  local ctx name kindkc server ca want_server want_ca
+  ctx=$(kubectl config current-context 2>/dev/null) || fail "kubectl cannot read the context of KUBECONFIG=$KUBECONFIG"
+  [[ "$ctx" == kind-?* ]] || fail "the kubectl context must be a kind cluster of this test (kind-<name>), got '$ctx'"
+  name=${ctx#kind-}
+  if [[ -n "${KIND_CLUSTER:-}" && "$KIND_CLUSTER" != "$name" ]]; then
+    fail "KIND_CLUSTER=$KIND_CLUSTER does not match the context $ctx"
+  fi
+  kind get clusters 2>/dev/null | grep -qx "$name" || fail "the kind cluster '$name' named by context $ctx does not exist"
+  kindkc="${W:-${TMPDIR:-/tmp}}/ap9-kind-$name-$$.kubeconfig"
+  kind get kubeconfig --name "$name" > "$kindkc" 2>/dev/null || fail "cannot read the kubeconfig of the kind cluster '$name'"
+  server=$(kubectl config view --minify --raw --kubeconfig "$KUBECONFIG" -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)
+  want_server=$(kubectl config view --minify --raw --kubeconfig "$kindkc" -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)
+  case "$server" in
+    https://127.0.0.1:* | https://localhost:* | https://\[::1\]:*) ;;
+    *) fail "the API endpoint '$server' of context $ctx is not a local kind cluster; refusing to touch it" ;;
+  esac
+  [[ -n "$want_server" && "$server" == "$want_server" ]] ||
+    fail "the API endpoint '$server' of context $ctx does not match the kind cluster '$name' ($want_server); refusing to touch it"
+  ca=$(kubectl config view --minify --raw --kubeconfig "$KUBECONFIG" -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' 2>/dev/null || true)
+  if [[ -z "$ca" ]]; then
+    local capath
+    capath=$(kubectl config view --minify --raw --kubeconfig "$KUBECONFIG" -o jsonpath='{.clusters[0].cluster.certificate-authority}' 2>/dev/null || true)
+    [[ -n "$capath" && -r "$capath" ]] && ca=$(shasum -a 256 < "$capath" | awk '{print $1}')
+  fi
+  want_ca=$(kubectl config view --minify --raw --kubeconfig "$kindkc" -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' 2>/dev/null || true)
+  if [[ -z "$want_ca" ]]; then
+    local want_path
+    want_path=$(kubectl config view --minify --raw --kubeconfig "$kindkc" -o jsonpath='{.clusters[0].cluster.certificate-authority}' 2>/dev/null || true)
+    [[ -n "$want_path" && -r "$want_path" ]] && want_ca=$(shasum -a 256 < "$want_path" | awk '{print $1}')
+  fi
+  [[ -n "$ca" && -n "$want_ca" && "$ca" == "$want_ca" ]] ||
+    fail "the CA of context $ctx does not match the kind cluster '$name'; refusing to touch it"
+  rm -f "$kindkc"
+  local pin="${W:-${TMPDIR:-/tmp}}/ap9-pinned-$$.kubeconfig"
+  kubectl config view --minify --raw --kubeconfig "$KUBECONFIG" > "$pin" 2>/dev/null || fail "cannot pin the validated context $ctx"
+  chmod 600 "$pin"
+  export KUBECONFIG="$pin"
+  export AP9_KUBECONTEXT="$ctx"
+  export AP9_KIND_CLUSTER="$name"
+}
+ap9_kind_cluster_name() {
+  if [[ -n "${AP9_KIND_CLUSTER:-}" ]]; then echo "$AP9_KIND_CLUSTER"; return 0; fi
+  local c; c=$(kubectl config current-context 2>/dev/null) || return 1
+  [[ "$c" == kind-?* ]] || return 1
+  echo "${c#kind-}"
+}
+
+# Output directory and raw directory of a suite. OUT defaults to $PWD/results and is created when missing; an old
+# suite JSON in OUT is removed at start, so a failed run never leaves an old verdict behind.
+ap9_out_init() { # suite
+  OUT=${OUT:-$PWD/results}
+  mkdir -p "$OUT"
+  OUT=$(cd "$OUT" && pwd)
+  rm -f "$OUT/$1.json"
+  RAW=$OUT/raw/$1
+  rm -rf "$RAW"
+  mkdir -p "$RAW"
+}
+
+# A values file that makes the chart use the candidate image, built and loaded in the kind node (never pulled).
+ap9_image_values() { # file image
+  local f=$1 img=$2
+  [[ "$img" == *:* ]] || fail "CANDIDATE_IMAGE must be repository:tag, got '$img'"
+  local repo=${img%:*} tag=${img##*:}
+  cat > "$f" <<YAML
+console:
+  image:
+    repository: $repo
+    tag: $tag
+    pullPolicy: Never
+YAML
+}
+
+ap9_check_chart_deps() {
+  if ! ls charts/ambit/charts/*.tgz >/dev/null 2>&1; then
+    fail "charts/ambit/charts has no packaged dependencies; run make deps (or helm dependency build charts/ambit) first"
+  fi
+}
+
+ap9_candidate_commit() { git rev-parse --short HEAD 2>/dev/null || echo unknown; }
+
+ap9_chart_version() {
+  sed -n 's/^version:[[:space:]]*//p' charts/ambit/Chart.yaml | head -1
+}
+
+# Candidate object for the common JSON fields: chart version, commit, image.
+ap9_candidate_json() { # version image
+  AP9_CV=$1 AP9_CI=$2 AP9_CC=$(ap9_candidate_commit) python3 -c '
+import json, os
+print(json.dumps({"chart_version": os.environ["AP9_CV"], "commit": os.environ["AP9_CC"], "image": os.environ["AP9_CI"]}))'
+}
+
+ap9_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+ap9_epoch() { python3 -c 'import time; print(time.time())'; }
+
+# kind_node from test/kindnode.sh works from the kubectl context of the kubeconfig the script runs with.
+
+# ClickHouse query inside the ClickHouse pod; the password stays in the pod's environment.
+ap9_ch() {
+  # shellcheck disable=SC2016
+  kubectl -n "$NS" exec statefulset/ambit-clickhouse -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1" 2>/dev/null | tr -d '\r'
+}
+
+ap9_sha16() { printf %s "$1" | shasum -a 256 | cut -c1-16; }
+
+# ap9_pod_for COMPONENT: the name of the newest Running pod of a watched component.
+ap9_pod_for() {
+  local comp=$1 sel
+  case "$comp" in
+    clickhouse) echo ambit-clickhouse-0; return 0 ;;
+    gateway) sel=gateway.networking.k8s.io/gateway-name=ambit ;;
+    guard) sel=app.kubernetes.io/name=ambit-guard ;;
+    collector) sel=app.kubernetes.io/name=ambit-otel-collector ;;
+    console) sel=app.kubernetes.io/name=ambit-console ;;
+    controller) sel=app.kubernetes.io/name=ambit-controller ;;
+    *) return 1 ;;
+  esac
+  kubectl -n "$NS" get pods -l "$sel" -o json 2>/dev/null | python3 -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+    items = [p for p in d.get("items", []) if (p.get("status") or {}).get("phase") == "Running"]
+    items.sort(key=lambda p: (p.get("metadata") or {}).get("creationTimestamp", ""))
+    print((items[-1]["metadata"]["name"] if items else ""))
+except Exception:
+    print("")'
+}
+
+ap9_pod_uid() { kubectl -n "$NS" get pod "$1" -o jsonpath='{.metadata.uid}' 2>/dev/null || true; }
+
+ap9_pod_is_ready() {
+  [[ "$(kubectl -n "$NS" get pod "$1" -o jsonpath='{range .status.conditions[?(@.type=="Ready")]}{.status}{end}' 2>/dev/null || true)" == True ]]
+}
+
+ap9_restarts() { # pod name -> sum of the restart counts of its containers
+  kubectl -n "$NS" get pod "$1" -o jsonpath='{range .status.containerStatuses[*]}{.restartCount}{" "}{end}' 2>/dev/null |
+    awk '{s = 0; for (i = 1; i <= NF; i++) s += $i; print s}'
+}
+
+# ap9_wait_new_pod COMPONENT OLD_NAME OLD_UID TIMEOUT_SECONDS: waits until a pod other than the old one is Ready
+# (a new pod name or UID for a Deployment deleted pod; the same StatefulSet pod name with a new UID after deletion).
+# Sets AP9_READY_POD to the pod name. Returns 1 on timeout.
+ap9_wait_new_pod() {
+  local comp=$1 old_name=$2 old_uid=$3 end=$((SECONDS + $4)) name uid
+  AP9_READY_POD=""
+  while (( SECONDS < end )); do
+    name=$(ap9_pod_for "$comp" || true)
+    if [[ -n "$name" ]]; then
+      uid=$(ap9_pod_uid "$name")
+      if [[ -n "$uid" && "$uid" != "$old_uid" ]] && { [[ "$name" != "$old_name" ]] || [[ "$comp" == clickhouse ]]; } && ap9_pod_is_ready "$name"; then
+        # shellcheck disable=SC2034
+        AP9_READY_POD=$name
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# ap9_wait_restarted POD OLD_RESTARTS TIMEOUT_SECONDS: waits until a container of the pod has restarted (restart count
+# above OLD_RESTARTS) and the pod is Ready again. Used after a container kill through crictl.
+ap9_wait_restarted() {
+  local pod=$1 old=$2 end=$((SECONDS + $3))
+  while (( SECONDS < end )); do
+    if (( $(ap9_restarts "$pod") > old )) && ap9_pod_is_ready "$pod"; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# ap9_crictl_kill POD: SIGKILL the first container of the pod through crictl in the kind node, as test/step12.sh does.
+ap9_crictl_kill() {
+  local pod=$1 cid node cluster label
+  cid=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].containerID}')
+  cid=${cid#containerd://}
+  [[ -n "$cid" ]] || return 1
+  # The node container of the selected pod, not a name found from the context alone. The node must be a node of this
+  # Kubernetes cluster and its docker container must carry the kind cluster label of this cluster before docker exec.
+  node=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.spec.nodeName}')
+  [[ -n "$node" ]] || return 1
+  kubectl get node "$node" >/dev/null 2>&1 || return 1
+  cluster=$(ap9_kind_cluster_name) || return 1
+  label=$(docker inspect -f '{{index .Config.Labels "io.x-k8s.kind.cluster"}}' "$node" 2>/dev/null) || return 1
+  [[ "$label" == "$cluster" ]] || return 1
+  docker inspect "$node" >/dev/null 2>&1 || return 1
+  docker exec "$node" sh -c "kill -KILL \$(crictl inspect --output go-template --template '{{.info.pid}}' $cid)" >/dev/null
+}
+
+# ap9_wait_ready_all: waits for every Deployment and StatefulSet in NS to finish its rollout (up to TIMEOUT seconds).
+ap9_wait_ready_all() { # timeout
+  local end=$((SECONDS + $1)) kind name
+  while (( SECONDS < end )); do
+    local pending=""
+    while read -r kind name; do
+      [[ -n "$kind" ]] || continue
+      kubectl -n "$NS" rollout status "$kind/$name" --timeout=5s >/dev/null 2>&1 || pending="$pending $kind/$name"
+    done < <(kubectl -n "$NS" get deploy,statefulset -o name 2>/dev/null | sed 's|^deployment.apps/|deploy |; s|^statefulset.apps/|statefulset |')
+    [[ -z "$pending" ]] && return 0
+    sleep 3
+  done
+  return 1
+}
+
+# ap9_load_done OUT_FILE STATS_FILE: true when a load tool that was asked to stop wrote its result line and stats JSON.
+ap9_load_done() {
+  [[ -s "$1" ]] || return 1
+  grep -q 'p50=.*offered=.*completed=.*errors=' "$1" || return 1
+  [[ -s "$2" ]] || return 1
+  python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$2" >/dev/null 2>&1
+}
+
+# --- Helm rollback (used by test/rollback.sh and its script-level test)
+snapshot_controller_fields() { # out
+  python3 test/ap9_report.py controller-fields --ns "$NS" --out "$1" >/dev/null 2>&1 || true
+}
+# ownership_policies LOG: prints the access-log policy names when LOG is the Helm "invalid ownership metadata" error on
+# an Ambit controller-written access-log policy; returns 1 otherwise.
+ownership_policies() {
+  grep -Eqi 'invalid ownership metadata' "$1" || return 1
+  local objs
+  objs=$(grep -Eo 'ambit-(public-)?access-log' "$1" | sort -u | tr '\n' ' ')
+  [[ -n "$objs" ]] || return 1
+  local o
+  for o in $objs; do printf '%s\n' "$o"; done
+}
+# controller_steps NAME POLICIES: the documented controller steps (stop the controller, wait for its pod to be gone,
+# delete the controller-written access-log policy). Every command is checked individually in a subshell with set -e, so
+# a failed scale or wait aborts before any delete and before any rollback retry. Returns 1 when a step failed.
+controller_steps() {
+  local name=$1 objs=$2
+  (
+    set -e
+    echo "documented rollback of the controller-written access-log policy: stop the controller, delete $objs"
+    kubectl -n "$NS" scale deployment/ambit-controller --replicas=0 || { echo "scale deployment/ambit-controller failed"; exit 1; }
+    kubectl -n "$NS" wait pod -l app.kubernetes.io/name=ambit-controller --for=delete --timeout=120s || { echo "wait for the controller pod failed"; exit 1; }
+    local o
+    for o in $objs; do
+      kubectl -n "$NS" delete agentgatewaypolicy "$o" --ignore-not-found || { echo "delete agentgatewaypolicy $o failed"; exit 1; }
+    done
+  ) > "$RAW/logs/helm-rollback-$name-controller-steps.log" 2>&1
+}
+# helm_rollback_try NAME REVISION: rolls back with `helm rollback`, client-side on Helm 4 (--server-side=false): the
+# three-way merge from the current release manifest to the previous one removes fields that the new chart added and that
+# another field manager (ambit, the client-side CLI upgrade) owns. A server-side rollback with --force-conflicts takes
+# over the changed fields but leaves those added fields in place (the release run on a kind cluster found the 0.9.0 Dex
+# sidecar container and the console's token volume left behind, so the previous console and Dex did not start).
+# An "invalid ownership metadata" error on the controller-written access-log policy runs the documented controller steps
+# (stop the controller, wait for its pod, delete the policies) and retries the plain rollback, with every step checked so
+# a failed scale or wait aborts before any delete or retry. Diagnostic controller-field snapshots are kept per attempt;
+# the immutable reference snapshot is taken on the previous release before the upgrade and is never replaced. Sets
+# RO_PLAIN_RC, RO_PLAIN2_RC, RO_CONTROLLER_STEPS, RO_FORCED_ATTEMPTED (false), RO_FORCED_RC (empty), RO_FINAL_RC and
+# RO_FAIL_REASON.
+# shellcheck disable=SC2034
+helm_rollback_try() {
+  local name=$1 rev=$2
+  local plain="$RAW/logs/helm-rollback-$name-plain.log" plain2="$RAW/logs/helm-rollback-$name-plain2.log"
+  local flags=()
+  if [[ "$HELM_MAJOR" == 4 ]]; then flags+=(--server-side=false); fi
+  rm -f "$plain2" "$RAW/logs/helm-rollback-$name-controller-steps.log"
+  RO_PLAIN_RC=0; RO_PLAIN2_RC=""; RO_CONTROLLER_STEPS=false; RO_FORCED_ATTEMPTED=false
+  RO_FORCED_RC=""; RO_FINAL_RC=0; RO_FAIL_REASON=""
+  snapshot_controller_fields "$RAW/controller-fields-before-plain-$name.json"
+  helm rollback "$name" "$rev" -n "$NS" --wait --timeout "$HELM_TIMEOUT" ${flags[@]+"${flags[@]}"} > "$plain" 2>&1 || RO_PLAIN_RC=$?
+  snapshot_controller_fields "$RAW/controller-fields-after-plain-$name.json"
+  if [[ "$RO_PLAIN_RC" == 0 ]]; then
+    RO_FINAL_RC=0
+    return 0
+  fi
+  local own
+  if own=$(ownership_policies "$plain"); then
+    RO_CONTROLLER_STEPS=true
+    if ! controller_steps "$name" "$own"; then
+      RO_FINAL_RC=$RO_PLAIN_RC
+      RO_FAIL_REASON="the documented controller steps failed: $(tail -c 180 "$RAW/logs/helm-rollback-$name-controller-steps.log" | tr '\n\t' '  ')"
+      return "$RO_FINAL_RC"
+    fi
+    RO_PLAIN2_RC=0
+    helm rollback "$name" "$rev" -n "$NS" --wait --timeout "$HELM_TIMEOUT" ${flags[@]+"${flags[@]}"} > "$plain2" 2>&1 || RO_PLAIN2_RC=$?
+    snapshot_controller_fields "$RAW/controller-fields-after-plain2-$name.json"
+    RO_FINAL_RC=$RO_PLAIN2_RC
+    if [[ "$RO_PLAIN2_RC" != 0 ]]; then
+      RO_FAIL_REASON="plain helm rollback after the controller steps failed: $(tail -c 180 "$plain2" | tr '\n\t' '  ')"
+    fi
+    return "$RO_FINAL_RC"
+  fi
+  RO_FINAL_RC=$RO_PLAIN_RC
+  RO_FAIL_REASON="plain helm rollback failed without the controller-owned access-log policy error: $(tail -c 180 "$plain" | tr '\n\t' '  ')"
+  return "$RO_FINAL_RC"
+}
+
+# ap9_wait_records WID HASHES_FILE WINDOW_STARTED WINDOW_ENDED: waits until the audit records of the dispatched requests
+# are confirmed, then appends the counts row to $RAW/counts.tsv. ClickHouse rows are joined to the hashes of the
+# requests actually dispatched (unrelated session hashes in the window are counted separately and ignored). A query
+# error or a missing collector metric is counted, never turned into 0. A count is confirmed only after the collector's
+# clickhouse exporter queue and in-flight requests are both 0 and the matched counts stay unchanged for DRAIN_STABLE
+# seconds (each poll drained); DRAIN_TIMEOUT bounds the wait. When the deadline is reached the row has confirmed=false
+# (incomplete). Uses ap9_ch and ap9_collector_metrics (defined by test/restarts.sh; tests stub both).
+# shellcheck disable=SC2034
+ap9_wait_records() { # wid hashes_file ws we
+  local wid=$1 hf=$2 ws=$3 we=$4
+  local dispatched=0 sql="" end=$((SECONDS + DRAIN_TIMEOUT)) stable=0 prev_sig="" prev_drained=false
+  local poll=${AP9_WAIT_POLL:-2}
+  local confirmed=false drained=false qerr=0 merr=0
+  local matched_rows="" matched_distinct="" duplicate_rows="" duplicate_hashes="" unrelated_rows=""
+  local out parsed drain_json metrics sig okrow
+  if [[ -s "$hf" ]]; then dispatched=$(wc -l < "$hf" | tr -d ' '); fi
+  if (( dispatched > 0 )); then
+    sql=$(python3 test/ap9_report.py restarts-match-sql --dispatched "$hf" --start "$ws" --end "$we" 2>/dev/null) || sql=""
+  fi
+  while (( SECONDS < end )); do
+    okrow=false
+    if [[ -n "$sql" ]] && out=$(ap9_ch "$sql" 2>/dev/null) && [[ -n "$out" ]]; then
+      printf '%s\n' "$out" > "$W/ap9-match-row"
+      if parsed=$(python3 test/ap9_report.py restarts-match-parse --file "$W/ap9-match-row" 2>/dev/null) && [[ -n "$parsed" ]]; then
+        matched_rows=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["matched_rows"])' "$parsed")
+        matched_distinct=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["matched_distinct"])' "$parsed")
+        duplicate_rows=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["duplicate_rows"])' "$parsed")
+        duplicate_hashes=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["duplicate_hashes"])' "$parsed")
+        unrelated_rows=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["unrelated_rows"])' "$parsed")
+        okrow=true
+      else
+        qerr=$((qerr + 1))
+      fi
+    else
+      qerr=$((qerr + 1))
+    fi
+    drained=false
+    if metrics=$(ap9_collector_metrics 2>/dev/null) && [[ -n "$metrics" ]]; then
+      printf '%s\n' "$metrics" > "$W/ap9-collector-metrics"
+      drain_json=$(python3 test/ap9_report.py collector-drain --file "$W/ap9-collector-metrics" 2>/dev/null || true)
+      if [[ -n "$drain_json" ]] && python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1])["available"] else 1)' "$drain_json" 2>/dev/null; then
+        if python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1])["drained"] else 1)' "$drain_json" 2>/dev/null; then drained=true; fi
+      else
+        merr=$((merr + 1))
+      fi
+    else
+      merr=$((merr + 1))
+    fi
+    if [[ $okrow == true ]]; then
+      sig="$matched_rows/$matched_distinct/$duplicate_rows/$duplicate_hashes/$unrelated_rows"
+      if [[ "$drained" == true && "$prev_drained" == true && "$sig" == "$prev_sig" ]]; then
+        stable=$((stable + poll))
+      else
+        stable=0
+      fi
+      prev_sig=$sig; prev_drained=$drained
+      if [[ "$drained" == true ]] && { (( DRAIN_STABLE == 0 )) || (( stable >= DRAIN_STABLE )); }; then
+        confirmed=true
+        break
+      fi
+    else
+      stable=0; prev_sig=""; prev_drained=false
+    fi
+    sleep "$poll"
+  done
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$wid" "$dispatched" "${matched_rows:-}" \
+    "${matched_distinct:-}" "${duplicate_rows:-}" "${duplicate_hashes:-}" "${unrelated_rows:-}" "$confirmed" "$drained" "$qerr" "$merr" >> "$RAW/counts.tsv"
+  echo "  $wid: dispatched=$dispatched matched=${matched_rows:-?}/${matched_distinct:-?} dup=${duplicate_rows:-?} unrelated=${unrelated_rows:-?} confirmed=$confirmed drained=$drained query_errors=$qerr metrics_errors=$merr"
+}

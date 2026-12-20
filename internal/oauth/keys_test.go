@@ -103,10 +103,21 @@ func TestEnsureJitterLooksAgain(t *testing.T) {
 	defer stop()
 	k.Jitter = 50 * time.Millisecond
 	k.Sets = SigningSets[:1]
-	go func() { time.Sleep(5 * time.Millisecond); f.mu.Lock(); f.sets[SigningSets[0]] = 1; f.mu.Unlock() }()
+	var other sync.WaitGroup
+	other.Add(1)
+	go func() {
+		defer other.Done()
+		time.Sleep(5 * time.Millisecond)
+		f.mu.Lock()
+		f.sets[SigningSets[0]] = 1
+		f.mu.Unlock()
+	}()
 	// Often the other pod's key is there at the second look; either way the set ends with 1 key, or the error says 2.
 	err := k.Ensure(t.Context())
+	other.Wait()
+	f.mu.Lock()
 	n := f.sets[SigningSets[0]]
+	f.mu.Unlock()
 	if (err == nil) != (n == 1) {
 		t.Fatalf("error %v with %d keys", err, n)
 	}

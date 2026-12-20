@@ -1,0 +1,19 @@
+{
+ "SchemaVersion": 2,
+ "ArtifactName": "ghcr.io/example/test@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "ArtifactType": "container_image",
+ "Metadata": {
+  "OS": {
+   "Family": "debian",
+   "Name": "12"
+  },
+  "RepoDigests": [
+   "ghcr.io/example/test@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "ImageConfig": {
+   "architecture": "amd64",
+   "os": "linux"
+  }
+ },
+ "Results": []
+}

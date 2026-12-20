@@ -36,7 +36,8 @@ AMBIT_E2E_CONTEXT=kind-<your cluster> AMBIT_E2E_KUBECONFIG=<your kubeconfig> AMB
   npx playwright test e2e/<file>.spec.ts
 ```
 
-`make test-ui` sets the context and the password (a password without a context is refused) and runs every spec; CI does the same. Always give the file path:
+`make test-ui` sets the context and the password (a password without a context is refused) and runs every spec; CI does the same
+in two shards (the e2e parts `ui` and `a`: `make test-ui UI_ARGS=--shard=1/2`, then `--shard=2/2`). Always give the file path:
 a bare word filter also matches live specs. The kind cluster is shared, so run it under
 `lockf /tmp/ambit-kind.lock` (see `CLAUDE.md`).
 

@@ -56,3 +56,27 @@ metadata: { name: ambit-oauth-console, labels: { ambitproject.dev/oauth-test: "t
 spec:
   selector: { app: ambit-oauth-console }
   ports: [{ port: 8085 }]
+---
+# The test SaaS app for app connections (FX8b, test/oauthtest saas): approves every authorization as alice and issues a fixed token.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: ambit-oauth-saas, labels: { ambitproject.dev/oauth-test: "true" } }
+spec:
+  selector: { matchLabels: { app: ambit-oauth-saas } }
+  template:
+    metadata: { labels: { app: ambit-oauth-saas, ambitproject.dev/oauth-test: "true" } }
+    spec:
+      containers:
+        - name: saas
+          image: ambit-oauthtest:dev
+          imagePullPolicy: Never
+          args: [saas]
+          ports: [{ containerPort: 8080 }]
+          readinessProbe: { tcpSocket: { port: 8080 }, periodSeconds: 2 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: ambit-oauth-saas, labels: { ambitproject.dev/oauth-test: "true" } }
+spec:
+  selector: { app: ambit-oauth-saas }
+  ports: [{ port: 8080 }]

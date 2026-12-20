@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -78,6 +79,7 @@ type memAccess struct {
 	records    []CaptureAccess
 	down       bool
 	failInsert bool
+	insertErr  error // the record write fails with this error (a ClickHouse error with a code, for example)
 	views      []CaptureViewRef
 	onInsert   func(CaptureAccess) // called while the record is written (a test ends the session here)
 	ats        map[time.Time]bool  // the times that the reads gave for the retention
@@ -87,6 +89,9 @@ type memAccess struct {
 func (m *memAccess) InsertAccess(_ context.Context, a CaptureAccess) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.insertErr != nil {
+		return fmt.Errorf("write the %s record: %w", a.Action, m.insertErr)
+	}
 	if m.failInsert {
 		return errors.New("clickhouse: connection refused")
 	}
@@ -1289,20 +1294,27 @@ func TestWindowNamesAreGeneratedAndNameNoOne(t *testing.T) {
 	b := startBody()
 	b["reason"] = "Case 4411"
 	ck, _ := f.admin()
+	seen := map[string]bool{}
 	for i := 0; i < 3; i++ {
 		r := f.req("POST", "/api/capture/windows", ck, b)
 		var w WindowView
 		_ = json.Unmarshal(r.Body.Bytes(), &w)
-		if !windowName.MatchString(w.Name) || strings.Contains(w.Name, "dev") {
+		if !windowName.MatchString(w.Name) || seen[w.Name] {
 			t.Fatalf("%q", w.Name)
 		}
+		seen[w.Name] = true
 	}
-	// a name sent in the body is not used
+	// The name comes from the random source only: nothing of the request (the person, the case or a name in the body) is used.
+	// A fixed random source makes the check exact. These are the six bytes of the random name cw-k7gokdevo4 that a CI run made:
+	// the letters "dev" in it are random, not a fragment of the test address.
+	orig := cryptorand.Reader
+	cryptorand.Reader = bytes.NewReader(append([]byte{0x57, 0xcc, 0xe5, 0x0c, 0x95, 0x77}, make([]byte, 4096)...))
+	defer func() { cryptorand.Reader = orig }()
 	b["name"] = "cw-" + capSubject
 	r := f.req("POST", "/api/capture/windows", ck, b)
 	var w WindowView
 	_ = json.Unmarshal(r.Body.Bytes(), &w)
-	if r.Code != http.StatusCreated || strings.Contains(w.Name, "dev") {
+	if r.Code != http.StatusCreated || w.Name != "cw-k7gokdevo4" {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 }

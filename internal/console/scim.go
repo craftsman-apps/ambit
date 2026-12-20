@@ -49,7 +49,8 @@ type SCIM struct {
 	Token     string // bearer token the identity provider presents
 	Conns     *Connections
 	Sessions  *SessionStore
-	Keys      *KeyService // personal API keys; nil when the feature is off
+	Keys      *KeyService     // personal API keys; nil when the feature is off
+	Windows   *CaptureWindows // capture windows to end when a new SCIM user releases an offboarded address; nil when capture is not set up
 	Now       func() time.Time
 }
 
@@ -61,6 +62,9 @@ type SCIMUser struct {
 	ExternalID string    `json:"externalId,omitempty"`
 	Active     bool      `json:"active"`
 	Updated    time.Time `json:"updated"`
+	// ReleaseOnActivate marks a new SCIM user created inactive for an address that was offboarded: when it is activated,
+	// the owner record is released so the next sign-in binds a new person (never shown in the SCIM resource).
+	ReleaseOnActivate bool `json:"releaseOnActivate,omitempty"`
 }
 
 // GrantResult is one line of offboarding evidence.
@@ -72,7 +76,9 @@ type GrantResult struct {
 
 // OffboardingRecord proves what happened when a user was deactivated.
 type OffboardingRecord struct {
-	Email          string        `json:"email"`
+	Email string `json:"email"`
+	// Person is the random person ID of the address at the offboarding ("" when it had none). Never an identity provider account ID.
+	Person         string        `json:"person"`
 	At             time.Time     `json:"at"`
 	Trigger        string        `json:"trigger"` // "scim PATCH active=false", "scim DELETE", ...
 	Grants         []GrantResult `json:"grants"`
@@ -337,15 +343,21 @@ func (s *SCIM) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	u := &SCIMUser{ID: scimID(), UserName: b.UserName, Email: b.email(), ExternalID: b.ExternalID, Active: b.Active == nil || *b.Active}
-	if !u.Active && s.Offboard(r.Context(), u.Email, "scim POST active=false").mustRetry() {
-		scimRetry(w) // nothing saved: the identity provider's retry runs the offboarding again
-		return
-	}
-	if u.Active { // a person who was deleted (blocked, flagged offboarded) and is hired again
-		if err := s.activate(r.Context(), u.Email); err != nil {
+	if !u.Active {
+		if s.Offboard(r.Context(), u.Email, "scim POST active=false").mustRetry() {
+			scimRetry(w) // nothing saved: the identity provider's retry runs the offboarding again
+			return
+		}
+		// The create just offboarded the address; when this user is activated, it must release it (a new person).
+		u.ReleaseOnActivate = true
+	} else if off := s.wasOffboarded(r.Context(), u.Email); off { // a new user with an offboarded address is a new person: the next sign-in binds a new person
+		if err := s.activate(r.Context(), u.Email, true); err != nil {
 			scimRetry(w)
 			return
 		}
+	} else if err := s.activate(r.Context(), u.Email, false); err != nil {
+		scimRetry(w)
+		return
 	}
 	if err := s.save(r.Context(), u); err != nil {
 		slog.Error("scim: save user", "err", err)
@@ -385,8 +397,12 @@ func (s *SCIM) setActive(ctx context.Context, u *SCIMUser, active bool, trigger,
 	case active:
 		// also when the stored user was already active: an offboarding that answered 503 may have left the
 		// person blocked. Both steps are idempotent and write nothing when there is nothing to undo.
-		if err := s.activate(ctx, u.Email); err != nil {
+		release := u.ReleaseOnActivate
+		if err := s.activate(ctx, u.Email, release); err != nil {
 			return err
+		}
+		if release {
+			u.ReleaseOnActivate = false
 		}
 		if !was {
 			slog.Info("scim: user reactivated", "email", u.Email)
@@ -395,22 +411,70 @@ func (s *SCIM) setActive(ctx context.Context, u *SCIMUser, active bool, trigger,
 	return nil
 }
 
-// activate lifts the gateway block, then clears the keys "offboarded" flag. Both steps are idempotent.
-func (s *SCIM) activate(ctx context.Context, email string) error {
+// activate lifts the gateway block, then clears the keys "offboarded" flag. Both steps are idempotent. With release
+// (a new SCIM user for an offboarded address) the owner record is marked released, so the next sign-in binds a new person.
+func (s *SCIM) activate(ctx context.Context, email string, release bool) error {
 	if reserved(email, "activate") {
 		return nil
 	}
-	if err := s.setBlocked(ctx, email, false); err != nil {
-		slog.Error("scim: unblock", "email", email, "err", err)
-		return err
-	}
+	// Write the owner record and the held list first: while the gateway block (emails) is still there, a failed step
+	// leaves the address refused and a retry completes the rest.
+	released := release
 	if s.Keys != nil {
-		if err := s.Keys.Reactivate(ctx, email); err != nil && !errors.Is(err, ErrBadInput) {
+		var err error
+		if release {
+			released, err = s.Keys.ReactivateForNewUser(ctx, email)
+		} else {
+			released = false
+			err = s.Keys.Reactivate(ctx, email)
+		}
+		if err != nil && !errors.Is(err, ErrBadInput) {
 			slog.Error("scim: reactivate keys", "email", email, "err", err)
 			return err
 		}
 	}
+	if released && s.Windows != nil {
+		// The same as the decision "a new person": the former person's capture windows must not capture the new person.
+		if _, err := s.Windows.EndNaming(ctx, email, consoleActor, "the address was given to a new person"); err != nil {
+			slog.Error("scim: end capture windows", "email", email, "err", err)
+			return err
+		}
+	}
+	if _, err := s.setBlocked(ctx, email, false); err != nil {
+		slog.Error("scim: unblock", "email", email, "err", err)
+		return err
+	}
 	return nil
+}
+
+// wasOffboarded says whether the address was offboarded before a new SCIM user is created for it: its owner record
+// carries the offboarded flag, or the gateway block list holds the address.
+func (s *SCIM) wasOffboarded(ctx context.Context, email string) bool {
+	who := scimEmail(email)
+	if s.Keys != nil {
+		if c, ok := identity.CanonicalEmail(who); ok {
+			if o, err := s.Keys.owner(ctx, c); err == nil && o.Offboarded {
+				return true
+			}
+		}
+	}
+	var cm corev1.ConfigMap
+	if err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: OffboardedConfigMap}, &cm); err != nil {
+		if !apierrors.IsNotFound(err) {
+			slog.Warn("scim: read the offboarded list", "email", email, "err", err)
+		}
+		return false
+	}
+	var emails []string
+	if err := json.Unmarshal([]byte(cm.Data[offboardedEmailsKey]), &emails); err != nil {
+		return false
+	}
+	for _, e := range emails {
+		if scimEmail(e) == who {
+			return true
+		}
+	}
+	return false
 }
 
 var errScimRetry = errors.New("offboarding left keys behind")
@@ -437,6 +501,11 @@ func (s *SCIM) replace(w http.ResponseWriter, r *http.Request) {
 		u.Email = e
 	}
 	u.ExternalID = b.ExternalID
+	if u.Email != prev {
+		// The release flag is for the address this new user was created for; a PUT to another email does not release
+		// that address or clear a hold on it.
+		u.ReleaseOnActivate = false
+	}
 	if b.Active != nil {
 		if err := s.setActive(r.Context(), u, *b.Active, "scim PUT active=false", prev); err != nil {
 			scimRetry(w)
@@ -554,17 +623,43 @@ func (s *SCIM) remove(w http.ResponseWriter, r *http.Request) {
 // Offboard revokes every grant the user authorised at its provider, ends their console sessions,
 // blocks their gateway tokens, and writes a record. It logs one line per grant as evidence.
 func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingRecord {
+	return s.offboard(ctx, email, trigger, true, nil)
+}
+
+// offboard is the one list of offboarding steps (Offboard and the decision "a new person" both run it). With block false the gateway
+// block (the address in the list emails and the void mark of its sessions) is left out: a held address is refused by the gateway
+// already, and the new person who holds it next must not be blocked.
+// live (nil: always) says whether the run still holds the address before each step that deletes or ends something: a "new
+// person" run that stopped for a while must not act after another run took over (L-4/R4). It returns false to stop.
+func (s *SCIM) offboard(ctx context.Context, email, trigger string, block bool, live func(step string) bool) OffboardingRecord {
 	rec := OffboardingRecord{Email: email, At: s.now(), Trigger: trigger, Grants: []GrantResult{}, CompleteSuccess: true}
+	if s.Keys != nil {
+		if person, _, err := s.Keys.CurrentPerson(ctx, email); err != nil {
+			slog.Warn("offboarding: the person of the address was not read", "email", email, "err", err)
+		} else {
+			rec.Person = person
+		}
+	}
 	if reserved(email, "offboard") { // nothing is changed, and nothing is retried
 		rec.CompleteSuccess = false
 		return rec
 	}
-	grants, err := s.Conns.Store.List(ctx, email)
-	if err != nil {
-		slog.Error("offboarding: list grants", "email", email, "err", err)
+	stop := func(step string) bool {
+		if live == nil || live(step) {
+			return false
+		}
 		rec.CompleteSuccess = false
+		s.saveRecord(ctx, rec)
+		return true
 	}
-	for _, g := range grants {
+	if stop("grants") {
+		return rec
+	}
+	// A grant is identified by its connection and stored revision, so a new one stored by a connection callback between
+	// this step and OffboardKeys is told apart and revoked after the keys (under the key lock).
+	handled := map[string]bool{}
+	grantKey := func(g *Grant) string { return g.Connection + "\x00" + g.Revision }
+	revokeOne := func(g *Grant) {
 		revoked, err := s.Conns.Revoke(ctx, g)
 		res := GrantResult{Connection: g.Connection, RevokedAtProvider: revoked}
 		if err != nil {
@@ -574,16 +669,60 @@ func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingR
 		rec.Grants = append(rec.Grants, res)
 		slog.Info("offboarding: grant", "email", email, "connection", g.Connection, "revokedAtProvider", revoked, "err", res.Error)
 	}
-	if s.Sessions != nil {
-		rec.SessionsEnded = s.Sessions.RevokeUser(email)
-	}
-	if err := s.setBlocked(ctx, email, true); err != nil {
-		slog.Error("offboarding: block gateway tokens", "email", email, "err", err)
+	grants, err := s.Conns.Store.ListAny(ctx, email)
+	if err != nil {
+		slog.Error("offboarding: list grants", "email", email, "err", err)
 		rec.CompleteSuccess = false
-	} else {
-		rec.GatewayBlocked = true
+	}
+	for _, g := range grants {
+		if stop("grants") {
+			return rec
+		}
+		handled[grantKey(g)] = true
+		revokeOne(g)
+	}
+	if stop("sessions") {
+		return rec
+	}
+	if s.Sessions != nil {
+		if s.Keys != nil {
+			var ended int
+			err := s.Keys.WithDecisionFence(ctx, func() error {
+				ended = s.Sessions.RevokeUser(email)
+				return nil
+			})
+			if err != nil {
+				rec.CompleteSuccess = false
+				s.saveRecord(ctx, rec)
+				return rec
+			}
+			rec.SessionsEnded = ended
+		} else {
+			if err := checkDecisionFence(ctx); err != nil {
+				rec.CompleteSuccess = false
+				s.saveRecord(ctx, rec)
+				return rec
+			}
+			rec.SessionsEnded = s.Sessions.RevokeUser(email)
+		}
+	}
+	if block {
+		if stop("block") {
+			return rec
+		}
+		emailOK, blockErr := s.setBlocked(ctx, email, true)
+		if emailOK {
+			rec.GatewayBlocked = true
+		}
+		if blockErr != nil {
+			slog.Error("offboarding: block gateway tokens", "email", email, "err", blockErr)
+			rec.CompleteSuccess = false
+		}
 	}
 	if s.Keys != nil { // after the block, which alone already stops keys at the gateway
+		if stop("keys") {
+			return rec
+		}
 		n, err := s.Keys.OffboardKeys(ctx, email, trigger)
 		rec.KeysDeleted = n
 		if err != nil {
@@ -591,7 +730,34 @@ func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingR
 			rec.KeysError, rec.CompleteSuccess = err.Error(), false
 			rec.keysUnusable = errors.Is(err, ErrBadInput)
 		}
+		// A callback that stored a grant after the grant step (before OffboardKeys set the offboarded flag) is still here:
+		// list and revoke grants again under the key lock, so no callback can store one in between.
+		if s.Conns != nil && s.Keys != nil {
+			if stop("grants") {
+				return rec
+			}
+			if err := s.Keys.withKeyLock(func() error {
+				again, lerr := s.Conns.Store.ListAny(ctx, email)
+				if lerr != nil {
+					return lerr
+				}
+				for _, g := range again {
+					if handled[grantKey(g)] {
+						continue
+					}
+					handled[grantKey(g)] = true
+					revokeOne(g)
+				}
+				return nil
+			}); err != nil {
+				slog.Error("offboarding: list or revoke later grants", "email", email, "err", err)
+				rec.CompleteSuccess = false
+			}
+		}
 		// Exposure rule: the service account keys this person issued stop within serviceAccounts.exposureDays.
+		if stop("exposure") {
+			return rec
+		}
 		n, err = s.Keys.ExposeIssuedBy(ctx, email, trigger)
 		rec.KeysExposed = n
 		if err != nil {
@@ -601,6 +767,9 @@ func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingR
 		}
 	}
 	if s.Keys != nil { // agents: stopped with the state machine, after the keys
+		if stop("agents") {
+			return rec
+		}
 		requested, stopped, orphaned, err := s.Keys.OffboardAgents(ctx, email, trigger)
 		rec.AgentsStopRequested, rec.AgentsStopped, rec.AgentsOrphaned = requested, stopped, orphaned
 		if err != nil && !errors.Is(err, ErrBadInput) {
@@ -615,12 +784,20 @@ func (s *SCIM) Offboard(ctx context.Context, email, trigger string) OffboardingR
 }
 
 // setBlocked adds or removes the email in the ConfigMap the controller turns into a gateway Deny rule,
-// so tokens the identity provider already issued stop working now rather than when they expire.
-func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) error {
+// so tokens the identity provider already issued stop working now rather than when they expire. When it
+// blocks the person it also writes data.sessionsBefore (unix seconds, never lowered): open console sessions
+// signed in at or before that time are void, also after a later reactivation. Both entries are changed on
+// the ConfigMap read with its resourceVersion and RetryOnConflict re-reads the list, so a concurrent edit
+// of data.emails is not lost. It returns whether the emails entry is in the requested state and any error
+// after the emails write (a mark that could not be parsed leaves the mark entry as it is).
+func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) (bool, error) {
 	if reserved(email, "block") {
-		return nil
+		return false, nil
 	}
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+	who := scimEmail(email)
+	emailOK := false
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		emailOK = false
 		var cm corev1.ConfigMap
 		err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: OffboardedConfigMap}, &cm)
 		create := apierrors.IsNotFound(err)
@@ -632,34 +809,73 @@ func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) error
 				Labels: map[string]string{"app.kubernetes.io/managed-by": "ambit-console"}}}
 		}
 		var emails []string
-		_ = json.Unmarshal([]byte(cm.Data["emails"]), &emails)
+		if raw := cm.Data[offboardedEmailsKey]; raw != "" {
+			if err := json.Unmarshal([]byte(raw), &emails); err != nil {
+				return fmt.Errorf("%s: data.%s: %w", OffboardedConfigMap, offboardedEmailsKey, err) // never replace an unreadable list
+			}
+		}
 		present := false
 		keep := []string{}
 		for _, e := range emails {
-			if scimEmail(e) == scimEmail(email) {
+			if scimEmail(e) == who {
 				present = true
 			} else {
 				keep = append(keep, e)
 			}
 		}
-		if present == blocked {
-			return nil // nothing would change: do not write the shared list
+		marks := map[string]int64{}
+		var marksErr error
+		if raw := cm.Data[offboardedSessionsBeforeKey]; raw != "" {
+			marks, marksErr = decodeSessionsBefore(raw)
 		}
-		if blocked {
-			keep = append(keep, scimEmail(email))
+		if !blocked && marksErr != nil {
+			return marksErr // validate the mark before removing the email: a failed reactivation keeps the gateway block
 		}
-		sort.Strings(keep)
-		b, _ := json.Marshal(keep)
-		cm.Data = map[string]string{"emails": string(b)}
-		if create {
-			if err := s.Client.Create(ctx, &cm); apierrors.IsAlreadyExists(err) {
-				return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, cm.Name, err) // retry as an update
-			} else {
+		emailChanged := present != blocked
+		markChanged := false
+		if blocked && marksErr == nil {
+			now := s.now().Unix()
+			if at, ok := marks[who]; !ok || (emailChanged && at < now) {
+				marks[who] = now
+				markChanged = true
+			}
+		}
+		if emailChanged || markChanged {
+			if err := checkDecisionFence(ctx); err != nil {
+				return err
+			}
+			if cm.Data == nil {
+				cm.Data = map[string]string{}
+			}
+			if emailChanged {
+				if blocked {
+					keep = append(keep, who)
+				}
+				sort.Strings(keep)
+				b, _ := json.Marshal(keep)
+				cm.Data[offboardedEmailsKey] = string(b)
+			}
+			if markChanged {
+				b, _ := json.Marshal(marks)
+				cm.Data[offboardedSessionsBeforeKey] = string(b)
+			}
+			if create {
+				if err := s.Client.Create(ctx, &cm); apierrors.IsAlreadyExists(err) {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, cm.Name, err) // retry as an update
+				} else if err != nil {
+					return err
+				}
+			} else if err := s.Client.Update(ctx, &cm); err != nil {
 				return err
 			}
 		}
-		return s.Client.Update(ctx, &cm)
+		emailOK = true // the email is in the requested state (written now or already so)
+		if marksErr != nil {
+			return marksErr // emails is written (or already right); the mark entry is left as it is; record incomplete
+		}
+		return nil
 	})
+	return emailOK, err
 }
 
 // carryGrants adds the grants of this person's earlier incomplete attempts (newer than their last complete

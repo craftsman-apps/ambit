@@ -38,13 +38,15 @@ The console is at http://console.localtest.me:8080. `make kind-down` deletes the
 | What | Command | Needs a cluster |
 |---|---|---|
 | Unit and integration tests (Go, with an envtest API server) | `make test-go` | no |
+| Script tests of the CI scripts and the light test helpers | `make ci-scripts-test` | no |
 | Chart lint | `make lint` | no |
 | Acceptance tests, all steps | `make test` | yes, the kind cluster above |
 | One acceptance step | `make test STEPS=3b` | yes |
 | Quick start on its own kind cluster | `test/quickstart.sh` | creates and deletes its own |
 | Browser tests (Playwright) | `make test-ui` | yes |
 
-`make test-go` and `go test ./...` need no cluster and can run in many places at once.
+`make test-go` and `go test ./...` need no cluster and can run in many places at once. `make ci-scripts-test` runs every
+`.github/scripts/*_test.sh` and the light `test/*_test.sh` script tests that need no cluster.
 
 Run one browser test file with `cd web && AMBIT_E2E_CONTEXT=kind-ambit AMBIT_ADMIN_PASSWORD=<password> npx playwright test e2e/<file>.spec.ts`
 (`make test-ui` sets both variables and runs all files). Always give the file path. A bare word filter such as

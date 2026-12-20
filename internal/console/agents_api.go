@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -42,11 +43,11 @@ type agentView struct {
 	Keys               *[]KeyView `json:"keys,omitempty"` // the detail only
 }
 
-func (c *Catalog) agentView(a Agent, s Session) agentView {
+func (c *Catalog) agentView(ctx context.Context, a Agent, s Session) agentView {
 	actor, _ := identity.CanonicalEmail(s.Email)
 	v := agentView{Name: a.Name, DisplayName: a.DisplayName, Owner: a.Owner, Mode: a.Mode, Group: a.Group, Platform: a.Platform,
 		Scope: nonNil(a.Scope), ConnectionConsent: nonNil(a.ConnectionConsent), State: a.State, Rev: a.Rev, Version: agentVersion(a), Created: a.Created, CreatedBy: a.CreatedBy,
-		Manageable: canManage(s, a, actor) == nil, StopRequestedAt: a.StopRequestedAt, StoppedAt: a.StoppedAt, StopUnlisted: a.StopUnlisted,
+		Manageable: c.Keys.canManage(ctx, s, a, actor) == nil, StopRequestedAt: a.StopRequestedAt, StoppedAt: a.StoppedAt, StopUnlisted: a.StopUnlisted,
 		StopNotConfirmedAt: a.StopNotConfirmedAt, OrphanedAt: a.OrphanedAt}
 	if a.Mode == ModeItself {
 		v.Identity = AccountIdentity(a.Name)
@@ -100,7 +101,7 @@ func (c *Catalog) listAgents(w http.ResponseWriter, r *http.Request, s Session) 
 		}
 		as, err = c.Keys.AllAgents(r.Context())
 	} else {
-		as, err = c.Keys.AgentsOf(r.Context(), s.Email)
+		as, err = c.Keys.AgentsOf(r.Context(), s.Email, s.Person)
 	}
 	if err != nil {
 		keyErr(w, err)
@@ -108,7 +109,7 @@ func (c *Catalog) listAgents(w http.ResponseWriter, r *http.Request, s Session) 
 	}
 	out := make([]agentView, 0, len(as))
 	for _, a := range as {
-		out = append(out, c.agentView(a, s))
+		out = append(out, c.agentView(r.Context(), a, s))
 	}
 	ag := c.Keys.Agents
 	writeJSON(w, http.StatusOK, map[string]any{"agents": out,
@@ -117,11 +118,20 @@ func (c *Catalog) listAgents(w http.ResponseWriter, r *http.Request, s Session) 
 
 func (c *Catalog) getAgent(w http.ResponseWriter, r *http.Request, s Session) {
 	a, err := c.Keys.GetAgent(r.Context(), r.PathValue("name"))
-	if err == nil {
+	owned := func(a Agent) bool {
 		actor, _ := identity.CanonicalEmail(s.Email)
-		if s.Role != RoleAdmin && a.Owner != actor {
-			err = ErrNoAgent // other people's agents are not confirmed
+		if s.Role == RoleAdmin {
+			return true
 		}
+		legacy, werr := c.Keys.agentLegacyAllowed(r.Context(), actor, s.Person)
+		if werr != nil {
+			err = werr
+			return false
+		}
+		return agentMatchesOwner(a, actor, s.Person, legacy)
+	}
+	if err == nil && !owned(a) {
+		err = ErrNoAgent // other people's agents are not confirmed
 	}
 	if err != nil {
 		keyErr(w, err)
@@ -131,7 +141,7 @@ func (c *Catalog) getAgent(w http.ResponseWriter, r *http.Request, s Session) {
 	if err == nil { // the agent may have moved while the keys were read: authorize again against the record as it is now
 		var again Agent
 		if again, err = c.Keys.GetAgent(r.Context(), a.Name); err == nil {
-			if actor, _ := identity.CanonicalEmail(s.Email); s.Role != RoleAdmin && again.Owner != actor {
+			if !owned(again) && err == nil {
 				err = ErrNoAgent
 			}
 			a = again
@@ -141,7 +151,7 @@ func (c *Catalog) getAgent(w http.ResponseWriter, r *http.Request, s Session) {
 		keyErr(w, err)
 		return
 	}
-	v := c.agentView(a, s)
+	v := c.agentView(r.Context(), a, s)
 	kv := c.views(r.Context(), keys, s.Role == RoleAdmin, true)
 	v.Keys = &kv
 	writeJSON(w, http.StatusOK, v)
@@ -169,7 +179,7 @@ func (c *Catalog) createAgent(w http.ResponseWriter, r *http.Request, s Session)
 		keyErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, c.agentView(a, s))
+	writeJSON(w, http.StatusCreated, c.agentView(r.Context(), a, s))
 }
 
 func (c *Catalog) patchAgent(w http.ResponseWriter, r *http.Request, s Session) {
@@ -198,7 +208,7 @@ func (c *Catalog) patchAgent(w http.ResponseWriter, r *http.Request, s Session) 
 		keyErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, c.agentView(a, s))
+	writeJSON(w, http.StatusOK, c.agentView(r.Context(), a, s))
 }
 
 func (c *Catalog) deleteAgent(w http.ResponseWriter, r *http.Request, s Session) {
@@ -243,7 +253,7 @@ func (c *Catalog) moveAgent(w http.ResponseWriter, r *http.Request, s Session) {
 		keyErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, c.agentView(a, s))
+	writeJSON(w, http.StatusOK, c.agentView(r.Context(), a, s))
 }
 
 // stopAgent answers POST /api/agents/{name}/stop with 202 and the agent in state stopping (or stopped, when every Gateway
@@ -259,7 +269,7 @@ func (c *Catalog) stopAgent(w http.ResponseWriter, r *http.Request, s Session) {
 		w.Header().Set("Retry-After", "5")
 		slog.Warn("stop not complete yet", "agent", a.Name, "err", err)
 	}
-	writeJSON(w, http.StatusAccepted, c.agentView(a, s))
+	writeJSON(w, http.StatusAccepted, c.agentView(r.Context(), a, s))
 }
 
 func (c *Catalog) startAgent(w http.ResponseWriter, r *http.Request, s Session) {
@@ -268,5 +278,5 @@ func (c *Catalog) startAgent(w http.ResponseWriter, r *http.Request, s Session) 
 		keyErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, c.agentView(a, s))
+	writeJSON(w, http.StatusOK, c.agentView(r.Context(), a, s))
 }

@@ -11,11 +11,11 @@ export const SEVERITIES: Severity[] = ["fails", "waits", "soon", "near"];
 export const SEVERITY_WORDS: Record<Severity, string> = { fails: "Fails now", waits: "Waits for you", soon: "Stops soon", near: "Near limit" };
 
 // The card an item belongs to. "rules" has no card: its items show in the strip and on the menu only.
-export type Area = "health" | "models" | "servers" | "agents" | "budgets" | "rules";
+export type Area = "health" | "models" | "servers" | "agents" | "budgets" | "rules" | "offboarding";
 
 // Inside one severity the lines keep this order: parts of Ambit, models, MCP servers, agents, keys, budgets, rules.
 export const KIND_ORDER = [
-  "health", "model", "server", "server-tools", "request", "unfinished", "unfinished-app", "agent", "agent-orphan", "connection",
+  "health", "model", "server", "server-tools", "request", "held", "unfinished", "unfinished-app", "agent", "agent-orphan", "connection",
   "key-agent", "key-service", "key-own", "budget-left-out", "budget", "change", "rule",
 ] as const;
 export type Kind = (typeof KIND_ORDER)[number];

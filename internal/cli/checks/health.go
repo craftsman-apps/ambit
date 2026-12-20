@@ -193,8 +193,8 @@ func h5Dex(ctx context.Context, e *Env) Result {
 	return probe(ctx, e, "app.kubernetes.io/name=dex", 5556, "/dex/.well-known/openid-configuration", "Dex")
 }
 
-// H6: the chart's ClickHouse accepts a ping when evidence is on. With evidence off (the default) no request is recorded
-// durably, refused ones included: a warning, so a default install says so (#565).
+// H6: the chart's ClickHouse accepts a ping when evidence is on. With evidence off (set false by the user) no request is recorded
+// durably, refused ones included: a warning, so an install without it says so (#565).
 func h6ClickHouse(ctx context.Context, e *Env) Result {
 	_, all, err := e.values()
 	if err != nil {

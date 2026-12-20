@@ -1,0 +1,25 @@
+[
+  {
+    "name": "ambit-console-no-cpu-limit",
+    "policyType": "postureExceptionPolicy",
+    "actions": [
+      "disable"
+    ],
+    "reason": "Ambit sets CPU requests without CPU limits.",
+    "resources": [
+      {
+        "designatorType": "Attributes",
+        "attributes": {
+          "kind": "Deployment",
+          "name": "ambit-console",
+          "namespace": ""
+        }
+      }
+    ],
+    "posturePolicies": [
+      {
+        "controlID": "C-0270"
+      }
+    ]
+  }
+]

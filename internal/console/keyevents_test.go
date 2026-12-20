@@ -141,6 +141,7 @@ func TestEventListsArePaged(t *testing.T) {
 // A cleanup deletion says why: the owner did not sign in (inactivity) or the end date came.
 func TestKeyEventsNameTheKeyAndSayWhyTheConsoleDeletedIt(t *testing.T) {
 	s, clk := newKeySvc(t)
+	openMigrationWindow(t, s)
 	ctx := context.Background()
 	_, laptop, _ := s.Create(ctx, user01(), "my laptop", ScopeLLM, 365)
 	_, short, _ := s.Create(ctx, user01(), "short one", ScopeLLM, 30)
@@ -169,6 +170,7 @@ func TestKeyEventsNameTheKeyAndSayWhyTheConsoleDeletedIt(t *testing.T) {
 
 func TestCleanupDeleteBecauseOfTheEndDate(t *testing.T) {
 	s, clk := newKeySvc(t)
+	openMigrationWindow(t, s)
 	ctx := context.Background()
 	sess := user01()
 	_, k, _ := s.Create(ctx, sess, "ends", ScopeLLM, 30)
@@ -189,4 +191,18 @@ func TestCleanupDeleteBecauseOfTheEndDate(t *testing.T) {
 		}
 	}
 	t.Fatalf("no cleanup event: %+v", ev)
+}
+
+// openMigrationWindow keeps the 30-day adoption window open for a test of key cleanup that moves the clock past 30 days:
+// otherwise M4 retires unbound legacy keys at the window end (as the upgrade does).
+func openMigrationWindow(t *testing.T, s *KeyService) {
+	t.Helper()
+	var cm corev1.ConfigMap
+	if err := s.Client.Get(context.Background(), client.ObjectKey{Namespace: s.Namespace, Name: MigrationConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data[migrationWindowKey] = t0.AddDate(10, 0, 0).Format(time.RFC3339)
+	if err := s.Client.Update(context.Background(), &cm); err != nil {
+		t.Fatal(err)
+	}
 }

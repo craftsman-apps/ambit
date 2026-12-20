@@ -326,18 +326,59 @@ func TestP13PodSecurity(t *testing.T) {
 	want(t, one(t, "P13", fx{kubeDenied: true}), Unknown, "cannot get namespaces")
 }
 
+// #935: the grants namespace (<namespace>-grants, or connections.grantsNamespace) is checked too. One without a level warns; one
+// that does not exist is no problem (only MCP creates it); the worse of the two namespaces decides.
+func TestP13PodSecurityGrantsNamespace(t *testing.T) {
+	nsObj := func(name string, labels map[string]string) *corev1.Namespace {
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+	}
+	base := map[string]string{kube.PodSecurityLabel: "baseline"}
+	both := func(grantsLabels map[string]string) fx {
+		return fx{kubeObjs: []runtime.Object{nsObj(ns, base), nsObj(ns+"-grants", grantsLabels)}}
+	}
+	r := one(t, "P13", both(base))
+	want(t, r, Pass, "level of the grants namespace "+ns+"-grants is baseline")
+	want(t, r, Pass, "level is baseline")
+	r = one(t, "P13", both(nil))
+	want(t, r, Warn, "the grants namespace "+ns+"-grants has no Pod Security level")
+	if !strings.Contains(r.Next, "kubectl label namespace "+ns+"-grants ") || strings.Contains(r.Message, "the namespace has no") {
+		t.Errorf("next %q, message %q", r.Next, r.Message)
+	}
+	want(t, one(t, "P13", both(map[string]string{kube.PodSecurityLabel: "privileged"})), Warn, "the grants namespace "+ns+"-grants: ")
+	// the release namespace without a level still warns, and the grants namespace's pass does not hide it
+	want(t, one(t, "P13", fx{kubeObjs: []runtime.Object{nsObj(ns, nil), nsObj(ns+"-grants", base)}}), Warn, "the namespace has no Pod Security level")
+	// no grants namespace (MCP off): as before
+	r = one(t, "P13", fx{kubeObjs: []runtime.Object{nsObj(ns, base)}})
+	want(t, r, Pass, "level is baseline")
+	if strings.Contains(r.Message, "grants") {
+		t.Errorf("a missing grants namespace is not mentioned: %q", r.Message)
+	}
+	// a name from connections.grantsNamespace
+	custom := fx{kubeObjs: []runtime.Object{nsObj(ns, base), nsObj("my-grants", nil), nsObj(ns+"-grants", base)},
+		helm: vals(map[string]any{"connections": map[string]any{"grantsNamespace": "my-grants"}})}
+	want(t, one(t, "P13", custom), Warn, "the grants namespace my-grants has no Pod Security level")
+}
+
 // P14: a list of namespaces for the agentgateway controller, and the namespace scope of the ToolHive operator, pass; an empty or
 // missing list (helm upgrade --reuse-values from before 0.8.0) and the cluster scope warn.
 func TestP14GatewayNamespaces(t *testing.T) {
+	// The values of a release hold the subchart's defaults: both create flags are true (a null set by the user removes them).
 	gw := func(v any) map[string]any {
-		return map[string]any{"agentgateway": map[string]any{"rbac": map[string]any{"gatewayNamespaces": v}}}
+		return map[string]any{"agentgateway": map[string]any{"rbac": map[string]any{"gatewayNamespaces": v, "create": true}, "serviceAccount": map[string]any{"create": true}}}
 	}
 	want(t, one(t, "P14", fx{helm: vals(gw([]any{"ambit-system"}))}), Pass, "write only in the namespaces that the values list")
 	want(t, one(t, "P14", fx{helm: vals(gw([]any{}))}), Warn, "agentgateway.rbac.gatewayNamespaces is empty or not set")
 	want(t, one(t, "P14", fx{helm: vals(gw(nil))}), Warn, "agentgateway.rbac.gatewayNamespaces is empty or not set")
-	want(t, one(t, "P14", fx{helm: vals(map[string]any{})}), Warn, "can write in every namespace")
+	want(t, one(t, "P14", fx{helm: vals(map[string]any{})}), Pass, "write only in the namespaces") // no defaults: null removed them
 	off := map[string]any{"agentgateway": map[string]any{"rbac": map[string]any{"create": false}}}
 	want(t, one(t, "P14", fx{helm: vals(off)}), Pass, "write only in the namespaces")
+	// no service account made by the subchart: no binding; allowed on purpose: still a warning, with its own words
+	noSA := gw([]any{})
+	noSA["agentgateway"].(map[string]any)["serviceAccount"] = map[string]any{"create": false}
+	want(t, one(t, "P14", fx{helm: vals(noSA)}), Pass, "write only in the namespaces")
+	on := gw([]any{})
+	on["agentgateway"].(map[string]any)["rbac"].(map[string]any)["allowAllGatewayNamespaces"] = true
+	want(t, one(t, "P14", fx{helm: vals(on)}), Warn, "allowAllGatewayNamespaces is true")
 	cluster := gw([]any{"ambit-system"})
 	cluster["mcp"] = map[string]any{"enabled": true}
 	cluster["toolhive-operator"] = map[string]any{"operator": map[string]any{"rbac": map[string]any{"scope": "cluster"}}}

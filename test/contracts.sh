@@ -6,6 +6,7 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
+source test/c8.sh
 G=ambitproject.dev
 ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 attrs() { # attrs SQL-WHERE: the attribute names of the newest matching gateway record, sorted
@@ -14,6 +15,8 @@ attrs() { # attrs SQL-WHERE: the attribute names of the newest matching gateway 
 
 kubectl -n "$NS" apply -f test/mcp/objects.yaml >/dev/null
 kubectl -n "$NS" wait "servers.$G" --all --for=condition=Ready --timeout=300s >/dev/null || fail "C0 MCP servers not Ready"
+# After a ToolHive upgrade the operator restarts the proxies later than Helm returns; the calls below must not meet that restart (issue #1045).
+toolhive_settled "$NS" 300 || fail "C0 the ToolHive proxies are still restarting"
 
 # C1 · ToolHive: every image-based Server runs behind a proxy Service named mcp-<server>-proxy (the gateway's
 #      static MCP targets and the controller's tool reader depend on that name).
@@ -107,17 +110,13 @@ print(" ".join(sorted(set(out))))' "$NS")
 [[ -z "$orphans" ]] || fail "C7 NetworkPolicy selectors match no running pod (labels changed?): $orphans"
 pass "C7 every NetworkPolicy selector matches running pods"
 
-# C8 · MCP tool names stay <server>_<tool>, and a tool a person may not use is answered "unknown resource"
-#      whether or not the person may use its server. The aim of issue 949 is one answer for an unknown server name, an unknown
-#      tool and a denied tool; this check asserts the denied tool.
-tools "$A"
-[[ " $TOOLS " == *" time_get_current_time "* ]] || fail "C8 user01's tools/list lost the <server>_<tool> names: $TOOLS"
-r=$(call time_convert_time '{"source_timezone":"UTC","time":"12:00","target_timezone":"UTC"}')   # denied: eng may use only get_current_time
-rs=$(call everything_echo '{}')                                                                  # denied: eng may not use the server at all
-[[ "$r" == "error unknown resource" && "$rs" == "$r" ]] || fail "C8 a denied tool is not answered 'unknown resource' on a server of the person and on one that is not: '$r' / '$rs'"
-pass "C8 tool names <server>_<tool>; a denied tool is answered '${r#error }' on a server of the person and on one that is not"
+# C8 · MCP tool names stay <server>_<tool>; an unknown server, an unknown tool and a denied tool get one answer.
+at_case_where C8 AT-SCOPE-01
+c8_check
+pass "C8 tool names <server>_<tool>; an unknown server, an unknown tool, a denied tool and a changed tool of a server the person may not use get the same HTTP 400 application/json -32602 'unknown resource' with the exact id (string, 0, large number, whole-number floats), all headers except Date and bytes matching a denied tool/prompt, on every protocol version tested; session and protocol errors pass through unchanged"
 
 # C9 · a model a person may not use is refused with 403 (per-model rules on AgentgatewayModel).
+at_case_where C9 AT-SCOPE-01
 c=$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $A" -H 'Content-Type: application/json' \
   -d '{"model":"nvidia/nemotron-3-super-120b-a12b:free","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}' http://llm.localtest.me:$HOST_PORT/v1/chat/completions)
 [[ "$c" == 403 ]] || fail "C9 user01 (eng) was not refused the ml-research model: HTTP $c"
@@ -132,7 +131,7 @@ metadata: { name: contract-eng }
 spec: { group: eng, userRequestsPerDay: 100000 }
 YAML
 key() { echo "ambit-llm_group_eng_user_user01@example.com_$(( $(date -u +%s) / 86400 * 86400 ))"; }   # the day is read at each use (#427)
-vget() { kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "$1" 2>/dev/null || true; }
+vget() { valkey_cli GET "$1" 2>/dev/null || true; }
 # The counter must grow with a new request (a counter left from earlier proves nothing).
 before=""; after=""
 for _ in $(seq 1 60); do
@@ -144,7 +143,10 @@ for _ in $(seq 1 60); do
   [[ -n "$after" && "$after" -gt "${before:-0}" ]] && break; sleep 3
 done
 kubectl -n "$NS" delete "budgets.$G" contract-eng --ignore-not-found >/dev/null
-[[ -n "$after" && "$after" -gt "${before:-0}" ]] || fail "C10 a new request did not increase $k in Valkey (key format changed? keys: $(kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli --scan --pattern 'ambit-llm*' 2>/dev/null | head -3 | tr '\n' ' '))"
+if [[ -z "$after" || "$after" -le "${before:-0}" ]]; then
+  vkkeys=$(valkey_cli --scan --pattern 'ambit-llm*' 2>/dev/null | tr '\n' ' ' || true)
+  fail "C10 a new request did not increase $k in Valkey (key format changed? keys: $vkkeys)"
+fi
 pass "C10 ratelimit counter key format unchanged; one request raised $k from ${before:-0} to $after"
 
 # C11 · ClickHouse loaded Ambit's config (an unknown setting would stop it starting) and otel_logs has the
@@ -166,17 +168,22 @@ pass "C12 groups claim reaches the console through Dex ($groups)"
 # C14 · agentgateway parses LLM requests on Ambit's route: a call to the mock model is logged with its model and
 #       token counts (the Usage page's cost depends on them; a route that falls back to passthrough loses them),
 #       other paths are refused (404, charts/ambit/templates/llm.yaml), and a client's X-Ambit-User header never reaches a model.
+at_case_where C14 AT-SCOPE-04
 ensure_llm_setup "$NS"
 since=$(date -u -v-3S +"%Y-%m-%d %H:%M:%S" 2>/dev/null || date -u -d '3 seconds ago' +"%Y-%m-%d %H:%M:%S")
-code=$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(token user09)" -H 'Content-Type: application/json' \
+# This call carries its own session ID, which the gateway logs as a hash (ambit.session.client, the first 16 characters of SHA-256): the check
+# finds the record of this call, not another call of the same person (issue #1045).
+sess=$(uuidgen | tr 'A-Z' 'a-z'); sess_hash=$(printf %s "$sess" | shasum -a 256 | cut -c1-16)
+code=$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(token user09)" -H 'Content-Type: application/json' -H "x-claude-code-session-id: $sess" \
   -d '{"model":"mock/echo","messages":[{"role":"user","content":"contract"}]}' http://llm.localtest.me:$HOST_PORT/v1/chat/completions)
 [[ "$code" == 200 ]] || fail "C14 mock model call answered $code"
-for _ in $(seq 1 30); do
-  rec=$(ch "SELECT concat(LogAttributes['gen_ai.request.model'], ' ', LogAttributes['gen_ai.usage.input_tokens'], ' ', LogAttributes['gen_ai.usage.output_tokens']) FROM otel.otel_logs WHERE Timestamp >= '$since' AND LogAttributes['protocol'] = 'llm' AND LogAttributes['jwt.email'] = 'user09@example.com' ORDER BY Timestamp DESC LIMIT 1" 2>/dev/null || true)
+# The record is in ClickHouse a few seconds after the call (a few seconds in the measurements of issue #1045); wait up to 2 minutes.
+for _ in $(seq 1 60); do
+  rec=$(ch "SELECT concat(LogAttributes['gen_ai.request.model'], ' ', LogAttributes['gen_ai.usage.input_tokens'], ' ', LogAttributes['gen_ai.usage.output_tokens']) FROM otel.otel_logs WHERE Timestamp >= '$since' AND LogAttributes['protocol'] = 'llm' AND LogAttributes['jwt.email'] = 'user09@example.com' AND LogAttributes['ambit.session.client'] = '$sess_hash' ORDER BY Timestamp DESC LIMIT 1" 2>/dev/null || true)
   [[ -n "$rec" ]] && break; sleep 2
 done
 read -r model tin tout <<<"$rec"
-[[ "$model" == mock/echo && "${tin:-0}" -gt 0 && "${tout:-0}" -gt 0 ]] || fail "C14 agentgateway did not parse the LLM request (model, input, output tokens: '${rec:-no record}')"
+[[ "$model" == mock/echo && "${tin:-0}" -gt 0 && "${tout:-0}" -gt 0 ]] || fail "C14 agentgateway did not parse the LLM request (model, input, output tokens: '${rec:-no record within 120 s}')"
 code=$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(token user09)" -H 'Content-Type: application/json' \
   -d '{"model":"mock/echo","messages":[{"role":"user","content":"contract"}]}' http://llm.localtest.me:$HOST_PORT/chat/completions)
 [[ "$code" == 404 ]] || fail "C14 a path the gateway does not parse was answered $code, not 404 (it would pass through uncounted)"
@@ -199,7 +206,7 @@ YAML
 wait_rl "$NS" "ambit-llm.spend_group_ml-research.spend_user: unit=DAY requests_per_unit=10000000,"
 hold_for_midnight 60; day=$(( $(date -u +%s) / 86400 * 86400 ))   # after the wait above, which can take minutes
 gk="ambit-llm_spend_group_ml-research_$day"; uk="ambit-llm_spend_group_ml-research_spend_user_user09@example.com_$day"
-vget() { kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "$1" 2>/dev/null | tr -d '\r'; }
+vget() { valkey_cli GET "$1" 2>/dev/null | tr -d '\r'; }
 g0=$(vget "$gk"); u0=$(vget "$uk")
 command curl -s -o /dev/null -H "Authorization: Bearer $(token user09)" -H 'Content-Type: application/json' \
   -d '{"model":"mock/echo","messages":[{"role":"user","content":"contract"}]}' http://llm.localtest.me:$HOST_PORT/v1/chat/completions

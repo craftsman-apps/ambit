@@ -44,31 +44,49 @@ func eventFrom(at time.Time, d map[string]string) KeyEvent {
 	return KeyEvent{At: at, Actor: d["actor"], Action: d["action"], KeyID: d["keyId"], Email: d["email"], Detail: d["detail"], KeyName: d["keyName"], KeyPrefix: d["keyPrefix"]}
 }
 
-// event records one key change as its own ConfigMap, never holding the key or its hash. Failure to record is
-// logged, not fatal: the change already happened. Call it holding s.mu.
-func (s *KeyService) event(ctx context.Context, actor, action, keyID, email, detail string) {
-	s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": keyID, "email": email, "detail": detail})
+// event records one key change as its own ConfigMap, never holding the key or its hash. A failure is logged and
+// returned; callers whose invariant depends on the event (the migration) must not mark it done. Call it holding s.mu.
+func (s *KeyService) event(ctx context.Context, actor, action, keyID, email, detail string) error {
+	return s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": keyID, "email": email, "detail": detail})
 }
 
 // keyEvent is event for a change of key k: it also records the key's name and display prefix (never the key or its hash).
-func (s *KeyService) keyEvent(ctx context.Context, actor, action string, k Key, email, detail string) {
-	s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": k.ID, "email": email, "detail": detail, "keyName": k.Name, "keyPrefix": k.Prefix})
+func (s *KeyService) keyEvent(ctx context.Context, actor, action string, k Key, email, detail string) error {
+	return s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": k.ID, "email": email, "detail": detail, "keyName": k.Name, "keyPrefix": k.Prefix})
 }
 
-func (s *KeyService) eventData(ctx context.Context, data map[string]string) {
-	actor, action, keyID, email, detail := data["actor"], data["action"], data["keyId"], data["email"], data["detail"]
+// newEventName returns a fresh name for one key-history event, in the order format the history sorts by. Call it
+// holding s.mu.
+func (s *KeyService) newEventName() string {
 	at := s.now()
 	s.seq++
 	suffix, _ := newKeyID()
+	return fmt.Sprintf("ambit-key-event-%010d-%06d-%s", at.Unix(), s.seq%1000000, suffix)
+}
+
+func (s *KeyService) eventData(ctx context.Context, data map[string]string) error {
+	return s.writeEvent(ctx, s.newEventName(), data)
+}
+
+// writeEvent creates one key-history ConfigMap under name. AlreadyExists means the event was written already (for
+// example a retry after a reply was lost), so it counts as success. Call it holding s.mu.
+func (s *KeyService) writeEvent(ctx context.Context, name string, data map[string]string) error {
+	actor, action, keyID, email, detail := data["actor"], data["action"], data["keyId"], data["email"], data["detail"]
+	at := s.now()
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-		Name: fmt.Sprintf("ambit-key-event-%010d-%06d-%s", at.Unix(), s.seq%1000000, suffix), Namespace: s.Namespace,
+		Name: name, Namespace: s.Namespace,
 		Labels:      map[string]string{keyEventLabel: "true"},
 		Annotations: map[string]string{keyEventAtAnn: at.Format(time.RFC3339), keyEventActionAnn: action}},
 		Data: data}
 	if err := s.Client.Create(ctx, cm); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
 		slog.Error("key event not recorded", "action", action, "key", keyID, "err", err)
+		return err
 	}
 	slog.Info("key event", "action", action, "key", keyID, "email", email, "actor", actor, "detail", detail)
+	return nil
 }
 
 // eventListOpts selects key events in the namespace, one page at a time.
@@ -95,10 +113,26 @@ func (s *KeyService) eachEventMeta(ctx context.Context, fn func(m *metav1.Partia
 }
 
 // Record keeps one event that is not a key change (an evidence export) in the same history, with its retention.
-func (s *KeyService) Record(ctx context.Context, actor, action, detail string) {
+// It returns the error of writing the event, so a caller whose record must end with a result can retry or report it.
+func (s *KeyService) Record(ctx context.Context, actor, action, detail string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.event(ctx, actor, action, "", "", detail)
+	return s.event(ctx, actor, action, "", "", detail)
+}
+
+// RecordName returns a fresh name for one event. RecordNamed writes the event under that name, so a retry with the
+// same name is one event (AlreadyExists counts as success).
+func (s *KeyService) RecordName() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.newEventName()
+}
+
+// RecordNamed keeps one event under name; AlreadyExists counts as success.
+func (s *KeyService) RecordNamed(ctx context.Context, name, actor, action, detail string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeEvent(ctx, name, map[string]string{"actor": actor, "action": action, "keyId": "", "email": "", "detail": detail})
 }
 
 // Events returns the newest recorded key events (at most historyMax), newest first. Pages are read one at a

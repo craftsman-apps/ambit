@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
 field() { uv run --no-project python -c "import json,sys;d=json.load(open(sys.argv[1]));print($1)" "$W/api"; }
+ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 # ag METHOD PATH [JSON]: console API as the signed-in user, retried while a console takes over the key Lease (503)
 ag() { local c; for _ in $(seq 1 15); do c=$(api "$@"); [[ "$c" == 503 ]] || break; sleep 2; done; echo "$c"; }
 policy_expr() { kubectl -n "$NS" get agentgatewaypolicy ambit-mcp-access -o jsonpath='{.spec.backend.mcp.authorization.policy.matchExpressions[0]}'; }
@@ -44,6 +45,7 @@ sign_in keycloak user09 user09-test-pass || fail "0 user09 sign-in"
 SUFFIX=$(date +%s | tail -c 7)
 
 # 1 · a person makes an agent for themselves (scope: one tool), gets a key, and the gateway shows and allows only that tool
+at_case_where 1 AT-SCOPE-02
 c=$(ag POST /api/agents "{\"displayName\":\"Grok Bot $SUFFIX\",\"platform\":\"grok\",\"scope\":[\"time/get_current_time\"]}")
 [[ "$c" == 201 ]] || fail "1 create agent: HTTP $c $(cat "$W/api")"
 A1=$(field 'd["name"]'); AGENTS+=("$A1")
@@ -58,6 +60,7 @@ tools "$(token user09)"; [[ "$TOOLS" == *everything_echo* && "$TOOLS" == *time_c
 pass "1 agent $A1: tools/list = time_get_current_time, the call works, convert_time and everything_echo are refused; user09's own token still sees $TOOLS"
 
 # 2 · a scope change reaches the key (the gateway reads the key's metadata): a whole server, then nothing
+at_case_where 2 AT-SCOPE-02
 [[ $(ag PATCH "/api/agents/$A1" "{\"scope\":[\"time\"],\"version\":\"$(object_version "/api/agents/$A1")\"}") == 200 ]] || fail "2 patch scope: $(cat "$W/api")"
 wait_for 60 'try_tools "$K1"; [[ "$TOOLS" == "time_convert_time time_get_current_time" ]]' || fail "2 whole server time: the agent sees $TOOLS"
 [[ $(ag PATCH "/api/agents/$A1" "{\"scope\":[],\"version\":\"$(object_version "/api/agents/$A1")\"}") == 200 ]] || fail "2 patch empty scope: $(cat "$W/api")"
@@ -73,6 +76,7 @@ wait_for 60 'try_tools "$OWN"; [[ "$TOOLS" == *everything_echo* && "$TOOLS" == *
 pass "3 user09's ordinary MCP key still sees every tool of the owner's rules"
 
 # 4 · source ranges: a key from other addresses is refused (403), one that allows any address works; bad ranges are 400
+at_case_where 4 AT-SCOPE-02
 c=$(ag POST /api/agents "{\"displayName\":\"Ranges $SUFFIX\",\"platform\":\"cloudflare\",\"scope\":[\"time\"]}"); [[ "$c" == 201 ]] || fail "4 create agent: HTTP $c $(cat "$W/api")"
 A2=$(field 'd["name"]'); AGENTS+=("$A2")
 agent_key "$A2" elsewhere '["192.0.2.0/24","2001:db8::/32"]'; K4=$KEY; KEYIDS+=("$KID")
@@ -127,14 +131,14 @@ command curl -s -b "$W/jar" -o "$W/audit.zip" "$BASE/api/evidence/audit.zip?from
 unzip -p "$W/audit.zip" calls.csv | A1="$A1" python3 -c '
 import csv, sys, os
 rows = list(csv.reader(sys.stdin)); h = rows[0]
-want = "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent,session,capture_window"
+want = "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent,session,capture_window,person"
 assert ",".join(h) == want, ",".join(h)
 i = {n: k for k, n in enumerate(h)}
 hit = [r for r in rows[1:] if r[i["agent"]] == os.environ["A1"] and r[i["agent_mode"]] == "person" and r[i["agent_owner_at_issue"]] == "user09@example.com"
        and r[i["agent_owner_now"]] == "user09@example.com" and r[i["platform_declared"]] == "grok" and r[i["ingress"]] in ("", "private")]
 assert hit, "no row of the agent"
 ' || fail "7 calls.csv: header or the agent's rows are wrong"
-pass "7 Audit: calls of $A1 (person, grok, owner at issue and now user09, private, key $K1ID); filters agent= and platform_declared= work; calls.csv has the 8 new columns after call_id"
+pass "7 Audit: calls of $A1 (person, grok, owner at issue and now user09, private, key $K1ID); filters agent= and platform_declared= work; calls.csv has the agent columns after call_id and person last"
 
 # 8 · only the console writes agent records and the key metadata
 kubectl -n "$NS" create configmap forged-agent --from-literal=agent.json='{}' >/dev/null
@@ -192,13 +196,25 @@ PY
 await_state() { wait_for "$3" '[[ $(agent_state '"$1"') == '"$2"' ]]'; }
 
 # 10 · the stop list alone refuses a key that is still valid: the gateway's policy is the authoritative check
+at_case_where 10 AT-SCOPE-03
 sign_in keycloak user09 user09-test-pass; new_agent_key 10
+# Agent keys are MCP-only (CreateAgentKey uses ScopeMCP), so the LLM route refuses them before any stop; agent stop coverage is MCP.
+[[ $(init_code "$K") == 200 ]] || fail "10 baseline: the new agent key is not accepted on MCP: $(cat "$W/init")"
+START10=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+NEXT10=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)
 [[ $(admin_hook "/api/test/agents/$AGENT/list-only" '{"on":true}') == 204 ]] || fail "10 list-only hook: $(cat "$W/api")"
 wait_for 60 '[[ $(init_code "$K") == 403 ]]' || fail "10 a key of a listed agent was not refused by the stop policy: $(cat "$W/init")"
+[[ $(init_code "$K") == 403 ]] || fail "10 the listed agent key did not get 403 on MCP: $(cat "$W/init")"
 kubectl -n "$NS" get secret "ambit-key-$KID" >/dev/null || fail "10 the key Secret is gone: the refusal came from the key, not from the stop policy"
+sign_in local admin@ambit.local "$PW"
+agent_stopped_routes() {
+  [[ $(api GET "/api/audit?refusal=agent-stopped&key=$KID&from=$START10&to=$NEXT10&limit=200&protocol=false") == 200 ]] || return 1
+  [[ $(field "sum(1 for c in d[\"calls\"] if c.get(\"status\")==\"403\" and c.get(\"path\")==\"/mcp\" and c.get(\"keyId\")==\"$KID\" and c.get(\"agent\")==\"$AGENT\")") -ge 1 ]]
+}
+wait_for 120 agent_stopped_routes || fail "10 no agent-stopped gateway record for the tested agent and key on MCP: $(head -c 1200 "$W/api")"
 [[ $(admin_hook "/api/test/agents/$AGENT/list-only" '{"on":false}') == 204 ]] || fail "10 unlist: $(cat "$W/api")"
 wait_for 90 '[[ $(init_code "$K") == 200 ]]' || fail "10 the key is not accepted again after the entry was removed"
-pass "10 the agent on the stop list: its still-valid key is refused (403) by the gateway policy; off the list it works again"
+pass "10 the tested agent key was accepted on MCP before the stop and gets 403 with an agent-stopped record for its key and agent on the stop list; agent keys are MCP-only; off the list it works again"
 
 # 11 · a list of 151 entries is two policies; both are accepted and the policy still refuses
 [[ $(admin_hook /api/test/agents/stop-fill '{"n":151}') == 204 ]] || fail "11 fill hook: $(cat "$W/api")"
@@ -214,17 +230,19 @@ wait_for 90 '! kubectl -n "$NS" get agentgatewaypolicy ambit-agent-stops-1 >/dev
 pass "11 152 entries: two stop policies, both accepted, the listed agent is refused; back to one policy when the list is short"
 
 # 12 · measured: stop request to first refusal, 20 runs with keys on the private Gateway
-RUNS=${STOP_RUNS:-20}; : > "$W/runs"
+at_case_where 12 AT-SCOPE-03
+RUNS=${STOP_RUNS:-20}; : > "$W/runs"; : > "$W/kids"
+T12=$(ch "SELECT now64(3)")
 for i in $(seq 1 "$RUNS"); do
-  [[ $(admin_hook /api/test/keys/reset-limits '{}') == 204 ]] || fail "12.$i reset-limits"   # 10 keys per person and hour
-  new_agent_key "12.$i"; poll "$K" "$W/poll"
-  T0=$(now_ms); c=$(ag POST "/api/agents/$AGENT/stop" '{}'); T1=$(now_ms); [[ "$c" == 202 ]] || fail "12.$i stop: HTTP $c $(cat "$W/api")"
-  await_state "$AGENT" stopped 120 || fail "12.$i the agent is not reported stopped in 120 s: $(cat "$W/api")"
+  [[ $(admin_hook /api/test/keys/reset-limits '{}') == 204 ]] || fail "12 iteration $i reset-limits"   # 10 keys per person and hour
+  new_agent_key "12.$i"; echo "$KID ${K:0:10}" >> "$W/kids"; poll "$K" "$W/poll"
+  T0=$(now_ms); c=$(ag POST "/api/agents/$AGENT/stop" '{}'); T1=$(now_ms); [[ "$c" == 202 ]] || fail "12 iteration $i stop: HTTP $c $(cat "$W/api")"
+  await_state "$AGENT" stopped 120 || fail "12 iteration $i the agent is not reported stopped in 120 s: $(cat "$W/api")"
   T2=$(now_ms); sleep 1; kill "$POLLPID" 2>/dev/null; wait "$POLLPID" 2>/dev/null || true
   read -r first acc errs < <(measure "$W/poll" "$T0")
-  [[ "$first" -ge 0 ]] || fail "12.$i the key was never refused after the stop: $(tail -3 "$W/poll")"
+  [[ "$first" -ge 0 ]] || fail "12 iteration $i the key was never refused after the stop: $(tail -3 "$W/poll")"
   echo "$first $acc $((T2 - T0)) $errs" >> "$W/runs"
-  [[ $(ag DELETE "/api/agents/$AGENT") == 204 ]] || fail "12.$i delete: $(cat "$W/api")"
+  [[ $(ag DELETE "/api/agents/$AGENT") == 204 ]] || fail "12 iteration $i delete: $(cat "$W/api")"
 done
 python3 - "$W/runs" <<'PY' | tee "$W/summary"
 import sys
@@ -237,7 +255,21 @@ e = [r[3] for r in rows]
 print("MEASURED stop request to first refusal, keys, private Gateway, %d runs: p50 %.0f ms, p95 %.0f ms, p99 %.0f ms, max %d ms; accepted calls after the request (25 ms polling): median %.0f, max %d; calls with no answer or a server error: %d; request to 'stopped': p50 %.1f s, max %.1f s"
       % (len(rows), pct(f, 50), pct(f, 95), pct(f, 99), max(f), pct(a, 50), max(a), sum(e), pct(s, 50) / 1000, max(s) / 1000))
 PY
-pass "12 $(cat "$W/summary")"
+agent_refusal_records() {
+  local rows
+  rows=$(ch "SELECT LogAttributes['ambit.key_id'], LogAttributes['ambit.key_prefix'], LogAttributes['ambit.refusal'] FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T12', 3) AND LogAttributes['ambit.refusal'] IN ('agent-stopped','invalid-key') FORMAT TSV") || return 1
+  printf '%s\n' "$rows" > "$W/refusal-rows"
+  uv run --no-project python - "$W/refusal-rows" "$W/kids" <<'PY5' >/dev/null
+import sys
+rows = [l.split("\t") for l in open(sys.argv[1]).read().splitlines() if l.count("\t") >= 2]
+kids = [l.split() for l in open(sys.argv[2]) if len(l.split()) == 2]
+assert kids, "no tested keys"
+for kid, pfx in kids:
+    assert any((r[0] == kid and r[2] == "agent-stopped") or (r[1] == pfx and r[2] == "invalid-key") for r in rows), (kid, pfx, len(rows))
+PY5
+}
+wait_for 120 agent_refusal_records || fail "12 no refusal record correlated to every tested key and attempt: $(head -c 500 "$W/refusal-rows" 2>/dev/null)"
+pass "12 $(cat "$W/summary"); refusal records correlated to each of the $RUNS tested keys (agent-stopped or invalid-key after key deletion)"
 
 # 13 · the Ambit controller is down: the key is still deleted and refused, but the stop is not confirmed until it is back
 new_agent_key 13; poll "$K" "$W/poll13"

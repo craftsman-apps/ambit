@@ -121,6 +121,7 @@ func TestSyncRefusalListsWritesOnlyFromAStateItKnows(t *testing.T) {
 		t.Fatal("the access log was written from a state restored from another mode")
 	}
 	r.accessLog.listsKnown, r.accessLog.listsUnread = true, true // restored from the same mode and rules: written once, whatever the lists are
+	r.accessLog.refusal = r.refusal                              // and with the reasons of these rules (reconciler.go keeps them)
 	if err := r.syncRefusalLists(t.Context()); err != nil {
 		t.Fatal(err)
 	}

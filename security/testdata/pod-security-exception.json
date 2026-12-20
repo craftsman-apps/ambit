@@ -1,0 +1,11 @@
+{
+  "profile": "restricted",
+  "exceptions": [
+    {
+      "namespace": "ambit-system",
+      "pod": "ambit-dex-.*",
+      "rule": "seccompProfile",
+      "reason": "Test exception for the recorded Pod Security finding."
+    }
+  ]
+}

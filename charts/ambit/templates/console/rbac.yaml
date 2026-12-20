@@ -20,11 +20,21 @@ rules:
     resources: [secrets]
     resourceNames: [ambit-initial-admin]
     verbs: [get, update, delete]
-  # Audit store password, created by the console at first start (evidence).
+  # Audit store and bundled Valkey passwords, created by the console at first start (evidence, limits).
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [ambit-clickhouse]
+    resourceNames: [ambit-clickhouse, ambit-valkey]
     verbs: [get]
+  # The collector's bearer token (the console reads it when another replica made it first) and the collector's ClickHouse user: the console
+  # makes the Secret (create, above), reads it, and writes the key "ready" last, after the user exists.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [ambit-otel-collector-token]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [ambit-otel-collector-clickhouse]
+    verbs: [get, update]
   # Dependencies page: whether each component of the chart has a ready pod.
   - apiGroups: [apps]
     resources: [deployments, statefulsets]

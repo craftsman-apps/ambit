@@ -160,12 +160,27 @@ func TestStepUpWithoutASessionAndTheReturnAddress(t *testing.T) {
 		t.Fatalf("a step-up without a session asked for max_age: %s", loc)
 	}
 	signIn(t, s.ts, s.c, s.f, false)
-	for _, bad := range []string{"//evil.example/x", "https://evil.example", `/\evil`, "", "x", "/a\r\nb", "/" + strings.Repeat("a", 400)} {
+	for _, bad := range []string{"//evil.example/x", "https://evil.example", `/\evil`, "", "x", "/a\r\nb", "/" + strings.Repeat("a", 1100)} {
 		s.clock.add(time.Second)
 		q := s.begin(bad)
 		if r := s.callback(q); r.Header.Get("Location") != "/settings/capture" {
 			t.Errorf("%q went to %q", bad, r.Header.Get("Location"))
 		}
+	}
+}
+
+// A held address with characters that need URL encoding fits the step-up return path of the Offboarding dialog (UI1).
+func TestSafeReturnAllowsTheHeldAddressReturnPath(t *testing.T) {
+	email := strings.Repeat("a&", 120) + "@example.com" // 254 bytes; QueryEscape turns each & into %26
+	ret := "/settings/offboarding?held=" + url.QueryEscape(email)
+	if len(ret) <= 300 || len(ret) > 1024 {
+		t.Fatalf("test address return length %d", len(ret))
+	}
+	if got := safeReturn(ret); got != ret {
+		t.Fatalf("safeReturn dropped a valid held-address return path: %q", got)
+	}
+	if got := safeReturn("/" + strings.Repeat("a", 1100)); got != "/settings/capture" {
+		t.Fatalf("a path over the limit was kept: %q", got)
 	}
 }
 

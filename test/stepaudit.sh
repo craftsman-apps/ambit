@@ -193,7 +193,7 @@ sleep 10
 [[ -s "$W/loop.jsonl" ]] || fail "2 the call loop wrote nothing"
 pass "2 the call loop runs"
 # Port-forwards to every gateway pod's admin port (localhost:15000 inside the pod) for /config_dump.
-gw_pods=($(kubectl -n "$NS" get pod -l gateway.networking.k8s.io/gateway-name=ambit --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'))
+gw_pods=($(live_pods "$NS" -l gateway.networking.k8s.io/gateway-name=ambit --field-selector=status.phase=Running))
 (( ${#gw_pods[@]} > 0 )) || fail "2 no gateway pods"
 dumps=()
 for i in "${!gw_pods[@]}"; do

@@ -128,6 +128,44 @@ On **Access rules**, a click on a row opens the rule's panel: who it lets in, wh
 
 Mistakes are shown next to the field with the reason, and the button says what is still to do. A rule that is managed in Git shows the same behaviour as in the panel: read-only in direct mode, and **Save changes** opens a pull request in GitOps mode. A rule that someone deleted while you edit it keeps its form, under a banner, with **Save changes** off. The page is for admins only.
 
+## Decide on a held address
+
+When your identity provider gives an email address to another account, the sign-in is refused and the address is held. You see it in the Overview's **Needs you** list (line **An email address is on hold for an admin's decision**) and on **Settings → Offboarding**, in the **Held addresses** section.
+
+![The Overview with a held address in Needs you.](../assets/console/overview-held-light.png)
+
+1. Choose **Review** on the held address (keyboard: Tab to the button and press Enter).
+2. Read the dialog: the identity provider, the refused account ID, the known account ID (or **an earlier account** when only its hash is kept), the known first and last sign-in, the time and way of the refused sign-in, the counts of keys, agents and app connections, and the AccessRules and capture windows that name the address (links open them).
+3. Choose one action:
+   - **The same person**, when the identity provider changed the account ID of the same person. It stays off for a hold by an earlier account of the address.
+   - **A new person**, after ticking **I checked the access rules that name this address**. This offboards the former person first (keys deleted, agents stopped or put on the orphan clock, app connections revoked, sessions ended).
+   - **Not this account**, to refuse that account and keep the current person. Its later sign-ins stay refused without a new hold.
+   - **The same person for every held address of this source**, after typing the source into the field to confirm. Earlier accounts are skipped and named in the answer.
+4. If your sign-in is older than 5 minutes, the dialog shows why and offers **Sign in again**; it returns you to the same dialog. The bootstrap admin types its password again in the dialog. Every error shows its reason.
+
+![The held-address dialog in light.](../assets/console/held-dialog-light.png)
+
+![The held-address dialog in dark.](../assets/console/held-dialog-dark.png)
+
+The refused person's next sign-in shows the refusal sentence on the login page:
+
+![The login page with the sign-in refusal sentence.](../assets/console/sign-in-refused-light.png)
+
+The API and every decision are in [Offboarding](../offboarding.md#an-address-that-arrives-with-another-account).
+
+## Erase a person from capture
+
+1. Open **Settings → Content capture** and choose **Erase a person** (keyboard: Tab to the button and press Enter).
+2. Give the **email address of the person** and the **reason or case number**. If the address belonged to more than one person, choose "the current person (since <date>)" or "the former person (until <date>)".
+3. Read the sentence: "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash."
+4. Choose **Erase the person**. The result shows the rows deleted and the statements for an admin of ClickHouse to run. Every error shows its reason; a sign-in of more than 5 minutes offers **Sign in again**, and the bootstrap admin types the password again in the dialog.
+
+The captured content is stored per email address: erasing one person of an address that had two persons erases the captured content of both and marks the address as never captured again. The Sessions rows and the statements are limited to the chosen person and their period. The API and the exact rules are in [Offboarding](../offboarding.md#erasing-a-person-from-capture) and [Capture the content of calls](content-capture.md#erase-a-person).
+
+![The erasure dialog with the current/former choice and the one-way hash sentence.](../assets/console/erase-dialog-light.png)
+
+![The erasure dialog on a phone (390 pixels wide).](../assets/console/erase-dialog-phone-light.png)
+
 ## What the pages say when something is not normal
 
 | Situation | What you see |

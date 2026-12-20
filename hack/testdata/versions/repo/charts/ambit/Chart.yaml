@@ -1,0 +1,16 @@
+apiVersion: v2
+name: ambit
+description: The enterprise control proxy for AI agents, built on agentgateway.
+type: application
+version: 0.0.1
+appVersion: 0.0.1
+sources:
+  - https://github.com/craftsman-apps/ambit
+dependencies:
+  - name: agentgateway
+    version: v1.8.1
+    repository: oci://cr.agentgateway.dev/charts
+  - name: toolhive-operator
+    version: 0.79.1
+    repository: oci://ghcr.io/stacklok/toolhive
+    condition: mcp.enabled

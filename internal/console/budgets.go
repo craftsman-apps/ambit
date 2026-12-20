@@ -149,6 +149,7 @@ func (b *Budgets) views(ctx context.Context) ([]BudgetView, error) {
 // TLS and a password.
 type Valkey struct {
 	Addr     string // host:port
+	Username string // "default" for the chart's own Valkey; empty sends AUTH <password> (external, unchanged)
 	Password string // sent with AUTH before each command; empty sends none
 	TLS      *tls.Config
 }
@@ -170,7 +171,11 @@ func (v Valkey) do(ctx context.Context, args ...string) (any, error) {
 	conn.SetDeadline(time.Now().Add(3 * time.Second))
 	r := bufio.NewReader(conn)
 	if v.Password != "" {
-		if _, err := respSend(conn, r, "AUTH", v.Password); err != nil {
+		auth := []string{"AUTH", v.Password}
+		if v.Username != "" {
+			auth = []string{"AUTH", v.Username, v.Password}
+		}
+		if _, err := respSend(conn, r, auth...); err != nil {
 			return nil, fmt.Errorf("valkey AUTH: %w", err)
 		}
 	}

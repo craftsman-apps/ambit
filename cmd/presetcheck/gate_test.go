@@ -137,6 +137,12 @@ func TestChangedSinceInRealHistory(t *testing.T) {
 		t.Fatalf("a verifiedOn-only edit must be excused: %v %v", files, err)
 	}
 
+	write("internal/console/x_test.go", "package console\n")
+	commit("console test change")
+	if files, err := changedSinceIn(dir, tested); err != nil || len(files) != 0 {
+		t.Fatalf("a console test file change must be excused: %v %v", files, err)
+	}
+
 	write("internal/console/x.go", "package console\n")
 	commit("console change")
 	if files, err := changedSinceIn(dir, tested); err != nil || len(files) != 1 || files[0] != "internal/console/x.go" {
@@ -172,9 +178,9 @@ func TestChangedSinceInRealHistory(t *testing.T) {
 }
 
 // The initial release shipped 18 presets; PayPal, Salesforce, Box, Webex and ServiceNow wait for phase 2. Databricks
-// and PagerDuty are not required since 2026-11-09 (their test accounts stopped working).
-func TestRequiredAreTheInitial16(t *testing.T) {
-	want := []string{"github", "linear", "asana", "monday", "airtable", "dropbox", "canva", "gmail",
+// and PagerDuty are not required since 2026-11-09, monday since 2026-12-17 (their test accounts stopped working).
+func TestRequiredAreTheInitial15(t *testing.T) {
+	want := []string{"github", "linear", "asana", "airtable", "dropbox", "canva", "gmail",
 		"google-calendar", "google-drive", "google-docs", "google-sheets", "slack", "zoom", "hubspot",
 		"docusign"}
 	if !slices.Equal(required, want) {

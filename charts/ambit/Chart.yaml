@@ -6,11 +6,23 @@ version: 0.0.1
 appVersion: 0.0.1
 sources:
   - https://github.com/craftsman-apps/ambit
+annotations:
+  # Artifact Hub (https://artifacthub.io) reads these. The signature of the chart is a cosign signature in the registry,
+  # so no artifacthub.io/signKey (that is for Helm's own PGP provenance files).
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: security
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://ambitproject.dev/docs/
+    - name: Source
+      url: https://github.com/craftsman-apps/ambit
+    - name: support
+      url: https://github.com/craftsman-apps/ambit/issues
 dependencies:
   - name: agentgateway
     version: v1.8.1
     repository: oci://cr.agentgateway.dev/charts
   - name: toolhive-operator
-    version: 0.79.1
+    version: 0.80.0
     repository: oci://ghcr.io/stacklok/toolhive
     condition: mcp.enabled

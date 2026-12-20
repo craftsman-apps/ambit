@@ -106,6 +106,8 @@ func (o *OIDC) Exchange(ctx context.Context, code, verifier string) (IDClaims, e
 		return IDClaims{}, errors.New("the ID token's audience or authorized party is not this client")
 	}
 	out := IDClaims{Issuer: idt.Issuer, Subject: idt.Subject, Nonce: idt.Nonce}
+	out.OID, _ = cl["oid"].(string)
+	out.TID, _ = cl["tid"].(string)
 	out.Email, _ = cl["email"].(string)
 	out.EmailVerified, _ = cl["email_verified"].(bool)
 	if gs, ok := cl[o.groups].([]any); ok {

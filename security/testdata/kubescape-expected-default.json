@@ -1,0 +1,7 @@
+[
+ {
+  "kind": "Deployment",
+  "name": "ambit-console",
+  "namespace": ""
+ }
+]

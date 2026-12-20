@@ -1,0 +1,55 @@
+{
+  "version": "0.9.0",
+  "checkedAt": "2026-12-20",
+  "marks": [
+    {
+      "id": "scorecard",
+      "label": "OpenSSF Scorecard",
+      "value": "Score 6.8 / 10",
+      "detail": "Live score from scorecard.dev, with each check's score.",
+      "href": "/proven#scorecard"
+    },
+    {
+      "id": "slsa",
+      "label": "SLSA",
+      "value": "Build L3",
+      "detail": "SLSA Build level 3 provenance for release files.",
+      "href": "/proven#slsa"
+    },
+    {
+      "id": "sigstore",
+      "label": "Sigstore signatures",
+      "value": "Image, CLI, charts",
+      "detail": "Signed with cosign or carrying a build attestation bundle; checked against the registry.",
+      "href": "/proven#sigstore"
+    },
+    {
+      "id": "trivy",
+      "label": "Trivy, every image",
+      "value": "Ambit's own image: 0 Critical, 0 High",
+      "detail": "The report page lists the upstream findings.",
+      "href": "/proven#trivy"
+    },
+    {
+      "id": "govulncheck",
+      "label": "govulncheck",
+      "value": "0 reachable",
+      "detail": "Go code: no reachable vulnerability in the functions Ambit calls.",
+      "href": "/proven#govulncheck"
+    },
+    {
+      "id": "kubescape",
+      "label": "Kubescape NSA/CISA",
+      "value": "Score 89 %",
+      "detail": "NSA/CISA score, with every failed control explained.",
+      "href": "/proven#kubescape"
+    },
+    {
+      "id": "owasp-agentic",
+      "label": "OWASP Agentic Top 10",
+      "value": "8 of 10 tested",
+      "detail": "OWASP Top 10 for Agentic Applications (2026): risks tested with attack cases.",
+      "href": "/proven#ai"
+    }
+  ]
+}

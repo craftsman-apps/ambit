@@ -1,0 +1,22 @@
+{
+  "offered": 100,
+  "completed": 100,
+  "errors": 0,
+  "p50_ms": 5.0,
+  "p95_ms": 8.0,
+  "p99_ms": 10.0,
+  "statuses": {
+    "200": 100
+  },
+  "sender": {
+    "planned": 100,
+    "offered": 100,
+    "skipped": 0,
+    "dispatched": 100,
+    "achieved_rate": 5.0,
+    "max_lag_ms": 1.0,
+    "p99_lag_ms": 0.5,
+    "sustained": true
+  },
+  "skipped": 0
+}

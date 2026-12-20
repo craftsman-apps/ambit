@@ -24,6 +24,8 @@ export type Call = { time: string; email: string; route: string; method: string;
   consoleTest?: boolean;
   // The call's ID (ambit.call_id), absent before 0.5.0: the call panel and links name a call by it.
   callId?: string;
+  // The random person ID (ambit.person), absent for a call without a person or before 0.9.0. It is not the identity provider's account ID.
+  person?: string;
   // Why the gateway refused the call (ambit.refusal, a code; empty for a call nobody refused), which Budget limit refused a 429
   // (ambit.limit and ambit.limit_group), the displayed prefix of an invalid key, and the agent whose deleted key it was (key history).
   refusal?: string; limit?: string; limitGroup?: string; keyPrefix?: string; keyAgent?: string };
@@ -102,8 +104,10 @@ export const refusalText: Record<string, string> = {
   "invalid-key": "The key was not valid: it is unknown, deleted, revoked or expired",
   "no-credentials": "The request had no key and no valid token",
   offboarded: "The person was offboarded (deactivated)",
+  "address-held": "The email address belonged to another account before, and an admin has not yet confirmed who holds it now",
   "agent-stopped": "The agent was stopped",
   "source-range": "The key may not be used from this address (its source ranges)",
+  "unknown-name": "The server or tool name does not exist",
   "agent-scope": "The agent's key or token does not list this server or tool (its scope)",
   "console-test": "A console test key may only be used for its one test target",
   "no-rule": "No access rule lets this person use the model, server or tool",
@@ -126,6 +130,7 @@ export function callFacts(c: Call): [label: string, value: string][] {
   const f: [string, string | undefined][] = [
     ["Time (UTC)", c.callId ? utc(c.time) : exactTime(c.time)], // a call with no call ID is named by this time: all of it
     ["Who", whoText(c)],
+    ["Person", c.person],
     ["Owner when the key was made", c.agent ? c.agentOwnerAtIssue || "not recorded" : undefined],
     ["Owner now", c.agent ? c.agentOwnerNow || "not known (the agent was removed)" : undefined],
     ["Declared platform", c.platformDeclared ? `${platformText(c.platformDeclared)} (what the owner said; Ambit does not check it)` : undefined],

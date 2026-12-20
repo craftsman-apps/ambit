@@ -47,6 +47,7 @@ YAML
 pass "0 two rules with argument limits are Ready; the CRD refuses a limit without a condition or with a bad maximum"
 
 A=$(token user01)
+at_case_where 1 AT-SCOPE-06
 for _ in $(seq 1 30); do tools "$A"; [[ " $TOOLS " == *" everything_echo "* && " $TOOLS " == *" everything_get-sum "* ]] && break; sleep 2; done
 [[ " $TOOLS " == *" everything_echo "* ]] || fail "1 user01 does not see everything_echo: $TOOLS"
 ok=$(call everything_echo '{"message":"hello"}')
@@ -56,17 +57,25 @@ bad=$(call everything_echo '{"message":"my SECRET plan"}')
 pass "1 echo 'hello' allowed; echo with 'SECRET' refused: ${bad#error }"
 
 # Issues 334 and 301: other letter cases of the argument name, and extra spaces, do not step around the limit.
+at_case_where 1b AT-SCOPE-06
 for args in '{"Message":"my secret plan"}' '{"MESSAGE":"secret"}' '{"message":"hello","Message":"secret"}' '{"message":"rm  -rf /"}' '{"message":"rm\t-rf /"}'; do
   out=$(call everything_echo "$args")
   [[ "$out" == error* && "$out" == *"must not contain"* ]] || fail "1b $args passed the limit: $out"
 done
 pass "1b Message, MESSAGE, a second key, and rm with two spaces or a tab are refused like the exact spelling"
 
+# Ambiguous member names are refused (a name next to the same name followed by U+0000).
+amb=$(call everything_echo '{"message":"hello","message\u0000":"secret"}' 2>&1 || true)
+[[ "$amb" == "error Invalid Request"* ]] || fail "1c a call with message and message followed by U+0000 was not refused with the JSON-RPC message Invalid Request (the text of -32600): $amb"
+pass "1c ambiguous member names are refused: ${amb:-no answer body}"
+
+at_case_where 2 AT-SCOPE-06
 sum=$(call everything_get-sum '{"a":5,"b":1}')
 [[ "$sum" == ok* ]] || fail "2 get-sum within the limit was refused: $sum"
 big=$(call everything_get-sum '{"a":500,"b":1}')
 [[ "$big" == error* && "$big" == *"a must be a number at most 100"* ]] || fail "2 get-sum over the limit passed: $big"
 pass "2 get-sum a=5 allowed; a=500 refused: ${big#error }"
+at_case_where 2b AT-SCOPE-06
 big=$(call everything_get-sum '{"a":5,"A":500,"b":1}')
 [[ "$big" == error* && "$big" == *"a must be a number at most 100"* ]] || fail "2b get-sum with A=500 passed: $big"
 pass "2b get-sum with a second key A=500 refused"

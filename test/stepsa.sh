@@ -38,7 +38,7 @@ sakey() {
 past() { date -u -v-1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ; }
 minute() { echo $(( $(date -u +%s) / 60 * 60 )); }
 new_minute() { sleep $(( 65 - $(date -u +%s) % 60 )); } # second 5 of the next minute (see step 8, case 20)
-flush() { kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }
+flush() { valkey_sh "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }
 admin() { sign_in local admin@ambit.local "$PW" >/dev/null || fail "bootstrap admin sign-in"; }
 
 ACCOUNTS=(); DEACT=(); DISABLED=""
@@ -123,7 +123,7 @@ flush; A=$(token user01)
 new_minute; m=$(minute); codes=""
 for _ in 1 2 3; do codes+="$(chat mock/echo -H "Authorization: Bearer $K1") "; done
 p=$(chat mock/echo -H "Authorization: Bearer $A")
-used=$(kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "ambit-llm_rpm_group_eng_rpm_user_${ID}_$m" 2>/dev/null | tr -d '\r')
+used=$(valkey_cli GET "ambit-llm_rpm_group_eng_rpm_user_${ID}_$m" 2>/dev/null | tr -d '\r')
 [[ "$codes" == "200 200 429 " && "$p" == 200 && "$used" == 3 ]] || fail "3 per minute 2: account $codes(want 200 200 429), user01 $p (want 200), counter $used (want 3)"
 kubectl -n "$NS" delete "budgets.$G" sa-eng >/dev/null; flush
 pass "3 userRequestsPerMinute 2: the account $codes; user01 in eng still $p; the account's own counter: $used"

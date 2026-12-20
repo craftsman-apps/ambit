@@ -66,10 +66,14 @@ case "$(BASE=$B1 HEAD=$(git rev-parse HEAD) jobs)" in *quickstart*) ok "a file m
 git checkout -q -B main "$BASE0"
 
 # Safe by default: no base, an unknown commit, and a push all run every job.
-all="build cli_unit interop snapshot cli_kind quickstart e2e"
+all="build scan cli_unit interop snapshot cli_kind quickstart e2e"
 [ "$(BASE= HEAD= jobs)" = "$all" ] && ok "no base: every job runs" || bad "no base"
 [ "$(BASE=0000000000000000000000000000000000000001 HEAD=$BASE0 jobs)" = "$all" ] && ok "a commit that does not exist: every job runs" || bad "unknown base"
 [ "$(env -u BASE -u HEAD bash -c "$S/changed-files.sh | $S/changes.sh | sed -n 's/=true\$//p' | xargs")" = "$all" ] && ok "a push (no BASE): every job runs" || bad "push"
+
+# A git diff that prints a documentation file and then fails must not skip jobs: the list is empty, every job runs.
+mkdir -p "$T/fakegit"; printf '#!/bin/sh\necho docs/a.md\nexit 1\n' > "$T/fakegit/git"; chmod +x "$T/fakegit/git"
+[ "$(PATH="$T/fakegit:$PATH" BASE=$BASE0 HEAD=$BASE0 jobs)" = "$all" ] && ok "a diff that fails after some names: every job runs" || bad "a failing diff with a partial list skipped jobs"
 
 # ci.yml: the workflow listens for merge_group, and every use of pull_request data has a merge_group fallback or a guard.
 cd "$ROOT"

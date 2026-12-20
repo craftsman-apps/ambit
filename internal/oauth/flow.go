@@ -225,7 +225,44 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if off {
+		held, err := s.Deny.Held(email)
+		if err != nil {
+			mSignins.WithLabelValues("deny_unreadable").Inc()
+			s.refuse(refusal.Event{Area: refusal.OAuthSignIn, Reason: "deny-unreadable", Actor: who, Status: http.StatusServiceUnavailable})
+			plain(w, 503, "Sign-in is not available now. Try again in a minute.")
+			return
+		}
+		if held { // an address that waits for an admin's decision gets the sentence of the hold
+			deny("address-held", AddressReusedText)
+			return
+		}
 		deny("offboarded", "this account cannot sign in")
+		return
+	}
+	// The one place that binds an address to the identity provider's account: the console's BindPerson. After every check above (a
+	// sign-in that failed one never holds an address). The issuer is the one the ID token was verified against (normalized for
+	// trailing slashes by the console). For Microsoft Entra ID v2 the subject is the object ID oid, and tid must be the tenant
+	// of the verified issuer: both applications of one tenant compare the same account (M-1b, R13). Any other provider uses sub
+	// (a provider that happens to send oid/tid claims is not Entra).
+	subject := claims.Subject
+	if tenant, isEntra := entraIssuerTenant(claims.Issuer); isEntra {
+		if claims.OID == "" || claims.TID == "" || !strings.EqualFold(claims.TID, tenant) {
+			deny("idp-exchange", "the identity provider's answer was not accepted")
+			return
+		}
+		subject = claims.OID
+	}
+	person, err := s.Backend.Person(r.Context(), email, claims.Issuer, subject)
+	var refused ErrRefused
+	switch {
+	case errors.As(err, &refused):
+		deny("address-reused", AddressReusedText)
+		return
+	case err != nil:
+		s.log().Error("sign-in: the console could not bind the address", "err", err)
+		mSignins.WithLabelValues("person_unavailable").Inc()
+		s.refuse(refusal.Event{Area: refusal.OAuthSignIn, Reason: "person-unavailable", Actor: who, Status: http.StatusServiceUnavailable})
+		plain(w, 503, "Sign-in is not available now. Try again in a minute.")
 		return
 	}
 	groups := claims.Groups
@@ -241,7 +278,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		plain(w, 503, "Sign-in is not available now. Try again in a minute.")
 		return
 	}
-	to, err := s.Hydra.AcceptLogin(r.Context(), t.Login, email, map[string]any{"groups": groups, "idp_iss": claims.Issuer, "idp_sub": claims.Subject, "bind": bind})
+	to, err := s.Hydra.AcceptLogin(r.Context(), t.Login, email, map[string]any{"groups": groups, "idp_iss": claims.Issuer, "ambit_person": person, "bind": bind})
 	if err != nil {
 		mSignins.WithLabelValues("hydra").Inc()
 		plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")
@@ -252,6 +289,20 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	mSignins.WithLabelValues("ok").Inc()
 	s.toHydra(w, r, to)
+}
+
+// entraIssuerTenant returns the lower-case tenant of a verified Microsoft Entra v2 issuer
+// (https://login.microsoftonline.com/<tenant>/v2.0); ok is false for every other issuer.
+func entraIssuerTenant(issuer string) (tenant string, ok bool) {
+	u, err := url.Parse(issuer)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "login.microsoftonline.com") {
+		return "", false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) != 2 || parts[0] == "" || !strings.EqualFold(parts[1], "v2.0") {
+		return "", false
+	}
+	return strings.ToLower(parts[0]), true
 }
 
 const bindPrefix = "__Host-ambit_bind_"
@@ -361,6 +412,10 @@ func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 		plain(w, 403, "This page can be opened only in the browser where you signed in. Start again from the platform you are connecting.")
 		return
 	}
+	if consentPerson(cr) == "" {
+		s.refuseNoPerson(w, cr)
+		return
+	}
 	if !s.resourceOK(cr.RequestURL) {
 		mConsent.WithLabelValues("bad_resource").Inc()
 		bind, _ := cr.Context["bind"].(string) // not empty: bound() asked for it
@@ -425,6 +480,11 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		mConsent.WithLabelValues("not_bound").Inc()
 		s.refuseConsent(cr, "not-bound", http.StatusForbidden)
 		plain(w, 403, "This page can be opened only in the browser where you signed in. Start again from the platform you are connecting.")
+		return
+	}
+	person := consentPerson(cr)
+	if person == "" {
+		s.refuseNoPerson(w, cr)
 		return
 	}
 	// The form's cookie ends with the decision: a form that is refused (a tool the person may not offer) can be sent again.
@@ -520,7 +580,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	grant := NewGrantID(s.now())
 	platform := Platform(requestRedirect(cr).Hostname())
 	agent, err := s.Backend.CreateAgent(r.Context(), AgentInput{Owner: cr.Subject, Platform: platform,
-		DisplayName: printable(cr.Client.Name, 60), Scope: scope, Connections: conns, GrantID: grant, Groups: groupNames(cr.Context["groups"])})
+		DisplayName: printable(cr.Client.Name, 60), Scope: scope, Connections: conns, GrantID: grant, Groups: groupNames(cr.Context["groups"]), Person: person})
 	if err != nil {
 		var refused ErrRefused
 		if errors.As(err, &refused) {
@@ -536,7 +596,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	groups, _ := cr.Context["groups"].([]any)
 	to, err := s.Hydra.AcceptConsent(r.Context(), ch, AcceptConsentBody{GrantScope: cr.RequestedScope, GrantAudience: []string{s.Cfg.Resource},
 		AccessToken: map[string]any{"email": cr.Subject, "email_verified": true, "groups": groups, "ambit_agent": agent, "ambit_agent_mode": "person",
-			"ambit_agent_owner_at_issue": cr.Subject, "ambit_grant": grant, "ambit_scope": scope, "ambit_platform_declared": platform}})
+			"ambit_agent_owner_at_issue": cr.Subject, "ambit_person": person, "ambit_grant": grant, "ambit_scope": scope, "ambit_platform_declared": platform}})
 	if err != nil {
 		s.log().Error("consent: Hydra did not accept", "err", err)
 		plain(w, 400, "This consent link is not valid any more. Start again from the platform you are connecting.")
@@ -567,6 +627,20 @@ func (s *Server) touchClient(r *http.Request, id string) {
 	if err := s.Hydra.SetClientMetadata(r.Context(), id, c.Metadata); err != nil {
 		s.log().Warn("could not write the client's last use", "err", err)
 	}
+}
+
+// consentPerson is the person ID that the sign-in put into the login context ("" for a login that a 0.8 replica accepted during a
+// rolling upgrade: it has none, and the person signs in again).
+func consentPerson(cr ConsentRequest) string {
+	p, _ := cr.Context["ambit_person"].(string)
+	return p
+}
+
+// refuseNoPerson ends a consent whose login has no person ID. Nothing is decided, no agent is made.
+func (s *Server) refuseNoPerson(w http.ResponseWriter, cr ConsentRequest) {
+	mConsent.WithLabelValues("no_person").Inc()
+	s.refuseConsent(cr, "no-person", http.StatusBadRequest)
+	plain(w, 400, "This sign-in is not valid any more. Start again from the platform you are connecting.")
 }
 
 // consentGroups are the groups the identity provider gave at sign-in (ambit-auth put them into the login context).

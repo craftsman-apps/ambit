@@ -38,3 +38,31 @@ func TestAccessLogHoldsTheCaptureMarkInTheFreeSlot(t *testing.T) {
 		t.Fatalf("%d attributes with the audit fields at full room and the mark, want exactly %d", len(got), maxLogFields)
 	}
 }
+
+// The client certificate of the policy is the one core Secret ambit-capture-client: kind and group default to Secret and the core group; another group is another object.
+func TestOnlyClientCert(t *testing.T) {
+	ref := func(kv ...any) []any {
+		m := map[string]any{}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return []any{m}
+	}
+	for name, tc := range map[string]struct {
+		refs []any
+		want bool
+	}{
+		"name only":            {ref("name", capture.ClientSecret), true},
+		"kind Secret":          {ref("kind", "Secret", "name", capture.ClientSecret), true},
+		"empty kind and group": {ref("kind", "", "group", "", "name", capture.ClientSecret), true},
+		"another group":        {ref("group", "example.com", "kind", "Secret", "name", capture.ClientSecret), false},
+		"another kind":         {ref("kind", "ConfigMap", "name", capture.ClientSecret), false},
+		"another name":         {ref("name", "other"), false},
+		"none":                 {nil, false},
+		"two":                  {append(ref("name", capture.ClientSecret), ref("name", "other")...), false},
+	} {
+		if got := onlyClientCert(tc.refs); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}

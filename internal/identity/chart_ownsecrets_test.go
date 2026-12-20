@@ -23,7 +23,7 @@ func secretRefs(o any, add func(string)) {
 		for k, v := range x {
 			m, isMap := v.(map[string]any)
 			switch {
-			case (k == "secretKeyRef" || k == "secretRef") && isMap:
+			case (k == "secretKeyRef" || k == "secretRef" || k == "nodePublishSecretRef") && isMap: // nodePublishSecretRef: a csi volume
 				if n, ok := m["name"].(string); ok {
 					add(n)
 				}
@@ -65,26 +65,13 @@ func TestEveryChartSecretIsOnTheOwnSecretsList(t *testing.T) {
 		// the bundled ClickHouse and Valkey, with capture
 		"bundled databases": append(append([]string{}, values...), "--set", "capture.enabled=true"),
 	}
+	// every feature flag of the chart (a value named enabled, false by default), also the ones that the test values do not set: a new flag
+	// is on in this render without a new line in any values file
+	renders["every flag"] = append(append(append([]string{}, values...), "-f", "../../test/ownsecrets/values.yaml"), featureFlagArgs(t)...)
 	seen := map[string]bool{}
 	for what, args := range renders {
 		docs := render(t, args...)
-		var configured string
-		for _, name := range []string{"ambit-console", "ambit-controller"} {
-			d := find(t, docs, "Deployment", name)
-			var got string
-			for _, c := range get(t, d, "spec", "template", "spec", "containers").([]any) {
-				for _, e := range c.(map[string]any)["env"].([]any) {
-					if e := e.(map[string]any); e["name"] == "AMBIT_OWN_SECRETS" {
-						got, _ = e["value"].(string)
-					}
-				}
-			}
-			if name == "ambit-console" {
-				configured = got
-			} else if got != configured {
-				t.Errorf("%s: the console has AMBIT_OWN_SECRETS=%q, the controller %q", what, configured, got)
-			}
-		}
+		configured := ownSecretsEnv(t, what, docs)
 		extra := v1.ParseOwnSecrets(configured)
 		checkPolicyCopy(t, what, docs, extra)
 		for _, d := range docs {
@@ -95,11 +82,72 @@ func TestEveryChartSecretIsOnTheOwnSecretsList(t *testing.T) {
 		}
 	}
 	// The walk must find something: a renamed field must not make the test pass without looking.
-	for _, n := range []string{"ambit-dex-config", "ambit-console-keys", "ambit-capture-tls", "ambit-capture-clickhouse", "ambit-clickhouse", "ambit-router-credentials", "x-gateway-tls", "x-siem-token", "x-dex-env", "ambit-oauth-hydra"} {
+	for _, n := range []string{"ambit-dex-config", "ambit-console-keys", "ambit-capture-tls", "ambit-capture-clickhouse", "ambit-clickhouse", "ambit-valkey", "ambit-otel-collector-token", "ambit-otel-collector-clickhouse", "ambit-router-credentials", "x-collector-clickhouse-password", "x-gateway-tls", "x-siem-token", "x-dex-env", "ambit-oauth-hydra"} {
 		if !seen[n] {
 			t.Errorf("the chart no longer shows the Secret %q to the test: update the test or the values in test/ownsecrets/values.yaml", n)
 		}
 	}
+}
+
+// ownSecretsEnv is AMBIT_OWN_SECRETS of the console; the controller must have the same.
+func ownSecretsEnv(t *testing.T, what string, docs []map[string]any) string {
+	t.Helper()
+	var configured string
+	for _, name := range []string{"ambit-console", "ambit-controller"} {
+		d := find(t, docs, "Deployment", name)
+		var got string
+		for _, c := range get(t, d, "spec", "template", "spec", "containers").([]any) {
+			for _, e := range c.(map[string]any)["env"].([]any) {
+				if e := e.(map[string]any); e["name"] == "AMBIT_OWN_SECRETS" {
+					got, _ = e["value"].(string)
+				}
+			}
+		}
+		if name == "ambit-console" {
+			configured = got
+		} else if got != configured {
+			t.Errorf("%s: the console has AMBIT_OWN_SECRETS=%q, the controller %q", what, configured, got)
+		}
+	}
+	return configured
+}
+
+// chartValues are the values of the chart without its subcharts (their Secrets are listed by hand, from their env and volumes).
+func chartValues(t *testing.T) map[string]any {
+	t.Helper()
+	defaults := readValues(t, "../../charts/ambit/values.yaml")
+	delete(defaults, "agentgateway")
+	delete(defaults, "toolhive-operator")
+	return defaults
+}
+
+// featureFlagArgs is "--set <path>=true" for every value named enabled that is false by default.
+func featureFlagArgs(t *testing.T) []string {
+	t.Helper()
+	var paths []string
+	var walk func(o map[string]any, prefix string)
+	walk = func(o map[string]any, prefix string) {
+		for k, v := range o {
+			switch x := v.(type) {
+			case bool:
+				if k == "enabled" && !x {
+					paths = append(paths, prefix+k)
+				}
+			case map[string]any:
+				walk(x, prefix+k+".")
+			}
+		}
+	}
+	walk(chartValues(t), "")
+	if len(paths) < 10 { // a rename of the key must not make the render skip every flag
+		t.Fatalf("found only %d feature flags: %v", len(paths), paths)
+	}
+	sort.Strings(paths)
+	var args []string
+	for _, p := range paths {
+		args = append(args, "--set", p+"=true")
+	}
+	return args
 }
 
 func checkOwn(t *testing.T, what, name string, extra []string) {
@@ -233,4 +281,82 @@ func checkOnePolicyCopy(t *testing.T, what, name string, docs []map[string]any, 
 		t.Errorf("%s: the policy %s (charts/ambit/templates/workload-accounts.yaml, $ownPrefixes) has the prefixes "+
 			"%v, and api/v1alpha1/own_secrets.go has %v", what, name, gotPrefixes, prefixes)
 	}
+}
+
+// A value that names a Secret need not have "secret" in its key (a `name` under a `secretKeyRef`-like object, a `credentials` value...),
+// so the name of the key is no test. This one asks the chart: every string value that is empty after the test values and the feature
+// flags (an unset name) is set to a name of its own, one value at a time, with every flag on. When that name shows up where the render
+// points at a Secret, the value names a Secret, and the name must be refused for a Server as the other Secrets of Ambit are
+// (AMBIT_OWN_SECRETS). A value that the chart refuses with such a name (a URL, a namespace/name, a number) names no Secret.
+func TestEveryEmptyValueThatTheRenderTakesForASecretNameIsListed(t *testing.T) {
+	base := append([]string{"-f", "../../test/frontdoor/values.yaml", "-f", "../../test/oauth/values.yaml", "-f", "../../test/ownsecrets/values.yaml"}, featureFlagArgs(t)...)
+	set := chartValues(t)
+	for _, f := range []string{"../../deploy/quickstart.yaml", "../../test/frontdoor/values.yaml", "../../test/oauth/values.yaml", "../../test/ownsecrets/values.yaml"} {
+		mergeValues(set, readValues(t, f))
+	}
+	for _, a := range featureFlagArgs(t) {
+		if strings.HasSuffix(a, "=true") {
+			setPath(set, strings.TrimSuffix(a, "=true"), true)
+		}
+	}
+	var paths []string
+	var walk func(o map[string]any, prefix string)
+	walk = func(o map[string]any, prefix string) {
+		for k, v := range o {
+			switch x := v.(type) {
+			case string:
+				if x == "" {
+					paths = append(paths, prefix+k)
+				}
+			case nil: // a value that is null by default is unset too
+				paths = append(paths, prefix+k)
+			case map[string]any:
+				walk(x, prefix+k+".")
+			}
+		}
+	}
+	walk(set, "")
+	sort.Strings(paths)
+	if len(paths) < 10 {
+		t.Fatalf("found only %d unset values: %v", len(paths), paths)
+	}
+	probes, secrets := 0, 0
+	for _, p := range paths {
+		name := "zz-probe-" + strings.ToLower(strings.NewReplacer(".", "-", "_", "-").Replace(p))
+		docs, err := renderErr(append(append([]string{}, base...), "--set", p+"="+name)...)
+		if err != nil {
+			continue // the chart wants another shape here (a URL, a namespace/name, a number): not a name
+		}
+		probes++
+		found := false
+		for _, d := range docs {
+			secretRefs(d, func(n string) { found = found || n == name })
+		}
+		if !found {
+			continue
+		}
+		secrets++
+		if !v1.OwnSecretRefused(name, v1.ParseOwnSecrets(ownSecretsEnv(t, p, docs))) {
+			t.Errorf("the value %s names a Secret (the render points a workload at the name that it is set to), and neither api/v1alpha1/own_secrets.go "+
+				"nor the helper ambit.ownSecrets (charts/ambit/templates/_ownsecrets.tpl) has it: a Server could take a value from that Secret", p)
+		}
+	}
+	if probes < 8 { // most unset values take any text: if the render refuses nearly all, the test looks at nothing
+		t.Fatalf("only %d of %d unset values rendered with a probe name: the test looks at too little", probes, len(paths))
+	}
+	t.Logf("%d unset values, %d rendered with a probe name, %d of them name a Secret and are listed", len(paths), probes, secrets)
+}
+
+// setPath sets the value at the dotted path, creating the maps on the way.
+func setPath(m map[string]any, path string, v any) {
+	keys := strings.Split(path, ".")
+	for _, k := range keys[:len(keys)-1] {
+		next, ok := m[k].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			m[k] = next
+		}
+		m = next
+	}
+	m[keys[len(keys)-1]] = v
 }

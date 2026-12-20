@@ -8,7 +8,7 @@ description: The alerts that the Ambit chart installs for the Prometheus Operato
 
 With `alerts.enabled: true` the chart installs a `PrometheusRule` and a `PodMonitor` for the Prometheus
 Operator. The rules read kube-state-metrics and cAdvisor (kube-prometheus-stack installs both), the
-collector's own metrics, the guard's `ambit_guard_compress_*` metrics, the console's `ambit_console_audit_send_failures_total`, and (with `notifications.enabled`) the console's `ambit_console_notify_total`. Set `alerts.labels` to the labels your Prometheus selects rules and monitors by:
+collector's own metrics, the guard's `ambit_guard_compress_*` metrics, the console's `ambit_console_audit_send_failures_total`, and (with `notifications.enabled`) the console's `ambit_console_notify_total`. The collector in the chart writes its own counters without the suffix `_total` (for example `otelcol_exporter_send_failed_log_records`); the alerts read both forms, so a collector that is set to write the suffix works too. Set `alerts.labels` to the labels your Prometheus selects rules and monitors by:
 
 ```yaml
 alerts:
@@ -27,7 +27,10 @@ The alerts of agents (`AmbitAgentStopNotConfirmed`, `AmbitStopPolicyDegraded`) a
 | AmbitGuardCompressionFailing | warning | result compression of a server had an error or ran out of time in the last 30 minutes (only with `protection.enabled`). No call failed: the guard passed the original text | set `resultCompression.mode: off` on the Server if it continues, and read `kubectl -n <ns> logs deploy/ambit-guard` |
 | AmbitGuardRecordsDropped | warning | the guard dropped compression records in the last 30 minutes (only with `protection.enabled` and `evidence.enabled`). No call failed. The Savings figures are lower than the real ones | `send_failed`: the collector was not reachable, read `kubectl -n <ns> logs deploy/ambit-otel-collector`. `queue_full`: more records than the guard can send. `no_groups`: the gateway sent no groups for the call |
 | AmbitBudgetStoreDown | critical | the ratelimit service or Valkey had no ready pod for 1 minute (only with `limits.enabled`) | with `FailClosed` the gateway refuses LLM and MCP requests; with `FailOpen` requests pass uncounted |
-| AmbitAuditLogsDropped | critical | audit records failed to reach ClickHouse, or the collector refused them, in the last 10 minutes (only with `evidence.enabled`) | check ClickHouse first |
+| AmbitAuditLogsDropped | critical | audit records failed to reach ClickHouse (`exporter="clickhouse"`: failed sends, and batches that its full queue did not take), or the collector refused them at its receiver (`receiver="otlp"`, near its memory limit), in the last 10 minutes (only with `evidence.enabled`). A counter that the collector creates at its first failure is reported for 10 minutes after it first appears; after one failed scrape of the collector's metrics, an old counter is not reported again as a new one. A failed OTLP export does not fire it: see AmbitAuditExportFailing | check ClickHouse first: `kubectl -n <ns> logs deploy/ambit-otel-collector` |
+| AmbitAuditSenderRefused | warning | the collector refused records from a sender that did not send the right token in the last 10 minutes, and this lasted 15 minutes (only with `evidence.enabled`; it also fires for a sender that is refused only every few minutes, and it stays quiet for the refusals of old pods that an upgrade replaces). Records of that sender are lost. The gateways have no counter of their own for this, so this alert is the only place where a refused gateway shows. The collector counts it only at metrics level `detailed`, which the chart sets | check that the Secret `ambit-otel-collector-token` exists (`kubectl -n <ns> get secret ambit-otel-collector-token`), that the policy is attached (`kubectl -n <ns> get agentgatewaypolicy ambit-otel-collector-auth`: Accepted and Attached), and the log of the sender. The first seconds of an install do not fire it (the senders keep their records until the token exists). A pod that is not one of Ambit's senders cannot send records: that is the intended answer. See [Audit](audit.md#who-can-write-records-and-with-which-clickhouse-user) |
+| AmbitAuditCollectorDown | critical | the collector `ambit-otel-collector` has had no available pod for 2 minutes, or its Deployment does not exist (only with `evidence.enabled`; the second case needs kube-state-metrics with its Deployment series (`kube_deployment_status_replicas_available`), which must show at least one Deployment of the cluster: without them every series is missing, and the alert stays silent). The gateways and Ambit's components drop their records and count them: the records are lost, not delayed | `kubectl -n <ns> describe pod -l app.kubernetes.io/name=ambit-otel-collector` and `kubectl -n <ns> logs deploy/ambit-otel-collector` (also `-c export-ca` when `evidence.export.otlp.tls.caSecret` is set) |
+| AmbitAuditExportFailing | warning | the OTLP export (`evidence.export.otlp`) could not deliver records in the last 10 minutes: sends that failed after the retries, or batches that the full export queue dropped (only with `evidence.enabled` and the export on). ClickHouse has every record: the Audit page is complete and nothing is lost, only your monitoring misses them | the receiver, the header Secret and the CA Secret: `kubectl -n <ns> logs deploy/ambit-otel-collector` has the failed sends; `kubectl -n <ns> logs deploy/ambit-otel-collector -c export-ca` says whether the CA Secret was used. See [Send records to your monitoring](audit.md#send-records-to-your-monitoring) |
 | AmbitConsoleAuditSendFailed | warning | the console could not send records of MCP app requests, approvals, denials, refused attempts or console test presses to the collector in the last 30 minutes (only with `evidence.enabled`). The requests and decisions happened; the Audit page and `otel_logs` miss these records | the `ServerRequest` objects still hold the requests and decisions: `kubectl -n <ns> get serverrequests`. Read why: `kubectl -n <ns> logs deploy/ambit-console`, then check the collector |
 | AmbitConsoleNotifyFailing | warning | a notification try failed or a message was lost (queue full) in the last hour, and no message was sent in that hour (only with `notifications.enabled`). The channel gets no messages | read the last failure on Settings → Dependencies. An answer of 403, 404 or 410 usually means the webhook was removed. Check the address in the Secret and that the receiver is reachable: [Notifications](notifications.md) |
 | AmbitAuthAuditSendFailed | warning | `ambit-auth` could not send records of refused sign-ins, consents, token requests or rate limits to the collector in the last 30 minutes (only with `evidence.enabled`). The refusals happened; the Audit page and `otel_logs` miss these records | the pod log of `ambit-auth` has a line for each refusal that was recorded, and a summary line for repeats that were not: `kubectl -n <ns> logs deploy/ambit-auth`. Check the collector |
@@ -61,6 +64,27 @@ alerts:
 For a managed service, use the metric that the service publishes: the age of its newest automatic snapshot or backup, and its
 connection count against its limit (Amazon CloudWatch, Google Cloud Monitoring and Azure Monitor each have both). The rule fires when the
 expression stays above its limit for 10 minutes. Test it once: set the limit low and see the alert fire.
+
+## Metrics of the capture receiver without an alert
+
+With `capture.enabled`, `ambit-capture` publishes metrics on port 8081. One of them has no alert, so that a port scan does not wake anyone; add your own rule if you want one:
+
+| Metric | What it counts | First step |
+|---|---|---|
+| `ambit_capture_connections_refused_total{reason}` | Connections that failed the TLS handshake. `reason` is `no certificate` (the client sent none), `unknown CA` (the client certificate is not signed by the CA in `ambit-capture-ca`), `expired` (the client certificate has ended or is not valid yet) or `other` (any other failed handshake, for example a client that does not trust the receiver). A client that closes the connection before it sends anything is not counted. | `kubectl -n <ns> logs deploy/ambit-capture`: a warning with the address of the peer and the reason, at most one for each reason every 10 seconds. A gateway that is refused all the time means that the policy `ambit-capture-tls` or the Secret `ambit-capture-client` is wrong; see [Content capture](guides/content-capture.md#if-something-goes-wrong). |
+
+What each reason usually means: `no certificate`: the gateway does not send the client certificate (the policy `ambit-capture-tls` has no `backend.tls.mtlsCertificateRef`, or the sender is not the gateway). `unknown CA`: the sender holds a certificate of another CA, or has not read the new CA bundle yet (after a CA change, see [Content capture](guides/content-capture.md#when-the-ca-of-the-hop-is-replaced)). `expired`: the certificate rotation did not reach the sender, so the gateway still presents an old client certificate. `other`: a client that does not trust the receiver (check the CA and the host name in the policy), or a scan.
+
+To be told, add your own rule. This one fires when a sender is refused for one of the first three reasons during 10 minutes:
+
+```yaml
+- alert: AmbitCaptureConnectionsRefused
+  expr: sum by (namespace, pod) (increase(ambit_capture_connections_refused_total{reason=~"no certificate|unknown CA|expired"}[10m])) > 0
+  for: 10m
+  labels: { severity: warning }
+  annotations:
+    summary: "ambit-capture refuses connections at the TLS handshake"
+```
 
 ## Finding what grew
 

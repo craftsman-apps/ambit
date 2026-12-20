@@ -80,3 +80,42 @@ func TestLosingTheLeaseEndsTheTerm(t *testing.T) {
 		t.Fatal("RunLeader did not return after cancel")
 	}
 }
+
+// The steps fill runs only on the holder of the Lease: SetOnLeader starts its work with the term and stops it when the term
+// ends (the lead context is cancelled); SetOnLeader on a console that already holds the Lease starts it at once.
+func TestOnLeaderRunsWithTheLease(t *testing.T) {
+	cs := fakeclientset.NewSimpleClientset()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &KeyService{Client: fake.NewClientBuilder().Build(), Namespace: "ambit-system", Now: time.Now,
+		Settings: KeySettings{Enabled: true, InactivityDays: 30, MaxDays: 365}}
+	started := make(chan context.Context, 2)
+	s.SetOnLeader(func(lead context.Context) { started <- lead })
+	go RunLeader(ctx, cs, "ambit-system", "pod-a", s.StartTerm, s.EndTerm)
+	var lead context.Context
+	select {
+	case lead = <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("onLeader never ran after the Lease was won")
+	}
+	if lead.Err() != nil {
+		t.Fatal("the lead context ended while the Lease is held")
+	}
+	// SetOnLeader on the leader that already holds the Lease starts the work at once with the same live term.
+	again := make(chan context.Context, 1)
+	s.SetOnLeader(func(lead context.Context) { again <- lead })
+	select {
+	case l := <-again:
+		if l.Err() != nil {
+			t.Fatal("the current term is ended")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SetOnLeader on an active leader did not start")
+	}
+	cancel()
+	select {
+	case <-lead.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the lead context did not end after the Lease")
+	}
+}

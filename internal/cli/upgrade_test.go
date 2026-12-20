@@ -11,6 +11,9 @@ import (
 	"github.com/craftsman-apps/ambit/internal/cli/checks"
 	"github.com/craftsman-apps/ambit/internal/cli/helmx"
 	"github.com/craftsman-apps/ambit/internal/cli/local"
+	storagev1 "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func installed(version, status string, updated time.Time) []helmx.Release {
@@ -81,6 +84,92 @@ func TestUpgradeValuesRules(t *testing.T) {
 	o, v := r.helm.applyOpts[1], r.helm.applyVals[1]
 	if !o.ResetThenReuseValues || v["protection"].(map[string]any)["enabled"] != false || v["limits"] != nil {
 		t.Fatalf("-f --reuse-values: apply = %+v, only the file must go on top: %+v", o, v)
+	}
+}
+
+// 0.9.0 (RP1): the audit trail is on when the values do not set it. The upgrade says so before the question, unless the
+// release runs it already or the values say true or false.
+func TestUpgradeWarnsThatTheAuditTrailTurnsOn(t *testing.T) {
+	const turnsOn = "The audit trail turns on with this upgrade"
+	ev := func(on bool) map[string]any { return map[string]any{"evidence": map[string]any{"enabled": on}} }
+	other := map[string]any{"limits": map[string]any{"enabled": true}}
+	def := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "standard", Annotations: map[string]string{"storageclass.kubernetes.io/is-default-class": "true"}}}
+	fileOff := "evidence:\n  enabled: false\n"
+	for _, tc := range []struct {
+		name   string
+		values map[string]map[string]any
+		file   string // -f with this content ("" = no -f)
+		ctrl   []client.Object
+		warn   bool // the audit warning
+		stor   bool // the StorageClass warning
+	}{
+		{name: "stored values without the key", values: map[string]map[string]any{"ambit/user": other}, warn: true, stor: true},
+		{name: "stored values without the key, a default StorageClass", values: map[string]map[string]any{"ambit/user": other}, ctrl: []client.Object{def}, warn: true},
+		{name: "nothing stored", warn: true, stor: true},
+		{name: "stored false", values: map[string]map[string]any{"ambit/user": ev(false)}},
+		{name: "stored true", values: map[string]map[string]any{"ambit/user": ev(true)}},
+		{name: "the release runs it already", values: map[string]map[string]any{"ambit/user": other, "ambit/all": ev(true)}},
+		{name: "-f without the key", values: map[string]map[string]any{"ambit/user": ev(false)}, file: "limits:\n  enabled: true\n", warn: true, stor: true},
+		{name: "-f with false", values: map[string]map[string]any{"ambit/user": other}, file: fileOff},
+		{name: "stored null (Helm drops the default: it stays off)", values: map[string]map[string]any{"ambit/user": {"evidence": map[string]any{"enabled": nil}}}},
+		{name: "-f with true", values: map[string]map[string]any{"ambit/user": other}, file: "evidence:\n  enabled: true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRig(t)
+			r.helm.list, r.helm.values = installed("0.4.0", "deployed", time.Now()), tc.values
+			r.ctrl = fakeCtrl(nil, tc.ctrl...)
+			args := []string{"upgrade", "--yes"}
+			if tc.file != "" {
+				os.WriteFile(r.path("f.yaml"), []byte(tc.file), 0o600)
+				args = append(args, "-f", r.path("f.yaml"))
+			}
+			code, s := r.run(args...)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, s)
+			}
+			if got := strings.Contains(s, turnsOn); got != tc.warn {
+				t.Errorf("audit warning = %v, want %v\n%s", got, tc.warn, s)
+			}
+			if got := strings.Contains(s, "no default StorageClass"); got != tc.stor {
+				t.Errorf("StorageClass warning = %v, want %v\n%s", got, tc.stor, s)
+			}
+			if tc.warn {
+				for _, want := range []string{"2 GiB more memory", "10 GiB volume", "evidence: {enabled: false}", "ambit upgrade --reuse-values -f <that file>"} {
+					if !strings.Contains(s, want) {
+						t.Errorf("missing %q in\n%s", want, s)
+					}
+				}
+				if i, j := strings.Index(s, turnsOn), strings.Index(s, "Upgrade Ambit"); i > j {
+					t.Errorf("the warning comes after the question:\n%s", s)
+				}
+			}
+		})
+	}
+}
+
+// A memory limit or a volume that the values set is named in the warning, not the default.
+func TestUpgradeAuditWarningNamesTheSizesOfTheValues(t *testing.T) {
+	r := newInstallRig(t)
+	r.helm.list = installed("0.4.0", "deployed", time.Now())
+	r.helm.values = map[string]map[string]any{"ambit/user": {"evidence": map[string]any{
+		"clickhouse": map[string]any{"storage": "40Gi", "resources": map[string]any{"limits": map[string]any{"memory": "4096Mi"}}}}}}
+	code, s := r.run("upgrade", "--yes")
+	if code != 0 || !strings.Contains(s, "the ClickHouse limit is 4096Mi) and a 40Gi volume") {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+}
+
+// An own ClickHouse (evidence.clickhouse.external.host): no memory or volume text and no StorageClass check.
+func TestUpgradeAuditWarningWithAnExternalClickHouse(t *testing.T) {
+	r := newInstallRig(t)
+	r.helm.list = installed("0.4.0", "deployed", time.Now())
+	r.helm.values = map[string]map[string]any{"ambit/user": {"evidence": map[string]any{"clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}}
+	code, s := r.run("upgrade", "--yes")
+	if code != 0 || !strings.Contains(s, "The audit trail turns on with this upgrade") || strings.Contains(s, "2 GiB") || strings.Contains(s, "StorageClass") {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+	if strings.Contains(s, "ch.example.com") {
+		t.Fatalf("the host is printed:\n%s", s)
 	}
 }
 
@@ -313,6 +402,44 @@ func TestUpgradeLinksFrom080To081NameTheSections(t *testing.T) {
 	}
 	if len(upgradeLinks("0.7.1", "0.8.0")) != 6 {
 		t.Errorf("a target of 0.8.0 gets 0.8.2 notes: %q", upgradeLinks("0.7.1", "0.8.0"))
+	}
+}
+
+// The 0.9.0 notes are printed for an upgrade from 0.8.2 or 0.8.3: the short list first, then every section of 0.9.0 that docs/upgrading.md has.
+func TestUpgradeLinksTo090NameTheShortListAndEverySection(t *testing.T) {
+	b, err := os.ReadFile("../../docs/upgrading.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var headings []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(l, "## ") && strings.HasSuffix(l, "(0.9.0)") {
+			headings = append(headings, strings.TrimPrefix(l, "## "))
+		}
+	}
+	for _, from := range []string{"0.8.2", "0.8.3"} {
+		got := upgradeLinks(from, "0.9.0")
+		if len(got) != len(headings)+1 { // the line that introduces them, and each section of 0.9.0
+			t.Fatalf("from %s: %d links, want %d (one for each (0.9.0) heading of docs/upgrading.md): %q", from, len(got), len(headings)+1, got)
+		}
+		if want := "To 0.9.0: what to do, in order (0.9.0): https://ambitproject.dev/docs/upgrading#to-090-what-to-do-in-order-090"; !strings.HasSuffix(got[1], want) {
+			t.Errorf("from %s: first link = %q, want it to end with %q", from, got[1], want)
+		}
+		for _, h := range headings {
+			found := false
+			for _, l := range got {
+				found = found || strings.Contains(l, h+": https://ambitproject.dev/docs/upgrading#"+anchor(h))
+			}
+			if !found {
+				t.Errorf("from %s: no link for the section %q", from, h)
+			}
+		}
+	}
+	if got := upgradeLinks("0.9.0", "0.9.0"); len(got) != 0 {
+		t.Errorf("a cluster that is on 0.9.0 already gets 0.9.0 notes: %q", got)
+	}
+	if got := upgradeLinks("0.8.2", "0.8.3"); len(got) != 0 {
+		t.Errorf("a target of 0.8.3 gets 0.9.0 notes: %q", got)
 	}
 }
 
@@ -619,4 +746,67 @@ type noLabelOps struct{ local.Ops }
 
 func (noLabelOps) NodeLabels(context.Context) (map[string]map[string]string, error) {
 	return map[string]map[string]string{"ambit-control-plane": {}}, nil
+}
+
+// 0.9.0 (#934): the chart refuses an empty agentgateway.rbac.gatewayNamespaces. The upgrade says so before the question when the
+// values that it installs set the list to empty or null; an unset key is the new chart's own list.
+func TestUpgradeWarnsThatTheChartRefusesAnEmptyGatewayNamespaces(t *testing.T) {
+	const refused = "The chart refuses your values: agentgateway.rbac.gatewayNamespaces is empty"
+	agw := func(rbac, sa map[string]any) map[string]any {
+		a := map[string]any{}
+		if rbac != nil {
+			a["rbac"] = rbac
+		}
+		if sa != nil {
+			a["serviceAccount"] = sa
+		}
+		return map[string]any{"agentgateway": a}
+	}
+	for _, tc := range []struct {
+		name string
+		user map[string]any
+		file string
+		warn bool
+	}{
+		{name: "an empty list", user: agw(map[string]any{"gatewayNamespaces": []any{}}, nil), warn: true},
+		{name: "null", user: agw(map[string]any{"gatewayNamespaces": nil}, nil), warn: true},
+		{name: "the string false is a truth value for the subchart", user: agw(map[string]any{"gatewayNamespaces": []any{}, "create": "false"}, nil), warn: true},
+		{name: "a list", user: agw(map[string]any{"gatewayNamespaces": []any{"ambit-system", "gw2"}}, nil)},
+		{name: "not set: the new chart's list applies", user: map[string]any{"limits": map[string]any{"enabled": true}}},
+		{name: "RBAC off", user: agw(map[string]any{"gatewayNamespaces": []any{}, "create": false}, nil)},
+		{name: "RBAC create null: with --reuse-values the subchart default can apply again", user: agw(map[string]any{"gatewayNamespaces": []any{}, "create": nil}, nil), warn: true},
+		{name: "service account create null: the same", user: agw(map[string]any{"gatewayNamespaces": []any{}}, map[string]any{"create": nil}), warn: true},
+		{name: "allowAll as the text false is not an opt-in", user: agw(map[string]any{"gatewayNamespaces": []any{}, "allowAllGatewayNamespaces": "false"}, nil), warn: true},
+		{name: "no service account", user: agw(map[string]any{"gatewayNamespaces": []any{}}, map[string]any{"create": false})},
+		{name: "every namespace on purpose", user: agw(map[string]any{"gatewayNamespaces": []any{}, "allowAllGatewayNamespaces": true}, nil)},
+		{name: "the file sets the empty list", user: map[string]any{}, file: "agentgateway:\n  rbac:\n    gatewayNamespaces: []\n", warn: true},
+		{name: "the file replaces the stored empty list", user: agw(map[string]any{"gatewayNamespaces": []any{}}, nil), file: "agentgateway:\n  rbac:\n    gatewayNamespaces: [ambit-system]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRig(t)
+			r.helm.list, r.helm.values = installed("0.4.0", "deployed", time.Now()), map[string]map[string]any{"ambit/user": tc.user}
+			args := []string{"upgrade", "--yes"}
+			if tc.file != "" {
+				os.WriteFile(r.path("f.yaml"), []byte(tc.file), 0o600)
+				args = append(args, "-f", r.path("f.yaml"), "--reuse-values")
+			}
+			code, s := r.run(args...)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, s)
+			}
+			if got := strings.Contains(s, refused); got != tc.warn {
+				t.Fatalf("warning = %v, want %v\n%s", got, tc.warn, s)
+			}
+			if tc.warn {
+				for _, want := range []string{"gatewayNamespaces: [ambit-system]", "allowAllGatewayNamespaces: true", "docs/upgrading.md"} {
+					if !strings.Contains(s, want) {
+						t.Errorf("missing %q in\n%s", want, s)
+					}
+				}
+				if i, j := strings.Index(s, refused), strings.Index(s, "Upgrade Ambit"); i > j {
+					t.Errorf("the warning comes after the question:\n%s", s)
+				}
+			}
+		})
+	}
 }

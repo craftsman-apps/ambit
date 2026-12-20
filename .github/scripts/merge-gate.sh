@@ -5,7 +5,8 @@
 # the gate. This is the merge rule "skipped never counts unless the path filter skips it on purpose", in code.
 #
 # A matrix job (cli-unit, e2e) that reports success also has every one of its legs checked in JOBS_FILE: GitHub has
-# reported a matrix as passed when one leg was cancelled before it got a runner.
+# reported a matrix as passed when one leg was cancelled before it got a runner. The macOS leg of cli-unit is its own
+# job `cli-unit-macos` (named "cli-unit (macos-latest)"; ci.yml tries it twice), so its leg is read from the list too.
 #
 # Environment: for each job J: R_J is its result (success, failure, cancelled, skipped) and W_J what changes.sh said
 # it needs (true or false; "always" for a job that always runs). DRAFT is "true" for a draft pull request. EVENT is the
@@ -68,11 +69,14 @@ check() { # check <job> <result> <wanted>
 check changes "${R_CHANGES:-missing}" always
 check changes-test "${R_CHANGES_TEST:-missing}" always
 check build "${R_BUILD:-missing}" "${W_BUILD:-missing}"
+check scan "${R_SCAN:-missing}" "${W_SCAN:-missing}"
 check image "${R_IMAGE:-missing}" "${W_BUILD:-missing}"
 check cli-helm-interop "${R_INTEROP:-missing}" "${W_INTEROP:-missing}"
 check cli-unit "${R_CLI_UNIT:-missing}" always
+check cli-unit-macos "${R_CLI_UNIT_MACOS:-missing}" always
 check cli-local "${R_CLI_LOCAL:-missing}" "${W_CLI_KIND:-missing}"
 check cli-install "${R_CLI_INSTALL:-missing}" "${W_CLI_KIND:-missing}"
+check workload-accounts "${R_WORKLOAD_ACCOUNTS:-missing}" "${W_CLI_KIND:-missing}"
 check cli-gitops-init "${R_CLI_GITOPS:-missing}" "${W_CLI_KIND:-missing}"
 check cli-install-k3s "${R_CLI_K3S:-missing}" "${W_CLI_KIND:-missing}"
 check cli-partial "${R_CLI_PARTIAL:-missing}" "${W_CLI_KIND:-missing}"

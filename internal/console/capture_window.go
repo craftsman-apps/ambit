@@ -61,6 +61,9 @@ type CaptureWindows struct {
 	startMu  sync.Mutex // one start at a time: the count and the filter length are checked against the windows as they are now
 	wakeOnce sync.Once
 	wake     chan struct{}
+	// offboardedLast is the last readable offboarded/held list (Sweep goroutine only): an unreadable list stops the windows
+	// of every admin named in it (L-7), rather than stopping none.
+	offboardedLast []string
 }
 
 // CaptureInputError is a mistake in what an admin asked for; Error is a plain sentence to show them.
@@ -294,6 +297,9 @@ func (c *CaptureWindows) finish(ctx context.Context, name, state, by, why string
 		if w.Status.State != v1.CaptureActive {
 			return ErrNotActive
 		}
+		if err := checkDecisionFence(ctx); err != nil {
+			return err
+		}
 		w.Status.State = state
 		if state == v1.CaptureStopped {
 			at := metav1.NewTime(c.now())
@@ -331,7 +337,7 @@ func (c *CaptureWindows) Sweep(ctx context.Context) (next time.Time, err error) 
 		case !now.Before(w.Spec.End.Time):
 			state = v1.CaptureEnded
 		case slices.Contains(offboarded, w.Spec.StartedBy):
-			state, why = v1.CaptureStopped, "the admin who started the window was offboarded"
+			state, why = v1.CaptureStopped, "the admin who started the window was offboarded or is held"
 		default:
 			if next.IsZero() || w.Spec.End.Time.Before(next) {
 				next = w.Spec.End.Time
@@ -361,18 +367,74 @@ func (c *CaptureWindows) Sweep(ctx context.Context) (next time.Time, err error) 
 	return next, errors.Join(errs...)
 }
 
-// offboarded is the lower-case emails the SCIM receiver has deactivated (ambit-offboarded).
+// offboarded is the lower-case emails the SCIM receiver has deactivated (ambit-offboarded), and the held addresses (key held:
+// they wait for an admin's decision, so a window of theirs stops like an offboarded admin's).
 func (c *CaptureWindows) offboarded(ctx context.Context) []string {
 	var cm corev1.ConfigMap
-	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: OffboardedConfigMap}, &cm); err != nil {
+	err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: OffboardedConfigMap}, &cm)
+	if apierrors.IsNotFound(err) {
+		c.offboardedLast = nil
 		return nil
 	}
+	if err != nil {
+		slog.Warn("capture: the offboarding list is not readable; the last good list stays in force", "err", err)
+		return c.offboardedLast
+	}
 	var emails []string
-	_ = json.Unmarshal([]byte(cm.Data["emails"]), &emails)
+	if raw := cm.Data["emails"]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), &emails); err != nil {
+			slog.Warn("capture: data.emails is not a JSON list; the last good offboarding list stays in force", "err", err)
+			return c.offboardedLast
+		}
+	}
+	held, err := readHeldList(&cm)
+	if err != nil {
+		slog.Warn("capture: data.held is not a JSON list; the last good offboarding list stays in force", "err", err)
+		return c.offboardedLast
+	}
+	emails = append(emails, held...)
 	for i, e := range emails {
 		emails[i] = strings.ToLower(strings.TrimSpace(e))
 	}
+	c.offboardedLast = emails
 	return emails
+}
+
+// WindowsNaming returns the Active windows whose scope names the address among its people.
+func (c *CaptureWindows) WindowsNaming(ctx context.Context, email string) ([]v1.CaptureWindow, error) {
+	all, err := c.Windows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []v1.CaptureWindow
+	for _, w := range all {
+		if w.Status.State != v1.CaptureActive {
+			continue
+		}
+		if slices.ContainsFunc(w.Spec.Scope.People, func(p string) bool { return strings.EqualFold(strings.TrimSpace(p), email) }) {
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
+// EndNaming ends the Active windows that name the address (the path of an admin's "end window"). It is safe to repeat.
+func (c *CaptureWindows) EndNaming(ctx context.Context, email, by, why string) (int, error) {
+	ws, err := c.WindowsNaming(ctx, email)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, w := range ws {
+		switch err := c.Stop(ctx, w.Name, by, why); {
+		case err == nil:
+			n++
+		case !errors.Is(err, ErrNotActive):
+			errs = append(errs, err)
+		}
+	}
+	return n, errors.Join(errs...)
 }
 
 // captureRetry is the wait after the failed-th failure in a row (0 is the first): 5 s, doubling, up to 5 minutes.

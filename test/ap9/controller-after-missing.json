@@ -1,0 +1,24 @@
+{
+  "snapshot": [
+    {
+      "kind": "AgentgatewayPolicy",
+      "name": "ambit-access-log",
+      "manager": "ambit-controller",
+      "subresource": "",
+      "fields": [
+        "metadata.labels.app.kubernetes.io/managed-by",
+        "spec.targetRefs"
+      ]
+    },
+    {
+      "kind": "NetworkPolicy",
+      "name": "ambit-mcp-server-time",
+      "manager": "ambit-controller",
+      "subresource": "",
+      "fields": [
+        "spec.ingress",
+        "spec.podSelector"
+      ]
+    }
+  ]
+}

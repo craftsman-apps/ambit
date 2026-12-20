@@ -62,8 +62,9 @@ func StepUpURL(returnTo string) string {
 }
 
 // safeReturn keeps a path of this console: it starts with one slash and holds no scheme, host, backslash or control character.
+// 1024 bytes holds the longest email address (254 bytes) fully percent-encoded in the Offboarding held-address return path.
 func safeReturn(p string) string {
-	if p == "" || len(p) > 300 || p[0] != '/' || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\\\r\n\t") {
+	if p == "" || len(p) > 1024 || p[0] != '/' || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\\\r\n\t") {
 		return "/settings/capture"
 	}
 	return p

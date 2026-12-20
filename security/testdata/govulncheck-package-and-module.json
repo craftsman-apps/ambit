@@ -1,0 +1,4 @@
+{"config": {"protocol_version": "v1.0.0", "scanner_name": "govulncheck", "scanner_version": "v1.11.0", "scan_level": "symbol", "scan_mode": "source"}}
+{"SBOM": {"go_version": "go1.27.5", "modules": [{"path": "github.com/craftsman-apps/ambit"}], "roots": ["github.com/craftsman-apps/ambit/..."]}}
+{"finding": {"osv": "GO-2026-4444", "fixed_version": "v1.2.3", "trace": [{"module": "example.com/dep", "version": "v1.0.0"}]}}
+{"finding": {"osv": "GO-2026-4444", "fixed_version": "v1.2.3", "trace": [{"module": "example.com/dep", "version": "v1.0.0", "package": "example.com/dep/pkg"}]}}

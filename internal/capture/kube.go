@@ -28,12 +28,15 @@ const PubKeysConfigMap = "ambit-capture-pubkeys"
 const LateCalls = 5 * time.Minute
 
 // KubeWindows reads the windows and the Models from the cache of the API server. It returns the windows that are Active and started by an
-// admin, and the windows that Ended less than LateCalls ago. A window that is not there, or is Stopped or Deleted, stores nothing, and
+// admin and that the controller lists as capturing (State), and the windows that Ended less than LateCalls ago and were capturing until their end. A window that is not there, or is Stopped or Deleted, stores nothing, and
 // Matches still checks that the call started in [start, end).
 type KubeWindows struct {
 	Client    client.Reader // a cached reader
 	Namespace string
 	Now       func() time.Time // nil: time.Now
+	// State says which windows capture (the controller's list of the windows in the gateway's filter). A window that is not in it takes no span, so
+	// a call that fits its scope but was exported for another window is not stored in it. Nil: no such check (tests only; the receiver sets it).
+	State Capturing
 }
 
 func (k KubeWindows) Active() ([]v1.CaptureWindow, map[string]string) {
@@ -54,7 +57,7 @@ func (k KubeWindows) Active() ([]v1.CaptureWindow, map[string]string) {
 			continue
 		}
 		// Also an Active window stops taking spans LateCalls after its end: the console may be down and not have ended it.
-		if (w.Status.State == v1.CaptureActive || w.Status.State == v1.CaptureEnded) && now.Before(w.Spec.End.Add(LateCalls)) {
+		if (w.Status.State == v1.CaptureActive || w.Status.State == v1.CaptureEnded) && now.Before(w.Spec.End.Add(LateCalls)) && (k.State == nil || k.State.Captures(&w)) {
 			active = append(active, w)
 		}
 	}

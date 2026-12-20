@@ -374,7 +374,7 @@
 .ah .nw .gt svg .l2{stroke:var(--k2o)}
 .ah .nw .gt svg polyline{fill:none;stroke-width:1.5;vector-effect:non-scaling-stroke}
 .ah .nw .gt .ax{display:flex;justify-content:space-between;gap:8px;font:500 10.5px/1.2 var(--mono);color:var(--muted)}
-.ah .nw .gt .bars{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;align-items:end;height:28px}
+.ah .nw .gt .bars{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;align-items:end;height:28px}
 .ah .nw .gt .bars span{display:block;border:1px solid;border-radius:2px;min-height:1px}
 .ah .nw .gt .bars span.z{border-width:1px 0 0;border-radius:0}
 .ah .nw .gt .k1{background:var(--k1);border-color:var(--k1o)}

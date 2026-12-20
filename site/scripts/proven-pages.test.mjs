@@ -114,7 +114,12 @@ test('the check writes deploy=false to GITHUB_OUTPUT for a release tag without i
     assert.match(release.stdout, /::notice title=The site is not deployed from this tag::v99\.0\.0: the report of this version is added after the release run/);
     assert.equal(readFileSync(out, 'utf8'), 'deploy=false\n');
     const siteTag = spawnSync(process.execPath, [script, build], {encoding: 'utf8', env: env('site-2027-01-21')});
-    assert.equal(siteTag.status, 1);
-    assert.match(siteTag.stderr, /is not the strip of the report of|no report in src\/data\/proven/);
+    // With no report the site tag fails; with the committed reports the committed strip is the strip of the newest one, so it passes.
+    if (reports.length) {
+      assert.equal(siteTag.status, 0, siteTag.stderr);
+    } else {
+      assert.equal(siteTag.status, 1);
+      assert.match(siteTag.stderr, /is not the strip of the report of|no report in src\/data\/proven/);
+    }
   } finally { rmSync(root, {recursive: true, force: true}); }
 });

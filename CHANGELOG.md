@@ -130,6 +130,7 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
 - New values: `agentgateway.rbac.allowAllGatewayNamespaces` (default `false`), `evidence.clickhouse.external.collector.user`
   and `evidence.clickhouse.external.collector.passwordSecret` (both optional). The chart refuses an empty or unset
   `agentgateway.rbac.gatewayNamespaces` (before, it warned).
+- The agentgateway pods get `podSecurityContext.seccompProfile: RuntimeDefault` (`agentgateway.podSecurityContext`).
 - Pinned by digest in the values: the ToolHive operator, proxy runner, vMCP and registry API images, and the agentgateway
   controller and proxy images. With Helm, use `--reset-then-reuse-values` so these pins move (`ambit upgrade` does).
 - The CRD of `Server` has one new optional status field, `clashingTools`. The Dex pod has a new container `dex-api`, and the
@@ -161,7 +162,7 @@ and use `--reset-then-reuse-values` (not `--reuse-values`). If you use the `ambi
 - **Open MCP sessions end during the upgrade.** The gateway pod restarts once, and the proxy of every MCP server that runs
   from an image restarts once (ToolHive 0.80.0), about 20 seconds after Helm returns. The client starts a new session
   (HTTP 404 "session not found"), and a request that arrives while a proxy is replaced can fail once (HTTP 500). Do the
-  upgrade at a quiet time. An open session can also end when an MCP server is created or deleted (agentgateway v1.8).
+  upgrade at a time with little traffic. An open session can also end when an MCP server is created or deleted (agentgateway v1.8).
 - **Several pods restart once.** ClickHouse (new image and settings), the bundled Valkey (new image and a password), Dex (new
   container), the rate limit service, the audit collector and the console. The budget counts of the current minute and day
   start again, sign-ins in progress start again, and a few audit records that arrive at that moment can be lost. A collector pod
@@ -442,7 +443,7 @@ your Helm values, and lists the sections of [Upgrading](docs/upgrading.md) that 
 
 - **Open MCP sessions end during the upgrade.** The gateway pod restarts once and the proxy pod of every MCP server that
   runs from an image restarts once. The client starts a new session (HTTP 404 "session not found"); a request that
-  arrives while a proxy is replaced can fail once (HTTP 500). Do the upgrade at a quiet time.
+  arrives while a proxy is replaced can fail once (HTTP 500). Do the upgrade at a time with little traffic.
 - **With agentgateway v1.8, an open MCP session can also end when an MCP server is created or deleted.** The next request of
   a session that started before gets HTTP 404 `session not found`, and the client has to start a new session, as the MCP
   specification says. A client that does not do this must be reconnected.

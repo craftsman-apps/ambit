@@ -124,9 +124,9 @@ This is the short list for an upgrade from 0.8.2 or 0.8.3 to 0.9.0. Each point n
 **Before the upgrade**
 
 1. **Plan for the audit trail.** It is on by default from 0.9.0 ([the audit trail on by default](#to-the-release-with-the-audit-trail-on-by-default-090)). An install that never set `evidence.enabled` gets ClickHouse with a memory limit of 2048Mi (about 2 GiB more memory on the nodes) and a volume of 10Gi from the default StorageClass. To keep it off, set `evidence.enabled: false` in the values that reach the upgrade. `ambit upgrade` warns before it asks.
-2. **Choose a quiet time.** Open MCP sessions end during the upgrade (the gateway pod and the proxy of every image MCP server restart: see [ToolHive 0.80.0](#to-the-release-with-toolhive-0800-090) and [What you see while an upgrade runs](#what-you-see-while-an-upgrade-runs)). The bundled Valkey, ClickHouse, Dex, the rate limit service and the audit collector restart once; budget counts of the current minute and day start again, and sign-ins in progress start again.
+2. **Choose a time with little traffic.** Open MCP sessions end during the upgrade (the gateway pod and the proxy of every image MCP server restart: see [ToolHive 0.80.0](#to-the-release-with-toolhive-0800-090) and [What you see while an upgrade runs](#what-you-see-while-an-upgrade-runs)). The bundled Valkey, ClickHouse, Dex, the rate limit service and the audit collector restart once; budget counts of the current minute and day start again, and sign-ins in progress start again.
 3. **Look for the cases that the new admission rule refuses** with the commands in [the allow list per creator of workloads](#to-the-release-with-an-allow-list-per-creator-of-workloads-090). Check `agentgateway.rbac.gatewayNamespaces` ([the chart refuses an empty list](#to-the-release-where-the-chart-refuses-an-empty-gatewaynamespaces-090)). Run `ambit check` of the current install: check H11 lists workloads that use Ambit's own Secrets ([`ambit check` lists them](#to-the-release-where-ambit-check-lists-workloads-made-from-toolhive-objects-that-use-ambits-own-secrets-090)).
-4. **If you set `console.image.tag` yourself,** set it to 0.9.0 in the same upgrade. An older console does not make the Secrets that Valkey, the audit collector and Dex's management API need.
+4. **If you set `console.image.tag` yourself,** set it to 0.9.0 in the same upgrade. An older console does not make the Secrets that Valkey and the audit collector need, and it does not send the token that Dex's management API needs.
 5. **If you use your own ClickHouse,** read [the Sessions columns](#to-the-release-where-sessions-keeps-the-token-subject-and-issuer-090) (one more right for the console's user) and [the collector's credentials](#to-the-release-where-the-collector-accepts-audit-records-only-from-ambits-own-senders-090).
 
 **The upgrade**
@@ -148,7 +148,7 @@ The dependency CRDs move from the Gateway API standard install v1.7.0 to v1.7.1.
 
 - **Apply the dependency CRDs first,** as at every release: `ambit upgrade` does it. With Helm only: download `crds.yaml` of the release and run `kubectl apply --server-side --force-conflicts -f crds.yaml`, then `helm upgrade ambit-crds`, then `helm upgrade ambit`.
 - **Do not apply an older release's Gateway API CRDs after this one** unless you remove the policy `safe-upgrades.gateway.networking.k8s.io` (it refuses CRDs before v1.7.0). The CRDs of v1.7.0 are still accepted, so a `helm rollback` to 0.8.x needs no extra step for the Gateway API CRDs.
-- Ambit installs the standard channel only. The advisory of the Gateway API project that came with v1.7.1 concerns the experimental channel's External Auth feature, which Ambit does not install or use.
+- Ambit installs the standard channel only.
 
 ## To the release with an allow list per creator of workloads (0.9.0)
 

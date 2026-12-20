@@ -181,7 +181,7 @@ These parts are pinned in the charts of this build:
 
 The versions table is generated from charts/ambit when the site is built.
 
-Install on a laptop: `ambit local up`. On a cluster: `ambit init`, then `ambit install -f values.yaml`, then `ambit check`. See [Install on your cluster](/docs/install). Ambit is alpha; agents, OAuth sign-in and the public front door are experimental in 0.8.x.
+Install on a laptop: `ambit local up`. On a cluster: `ambit init`, then `ambit install -f values.yaml`, then `ambit check`. See [Install on your cluster](/docs/install). Ambit is alpha; agents, OAuth sign-in and the public front door are experimental in 0.9.x.
 
 ---
 

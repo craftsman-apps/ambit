@@ -823,7 +823,7 @@ export default function HomeSections({version, released, stack}: {version: strin
               <h3>Alpha. Read this before you rely on it.</h3>
               <ul>
                 <li><i></i><span><b>Alpha.</b> The API is <code>v1alpha1</code> and can change between releases.</span></li>
-                <li><i></i><span><b>Experimental in 0.8.x:</b> agents, the public front door, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with an upgrade note.</span></li>
+                <li><i></i><span><b>Experimental in 0.9.x:</b> agents, the public front door, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with an upgrade note.</span></li>
                 <li><i></i><span><b>No SOC 2 report or ISO certificate,</b> and none planned now. Ambit runs in your cluster, so your audit covers it.</span></li>
                 <li><i></i><span><b>Hosted platforms are not yet tested with live accounts.</b> Their setups are tested with the request shapes the platforms send.</span></li>
               </ul>

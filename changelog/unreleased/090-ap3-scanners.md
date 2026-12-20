@@ -1,1 +1,0 @@
-- Every change and release is scanned with govulncheck, Trivy, Grype and Kubescape; findings that do not affect Ambit are explained in a reviewed VEX file.

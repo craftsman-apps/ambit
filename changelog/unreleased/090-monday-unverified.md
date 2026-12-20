@@ -1,1 +1,0 @@
-- The console no longer offers the monday.com preset in its app list, because its test account stopped working and the preset could not pass the live check before this release. A `Server` you already made from it is not changed. It comes back when it passes the live check again.

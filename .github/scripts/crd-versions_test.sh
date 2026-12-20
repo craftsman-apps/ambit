@@ -60,12 +60,12 @@ expect_fail "Makefile and Chart.yaml disagreeing" "toolhive-operator 0.80.0"
 
 # Gateway API version has no CRD file.
 prepare
-sed -i.bak 's/^GATEWAY_API_VERSION ?= v1.7.0$/GATEWAY_API_VERSION ?= v1.7.1/' "$T/r/Makefile"
-expect_fail "Gateway API version without its CRD file" "gateway-api-standard-v1.7.1.yaml"
+sed -i.bak 's/^GATEWAY_API_VERSION ?= v1.7.1$/GATEWAY_API_VERSION ?= v1.7.2/' "$T/r/Makefile"
+expect_fail "Gateway API version without its CRD file" "gateway-api-standard-v1.7.2.yaml"
 
 # A wrong-version file instead of the expected one.
 prepare
-mv "$T/r/deploy/crds/gateway-api-standard-v1.7.0.yaml" "$T/r/deploy/crds/gateway-api-standard-v1.6.3.yaml"
+mv "$T/r/deploy/crds/gateway-api-standard-v1.7.1.yaml" "$T/r/deploy/crds/gateway-api-standard-v1.6.3.yaml"
 expect_fail "wrong CRD file version" "found deploy/crds/gateway-api-standard-v1.6.3.yaml"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }

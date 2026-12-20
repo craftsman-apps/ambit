@@ -1,1 +1,0 @@
-- Each release measures the breaking point, restarts under load and a rollback to the previous release; the method is in docs/performance.md.

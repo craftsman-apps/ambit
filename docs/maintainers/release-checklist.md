@@ -33,7 +33,7 @@ deploys nothing.
    In `docs/install.md`, the section "Verify a download" has the version in its commands too (`0.8.2`, `v0.8.2`): replace every one.
    The homepage shows the date of that heading as the release date: use the day you push the tag, and correct the
    heading if the tag is pushed later. Also check the experimental features that the homepage names
-   (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.8.x").
+   (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.9.x").
    The site Releases section (one page per version) is generated from `CHANGELOG.md` (without "Unreleased") and appears at the next `v*` or `site-*` tag.
    The release post is a Blog post in `site/blog/` with the date, the tag `release`, `release_version` and `description` in its front matter, and an image under `site/static/img/blog/`; the release page `/releases/v<version>` keeps the changelog and links to that post instead of repeating it.
 3. Run the release run, then push the tag on that commit. The release run measures the commit on a kind cluster on a

@@ -1,1 +1,0 @@
-- Docs: the guide "Models per team" says which kubectl context its commands use and what a by-hand or non-local install runs for the upgrade step.

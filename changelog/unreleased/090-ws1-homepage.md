@@ -1,1 +1,0 @@
-- The website has a new homepage with the Ambit Proven checks of each release.

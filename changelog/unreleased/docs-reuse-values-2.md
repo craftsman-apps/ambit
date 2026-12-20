@@ -1,1 +1,0 @@
-- Docs: the guide "Models per team" upgrades with `ambit upgrade --local --reuse-values -f sso-values.yaml` (it ran `helm upgrade` with an old fixed chart version and `--reuse-values`).

@@ -1,1 +1,0 @@
-- The audit log export of a busy day no longer stops the console.

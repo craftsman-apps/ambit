@@ -117,6 +117,39 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To 0.9.0: what to do, in order (0.9.0)
+
+This is the short list for an upgrade from 0.8.2 or 0.8.3 to 0.9.0. Each point names the section below that has the details. `ambit upgrade` prints the sections that apply to your install.
+
+**Before the upgrade**
+
+1. **Plan for the audit trail.** It is on by default from 0.9.0 ([the audit trail on by default](#to-the-release-with-the-audit-trail-on-by-default-090)). An install that never set `evidence.enabled` gets ClickHouse with a memory limit of 2048Mi (about 2 GiB more memory on the nodes) and a volume of 10Gi from the default StorageClass. To keep it off, set `evidence.enabled: false` in the values that reach the upgrade. `ambit upgrade` warns before it asks.
+2. **Choose a time with little traffic.** Open MCP sessions end during the upgrade (the gateway pod and the proxy of every image MCP server restart: see [ToolHive 0.80.0](#to-the-release-with-toolhive-0800-090) and [What you see while an upgrade runs](#what-you-see-while-an-upgrade-runs)). The bundled Valkey, ClickHouse, Dex, the rate limit service and the audit collector restart once; budget counts of the current minute and day start again, and sign-ins in progress start again.
+3. **Look for the cases that the new admission rule refuses** with the commands in [the allow list per creator of workloads](#to-the-release-with-an-allow-list-per-creator-of-workloads-090). Check `agentgateway.rbac.gatewayNamespaces` ([the chart refuses an empty list](#to-the-release-where-the-chart-refuses-an-empty-gatewaynamespaces-090)). Run `ambit check` of the current install: check H11 lists workloads that use Ambit's own Secrets ([`ambit check` lists them](#to-the-release-where-ambit-check-lists-workloads-made-from-toolhive-objects-that-use-ambits-own-secrets-090)).
+4. **If you set `console.image.tag` yourself,** set it to 0.9.0 in the same upgrade. An older console does not make the Secrets that Valkey and the audit collector need, and it does not send the token that Dex's management API needs.
+5. **If you use your own ClickHouse,** read [the Sessions columns](#to-the-release-where-sessions-keeps-the-token-subject-and-issuer-090) (one more right for the console's user) and [the collector's credentials](#to-the-release-where-the-collector-accepts-audit-records-only-from-ambits-own-senders-090).
+
+**The upgrade**
+
+6. Run `ambit upgrade` (or `ambit upgrade --local`). It applies the dependency CRDs first (the Gateway API CRDs v1.7.1, the agentgateway CRDs v1.8.1 and the ToolHive CRDs 0.80.0: [Gateway API CRDs v1.7.1](#to-the-release-with-the-gateway-api-crds-v171-090)), then `ambit-crds` (one new optional status field of `Server`, `clashingTools`; no step by hand), then `ambit`. With Helm only, do the same steps in the same order, and use `helm upgrade --reset-then-reuse-values`, not `--reuse-values` ([which flag keeps which values](#helm-which-flag-keeps-which-values)).
+7. If you use the `ambit validate` workflow, raise its image tag to `0.9.0`.
+
+**After the upgrade**
+
+8. **Every person who uses a key or an agent signs in once within 30 days** ([one address, one account](#to-the-release-that-binds-each-email-address-to-one-account-090)). After the window, legacy keys with no person are deleted and legacy agents are stopped. An admin decides held addresses (Overview, **Needs you**, or **Settings → Offboarding**).
+9. Check that no `MCPServer` is `Failed` (`kubectl get mcpservers -A`), that the pods of the guard, the controller, the audit collector and the console are ready, and that `ambit status` and `ambit check` show no new failure. A collector pod that waits in `CreateContainerConfigError` for a minute or two at the upgrade is normal.
+10. Read the sections that apply to features you use: [MCP tasks](#to-the-release-where-mcp-tasks-are-not-supported-yet-090) and [one answer for unknown MCP names](#to-the-release-with-one-answer-for-mcp-names-that-cannot-be-used-090) (a script that checked for other answers), [the person in audit and exports](#to-the-release-where-offboarding-erasure-and-audit-records-name-the-person-090) (new last CSV columns), [content capture](#to-the-release-where-a-window-stores-only-while-the-controller-lists-it-as-capturing-090) (upgrade the chart and the image together), [the access-log base](#to-the-release-where-the-controller-writes-the-collector-target-of-the-access-log-090) (only if you edited it) and [export CA](#to-the-release-where-a-wrong-export-ca-does-not-stop-the-collector-090) (only with the OTLP export on).
+
+**Rolling back.** `helm rollback` to 0.8.2 or 0.8.3 works. Decide held addresses first, follow the controller steps of [Rolling back to an earlier chart](#rolling-back-to-an-earlier-chart), and roll back an install made with Helm 4 with `--server-side=false` ([Rolling back an install made with Helm 4](#rolling-back-an-install-made-with-helm-4)). The Secret `ambit-valkey` stays after a rollback: delete it ([the bundled Valkey](#to-the-release-with-a-password-for-the-bundled-valkey-090)).
+
+## To the release with the Gateway API CRDs v1.7.1 (0.9.0)
+
+The dependency CRDs move from the Gateway API standard install v1.7.0 to v1.7.1. The CRD files change only in the annotation `gateway.networking.k8s.io/bundle-version` and in one message text of the admission policy `safe-upgrades.gateway.networking.k8s.io`; no field or version of any CRD changes. No Helm value changes.
+
+- **Apply the dependency CRDs first,** as at every release: `ambit upgrade` does it. With Helm only: download `crds.yaml` of the release and run `kubectl apply --server-side --force-conflicts -f crds.yaml`, then `helm upgrade ambit-crds`, then `helm upgrade ambit`.
+- **Do not apply an older release's Gateway API CRDs after this one** unless you remove the policy `safe-upgrades.gateway.networking.k8s.io` (it refuses CRDs before v1.7.0). The CRDs of v1.7.0 are still accepted, so a `helm rollback` to 0.8.x needs no extra step for the Gateway API CRDs.
+- Ambit installs the standard channel only.
+
 ## To the release with an allow list per creator of workloads (0.9.0)
 
 A new admission policy, `ambit-workload-creators`, covers Ambit's namespaces (the release namespace, the grants namespace, `agentgateway.rbac.gatewayNamespaces` and the ToolHive operator's `allowedNamespaces`). Each controller that starts pods there may start them only under the accounts that it is meant to use: the ToolHive operator, the proxy of an MCP server (`<server>-proxy-runner`) and the agentgateway controller. See [Install](install.md#pod-security-and-service-accounts) for the rules. Nothing that Ambit makes is refused. No new value. Four more changes come with it:
@@ -225,12 +258,12 @@ Only with `evidence.enabled` on (it is on by default since 0.9.0). Nothing to do
 
 ## To the release with newer Dex, rate limit, ClickHouse and Valkey images (0.9.0)
 
-This release moves four bundled images to their newest builds, each pinned by its digest (`tag@sha256:...`): Dex v2.45.1 → v2.46.1 (the distroless build), the rate limit service (`envoyproxy/ratelimit`) to the build `1a27121a`, ClickHouse 26.3.36.6 → 26.3.78.119 and Valkey 9.1.5 → 9.1.5-alpine. The console image is built with Node.js 26.15.1 (before 26.13.1). These builds contain upstream security fixes. No value changes; the chart templates and the roles are the same. Each of the four that runs already restarts once at the upgrade (ClickHouse starts for the first time when the audit trail turns on with this release: see the section below).
+This release moves four bundled images to their newest builds, each pinned by its digest (`tag@sha256:...`): Dex v2.45.1 → v2.46.1 (the distroless build), the rate limit service (`envoyproxy/ratelimit`) to the build `1a27121a`, ClickHouse 26.3.36.6 → 26.3.80.13 and Valkey 9.1.5 → 9.1.5-alpine. The console image is built with Node.js 26.15.1 (before 26.13.1). These builds contain upstream security fixes. No value changes; the chart templates and the roles are the same. Each of the four that runs already restarts once at the upgrade (ClickHouse starts for the first time when the audit trail turns on with this release: see the section below).
 
 - **Dex v2.46.1.** Sign-in keeps its settings (the local password, and the connectors in `sso.connectors`). At its first start, Dex v2.46 creates two more custom resource definitions, `authsessions.dex.coreos.com` and `useridentities.dex.coreos.com`, with the rights that the chart already gives it. They stay after a `helm rollback`. The distroless image has no shell: `kubectl exec deploy/ambit-dex -- sh` no longer works. Read the logs (`kubectl -n ambit-system logs deploy/ambit-dex`), or attach a debug container (`kubectl debug`). The user (1001) and the start-up are the same.
 - **The rate limit service.** The pod restarts. A restart of this pod alone keeps the budget counts, which are in Valkey; in this upgrade the bundled Valkey restarts too (next point).
 - **Valkey.** The Alpine build has the same user (999). The bundled Valkey keeps nothing on disk, so the restart loses the budget counts of the current minute and the current day, once, and an OAuth sign-in that is in progress must start again. With your own Valkey (`limits.valkey.external`), nothing changes.
-- **ClickHouse.** The newest patch of the 26.3 line (26.3.78.119, after 26.3.36.6 in 0.8.x). An install that already runs the bundled ClickHouse restarts it once, so a record made during the restart can be lost ([Audit](audit.md)). An install that had the audit trail off gets ClickHouse for the first time (next section). With your own ClickHouse (`evidence.clickhouse.external.host`), nothing changes.
+- **ClickHouse.** The newest patch of the 26.3 line (26.3.80.13, after 26.3.36.6 in 0.8.x). An install that already runs the bundled ClickHouse restarts it once, so a record made during the restart can be lost ([Audit](audit.md)). An install that had the audit trail off gets ClickHouse for the first time (next section). With your own ClickHouse (`evidence.clickhouse.external.host`), nothing changes.
 - **Console image build.** The console image of this release is built with Node.js 26.15.1 (before 26.13.1). Nothing you configure changes.
 
 If you copy the images to your own registry, copy these digests. With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the image values of the old release, so the four images would stay on the old builds.

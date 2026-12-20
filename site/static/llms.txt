@@ -55,6 +55,7 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 - [An AI gateway is seven jobs, not one product](https://ambitproject.dev/blog/an-ai-gateway-is-seven-jobs): the seven jobs, the open-source choices for each, and the joins between them.
 - [Every refusal, recorded: the join nobody builds](https://ambitproject.dev/blog/every-refusal-recorded): what audit logs often miss, what Ambit 0.7.0 changed, and a test to run on any AI gateway.
 - [A part or a stack: LiteLLM, agentgateway, ToolHive and Ambit](https://ambitproject.dev/blog/a-part-or-a-stack): which projects are parts and which are stacks, where each is stronger, with dated sources.
+- [Ambit 0.9.0: Ambit Proven and the audit trail on by default](https://ambitproject.dev/blog/ambit-0-9-0): the 0.9.0 release post.
 - [Ambit 0.8.2: security fixes and what changes on upgrade](https://ambitproject.dev/blog/ambit-0-8-2): the 0.8.2 release post.
 - [Ambit 0.8.0: sessions, content capture and upgrade changes](https://ambitproject.dev/blog/ambit-0-8-0): the 0.8.0 release post.
 - [Ambit 0.7.1: what changes when you upgrade from 0.7.0](https://ambitproject.dev/blog/ambit-0-7-1): the 0.7.1 release post.

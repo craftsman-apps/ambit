@@ -1,1 +1,0 @@
-- Changed: update ToolHive to 0.80.0 (operator, proxy runner and CRDs). The proxy of every image MCP server restarts once, which ends its open MCP sessions. The proxy now refuses a request with ambiguous member names (HTTP 400, JSON-RPC error `-32600`).

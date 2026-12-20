@@ -75,6 +75,15 @@ test("a refusal reason is a refusal and is told in words; a call with none has n
   assert.equal(facts({ ...base, status: "403", refusal: "a-code-of-a-later-version" })["Why refused"], "a-code-of-a-later-version");
 });
 
+// #949: an unknown server or tool name is answered like a denied tool, with HTTP 400 and the refusal reason unknown-name.
+test("an unknown MCP name: the reason is told in words and the 400 is a refusal", () => {
+  const c = { ...base, route: "ambit/mcp", method: "tools/call", status: "400", error: "unknown resource", refusal: "unknown-name" };
+  assert.equal(facts(c)["Why refused"], "The server or tool name does not exist");
+  assert.equal(refused(c), true);
+  assert.equal(failed(c), false);
+  assert.equal(outcome(c), "Refused by policy");
+});
+
 // S1 of the security review of #570: a reason alone does not make a served call a refusal (a rules change leaves the access log with
 // the old rules for a short time).
 test("a call with a reason that was served is not a refusal, and shows no reason", () => {

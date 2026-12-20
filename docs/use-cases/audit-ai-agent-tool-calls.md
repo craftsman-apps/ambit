@@ -1,13 +1,13 @@
 ---
 title: Audit AI agent tool calls
-description: Record the model calls and MCP tool calls of your people and AI agents, refusals included, with who made them. Audit is off by default; delivery is best effort.
+description: Record the model calls and MCP tool calls of your people and AI agents, refusals included, with who made them. Audit is on by default; delivery is best effort.
 ---
 
 # Audit AI agent tool calls
 
 **The problem.** An AI agent calls a chat tool, a code host or a database for a person, perhaps through one shared account. Later someone asks which agent called which tool, for whom, and what was refused. Without a record, nobody can answer.
 
-**What Ambit does.** Every call passes one gateway. With audit turned on (it is off by default), each HTTP request that reaches a gateway is recorded, refusals included, with who made it when the credential was valid, what it asked for, the status and, when there is one, the reason for a refusal. Delivery of records is best effort: records can be dropped under load, so a missing record does not prove that nothing happened.
+**What Ambit does.** Every call passes one gateway. With audit on (the default since 0.9.0), each HTTP request that reaches a gateway is recorded, refusals included, with who made it when the credential was valid, what it asked for, the status and, when there is one, the reason for a refusal. Delivery of records is best effort: records can be dropped under load, so a missing record does not prove that nothing happened.
 
 ## What you do
 

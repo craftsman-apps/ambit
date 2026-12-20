@@ -1,0 +1,312 @@
+name: scan
+# Scans images and the rendered chart on every change that can alter them and on every release.
+#  - push to main: the main branch scan
+#  - schedule: daily on main, the images and the VEX gate only (early warning for new CVEs in
+#    pinned images); govulncheck, Grype, Kubescape and the report check are skipped. A failed
+#    scheduled run does not block pull requests.
+#  - workflow_call: release.yml passes the released console image digest, chart archive version
+#    and release=true; ci.yml calls it on pull requests and merge groups with release=false (the
+#    scan builds this commit's console image and packages the chart). ci.yml's changes.sh has the
+#    path filter for pull requests (charts, Dockerfile, Go modules, security, test/scan, the scan
+#    scripts and this workflow), so a pull request and the merge queue run the scan once, through
+#    CI, and merge-gate requires its result.
+# Collection runs first and each step continues on error; policy gates run after collection;
+# one final step fails on any failed/skipped collection or gate, missing report or summary error.
+# Results: artifact scan-results (one JSON file per tool and run/image/platform, plus scan-summary.json).
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_call:
+    inputs:
+      console_image:
+        description: "Released console image as repository@sha256:<digest> (workflow_call release)"
+        required: false
+        type: string
+        default: ""
+      chart_version:
+        description: "Version of the release-chart artifact to download (workflow_call release)"
+        required: false
+        type: string
+        default: ""
+      release:
+        description: "True for the release run (under_investigation and affected fail); false for ci.yml"
+        required: false
+        type: boolean
+        default: false
+      ref:
+        description: "The commit to scan (ci.yml passes it when release-proof.yml calls it on a release candidate); empty: the commit of the event"
+        required: false
+        type: string
+        default: ""
+permissions: { contents: read }
+concurrency:
+  group: scan-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      # Release mode also applies on a version tag even if a caller did not set release.
+      INPUT_RELEASE: ${{ inputs.release || startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}" }
+      # No Go build cache: the release run's scan must not write a cache that another job (a build) could restore.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: go.mod, cache: false }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with: { version: v4.3.3 }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { version: "0.9.26" }
+
+      - name: Download the release chart archive
+        if: ${{ inputs.chart_version != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-chart, path: chart-dist }
+
+      # The Pod Security result of the release run on a kind cluster (release-proof.yml, package AP8). release.yml's job proof
+      # downloaded that run's artifact into this run as `release-proof`. In release mode the summary fails without the file,
+      # and on a finding that no exception explains (scan-summary.py); otherwise Pod Security is recorded as "not run".
+      - name: Download the release run's results (release only)
+        id: proof
+        if: ${{ env.INPUT_RELEASE == 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-proof, path: release-proof }
+      - name: Pod Security result of the release run
+        if: ${{ env.INPUT_RELEASE == 'true' && steps.proof.outcome == 'success' }}
+        continue-on-error: true
+        run: mkdir -p scan-results && cp release-proof/suites/pod-security.json scan-results/pod-security.json
+
+      # Package the chart once (or take the release's package) and pass the same archive to the
+      # image inventory and to Kubescape. The release publishes this exact archive.
+      - name: Chart archive
+        id: chart
+        continue-on-error: true
+        env:
+          INPUT_VERSION: ${{ inputs.chart_version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            archive="chart-dist/ambit-$INPUT_VERSION.tgz"
+            [ -f "$archive" ] || { echo "::error::missing $archive"; exit 1; }
+          else
+            n=0
+            until helm dependency build charts/ambit >/dev/null; do
+              n=$((n + 1))
+              [ "$n" -lt 3 ] || { echo "::error::helm dependency build charts/ambit failed three times"; exit 1; }
+              sleep 15
+            done
+            mkdir -p "$RUNNER_TEMP/chart-dist"
+            helm package charts/ambit -d "$RUNNER_TEMP/chart-dist" >/dev/null
+            archive=$(find "$RUNNER_TEMP/chart-dist" -maxdepth 1 -name 'ambit-*.tgz' -print -quit)
+            [ -n "$archive" ] || { echo "::error::helm package made no archive"; exit 1; }
+          fi
+          echo "CHART_PATH=$archive" >> "$GITHUB_ENV"
+
+      - name: Console image of this run
+        id: console
+        continue-on-error: true
+        env:
+          INPUT_CONSOLE_IMAGE: ${{ inputs.console_image }}
+        run: |
+          if [ "$INPUT_RELEASE" = "true" ]; then
+            [ -n "$INPUT_CONSOLE_IMAGE" ] || { echo "::error::a release workflow_call needs console_image"; exit 1; }
+          fi
+          if [ -n "$INPUT_CONSOLE_IMAGE" ]; then
+            python3 .github/scripts/image-digest.py --validate "$INPUT_CONSOLE_IMAGE" \
+              || { echo "::error::console_image must be one single-line repository@sha256:<64 hex>"; exit 1; }
+            echo "CONSOLE_IMAGE=$INPUT_CONSOLE_IMAGE" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # A local registry on the runner: the console image of this change is built and scanned
+          # by its digest without a registry credential.
+          docker run -d --network host --name scan-registry \
+            registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 >/dev/null
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:5000/v2/ >/dev/null 2>&1; then break; fi
+            [ "$i" = 30 ] && { echo "::error::local registry did not start"; exit 1; }
+            sleep 1
+          done
+          .github/scripts/retry-once.sh "docker build ambit-console (scan)" \
+            docker build --platform linux/amd64 -t localhost:5000/ambit-console:scan .
+          docker push localhost:5000/ambit-console:scan >/dev/null
+          digest=$(python3 .github/scripts/image-digest.py localhost:5000/ambit-console:scan)
+          echo "CONSOLE_IMAGE=localhost:5000/ambit-console@$digest" >> "$GITHUB_ENV"
+
+      - name: govulncheck collection (gate runs after all scanners)
+        id: govulncheck_run
+        if: always() && github.event_name != 'schedule'
+        continue-on-error: true
+        run: |
+          # The embedded front end is built by the build job of ci.yml; govulncheck only compiles
+          # the packages, so a placeholder keeps web/embed.go satisfied.
+          mkdir -p web/dist && : > web/dist/scan-placeholder
+          GOBIN="$RUNNER_TEMP/gobin" .github/scripts/retry-network.sh "go install govulncheck" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          mkdir -p scan-results/trivy scan-results/grype scan-results/kubescape
+          .github/scripts/retry-network.sh govulncheck "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > scan-results/govulncheck.json
+
+      - name: Images of the chart (default values and every optional component)
+        id: images
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p scan-results/trivy scan-results/grype scan-results/kubescape
+          chart_args=()
+          if [ "$INPUT_RELEASE" = "true" ]; then chart_args+=(--require-digests); fi
+          .github/scripts/chart-images.sh "${chart_args[@]}" > scan-results/images.txt
+          cat scan-results/images.txt
+
+      - name: Image and platform targets (linux/amd64 and linux/arm64 child manifests)
+        id: targets
+        if: always()
+        continue-on-error: true
+        run: |
+          : > scan-results/targets.txt
+          [ -s scan-results/images.txt ] || { echo "::error::no images.txt"; exit 1; }
+          while IFS= read -r image; do
+            [ -n "$image" ] || continue
+            req=()
+            if [ "$INPUT_RELEASE" = "true" ] && [ "$image" = "${CONSOLE_IMAGE:-}" ]; then
+              req=(--require-platforms "linux/amd64,linux/arm64")
+            fi
+            platforms=$(python3 .github/scripts/image-digest.py --platforms "${req[@]}" "$image") || exit 1
+            found=0
+            while IFS=$'\t' read -r platform child; do
+              case "$platform" in
+                linux/amd64|linux/arm64)
+                  printf '%s\t%s\t%s\n' "$image" "$platform" "$child" >> scan-results/targets.txt
+                  found=1
+                  ;;
+              esac
+            done <<< "$platforms"
+            [ "$found" = 1 ] || { echo "::error::$image has no linux/amd64 or linux/arm64 platform"; exit 1; }
+          done < scan-results/images.txt
+          sort -u -o scan-results/targets.txt scan-results/targets.txt
+          cat scan-results/targets.txt
+
+      - name: Trivy images for each platform with the OpenVEX file
+        id: trivy
+        if: always()
+        continue-on-error: true
+        env:
+          TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+        run: .github/scripts/scan-targets.sh trivy scan-results "$TRIVY_CACHE" scan-results/targets.txt
+
+      - name: Grype images for each platform (second opinion)
+        id: grype
+        if: always() && github.event_name != 'schedule'
+        continue-on-error: true
+        env:
+          GRYPE_CACHE: ${{ runner.temp }}/grype-cache
+        run: .github/scripts/scan-targets.sh grype scan-results "$GRYPE_CACHE" scan-results/targets.txt
+
+      - name: Kubescape (NSA and MITRE) on both rendered value sets
+        id: kubescape
+        if: always() && github.event_name != 'schedule'
+        continue-on-error: true
+        env:
+          KS_CACHE: ${{ runner.temp }}/kubescape-cache
+        run: .github/scripts/kubescape-scan.sh "$CHART_PATH" scan-results "$KS_CACHE" "$RUNNER_TEMP"
+
+      - name: Gate govulncheck findings
+        id: govulncheck_gate
+        if: always() && github.event_name != 'schedule'
+        continue-on-error: true
+        run: |
+          python3 .github/scripts/govulncheck-gate.py \
+            --module github.com/craftsman-apps/ambit scan-results/govulncheck.json
+
+      - name: Gate Trivy Critical/High findings against the OpenVEX file
+        id: vex_gate
+        if: always()
+        continue-on-error: true
+        run: |
+          release_flag=()
+          if [ "$INPUT_RELEASE" = "true" ]; then release_flag=(--release); fi
+          python3 .github/scripts/vex-gate.py \
+            --vex security/ambit.openvex.json \
+            --release-exceptions security/release-exceptions.json \
+            --targets-file scan-results/targets.txt \
+            "${release_flag[@]}" scan-results/trivy/*.json
+
+      - name: Gate Kubescape failed controls against the exceptions file
+        id: kubescape_gate
+        if: always() && github.event_name != 'schedule'
+        continue-on-error: true
+        run: |
+          python3 .github/scripts/kubescape-gate.py \
+            --exceptions security/kubescape-exceptions.json \
+            --expected-dir scan-results \
+            scan-results/kubescape-default.json scan-results/kubescape-all.json
+
+      - name: Validate every report against the image and platform targets
+        id: reports
+        if: always() && github.event_name != 'schedule'
+        continue-on-error: true
+        run: |
+          python3 .github/scripts/scan-results-check.py \
+            --results-dir scan-results \
+            --targets-file scan-results/targets.txt \
+            --images-file scan-results/images.txt
+
+      - name: Summary JSON
+        id: summary
+        if: always()
+        continue-on-error: true
+        env:
+          SCAN_OUTCOME_CONSOLE: ${{ steps.console.outcome }}
+          SCAN_OUTCOME_CHART: ${{ steps.chart.outcome }}
+          SCAN_OUTCOME_GOVULNCHECK: ${{ steps.govulncheck_run.outcome }}
+          SCAN_OUTCOME_IMAGES: ${{ steps.images.outcome }}
+          SCAN_OUTCOME_TARGETS: ${{ steps.targets.outcome }}
+          SCAN_OUTCOME_TRIVY: ${{ steps.trivy.outcome }}
+          SCAN_OUTCOME_GRYPE: ${{ steps.grype.outcome }}
+          SCAN_OUTCOME_KUBESCAPE: ${{ steps.kubescape.outcome }}
+          SCAN_OUTCOME_GOVULNCHECK_GATE: ${{ steps.govulncheck_gate.outcome }}
+          SCAN_OUTCOME_VEX_GATE: ${{ steps.vex_gate.outcome }}
+          SCAN_OUTCOME_KUBESCAPE_GATE: ${{ steps.kubescape_gate.outcome }}
+          SCAN_OUTCOME_REPORTS: ${{ steps.reports.outcome }}
+        run: |
+          release_flag=()
+          if [ "$INPUT_RELEASE" = "true" ]; then release_flag=(--release); fi
+          python3 .github/scripts/scan-summary.py \
+            --results-dir scan-results \
+            --vex security/ambit.openvex.json \
+            --exceptions security/kubescape-exceptions.json \
+            --release-exceptions security/release-exceptions.json \
+            --targets-file scan-results/targets.txt \
+            --out scan-results/scan-summary.json "${release_flag[@]}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: scan-results
+          path: scan-results
+          retention-days: 30
+
+      - name: Scan result (any failed collection, gate, missing report or summary error fails)
+        if: always()
+        env:
+          SCAN_OUTCOME_CONSOLE: ${{ steps.console.outcome }}
+          SCAN_OUTCOME_CHART: ${{ steps.chart.outcome }}
+          SCAN_OUTCOME_GOVULNCHECK: ${{ steps.govulncheck_run.outcome }}
+          SCAN_OUTCOME_IMAGES: ${{ steps.images.outcome }}
+          SCAN_OUTCOME_TARGETS: ${{ steps.targets.outcome }}
+          SCAN_OUTCOME_TRIVY: ${{ steps.trivy.outcome }}
+          SCAN_OUTCOME_GRYPE: ${{ steps.grype.outcome }}
+          SCAN_OUTCOME_KUBESCAPE: ${{ steps.kubescape.outcome }}
+          SCAN_OUTCOME_GOVULNCHECK_GATE: ${{ steps.govulncheck_gate.outcome }}
+          SCAN_OUTCOME_VEX_GATE: ${{ steps.vex_gate.outcome }}
+          SCAN_OUTCOME_KUBESCAPE_GATE: ${{ steps.kubescape_gate.outcome }}
+          SCAN_OUTCOME_REPORTS: ${{ steps.reports.outcome }}
+          SCAN_OUTCOME_SUMMARY: ${{ steps.summary.outcome }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" = schedule ]; then
+            python3 .github/scripts/scan-result.py --results-dir scan-results --image-only
+          else
+            python3 .github/scripts/scan-result.py --results-dir scan-results
+          fi

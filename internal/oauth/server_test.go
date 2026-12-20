@@ -42,6 +42,7 @@ type fakeHydra struct {
 	lastAuth string   // the query of the last request to /oauth2/auth
 	authSet  []string // Set-Cookie headers of the next answers of /oauth2/auth (like Hydra's CSRF cookies)
 	authCook string   // the Cookie header of the last request to /oauth2/auth
+	authAddr string   // the X-Ambit-Client-Address header of the last request to /oauth2/auth
 	// the token and revoke endpoints: how many calls reached Hydra, the last one, and the status that the next answers have (0: 200)
 	tokenCalls  int
 	lastToken   tokenCall
@@ -69,7 +70,7 @@ func (f *fakeHydra) addConsent(ch, subject, requestURL string, redirects ...stri
 		redirects = []string{"https://chatgpt.com/connector_platform_oauth_redirect"}
 	}
 	f.consents[ch] = &ConsentRequest{Challenge: ch, Subject: subject, RequestURL: requestURL, RequestedScope: []string{"mcp", "offline_access"},
-		Client: Client{ID: "c1", Name: "ChatGPT", RedirectURIs: redirects}, Context: map[string]any{"groups": []any{"eng"}, "bind": "bind-of-" + ch}}
+		Client: Client{ID: "c1", Name: "ChatGPT", RedirectURIs: redirects}, Context: map[string]any{"groups": []any{"eng"}, "ambit_person": "p-alice-test", "bind": "bind-of-" + ch}}
 	if f.onAdd != nil {
 		f.onAdd(consentTicket("bind-of-" + ch))
 	}
@@ -113,6 +114,7 @@ func (f *fakeHydra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/oauth2/auth":
 		f.lastAuth = r.URL.RawQuery
 		f.authCook = r.Header.Get("Cookie")
+		f.authAddr = r.Header.Get(ClientAddrHeader)
 		for _, c := range f.authSet {
 			w.Header().Add("Set-Cookie", c)
 		}
@@ -247,6 +249,26 @@ type fakeBackend struct {
 	inactive map[string]bool
 	down     bool
 	scopes   [][]string // the scope of every Active call
+	// Person: the address's person ID by email ("p-<name>" when not listed); reused: the addresses another account arrived with;
+	// personDown: the console does not answer; persons: the (email, issuer, sub) of every Person call; activePersons: the person of every Active call.
+	reused        map[string]bool
+	personDown    bool
+	persons       [][3]string
+	activePersons []string
+	stalePerson   string // Active answers false for a token with a person other than this one (when set and the token has one)
+}
+
+func (b *fakeBackend) Person(_ context.Context, email, issuer, sub string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.persons = append(b.persons, [3]string{email, issuer, sub})
+	switch {
+	case b.personDown:
+		return "", errors.New("console: HTTP 503")
+	case b.reused[email]:
+		return "", ErrRefused{"address-reused"}
+	}
+	return "p-" + strings.Split(email, "@")[0], nil
 }
 
 func (b *fakeBackend) Servers(_ context.Context, email string, _ []string) ([]ServerChoice, error) {
@@ -266,10 +288,14 @@ func (b *fakeBackend) CreateAgent(_ context.Context, in AgentInput) (string, err
 	b.created = append(b.created, in)
 	return "chatgpt-" + fmt.Sprint(len(b.created)), nil
 }
-func (b *fakeBackend) Active(_ context.Context, agent, grant string, scope []string) (bool, error) {
+func (b *fakeBackend) Active(_ context.Context, agent, grant string, scope []string, person string) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.scopes = append(b.scopes, scope)
+	b.activePersons = append(b.activePersons, person)
+	if person != "" && b.stalePerson != "" && person != b.stalePerson {
+		return false, nil
+	}
 	if b.down {
 		return false, errors.New("down")
 	}
@@ -277,12 +303,13 @@ func (b *fakeBackend) Active(_ context.Context, agent, grant string, scope []str
 }
 
 type fakeDeny struct {
-	off, stopA, stopG map[string]bool
-	err               error
-	rotated           time.Time
+	off, held, stopA, stopG map[string]bool
+	err                     error
+	rotated                 time.Time
 }
 
-func (d *fakeDeny) Offboarded(e string) (bool, error) { return d.off[e], d.err }
+func (d *fakeDeny) Offboarded(e string) (bool, error) { return d.off[e] || d.held[e], d.err }
+func (d *fakeDeny) Held(e string) (bool, error)       { return d.held[e] && !d.off[e], d.err }
 func (d *fakeDeny) Stopped(a, g string) (bool, error) { return d.stopA[a] || d.stopG[g], d.err }
 func (d *fakeDeny) RotatedAt() (time.Time, error)     { return d.rotated, d.err }
 
@@ -311,7 +338,7 @@ func newEnv(t *testing.T) *env {
 		"badnon": {Issuer: idpIss, Subject: "s7", Email: "alice@acme.test", EmailVerified: true, Nonce: "forged"},
 	}}, be: &fakeBackend{servers: map[string][]ServerChoice{
 		"alice@acme.test": {{Name: "crm", Display: "CRM"}, {Name: "wiki", Display: "Wiki", Connection: "wiki-login"}},
-	}, inactive: map[string]bool{}}, deny: &fakeDeny{off: map[string]bool{"bob@acme.test": true}, stopA: map[string]bool{}, stopG: map[string]bool{}},
+	}, inactive: map[string]bool{}, reused: map[string]bool{}}, deny: &fakeDeny{off: map[string]bool{"bob@acme.test": true}, held: map[string]bool{}, stopA: map[string]bool{}, stopG: map[string]bool{}},
 		reg: &MemRegistry{}, now: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)}
 	e.hsrv = httptest.NewServer(e.hydra)
 	t.Cleanup(e.hsrv.Close)
@@ -511,7 +538,7 @@ func TestCallbackRefusals(t *testing.T) {
 			}
 			if c.name == "ok" {
 				ctx := e.hydra.accepted["A"]["context"].(map[string]any)
-				if ctx["idp_iss"] != idpIss || ctx["idp_sub"] != "s1" || e.hydra.accepted["A"]["remember"] != false {
+				if ctx["idp_iss"] != idpIss || e.hydra.accepted["A"]["remember"] != false {
 					t.Fatalf("accepted with %v", e.hydra.accepted["A"])
 				}
 			}

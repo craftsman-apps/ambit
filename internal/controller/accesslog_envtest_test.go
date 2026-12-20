@@ -274,6 +274,47 @@ func TestAccessLogWrittenBeforeReady(t *testing.T) {
 	}
 }
 
+// F3: a controller that starts while the policy is missing writes it with the mode and rules version that are published (an
+// audit-only install: "audit" and the version of its rules in force), not with "enforce" and the version of the relaxed objects that are
+// in the cluster; and without the audit and refusal fields, which the steps of the controller write.
+func TestStartupWritesTheMissingPolicyWithThePublishedMode(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-accesslog-start-published"
+	namespace(t, ns)
+	ctx := t.Context()
+	createBase(t, ns)
+	published := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: AccessModeConfigMap, Namespace: ns},
+		Data: map[string]string{"mode": "audit", "rulesVersion": "fee46f782b1e"}}
+	if err := envClient.Create(ctx, published); err != nil {
+		t.Fatal(err)
+	}
+	// A relaxed object of audit-only mode: its hash is not the published version.
+	relaxed := modelWith("gemma", `true`)
+	relaxed.SetNamespace(ns)
+	relaxed.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "ambit"})
+	_ = unstructured.SetNestedField(relaxed.Object, []any{map[string]any{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "ambit-llm"}}, "spec", "parentRefs")
+	_ = unstructured.SetNestedField(relaxed.Object, map[string]any{"model": "google/gemma"}, "spec", "match")
+	if err := envClient.Create(ctx, relaxed); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&AccessLogStartup{Client: envClient, Namespace: ns}).Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := accessLogOf(ctx, ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := attributes(p)
+	if a["ambit.accessMode"] != `"audit"` || a["ambit.rulesVersion"] != `"fee46f782b1e"` {
+		t.Errorf("mode %s, version %s, want the published audit and fee46f782b1e", a["ambit.accessMode"], a["ambit.rulesVersion"])
+	}
+	for name := range a {
+		if strings.HasPrefix(name, "ambit.wouldRefuse") || name == "ambit.refusal" {
+			t.Errorf("the restored policy has the field %s", name)
+		}
+	}
+}
+
 // Access snapshots (evidence exports): one at the first active pass, none while nothing changes, one when only an
 // argument limit changes (the rules version stays), one on a mode change.
 func TestAccessSnapshotsFollowTheRulesInForce(t *testing.T) {

@@ -159,6 +159,18 @@ func (c *Catalog) registerKeys(mux *http.ServeMux, auth *Auth, read func(func(ht
 			}
 			w.WriteHeader(http.StatusNoContent)
 		}, RoleAdmin))
+		// Ends the 30-day adoption window now and runs the repair once (M4 retires legacy objects; O3/UP1 use it).
+		mux.HandleFunc("POST /api/test/people/window-end", allow("only admins can use test hooks", func(w http.ResponseWriter, r *http.Request, _ Session) {
+			if err := c.Keys.EndPersonMigration(r.Context()); err != nil {
+				keyErr(w, err)
+				return
+			}
+			if _, err := c.Keys.Repair(r.Context()); err != nil {
+				keyErr(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}, RoleAdmin))
 	}
 }
 
@@ -272,7 +284,7 @@ func (c *Catalog) lastUsedFunc() func(context.Context, []string, time.Time) (map
 }
 
 func (c *Catalog) myKeys(w http.ResponseWriter, r *http.Request, s Session) {
-	keys, err := c.Keys.List(r.Context(), s.Email)
+	keys, err := c.Keys.ListFor(r.Context(), s)
 	if err != nil {
 		keyErr(w, err)
 		return
@@ -348,7 +360,9 @@ func (c *Catalog) createKeyWithGrant(w http.ResponseWriter, r *http.Request, aut
 	noteActor(r.Context(), "", "") // the person is the grant's; a session cookie sent along is not read
 	s, want, via, ok := c.cliSignIn().Consume(grant)
 	noteActor(r.Context(), s.Email, s.Role) // empty when the grant is unknown
-	if !ok || !auth.Sessions.Valid(s.ID) || time.Now().Unix() > s.Exp || identity.IsService(s.Email) {
+	sessionOK := func() bool { return auth.Sessions.Valid(s.ID) && time.Now().Unix() <= s.Exp }
+	// The second sessionOK rechecks membership and expiry after the offboarding check, which may refresh the list.
+	if !ok || !sessionOK() || identity.IsService(s.Email) || !auth.SessionAllowed(r.Context(), s) || !sessionOK() {
 		noteRefused(r.Context(), refusal.CLISignIn, "grant-expired", "")
 		writeErr(w, http.StatusUnauthorized, errCLIExpired)
 		return

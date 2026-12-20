@@ -20,6 +20,7 @@ attributes:
   - jwt.email
   - jwt.groups
   - jwt.sub
+  - ambit.person
   - ambit.key_id
   - mcp.target
   - gen_ai.tool.name

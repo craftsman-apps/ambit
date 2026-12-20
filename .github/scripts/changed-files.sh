@@ -18,4 +18,6 @@ if [ -n "${MERGE_GROUP_BASE_REF:-}" ]; then
 fi
 [ -n "${BASE:-}" ] && [ -n "${HEAD:-}" ] || exit 0
 # --no-renames: a moved file lists both paths (test/quickstart.sh to docs/x.sh must still run the job of the old path)
-git diff --name-only --no-renames "$BASE...$HEAD" 2>/dev/null || true
+# A diff that fails after it printed some names must give the empty list too, not the names it got to.
+files=$(git diff --name-only --no-renames "$BASE...$HEAD" 2>/dev/null) || exit 0
+[ -z "$files" ] || printf '%s\n' "$files"

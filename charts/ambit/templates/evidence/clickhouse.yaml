@@ -30,6 +30,7 @@ spec:
       annotations:
         checksum/config: {{ printf "%s%s%s" (.Files.Get "files/clickhouse-low-memory.xml") (.Files.Get "files/clickhouse-users.xml") (ternary (.Files.Get "files/clickhouse-capture-user.xml") "" (default false (default dict .Values.capture).enabled)) | sha256sum }}
     spec:
+      automountServiceAccountToken: false
       securityContext: { runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, fsGroup: 101, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: clickhouse
@@ -37,7 +38,9 @@ spec:
           env:
             - { name: CLICKHOUSE_DB, value: otel }
             - { name: CLICKHOUSE_USER, value: ambit }
-            - { name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT, value: "0" }
+            # "1": the console's user may run CREATE USER and GRANT. The console makes the user ambit_collector (INSERT on otel_logs only)
+            # with it; users made by SQL are kept on the data volume. The user already has every right on every table.
+            - { name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT, value: "1" }
             - name: CLICKHOUSE_PASSWORD
               valueFrom: { secretKeyRef: { name: ambit-clickhouse, key: password } }
             {{- if (.Values.capture | default dict).enabled }}

@@ -2,6 +2,7 @@
 # Tests for e2e-failures.sh with a fake `gh` that prints canned JSON and logs, and for the E2E-FAIL line of test/lib.sh.
 set -uo pipefail
 cd "$(dirname "$0")"
+export AMBIT_ALLOW_DEFAULT_PORT=1  # this test sources test/lib.sh only for fail(); it makes no cluster call
 fails=0
 ok() { # ok <name> <condition result: 0 is good>
   if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi

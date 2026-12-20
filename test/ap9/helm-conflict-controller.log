@@ -1,0 +1,1 @@
+Error: conflict occurred while applying object ambit-system/ambit-access-log gateway.networking.k8s.io/v1alpha1, Kind=AgentgatewayPolicy: Apply failed with 1 conflict: conflict with "ambit-controller" using gateway.networking.k8s.io/v1alpha1: .spec.frontend

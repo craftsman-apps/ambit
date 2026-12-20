@@ -6,8 +6,8 @@ description: An agent has an owner, its own key and a scope of MCP tools. How to
 
 # Agents
 
-> **Experimental in 0.8.x.** The agent API, the agent fields of a key, and the audit columns of an agent may change in
-> a later release, with a note in [Upgrading](upgrading.md). They do not change inside 0.8.x without a note. What other tools may
+> **Experimental in 0.9.x.** The agent API, the agent fields of a key, and the audit columns of an agent may change in
+> a later release, with a note in [Upgrading](upgrading.md). They do not change inside 0.9.x without a note. What other tools may
 > rely on in 0.7.0 is listed in [What is stable](#what-is-stable).
 
 **How to stop an agent:** the owner or an admin chooses **Stop agent** on the agent's page. This is experimental: Ambit starts to delete the agent's keys at once and shows **Stopped** only after every gateway has confirmed it, which took 8.3 seconds in our test on a test cluster, and a call already on its way can still be accepted until then; the slower cases are in [Stopping an agent](#stopping-an-agent).
@@ -39,6 +39,8 @@ counted by any limiter in 0.6.0. See [Limits that apply](#limits-that-apply).
 There is **no delegation**: an agent never acts for a person other than its owner. A team that wants one shared
 assistant uses one itself-mode agent, which Audit shows as that service account, never as a person. If every person
 should act as themselves, each makes their own person-mode agent.
+
+**Agents belong to a person (0.9.0).** An agent owned by a person records the person ID of that owner (`ownerPerson`, inside the signed record, so a change outside the console fails the signature check and the repair deletes the record). Both modes record it; a `group:` owner has none. An agent is listed, managed, stopped, started and given keys only for the owner's email **and** that person ID: a new holder of an address does not see or manage the former holder's agents and cannot get their keys. An agent made before 0.9.0 has no `ownerPerson` ("legacy"): it matches by email only inside the 30-day migration window and only for the person bound by the address's first eligible sign-in ([Upgrading](upgrading.md#to-the-release-that-binds-each-email-address-to-one-account-090)); a replacement person or a late sign-in gets none, and the repair never stamps a legacy agent for them. After the window a legacy agent of an address that never signed in, or of an ineligible binding, is stopped (person mode) or put on the orphan clock (itself mode). The hourly repair stops a person-mode agent whose `ownerPerson` is not the address's current person and puts such an itself-mode agent on the orphan clock. **Moving an agent** to a person's email needs that person to have signed in since the upgrade (a bound record); otherwise the API answers `400` with "This person has not signed in to Ambit since the upgrade. They must sign in once first." Moving to `group:<name>` works as before. OAuth refresh (`active`) also requires the agent's `ownerPerson` to be the address's current person.
 
 ## The Agents page
 
@@ -309,7 +311,7 @@ agent's name (status 401 or 403) is counted. The `note` of an empty cell says th
 
 **When the owner leaves.** [Offboarding](offboarding.md) stops all of the person's person-mode agents with this state machine.
 Their itself-mode agents are marked **orphaned**: they keep working for `agents.orphanDays` (7), with `orphanedAt` in the
-record, so that an admin can move them (`PUT /api/agents/{name}/owner`); then they are stopped.
+record, so that an admin can move them (`PUT /api/agents/{name}/owner`) to a group or to a person who has signed in since the upgrade; then they are stopped.
 
 ## Audit
 
@@ -375,14 +377,20 @@ How it is checked, on every request that needs a connection token:
 
 1. The gateway names the calling agent to the token broker in the header `x-ambit-agent`. The gateway computes it from the
    **verified key** (or token), never from a header of the client: a client's own `x-ambit-agent` has no effect. A person's
-   own key or token gets the value `-`.
+   own key or token gets the value `-`. It also sends `x-ambit-person`: a valid key's `person`, an Ambit token's
+   `ambit_person`, or `external` for a token of the customer's own identity provider.
 2. The broker reads the agent's record each time (no cache). It gives the owner's token only when the record is readable and
-   signed by the console, the agent is active and in person mode, the agent's owner is the person the gateway named, and the
-   connection is in `connectionConsent`.
-3. In every other case (no header, an unknown or unreadable record, a stopped agent, an itself-mode agent, no consent) the
-   broker gives **no token**. The app then decides what to do with a request that has no token: it normally refuses, and the
-   gateway leaves that server out of the agent's session. If every server of a session refuses, the session itself can fail
-   to open (agentgateway v1.7.0 opens a session only when at least one server answers).
+   signed by the console, the agent is active and in person mode, the agent's owner is the person the gateway named, the
+   agent's `ownerPerson` is the person from `x-ambit-person` (a legacy agent matches only for the address's eligible first-bound person inside the migration window),
+   and the connection is in `connectionConsent`. The app connection grant must belong to that person (or be a legacy grant
+   of that eligible person inside the migration window); the address must not be held, and a legacy grant is never used without a current bound person or for another person.
+3. In every other case (no agent header, no `x-ambit-person` header, a held address, an unknown or unreadable record, a
+   stopped agent, an itself-mode agent, no consent, another person) the broker gives **no token**. A missing `x-ambit-person` (a gateway policy
+   from before the upgrade) gives no token with "The gateway is being updated. Try again in a minute." The value `external`
+   (a token of your own identity provider, `llm.jwt`/`mcp.jwt`) is looked up by email as before, unless the address is held;
+   this is a documented limit until a later release. The app then decides what to do with a request that has no token: it
+   normally refuses, and the gateway leaves that server out of the agent's session. If every server of a session refuses,
+   the session itself can fail to open (agentgateway v1.7.0 opens a session only when at least one server answers).
 
 Consent alone gives nothing: the person must have connected the app themselves (**My connections**), and the agent still
 needs the server in its scope and in the owner's AccessRules. An itself-mode agent gets no app connections in 0.6.0. The
@@ -422,7 +430,7 @@ When the limit is reached the create request answers **409** `agent limit reache
 
 ## What is stable
 
-Everything on this page is experimental in 0.8.x. A later release may change it, with a note in
+Everything on this page is experimental in 0.9.x. A later release may change it, with a note in
 [Upgrading](upgrading.md). What other tools may rely on in 0.7.0 is the `ambit_` key format (unchanged), the seven audit
 attributes above, and the columns appended to `calls.csv`.
 

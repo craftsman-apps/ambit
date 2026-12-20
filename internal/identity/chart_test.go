@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -13,22 +14,31 @@ type doc = map[string]any
 
 func render(t *testing.T, args ...string) []doc {
 	t.Helper()
+	docs, err := renderErr(args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return docs
+}
+
+// renderErr is render that returns the error of helm (with its output) instead of stopping the test.
+func renderErr(args ...string) ([]doc, error) {
 	a := append([]string{"template", "ambit", "../../charts/ambit", "-n", "ambit-system", "-f", "../../deploy/quickstart.yaml"}, args...)
 	out, err := exec.Command("helm", a...).CombinedOutput()
 	if err != nil {
-		t.Fatalf("helm template: %v\n%s", err, out)
+		return nil, fmt.Errorf("helm template: %v\n%s", err, out)
 	}
 	var docs []doc
 	for _, part := range strings.Split("\n"+string(out), "\n---\n") {
 		var d doc
 		if err := yaml.Unmarshal([]byte(part), &d); err != nil {
-			t.Fatalf("decode: %v\n%s", err, part)
+			return nil, fmt.Errorf("decode: %v\n%s", err, part)
 		}
 		if len(d) > 0 {
 			docs = append(docs, d)
 		}
 	}
-	return docs
+	return docs, nil
 }
 
 // get walks maps by key.
@@ -108,13 +118,20 @@ func TestChartUsesTheSameFragments(t *testing.T) {
 	if got := attr(t, docs, "ambit.identity"); got != Kind {
 		t.Errorf("ambit.identity = %s, want Kind", got)
 	}
-	for _, n := range []string{"jwt.email", "jwt.groups", "jwt.sub", "ambit.key_id", "ambit.identity"} {
+	for _, n := range []string{"jwt.email", "jwt.groups", "jwt.sub", "ambit.person", "ambit.key_id", "ambit.identity"} {
 		e := attr(t, docs, n)
-		if n == "jwt.email" || n == "jwt.sub" || n == "ambit.identity" {
+		if n == "jwt.email" || n == "jwt.sub" || n == "ambit.person" || n == "ambit.identity" {
 			if !strings.Contains(e, ValidKey) || !strings.Contains(e, PresentedKey) {
 				t.Errorf("attribute %s lacks ValidKey or PresentedKey: %s", n, e)
 			}
 		}
+	}
+	var spec doc
+	if err := yaml.Unmarshal([]byte(get(t, find(t, docs, "ConfigMap", "ambit-access-log-base"), "data", "spec.yaml").(string)), &spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(get(t, spec, "frontend", "accessLog", "attributes", "add").([]any)); got > 64 {
+		t.Errorf("access log has %d attributes, want at most 64", got)
 	}
 	for _, verified := range []bool{true, false} {
 		d := render(t, "--set", "protection.enabled=true", "--set", "accessRules.usersRequireVerifiedEmail="+strconv.FormatBool(verified))
@@ -231,6 +248,7 @@ func TestChartAgentFragments(t *testing.T) {
 			"ambit.platform_declared":    AgentAttr("platformDeclared", "ambit_platform_declared", issuer),
 			"ambit.grant_id":             AgentAttr("", "ambit_grant", issuer),
 			"ambit.token_issuer":         TokenIssuer,
+			"ambit.person":               AccessLogPersonAttr(issuer),
 		} {
 			if got := attr(t, docs, name); got != want {
 				t.Errorf("issuer %q: %s = %s, want %s", issuer, name, got, want)

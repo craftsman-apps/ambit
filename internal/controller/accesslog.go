@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -94,14 +95,37 @@ func baseDropped(base *corev1.ConfigMap) []string {
 	return dropped
 }
 
+// baseSpec is the spec the policy takes from the base: only the keys the controller owns, the collector target written by the
+// controller itself, and no attribute that reads the content of a call (#898). changes says what was not taken as it is.
+func baseSpec(base *corev1.ConfigMap) (map[string]any, []baseChange, error) {
+	var spec map[string]any
+	if err := yaml.Unmarshal([]byte(base.Data["spec.yaml"]), &spec); err != nil {
+		return nil, nil, fmt.Errorf("%s: spec.yaml: %w", AccessLogBase, err)
+	}
+	spec, dropped := pruneBaseSpec(spec, baseOwned, "")
+	var changes []baseChange
+	for _, k := range dropped {
+		changes = append(changes, baseChange{Key: k, Action: "ignored"})
+	}
+	changes = append(changes, refuseContentAttributes(spec)...)
+	changes = append(changes, setCollectorTarget(spec)...)
+	changes = append(changes, setGatewayTarget(spec)...)
+	return spec, changes, nil
+}
+
+// baseChanges is what the policy does not take from the base as it is (nothing when the base cannot be read).
+func baseChanges(base *corev1.ConfigMap) []baseChange {
+	_, changes, _ := baseSpec(base)
+	return changes
+}
+
 // accessLogPolicy is the base spec with ambit.accessMode, ambit.rulesVersion and the audit fields (audit mode only)
 // appended, owned by the base ConfigMap: evidence turned off removes the ConfigMap, and with it the policy.
 func accessLogPolicy(base *corev1.ConfigMap, mode, rulesVersion string, fields []any) (*unstructured.Unstructured, error) {
-	var spec map[string]any
-	if err := yaml.Unmarshal([]byte(base.Data["spec.yaml"]), &spec); err != nil {
-		return nil, fmt.Errorf("%s: spec.yaml: %w", AccessLogBase, err)
+	spec, changes, err := baseSpec(base)
+	if err != nil {
+		return nil, err
 	}
-	spec, _ = pruneBaseSpec(spec, baseOwned, "")
 	add, ok, _ := unstructured.NestedSlice(spec, "frontend", "accessLog", "attributes", "add")
 	if !ok {
 		return nil, fmt.Errorf("%s: spec.yaml has no frontend.accessLog.attributes.add", AccessLogBase)
@@ -115,8 +139,28 @@ func accessLogPolicy(base *corev1.ConfigMap, mode, rulesVersion string, fields [
 	}
 	p := generated("agentgateway.dev/v1alpha1", "AgentgatewayPolicy", AccessLogPolicy, base.Namespace, spec)
 	p.SetLabels(map[string]string{"app.kubernetes.io/managed-by": accessLogManager})
+	if len(changes) > 0 { // the state of the policy says that the base was changed (#898)
+		p.SetAnnotations(map[string]string{BaseChangesAnnotation: describeChanges(changes)})
+	}
 	p.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: base.Name, UID: base.UID}})
 	return p, nil
+}
+
+// describeChanges is the text of the annotation and of the log line: one entry for each change, at most 1500 bytes long.
+func describeChanges(changes []baseChange) string {
+	parts := make([]string, len(changes))
+	for i, c := range changes {
+		parts[i] = c.String()
+	}
+	out := strings.Join(parts, "; ")
+	if len(out) > 1500 {
+		cut := 1500
+		for cut > 0 && !utf8.RuneStart(out[cut]) { // not in the middle of a character
+			cut--
+		}
+		out = out[:cut] + "; and more (see the log of the controller)"
+	}
+	return out
 }
 
 // publicAccessLogPolicy is the access-log policy of the public Gateway: the base's policy aimed at that Gateway, with
@@ -143,7 +187,7 @@ func publicAccessLogPolicy(base *corev1.ConfigMap, rulesVersion, gateway string,
 }
 
 // RulesVersion is the first 12 hex digits of a sha256 over every AccessRule decision the gateway makes: each
-// AgentgatewayModel's authorization (router lines included) and the MCP access policy's. Order does not matter.
+// AgentgatewayModel's authorization (router lines included) and the MCP access and mandatory Require policies. Order does not matter.
 func RulesVersion(objs []*unstructured.Unstructured) string {
 	auth := map[string]any{}
 	for _, o := range objs {
@@ -153,7 +197,8 @@ func RulesVersion(objs []*unstructured.Unstructured) string {
 			path = []string{"spec", "virtualModel"}
 		case o.GetKind() == "AgentgatewayModel":
 			path = []string{"spec", "policies", "authorization"}
-		case o.GetKind() == "AgentgatewayPolicy" && (o.GetName() == MCPBackendName+"-access" || o.GetName() == PublicMCPBackendName+"-access"):
+		case o.GetKind() == "AgentgatewayPolicy" && (o.GetName() == MCPBackendName+"-access" || o.GetName() == PublicMCPBackendName+"-access" ||
+			o.GetName() == refusePolicyName(MCPBackendName) || o.GetName() == refusePolicyName(PublicMCPBackendName)):
 			path = []string{"spec", "backend", "mcp", "authorization"}
 		default:
 			continue
@@ -181,6 +226,11 @@ func (r *Reconciler) accessMode() string {
 // version (Helm deletes that one after an upgrade; the watch then writes it again), and with a public Gateway
 // its own policy ambit-public-access-log. No base: no policy. No public Gateway: the public policy is removed.
 func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion string, fields []any) ([]gated, error) {
+	return r.writeAccessLogOnly(ctx, mode, rulesVersion, fields, nil)
+}
+
+// writeAccessLogOnly is writeAccessLog for the policies named in only (nil: every policy). The others are left as they are.
+func (r *Reconciler) writeAccessLogOnly(ctx context.Context, mode, rulesVersion string, fields []any, only []string) ([]gated, error) {
 	var base corev1.ConfigMap
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); err != nil {
 		return nil, client.IgnoreNotFound(err)
@@ -188,9 +238,12 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	r.logBaseDropped(ctx, &base)
 	// The reasons of refusals (ambit.refusal, ambit.limit): the lists of offboarded people and stopped agents are read now,
 	// so that every write of the policy carries the lists as they are.
-	lists, err := r.refusalLists(ctx)
-	if err != nil {
-		return nil, err
+	var lists refusalLists
+	var err error
+	if r.refusal != nil { // no refusal reasons to write (a restore without them): the lists are not needed
+		if lists, err = r.refusalLists(ctx); err != nil {
+			return nil, err
+		}
 	}
 	all, publicFields := r.refusalFields(&base, lists)
 	policies, err := accessLogPolicies(&base, mode, rulesVersion, append(slices.Clone(fields), all...), publicFields, r.PublicGateway)
@@ -211,6 +264,9 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	}
 	var written []gated
 	for _, p := range policies {
+		if only != nil && !slices.Contains(only, p.GetName()) {
+			continue
+		}
 		if err := applyCapture(p, cb); err != nil {
 			return nil, err
 		}
@@ -234,20 +290,39 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 		r.publishBlockRemoved(ctx, captureUnreadable)
 	}
 	r.publishCaptureState(ctx) // after the write: the state says "capturing" only for a block that is in the gateway
-	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists, listsKnown: true, captureFP: cb.fingerprint()}
+	fp := cb.fingerprint()
+	if only != nil { // the policies that were not written may hold another capture block: the next capture sync writes both again
+		fp = captureFPUnknown
+	}
+	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, refusal: r.refusal, lists: lists, listsKnown: true, captureFP: fp}
 	return written, nil
 }
 
-// logBaseDropped says once per change which keys of the base are not taken over into the policy.
+// logBaseDropped says once per change which keys of the base are not taken over into the policy, and which of its values the controller
+// replaced or refused (#898).
 func (r *Reconciler) logBaseDropped(ctx context.Context, base *corev1.ConfigMap) {
-	dropped := strings.Join(baseDropped(base), ", ")
-	if dropped == r.baseDroppedLogged {
-		return
+	changes := baseChanges(base)
+	var ignored, changed []string
+	for _, c := range changes {
+		if c.Action == "ignored" {
+			ignored = append(ignored, c.Key)
+		} else {
+			changed = append(changed, c.String())
+		}
 	}
-	r.baseDroppedLogged = dropped
-	if dropped != "" {
-		// logr has no warning level: this is an Error without an error value, so that it is seen (nothing is wrong with the policy; the base is not as the chart writes it).
-		log.FromContext(ctx).Error(nil, "the access-log base has keys the controller does not write into the policy; they are ignored", "keys", dropped, "configMap", AccessLogBase)
+	if dropped := strings.Join(ignored, ", "); dropped != r.baseDroppedLogged {
+		r.baseDroppedLogged = dropped
+		if dropped != "" {
+			// logr has no warning level: this is an Error without an error value, so that it is seen (nothing is wrong with the policy; the base is not as the chart writes it).
+			log.FromContext(ctx).Error(nil, "the access-log base has keys the controller does not write into the policy; they are ignored", "keys", dropped, "configMap", AccessLogBase)
+		}
+	}
+	if text := strings.Join(changed, "; "); text != r.baseChangedLogged {
+		r.baseChangedLogged = text
+		if text != "" {
+			log.FromContext(ctx).Error(nil, "the access-log base was changed by the controller before it was written into the policy: the collector target is the controller's own, and an attribute that reads the content of a call is left out; see the annotation "+BaseChangesAnnotation+" of the policy",
+				"changes", text, "configMap", AccessLogBase)
+		}
 	}
 }
 
@@ -302,7 +377,10 @@ func baseID(b *corev1.ConfigMap) string { return string(b.UID) + "/" + b.Resourc
 type logState struct {
 	mode, rulesVersion string
 	fields             []any
-	lists              refusalLists // the offboarded people and stopped agents it carries
+	// refusal is what the refusal reasons and limit fields of the policy were made from: the rules it was written with, not the ones of a
+	// change that waits at the gate (nil: restored after a restart, or none).
+	refusal *refusalStatic
+	lists   refusalLists // the offboarded people and stopped agents it carries
 	// listsKnown: this process wrote the policy, or restored its state from the mode in force (same mode, so its fields are right).
 	// A state restored from another mode (a restart that switches the mode) has no fields to write again: the steps of the
 	// change write the policy.
@@ -335,22 +413,59 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 	if r.PublicGateway != "" {
 		names = append(names, PublicAccessLogPolicy)
 	}
+	var missing []string
 	for _, name := range names {
 		current := &unstructured.Unstructured{}
 		current.SetGroupVersionKind(AgentgatewayPolicyGVK)
 		err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, current)
 		if apierrors.IsNotFound(err) {
-			// The access log is evidence: a write that fails never holds back what comes after (the rules of the change). The
-			// steps of the pass write it again.
-			if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
-				log.FromContext(ctx).Error(err, "the access log policy was deleted and could not be written again; the next pass tries again")
-			}
-			return nil
-		}
-		if err != nil {
+			missing = append(missing, name)
+		} else if err != nil {
 			return err
 		}
 	}
+	if len(missing) > 0 {
+		// The access log is evidence: a write that fails never holds back what comes after (the rules of the change). The
+		// steps of the pass write it again.
+		if err := r.restoreAccessLog(ctx, missing); err != nil {
+			log.FromContext(ctx).Error(err, "the access log policy was deleted and could not be written again; the next pass tries again")
+		}
+	}
+	return nil
+}
+
+// rewriteAccessLog writes the policies again with the values they were last written with, and with the refusal reasons of those rules, not
+// the ones of a change that waits at the gate (r.refusal is the pass's: it is set before the steps run). A state that keeps no reasons
+// writes none: the reasons of the pass are never taken for them.
+func (r *Reconciler) rewriteAccessLog(ctx context.Context) error {
+	pending := r.refusal
+	r.refusal = r.accessLog.refusal
+	defer func() { r.refusal = pending }()
+	_, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)
+	return err
+}
+
+// restoreAccessLog writes the access-log policies named in missing again after they were deleted, with the mode and rules version they were
+// last written with. A missing policy is evidence that must exist at once. Fields of rules that are not in force yet never go with it: the
+// refusal reasons and limit fields are those the policy was written with (not the ones of a change that waits at the gate), and after a
+// restart that finds a change waiting (listsKnown false), or with a state that keeps no reasons, the fields of the rules in force are not
+// known at all. The policy is then written without any (the base, the mode and the rules version in force), only the ones that are
+// missing (the other policy keeps its fields), and the state stays "not known": the steps of that change write the rest, and nothing
+// else writes it before (#887).
+func (r *Reconciler) restoreAccessLog(ctx context.Context, missing []string) error {
+	st := r.accessLog
+	pending := r.refusal
+	defer func() { r.refusal = pending }()
+	if st.listsKnown && st.refusal != nil {
+		r.refusal = st.refusal // the reasons of the rules the policy was written with, not those of the change that waits
+		_, err := r.writeAccessLogOnly(ctx, st.mode, st.rulesVersion, st.fields, missing)
+		return err
+	}
+	r.refusal = nil
+	if _, err := r.writeAccessLogOnly(ctx, st.mode, st.rulesVersion, nil, missing); err != nil {
+		return err
+	}
+	r.accessLog.listsKnown, r.accessLog.listsUnread = false, false // writeAccessLog says "known": this write is not the whole policy
 	return nil
 }
 
@@ -391,8 +506,7 @@ func (r *Reconciler) syncRefusalLists(ctx context.Context) error {
 	if err != nil || (now.equal(r.accessLog.lists) && !r.accessLog.listsUnread) {
 		return err
 	}
-	_, err = r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)
-	return err
+	return r.rewriteAccessLog(ctx)
 }
 
 // publishMode writes ambit-access-mode: the mode and the rules version in force, each with the time it last
@@ -510,29 +624,42 @@ func (s *AccessLogStartup) ensure(ctx context.Context) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	// The rules in force: the generated objects as they are now.
-	var models unstructured.UnstructuredList
-	models.SetGroupVersionKind(AgentgatewayModelGVK)
-	if err := s.Client.List(ctx, &models, client.InNamespace(s.Namespace)); err != nil {
+	// The mode and rules version in force are the published ones (as the restore of a deleted policy takes them). Only an install that has
+	// published nothing yet takes the generated objects as they are now: nothing is relaxed before the first write of the controller.
+	mode, version := "enforce", ""
+	var published corev1.ConfigMap
+	switch err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: AccessModeConfigMap}, &published); {
+	case err == nil && published.Data["mode"] != "" && published.Data["rulesVersion"] != "":
+		mode, version = published.Data["mode"], published.Data["rulesVersion"]
+	case err != nil && !apierrors.IsNotFound(err):
 		return err
-	}
-	var live []*unstructured.Unstructured
-	for i := range models.Items {
-		if ownedByAmbit(&models.Items[i]) {
-			live = append(live, &models.Items[i])
-		}
-	}
-	for _, name := range []string{MCPBackendName + "-access", PublicMCPBackendName + "-access"} {
-		mcp := &unstructured.Unstructured{}
-		mcp.SetGroupVersionKind(AgentgatewayPolicyGVK)
-		switch err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, mcp); {
-		case err == nil && ownedByAmbit(mcp):
-			live = append(live, mcp)
-		case err != nil && !apierrors.IsNotFound(err):
+	default:
+		// The rules in force: the generated objects as they are now.
+		var models unstructured.UnstructuredList
+		models.SetGroupVersionKind(AgentgatewayModelGVK)
+		if err := s.Client.List(ctx, &models, client.InNamespace(s.Namespace)); err != nil {
 			return err
 		}
+		var live []*unstructured.Unstructured
+		for i := range models.Items {
+			if ownedByAmbit(&models.Items[i]) {
+				live = append(live, &models.Items[i])
+			}
+		}
+		for _, name := range []string{MCPBackendName + "-access", PublicMCPBackendName + "-access",
+			refusePolicyName(MCPBackendName), refusePolicyName(PublicMCPBackendName)} {
+			mcp := &unstructured.Unstructured{}
+			mcp.SetGroupVersionKind(AgentgatewayPolicyGVK)
+			switch err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, mcp); {
+			case err == nil && ownedByAmbit(mcp):
+				live = append(live, mcp)
+			case err != nil && !apierrors.IsNotFound(err):
+				return err
+			}
+		}
+		version = RulesVersion(live)
 	}
-	policies, err := accessLogPolicies(&base, "enforce", RulesVersion(live), nil, nil, s.PublicGateway)
+	policies, err := accessLogPolicies(&base, mode, version, nil, nil, s.PublicGateway)
 	if err != nil {
 		return err
 	}

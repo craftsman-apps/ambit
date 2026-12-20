@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+	"golang.org/x/time/rate"
 	authnv1 "k8s.io/api/authentication/v1"
 )
 
@@ -33,58 +36,117 @@ const podNameExtra = "authentication.kubernetes.io/pod-name"
 // An accepted token is kept for guardKeep (at most until the token expires), keyed by its SHA-256: the callers send the same
 // token on every admin call, and a TokenReview for each would let a burst of calls use up the client's rate limit. A refusal or
 // an error is never kept. So a token stays accepted for up to guardKeep after its pod is deleted.
+//
+// Calls with the same new token at the same moment share one TokenReview (singleflight). A review of a token that is not kept costs
+// the API server a call, so each source address has its own limit on them (guardReviewRate): a caller that sends many invalid tokens
+// is refused with 429 (RefusedBusy) at once, instead of using up the budget of the client that the real callers share. A kept token
+// never reaches the review or this limit.
 type ServiceAccountGuard struct {
 	Review   func(context.Context, *authnv1.TokenReview) error
 	Audience string
 	Subjects []string
 	Now      func() time.Time // tests; nil is time.Now
+	// Refuse answers a refused request; nil answers with the HTTP status codes described above (the Dex proxy answers in gRPC).
+	Refuse func(w http.ResponseWriter, r *http.Request, why Refusal)
+}
+
+// Refusal is the reason that the guard refuses a request.
+type Refusal int
+
+const (
+	RefusedNoToken      Refusal = iota // no token, or one that cannot be a token
+	RefusedBadToken                    // the API server does not accept it (unknown, expired, or made for another audience)
+	RefusedOtherAccount                // accepted, but not for one of Subjects, or not bound to a pod
+	RefusedCannotCheck                 // the API server could not be asked
+	RefusedBusy                        // too many reviews of new tokens from this source address
+)
+
+func (g ServiceAccountGuard) refuse(w http.ResponseWriter, r *http.Request, why Refusal) {
+	if g.Refuse != nil {
+		g.Refuse(w, r, why)
+		return
+	}
+	// A refused caller must connect again: it does not keep one of the proxy's places while it sends nothing (until the idle timeout).
+	w.Header().Set("Connection", "close")
+	switch why {
+	case RefusedNoToken:
+		http.Error(w, "no token", http.StatusUnauthorized)
+	case RefusedCannotCheck:
+		http.Error(w, "cannot check the token", http.StatusServiceUnavailable)
+	case RefusedBusy:
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+	default:
+		http.Error(w, "not allowed", http.StatusUnauthorized)
+	}
 }
 
 const (
 	guardKeep    = 30 * time.Second
 	guardMaxKept = 64 // the callers have one token each per pod: more means something else; all are dropped
+	// Reviews of tokens that are not kept, for each source address: a real caller needs one for each new token (a pod start, a
+	// rotation by the kubelet), many calls with one token make one review. A fixed value (no Helm value) with room for a restart.
+	guardReviewRate    = 5   // a second
+	guardReviewBurst   = 10  // at once
+	guardMaxSources    = 256 // source addresses tracked; more means something else: all are dropped (they start with a full burst)
+	guardReviewTimeout = 10 * time.Second
 )
 
-func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler {
+// Wrap guards one handler. Wrap each handler of a server separately only when they need no common state: the kept tokens and the
+// review limits are the guard's own (see Middleware).
+func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler { return g.Middleware()(h) }
+
+// Middleware makes one guard (one set of kept tokens and one set of review limits) for every handler that it wraps: the console's
+// internal API has three routes, and an address must not get the review limit three times.
+func (g ServiceAccountGuard) Middleware() func(http.Handler) http.Handler {
 	now := g.Now
 	if now == nil {
 		now = time.Now
 	}
 	var mu sync.Mutex
-	kept := map[[32]byte]time.Time{} // SHA-256 of the token: until when it is accepted
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || tok == "" || len(tok) > 16<<10 {
-			http.Error(w, "no token", http.StatusUnauthorized)
-			return
-		}
-		key := sha256.Sum256([]byte(tok))
+	kept := map[[32]byte]time.Time{}      // SHA-256 of the token: until when it is accepted
+	sources := map[string]*rate.Limiter{} // reviews of new tokens, by the caller's address
+	var flight singleflight.Group         // one review for the calls with the same new token
+	allow := func(src string) bool {
 		mu.Lock()
-		until, hit := kept[key]
-		if hit && !now().Before(until) {
-			delete(kept, key)
-			hit = false
+		defer mu.Unlock()
+		l := sources[src]
+		if l == nil {
+			if len(sources) >= guardMaxSources {
+				clear(sources)
+			}
+			l = rate.NewLimiter(rate.Limit(guardReviewRate), guardReviewBurst)
+			sources[src] = l
 		}
+		return l.AllowN(now(), 1)
+	}
+	// check asks the API server about a token that is not kept, and keeps it when it is accepted. It runs once for all calls with the
+	// same token that arrive together, so the context is its own: one caller that goes away must not fail the others.
+	check := func(tok string, key [32]byte, src string) Refusal {
+		// A call that missed the kept tokens but joined this flight late (after another flight kept the token) must not review it again.
+		mu.Lock()
+		keptUntil, hit := kept[key]
 		mu.Unlock()
-		if hit {
-			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-			h.ServeHTTP(w, r)
-			return
+		if hit && now().Before(keptUntil) {
+			return accepted
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		if !allow(src) {
+			return RefusedBusy
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), guardReviewTimeout)
 		defer cancel()
 		tr := &authnv1.TokenReview{Spec: authnv1.TokenReviewSpec{Token: tok, Audiences: []string{g.Audience}}}
 		if err := g.Review(ctx, tr); err != nil {
 			slog.Error("token review failed", "err", err)
-			http.Error(w, "cannot check the token", http.StatusServiceUnavailable)
-			return
+			return RefusedCannotCheck
 		}
-		if !tr.Status.Authenticated || !slices.Contains(g.Subjects, tr.Status.User.Username) || !slices.Contains(tr.Status.Audiences, g.Audience) ||
-			len(tr.Status.User.Extra[podNameExtra]) == 0 {
-			http.Error(w, "not allowed", http.StatusUnauthorized)
-			return
+		if !tr.Status.Authenticated || !slices.Contains(tr.Status.Audiences, g.Audience) {
+			return RefusedBadToken
 		}
-		until = now().Add(guardKeep)
+		if !slices.Contains(g.Subjects, tr.Status.User.Username) || len(tr.Status.User.Extra[podNameExtra]) == 0 {
+			return RefusedOtherAccount
+		}
+		until := now().Add(guardKeep)
 		if exp, ok := tokenExpiry(tok); ok && exp.Before(until) {
 			until = exp
 		}
@@ -94,10 +156,42 @@ func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler {
 		}
 		kept[key] = until
 		mu.Unlock()
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		h.ServeHTTP(w, r)
-	})
+		return accepted
+	}
+	return func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok || tok == "" || len(tok) > 16<<10 {
+				g.refuse(w, r, RefusedNoToken)
+				return
+			}
+			key := sha256.Sum256([]byte(tok))
+			mu.Lock()
+			until, hit := kept[key]
+			if hit && !now().Before(until) {
+				delete(kept, key)
+				hit = false
+			}
+			mu.Unlock()
+			if !hit {
+				src, _, err := net.SplitHostPort(r.RemoteAddr)
+				if err != nil {
+					src = r.RemoteAddr
+				}
+				v, _, _ := flight.Do(string(key[:]), func() (any, error) { return check(tok, key, src), nil })
+				if why := v.(Refusal); why != accepted {
+					g.refuse(w, r, why)
+					return
+				}
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			h.ServeHTTP(w, r)
+		})
+	}
 }
+
+// accepted is what a review answers for a token that passes (not one of the refusals).
+const accepted Refusal = -1
 
 // tokenExpiry reads the exp claim of a JWT without checking it: only to keep an accepted review no longer than the token lives
 // (the API server checked the token itself).
@@ -127,6 +221,9 @@ func AdminProxy(target *url.URL, g ServiceAccountGuard) http.Handler {
 			pr.SetURL(target)
 			pr.Out.Header.Del("Authorization")
 		},
+		// A Hydra that stalls ends a call after 30 seconds instead of holding its connection place (WriteTimeout of the server does not
+		// end the wait for Hydra).
+		Transport: &http.Transport{IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 30 * time.Second},
 		// Not the default error log: it quotes the address, and the query holds Hydra's challenges.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			slog.Error("hydra admin proxy", "path", r.URL.Path, "err", stripURL(err))

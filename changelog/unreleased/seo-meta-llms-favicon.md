@@ -1,1 +1,0 @@
-- The website has shorter titles and descriptions on four docs pages, a /favicon.ico file, and llms.txt lists the FAQ, comparison, use-case, capture and notification pages.

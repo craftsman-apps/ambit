@@ -1,0 +1,3356 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
+  "author": "Ambit maintainers",
+  "role": "document creator",
+  "timestamp": "2026-12-19T08:15:59Z",
+  "version": 7,
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-136270"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695?repository_url=cr.agentgateway.dev/agentgateway&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The affected code matters only for programs that gain privileges when they start: this image has no setuid, setgid or file-capability program, and the agentgateway controller starts the proxy as a non-root user with privilege escalation turned off. The proxy never sets a locale, so glibc never translates its messages or reads OUTPUT_CHARSET."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-136270"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695?repository_url=cr.agentgateway.dev/agentgateway&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The affected code matters only for programs that gain privileges when they start: this image has no setuid, setgid or file-capability program, and the agentgateway controller starts the proxy as a non-root user with privilege escalation turned off. The proxy never sets a locale, so glibc never translates its messages or reads OUTPUT_CHARSET."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2019-14993"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected code is in Envoy, which this Go program does not contain."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2019-14993"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected code is in Envoy, which this Go program does not contain."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2021-39155"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The Istio code in this program dates from October 2026 and already contains this fix; the scanner compares its pre-release version number with the release numbers."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2021-39155"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The Istio code in this program dates from October 2026 and already contains this fix; the scanner compares its pre-release version number with the release numbers."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2021-39156"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The Istio code in this program dates from October 2026 and already contains this fix; the scanner compares its pre-release version number with the release numbers."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2021-39156"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The Istio code in this program dates from October 2026 and already contains this fix; the scanner compares its pre-release version number with the release numbers."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2022-23635"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The Istio code in this program dates from October 2026 and already contains this fix; the scanner compares its pre-release version number with the release numbers."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2022-23635"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The Istio code in this program dates from October 2026 and already contains this fix; the scanner compares its pre-release version number with the release numbers."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145238"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145238"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145240"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145240"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145364"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145364"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145366"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145366"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145368"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145368"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145370"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller fetches key sets only from addresses that Ambit's settings or the cluster operator set."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145370"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller fetches key sets only from addresses that Ambit's settings or the cluster operator set."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145371"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145371"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145372"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs this controller with Gateway API support turned on, and the affected code fails only when that support is off."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-145372"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs this controller with Gateway API support turned on, and the affected code fails only when that support is off."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78661"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78661"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97044"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller sends HTTP requests only to the Kubernetes API and to key set addresses that Ambit's settings or the cluster operator set."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97044"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller sends HTTP requests only to the Kubernetes API and to key set addresses that Ambit's settings or the cluster operator set."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97047"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller sends HTTP requests only to the Kubernetes API and to key set addresses that Ambit's settings or the cluster operator set."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97047"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller sends HTTP requests only to the Kubernetes API and to key set addresses that Ambit's settings or the cluster operator set."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97048"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "No port that this controller opens to other pods parses request forms or multipart bodies, and its debug server listens only inside the pod."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97048"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "No port that this controller opens to other pods parses request forms or multipart bodies, and its debug server listens only inside the pod."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97049"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "No port that this controller opens to other pods parses request forms or multipart bodies, and its debug server listens only inside the pod."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97049"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "No port that this controller opens to other pods parses request forms or multipart bodies, and its debug server listens only inside the pod."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller decodes JSON only from the Kubernetes API, from key sets at addresses that Ambit's settings or the cluster operator set, and from configuration feedback of Ambit's gateways, whose xDS port the network policy ambit-agentgateway-controller opens only to Ambit's gateway, controller and console pods."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, this controller decodes JSON only from the Kubernetes API, from key sets at addresses that Ambit's settings or the cluster operator set, and from configuration feedback of Ambit's gateways, whose xDS port the network policy ambit-agentgateway-controller opens only to Ambit's gateway, controller and console pods."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97053"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit configures no HTTPS proxy for this program, and the affected code runs only when one is used."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97053"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/controller@sha256:3020537a8a54041b7fdfe011e1510d24956056ca82788beb72e9e2643f465813?repository_url=cr.agentgateway.dev/controller&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit configures no HTTPS proxy for this program, and the affected code runs only when one is used."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-111943"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-111943"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33818"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33818"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39821"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39821"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-46600"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-46600"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56851"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56851"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56853"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56853"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56854"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56854"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56858"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56858"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56859"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56859"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56860"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56860"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56862"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56862"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-71556"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-71556"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78661"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78661"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78667"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78667"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78669"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Dex serves HTTP/2 only on its gRPC port, which only Ambit's console can reach, and it opens HTTP/2 connections only to the Kubernetes API and to the sign-in providers that the operator configures."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78669"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Dex serves HTTP/2 only on its gRPC port, which only Ambit's console can reach, and it opens HTTP/2 connections only to the Kubernetes API and to the sign-in providers that the operator configures."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-84304"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-84304"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-84445"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-84445"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97031"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97031"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97044"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Dex sends requests only to the Kubernetes API and to the sign-in providers that the operator configures."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97044"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Dex sends requests only to the Kubernetes API and to the sign-in providers that the operator configures."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97047"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Dex sends requests only to the Kubernetes API and to the sign-in providers that the operator configures."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97047"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Dex sends requests only to the Kubernetes API and to the sign-in providers that the operator configures."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97048"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97048"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97049"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97049"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Only Dex's user info and token introspection paths decode JSON from a request; Ambit's Gateway does not route them and the ambit-dex network policy admits only Ambit's own pods. Ambit moves to the first Dex release built with Go 1.27.5 or later (tracked in https://github.com/craftsman-apps/ambit/issues/1085)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Only Dex's user info and token introspection paths decode JSON from a request; Ambit's Gateway does not route them and the ambit-dex network policy admits only Ambit's own pods. Ambit moves to the first Dex release built with Go 1.27.5 or later (tracked in https://github.com/craftsman-apps/ambit/issues/1085)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97053"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit configures no HTTPS proxy for this program, and the affected code runs only when one is used."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97053"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit configures no HTTPS proxy for this program, and the affected code runs only when one is used."
+    },
+    {
+      "vulnerability": {
+        "name": "GHSA-hrxh-6v49-42gf"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "GHSA-hrxh-6v49-42gf"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In this image the affected code is only in a template tool that renders Ambit's own configuration file once at start-up, takes no network input and then exits."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-107891"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra, the only program that Ambit runs in this image, does not call the affected C library function."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-107891"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra, the only program that Ambit runs in this image, does not call the affected C library function."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-111943"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra checks certificates only for its PostgreSQL connection, and only against the database CA that the operator supplies, not against the system trust store that this fix concerns."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-111943"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra checks certificates only for its PostgreSQL connection, and only against the database CA that the operator supplies, not against the system trust store that this fix concerns."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's front for Hydra and its sign-in service refuse the request fields through which this code could be reached."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's front for Hydra and its sign-in service refuse the request fields through which this code could be reached."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-140044"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and never starts BusyBox or a shell."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-140044"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and never starts BusyBox or a shell."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-22184"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-22184"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-25679"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-25679"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-25681"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-25681"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-27136"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-27136"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-27137"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-27137"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-27145"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-27145"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-28387"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-28387"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-28388"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-28388"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-28389"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-28389"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-28390"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-28390"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-29181"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's front for Hydra removes the baggage header from callers' requests, and Ambit's own services send none."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-29181"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's front for Hydra removes the baggage header from callers' requests, and Ambit's own services send none."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-31789"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-31789"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-32280"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-32280"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-32281"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-32281"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-32283"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-32283"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-32286"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-32286"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33810"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33810"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33811"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33811"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33814"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra listens only on the pod's loopback address, receives only HTTP/1.1 requests from Ambit's front in the same pod, and makes no HTTP/2 requests."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33814"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra listens only on the pod's loopback address, receives only HTTP/1.1 requests from Ambit's front in the same pod, and makes no HTTP/2 requests."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33815"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra is a PostgreSQL client and never decodes the client messages that this function reads."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33815"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra is a PostgreSQL client and never decodes the client messages that this function reads."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33816"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33816"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33818"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-33818"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit this code handles only data from the operator's PostgreSQL server, whose certificate Hydra checks against the operator's database CA."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-34986"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-34986"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39820"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39820"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39821"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39821"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39822"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39822"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39828"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39828"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39829"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39829"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39830"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39830"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39831"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39831"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39832"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39832"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39835"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39835"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39836"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected code runs only on Windows, and this image contains only Linux programs."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39836"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected code runs only on Windows, and this image contains only Linux programs."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39883"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39883"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-40200"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra calls the affected C library function only from its built-in SQLite driver, which Ambit does not use because it requires PostgreSQL."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-40200"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra calls the affected C library function only from its built-in SQLite driver, which Ambit does not use because it requires PostgreSQL."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-41567"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-41567"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-42306"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-42306"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-42499"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-42499"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-42504"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-42504"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-42508"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-42508"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-45447"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-45447"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-46595"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-46595"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-46597"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-46597"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-46600"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-46600"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56851"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56851"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56852"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56852"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56853"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra listens only on the pod's loopback address, receives only HTTP/1.1 requests from Ambit's front in the same pod, and makes no HTTP/2 requests."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56853"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra listens only on the pod's loopback address, receives only HTTP/1.1 requests from Ambit's front in the same pod, and makes no HTTP/2 requests."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56854"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56854"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56858"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56858"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56859"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56859"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56860"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56860"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56862"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra serves no TLS connections in Ambit; TLS ends at Ambit's gateway."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56862"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra serves no TLS connections in Ambit; TLS ends at Ambit's gateway."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56864"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56864"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56865"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-56865"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78661"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78661"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78667"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78667"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78669"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra listens only on the pod's loopback address, receives only HTTP/1.1 requests from Ambit's front in the same pod, and makes no HTTP/2 requests."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78669"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra listens only on the pod's loopback address, receives only HTTP/1.1 requests from Ambit's front in the same pod, and makes no HTTP/2 requests."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-81193"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-81193"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-84304"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra starts no gRPC server or client in Ambit's configuration."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-84304"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra starts no gRPC server or client in Ambit's configuration."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-84445"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra starts no gRPC server or client in Ambit's configuration."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-84445"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra starts no gRPC server or client in Ambit's configuration."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-84782"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-84782"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-85091"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-85091"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit runs only the Hydra program in this image and starts no shell or other tool, and Hydra does not load this library."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97031"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra serves no TLS connections in Ambit; TLS ends at Ambit's gateway."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97031"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra serves no TLS connections in Ambit; TLS ends at Ambit's gateway."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97044"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97044"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97047"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97047"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97048"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Ambit's front for Hydra will pass on a fixed Content-Type header (tracked in https://github.com/craftsman-apps/ambit/issues/1056)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97048"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Ambit's front for Hydra will pass on a fixed Content-Type header (tracked in https://github.com/craftsman-apps/ambit/issues/1056)."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97049"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's front for Hydra passes on only URL-encoded form bodies, so Hydra never parses multipart bodies."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97049"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's front for Hydra passes on only URL-encoded form bodies, so Hydra never parses multipart bodies."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97053"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit configures no HTTPS proxy for this program, and the affected code runs only when one is used."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97053"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit configures no HTTPS proxy for this program, and the affected code runs only when one is used."
+    },
+    {
+      "vulnerability": {
+        "name": "GHSA-hrxh-6v49-42gf"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra starts no gRPC server or client in Ambit's configuration."
+    },
+    {
+      "vulnerability": {
+        "name": "GHSA-hrxh-6v49-42gf"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra starts no gRPC server or client in Ambit's configuration."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/operator@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a?repository_url=ghcr.io/stacklok/toolhive/operator&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit refuses the ToolHive objects and settings that use this code, so the operator never parses JSON Web Keys or signed tokens."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/operator@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a?repository_url=ghcr.io/stacklok/toolhive/operator&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit refuses the ToolHive objects and settings that use this code, so the operator never parses JSON Web Keys or signed tokens."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/proxyrunner@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4?repository_url=ghcr.io/stacklok/toolhive/proxyrunner&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit refuses the MCP server settings that turn on ToolHive's token checks and its built-in authorization server, the only parts of this program that use this code."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/proxyrunner@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4?repository_url=ghcr.io/stacklok/toolhive/proxyrunner&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit refuses the MCP server settings that turn on ToolHive's token checks and its built-in authorization server, the only parts of this program that use this code."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97044"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97044"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97047"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97047"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97048"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97048"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97049"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97049"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97050"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97053"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97053"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-124747"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee?repository_url=index.docker.io/valkey/valkey&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit starts this image through its entrypoint and runs only the Valkey server; no process invokes BusyBox wget, so its FTP resume code is never reached."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-124747"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/valkey@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee?repository_url=index.docker.io/valkey/valkey&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit starts this image through its entrypoint and runs only the Valkey server; no process invokes BusyBox wget, so its FTP resume code is never reached."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/vmcp@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa?repository_url=ghcr.io/stacklok/toolhive/vmcp&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/vmcp@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa?repository_url=ghcr.io/stacklok/toolhive/vmcp&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    }
+  ]
+}

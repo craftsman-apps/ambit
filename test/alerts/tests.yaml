@@ -107,16 +107,35 @@ tests:
             exp_annotations:
               summary: "ambit-valkey is down: budgets are not enforced"
               description: "limits.failureMode is FailClosed: the gateway refuses LLM and MCP requests until it is back."
-  # Failed exports fire; so do records the collector refused (memory_limiter); a quiet collector does not.
+  # The collector writes its counters without the suffix _total (checked against a running collector by test/collector_export.py), so these series
+  # are the real ones. Failed writes to ClickHouse fire the critical alert; so do records that the receiver refused (memory_limiter); a quiet
+  # collector does not. A failed OTLP export does not (ClickHouse keeps every record): it fires the warning AmbitAuditExportFailing, also when the
+  # export queue is full. The names with _total are taken too (pod 6), and a refusal by another receiver than otlp does not count (pod 7).
   - interval: 1m
     input_series:
-      - series: 'otelcol_exporter_send_failed_log_records_total{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse"}'
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse"}'
         values: '0x5 40x10'
-      - series: 'otelcol_receiver_refused_log_records_total{namespace="ambit-system",pod="ambit-otel-collector-2",receiver="otlp",transport="grpc"}'
+      - series: 'otelcol_receiver_refused_log_records{namespace="ambit-system",pod="ambit-otel-collector-2",receiver="otlp",transport="grpc"}'
         values: '0x5 7x10'
-      - series: 'otelcol_exporter_send_failed_log_records_total{namespace="ambit-system",pod="ambit-otel-collector-3",exporter="clickhouse"}'
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-3",exporter="otlp/export"}'
+        values: '0x5 25x10'
+      - series: 'otelcol_exporter_enqueue_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-4",exporter="otlp/export"}'
+        values: '0x5 9x10'
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-5",exporter="clickhouse"}'
         values: '0x15'
+      - series: 'otelcol_exporter_send_failed_log_records_total{namespace="ambit-system",pod="ambit-otel-collector-6",exporter="clickhouse"}'
+        values: '0x5 3x10'
+      - series: 'otelcol_receiver_refused_log_records{namespace="ambit-system",pod="ambit-otel-collector-7",receiver="forward/export"}'
+        values: '0x5 5x10'
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-8",exporter="otlphttp/export"}'
+        values: '0x5 11x10'
     alert_rule_test:
+      - eval_time: 3m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AmbitAuditExportFailing
+        exp_alerts: []
       - eval_time: 10m
         alertname: AmbitAuditLogsDropped
         exp_alerts:
@@ -128,6 +147,286 @@ tests:
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (7)"
               description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+          - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-6 }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (3)"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+      - eval_time: 10m
+        alertname: AmbitAuditExportFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-3 }
+            exp_annotations:
+              summary: "The OTLP export of audit records did not deliver 25 records in the last 10 minutes"
+              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs deploy/ambit-otel-collector (the failed sends), and kubectl -n ambit-system logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-4 }
+            exp_annotations:
+              summary: "The OTLP export of audit records did not deliver 9 records in the last 10 minutes"
+              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs deploy/ambit-otel-collector (the failed sends), and kubectl -n ambit-system logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-8 }
+            exp_annotations:
+              summary: "The OTLP export of audit records did not deliver 11 records in the last 10 minutes"
+              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs deploy/ambit-otel-collector (the failed sends), and kubectl -n ambit-system logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+  # The collector creates a failure counter at the first failure (the series does not exist before), and ClickHouse that is slow fills the sending queue
+  # (enqueue_failed, no send_failed). Both must fire the critical alert; the same for the export and the warning. The series start absent here, as the real ones.
+  - interval: 1m
+    input_series:
+      # first failure burst of a ClickHouse send: the series starts at 512 (no earlier value)
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse",error_type="Unavailable",error_permanent="false"}'
+        values: '_x5 512x15'
+      # a full ClickHouse queue: only enqueue_failed, also starting at its first count
+      - series: 'otelcol_exporter_enqueue_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-2",exporter="clickhouse"}'
+        values: '_x5 300x15'
+      # the same pod also has failed sends (with the error labels the real series have): the two counters add up, and the rule still evaluates
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-2",exporter="clickhouse",error_type="DeadlineExceeded",error_permanent="false"}'
+        values: '_x5 100x15'
+      # the first failure burst of the export
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-3",exporter="otlp/export",error_type="DeadlineExceeded",error_permanent="false"}'
+        values: '_x5 64x15'
+      # a series that was already there 10 minutes ago and does not change is quiet (its value is an old loss; pod 4 shows it at 14 minutes)
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-4",exporter="clickhouse",error_type="Unavailable",error_permanent="false"}'
+        values: '9x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-1 }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (512)"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+          - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-2 }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (400)"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+      - eval_time: 14m
+        alertname: AmbitAuditExportFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-3 }
+            exp_annotations:
+              summary: "The OTLP export of audit records did not deliver 64 records in the last 10 minutes"
+              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs deploy/ambit-otel-collector (the failed sends), and kubectl -n ambit-system logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+      # 16 minutes after the first value of a series that has not changed since, the first burst is no longer reported
+      - eval_time: 19m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: AmbitAuditExportFailing
+        exp_alerts: []
+  # FX14-b (2.10): the collector counts a call that it refused for its token (status UNAUTHENTICATED, at metrics level detailed). The alert
+  # looks at 10 minutes and waits 15: a sender that is refused all the time fires (pod 1), and so does one that is refused only every 3 minutes
+  # (pod 3: the Hydra front and the gateways of a quiet install send that rarely). Not firing: accepted calls (OK), a burst that stops within 4
+  # minutes (pod 2: the old pods that are replaced at an upgrade), another namespace, and a pod that is not a collector pod.
+  - interval: 1m
+    input_series:
+      - series: 'rpc_server_call_duration_count{namespace="ambit-system",pod="ambit-otel-collector-1",rpc_system_name="grpc",rpc_response_status_code="UNAUTHENTICATED"}'
+        values: '0+3x40'
+      - series: 'rpc_server_call_duration_count{namespace="ambit-system",pod="ambit-otel-collector-1",rpc_system_name="grpc",rpc_response_status_code="OK"}'
+        values: '0+50x40'
+      - series: 'rpc_server_call_duration_count{namespace="ambit-system",pod="ambit-otel-collector-2",rpc_system_name="grpc",rpc_response_status_code="UNAUTHENTICATED"}'
+        values: '0 3 6 9 12 12x40'
+      - series: 'rpc_server_call_duration_count{namespace="ambit-system",pod="ambit-otel-collector-3",rpc_system_name="grpc",rpc_response_status_code="UNAUTHENTICATED"}'
+        values: '0 1 1 1 2 2 2 3 3 3 4 4 4 5 5 5 6 6 6 7 7 7 8 8 8 9 9 9 10 10 10 11 11 11 12 12 12 13 13 13 14'
+      - series: 'rpc_server_call_duration_count{namespace="other",pod="ambit-otel-collector-9",rpc_system_name="grpc",rpc_response_status_code="UNAUTHENTICATED"}'
+        values: '0+3x40'
+      - series: 'rpc_server_call_duration_count{namespace="ambit-system",pod="ambit-dex-1",rpc_system_name="grpc",rpc_response_status_code="UNAUTHENTICATED"}'
+        values: '0+3x40'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AmbitAuditSenderRefused
+        exp_alerts: []
+      # pod 2 is at its most dangerous (the burst is still inside the 10 minutes), and pods 1 and 3 are not yet 15 minutes old
+      - eval_time: 14m
+        alertname: AmbitAuditSenderRefused
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: AmbitAuditSenderRefused
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-1 }
+            exp_annotations:
+              summary: "The audit collector refused records from a sender without the right token"
+              description: "The audit collector refused records from a sender without the right token. Records of that sender are lost. Check that Secret ambit-otel-collector-token exists and that the sender has it: kubectl -n ambit-system get secret ambit-otel-collector-token, kubectl -n ambit-system get agentgatewaypolicy ambit-otel-collector-auth (Accepted and Attached), and the sender's own log. A pod that is not Ambit's cannot send records."
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-3 }
+            exp_annotations:
+              summary: "The audit collector refused records from a sender without the right token"
+              description: "The audit collector refused records from a sender without the right token. Records of that sender are lost. Check that Secret ambit-otel-collector-token exists and that the sender has it: kubectl -n ambit-system get secret ambit-otel-collector-token, kubectl -n ambit-system get agentgatewaypolicy ambit-otel-collector-auth (Accepted and Attached), and the sender's own log. A pod that is not Ambit's cannot send records."
+      - eval_time: 38m
+        alertname: AmbitAuditSenderRefused
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-1 }
+            exp_annotations:
+              summary: "The audit collector refused records from a sender without the right token"
+              description: "The audit collector refused records from a sender without the right token. Records of that sender are lost. Check that Secret ambit-otel-collector-token exists and that the sender has it: kubectl -n ambit-system get secret ambit-otel-collector-token, kubectl -n ambit-system get agentgatewaypolicy ambit-otel-collector-auth (Accepted and Attached), and the sender's own log. A pod that is not Ambit's cannot send records."
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-3 }
+            exp_annotations:
+              summary: "The audit collector refused records from a sender without the right token"
+              description: "The audit collector refused records from a sender without the right token. Records of that sender are lost. Check that Secret ambit-otel-collector-token exists and that the sender has it: kubectl -n ambit-system get secret ambit-otel-collector-token, kubectl -n ambit-system get agentgatewaypolicy ambit-otel-collector-auth (Accepted and Attached), and the sender's own log. A pod that is not Ambit's cannot send records."
+  # One failed scrape of the collector (a staleness marker, then the series is back with its old value): the old counter is not a new series,
+  # so neither alert reports it again 10 minutes later. Pod 1: a ClickHouse counter that is old and has a gap; pod 2: the same for the export;
+  # pod 3: a counter that really starts after the gap (a new series) still fires.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse",error_type="Unavailable",error_permanent="false"}'
+        values: '9x9 stale 9x30'
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-2",exporter="otlphttp/export",error_type="Unavailable",error_permanent="false"}'
+        values: '9x9 stale 9x30'
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-3",exporter="clickhouse",error_type="Unavailable",error_permanent="false"}'
+        values: '_x9 stale 40x30'
+    alert_rule_test:
+      # 10 minutes and 30 seconds after the failed scrape (minute 9): pod 1 and 2 were not new, and are quiet; at 21 minutes, the series
+      # of pod 3 started at minute 10, so the first burst is reported until minute 20
+      - eval_time: 19m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-3 }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (40)"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+      - eval_time: 20m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: AmbitAuditExportFailing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AmbitAuditExportFailing
+        exp_alerts: []
+  # A scrape that drops the error labels makes send_failed and enqueue_failed differ only by their names. An old send counter (last sample at minute 9,
+  # stale at minute 10) must not hide the first value of an enqueue counter that starts at minute 20: each counter is checked on its own.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse"}'
+        values: '9x9 stale _x20'
+      - series: 'otelcol_exporter_enqueue_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse"}'
+        values: '_x19 30x10'
+    alert_rule_test:
+      - eval_time: 21m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-1 }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (30)"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+  # The same labels, and both counters start together (a first burst of 10 failed sends and 30 failed enqueues): the two values are added (40), and the evaluation
+  # does not fail. Pod 2: both counters have two samples, and rise (+5 and +7): the two increases (+5 and +7, extrapolated by Prometheus to 6.5 each) are added, and the evaluation does not fail.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse"}'
+        values: '_x4 10x9'
+      - series: 'otelcol_exporter_enqueue_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse"}'
+        values: '_x4 30x9'
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-2",exporter="clickhouse"}'
+        values: '1x4 1 6x9'
+      - series: 'otelcol_exporter_enqueue_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-2",exporter="clickhouse"}'
+        values: '1x4 1 8x9'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-1 }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (40)"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+          - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-2 }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (13)"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+  # The audit collector has no available pod: critical after 2 minutes. A collector with a pod, and another Deployment with none, do not fire it.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="ambit-system",deployment="ambit-otel-collector"}'
+        values: '1 0x6'
+      - series: 'kube_deployment_status_replicas_available{namespace="ambit-system",deployment="ambit-console"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
+            exp_annotations:
+              summary: "The audit collector has no available pod: audit records are lost"
+              description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+  # The collector Deployment is deleted: its series disappears (kube-state-metrics stops writing it), so the first branch of the rule has nothing to
+  # compare. The absent() branch fires after 2 minutes, but only when kube-state-metrics shows something else of this namespace (here the Deployment ambit-console).
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="ambit-system",deployment="ambit-otel-collector"}'
+        values: '1 1 1 _ _ _ _ _ _ _'
+      - series: 'kube_deployment_status_replicas_available{namespace="ambit-system",deployment="ambit-console"}'
+        values: '1x9'
+      # another namespace: a collector there is not ours, and its absence in ours is what we see
+      - series: 'kube_deployment_status_replicas_available{namespace="other",deployment="ambit-otel-collector"}'
+        values: '1x9'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts: []
+      # the last sample is at minute 2 and stays visible for 5 minutes (the lookback); absent() is true from minute 7 or 8, and the alert fires 2 minutes later
+      - eval_time: 9m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
+            exp_annotations:
+              summary: "The audit collector has no available pod: audit records are lost"
+              description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+  # The namespace has no Deployment left, and kube-state-metrics still shows the Deployments of the cluster (here one of another namespace): the collector is gone, and the alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="kube-system",deployment="coredns"}'
+        values: '2x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
+            exp_annotations:
+              summary: "The audit collector has no available pod: audit records are lost"
+              description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+  # kube-state-metrics is set up without the Deployment series (kube_pod_info only): the alert cannot tell a deleted Deployment from a missing series, and stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_info{namespace="ambit-system",pod="ambit-otel-collector-1"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts: []
+  # A scrape adds the labels job and instance to the series: the change from 0 replicas to a deleted Deployment keeps one alert (the 2 minutes of "for" are not restarted).
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="ambit-system",deployment="ambit-otel-collector",job="kube-state-metrics",instance="10.0.0.1:8080"}'
+        values: '1 0x4 _x10'
+      - series: 'kube_deployment_status_replicas_available{namespace="kube-system",deployment="coredns",job="kube-state-metrics",instance="10.0.0.1:8080"}'
+        values: '2x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
+            exp_annotations:
+              summary: "The audit collector has no available pod: audit records are lost"
+              description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+      # the series ends at minute 4 and stays visible for 5 minutes: from minute 10 absent() is true, the alert keeps firing with the same labels
+      - eval_time: 10m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
+            exp_annotations:
+              summary: "The audit collector has no available pod: audit records are lost"
+              description: "While the collector is down, the gateways and Ambit's components cannot deliver their records. They drop and count them: the records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+  # kube-state-metrics is not installed (no Deployment series at all): the alert cannot know, and stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="ambit-system",pod="ambit-otel-collector-1"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: AmbitAuditCollectorDown
+        exp_alerts: []
   # The console could not send MCP app request or approval records (issue #112); a console with no failures is quiet.
   - interval: 1m
     input_series:

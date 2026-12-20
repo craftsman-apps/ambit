@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,8 +30,8 @@ func scimFixture(t *testing.T) (*http.ServeMux, *SCIM, *fakeSaaS, client.Client)
 	saas := newFakeSaaS(t)
 	conns, c := connFixture(t, saas)
 	a := testAuthOnly()
-	connect(t, conns, a, "user02@example.com", "user02")
-	connect(t, conns, a, "user01@example.com", "user01")
+	connectLegacy(t, conns, a, "user02@example.com", "user02")
+	connectLegacy(t, conns, a, "user01@example.com", "user01")
 	sessions := NewSessionStore()
 	sessions.Add("s1", "user02@example.com", time.Now().Add(time.Hour).Unix())
 	sessions.Add("s2", "user02@example.com", time.Now().Add(time.Hour).Unix())
@@ -115,10 +116,10 @@ func TestDeactivationOffboardsEverything(t *testing.T) {
 	if len(saas.revoked) != 1 || saas.revoked[0] != "rt-user02" {
 		t.Fatalf("revoked at provider: %v", saas.revoked)
 	}
-	if g, _ := s.Conns.Store.Get(t.Context(), "user02@example.com", "jira"); g != nil {
+	if g, _ := s.Conns.Store.GetAny(t.Context(), "user02@example.com", "jira"); g != nil {
 		t.Fatal("user02's grant kept")
 	}
-	if g, _ := s.Conns.Store.Get(t.Context(), "user01@example.com", "jira"); g == nil {
+	if g, _ := s.Conns.Store.GetAny(t.Context(), "user01@example.com", "jira"); g == nil {
 		t.Fatal("user01's grant was removed too")
 	}
 	if s.Sessions.Valid("s1") || s.Sessions.Valid("s2") {
@@ -476,7 +477,7 @@ func TestRetryRecordKeepsTheGrantsRevokedByTheFirstAttempt(t *testing.T) {
 func TestSetBlockedNoChangeDoesNotWrite(t *testing.T) {
 	_, s, _, c := scimFixture(t)
 	ctx := context.Background()
-	if err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
+	if _, err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	writes := 0
@@ -494,10 +495,10 @@ func TestSetBlockedNoChangeDoesNotWrite(t *testing.T) {
 			count(obj)
 			return c.Create(ctx, obj, opts...)
 		}})
-	if err := s.setBlocked(ctx, "user03@example.com", false); err != nil { // absent: nothing to remove
+	if _, err := s.setBlocked(ctx, "user03@example.com", false); err != nil { // absent: nothing to remove
 		t.Fatal(err)
 	}
-	if err := s.setBlocked(ctx, "USER02@example.com", true); err != nil { // already present
+	if _, err := s.setBlocked(ctx, "USER02@example.com", true); err != nil { // already present
 		t.Fatal(err)
 	}
 	if writes != 0 {
@@ -508,7 +509,7 @@ func TestSetBlockedNoChangeDoesNotWrite(t *testing.T) {
 func TestSetBlockedRetriesOnConflict(t *testing.T) {
 	_, s, _, c := scimFixture(t)
 	ctx := context.Background()
-	if err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
+	if _, err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	conflicts := 1
@@ -520,7 +521,7 @@ func TestSetBlockedRetriesOnConflict(t *testing.T) {
 			}
 			return c.Update(ctx, obj, opts...)
 		}})
-	if err := s.setBlocked(ctx, "user01@example.com", true); err != nil {
+	if _, err := s.setBlocked(ctx, "user01@example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	if b := blocked(t, c); b != `["user01@example.com","user02@example.com"]` {
@@ -554,7 +555,7 @@ func TestActivePatchOnActiveUserUnblocks(t *testing.T) {
 	ctx := context.Background()
 	id := provision(t, mux, "user02@example.com")
 	// a deactivation that answered 503 earlier left the person blocked while the stored user stayed active
-	if err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
+	if _, err := s.setBlocked(ctx, "user02@example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Keys.OffboardKeys(ctx, "user02@example.com", "test"); err != nil {
@@ -660,5 +661,88 @@ func TestPUTChangingEmailDeletesKeysOfTheOldEmail(t *testing.T) {
 	}
 	if keys, _ := s.Keys.ListAll(ctx); len(keys) != 1 {
 		t.Fatalf("a PUT without an email change deleted keys: %+v", keys)
+	}
+}
+
+// Codex round 2 MAJOR6: session revocation in the new-person offboarding is fenced at commit under the key lock: a run
+// that lost the address does not end the sessions.
+func TestSCIMSessionRevocationHonoursTheDecisionFence(t *testing.T) {
+	_, s, _, _ := scimFixture(t)
+	ctx := context.Background()
+	// no grants: the grant step would fence first; here the session step is reached
+	grants, err := s.Conns.Store.ListAny(ctx, "user02@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range grants {
+		if err := s.Conns.Store.Delete(ctx, g.Email, g.Connection); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !s.Sessions.Valid("s2") {
+		t.Fatal("fixture session missing")
+	}
+	fenced := withDecisionFence(ctx, func() error { return errDecisionLost })
+	rec := s.offboard(fenced, "user02@example.com", "test", false, nil)
+	if rec.CompleteSuccess || rec.SessionsEnded != 0 {
+		t.Fatalf("a fenced offboarding reported success: %+v", rec)
+	}
+	if !s.Sessions.Valid("s2") {
+		t.Fatal("the sessions were revoked although the run had lost the address")
+	}
+}
+
+// Security review L-3: SCIM offboarding lists and revokes grants again under the key lock after OffboardKeys, so a grant
+// stored by a connection callback after the first grant step (before OffboardKeys set the offboarded flag) is revoked.
+func TestOffboardingRevokesAGrantStoredBeforeOffboardKeys(t *testing.T) {
+	_, s, saas, c := scimFixture(t)
+	ctx := context.Background()
+	const email = "user02@example.com"
+	// start with no grants so the first grant step sees none
+	grants, err := s.Conns.Store.ListAny(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range grants {
+		if err := s.Conns.Store.Delete(ctx, g.Email, g.Connection); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newKey(t, s, email) // owner record + key, so OffboardKeys updates the owner record
+	inserted := false
+	s.Keys.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		if err := cl.Update(ctx, obj, opts...); err != nil {
+			return err
+		}
+		if sec, ok := obj.(*corev1.Secret); ok && !inserted && strings.HasPrefix(sec.Name, "ambit-key-owner-") {
+			inserted = true // a callback stored its grant after the first grant step, before OffboardKeys set Offboarded
+			if err := s.Conns.Store.Put(ctx, &Grant{Email: email, Connection: "jira", AccessToken: "at-race", RefreshToken: "rt-race",
+				Expiry: time.Now().Add(time.Hour), State: grantConnectedState}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}})
+	rec := s.Offboard(ctx, email, "test")
+	if !rec.CompleteSuccess || rec.KeysDeleted != 1 {
+		t.Fatalf("offboarding record: %+v", rec)
+	}
+	var found bool
+	for _, g := range rec.Grants {
+		if g.Connection == "jira" && g.RevokedAtProvider && g.Error == "" {
+			found = true
+		}
+	}
+	if !found || len(rec.Grants) != 1 {
+		t.Fatalf("the grant stored before OffboardKeys was not revoked in the record: %+v", rec.Grants)
+	}
+	if g, _ := s.Conns.Store.GetAny(ctx, email, "jira"); g != nil {
+		t.Fatalf("the grant stored before OffboardKeys survived offboarding: %+v", g)
+	}
+	saas.mu.Lock()
+	revoked := append([]string(nil), saas.revoked...)
+	saas.mu.Unlock()
+	if !slices.Contains(revoked, "rt-race") {
+		t.Fatalf("the grant was not revoked at the provider: %v", revoked)
 	}
 }

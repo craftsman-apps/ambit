@@ -95,7 +95,7 @@ Each part runs on its own runner and its own kind cluster. Measured in the merge
 | a | 0 1 2 3 3b 3c args, Playwright | 11 (15) | 11 (15) |
 | b | 8 fallback | 15 (16) | 15 (16) |
 | c | 10 keys 9 compress sa | 16 (17) | 16 (17) |
-| d | 12 ext savings evidence | 13 (15) | 13 (15) |
+| d | 12 ext savings guardrec evidence collectorcreds | 13 (15) | about 25 (not measured yet) |
 | e | 4a 4b 4c 4d 5 6 7 guard fd platforms rotate | 17 (18) | 18 (19) |
 | f | agents agentconn stderr | 17 (18) | 17 (18) |
 | g | oauth | 32 (35) | removed |
@@ -133,7 +133,9 @@ gh workflow run ci.yml --ref <your branch> -f parts="a e"
 ```
 
 `parts` is `all` (the default) or a space-separated list of part names. An unknown name stops the run at once. It
-limits only a manual run: a pull request and the merge queue always run every part. The other jobs (build, image,
+limits only a manual run: a pull request and the merge queue always run every part. The Playwright specs run as two shards
+in two parts: `ui` (shard 1/2) and `a` (shard 2/2, after the steps of part a); to run all of them by hand, name both:
+`-f parts="a ui"`. The other jobs (build, image,
 cli-*) run as usual. A manual run is not the required check for merging; it is for you to learn early.
 
 ## Wait with one script
@@ -152,6 +154,39 @@ merge, 3 removed from the merge queue (no auto-merge request and no queue entry 
 the timeline is printed), 4 merge conflict, 5 a check failed (the check name and the run link are printed), 6 timeout,
 1 wrong usage or `gh` keeps failing (an empty or failed queue answer is retried; it never counts as "removed"). Its test
 is `hack/wait-pr_test.sh`.
+
+### Queue a pull request with one script
+
+`hack/queue-pr.sh` queues a pull request and waits for the merge. It is for the step after review, when the head commit is
+accepted:
+
+```
+hack/queue-pr.sh <number> --head <the full commit that was accepted>
+hack/queue-pr.sh <number> --head <sha> --timeout 3h --interval 60
+```
+
+It refuses (exit 2, nothing is queued) when the head of the pull request is not `--head`, when the pull request is not open
+or is a draft, or when its own checks are not all green (it asks `hack/wait-pr.sh --checks`, and prints that line). Then it runs
+`gh pr merge <number> --merge --auto --match-head-commit <sha>` and waits with `hack/wait-pr.sh`.
+
+This check is an early refusal; the required checks and the merge queue still decide the merge. When the pull request
+leaves the queue, it takes the job that failed first (the earlier end time, then the lower job id; every attempt of a rerun counts) in the queue
+runs of this pull request since GitHub added it to the queue, and reads its log for the first error line (the first `##[error]` line; for a runner that was lost, the first
+annotation of the job). It requeues **once**, and only when that line is one of these infrastructure lines (a line that
+starts with `FAIL`, or says what a test expected or asserted, never counts), the log could be read, **and** the head is still `--head`:
+
+| First error line contains | Cause |
+|---|---|
+| `lost communication with the server`, `received a shutdown signal` | the runner was lost (macOS) |
+| `toomanyrequests`, `429 Too Many Requests` | Docker Hub rate limit |
+| `curl: (56)` | the download was cut |
+| `connection reset by peer` | the network |
+| `etcdserver: request timed out` | the test cluster |
+
+Any other first error line is printed and the script stops (exit 3): look at it yourself. A second failure stops, whatever it
+is (exit 4). Exit codes: 0 merged, 1 wrong usage or `gh` failed, 2 refused, 3 left the queue and was not requeued, 4 left
+the queue again after the requeue, 5 the wait ended for another reason (closed, conflict, timeout). The test is
+`hack/queue-pr_test.sh` (fake `gh`; it runs in the `changes-test` job and in `make ci-scripts-test`).
 
 ## Which checks must pass
 
@@ -174,6 +209,56 @@ the Go change needs. A moved file counts with both paths. When the comparison fa
 change run the same jobs, also when `main` moved in between, and for a second entry in the queue.
 The gate also reads every leg of `cli-unit` and `e2e` from the list of jobs of the run, because GitHub has reported a
 matrix as passed when one leg was cancelled before it got a runner.
+
+**Local checks before you push.** Run `make precheck`. It reads the files you changed (`git diff origin/main...HEAD`, your
+uncommitted changes and your new files), runs only the checks those paths need, one after the other, and ends with one
+summary block. A change to one Go package takes a few minutes; the checks below run only when their paths change:
+
+| Changed path | Check |
+|---|---|
+| a `*.go` file (`go.mod`, `go.sum`: every package) | `go vet` and `go test -count=1` of its package, with the API server binaries of the integration tests (a failed setup fails the check, because those tests would skip); `go vet` of the packages that import it; the tests of a new `_test.go` file again with `-count=5`, by name; the front end build first when the console package needs `web/dist` |
+| a file with a build tag (`dev`, `tokencheck`, `interop`) | compiled with its tag; tested with it for `dev` and `tokencheck`, as CI does |
+| a Go program with `//go:build ignore` | `go vet` of the file |
+| a data file in or under a Go package (`testdata/`, embedded files in `internal/`, `cmd/`, `api/`, `deploy/`, `kind/`) | the tests of that package; also `charts/` and `internal/cli/checks`, `docs/presets.md` and `internal/presets`, `ci.yml` and `cmd/presetcheck`, and the others `changes.sh` names |
+| `internal/console` | the ClickHouse tests of the build job, SKIP unless `AMBIT_TEST_CLICKHOUSE_ADDR` points to a ClickHouse (the ordinary `go test` run ignores that variable; the three databases are created by the check) |
+| `.github/scripts/`, `test/`, `security/`, `charts/` | `make ci-scripts-test`, and `python3 -I hack/attack-report.py --validate-registry` |
+| a `.py` file with a `_test.py` next to it | that test; the attack tests for `test/attack/` |
+| a `.sh` file | `bash -n`; a script that starts with `#!` must be executable in git and on disk; no new line that ends a pipeline in `grep -q`, `grep -m` or `head` in a script that turns pipefail on (it fails at random there; `.github/scripts/workflow-pipes.py --scripts`; write `precheck-ok` on a line that is a false alarm) |
+| `.github/workflows/*.yml` | no new `run:` step that pipes into `tee`, `grep` or `head` without `shell: bash` or `set -o pipefail` before the pipe (a step without `shell:` runs `bash -e` without pipefail, so a failing first command is hidden; `.github/scripts/workflow-pipes.py`); no npm token; `actionlint` (SKIP when it is not installed) |
+| `security/*.json` | valid JSON; `release-exceptions.json` passes the release gate's validator (dates `YYYY-MM-DD`) |
+| `charts/` | `helm lint`, a render that gives the same text twice, `test/chart.sh`, `python3 hack/versions_test.py`; the alert rules and the two collector tests when their inputs change (`values*.yaml`, the alert and collector files; they need Docker, and are a SKIP when it is not running; the collector session test also runs with `OTELCOL` set) |
+| `internal/presets/` | `presetcheck lockcheck` against `origin/main` |
+| `api/`, `hack/keep_crds.py`, a new `CONTROLLER_GEN_VERSION` | `make generate` changes nothing, then `.github/scripts/crd-versions.sh` |
+| `web/` | front end build and `node --test` with the `*.test.mjs` files found under `web/scripts` (named one by one: Node 25 does not take a folder; `npm ci` first when the lock file changed). The build changes the tracked file `web/tsconfig.tsbuildinfo`; precheck puts it back at the end unless it had changes of its own |
+| `hack/NAME.sh` or `hack/NAME_test.sh` | `hack/NAME_test.sh` |
+
+It cannot run an e2e part. It prints the parts your change touches (from the step scripts in `.github/scripts/e2e-parts.sh`:
+a changed step script or a helper file that a step script names maps to its parts, `web/` to the part with Playwright) and
+the command that runs them on GitHub after you push the branch (see [Run the e2e before the queue](#run-the-e2e-before-the-queue)).
+A changed file that no step script names (Go code, charts) can affect any part: the summary says so and lists the parts, and
+you choose. The summary looks like this:
+
+```
+==== precheck summary ====
+PASS    0.1 min  script-syntax
+PASS    0.0 min  pipe-patterns
+PASS    1.4 min  go-vet
+FAIL    2.9 min  go-test
+total 4.4 min, 1 FAILED
+e2e parts this change touches: g1 g2 g3
+  push the branch, then run them on GitHub:
+  gh workflow run ci.yml --ref <branch> -f parts="g1 g2 g3"
+```
+
+It runs every check even after one failed, and exits with 1 when a check failed (a SKIP is not a pass). The last 40 lines of a
+failed check are printed when it fails, and the file with its whole output is named. `make precheck PRECHECK_ARGS=--plan` lists the checks and runs nothing;
+`PRECHECK_ARGS="--base origin/release"` compares with another base. When several people share one computer, run it under
+the lock you use for other heavy steps (`lockf /tmp/ambit-heavy.lock make precheck`). Its test is `hack/precheck_test.sh`
+(part of `make ci-scripts-test`).
+
+Without `make precheck`: run `make test-go` for Go changes, `make lint` for the chart, and `make ci-scripts-test` for changes
+under `.github/scripts/`, `test/` or `charts/`. `make ci-scripts-test` runs every `.github/scripts/*_test.sh`, the light
+`test/*_test.sh` script tests that need no cluster, and `hack/precheck_test.sh`.
 
 The check "preset versions bumped" runs on the pull request (against `origin/<base branch>`) and in the queue. In the
 queue its base is `github.event.merge_group.base_sha`, the commit the entry is built on: `main` for the first entry,
@@ -204,6 +289,22 @@ To see which steps fail most, run this script (it needs `gh`, logged in, and `jq
 It prints three tables: failures by step and check (a failed e2e job counts once, by its first `E2E-FAIL` line; a job from
 before the line existed is counted by its first `FAIL` line and shown as `(part <name>)`; `merge-gate` is left out because it
 fails whenever another job failed), the running time of each e2e part, and the minutes from joining the queue to the merge.
+
+To count failures per job and step over time, run `hack/ci-failures.sh --days 7`. It reads the merge-queue runs of `ci`
+from the last 7 days and prints how often each job and step failed, which jobs were cancelled (and whether they ever got
+a runner), and how often a step failed and passed on its retry. Its test is `hack/ci-failures_test.sh`.
+
+**One retry, recorded.** In the merge queue a failed e2e step script and a failed `docker build` of the `image` job run once
+more (`.github/scripts/retry-once.sh`), in the same job and on the same cluster: a step script that does not restore its state
+when it fails can fail again for that reason, and then it fails the job as before (fix its exit trap). Step `oauth1` of e2e
+part `g1` is not retried: on the same cluster a second run timed out in the Helm upgrade in every failed run (6 of 6, 2026-12-16
+to 18) and hid the first error, so that step runs once and its first error is the job's result. The macOS unit tests are
+not run again after a test failure; only when the job never got a runner (GitHub ends it as cancelled after about 15 minutes)
+does `cli-unit (macos-latest)` try once more, on `macos-15-intel`, so an arm64 problem cannot pass on Intel. A step that
+passes on its retry still passes the job, but it is flaky, not green: the job gets a step named "Flaky retry ..." and an
+annotation, and the job summary names each step, its failing check and its first error. A step that fails twice fails the job.
+There is never a third run. Playwright keeps its own retry of one run for each test. Read the "Flaky retries" table of
+`hack/ci-failures.sh` the same way as the failures: a step that is flaky twice gets an issue and a fix.
 
 **The rule: a step that fails twice gets an issue and a fix. It is not re-run blindly.** Run the script, find the step and
 check, and open a GitHub issue with the step, the check and the two run links. Then fix the cause, or fix the test if the

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
 import { ATTENTION_STALE, getJSON, ownKeysQuery, useBudgets as useBudgetsQuery, useMe } from "@/api";
 import type { AgentSettings, AgentView } from "@/lib/agents";
+import { getHeld, type HeldView } from "@/lib/people";
 import type { UsageDay } from "@/lib/overview";
 import type { KeyList } from "@/routes/keys";
 
@@ -21,6 +22,11 @@ export function useDependencies() {
 }
 
 export const useAdminBudgets = () => useBudgetsQuery({ enabled: useIsAdmin(), retry: 1, staleTime: ATTENTION_STALE });
+
+// The held addresses, for the admin's "Needs you" list and the Offboarding dialog (the same query key for both).
+export const useHeldAddresses = () => useQuery({ queryKey: ["people", "held"], enabled: useIsAdmin(), retry: 1, staleTime: ATTENTION_STALE, refetchInterval: 60_000,
+  queryFn: () => getHeld() });
+export type { HeldView };
 
 export type AgentList = { agents: AgentView[]; settings: AgentSettings };
 // An admin sees every agent, everyone else their own.

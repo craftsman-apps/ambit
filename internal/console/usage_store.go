@@ -109,7 +109,7 @@ func callsDDL(days int) []string {
 ) ENGINE = SummingMergeTree
 ORDER BY (day, kind, model, server, tool, outcome, email, subject, key_id, agent, ingress, platform_declared, identity, router, groups)
 TTL day + INTERVAL {days} DAY`,
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + callsView + ` TO ` + callsTable + ` AS
+		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + callsView + ` TO ` + callsTable + ` ` + viewSecurity + ` AS
 ` + callsSelect("") + ` COMMENT '` + callsViewRevision() + `'`,
 	}
 	for i := range stmts {
@@ -306,7 +306,7 @@ type usageDim struct {
 
 var usageDims = map[string]usageDim{
 	"model":   {name: "model", name2: "''", keep: "model != ''"},
-	"person":  {name: "if(email != '', email, subject)", name2: "''"},
+	"person":  {name: personSQL, name2: "''"},
 	"group":   {name: "dim", name2: "''", join: "ARRAY JOIN arrayDistinct(" + groupsSQL + ") AS dim" /* a group listed twice counts once, as has() does */, keep: "({group:String} = '' OR dim = {group:String})"},
 	"key":     {name: "key_id", name2: "''", keep: "key_id != ''"},
 	"agent":   {name: "agent", name2: "''", keep: "agent != ''"},

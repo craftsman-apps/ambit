@@ -182,7 +182,7 @@ func (s *KeyService) StopAgent(ctx context.Context, by Session, name string) (Ag
 	if err != nil {
 		return Agent{}, err
 	}
-	if !(by.Role == RoleAdmin || canManage(by, a, actor) == nil) {
+	if !(by.Role == RoleAdmin || s.canManage(ctx, by, a, actor) == nil) {
 		return Agent{}, ErrNoAgent
 	}
 	return s.stopLocked(ctx, actor, a)
@@ -429,7 +429,7 @@ func (s *KeyService) StartAgent(ctx context.Context, by Session, name string) (A
 	if err != nil {
 		return Agent{}, err
 	}
-	if !(by.Role == RoleAdmin || canManage(by, a, actor) == nil) {
+	if !(by.Role == RoleAdmin || s.canManage(ctx, by, a, actor) == nil) {
 		return Agent{}, ErrNoAgent
 	}
 	if a.State == StateActive {
@@ -604,6 +604,9 @@ func (s *KeyService) AdvanceStops(ctx context.Context) (bool, error) {
 	} else {
 		errs = append(errs, err)
 	}
+	if err := s.repairHeld(ctx); err != nil { // the fast loop keeps key held in step with the records (L-3/R1)
+		errs = append(errs, err)
+	}
 	return more, errors.Join(errs...)
 }
 
@@ -618,6 +621,9 @@ func (s *KeyService) OffboardAgents(ctx context.Context, email, trigger string) 
 		return 0, 0, 0, err
 	}
 	defer cancel()
+	if err := checkDecisionFence(ctx); err != nil {
+		return 0, 0, 0, err
+	}
 	email, ok := identity.CanonicalEmail(email)
 	if !ok {
 		return 0, 0, 0, ErrBadInput
@@ -661,7 +667,11 @@ func (s *KeyService) stopAgentsOf(ctx context.Context, email, trigger string) (r
 				continue
 			}
 			orphaned++
-			s.event(ctx, trigger, "agent-orphaned", "", email, fmt.Sprintf("agent=%s stops in %d days unless an admin moves it", a.Name, s.orphanDays()))
+			detail := fmt.Sprintf("agent=%s stops in %d days unless an admin moves it", a.Name, s.orphanDays())
+			if a.OwnerPerson != "" {
+				detail = fmt.Sprintf("agent=%s ownerPerson=%s stops in %d days unless an admin moves it", a.Name, a.OwnerPerson, s.orphanDays())
+			}
+			s.event(ctx, trigger, "agent-orphaned", "", email, detail)
 		}
 	}
 	return requested, stopped, orphaned, errors.Join(errs...)

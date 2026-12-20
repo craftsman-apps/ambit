@@ -446,3 +446,43 @@ func TestSharedNameWithAWildcardModelSaysToChangeTheWildcardModel(t *testing.T) 
 		t.Fatal(got)
 	}
 }
+
+// #928 (3): the names are compared as agentgateway v1.8.1 compares them (model_name_matches in crates/agentgateway/src/llm/model_router.rs, and
+// its CRD rule for match.model): byte for byte (letter case counts), and a name is exact, "*", "x*" or "*x". Any other use of "*" is refused by the
+// gateway's own CRD ("model wildcards must be '*', a suffix like 'gpt-*', or a prefix like '*-latest'"), so a Model with such a name is never served and
+// cannot share a name with another Model; here it is compared as exact text and matches nothing else.
+func TestWireMatchesFollowsAgentgatewaysNameRules(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"gpt-4o", "gpt-4o", true}, {"gpt-4o", "gpt-4o-mini", false}, {"gpt-4o", "GPT-4o", false}, // exact, and case counts
+		{"*", "anything", true}, {"*", "", true},
+		{"gpt-*", "gpt-4o", true}, {"gpt-*", "gpt-", true}, {"gpt-*", "GPT-4o", false}, {"gpt-*", "4o-gpt-", false}, // suffix wildcard
+		{"*-latest", "o3-latest", true}, {"*-latest", "o3-LATEST", false}, {"*-latest", "-latest-o3", false}, // prefix wildcard
+		{"gpt-*-mini", "gpt-4o-mini", false}, {"gpt-*-mini", "gpt-*-mini", true}, // a wildcard in the middle is not served: exact text only
+		{"*gpt*", "my-gpt-4o", false}, {"**", "abc", false}, {"a**", "abc", false}, // more than one: not served by the gateway, matches no ordinary name
+	} {
+		if got := wireMatches(tc.pattern, tc.name); got != tc.want {
+			t.Errorf("wireMatches(%q, %q) = %v, want %v", tc.pattern, tc.name, got, tc.want)
+		}
+	}
+}
+
+// Names that differ only in letter case are two names for the gateway, so they do not make a window record the other Model's calls, and a window that
+// names one of them is safe.
+func TestModelScopeTreatsNamesThatDifferInLetterCaseAsDifferentNames(t *testing.T) {
+	wire := map[string]string{"upper": "GPT-4o", "lower": "gpt-4o", "all-gpt": "gpt-*"}
+	if got := ModelScopeProblem([]string{"upper"}, wire); got != "" {
+		t.Fatalf("%q", got)
+	}
+	// The wildcard "gpt-*" does not cover "GPT-4o", but it does cover "gpt-4o".
+	if got := ModelScopeProblem([]string{"lower"}, wire); !strings.Contains(got, "all-gpt") {
+		t.Fatalf("%q", got)
+	}
+	// The gateway's filter compares the same way: the test keeps the letter case.
+	r := Render([]v1.CaptureWindow{window("cw", v1.CaptureScope{Models: []string{"upper"}}, t0, t0.Add(time.Hour))}, testID, map[string]string{"upper": "GPT-4o", "lower": "gpt-4o"}, 10)
+	if !strings.Contains(r.Filter, `llm.requestModel in ["GPT-4o"]`) || strings.Contains(r.Filter, "gpt-4o") {
+		t.Fatalf("%s", r.Filter)
+	}
+}

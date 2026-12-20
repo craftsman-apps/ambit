@@ -1,1 +1,0 @@
-- The website has clearer titles on the releases list and the notifications page.

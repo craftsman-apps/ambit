@@ -74,7 +74,7 @@
   live: { tool: get_me, callback: https }
 - id: monday
   version: 1
-  verified: true
+  verified: false
   verifiedOn: "2026-10-07"
   displayName: monday.com
   category: Projects

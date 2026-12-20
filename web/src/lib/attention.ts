@@ -2,7 +2,7 @@ import { ApiError, ATTENTION_STALE, useConfig, useConnections, useMe, useModels,
 import { sortItems, type Area, type AttentionItem, type Kind, type Severity } from "@/lib/overview";
 import type { KeyView } from "@/routes/keys";
 import {
-  useAgentList, useAdminBudgets, useAllKeys, useDependencies, useIsAdmin, useOwnKeys, useUnfinishedApps, useUnfinishedModels,
+  useAgentList, useAdminBudgets, useAllKeys, useDependencies, useHeldAddresses, useIsAdmin, useOwnKeys, useUnfinishedApps, useUnfinishedModels,
 } from "@/lib/overview-data";
 
 export type { AttentionItem, Area, Kind, SectionId, Severity } from "@/lib/overview";
@@ -23,6 +23,7 @@ const KIND: Record<Kind, { area: Area; severity: Severity; path: string; text: T
   server: { area: "servers", severity: "fails", path: "/servers", text: ["An MCP server is not ready", "{n} MCP servers are not ready"], words: ["1 not ready", "{n} not ready"] },
   "server-tools": { area: "servers", severity: "waits", path: "/servers", text: ["An MCP server has changed tools; the gateway hides them until you approve them again", "{n} MCP servers have changed tools; the gateway hides them until you approve them again"], words: ["1 with changed tools", "{n} with changed tools"] },
   request: { area: "servers", severity: "waits", path: "/servers", text: ["An MCP server request waits for an approver", "{n} MCP server requests wait for an approver"], words: ["1 request waiting for an approver", "{n} requests waiting for an approver"] },
+  held: { area: "offboarding", severity: "waits", path: "/settings/offboarding", text: ["An email address is on hold for an admin's decision", "{n} email addresses are on hold for an admin's decision"], words: ["1 address on hold", "{n} addresses on hold"] },
   unfinished: { area: "models", severity: "waits", path: "/models", text: ["A model was not added completely", "{n} models were not added completely"], words: ["1 not finished", "{n} not finished"] },
   "unfinished-app": { area: "servers", severity: "waits", path: "/settings/apps", text: ["An app was not added completely", "{n} apps were not added completely"], words: ["1 not finished", "{n} not finished"] },
   agent: { area: "agents", severity: "fails", path: "/agents", text: ["An agent's stop is not confirmed by every gateway", "{n} agents' stops are not confirmed by every gateway"], words: ["1 stop not confirmed", "{n} stops not confirmed"] },
@@ -60,7 +61,7 @@ export function useAttentionState(): AttentionState {
   const fresh = { staleTime: ATTENTION_STALE };
   const rulesQ = useRules(fresh), modelsQ = useModels(fresh), serversQ = useServers(fresh), requestsQ = useRequests(fresh), accessQ = useMyAccess(fresh);
   const configQ = useConfig(), connsQ = useConnections(fresh), depsQ = useDependencies(), budgetsQ = useAdminBudgets(), allKeysQ = useAllKeys();
-  const agentsQ = useAgentList(), ownKeysQ = useOwnKeys(), unfinishedModelsQ = useUnfinishedModels(), unfinishedAppsQ = useUnfinishedApps();
+  const agentsQ = useAgentList(), ownKeysQ = useOwnKeys(), unfinishedModelsQ = useUnfinishedModels(), unfinishedAppsQ = useUnfinishedApps(), heldQ = useHeldAddresses();
   const rules = rulesQ.data ?? [];
   const models = modelsQ.data ?? [];
   const servers = serversQ.data ?? [];
@@ -77,6 +78,7 @@ export function useAttentionState(): AttentionState {
   const ownKeys = keysOf(ownKeysQ.data);
   const unfinishedModels = adminList(unfinishedModelsQ.data);
   const unfinishedApps = adminList(unfinishedAppsQ.data);
+  const held = adminList(heldQ.data?.held);
 
   // The sources this person's list is built from. A query that is switched off (another role) is not waited for. 404: the
   // answer of an install without that part (no audit trail for budgets, no apps), not a failure.
@@ -88,6 +90,7 @@ export function useAttentionState(): AttentionState {
     ["access rules", rulesQ, admin], ["server requests", requestsQ, admin || approver], ["settings", configQ, admin],
     ["dependencies", depsQ, admin], ["budgets", budgetsQ, admin, true], ["all keys", allKeysQ, admin],
     ["unfinished models", unfinishedModelsQ, admin, true], ["unfinished apps", unfinishedAppsQ, admin, true],
+    ["held addresses", heldQ, admin],
   ];
   const live = sources.filter(([, , on]) => on);
   const notFound = (e: unknown) => e instanceof ApiError && e.status === 404;
@@ -113,6 +116,7 @@ export function useAttentionState(): AttentionState {
   add("server", mine(servers, access?.servers?.map((s) => s.server)).filter((s) => s.ready !== "True").map(label));
   if (admin) add("server-tools", servers.filter((s) => s.changedTools.length > 0).map(label));
   if (admin || role === "approver") add("request", requests.filter((q) => !q.decision && !q.state && (admin || q.requestedBy !== me?.email)).map(label)); // an approver cannot decide their own request
+  if (admin) add("held", held.map((h) => h.email));
   add("unfinished", unfinishedModels.map((u) => u.model ?? u.operation));
   add("unfinished-app", unfinishedApps.map((u) => u.app ?? u.operation));
   add("agent", agents.filter((a) => a.stopNotConfirmedAt && a.state !== "stopped").map(label));

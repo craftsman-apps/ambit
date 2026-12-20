@@ -51,14 +51,18 @@ pass "5 removing user10 from ambit-admins in Keycloak makes her viewer at next s
 
 # 6 · turn the bootstrap admin off
 PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+kubectl -n "$NS" get passwords.dex.coreos.com -o name | grep -q . || fail "6 the bootstrap password is not stored in Dex before it is turned off"
 upgrade --set bootstrapAdmin.enabled=false
 o=$(curl -s "$BASE/api/login-options")
 [[ "$o" == *'"bootstrap":false'* ]] || fail "6 login options still offer bootstrap: $o"
 kubectl -n "$NS" get secret ambit-initial-admin >/dev/null 2>&1 && fail "6 bootstrap password Secret still exists"
+# the console deletes the password through Dex's gRPC API, which only the proxy in Dex's pod reaches (a stored object: Dex's own CRD)
+left=$(kubectl -n "$NS" get passwords.dex.coreos.com -o name) || fail "6 the passwords of Dex cannot be listed"
+[[ -z "$left" ]] || fail "6 the bootstrap password is still stored in Dex"
 sign_in local admin@ambit.local "$PW" || true
 [[ $(me_status) == 401 ]] || fail "6 bootstrap admin can still sign in"
 signed_in_as user10 user10-test-pass admin
-pass "6 bootstrap admin off: no password Secret, local sign-in refused, SSO still works"
+pass "6 bootstrap admin off: no password Secret and no password in Dex (deleted through the proxy), local sign-in refused, SSO still works"
 
 # 7 · no secret value in the chart output; renders identically
 helm template ambit charts/ambit -n "$NS" "${VALUES[@]}" --set bootstrapAdmin.enabled=false > "$W/r1"

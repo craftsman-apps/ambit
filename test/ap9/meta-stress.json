@@ -1,0 +1,26 @@
+{
+  "suite": "stress",
+  "previous": null,
+  "candidate": {
+    "chart_version": "0.0.1",
+    "commit": "recorded",
+    "image": "ambit-console:recorded"
+  },
+  "settings": {
+    "recorded": true
+  },
+  "machine": {
+    "hostname": "recorded",
+    "runner": "recorded",
+    "os": "recorded",
+    "kernel": "recorded",
+    "arch": "arm64",
+    "cpu_model": "recorded CPU",
+    "cpu_cores": 8,
+    "memory_bytes": 17179869184,
+    "kind_version": "kind v0.33.0 recorded",
+    "kubernetes_version": "v1.37.0"
+  },
+  "started": "2026-12-16T00:00:00Z",
+  "finished": "2026-12-16T00:10:00Z"
+}

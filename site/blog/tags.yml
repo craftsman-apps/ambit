@@ -1,0 +1,21 @@
+point-of-view:
+  label: Point of view
+  description: What the Ambit project believes about AI gateways and open source.
+stack:
+  label: Stack
+  description: The parts of an AI gateway stack, the joins between them and how they are tested.
+security:
+  label: Security
+  description: Security decisions and fixes in Ambit.
+audit:
+  label: Audit
+  description: The audit trail, refusals and evidence for auditors.
+comparison:
+  label: Comparison
+  description: Where Ambit and other projects are stronger, with dated sources.
+release:
+  label: Release
+  description: What changes in each Ambit release and what to do when you upgrade.
+how-to:
+  label: How-to
+  description: Step-by-step guides.

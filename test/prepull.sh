@@ -4,7 +4,8 @@
 # Images come from the rendered chart and the test manifests, so the list follows version changes.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-NODE=${KIND_NODE:-ambit-control-plane}
+source test/kindnode.sh
+NODE=$(kind_node) || exit 1
 list=$(mktemp)
 agw=$(sed -n 's/^AGENTGATEWAY_VERSION ?= //p' Makefile)
 {

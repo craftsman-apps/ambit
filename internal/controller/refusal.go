@@ -26,8 +26,10 @@ import (
 //	invalid-key      a key was presented that is unknown, deleted, revoked or expired
 //	no-credentials   no key, and no valid token (a token without a usable email counts as none)
 //	offboarded       the person was deactivated (ambit-offboarded)
+//	address-held     the address waits for an admin's decision (ambit-offboarded, key held)
 //	agent-stopped    the agent or grant is on the stop list
 //	source-range     the agent key may not be used from this address
+//	unknown-name     the server or tool name does not resolve, and the call is refused like a denied tool
 //	agent-scope      the agent's credential does not list the server or tool
 //	console-test     a console test key outside its one target
 //	no-rule          no AccessRule lets the person use the model, server or tool
@@ -40,7 +42,7 @@ const (
 )
 
 // RefusalCodes are the codes of ambit.refusal: the Audit filter takes one of them.
-var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "agent-stopped", "source-range", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
+var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "address-held", "agent-stopped", "source-range", "unknown-name", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
 
 // RefusalHosts are the host names whose 401 and 403 answers are the gateway's own refusals: the LLM host, the MCP host and
 // the front door's. The console, its sign-in and the test identity provider share the Gateway and answer 401 and 403 too;
@@ -91,6 +93,7 @@ type RefusalInput struct {
 	Unpriced []UnpricedModel
 	// Offboarded (canonical emails) and Stopped are read when the expression is made: they change without a rules change.
 	Offboarded []string
+	Held       []string // addresses on hold: refused like the offboarded ones, with their own reason
 	Stopped    Stopped
 }
 
@@ -133,10 +136,10 @@ func hostIs(h string) string {
 	if h == "" {
 		return "false"
 	}
-	// The host, alone or with a port: "llm.example.com.internal" is another host. Host names are not case sensitive, and
-	// agentgateway v1.8 routes "LLM.example.com" to the same route as "llm.example.com": compare the lower case.
-	h = strings.ToLower(h)
-	return "(request.host != null && (request.host.lowerAscii() == " + strconv.Quote(h) + " || request.host.lowerAscii().startsWith(" + strconv.Quote(h+":") + ")))"
+	// destination.hostname is the host name that agentgateway looked the route up with: lower case, no port, no trailing dot, no user
+	// information. So "LLM.example.com", "llm.example.com:8080" and "llm.example.com." are one host here, and "llm.example.com.internal"
+	// is another. Without the name (has() is false) nothing matches.
+	return "(has(destination.hostname) && destination.hostname == " + strconv.Quote(strings.ToLower(h)) + ")"
 }
 
 // mcpClauses is the rules part of an MCP access expression, "(<clauses>) && (<scope>)": the clauses alone.
@@ -150,6 +153,16 @@ func mcpClauses(expr, scope string) (string, bool) {
 	}
 	return "", false
 }
+
+// unknownNameError matches agentgateway v1.8.1's name-resolution errors only: the exact message prefix (the
+// MCP error wrapping UpstreamError::InvalidRequest from parse_resource_name, through Error::SendError on older
+// protocol versions and Error::InvalidParams on 2026-07-28). Anchored at the start of the message because other
+// errors echo caller text (an unsupported MCP protocol version, for example), and must neither be rewritten nor
+// audited as unknown-name.
+const unknownNameError = `(proxy.error.message == "mcp: failed to send message: invalid request: invalid resource name" || ` +
+	`proxy.error.message.startsWith("mcp: failed to send message: invalid request: unknown service ") || ` +
+	`proxy.error.message == "mcp: invalid request parameters: invalid resource name" || ` +
+	`proxy.error.message.startsWith("mcp: invalid request parameters: unknown service "))`
 
 type refusalTerm struct{ cond, code string }
 
@@ -194,6 +207,13 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 			left, listsLeft = append(left, "offboarded"), true
 		}
 	}
+	if len(in.Held) > 0 {
+		if level < 2 {
+			add(hot+" && "+principal()+" in ["+quoted(in.Held)+"]", "address-held")
+		} else {
+			left, listsLeft = append(left, "address-held"), true
+		}
+	}
 	if st := identity.StopList(in.Stopped.Agents, in.Stopped.Grants, in.Issuer); st != "true" {
 		if level < 2 {
 			add(hot+" && !("+st+")", "agent-stopped")
@@ -207,8 +227,16 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 		add(hot+" && ("+identity.ValidKey+") && apiKey.email.endsWith("+strconv.Quote(identity.ServiceDomain)+")", "denied")
 	}
 	// An MCP call the access policy refuses is a JSON-RPC error with no 401 or 403: the expression decides, not the status.
+	// Unknown names are refused in every mode (also audit-only): the guard marks an unknown tool, and the gateway's error
+	// for a name that does not resolve is rewritten by the chart's response transformation to the denied-tool answer.
+	add(mcp+" && mcp != null && has(mcp.tool) && mcpGuardrails != null && has(mcpGuardrails.unknownTool) && mcpGuardrails.unknownTool != \"rule\"", "unknown-name")
+	add(mcp+" && metadata != null && has(metadata.ambit_unknown_id) && proxy != null && has(proxy.error) && proxy.error != null && "+
+		unknownNameError, "unknown-name")
 	add(mcp+" && mcp != null && has(mcp.tool) && !("+in.MCPScope+")", "agent-scope")
 	add(mcp+" && mcp != null && has(mcp.tool) && !("+identity.ConsoleTestMCPScope+")", "console-test")
+	// A pin failure deferred for a caller whom no AccessRule allows is a real tool refused with no-rule, also in
+	// audit-only mode (the guard's deferral and the mandatory Require clause refuse it there too).
+	add(mcp+" && mcp != null && has(mcp.tool) && mcpGuardrails != null && has(mcpGuardrails.unknownTool) && mcpGuardrails.unknownTool == \"rule\"", "no-rule")
 	if in.Enforce {
 		if clauses, ok := mcpClauses(in.MCPExpr, in.MCPScope); ok && level < 1 {
 			add(mcp+" && mcp != null && has(mcp.tool) && !("+clauses+")", "no-rule")
@@ -266,11 +294,12 @@ func RefusalFields(in RefusalInput) []any {
 // refusalLists are the two lists that change on their own, without a rules change.
 type refusalLists struct {
 	offboarded []string
+	held       []string
 	stopped    Stopped
 }
 
 func (a refusalLists) equal(b refusalLists) bool {
-	return slices.Equal(a.offboarded, b.offboarded) && slices.Equal(a.stopped.Agents, b.stopped.Agents) && slices.Equal(a.stopped.Grants, b.stopped.Grants)
+	return slices.Equal(a.offboarded, b.offboarded) && slices.Equal(a.held, b.held) && slices.Equal(a.stopped.Agents, b.stopped.Agents) && slices.Equal(a.stopped.Grants, b.stopped.Grants)
 }
 
 // refusalStatic is what the refusal fields are made of besides the lists: set by every pass, from the rules of that pass.
@@ -286,6 +315,7 @@ func (r *Reconciler) refusalLists(ctx context.Context) (refusalLists, error) {
 	switch err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: OffboardedConfigMap}, &off); {
 	case err == nil:
 		l.offboarded, _ = OffboardedEmails(&off)
+		l.held, _ = HeldEmails(&off)
 	case !apierrors.IsNotFound(err):
 		return l, err
 	}
@@ -314,6 +344,7 @@ func (r *Reconciler) refusalFields(base *corev1.ConfigMap, l refusalLists) (priv
 	in, pub := s.private, s.public
 	in.Hosts, pub.Hosts = hosts, hosts
 	in.Offboarded, pub.Offboarded = l.offboarded, l.offboarded
+	in.Held, pub.Held = l.held, l.held
 	in.Stopped, pub.Stopped = l.stopped, l.stopped
 	private = append(RefusalFields(in), s.limits...)
 	public = RefusalFields(pub)

@@ -14,11 +14,43 @@ CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a9
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
 state_of() { api GET /api/connections >/dev/null; field '[c["state"] for c in d if c["name"]=="saas"][0]'; }
 connect_saas() { connect_app saas "$@"; }
-call_whoami() { # call_whoami TOKEN: prints the whoami tool's answer, or "not listed"
+call_whoami() { # call_whoami TOKEN: prints the whoami tool's answer, or "not listed" only after a structured refusal
   tools "$1"
-  [[ " $TOOLS " == *" whoami_whoami "* ]] || { echo "not listed"; return; }
-  mcp_send '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whoami_whoami","arguments":{}}}' |
-    uv run --no-project python -c 'import json,sys;d=json.loads(sys.stdin.read());print(d["result"]["content"][0]["text"] if "result" in d else "error "+d["error"]["message"])'
+  local listed=1; [[ " $TOOLS " == *" whoami_whoami "* ]] || listed=0
+  mcp_open "$1"
+  local status r
+  status=$(command curl -s -o "$W/whoami.body" -w '%{http_code}' -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whoami_whoami","arguments":{}}}' "$MCP")
+  r=$(uv run --no-project python - "$W/whoami.body" "$status" <<'PYW'
+import json, sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read().strip()
+data = "\n".join(l[6:] for l in text.splitlines() if l.startswith("data: ")).strip() or text
+try:
+    d = json.loads(data)
+except Exception:
+    if sys.argv[2] == "401" and text == "missing bearer token":
+        print("refused-http 401 missing bearer token")
+    else:
+        print("invalid-response status=%s body=%s" % (sys.argv[2], text.replace("\n", " ")[:160]))
+    raise SystemExit
+if isinstance(d.get("error"), dict) and isinstance(d["error"].get("message"), str):
+    print("refused " + d["error"]["message"])
+elif isinstance(d.get("result"), dict) and d["result"].get("isError") is True:
+    try: print("refused-result " + d["result"]["content"][0]["text"])
+    except Exception: print("invalid-result")
+elif isinstance(d.get("result"), dict):
+    try: print(d["result"]["content"][0]["text"])
+    except Exception: print("invalid-result")
+else:
+    print("invalid-response status=%s body=%s" % (sys.argv[2], data.replace("\n", " ")[:160]))
+PYW
+)
+  if (( ! listed )); then
+    if [[ "$r" == "refused "* || "$r" == "refused-result "* || "$r" == "refused-http "* ]]; then echo "not listed"; else echo "not listed without a structured refusal: $r"; fi
+    return
+  fi
+  echo "$r"
 }
 call_hash() { # call_hash TOKEN: the tokenhash image server's answer (a hash of the bearer token it received), or "not listed"
   tools "$1"
@@ -75,11 +107,14 @@ for _ in $(seq 1 60); do
 done
 
 # 1 · U1: user09 has no grant -> the server's tools are withheld, and her connections page offers the link
+at_case_where 1 AT-SIGNIN-06
 sign_in keycloak user09 user09-test-pass
 [[ $(state_of) == not-connected ]] || fail "1 user09 state: $(cat "$W/api")"
 link=$(field '[c["connectURL"] for c in d if c["name"]=="saas"][0]')
-[[ $(call_whoami "$(token user09)") == "not listed" ]] || fail "1 user09 reached whoami without a grant"
-pass "1 user09 without a grant: whoami withheld; My connections offers $link"
+want_link="${BASE%/}/connections/saas/connect"
+[[ "$link" == "$want_link" ]] || fail "1 user09 connect link is '$link', want '$want_link': $(cat "$W/api")"
+got1=$(call_whoami "$(token user09)"); [[ "$got1" == "not listed" ]] || fail "1 user09 reached whoami without a grant: $got1"
+pass "1 user09 without a grant: whoami withheld and a direct call refused with HTTP 401 missing bearer token; My connections offers $link"
 
 # 2 · user01 connects with her own SaaS account; her calls carry her token
 sign_in keycloak user01 user01-test-pass
@@ -90,17 +125,23 @@ for _ in $(seq 1 20); do got=$(call_whoami "$(token user01)"); [[ "$got" != "not
 pass "2 user01 connected; her call reached the server as: $got"
 
 # 3 · user09 connects too; each call carries its own user's token, never the other's
+at_case_where 3 AT-SIGNIN-06
 sign_in keycloak user09 user09-test-pass
+[[ $(state_of) == not-connected ]] || fail "3 user09 state before connecting: $(cat "$W/api")"
+link9=$(field '[c["connectURL"] for c in d if c["name"]=="saas"][0]')
+[[ "$link9" == "$want_link" ]] || fail "3 user09 connect link while user01 is connected is '$link9', want '$want_link': $(cat "$W/api")"
+m9=$(call_whoami "$(token user09)"); [[ "$m9" == "not listed" ]] || fail "3 user09 reached whoami before connecting: $m9"
+a0=$(call_whoami "$(token user01)"); [[ "$a0" == "user01 @ $KC/realms/saas" ]] || fail "3 user01's call changed after user09 signed in: $a0"
 connect_saas user09 user09-saas-pass
 m=$(call_whoami "$(token user09)"); a=$(call_whoami "$(token user01)")
 [[ "$m" == "user09 @ $KC/realms/saas" && "$a" == "user01 @ $KC/realms/saas" ]] || fail "3 user09=$m user01=$a"
-pass "3 user09 -> '$m'; user01 -> '$a' (no cross-user token)"
+pass "3 user09 without a grant had the connect link $link9 and a direct call refused with HTTP 401 missing bearer token while user01 identified as $a0; after connecting: user09 -> '$m'; user01 -> '$a' (no cross-user token)"
 
 # 3b · An image that talks HTTP, set up with env, a Secret and args, bound to its ToolHive proxy by a Connection:
 #      each person's own token reaches the container, and the tools are listed for each person. The image
 #      (test/tokenhash) is loaded on the node by `make image`; a Server names an image by digest, so the
 #      node's digest for it is read and given a name that the digest reference finds.
-node=${KIND_NODE:-${KIND_CLUSTER:-ambit}-control-plane}
+node=$(kind_node 2>"$W/kindnode") || fail "3b $(<"$W/kindnode")"
 dg=$(docker exec "$node" ctr -n k8s.io images ls "name~=ambit-tokenhash:dev" | awk 'NR==2{print $3}')  # REF TYPE DIGEST ...
 [[ "$dg" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "3b the node has no digest for ambit-tokenhash:dev (run make image): '$dg'"
 docker exec "$node" ctr -n k8s.io images tag --force docker.io/library/ambit-tokenhash:dev "docker.io/library/ambit-tokenhash@$dg" >/dev/null
@@ -163,22 +204,57 @@ hp=$(call_hash "$(token user11)")
 [[ "$hp" == "not listed" ]] || fail "3b user11 has no grant, but the image server was not withheld: '$hp'"
 pass "3b image server: env, Secret and args reached the container; tools read through its proxy; user01 -> '${ha%% *}'; user09 -> '${hm%% *}' (different tokens); no grant -> withheld"
 
+at_case_where 4 AT-SECRET-01
 # 4 · the broker is reachable only from the gateway; grants are not readable in the Secrets
 probe() {
   kubectl -n "$NS" delete pod "$1" --ignore-not-found >/dev/null
   kubectl -n "$NS" run "$1" --restart=Never --image="$CURL_IMAGE" ${2:+--labels="$2"} --command -- \
-    curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://ambit-console.$NS.svc:8082/v1/connection/saas" >/dev/null
+    curl -s -o /dev/null -w 'R:%{http_code} %{exitcode}' --max-time 5 "http://ambit-console.$NS.svc:8082/v1/connection/saas" >/dev/null
   # A blocked request times out, curl exits non-zero and the pod ends Failed: wait for either phase.
   for _ in $(seq 1 120); do
     [[ $(kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.phase}' 2>/dev/null) =~ ^(Succeeded|Failed)$ ]] && break; sleep 1
   done
-  kubectl -n "$NS" logs "$1" 2>/dev/null | head -c 3
+  kubectl -n "$NS" logs "$1" 2>/dev/null | tail -1
   kubectl -n "$NS" delete pod "$1" --wait=false >/dev/null
 }
 allowed=$(probe broker-probe-gw gateway.networking.k8s.io/gateway-name=ambit); blocked=$(probe broker-probe)
-[[ "$allowed" == 200 && "$blocked" == 000 ]] || fail "4 broker reachability: gateway-labelled pod $allowed (want 200), other pod $blocked (want 000)"
-kubectl -n "$GRANTS" get secret -l ambitproject.dev/connection=saas -o json | grep -q -e 'user01@acme' -e 'user09@acme' && fail "4 an email is readable in a grant Secret"
-pass "4 broker: only gateway pods reach it (others time out); grant Secrets hold no readable email or token"
+[[ "$allowed" == "R:200 0" && "$blocked" == "R:000 28" ]] || fail "4 broker reachability: gateway-labelled pod $allowed (want R:200 0), other pod $blocked (want R:000 28 timeout)"
+kubectl -n "$GRANTS" get secret -l ambitproject.dev/connection=saas -o json > "$W/grantsecrets.json" || fail "4 cannot list the grant Secrets"
+python3 - "$W/grantsecrets.json" <<'PY' || fail "4 a grant Secret is missing, is not sealed, or shows an identity or token in the clear"
+import base64, hashlib, json, sys
+d = json.load(open(sys.argv[1]))
+items = d.get("items", [])
+hashes = {e: hashlib.sha256(e.encode()).hexdigest()[:32] for e in ("user01@example.com", "user09@example.com")}
+expected = {"grant-saas-" + h for h in hashes.values()}
+names = {x["metadata"]["name"] for x in items}
+assert names == expected, ("grant Secrets", sorted(names), "want", sorted(expected))
+text_markers = ("user01@example.com", "user09@example.com", "at-user01", "rt-user01", "at-user09", "rt-user09", "access_token", "refresh_token", "\"email\"")
+raw_markers = tuple(m.encode() for m in text_markers)
+for x in items:
+    md = x["metadata"]
+    name = md["name"]
+    label_hash = md.get("labels", {}).get("ambitproject.dev/user")
+    assert label_hash in hashes.values() and name == "grant-saas-" + label_hash, ("grant user label", name, md.get("labels"))
+    assert md.get("labels") == {"ambitproject.dev/user": label_hash, "ambitproject.dev/connection": "saas", "app.kubernetes.io/managed-by": "ambit-console"}, md.get("labels")
+    assert not md.get("annotations"), ("grant annotations", md.get("annotations"))
+    metadata_text = json.dumps(md)
+    for marker in text_markers:
+        assert marker not in metadata_text, ("grant metadata shows", marker, name)
+    assert x["type"] == "Opaque", x["type"]
+    data = x.get("data", {})
+    assert set(data) == {"grant"}, ("grant data keys", sorted(data), name)
+    b64 = data["grant"]
+    assert isinstance(b64, str) and b64, ("missing grant data", name)
+    raw = base64.b64decode(b64)
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except Exception:
+        parsed = None
+    assert not isinstance(parsed, (dict, list)), ("grant is plain JSON, not sealed", name)
+    for marker in raw_markers:
+        assert marker not in raw, ("grant shows", marker.decode(), name)
+PY
+pass "4 broker: only gateway pods reach it (others time out); the grant Secrets exist and decode to sealed data with no readable email or token"
 
 # 5 · U4: user01's SaaS session ends at the provider -> the check marks her grant broken before her agent fails
 uid=$(kc_admin GET "/users?username=user01&exact=true" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)[0]["id"])')
@@ -205,6 +281,12 @@ cleanup_preset  # leftovers of an interrupted run
 sign_in keycloak user10 user10-test-pass
 CODE=$(api POST /api/apps/from-preset "{\"operation\":\"s5p$(date +%s)\",\"preset\":\"whoami-test\",\"version\":1,\"name\":\"whoami-p\",\"displayName\":\"Who am I (preset)\",\"clientID\":\"ambit-connect\",\"clientSecret\":\"saas-test-client-secret\",\"values\":{}}")
 [[ $CODE == 201 ]] || fail "7 add from preset: HTTP $CODE $(cat "$W/api")"
+# The test preset names Keycloak on host port 8080 (internal/presets/testing.yaml): on a cluster with its own host port the
+# Connection is changed to that port before anyone connects, so no request goes to port 8080 of this computer (#926).
+if [[ "$HOST_PORT" != 8080 ]]; then
+  kubectl -n "$NS" patch "connections.$G" whoami-p --type merge -p "$(printf '{"spec":{"authorizationURL":"%s","tokenURL":"%s","revocationURL":"%s"}}' \
+    "$KC/realms/saas/protocol/openid-connect/auth" "$KC/realms/saas/protocol/openid-connect/token" "$KC/realms/saas/protocol/openid-connect/revoke")" >/dev/null
+fi
 kubectl -n "$NS" wait "servers.$G" whoami-p --for=condition=Ready --timeout=120s >/dev/null || fail "7 whoami-p not Ready"
 connect_app whoami-p user01 user01-saas-pass
 CODE=$(api PUT /api/servers/whoami-p/tool-reader '{}')
@@ -249,11 +331,11 @@ ctl="app.kubernetes.io/name=ambit-controller"
 gw="gateway.networking.k8s.io/gateway-name=ambit"
 [[ $(pod_curl "$ctl" "http://ambit-console.$NS.svc:8083/v1/tools/whoami-p") == 200 ]] || fail "10 controller cannot reach the tools port (positive control)"
 [[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8082/healthz") == 200 ]] || fail "10 gateway cannot reach the broker (positive control)"
-[[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8083/v1/tools/whoami-p") == 000 ]] || fail "10 gateway reached the tools port"
-[[ $(pod_curl "$ctl" "http://ambit-console.$NS.svc:8082/healthz") == 000 ]] || fail "10 controller reached the broker"
+[[ $(pod_curl_result "$gw" "http://ambit-console.$NS.svc:8083/v1/tools/whoami-p") == "R:000 28" ]] || fail "10 gateway did not time out at the tools port"
+[[ $(pod_curl_result "$ctl" "http://ambit-console.$NS.svc:8082/healthz") == "R:000 28" ]] || fail "10 controller did not time out at the broker"
 # the console's main port is for the gateway only (the gateway writes the caller address that the console records)
 [[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8080/healthz") == 200 ]] || fail "10 gateway cannot reach the console's main port (positive control)"
-[[ $(pod_curl "$ctl" "http://ambit-console.$NS.svc:8080/healthz") == 000 ]] || fail "10 controller reached the console's main port"
-[[ $(pod_curl "app=probe" "http://ambit-console.$NS.svc:8080/healthz") == 000 ]] || fail "10 a probe pod reached the console's main port"
+[[ $(pod_curl_result "$ctl" "http://ambit-console.$NS.svc:8080/healthz") == "R:000 28" ]] || fail "10 controller did not time out at the console's main port"
+[[ $(pod_curl_result "app=probe" "http://ambit-console.$NS.svc:8080/healthz") == "R:000 28" ]] || fail "10 a probe pod did not time out at the console's main port"
 pass "10 network policy separates broker and tools ports, and keeps the console's main port to the gateway"
 done_step 5

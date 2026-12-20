@@ -14,6 +14,10 @@
 #   6 refused sign-ins and console requests (#566): a request without a session, a viewer's 403, an offboarded person's console
 #     sign-in and a wrong CLI sign-in code each write one refusal record with the person and the reason, and the audit
 #     export has them in refusals.csv; no gateway-call count changes
+#   7 the collector's OTLP port takes records from Ambit's own senders only (the NetworkPolicy)
+#   8 a CA Secret of the OTLP export (evidence.export.otlp.tls.caSecret) that does not exist, has no key ca.crt or holds no PEM certificate
+#     does not stop the collector (#883): it stays ready, ClickHouse gets every call, the failed export is counted and says "unknown
+#     authority"; with the cluster's own CA in the Secret the export reaches the API server's TLS port (the error is then an HTTP one)
 # Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepevidence.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
@@ -22,7 +26,7 @@ source test/lib.sh
 LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 CH_POD=ambit-clickhouse-0
 G=ambitproject.dev
-SCIM_ID=""; DEACTIVATED=""
+SCIM_ID=""; DEACTIVATED=""; CH_DOWN=""
 PATCH_ON='{"Operations":[{"op":"replace","path":"active","value":true}]}'
 PATCH_OFF='{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"Replace","path":"active","value":"False"}]}'
 scim() { # scim METHOD PATH [JSON]: as the identity provider; body in $W/api
@@ -39,6 +43,14 @@ cleanup() {
   kubectl -n "$NS" delete "accessrules.$G" evidence-everyone-mock evidence-snapshot --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" exec "$CH_POD" -- rm -f /tmp/console.test /tmp/otel_logs.sql >/dev/null 2>&1 || true
   ch "DROP DATABASE IF EXISTS evidence_test SYNC" >/dev/null 2>&1 || true
+  if [[ -n "$CH_DOWN" ]]; then
+    kubectl -n "$NS" scale statefulset/ambit-clickhouse --replicas=1 >/dev/null 2>&1 || true
+    CH_DOWN=""
+  fi
+  if [[ -n "${EXPORT8:-}" ]]; then  # step 8: the export off again, and its test Secret gone
+    kubectl -n "$NS" delete secret "$CASEC" --ignore-not-found >/dev/null 2>&1 || true
+    helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 6m >/dev/null 2>&1 || true
+  fi
 }
 trap 'rc=$?; cleanup; on_exit $rc' EXIT
 
@@ -59,6 +71,7 @@ out=$(kubectl -n "$NS" exec "$CH_POD" -- sh -c "cd /tmp && env AMBIT_TEST_CLICKH
 grep -q -- "--- PASS: TestEvidenceOnClickHouse" <<<"$out" && grep -q -- "--- PASS: TestOffboardingEvidenceOnClickHouse" <<<"$out" && grep -q -- "--- PASS: TestAccessEvidenceOnClickHouse" <<<"$out" && grep -q -- "--- PASS: TestCaptureEvidenceOnClickHouse" <<<"$out" || fail "1 tests did not run: $(tail -5 <<<"$out")"
 pass "1 export queries on ClickHouse $(ch 'SELECT version()'): only gateway records, count matches, one-person filter, offboarding grace and accepted statuses, snapshot lookup, $(grep -o 'retention [^ ]* from [a-z]*' <<<"$out" || true)"
 
+at_case_where 2 AT-AUDIT-04
 # 2 · a closed period [from, to) around two requests: user09's model call and a wrong key
 from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 sleep 1
@@ -84,18 +97,26 @@ code=$(command curl -s -b "$W/jar" -D "$W/zip-headers" -o "$W/audit.zip" -w '%{h
 [[ "$code" == 200 ]] || fail "2 audit export answered $code: $(head -c 300 "$W/audit.zip")"
 grep -qi '^content-type: application/zip' "$W/zip-headers" || fail "2 not a ZIP: $(cat "$W/zip-headers")"
 sum=$(uv run --no-project python - "$W/audit.zip" "$want" <<'PY'
-import csv, hashlib, io, json, sys, zipfile
-z = zipfile.ZipFile(sys.argv[1])
-names = z.namelist()
-assert names[-1] == "manifest.json", names
-m = json.loads(z.read("manifest.json"))
-for f in m["files"]:
-    b = z.read(f["name"])
-    rows = list(csv.reader(io.StringIO(b.decode("utf-8"), newline="")))
-    assert hashlib.sha256(b).hexdigest() == f["sha256"], ("sha256", f["name"])
-    assert len(rows) - 1 == f["rows"], ("rows", f["name"], len(rows) - 1, f["rows"])
+import csv, hashlib, io, json, os, sys, zipfile
+path, want = sys.argv[1], int(sys.argv[2])
+EXPECTED = ["calls.csv", "daily-counts.csv", "app-requests.csv", "compression.csv", "guard-records.csv", "injection.csv", "refusals.csv"]
+def verify(p):
+    z = zipfile.ZipFile(p)
+    names = z.namelist()
+    assert names[-1] == "manifest.json", names
+    m = json.loads(z.read("manifest.json"))
+    listed = [f["name"] for f in m["files"]]
+    assert set(listed) == set(names[:-1]), ("manifest files", listed, names)
+    assert set(EXPECTED) <= set(listed), ("manifest lacks a payload", set(EXPECTED) - set(listed))
+    for f in m["files"]:
+        b = z.read(f["name"])
+        rows = list(csv.reader(io.StringIO(b.decode("utf-8"), newline="")))
+        assert hashlib.sha256(b).hexdigest() == f["sha256"], ("sha256", f["name"])
+        assert len(rows) - 1 == f["rows"], ("rows", f["name"], len(rows) - 1, f["rows"])
+    return z, m
+z, m = verify(path)
 calls = list(csv.DictReader(io.StringIO(z.read("calls.csv").decode("utf-8"), newline="")))
-assert len(calls) == int(sys.argv[2]), ("calls.csv", len(calls), "count()", sys.argv[2])
+assert len(calls) == want, ("calls.csv", len(calls), "count()", want)
 assert any(c["email"] == "user09@example.com" and c["model"] == "mock/echo" and c["status"] == "200" for c in calls), "user09's call"
 bad = [c for c in calls if c["identity"] == "invalid key"]
 assert bad and all(c["client_address"] and c["email"] == "" for c in bad), ("wrong-key row", bad)
@@ -103,7 +124,23 @@ assert all(c["client_address"] == "" for c in calls if c["identity"] != "invalid
 days = list(csv.DictReader(io.StringIO(z.read("daily-counts.csv").decode("utf-8"), newline="")))
 assert sum(int(d["records"]) for d in days) == len(calls), "daily counts"
 assert m["parameters"]["email"] == "" and m["sources"]["auditRetentionFrom"] == "table", m["sources"]
-print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+# Tamper detection: change a row in a copy and check that verification fails.
+tampered = os.path.join(os.path.dirname(path), "audit-tampered.zip")
+with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tampered, "w") as zout:
+    for name in zin.namelist():
+        b = zin.read(name)
+        if name == "calls.csv":
+            old = b"user09@example.com"
+            assert old in b, "calls.csv has no user09 row to tamper"
+            b = b.replace(old, b"user09@example.org", 1)
+        zout.writestr(name, b)
+try:
+    verify(tampered)
+except AssertionError as e:
+    assert "sha256" in str(e), e
+else:
+    raise AssertionError("the tampered copy verified")
+print(hashlib.sha256(open(path, "rb").read()).hexdigest())
 PY
 ) || fail "2 the ZIP does not match its manifest or the store"
 [[ $(api GET /api/evidence) == 200 ]] || fail "2 GET /api/evidence: $(cat "$W/api")"
@@ -234,31 +271,39 @@ atv=$(uv run --no-project python -c "import csv,io,json,sys,zipfile;z=zipfile.Zi
 [[ "$(command curl -s -b "$W/jar" -o /dev/null -w '%{http_code}' "$BASE/api/evidence/access.zip?date=$today&at=2000-01-01T00:00:00Z")" == 400 ]] || fail "5 an at outside the date was not refused with 400"
 kubectl -n "$NS" delete "accessrules.$G" evidence-snapshot --ignore-not-found >/dev/null
 pass "5 access export: grants.csv equals the AccessRules (rules version $v1); after a change the day lists $v1 and $v2; at=$at gives $v1; an at outside the date is refused"
+at_case_where 6 AT-AUDIT-02
 # 6 · refused sign-ins and console requests: each refusal is one record with the person and the reason (#566)
+refs() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal' AND Timestamp >= parseDateTime64BestEffort('$from', 9) AND $1"; }
+wait_refs() { # wait_refs QUERY WANT WHAT: the exact count, failing at once when there are duplicates
+  local q=$1 want=$2 what=$3 i v
+  for i in $(seq 1 60); do
+    v=$(refs "$q")
+    [[ "$v" == "$want" ]] && return 0
+    (( v > want )) && break
+    sleep 2
+  done
+  fail "6 $what: $v refusal record(s), want exactly $want for: $q"
+}
+WRITTEN='192.0.2.99'
+source_nonempty="LogAttributes['ambit.refusal.source'] != '' AND LogAttributes['ambit.refusal.source'] != '$WRITTEN'"
 [[ $(command curl -s -o /dev/null -w '%{http_code}' "$BASE/api/admin/keys") == 401 ]] || fail "6 a request without a session was not answered 401"
 sign_in keycloak user10 user10-test-pass
-refs() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal' AND Timestamp >= parseDateTime64BestEffort('$from', 9) AND $1"; }
-wrongcode="LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.refusal.source'] != ''"
-n0=$(refs "$wrongcode") # the wrong-code records with a source so far: the two lookups below add two
-[[ $(api POST /api/cli/lookup '{"code":"ZZZZ-ZZZZ"}') == 404 ]] || fail "6 a wrong CLI code was not answered 404"
-# a caller cannot write the address of its own refusal: the Gateway replaces x-ambit-client-address on the console route (the page of the sign-in shows it)
-[[ $(command curl -s -o /dev/null -w '%{http_code}' -X POST -b "$W/jar" -H 'Content-Type: application/json' -H 'X-Ambit-Client-Address: 192.0.2.99' -d '{"code":"YYYY-YYYY"}' "$BASE/api/cli/lookup") == 404 ]] || fail "6 a wrong CLI code with a forged address header was not answered 404"
-want6=(
-  "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-signed-in' AND LogAttributes['ambit.actor'] = ''"
-  "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-allowed' AND LogAttributes['ambit.actor'] = 'user01@example.com' AND LogAttributes['ambit.actor.role'] = 'viewer' AND LogAttributes['ambit.refusal.route'] LIKE '%/api/evidence%' AND LogAttributes['ambit.refusal.status'] = '403'"
-  "LogAttributes['ambit.refusal.area'] = 'console-sign-in' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com'"
-  "LogAttributes['ambit.refusal.area'] = 'cli-sign-in' AND LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.actor'] = 'user10@example.com' AND LogAttributes['ambit.refusal.source'] != ''"
-)
-for w in "${want6[@]}"; do
-  for _ in $(seq 1 60); do [[ "$(refs "$w")" -ge 1 ]] && break; sleep 2; done
-  [[ "$(refs "$w")" -ge 1 ]] || fail "6 no refusal record for: $w"
+wait_refs "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-signed-in' AND LogAttributes['ambit.actor'] = '' AND $source_nonempty" 1 "request without a session"
+# The viewer's two refused requests in check 3 each have exactly one row: one per route.
+for route in 'GET /api/evidence' 'GET /api/evidence/{file}'; do
+  wait_refs "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-allowed' AND LogAttributes['ambit.actor'] = 'user01@example.com' AND LogAttributes['ambit.actor.role'] = 'viewer' AND LogAttributes['ambit.refusal.route'] = '$route' AND LogAttributes['ambit.refusal.status'] = '403' AND $source_nonempty" 1 "the viewer's refused request $route"
 done
-# the forged address did not reach the record: the Gateway wrote the address of the connection
-for _ in $(seq 1 60); do [[ "$(refs "$wrongcode")" -ge $((n0 + 2)) ]] && break; sleep 2; done
-[[ "$(refs "$wrongcode")" -ge $((n0 + 2)) ]] || fail "6 the record of the wrong CLI code with a forged address header never arrived, so the check of the address proves nothing"
-[[ "$(refs "LogAttributes['ambit.refusal.source'] = '192.0.2.99'")" == 0 ]] || fail "6 a caller-sent x-ambit-client-address reached a refusal record"
+wait_refs "LogAttributes['ambit.refusal.area'] = 'console-sign-in' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com' AND $source_nonempty" 1 "the offboarded console sign-in"
+wrongcode="LogAttributes['ambit.refusal.area'] = 'cli-sign-in' AND LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.actor'] = 'user10@example.com' AND $source_nonempty"
+n0=$(refs "$wrongcode") # the wrong-code records with a source so far: the two lookups below add one each
+[[ $(api POST /api/cli/lookup '{"code":"ZZZZ-ZZZZ"}') == 404 ]] || fail "6 a wrong CLI code was not answered 404"
+wait_refs "$wrongcode" $((n0 + 1)) "the first wrong CLI code"
+# a caller cannot write the address of its own refusal: the Gateway replaces x-ambit-client-address on the console route (the page of the sign-in shows it)
+[[ $(command curl -s -o /dev/null -w '%{http_code}' -X POST -b "$W/jar" -H 'Content-Type: application/json' -H "X-Ambit-Client-Address: $WRITTEN" -d '{"code":"YYYY-YYYY"}' "$BASE/api/cli/lookup") == 404 ]] || fail "6 a wrong CLI code with a forged address header was not answered 404"
+wait_refs "$wrongcode" $((n0 + 2)) "the second wrong CLI code with a forged address header"
+[[ $(refs "LogAttributes['ambit.refusal.source'] = '$WRITTEN'") == 0 ]] || fail "6 a caller-sent x-ambit-client-address reached a refusal record"
 # a refusal record has no jwt.email, no key, no code and no content (the body is the word refusal)
-for bad in "LogAttributes['jwt.email'] != ''" "match(toString(LogAttributes), 'ambit_[a-z2-7]{20}')" "position(toString(LogAttributes), 'ZZZZ') > 0" "Body != 'refusal'"; do
+for bad in "LogAttributes['jwt.email'] != ''" "match(toString(LogAttributes), 'ambit_[a-z2-7]{20}')" "position(toString(LogAttributes), 'ZZZZ') > 0" "position(toString(LogAttributes), 'YYYY') > 0" "Body != 'refusal'"; do
   [[ "$(refs "$bad")" == 0 ]] || fail "6 a refusal record matches [$bad]: $(ch "SELECT toString(LogAttributes) FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal' AND Timestamp >= parseDateTime64BestEffort('$from', 9) AND $bad LIMIT 1" | cut -c1-600)"
 done
 to=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -269,11 +314,22 @@ import csv, io, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 rows = list(csv.DictReader(io.StringIO(z.read("refusals.csv").decode("utf-8"), newline="")))
 assert len(rows) == int(sys.argv[2]), ("refusals.csv", len(rows), "records", sys.argv[2])
-assert any(r["area"] == "console-sign-in" and r["reason"] == "offboarded" and r["actor"] == "keytest@example.com" for r in rows), "offboarded sign-in row"
-assert any(r["area"] == "cli-sign-in" and r["reason"] == "wrong-code" for r in rows), "cli-sign-in row"
+assert len({(r["time"], r["area"], r["reason"], r["actor"], r["route"], r["status"], r["source"]) for r in rows}) == len(rows), "duplicate refusal rows"
+def one(**kw):
+    m = [r for r in rows if all(r.get(k) == v for k, v in kw.items())]
+    assert len(m) == 1, (kw, len(m), m[:2])
+    return m[0]
+one(area="console-api", reason="not-signed-in", actor="", status="401")
+one(area="console-sign-in", reason="offboarded", actor="keytest@example.com")
+wrong = [r for r in rows if r["area"] == "cli-sign-in" and r["reason"] == "wrong-code" and r["actor"] == "user10@example.com" and r["status"] == "404"]
+assert len(wrong) == 2 and len({r["time"] for r in wrong}) == 2, ("wrong-code rows", wrong)
+for route in ("GET /api/evidence", "GET /api/evidence/{file}"):
+    one(area="console-api", reason="not-allowed", actor="user01@example.com", route=route, status="403")
+assert all(r["source"] and r["source"] != "192.0.2.99" for r in rows), "refusal row without the Gateway address"
 PY
-pass "6 refusal records with person and reason: no session (401, address), a viewer (403, role, route), an offboarded person's console sign-in, a wrong CLI code; none has a jwt.email, a key or a code; refusals.csv has all of them"
+pass "6 refusal records with person, reason and address: no session (401), the viewer's two requests (403, role, route), an offboarded person's console sign-in, two wrong CLI codes each exactly one row; none has a jwt.email, a key, a code or a response body; refusals.csv has all of them"
 
+at_case_where 7 AT-GHSA-9m8v-xj79-xq8w
 # 7 · the collector's OTLP port takes records from Ambit's own senders only (the chart's NetworkPolicy ambit-otel-collector, whose
 #     list test/chart.sh checks against every workload that sends records): a pod without a sender's label times out (curl exit 28,
 #     no HTTP answer); a pod with the label of each sender gets an HTTP answer from the collector (any status: it is not a gRPC call).
@@ -301,4 +357,124 @@ for label in app.kubernetes.io/name=ambit-auth app.kubernetes.io/name=ambit-cons
   [[ "$got" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "7 a pod with the label $label got no HTTP answer from the collector's OTLP port: '$got'"
 done
 pass "7 the collector's OTLP port: a pod without a sender's label times out; a pod with the label of the guard, the console, the controller, ambit-auth or the gateway gets an answer"
+at_case_where 8 AT-AUDIT-03
+# 8 · a CA Secret of the OTLP export that is not usable does not stop the collector (#883). The export goes to the API server's TLS port
+#     (https://kubernetes.default.svc:443), which every cluster has: it answers 401 or 403 to the records, so the export always fails, and the
+#     reason in the collector's log tells whether the CA was used ("unknown authority": not; an HTTP error: yes).
+CASEC=ambit-export-ca-test
+EXPORT8=1
+helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml \
+  --set evidence.export.otlp.enabled=true --set evidence.export.otlp.protocol=http --set evidence.export.otlp.endpoint=https://kubernetes.default.svc:443 \
+  --set evidence.export.otlp.tls.caSecret="$CASEC" --set evidence.export.otlp.timeout=3s --set evidence.export.otlp.retry.initialInterval=1s \
+  --set evidence.export.otlp.retry.maxInterval=1s --set evidence.export.otlp.retry.maxElapsedTime=3s --wait --timeout 6m >/dev/null \
+  || fail "8 helm upgrade with the export on and a CA Secret that does not exist"
+user_calls() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['jwt.email'] = 'user09@example.com'"; }
+col_pod() { live_pod "$NS" -l app.kubernetes.io/name=ambit-otel-collector --field-selector=status.phase=Running; }
+col_failed() { # the export's failed records, from the collector's own metrics (through the API server: the image has no shell)
+  kubectl get --raw "/api/v1/namespaces/$NS/pods/$(col_pod):8888/proxy/metrics" | awk '/^otelcol_exporter_send_failed_log_records(_total)?\{/ && /exporter="otlphttp\/export"/ {s += $NF} END {print s + 0}'
+}
+ca_case() { # ca_case LABEL INIT_LOG_PATTERN: a restart of the collector with the Secret as it is now
+  local label=$1 want=$2 before after
+  kubectl -n "$NS" rollout restart deploy/ambit-otel-collector >/dev/null
+  kubectl -n "$NS" rollout status deploy/ambit-otel-collector --timeout=180s >/dev/null || fail "8 $label: the collector is not ready"
+  wait_for 60 '[[ $(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector --no-headers | wc -l) -eq 1 ]]' || fail "8 $label: the old collector pod is still there"  # logs of deploy/ read one pod
+  [[ $(kubectl -n "$NS" get pod "$(col_pod)" -o jsonpath='{.status.initContainerStatuses[?(@.name=="export-ca")].state.terminated.exitCode}') == 0 ]] || fail "8 $label: the init container export-ca did not end with exit code 0"
+  kubectl -n "$NS" logs deploy/ambit-otel-collector -c export-ca | grep -- "$want" >/dev/null || fail "8 $label: the log of export-ca lacks '$want': $(kubectl -n "$NS" logs deploy/ambit-otel-collector -c export-ca | cut -c1-400)"
+  before=$(user_calls); M=$(token user09)
+  for _ in 1 2 3 4 5; do [[ $(mock "$M") == 200 ]] || fail "8 $label: a model call did not answer 200"; done
+  wait_for 90 "[[ \$(user_calls) -ge $((before + 5)) ]]" || fail "8 $label: ClickHouse got $(( $(user_calls) - before )) of 5 calls"
+  sleep 3; after=$(user_calls); [[ $after == $((before + 5)) ]] || fail "8 $label: ClickHouse has $((after - before)) records for 5 calls"
+  wait_for 90 '[[ $(col_failed) -gt 0 ]]' || fail "8 $label: the failed export is not counted"
+  [[ $(kubectl -n "$NS" get deploy ambit-otel-collector -o jsonpath='{.status.availableReplicas}') == 1 ]] || fail "8 $label: the collector is not available"
+}
+unknown() { kubectl -n "$NS" logs deploy/ambit-otel-collector | grep "unknown authority" >/dev/null; }
+ca_case "no Secret" "does not exist"
+# #881: the alerts AmbitAuditLogsDropped and AmbitAuditExportFailing read these names and labels. The collector of the chart writes them without
+# the suffix _total (the exporter clickhouse and the receiver otlp are the real ones; the export's own exporter is checked by test/collector-export.sh).
+scrape=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/$(col_pod):8888/proxy/metrics")
+grep -q '^otelcol_exporter_sent_log_records{[^}]*exporter="clickhouse"' <<<"$scrape" || fail "8 the collector does not write otelcol_exporter_sent_log_records for the exporter clickhouse"
+grep -q '^otelcol_receiver_refused_log_records{[^}]*receiver="otlp"' <<<"$scrape" || fail "8 the collector does not write otelcol_receiver_refused_log_records for the receiver otlp"
+grep -q '^otelcol_exporter_send_failed_log_records{[^}]*exporter="otlphttp/export"' <<<"$scrape" || fail "8 the collector does not write otelcol_exporter_send_failed_log_records for the export"
+grep -q '_log_records_total' <<<"$scrape" && fail "8 the collector writes a counter of log records with the suffix _total"
+wait_for 60 unknown || fail "8 no Secret: the export did not fail with an unknown authority (does it use the system CAs?)"
+kubectl -n "$NS" create secret generic "$CASEC" --from-literal=other=x >/dev/null
+ca_case "a Secret without the key ca.crt" "does not exist"
+wait_for 60 unknown || fail "8 no key: the export did not fail with an unknown authority"
+kubectl -n "$NS" create secret generic "$CASEC" --from-literal=ca.crt='this is not a PEM file' --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+ca_case "a ca.crt that is not PEM" "no certificate"
+wait_for 60 unknown || fail "8 not PEM: the export did not fail with an unknown authority"
+# The cluster's CA behind a comment line with a DEL character and a C1 control character: the check writes the certificate only, and exits 0
+{ printf '# note \177 \302\220\n'; kubectl -n "$NS" get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}'; } > "$W/cluster-ca.crt"
+kubectl -n "$NS" create secret generic "$CASEC" --from-file=ca.crt="$W/cluster-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+ca_case "the cluster's CA with control characters before it" "using the CA of the Secret"
+wait_for 60 'kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -E "Forbidden|Unauthorized|Not Found|40[134]" >/dev/null' || fail "8 the cluster's CA: the export did not reach the API server: $(kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -i 'export' | tail -2 | cut -c1-400)"
+unknown && fail "8 the cluster's CA: the export still fails with an unknown authority"
+# Audit loss while requests continue: stop ClickHouse, send calls (they must still answer), see the collector's dropped
+# records counter for the clickhouse exporter rise, and verify that the rendered critical alert fires for that rise.
+col_dropped() {
+  kubectl get --raw "/api/v1/namespaces/$NS/pods/$(col_pod):8888/proxy/metrics" | awk '/^otelcol_exporter_send_failed_log_records(_total)?\{/ && /exporter="clickhouse"/ {s += $NF} END {print s + 0}'
+}
+dropped_before=$(col_dropped)
+CH_DOWN=1
+kubectl -n "$NS" scale statefulset/ambit-clickhouse --replicas=0 >/dev/null
+for _ in $(seq 1 60); do [[ -z "$(kubectl -n "$NS" get pod ambit-clickhouse-0 -o name 2>/dev/null)" ]] && break; sleep 2; done
+[[ -z "$(kubectl -n "$NS" get pod ambit-clickhouse-0 -o name 2>/dev/null)" ]] || fail "8 ClickHouse did not stop for the audit-loss check"
+M=$(token user09)
+for _ in 1 2 3 4 5; do [[ $(mock "$M") == 200 ]] || fail "8 a model call did not answer 200 while ClickHouse was down"; done
+# The ClickHouse exporter retries a failed batch for up to 5 minutes before it drops it and counts the send as failed.
+for _ in $(seq 1 240); do [[ $(col_dropped) -gt $dropped_before ]] && break; sleep 2; done
+dropped_after=$(col_dropped)
+[[ "$dropped_after" -gt "$dropped_before" ]] || fail "8 the collector's dropped-records counter for clickhouse did not rise while ClickHouse was down ($dropped_before -> $dropped_after)"
+kubectl -n "$NS" scale statefulset/ambit-clickhouse --replicas=1 >/dev/null
+kubectl -n "$NS" rollout status statefulset/ambit-clickhouse --timeout=300s >/dev/null || fail "8 ClickHouse did not come back after the audit-loss check"
+CH_DOWN=""
+delta=$((dropped_after - dropped_before))
+helm template ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set alerts.enabled=true > "$W/alerts-render.yaml" ||
+  fail "8 cannot render the chart with alerts for the audit-loss alert check"
+uv run --no-project --with pyyaml python - "$W" <<'PY' || fail "8 cannot write the alert rules for promtool"
+import sys, yaml
+w = sys.argv[1]
+rules = [d for d in yaml.safe_load_all(open(f"{w}/alerts-render.yaml", encoding="utf-8")) if d and d.get("kind") == "PrometheusRule"]
+assert len(rules) == 1, len(rules)
+yaml.safe_dump({"groups": rules[0]["spec"]["groups"]}, open(f"{w}/rules.yaml", "w"))
+PY
+pod=$(col_pod)
+cat > "$W/alert-tests.yaml" <<YAML
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="$NS",pod="$pod",exporter="clickhouse"}'
+        values: '0x5 ${delta}x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: $NS, pod: $pod }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (${delta})"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n $NS logs deploy/ambit-otel-collector"
+YAML
+docker run --rm --user "$(id -u):$(id -g)" -v "$W:/w" -w /w --entrypoint promtool prom/prometheus:v3.7.3 check rules rules.yaml >/dev/null ||
+  fail "8 promtool refused the rendered alert rules"
+docker run --rm --user "$(id -u):$(id -g)" -v "$W:/w" -w /w --entrypoint promtool prom/prometheus:v3.7.3 test rules alert-tests.yaml >/dev/null ||
+  fail "8 the rendered AmbitAuditLogsDropped alert did not fire for the measured dropped-records rise ($delta)"
+pass "8 an export CA Secret that is missing, has no ca.crt key or has no PEM certificate: the collector stays ready, ClickHouse gets every call, the export fails closed (unknown authority) and is counted; the cluster's own CA is used; with ClickHouse stopped calls still answer 200, the collector's clickhouse dropped-records counter rose by $delta and the rendered AmbitAuditLogsDropped alert fires"
+
+# 9 · access-log attribute ambit.person (FX8c): a call with a personal key has a person ID (p- and 24 base32 characters); a
+#     call with a token of another issuer (the Keycloak test realm, not Ambit's sign-in issuer) has an empty one.
+sign_in keycloak user10 user10-test-pass
+mkkey evidence-person-key llm
+key_code=$(mock "$KEY")
+[[ "$key_code" == 200 ]] || fail "9 the key call did not answer 200: $key_code $(head -c 200 "$W/llm")"
+tok_since=$(ch "SELECT now64(3)")
+kt=$(token user09)
+tok_code=$(mock "$kt")
+[[ "$tok_code" == 200 ]] || fail "9 the token call did not answer 200: $tok_code $(head -c 200 "$W/llm")"
+wait_for 90 "[[ \$(ch \"SELECT countIf(match(LogAttributes['ambit.person'], '^p-[a-z2-7]{24}\$')) FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['ambit.key_id'] = '$KID' AND Timestamp >= now() - INTERVAL 5 MINUTE\") -ge 1 ]]" ||
+  fail "9 the key call did not reach otel_logs with ambit.person set to a person ID: $(ch "SELECT LogAttributes['ambit.key_id'], LogAttributes['ambit.person'], LogAttributes['jwt.email'] FROM otel.otel_logs WHERE LogAttributes['ambit.key_id'] = '$KID' ORDER BY Timestamp DESC LIMIT 1")"
+wait_for 90 "[[ \$(ch \"SELECT countIf(LogAttributes['ambit.person'] = '') FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['jwt.email'] = 'user09@example.com' AND LogAttributes['ambit.identity'] = 'jwt' AND Timestamp >= toDateTime64('$tok_since', 3)\") -ge 1 ]]" ||
+  fail "9 the other-issuer token call did not reach otel_logs with ambit.person empty: $(ch "SELECT LogAttributes['ambit.person'], LogAttributes['jwt.email'], LogAttributes['ambit.token_issuer'] FROM otel.otel_logs WHERE LogAttributes['jwt.email'] = 'user09@example.com' AND LogAttributes['ambit.identity'] = 'jwt' AND Timestamp >= toDateTime64('$tok_since', 3) ORDER BY Timestamp DESC LIMIT 1")"
+pass "9 ambit.person in otel_logs: a key call carries a person ID ($(ch "SELECT LogAttributes['ambit.person'] FROM otel.otel_logs WHERE LogAttributes['ambit.key_id'] = '$KID' AND match(LogAttributes['ambit.person'], '^p-[a-z2-7]{24}\$') ORDER BY Timestamp DESC LIMIT 1")); a token of another issuer has it empty"
 done_step evidence

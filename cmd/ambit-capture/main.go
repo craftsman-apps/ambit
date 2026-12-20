@@ -46,7 +46,7 @@ func run() error {
 	if ns == "" {
 		return fmt.Errorf("AMBIT_NAMESPACE is not set")
 	}
-	maxItem, err := bytesEnv("AMBIT_CAPTURE_MAX_ITEM_BYTES", 256<<10)
+	maxItem, err := maxItemBytes(envOr("AMBIT_CAPTURE_MAX_ITEM_BYTES", "256Ki"))
 	if err != nil {
 		return err
 	}
@@ -71,7 +71,8 @@ func run() error {
 		return err
 	}
 	keys := &capture.ConfigMapKeys{Client: kube, Namespace: ns}
-	windows := capture.KubeWindows{Client: mgr.GetClient(), Namespace: ns}
+	state := &capture.ConfigMapState{Client: kube, Namespace: ns}
+	windows := capture.KubeWindows{Client: mgr.GetClient(), Namespace: ns, State: state}
 
 	var masker guard.Masker = guard.Builtin{}
 	if a := os.Getenv("AMBIT_PRESIDIO_ANALYZER_URL"); a != "" {
@@ -92,7 +93,7 @@ func run() error {
 	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
 	srv := &capture.Server{
 		Windows:           windows,
-		Processor:         &capture.Processor{Masker: capture.Both{Personal: masker}, Keys: keys, MaxItem: int(maxItem)},
+		Processor:         &capture.Processor{Masker: capture.Both{Personal: masker}, Keys: keys, MaxItem: maxItem},
 		Sink:              sink,
 		MaxBytesPerWindow: maxWindow,
 		Limits:            capture.LimitsFor(memoryMiB),
@@ -122,6 +123,8 @@ func run() error {
 	}
 	keys.Load(ctx) // before the first span and before the readiness probe answers
 	go keys.Run(ctx, 5*time.Second)
+	state.Load(ctx)
+	go state.Run(ctx, capture.StateEvery)
 	srv.Start(ctx)
 	g := srv.GRPC(creds)
 	go func() { <-ctx.Done(); g.GracefulStop() }()
@@ -150,6 +153,10 @@ func bytesEnv(k string, d int64) (int64, error) {
 	if v == "" {
 		return d, nil
 	}
+	return parseBytes(k, v)
+}
+
+func parseBytes(k, v string) (int64, error) {
 	if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 		return n, nil
 	}
@@ -158,6 +165,20 @@ func bytesEnv(k string, d int64) (int64, error) {
 		return 0, fmt.Errorf("%s: %w", k, err)
 	}
 	return q.Value(), nil
+}
+
+// maxItemBytes reads AMBIT_CAPTURE_MAX_ITEM_BYTES: 1Ki to 8Mi, the range that the chart (capture.maxItemBytes) and the
+// console check too.
+func maxItemBytes(v string) (int, error) {
+	const k = "AMBIT_CAPTURE_MAX_ITEM_BYTES"
+	n, err := parseBytes(k, v)
+	if err != nil {
+		return 0, err
+	}
+	if n < 1<<10 || n > 8<<20 {
+		return 0, fmt.Errorf("%s must be from 1Ki to 8Mi, not %q", k, v)
+	}
+	return int(n), nil
 }
 
 func serverTLS() (credentials.TransportCredentials, error) {

@@ -45,7 +45,7 @@ spec:
       serviceAccountName: ambit-router
       # preStop 5 s + drain 25 s + 5 s margin: held requests finish during a rollout or scale-down.
       terminationGracePeriodSeconds: 35
-      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: router
           image: "{{ .Values.console.image.repository }}:{{ .Values.console.image.tag | default .Chart.AppVersion }}"

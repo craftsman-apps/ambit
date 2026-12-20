@@ -33,7 +33,7 @@ type State = Record<string, any>;
 const fresh = (): State => ({
   me: { email: "user10@example.com", name: "user10", role: "admin", groups: ["eng"], bootstrap: false },
   config: { mode: "direct", accessMode: "enforce", version: "0.7.0" },
-  models: [model("gpt")], servers: [server("time")], rules: [rule("eng")], requests: [], connections: [], dependencies: [dep("Gateway", true), dep("ClickHouse", true)],
+  models: [model("gpt")], servers: [server("time")], rules: [rule("eng")], requests: [], held: [], connections: [], dependencies: [dep("Gateway", true), dep("ClickHouse", true)],
   budgets: [budget("eng", 10)], agents: [], adminKeys: [], ownKeys: [], unfinishedModels: [], unfinishedApps: [],
   access: { groups: ["eng"], models: ["gpt"], servers: [{ server: "time", allTools: true, tools: [], rules: ["eng"] }] },
   daily: [{ day: day(1), kind: "llm", requests: 80, refused: 2, failed: 1 }, { day: day(1), kind: "mcp", requests: 20, refused: 0, failed: 0 }, { day: TODAY, kind: "llm", requests: 30, refused: 1, failed: 0 }],
@@ -57,6 +57,7 @@ async function mock(page: Page, s: State): Promise<string[]> {
       case "/api/servers": return json(route, s.servers);
       case "/api/access-rules": return json(route, s.rules);
       case "/api/server-requests": return json(route, s.requests);
+      case "/api/people/held": return json(route, { held: s.held ?? [] });
       case "/api/connections": return s.connectionsStatus ? json(route, { error: "The connections could not be read." }, s.connectionsStatus) : json(route, s.connections);
       case "/api/me/access": return json(route, s.access);
       case "/api/dependencies": return s.dependenciesStatus === 200 ? json(route, s.dependencies) : json(route, { error: "The health check failed." }, s.dependenciesStatus);
@@ -100,6 +101,7 @@ const sources: Source[] = [
   ["an MCP server that is not ready", "server", "fails", "Fails now", (s) => { s.servers = [server("time", { ready: "False" })]; }, (s) => { s.servers = [server("time")]; }, /An MCP server is not ready: time/, "/servers", "servers"],
   ["changed tools", "server-tools", "waits", "Waits for you", (s) => { s.servers = [server("time", { changedTools: ["a"] })]; }, (s) => { s.servers = [server("time")]; }, /An MCP server has changed tools.*: time/, "/servers", "servers"],
   ["a server request", "request", "waits", "Waits for you", (s) => { s.requests = [request("jira")]; }, (s) => { s.requests = []; }, /An MCP server request waits for an approver: jira/, "/servers", "servers"],
+  ["a held address", "held", "waits", "Waits for you", (s) => { s.held = [{ email: "alice@example.com", source: "https://login.acme.test", subject: "u-new", knownSubject: "u-old", knownFirst: iso(600), knownLast: iso(10), at: iso(2), via: "oauth-sign-in", keys: 1, agents: 0, connections: 0, rules: [], windows: [], deciding: false, formerPerson: false }]; }, (s) => { s.held = []; }, /An email address is on hold for an admin's decision: alice@example.com/, "/settings/offboarding"],
   ["an unfinished model", "unfinished", "waits", "Waits for you", (s) => { s.unfinishedModels = [{ model: "claude", operation: "op1" }]; }, (s) => { s.unfinishedModels = []; }, /A model was not added completely: claude/, "/models", "models"],
   ["an unfinished app", "unfinished-app", "waits", "Waits for you", (s) => { s.unfinishedApps = [{ app: "github", operation: "op2" }]; }, (s) => { s.unfinishedApps = []; }, /An app was not added completely: github/, "/settings/apps", "servers"],
   ["an agent stop that is not confirmed", "agent", "fails", "Fails now", (s) => { s.agents = [agent("bot", { state: "stopping", stopNotConfirmedAt: iso(5) })]; }, (s) => { s.agents = [agent("bot", { state: "stopped" })]; }, /An agent's stop is not confirmed by every gateway: bot/, "/agents", "agents"],

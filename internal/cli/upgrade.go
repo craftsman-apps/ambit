@@ -64,6 +64,25 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.8.2", "To the release with a wider token Secret rule and a Pod Security value (0.8.2)"},
 	{"0.8.2", "To the release with a network policy for the agentgateway controller (0.8.2)"},
 	{"0.8.2", "To the release with network policies in every mode (0.8.2)"},
+	{"0.9.0", "To 0.9.0: what to do, in order (0.9.0)"},
+	{"0.9.0", "To the release with the Gateway API CRDs v1.7.1 (0.9.0)"},
+	{"0.9.0", "To the release with an allow list per creator of workloads (0.9.0)"},
+	{"0.9.0", "To the release that binds each email address to one account (0.9.0)"},
+	{"0.9.0", "To the release where offboarding, erasure and audit records name the person (0.9.0)"},
+	{"0.9.0", "To the release where MCP tasks are not supported yet (0.9.0)"},
+	{"0.9.0", "To the release with one answer for MCP names that cannot be used (0.9.0)"},
+	{"0.9.0", "To the release where Sessions keeps the token subject and issuer (0.9.0)"},
+	{"0.9.0", "To the release with newer Dex, rate limit, ClickHouse and Valkey images (0.9.0)"},
+	{"0.9.0", "To the release with a password for the bundled Valkey (0.9.0)"},
+	{"0.9.0", "To the release with the audit trail on by default (0.9.0)"},
+	{"0.9.0", "To the release where a window stores only while the controller lists it as capturing (0.9.0)"},
+	{"0.9.0", "To the release where a wrong export CA does not stop the collector (0.9.0)"},
+	{"0.9.0", "To the release where Dex's management API accepts only the console (0.9.0)"},
+	{"0.9.0", "To the release where the collector accepts audit records only from Ambit's own senders (0.9.0)"},
+	{"0.9.0", "To the release with ToolHive 0.80.0 (0.9.0)"},
+	{"0.9.0", "To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)"},
+	{"0.9.0", "To the release where the chart refuses an empty gatewayNamespaces (0.9.0)"},
+	{"0.9.0", "To the release where the controller writes the collector target of the access log (0.9.0)"},
 }
 
 type upgradeFlags struct {
@@ -86,6 +105,8 @@ chart name) to the CLI's version and keeps the values stored in the release: you
 command. It shows the target and asks first. A team can mix ambit upgrade and helm upgrade freely.
 -f replaces all values with the files; -f with --reuse-values puts the files on top of the stored values, so one value
 changes and the rest stays. --local is the cluster that ambit local up made.
+When your values do not set evidence.enabled and the release runs without the audit trail, it says before the question that the
+upgrade turns the audit trail on (the default since 0.9.0), what it needs, and how to keep it off.
 Exit code 3: Ambit is upgraded and healthy, but the production checklist has failures.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error { return a.upgrade(cmd.Context(), f) }),
@@ -317,6 +338,9 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 		p.Line("%s", l)
 	}
 	a.warnServerNames(ctx, p, c, h)
+	a.warnToolHiveWorkloads(ctx, p, c, h)
+	a.warnAuditOn(ctx, p, c, h, app, vals)
+	warnGatewayNamespaces(p, ns, vals)
 	if f.dryRun {
 		p.Line("%s (dry run)", target)
 	} else if err := kube.Confirm(p, a.stdin(), a.stdinTTY(), a.g.yes, []string{target}, "Upgrade?"); err != nil {
@@ -391,6 +415,136 @@ func (a *app) warnServerNames(ctx context.Context, p *out.Printer, c *kube.Clien
 	case r.Next != "":
 		p.Line("  next: %s", r.Next)
 	}
+}
+
+// warnToolHiveWorkloads shows, before the question, the Deployments and StatefulSets made from ToolHive objects that use
+// Ambit's own Secrets: the same list as check H11. It says nothing when there is none; a person who may not list
+// Deployments and StatefulSets sees why the check was skipped.
+func (a *app) warnToolHiveWorkloads(ctx context.Context, p *out.Printer, c *kube.Clients, h helmx.Client) {
+	r, ok := checks.RunID(ctx, a.checksEnv(c, h, nil), "H11")
+	if !ok || r.Status == checks.Pass || r.Status == checks.NA {
+		return
+	}
+	mark := p.Mark("warn")
+	switch r.Status {
+	case checks.Unknown:
+		mark = "?"
+	case checks.Fail:
+		mark = p.Mark("fail")
+	}
+	p.Line("%s %s %s", mark, r.ID, r.Message)
+	for _, l := range r.Lines {
+		lineMark := p.Mark("warn")
+		switch l.Status {
+		case checks.Unknown:
+			lineMark = "?"
+		case checks.Fail:
+			lineMark = p.Mark("fail")
+		}
+		p.Line("  %s %s", lineMark, l.Message)
+	}
+	if r.Next != "" {
+		p.Line("  next: %s", r.Next)
+	}
+}
+
+// auditOnVersion is the first release whose chart turns the audit trail on when the values do not set evidence.enabled.
+const auditOnVersion = "0.9.0"
+
+// warnAuditOn says, before the question, that this upgrade turns the audit trail on: the values that the upgrade installs
+// (the stored values with the files on top, or the files alone) do not set evidence.enabled, the chart's default is true since
+// 0.9.0, and the release runs without the audit trail today. A null counts as set: Helm drops the default of a key that the values
+// set to null, so the audit trail stays off. It also says when the cluster has no default StorageClass (a read-only check: R4).
+func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, h helmx.Client, rel *helmx.Release, vals map[string]any) {
+	if hasPath(vals, "evidence.enabled") {
+		return // the person decided: true or false stays as it is
+	}
+	// Does the release run the audit trail today? The computed values hold the chart's default of that release; a key that is
+	// missing there was set to null. When they cannot be read, the default of the release's version decides.
+	on := !semverLess(rel.ChartVersion, auditOnVersion)
+	if all, err := h.Values(rel.Name, true); err == nil {
+		on, _ = lookup(all, "evidence.enabled").(bool)
+	}
+	if on {
+		return
+	}
+	host, _ := lookup(vals, "evidence.clickhouse.external.host").(string)
+	own := host == ""
+	p.Line("%s The audit trail turns on with this upgrade: your values do not set evidence.enabled, and its default is true since %s.", p.Mark("warn"), auditOnVersion)
+	if own {
+		mem, vol := sizeOr(vals, "evidence.clickhouse.resources.limits.memory", "2048Mi"), sizeOr(vals, "evidence.clickhouse.storage", "10 GiB")
+		p.Line("  It starts ClickHouse and the collector: about 2 GiB more memory (the ClickHouse limit is %s) and a %s volume of the default StorageClass.", mem, vol)
+	} else {
+		p.Line("  It sends the audit records to your ClickHouse (evidence.clickhouse.external.host); the collector starts (256Mi memory limit).")
+	}
+	p.Line("  To keep it off, set evidence.enabled to false: add `evidence: {enabled: false}` to your values file, or write only that line into a new file")
+	p.Line("  and run ambit upgrade --reuse-values -f <that file> (helm upgrade: --reuse-values --set evidence.enabled=false).")
+	if !own {
+		return
+	}
+	if r, ok := checks.RunID(ctx, a.checksEnv(c, h, vals), "R4"); ok && (r.Status == checks.Fail || r.Status == checks.Unknown) {
+		mark := p.Mark("warn")
+		if r.Status == checks.Unknown {
+			mark = "?"
+		}
+		p.Line("%s %s %s", mark, r.ID, r.Message)
+		if r.Status == checks.Fail {
+			p.Line("  The ClickHouse volume would stay pending: mark a StorageClass as default, or keep the audit trail off.")
+		}
+	}
+}
+
+// warnGatewayNamespaces says, before the question, that the chart of 0.9.0 refuses these values: agentgateway.rbac.gatewayNamespaces
+// is an empty list or null (the agentgateway controller could then write in every namespace), with the agentgateway RBAC and its
+// service account on, and agentgateway.rbac.allowAllGatewayNamespaces is not true. A key that the values do not set is not the
+// case: the new chart's own list ([ambit-system]) applies first, and -n fills it for another namespace. A plain
+// `helm upgrade --reuse-values` is different: it keeps the old computed values, which have no list (docs/upgrading.md).
+// It is the same test as the chart's (ambit.agentgateway.writesEverywhere in _agentgateway.tpl): the subchart reads rbac.create and
+// serviceAccount.create as truth values, so only false, 0 or an empty value turns them off (the text "false" does not); null counts as on.
+func warnGatewayNamespaces(p *out.Printer, ns string, vals map[string]any) {
+	const list = "agentgateway.rbac.gatewayNamespaces"
+	if !hasPath(vals, list) {
+		return
+	}
+	if l, _ := lookup(vals, list).([]any); len(l) > 0 {
+		return
+	}
+	// The subchart's defaults are true; a value that is present is read as a truth value. A null is counted as on here: with
+	// --reuse-values it removes a value that an earlier release stored, and then the subchart's default (true) applies; a warning
+	// that turns out to be too much costs less than an upgrade that fails after the CRDs are applied.
+	on := func(path string) bool { return !hasPath(vals, path) || lookup(vals, path) == nil || checks.Truthy(lookup(vals, path)) }
+	if !on("agentgateway.rbac.create") || !on("agentgateway.serviceAccount.create") {
+		return
+	}
+	if b, _ := lookup(vals, "agentgateway.rbac.allowAllGatewayNamespaces").(bool); b {
+		return
+	}
+	p.Line("%s The chart refuses your values: %s is empty, so the agentgateway controller could write in every namespace.", p.Mark("warn"), list)
+	p.Line("  Set it to the namespaces of your gateways (it must include %s): `agentgateway: {rbac: {gatewayNamespaces: [%s]}}` in your values file,", ns, ns)
+	p.Line("  or, only if every namespace is what you want, `agentgateway: {rbac: {allowAllGatewayNamespaces: true}}`. docs/upgrading.md has the steps.")
+}
+
+// hasPath reports whether the values hold the key at the dotted path, also with a null value.
+func hasPath(m map[string]any, path string) bool {
+	var cur any = m
+	for _, k := range strings.Split(path, ".") {
+		mm, ok := cur.(map[string]any)
+		if !ok {
+			return false
+		}
+		if cur, ok = mm[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// sizeOr is the text of the value at path when the values set one, else the chart's default as it is written in the docs.
+func sizeOr(m map[string]any, path, def string) string {
+	if s, ok := lookup(m, path).(string); ok && s != "" {
+		return s
+	}
+	return def
 }
 
 // upgradeLinks names the sections of docs/upgrading.md for the releases after from, up to to.

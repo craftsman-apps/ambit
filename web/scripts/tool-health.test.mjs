@@ -2,7 +2,7 @@
 // Sessions list, and which buttons a row has.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { daysWords, percent, shareWords, isSmall, reasonWords, shareScale, rowSearch, ruleSearch, actions, maxCalls } from "../src/lib/tool-health.ts";
+import { daysWords, percent, shareWords, isSmall, reasonWords, shareScale, rowSearch, ruleSearch, actions, maxCalls, safeNames, showName, keyNamePlaceholder } from "../src/lib/tool-health.ts";
 import { refusalText } from "../src/lib/audit-call.ts";
 import { readList } from "../src/lib/sessions.ts";
 
@@ -102,6 +102,46 @@ test("rowSearch keeps the period of the page next to the days of the row, so tha
   assert.deepEqual([state.period, state.from, state.to], ["7d", "2026-12-04", "2026-12-11"]);
   assert.equal(readList({ ...state, from: "", to: "" }).state.period, "7d");
   assert.equal(rowSearch("/sessions?evil=1", "7d"), null);
+});
+
+test("safeNames: one check for names that look like keys, shared by the row links and Add a rule", () => {
+  const key = "ambit_abcdefghijklmnopqrstuvwxyz";
+  assert.equal(safeNames({ server: "linear", tool: "create_issue", model: "openai/gpt-4.1" }), true);
+  assert.equal(safeNames({ server: "linear", tool: "create_issue" }), true);
+  assert.equal(safeNames({ server: key, tool: "create_issue" }), false);
+  assert.equal(safeNames({ server: "linear", tool: key }), false);
+  assert.equal(safeNames({ server: "linear", tool: "create_issue", model: key }), false);
+  assert.equal(safeNames({ server: "", tool: "", model: key }), false);
+});
+
+test("showName hides a key-shaped name instead of printing it in full", () => {
+  const key = "ambit_abcdefghijklmnopqrstuvwxyz012345";
+  assert.equal(showName("linear"), "linear");
+  assert.equal(showName(undefined), "");
+  assert.equal(showName(key), keyNamePlaceholder);
+  assert.equal(showName(key).includes(key), false);
+  assert.equal(showName(key).includes("ambit_"), false);
+});
+
+test("Add a rule and its search carry no key-shaped server, tool or model name", () => {
+  const key = "ambit_abcdefghijklmnopqrstuvwxyz";
+  const known = {
+    servers: [{ name: "linear", tools: [{ name: "create_issue" }, { name: key }] }, { name: key, tools: [{ name: "create_issue" }] }],
+    models: [{ name: "gpt-4-1", model: "openai/gpt-4.1" }, { name: key, model: "provider/model" }],
+  };
+  const tool = (server, t) => ({ target: "tool", server, tool: t, model: "" });
+  assert.deepEqual(ruleSearch(tool(key, "create_issue"), known), {}); // a key-shaped server is not put in an address
+  assert.deepEqual(ruleSearch(tool("linear", key), known), {}); // nor a key-shaped tool
+  assert.deepEqual(actions("admin", tool(key, "create_issue"), known), { rule: false, request: false });
+  assert.deepEqual(actions("admin", tool("linear", key), known), { rule: false, request: false });
+  assert.deepEqual(ruleSearch(tool("linear", "create_issue"), known), { server: "linear", tool: "create_issue" });
+  assert.deepEqual(actions("admin", tool("linear", "create_issue"), known), { rule: true, request: false });
+  // A normal server that Ambit does not have still offers Request this app, whose link holds no server name.
+  assert.deepEqual(actions("admin", tool("jira", "search"), known), { rule: false, request: true });
+  // A key-shaped Model name is not put in the address either.
+  assert.deepEqual(ruleSearch({ target: "model", server: "", tool: "", model: key }, known), {});
+  assert.deepEqual(actions("admin", { target: "model", server: "", tool: "", model: key }, known), { rule: false, request: false });
+  assert.deepEqual(ruleSearch({ target: "model", server: "", tool: "", model: "openai/gpt-4.1" }, known), { model: "gpt-4-1" });
 });
 
 test("Add a rule: a row that names no Model exactly and fits several Models opens the form with no Model; one match is that Model", () => {

@@ -8,11 +8,13 @@
 package main
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -26,11 +28,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dexidp/dex/api/v2"
+	"golang.org/x/crypto/bcrypt"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("usage: oauthtest idp|console|mint")
+		log.Fatal("usage: oauthtest idp|console|mint|saas|dexpasswd")
 	}
 	switch os.Args[1] {
 	case "idp":
@@ -39,9 +47,161 @@ func main() {
 		console()
 	case "mint":
 		mint()
+	case "saas":
+		saas()
+	case "dexpasswd":
+		dexpasswd()
 	default:
 		log.Fatal("unknown command")
 	}
+}
+
+// saasAuthorize approves every authorization as "alice" and sends the browser back to the redirect URI of the request, but only to one the app
+// was registered with (SAAS_REDIRECT_URIS, comma separated: the console's callback). Any other redirect URI is refused with 400, so the test
+// app is not an open redirect. The URL it redirects to is the registered one (from the list), not the text of the request.
+func saasAuthorize(registered []string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		var target string
+		for _, ru := range registered {
+			if ru != "" && ru == q.Get("redirect_uri") {
+				target = ru
+			}
+		}
+		to, err := url.Parse(target)
+		if target == "" || err != nil || to.Scheme == "" {
+			http.Error(w, "redirect_uri is not registered", http.StatusBadRequest)
+			return
+		}
+		out := to.Query()
+		out.Set("code", "alice")
+		out.Set("state", q.Get("state"))
+		to.RawQuery = out.Encode()
+		http.Redirect(w, r, to.String(), http.StatusFound)
+	}
+}
+
+// saas is the test-only SaaS app for the app connections of test/stepoauth.sh: it approves every authorization as "alice" and
+// issues a fixed access token and refresh token. Test only; never for a real install.
+func saas() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /authorize", saasAuthorize(strings.Split(os.Getenv("SAAS_REDIRECT_URIS"), ",")))
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.PostForm.Get("grant_type") {
+		case "authorization_code":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "saas-access-alice", "refresh_token": "saas-refresh-alice", "token_type": "Bearer", "expires_in": 3600})
+		case "refresh_token":
+			if r.PostForm.Get("refresh_token") != "saas-refresh-alice" {
+				w.WriteHeader(400)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "saas-access-alice", "token_type": "Bearer", "expires_in": 3600})
+		default:
+			w.WriteHeader(400)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "unsupported_grant_type"})
+		}
+	})
+	mux.HandleFunc("POST /revoke", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	// The per-user MCP server of the app connection: it only answers with the bearer token the gateway's broker handed it
+	// (never the caller's own token), so a real gateway request proves the token reached the app.
+	mux.HandleFunc("POST /mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer saas-access-alice" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad JSON-RPC", http.StatusBadRequest)
+			return
+		}
+		if len(req.ID) == 0 || string(req.ID) == "null" { // a notification
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Mcp-Session-Id", "saas-test-session")
+		result := any(nil)
+		switch req.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{"tools": map[string]any{}},
+				"serverInfo": map[string]any{"name": "saas-test", "version": "1"}}
+		case "tools/list":
+			result = map[string]any{"tools": []any{map[string]any{"name": "whoami", "description": "Report the bearer token received",
+				"inputSchema": map[string]any{"type": "object"}}}}
+		case "tools/call":
+			if req.Params.Name != "whoami" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32602, "message": "unknown tool"}})
+				return
+			}
+			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": "saas-access-alice"}}}
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	})
+	if err := http.ListenAndServe(":8080", mux); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// dexpasswd creates a Dex local password for EMAIL PASSWORD through Dex's gRPC API, as the console does (own test cluster,
+// test/stepoauth.sh and test/stepperson.sh): DEX_ADDR is a port-forward to Dex's gRPC API. DEX_TOKEN_FILE is a service
+// account token for the audience ambit-dex-api (0.9.0; with it, the token must be bound to the console pod); without it
+// (0.8.2, whose Dex gRPC API needs no token) the call sends no token. DEX_USER_ID overrides the user ID (another account
+// of the same address). Test only.
+func dexpasswd() {
+	if len(os.Args) < 4 {
+		log.Fatal("usage: oauthtest dexpasswd EMAIL PASSWORD")
+	}
+	email, password := os.Args[2], os.Args[3]
+	addr := os.Getenv("DEX_ADDR")
+	if addr == "" {
+		log.Fatal("dexpasswd needs DEX_ADDR")
+	}
+	var token string
+	if tokenFile := os.Getenv("DEX_TOKEN_FILE"); tokenFile != "" {
+		tok, err := os.ReadFile(tokenFile)
+		if err != nil {
+			log.Fatal("DEX_TOKEN_FILE: ", err)
+		}
+		token = strings.TrimSpace(string(tok))
+	}
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if token != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		log.Fatal(err)
+	}
+	userID := os.Getenv("DEX_USER_ID")
+	if userID == "" {
+		userID = "local-" + strings.Split(email, "@")[0]
+	}
+	client := api.NewDexClient(conn)
+	// Replace an existing entry (a new account for the same address: a new userID in Dex's local password database).
+	_, _ = client.DeletePassword(ctx, &api.DeletePasswordReq{Email: email})
+	if _, err := client.CreatePassword(ctx, &api.CreatePasswordReq{Password: &api.Password{
+		Email: email, Hash: hash, Username: strings.Split(email, "@")[0], UserId: userID}}); err != nil {
+		log.Fatal("CreatePassword: ", err)
+	}
+	fmt.Println("ok")
 }
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -68,8 +228,11 @@ func init() {
 	}
 }
 
+// alice-new: another account (another Sub) of the same address at the same identity provider, as a person who got the address later.
 var users = map[string]user{
 	"alice":         {Email: "alice@acme.test", Sub: "u-alice", Verified: true, Groups: []string{"eng", "ml-research"}},
+	"alice-new":     {Email: "alice@acme.test", Sub: "u-alice-2", Verified: true, Groups: []string{"eng"}},
+	"person180-new": {Email: "person180@acme.test", Sub: "u-person180-2", Verified: true, Groups: []string{"eng"}},
 	"bob":           {Email: "bob@acme.test", Sub: "u-bob", Verified: true, Groups: []string{"eng"}},
 	"carol":         {Email: "carol@acme.test", Sub: "u-carol", Verified: false},
 	"svcfake":       {Email: "svcfake@svc.ambit.internal", Sub: "u-svc", Verified: true},
@@ -239,6 +402,21 @@ func console() {
 		}
 		return true
 	}
+	// The person of an address (the real console binds the account of the sign-in to it): this stand-in gives every address one person ID
+	// and never holds an address. The checks of the hold run against the real console (gateway.py).
+	mux.HandleFunc("POST /internal/oauth/v1/person", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w, r) {
+			return
+		}
+		var in struct{ Email, Issuer, Sub string }
+		b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if json.Unmarshal(b, &in) != nil || in.Email == "" || in.Issuer == "" || in.Sub == "" {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		h := sha256.Sum256([]byte(strings.ToLower(in.Email)))
+		_ = json.NewEncoder(w).Encode(map[string]string{"person": "p-" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(h[:15]))})
+	})
 	mux.HandleFunc("POST /internal/oauth/v1/servers", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(w, r) {
 			return

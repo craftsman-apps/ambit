@@ -1,20 +1,24 @@
+{{- $f := .Files.Get "files/otel-export-fields.yaml" | fromYaml }}
+{{- /* The attribute that transform/nonfinite sets on the export copy of a record or resource that held a number that is not finite (count/export counts it; transform/export removes it). */}}
+{{- $mark := "ambit.export.nonfinite" }}
 receivers:
   otlp:
     protocols:
-      grpc: { endpoint: 0.0.0.0:4317 }
+      # Only a call with the bearer token of Secret ambit-otel-collector-token is accepted; it is checked before the body is read.
+      grpc: { endpoint: 0.0.0.0:4317, auth: { authenticator: bearertokenauth } }
 exporters:
   clickhouse:
     endpoint: {{ include "ambit.clickhouse.native" . }}
     {{- with .Values.evidence.clickhouse.external }}
     {{- if .host }}
     database: {{ .database | default "otel" }}
-    username: {{ .user | default "ambit" }}
+    username: {{ include "ambit.clickhouse.collectorUser" $ | quote }}
     {{- if and .tls .caSecret }}
     tls: { ca_file: /etc/ambit/clickhouse-ca/ca.crt }
     {{- end }}
     {{- else }}
     database: otel
-    username: ambit
+    username: {{ include "ambit.clickhouse.collectorUser" $ | quote }}
     {{- end }}
     {{- end }}
     password: ${env:CLICKHOUSE_PASSWORD}
@@ -38,6 +42,9 @@ exporters:
     tls:
       insecure: {{ .tls.insecure }}
       {{- if .tls.caSecret }}
+      # The file is written by the init container export-ca (it checks the CA of the Secret: a CA that the collector cannot parse would stop it,
+      # and the path to ClickHouse with it). The path is the one of 0.8.x, so a collector that starts without the init container (an old pod
+      # during an upgrade) reads the Secret there, and one that finds no file stops: it never falls back to the system roots. docs/audit.md.
       ca_file: /etc/ambit/export-ca/ca.crt
       {{- end }}
     {{- if .headers }}
@@ -52,16 +59,33 @@ exporters:
       max_interval: {{ .retry.maxInterval }}
       max_elapsed_time: {{ .retry.maxElapsedTime }}
     sending_queue: { enabled: true, sizer: bytes, queue_size: {{ .queueBytes | int64 }}, block_on_overflow: false }
+  # The count of the records above, for Prometheus (the PodMonitor scrapes it). The series stays for 30 days after its last change.
+  prometheus/export: { endpoint: 0.0.0.0:8889, metric_expiration: 720h, without_scope_info: true }
   {{- end }}
   {{- end }}
 {{- if include "ambit.export.enabled" . }}
 connectors:
-  # Copies each batch into the export pipeline. That pipeline changes only its copy (the allow-list below).
+  # Copies each batch into the export pipelines. They change only their copy (transform/nonfinite, then the allow-list of transform/export).
   forward/export: {}
+  # From the pipeline that removes the numbers that are not finite to the pipeline of the allow-list.
+  forward/export-clean: {}
+  # From the pipeline that removes the numbers that are not finite to the pipeline that counts them.
+  forward/export-count: {}
+  # Counts the records of the export copy that held a number that is not finite (NaN or infinity) under a name that is exported, at any depth of its
+  # value. transform/nonfinite sets the attribute below on such a record or resource, and removes the number. The record is exported without that value;
+  # ClickHouse keeps it. The count is the metric ambit_export_nonfinite_records_total (port 8889, below).
+  count/export:
+    logs:
+      ambit.export.nonfinite_records:
+        description: Records that held a number that is not finite (NaN or infinity) under a name that the OTLP export sends
+        conditions:
+          - 'log.attributes["{{ $mark }}"] != nil'
 {{- end }}
 extensions:
   # Answers 200 only after every pipeline started: the exporter created otel_logs and the receiver listens.
   health_check: { endpoint: 0.0.0.0:13133 }
+  # The token file is a Secret volume that the console fills; the extension reads it again when the kubelet replaces it.
+  bearertokenauth: { filename: /var/run/ambit/collector-token/token }
 processors:
   # Refuses new logs (the gateway sees the export fail) before the container's memory limit is reached.
   memory_limiter: { check_interval: 1s, limit_percentage: 75, spike_limit_percentage: 20 }
@@ -80,6 +104,20 @@ processors:
     log_statements:
       - context: log
         statements:
+          # A name that is listed twice (invalid OTLP, but the collector accepts it) hides the second value from the statements below,
+          # which read the first: a raw ID in the second entry would stay. A copy of the attributes keeps only the four session names (every
+          # entry of them, also a name twice). delete_key removes one entry (the first) of a name from that copy, once for each of the four names:
+          # when an entry is still in the copy, a name was listed twice, and every entry of the four session names is removed from the record
+          # (delete_matching_keys removes all of them; delete_key only the first). The test is on what is left, not on a value of a name, so it holds
+          # for any value, an empty one included. The record keeps its other attributes: the path to ClickHouse never drops audit data. This does not
+          # write the attributes as JSON (a number that is not finite, anywhere in a value, cannot be written, and the statement would fail and leave the
+          # second entry in place), and it takes time in proportion to the number of attributes (the copy holds the session names only).
+          - 'set(log.cache, log.attributes)'
+          - 'keep_matching_keys(log.cache, "^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$")'
+          {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" "agentgateway.session" }}
+          - 'delete_key(log.cache, "{{ $k }}")'
+          {{- end }}
+          - 'delete_matching_keys(log.attributes, "^(ambit[.]session[.]client|ambit[.]session[.]mcp|mcp[.]session[.]id|agentgateway[.]session)$") where Len(log.cache) > 0'
           {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" }}
           - 'set(log.attributes["{{ $k }}"], Substring(SHA256(log.attributes["{{ $k }}"]), 0, 16)) where IsString(log.attributes["{{ $k }}"]) and log.attributes["{{ $k }}"] != "" and not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$")'
           - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $k }}"] != nil and (not IsString(log.attributes["{{ $k }}"]) or not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$"))'
@@ -88,15 +126,100 @@ processors:
           # this is the second line, for an older policy during an upgrade). Nothing reads it, so it is deleted, whatever its value.
           - 'delete_key(log.attributes, "agentgateway.session")'
 {{- if include "ambit.export.enabled" . }}
-  {{- $f := .Files.Get "files/otel-export-fields.yaml" | fromYaml }}
   {{- /* The JSON text of a list of strings, as an OTTL string (the backslashes are doubled once more for OTTL). */}}
   {{- $listRe := `^\\[(\"([^\"\\\\]|\\\\.)*\"(,\"([^\"\\\\]|\\\\.)*\")*)?\\]$` }}
+  # First step of the export copy: removes the numbers that are not finite (NaN, infinity). Such a number cannot be written as JSON, and the
+  # steps that read a value as JSON text (the check of a list below) would fail on it and drop the whole batch. The copy of a record keeps only the
+  # names that are exported, then:
+  # 1. The attribute {{ $mark }} is set on the record or resource, and removed again when its attributes can be written as JSON. It stays when
+  #    they hold a number that is not finite at any depth (also inside a list or a map). count/export counts it. The statements that can fail are
+  #    in groups of their own with error_mode silent: a statement that fails is skipped, and the next group sees what stayed.
+  # 2. A name that is listed twice (invalid OTLP, but the collector accepts it) would hide the second value from every check, which reads the first:
+  #    every attribute of that record or resource is removed, and the record is marked too (it loses attributes in the export). The attributes are
+  #    merged into the cache, which holds each name once, and the counts are compared: this does not write the attributes as JSON, so it works next
+  #    to a number that is not finite, also when one of the entries of the name is not finite: all its entries go.
+  # 3. Each name that may be a list (the lists key): a list that cannot be written as JSON is removed (the same test, for that value alone). Under every
+  #    other name a list or a map is removed by transform/export without being written as JSON, so a number that is not finite inside it does no harm.
+  #    A number that is not finite in a scalar value is removed (the value only). The record or resource is counted once, whatever it held.
+  transform/nonfinite:
+    error_mode: propagate
+    log_statements:
+      - context: resource
+        statements:
+          - keep_keys(resource.attributes, {{ toJson $f.resource }})
+          - 'set(resource.attributes["{{ $mark }}"], true)'
+      - context: resource
+        error_mode: silent
+        statements:
+          - 'delete_key(resource.attributes, "{{ $mark }}") where Len(String(resource.attributes)) >= 0'
+      - context: resource
+        statements:
+          - merge_maps(resource.cache, resource.attributes, "upsert")
+          - delete_matching_keys(resource.attributes, ".*") where Len(resource.attributes) != Len(resource.cache)
+          - 'set(resource.attributes["{{ $mark }}"], true) where Len(resource.attributes) != Len(resource.cache)'
+          - delete_matching_keys(resource.cache, ".*")
+          {{- range $k := $f.resource }}
+          - 'delete_key(resource.attributes, "{{ $k }}") where {{ include "ambit.export.nonfinite" (printf "resource.attributes[\"%s\"]" $k) }}'
+          {{- end }}
+      - context: log
+        statements:
+          - keep_keys(log.attributes, {{ toJson $f.attributes }})
+          - 'set(log.attributes["{{ $mark }}"], true)'
+          {{- range $k := $f.lists }}
+          - 'set(log.attributes["{{ $mark }}.{{ $k }}"], true) where IsList(log.attributes["{{ $k }}"])'
+          {{- end }}
+      - context: log
+        error_mode: silent
+        statements:
+          - 'delete_key(log.attributes, "{{ $mark }}") where Len(String(log.attributes)) >= 0'
+          {{- range $k := $f.lists }}
+          - 'delete_key(log.attributes, "{{ $mark }}.{{ $k }}") where Len(String(log.attributes["{{ $k }}"])) >= 0'
+          {{- end }}
+      - context: log
+        statements:
+          - merge_maps(log.cache, log.attributes, "upsert")
+          - delete_matching_keys(log.attributes, ".*") where Len(log.attributes) != Len(log.cache)
+          - 'set(log.attributes["{{ $mark }}"], true) where Len(log.attributes) != Len(log.cache)'
+          - delete_matching_keys(log.cache, ".*")
+          {{- range $k := $f.lists }}
+          - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $mark }}.{{ $k }}"] != nil'
+          - 'delete_key(log.attributes, "{{ $mark }}.{{ $k }}")'
+          {{- end }}
+          {{- range $k := $f.attributes }}
+          - 'delete_key(log.attributes, "{{ $k }}") where {{ include "ambit.export.nonfinite" (printf "log.attributes[\"%s\"]" $k) }}'
+          {{- end }}
+          # A number that is not finite in the resource marks each of its records. The count connector copies the resource into its metric, so the mark must not stay on the resource.
+          - 'set(log.attributes["{{ $mark }}"], true) where resource.attributes["{{ $mark }}"] != nil'
+      - context: resource
+        statements:
+          - 'delete_key(resource.attributes, "{{ $mark }}")'
+  # The pipeline of the count (logs/export-count) works on its own copy: only the records that carry the attribute are kept, and their time is set to
+  # now. The count connector gives each metric point the time of the records, and delta_to_cumulative drops a point that is older than the last one of
+  # its series: a record with an old time (or with a time far in the future, which a sender chooses) would not be counted, or would stop the count.
+  # The resource is emptied too: the count is one series. A resource that keeps its service.namespace, say, would be a series of its own that the Prometheus
+  # exporter, which names a series by its job (from service.name), would merge with the others, and a count would be lost.
+  # The copy that is exported keeps the time and the resource of the record.
+  filter/count:
+    error_mode: propagate
+    logs:
+      log_record:
+        - 'log.attributes["{{ $mark }}"] == nil'
+  transform/count:
+    error_mode: propagate
+    log_statements:
+      - context: resource
+        statements:
+          - keep_keys(resource.attributes, [])
+      - context: log
+        statements:
+          - set(log.time, Now())
   # The allow-list of evidence.export.otlp (files/otel-export-fields.yaml, docs/audit.md): of the copy that is exported, every
   # attribute not named is removed, at every level: the record, the resource and the scope. The body is emptied, and so are the other
   # fields that can hold text (the severity text, the event name, the names and schema URLs of the scope and the resource, the counts
-  # of dropped attributes). The time, the severity number, the trace and span IDs and the flags stay (docs/audit.md, "The other fields
-  # of a record"). ClickHouse gets its records from the other pipeline and is not changed. error_mode propagate: a statement that
-  # fails drops the batch from the export (never sends it unfiltered).
+  # of dropped attributes), and the trace ID, the span ID and the flags (a caller chooses the trace context of a request). The time, the
+  # observed time and the severity number stay (docs/audit.md, "The other fields of a record"). A string is cut to 256 bytes (a
+  # list that is longer than 8192 characters as text is removed). ClickHouse gets its records from the other pipeline and is not
+  # changed. error_mode propagate: a statement that fails drops the batch from the export (never sends it unfiltered).
   transform/export:
     error_mode: propagate
     # The resource and scope groups run for every resource and scope, also one that holds no log record.
@@ -104,13 +227,17 @@ processors:
       - context: resource
         statements:
           - keep_keys(resource.attributes, {{ toJson $f.resource }})
-          # A name that is listed twice (invalid OTLP, but the collector accepts it) would hide the second value from the checks below, which read the first.
-          # The text of the map is parsed into a map that holds each name once: when the counts differ, every attribute is removed.
-          - 'delete_matching_keys(resource.attributes, ".*") where Len(resource.attributes) != Len(ParseJSON(String(resource.attributes)))'
+          # The numbers that are not finite and the names that are listed twice are already handled by transform/nonfinite (the pipeline before this one).
           # keep_keys looks at the top level only: under an allowed name only a string, a number or a boolean stays (a map, bytes or a list could hold anything).
           {{- range $k := $f.resource }}
           - 'delete_key(resource.attributes, "{{ $k }}") where not ({{ include "ambit.export.scalar" (printf "resource.attributes[\"%s\"]" $k) }})'
           {{- end }}
+          - truncate_all(resource.attributes, 256)
+          # key_strindex (a number that newer OTLP senders set on each attribute: the index of its key in a dictionary) has no OTTL path and is kept by
+          # the statements above. Copying the attributes into a new map and back makes new entries that hold the key and the value only.
+          - merge_maps(resource.cache, resource.attributes, "upsert")
+          - delete_matching_keys(resource.attributes, ".*")
+          - merge_maps(resource.attributes, resource.cache, "upsert")
           - set(resource.schema_url, "")
           - set(resource.dropped_attributes_count, 0)
       - context: scope
@@ -123,24 +250,32 @@ processors:
       - context: log
         statements:
           - keep_keys(log.attributes, {{ toJson $f.attributes }})
-          # The same for a name that is listed twice in the record's attributes.
-          - 'delete_matching_keys(log.attributes, ".*") where Len(log.attributes) != Len(ParseJSON(String(log.attributes)))'
           # A list is kept only under a name of the lists key, and only as a list of strings (the pattern is the JSON text of such a list; an
           # element that is bytes is written as text by the second statement). Every other name: a string, a number or a boolean only.
           {{- range $k := $f.attributes }}
           {{- $v := printf "log.attributes[\"%s\"]" $k }}
           {{- if has $k $f.lists }}
-          - 'delete_key(log.attributes, "{{ $k }}") where not ({{ include "ambit.export.scalar" $v }} or (IsList({{ $v }}) and IsMatch(String({{ $v }}), "{{ $listRe }}")))'
+          - 'delete_key(log.attributes, "{{ $k }}") where not ({{ include "ambit.export.scalar" $v }} or (IsList({{ $v }}) and Len(String({{ $v }})) <= 8192 and IsMatch(String({{ $v }}), "{{ $listRe }}")))'
           - 'set({{ $v }}, ParseJSON(String({{ $v }}))) where IsList({{ $v }})'
           {{- else }}
           - 'delete_key(log.attributes, "{{ $k }}") where not ({{ include "ambit.export.scalar" $v }})'
           {{- end }}
           {{- end }}
+          # A string value is cut to 256 bytes (the longest value of a field that is sent is an email address). The numbers and the booleans are not text.
+          - truncate_all(log.attributes, 256)
+          # The same for key_strindex of the record's attributes.
+          - merge_maps(log.cache, log.attributes, "upsert")
+          - delete_matching_keys(log.attributes, ".*")
+          - merge_maps(log.attributes, log.cache, "upsert")
           - set(log.severity_text, "")
           - set(log.event_name, "")
           - set(log.dropped_attributes_count, 0)
+          # The trace ID, the span ID and the flags are chosen by the caller of a request (its traceparent header): not sent.
+          - set(log.trace_id, TraceID(0x00000000000000000000000000000000))
+          - set(log.span_id, SpanID(0x0000000000000000))
+          - set(log.flags, 0)
           - set(log.body, "")
-  # Builds a new resource for the export copy that holds the attributes only. The transform above cannot reach every field of a resource:
+  # Runs after batch/export, so the batch processor does not run it on the thread of the main batch. Builds a new resource for the export copy that holds the attributes only. The transform above cannot reach every field of a resource:
   # the entity references (a list with a type, key names and a schema URL) have no OTTL path, and this processor does not copy them.
   # With no keys it only merges records of the same resource. test/collector-export.sh sets every field of the OTLP messages, so a
   # collector version that copies a new field fails the test.
@@ -151,18 +286,27 @@ processors:
   # Smaller batches for the export, so that its queue holds many of them and drops only a few when full (the first batch processor
   # makes batches of up to 8,192 records, a few MiB each).
   batch/export: { send_batch_size: 512, send_batch_max_size: 1024, timeout: 2s }
+  # The count connector writes deltas; Prometheus needs a running total.
+  # A series is kept as long as the series of the exporter below (metric_expiration); the default of 5 minutes would restart the count of a rare event at 1.
+  delta_to_cumulative: { max_stale: 720h }
 {{- end }}
 service:
-  extensions: [health_check]
+  extensions: [health_check, bearertokenauth]
   # The collector's own metrics (records sent, failed, refused) for Prometheus; alerts.enabled scrapes them.
   telemetry:
     metrics:
+      # detailed: the level that counts calls the receiver refused (rpc_server_call_duration_count with status UNAUTHENTICATED); at the
+      # default level a refused sender is not counted anywhere (alert AmbitAuditSenderRefused).
+      level: detailed
       readers:
         - pull: { exporter: { prometheus: { host: 0.0.0.0, port: 8888 } } }
   pipelines:
     {{- if include "ambit.export.enabled" . }}
     logs: { receivers: [otlp], processors: [memory_limiter, transform/session, batch], exporters: [clickhouse, forward/export] }
-    logs/export: { receivers: [forward/export], processors: [memory_limiter/export, transform/export, groupbyattrs/export, batch/export], exporters: [{{ ternary "otlp" "otlphttp" (eq .Values.evidence.export.otlp.protocol "grpc") }}/export] }
+    logs/export-clean: { receivers: [forward/export], processors: [memory_limiter/export, transform/nonfinite], exporters: [forward/export-clean, forward/export-count] }
+    logs/export-count: { receivers: [forward/export-count], processors: [filter/count, transform/count], exporters: [count/export] }
+    logs/export: { receivers: [forward/export-clean], processors: [transform/export, batch/export, groupbyattrs/export], exporters: [{{ ternary "otlp" "otlphttp" (eq .Values.evidence.export.otlp.protocol "grpc") }}/export] }
+    metrics/export: { receivers: [count/export], processors: [delta_to_cumulative], exporters: [prometheus/export] }
     {{- else }}
     logs: { receivers: [otlp], processors: [memory_limiter, transform/session, batch], exporters: [clickhouse] }
     {{- end }}

@@ -1,0 +1,92 @@
+[
+{
+"ghsa_id": "GHSA-r9w3-57w2-gch2",
+"cve_id": "CVE-2026-33504",
+"identifiers": [
+{
+"value": "GHSA-r9w3-57w2-gch2",
+"type": "GHSA"
+},
+{
+"value": "CVE-2026-33504",
+"type": "CVE"
+}
+],
+"html_url": "https://github.com/ory/hydra/security/advisories/GHSA-r9w3-57w2-gch2",
+"summary": "SQL injection via forged pagination tokens",
+"severity": "high",
+"published_at": "2026-03-20T17:47:11Z",
+"state": "published",
+"vulnerabilities": [
+{
+"package": {
+"ecosystem": "go",
+"name": "github.com/ory/hydra"
+},
+"vulnerable_version_range": "v25.4.0",
+"patched_versions": "v26.2.0",
+"vulnerable_functions": []
+}
+]
+},
+{
+"ghsa_id": "GHSA-3p3g-vpw6-4w66",
+"cve_id": "CVE-2020-5300",
+"identifiers": [
+{
+"value": "GHSA-3p3g-vpw6-4w66",
+"type": "GHSA"
+},
+{
+"value": "CVE-2020-5300",
+"type": "CVE"
+}
+],
+"html_url": "https://github.com/ory/hydra/security/advisories/GHSA-3p3g-vpw6-4w66",
+"summary": "Disallow replay of `private_key_jwt` by blacklisting JTIs",
+"severity": "medium",
+"published_at": "2020-04-02T09:36:41Z",
+"state": "published",
+"vulnerabilities": [
+{
+"package": {
+"ecosystem": "",
+"name": ""
+},
+"vulnerable_version_range": "v1.3.2+oryOS.17",
+"patched_versions": "v1.4.0+oryOS.17",
+"vulnerable_functions": []
+}
+]
+},
+{
+"ghsa_id": "GHSA-8jcg-mj73-3j6q",
+"cve_id": "",
+"identifiers": [
+{
+"value": "GHSA-8jcg-mj73-3j6q",
+"type": "GHSA"
+},
+{
+"value": "",
+"type": "CVE"
+}
+],
+"html_url": "https://github.com/ory/hydra/security/advisories/GHSA-8jcg-mj73-3j6q",
+"summary": "XSS vulnerability in `hydra token user` templates",
+"severity": "low",
+"published_at": "2019-06-05T18:25:03Z",
+"state": "published",
+"vulnerabilities": [
+{
+"package": {
+"ecosystem": "",
+"name": ""
+},
+"vulnerable_version_range": "<=1.0.0-rc.14",
+"patched_versions": "1.0.0-rc.15",
+"vulnerable_functions": []
+}
+]
+}
+]

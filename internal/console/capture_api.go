@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/console/notify"
@@ -216,7 +217,7 @@ func (cc *CaptureConsole) markCapturing(v *WindowView, w *v1.CaptureWindow, st *
 		why = "The gateway has not confirmed this window yet."
 	}
 	v.Capturing, v.NotCapturingWhy = &no, why
-	v.StateWhy = "Not capturing: " + why + " No content is stored until the window is in the gateway's filter."
+	v.StateWhy = "Not capturing: " + why + " This window stores no content until it is in the gateway's filter."
 }
 
 func (cc *CaptureConsole) erasedByHash(ctx context.Context) (map[string]ErasedPerson, []ErasedPerson) {
@@ -452,6 +453,9 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": bad.Msg, "code": "input"})
 			return
+		case errors.Is(err, ErrCaptureStarting):
+			writeCaptureStarting(w)
+			return
 		case err != nil:
 			if info.recorded {
 				cc.recordStopFailed(context.WithoutCancel(r.Context()), info, info.window)
@@ -528,36 +532,42 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 	mux.HandleFunc("GET /api/capture/windows/{name}/download", usePost)
 
 	mux.HandleFunc("POST /api/capture/password", post(func(w http.ResponseWriter, r *http.Request, s Session) {
-		noStore(w)
-		if !s.Bootstrap || cc.Password == nil {
-			writeErr(w, http.StatusBadRequest, "Only the local admin types a password again. Other admins sign in again.")
-			return
-		}
-		var in struct {
-			Password string `json:"password"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil {
-			writeErr(w, http.StatusBadRequest, `send {"password": "..."}`)
-			return
-		}
-		ok, retry, err := cc.Password.Verify(r.Context(), in.Password)
-		in.Password = ""
-		switch {
-		case err != nil:
-			slog.Error("capture: the password step could not check the password") // no password, and no error text that could quote it
-			writeErr(w, http.StatusBadGateway, "The password could not be checked. Try again.")
-		case retry > 0:
-			noteRefused(r.Context(), refusal.ConsoleSignIn, "password-step-limit", "") // a try inside the lock-out is a refusal too
-			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many wrong passwords. Try again in " + humanUntil(retry) + ".", "code": "too-many"})
-		case !ok:
-			noteRefused(r.Context(), refusal.ConsoleSignIn, "wrong-password", "") // one refusal record for each wrong try, like the other sign-in refusals
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "The password is not right.", "code": "wrong-password"})
-		default:
-			auth.Sessions.SetPassword(s.ID, auth.clock())
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "freshUntil": rfc(auth.clock().Add(StepUpWindow))})
-		}
+		passwordStep(w, r, s, auth, cc.Password)
 	}))
+}
+
+// passwordStep is the answer to "the local admin types the password again" (POST /api/capture/password and /api/people/password): the
+// password is checked at once, never logged or kept, and a right one makes the session fresh for the next 5 minutes.
+func passwordStep(w http.ResponseWriter, r *http.Request, s Session, auth *Auth, pw *PasswordStep) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.Bootstrap || pw == nil {
+		writeErr(w, http.StatusBadRequest, "Only the local admin types a password again. Other admins sign in again.")
+		return
+	}
+	var in struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, `send {"password": "..."}`)
+		return
+	}
+	ok, retry, err := pw.Verify(r.Context(), in.Password)
+	in.Password = ""
+	switch {
+	case err != nil:
+		slog.Error("capture: the password step could not check the password") // no password, and no error text that could quote it
+		writeErr(w, http.StatusBadGateway, "The password could not be checked. Try again.")
+	case retry > 0:
+		noteRefused(r.Context(), refusal.ConsoleSignIn, "password-step-limit", "") // a try inside the lock-out is a refusal too
+		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many wrong passwords. Try again in " + humanUntil(retry) + ".", "code": "too-many"})
+	case !ok:
+		noteRefused(r.Context(), refusal.ConsoleSignIn, "wrong-password", "") // one refusal record for each wrong try, like the other sign-in refusals
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "The password is not right.", "code": "wrong-password"})
+	default:
+		auth.Sessions.SetPassword(s.ID, auth.clock())
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "freshUntil": rfc(auth.clock().Add(StepUpWindow))})
+	}
 }
 
 // access says what the admin's session has proved.
@@ -644,6 +654,9 @@ func (cc *CaptureConsole) RecordStart(ctx context.Context, w *v1.CaptureWindow) 
 	rec := CaptureAccess{Time: cc.now().UTC(), Actor: strings.ToLower(info.admin.Email), Roles: roles(info.admin), Action: "start", Window: w.Name, Case: w.Spec.Reason,
 		Subject: kind + ": " + strings.Join(values, ", "), Address: info.address, AuthTime: info.freshAt, Detail: string(detail)}
 	if err := cc.Store.InsertAccess(ctx, rec); err != nil {
+		if unknownTable(err) { // the console makes the audit table a few seconds after capture is turned on (#920)
+			return fmt.Errorf("%w (the audit table is not there yet; no window was started)", ErrCaptureStarting)
+		}
 		return fmt.Errorf("the record of the start could not be written, so no window was started: %w", err)
 	}
 	info.recorded, info.window = true, w.Name
@@ -651,6 +664,12 @@ func (cc *CaptureConsole) RecordStart(ctx context.Context, w *v1.CaptureWindow) 
 		cc.Emit(AccessLogRecord(rec))
 	}
 	return nil
+}
+
+// unknownTable says that ClickHouse refused a statement because a table is not there (error code 60, UNKNOWN_TABLE).
+func unknownTable(err error) bool {
+	var ex *clickhouse.Exception
+	return errors.As(err, &ex) && ex.Code == 60
 }
 
 // recordStopFailed says in the audit table that a window whose start was recorded did not start.

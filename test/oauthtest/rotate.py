@@ -72,7 +72,8 @@ def all_pods(fn):
 
 
 def controller():
-    return kube("get", "deploy", "-l", "app.kubernetes.io/name=agentgateway", "-o", "name").split()[0]
+    # AGW_NAME is the value of agentgateway.nameOverride when the install sets one
+    return kube("get", "deploy", "-l", "app.kubernetes.io/name=" + os.environ.get("AGW_NAME", "agentgateway"), "-o", "name").split()[0]
 
 
 def hydra_down():

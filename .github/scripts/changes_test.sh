@@ -11,7 +11,7 @@ check() {  # check <name> <jobs that run> <file>...
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: want '$want', got '$got'"; fails=$((fails + 1)); fi
 }
 
-ALL="build cli_unit interop snapshot cli_kind quickstart e2e"
+ALL="build scan cli_unit interop snapshot cli_kind quickstart e2e"
 
 # PR #149: site pages, Markdown and .gitignore.
 check "PR 149 (site and docs)" "" .gitignore CHANGELOG.md changelog/unreleased/some-branch.md changelog/unreleased/README.md docs/maintainers/release-checklist.md docs/upgrading.md \
@@ -20,13 +20,36 @@ check "PR 146 (Go and a step script)" "$ALL" CHANGELOG.md internal/controller/ac
   internal/controller/activation_envtest_test.go test/stepkeys.sh
 check "PR 144 (Go test only)" "$ALL" CHANGELOG.md internal/console/leader_test.go
 check "go.mod" "$ALL" go.mod go.sum
-check "web only" "build cli_kind quickstart e2e" web/src/pages/Models.tsx web/package.json
-check "web file a CLI test reads" "build cli_unit cli_kind quickstart e2e" web/src/lib/tool-setup.ts
-check "chart" "build cli_unit cli_kind quickstart e2e" charts/ambit/values.yaml charts/ambit/templates/console.yaml
-check "Dockerfile" "build cli_kind quickstart e2e" Dockerfile
+check "web only" "build scan cli_kind quickstart e2e" web/src/pages/Models.tsx web/package.json
+check "web lockfile only" "build scan cli_kind quickstart e2e" web/package-lock.json
+check "web file a CLI test reads" "build scan cli_unit cli_kind quickstart e2e" web/src/lib/tool-setup.ts
+check "chart" "build scan cli_unit cli_kind quickstart e2e" charts/ambit/values.yaml charts/ambit/templates/console.yaml
+check "Dockerfile" "build scan cli_kind quickstart e2e" Dockerfile
+check "scan values" "scan" test/scan/values-all.yaml
+check "security VEX file" "scan" security/ambit.openvex.json
+check "Kubescape exceptions" "scan" security/kubescape-exceptions.json
+check "Pod Security exceptions" "build scan e2e" security/pod-security-exceptions.json
+check "scan workflow" "scan" .github/workflows/scan.yml
+check "scan gate script" "scan" .github/scripts/vex-gate.py
+check "chart images script" "build scan" .github/scripts/chart-images.sh
+check "scan target loop" "scan" .github/scripts/scan-targets.sh
+check "Kubescape scan loop" "scan" .github/scripts/kubescape-scan.sh
+check "scan target loop test" "scan" .github/scripts/scan-targets_test.sh
+check "image digest test" "" .github/scripts/image-digest_test.py
+check "Pod Security script" "build scan e2e" .github/scripts/pod-security.sh
+check "release workflow test" "" .github/scripts/release-workflow_test.py
 check "e2e step script" "build e2e" test/step5.sh test/keycloak/values-sso.yaml
 check "the agent guard hook, its settings and its test" "" .claude/settings.json hack/agent-guard.sh hack/agent-guard.py test/agent-guard_test.sh
+check "the queue and wait helpers and their tests" "" hack/queue-pr.sh hack/queue-pr_test.sh hack/wait-pr.sh hack/wait-pr_test.sh
+check "another hack script still runs the image jobs" "build cli_kind quickstart e2e" hack/ci-kind-mirror.sh
 check "the failure report script and its test" "" .github/scripts/e2e-failures.sh .github/scripts/e2e-failures_test.sh
+check "the CRD version check" "build" .github/scripts/crd-versions.sh
+check "the CRD version check test" "" .github/scripts/crd-versions_test.sh
+check "the build job step order test" "" .github/scripts/build-order_test.sh
+check "the release tool version check and its test" "" .github/scripts/release-tools-check.sh .github/scripts/release-tools-check.py .github/scripts/release-tools-check_test.sh
+check "the versions workflow" "" .github/workflows/versions.yml
+check "the versions script and its recorded answers" "build" hack/versions.py hack/versions_test.py hack/testdata/versions/toolhive_advisories.json
+check "the release report generator, its test and recorded inputs" "build" hack/proven-report.py hack/proven-report_test.py hack/proven-allowed-not-run.json hack/testdata/proven/scorecard.json
 check "quickstart script" "build quickstart" test/quickstart.sh
 check "cli-local script" "build cli_kind" test/cli-local.sh
 check "workload-accounts script" "build cli_kind" test/workload-accounts.sh
@@ -35,6 +58,10 @@ check "alert rules" "build" test/alerts/tests.yaml
 check "ci.yml" "$ALL" .github/workflows/ci.yml
 check "this script" "$ALL" .github/scripts/changes.sh
 check "release.yml" "" .github/workflows/release.yml
+check "release-build.yml" "" .github/workflows/release-build.yml
+check "release-proof.yml and its scripts and tests" "" .github/workflows/release-proof.yml .github/scripts/proof-plan.sh .github/scripts/proof-plan_test.sh .github/scripts/proof-find.sh .github/scripts/proof-find_test.sh .github/scripts/proof-artifact.sh .github/scripts/proof-artifact_test.sh .github/scripts/proof-runner.py .github/scripts/proof-runner_test.sh .github/scripts/proof-summary.py .github/scripts/proof-cluster.sh .github/scripts/proof-previous.sh .github/scripts/proof-attack-join.sh .github/scripts/proof-attack-join_test.sh .github/scripts/proof-release-gate.py .github/scripts/proof-release-gate_test.sh .github/scripts/proof-wait-terminating.sh .github/scripts/proof-wait-terminating_test.sh
+check "release check scripts and their tests" "build" .github/scripts/check-image.sh .github/scripts/check-chart_test.sh .github/scripts/check-release-files.sh .github/scripts/draft-release.sh .github/scripts/oci-digest.sh
+check "scorecard.yml" "" .github/workflows/scorecard.yml
 check "unknown top-level file" "$ALL" README.md newtool.toml
 check "new top-level directory" "$ALL" tools/gen/main.go
 check ".gitattributes (line endings on checkout)" "$ALL" .gitattributes

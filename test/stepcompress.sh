@@ -30,8 +30,9 @@ until_size() {
     sleep 2
   done
 }
-restarts() { kubectl -n "$NS" get pod -l "$GUARD" -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}'; }
-metrics() { kubectl get --raw "/api/v1/namespaces/$NS/pods/$(kubectl -n "$NS" get pod -l "$GUARD" -o jsonpath='{.items[0].metadata.name}'):8081/proxy/metrics"; }
+guard_pod() { live_pod "$NS" -l "$GUARD"; }
+restarts() { kubectl -n "$NS" get pod "$(guard_pod)" -o jsonpath='{.status.containerStatuses[0].restartCount}'; }
+metrics() { kubectl get --raw "/api/v1/namespaces/$NS/pods/$(guard_pod):8081/proxy/metrics"; }
 
 ensure_llm_setup "$NS"
 kubectl -n "$NS" apply -f test/mcp/objects.yaml >/dev/null
@@ -121,9 +122,9 @@ before=$(restarts)
 for i in 1 2; do ( out=$W/mem$i; W=$W/s$i; mkdir -p "$W"; mcp_open "$(token user01)"; raw crm_get_log '{"kib":4000}' | size >"$out" ) & done
 wait
 for i in 1 2; do [[ $(cat "$W/mem$i") -gt 0 && $(cat "$W/mem$i") -lt $((4000 * 1024 / 4)) ]] || fail "8 result $i was not shortened: $(cat "$W/mem$i")"; done
-[[ $(restarts) == "$before" ]] || fail "8 ambit-guard restarted: $(kubectl -n "$NS" get pod -l "$GUARD" -o jsonpath='{.items[0].status.containerStatuses[0].lastState}')"
-cid=$(kubectl -n "$NS" get pod -l "$GUARD" -o jsonpath='{.items[0].status.containerStatuses[0].containerID}'); cid=${cid#*://}
-node=${KIND_NODE:-${KIND_CLUSTER:-ambit}-control-plane}
+[[ $(restarts) == "$before" ]] || fail "8 ambit-guard restarted: $(kubectl -n "$NS" get pod "$(guard_pod)" -o jsonpath='{.status.containerStatuses[0].lastState}')"
+cid=$(kubectl -n "$NS" get pod "$(guard_pod)" -o jsonpath='{.status.containerStatuses[0].containerID}'); cid=${cid#*://}
+node=$(kind_node 2>"$W/kindnode") || fail "8 $(<"$W/kindnode")"
 # The kernel's peak counter is memory.peak (cgroup v2, Linux 5.19 or later) or memory.max_usage_in_bytes (cgroup v1).
 # The cgroup directory can appear a moment after the pod is Ready, so the lookup retries for 15 s.
 peak=$(docker exec "$node" sh -c '
@@ -134,6 +135,6 @@ peak=$(docker exec "$node" sh -c '
   done
   echo "no cgroup directory with memory.peak or memory.max_usage_in_bytes for container $1 on $(stat -fc %T /sys/fs/cgroup)" >&2
   exit 1' _ "$cid") || fail "8 cannot read the peak memory: see the line above"
-limit=$(kubectl -n "$NS" get pod -l "$GUARD" -o jsonpath='{.items[0].spec.containers[0].resources.limits.memory}')
+limit=$(kubectl -n "$NS" get pod "$(guard_pod)" -o jsonpath='{.spec.containers[0].resources.limits.memory}')
 pass "8 two 4000 KiB logs at once in shorten mode: sizes $(cat "$W/mem1") and $(cat "$W/mem2") bytes, peak memory $((peak >> 20)) MiB of $limit, no restart"
 done_step compress

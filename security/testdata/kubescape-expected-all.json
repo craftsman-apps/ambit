@@ -1,0 +1,12 @@
+[
+ {
+  "kind": "Deployment",
+  "name": "ambit-console",
+  "namespace": ""
+ },
+ {
+  "kind": "ConfigMap",
+  "name": "ambit-access-log-base",
+  "namespace": ""
+ }
+]

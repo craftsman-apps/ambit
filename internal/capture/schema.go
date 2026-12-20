@@ -16,6 +16,10 @@ const RowCost = 32
 // CAConfigMap is the ConfigMap with the CA that the policy names (made by the console).
 const CAConfigMap = "ambit-capture-ca"
 
+// ClientSecret is the Secret with the client certificate that the gateway presents to ambit-capture (made by the console); the policy names it as
+// backend.tls.mtlsCertificateRef.
+const ClientSecret = "ambit-capture-client"
+
 // ReceiverHost is the host name in the certificate of ambit-capture, and the sni the policy must name.
 func ReceiverHost(service, namespace string) string {
 	return service + "." + namespace + ".svc.cluster.local"
@@ -82,7 +86,8 @@ func AuditDDL(retentionDays int) string {
   rows_after UInt64,
   downloads UInt32,
   reason String,
-  detail String
+  detail String,
+  erase_id String
 ) ENGINE = MergeTree
 ORDER BY (`+"`window`"+`, time)
 TTL toDateTime(time) + INTERVAL %d DAY`, retentionDays)

@@ -61,7 +61,7 @@ auth() {
   local port=$1 m=$2 p=$3; shift 3
   command curl -s -o "$W/au" -D "$W/auh" -w '%{http_code}' --max-time 15 --cacert "$W/ca.pem" --path-as-is --connect-to "$AUTH:443:127.0.0.1:$port" -X "$m" "$@" "https://$AUTH$p" || true
 }
-pubpods() { kubectl -n "$NS" get pods -l gateway.networking.k8s.io/gateway-name=ambit-public --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'; }
+pubpods() { live_pods "$NS" -l gateway.networking.k8s.io/gateway-name=ambit-public --field-selector=status.phase=Running | paste -sd' ' -; }
 hydra_ready() { kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null; }
 IMG=$(kubectl -n "$NS" get deploy ambit-console -o jsonpath='{.spec.template.spec.containers[0].image}')
 
@@ -70,10 +70,10 @@ IMG=$(kubectl -n "$NS" get deploy ambit-console -o jsonpath='{.spec.template.spe
 # that every later check needs (a server on the front door, a key, the port-forwards, the helpers of the database checks). Check 0 (the install)
 # and check 13 (the removal) are in every part. The sections below are not indented, so that a check keeps its lines.
 case "${OAUTH_PART:-all}" in
-  all) SECTIONS=" infra 12 fd 14 15 16 17 18 19 20 21 " ;;
+  all) SECTIONS=" infra 12 fd 14 15 16 17 18 19 20 21 22 " ;;
   1) SECTIONS=" infra 12 fd 14 17 18 21 " ;;
   2) SECTIONS=" fd 15 " ;;
-  3) SECTIONS=" fd 16 19 20 " ;;
+  3) SECTIONS=" fd 16 19 20 22 " ;;
   *) echo "OAUTH_PART must be 1, 2 or 3 (or empty for every check)"; exit 1 ;;
 esac
 runs() { [[ "$SECTIONS" == *" $1 "* ]]; }
@@ -118,10 +118,27 @@ sec ambit-oauth-cookie --from-literal=cookie="$(rnd 32)"
 sec ambit-oauth-idp-ca --from-file=ca.crt="$W/dbca.pem"
 kubectl -n "$NS" create configmap ambit-oauth-test --from-literal=issuer="https://$IDPH" --from-literal=redirect="https://$AUTH/callback" --dry-run=client -o yaml | kubectl label --local -f - "$L" -o yaml | kubectl apply -f - >/dev/null
 kubectl -n "$NS" apply -f test/oauth/auth-test.yaml >/dev/null
+if [[ -n "${OAUTH_TEST_IMAGE:-}" ]]; then # own cluster: use the test images with this workspace's tag, not the shared local tags
+  for d in "ambit-oauth-idp idp" "ambit-oauth-console console" "ambit-oauth-saas saas"; do
+    set -- $d; kubectl -n "$NS" set image "deploy/$1" "$2=$OAUTH_TEST_IMAGE" >/dev/null
+  done
+fi
 for d in ambit-oauth-idp ambit-oauth-console; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=300s >/dev/null; done
+# A retry (the e2e runs a failed step once more): the cleanup removed the PostgreSQL servers and their Secrets, and this run made new passwords, roles and Secrets.
+# Hydra and ambit-auth of the first attempt are still there with the old ones (they read the Secrets when they start, and the chart's pod templates
+# do not change when a Secret does), so they never become ready. Restart them now; on a first run they do not exist yet.
+# The chart's templates go first (the first attempt may have stopped while Hydra named another Secret, as in check 5), then Hydra's pods are deleted, not
+# rolled: a StatefulSet that has a pod that is not ready does not replace it by a rollout (check 5 deletes the pod too).
+if kubectl -n "$NS" get sts/ambit-hydra >/dev/null 2>&1; then
+  oaset
+  kubectl -n "$NS" delete pod -l app.kubernetes.io/name=ambit-hydra --ignore-not-found --wait=false >/dev/null
+  if kubectl -n "$NS" get deploy/ambit-auth >/dev/null 2>&1; then kubectl -n "$NS" rollout restart deploy/ambit-auth >/dev/null; fi
+fi
 oaset --wait --timeout 8m
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
 kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
+wait_for 120 '[[ "$(hydra_ready ambit-hydra-0)" == True && "$(hydra_ready ambit-hydra-1)" == True ]]' ||
+  fail "0 Hydra is not ready after the install: it may run with an older database password than the one of this run (a Secret change is read only at a restart of the pods): $(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-hydra 2>&1)"
 pass "0 installed: PostgreSQL 17 and 15 with TLS only, Hydra on 17 (2 pods), ambit-auth (2 pods), the public Gateway with the sign-in host"
 cat "$W/ca.pem" "$W/dbca.pem" > "$W/allca.pem"
 HYIMG=$(kubectl -n "$NS" get sts ambit-hydra -o jsonpath='{.spec.template.spec.containers[?(@.name=="hydra")].image}')
@@ -173,6 +190,7 @@ done
 pass "1 pod 1 started after pod 0 was Ready; both key sets hold one key; Hydra created none itself"
 
 # --- 2 · the public routes: exact paths and methods, nothing else of Hydra
+at_case_where 2 AT-GHSA-8fhp-v8p4-x7gr
 PODS=($(pubpods)); [[ ${#PODS[@]} -eq 2 ]] || fail "2 want 2 public gateway pods, have: ${PODS[*]}"
 PA=$(forward "${PODS[0]}"); PB=$(forward "${PODS[1]}")
 wait_for 180 '[[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]]' || fail "2 the JWKS is not served on the sign-in host: HTTP $(auth "$PA" GET /.well-known/jwks.json) $(head -c 200 "$W/au")"
@@ -199,6 +217,12 @@ c=$(auth "$PA" POST /oauth2/token -H 'Content-Type: application/json' -d '{"gran
 head -c 40000 /dev/zero | tr '\0' x > "$W/big"
 c=$(auth "$PA" POST /oauth2/revoke --data-urlencode "token@$W/big"); [[ "$c" == 413 ]] || fail "2 POST /oauth2/revoke with a body of 40 KB: HTTP $c, want 413"
 c=$(auth "$PA" POST /oauth2/token --data-raw "grant_type=refresh_token&refresh_token=ory_rt_made-up.x&client_id=nobody"); [[ "$c" == 400 || "$c" == 401 ]] && grep -q '"error"' "$W/au" || fail "2 POST /oauth2/token with an unknown client: HTTP $c, want Hydra's error: $(head -c 200 "$W/au")"
+# the form type in another spelling (letter case, white space, a parameter) is accepted, and Hydra answers it as it answers the plain form type above
+ref_c=$c; ref_err=$(grep -o '"error":"[a-z_]*"' "$W/au" | head -1)
+for ct in 'Application/X-WWW-Form-Urlencoded' 'application/x-www-form-urlencoded ; charset=UTF-8 ; x=y' '  application/x-www-form-urlencoded;charset=ISO-8859-1'; do
+  c=$(auth "$PA" POST /oauth2/token -H "Content-Type: $ct" --data-raw "grant_type=refresh_token&refresh_token=ory_rt_made-up.x&client_id=nobody")
+  [[ "$c" == "$ref_c" && "$(grep -o '"error":"[a-z_]*"' "$W/au" | head -1)" == "$ref_err" ]] && ! grep -q 'must be application/x-www-form-urlencoded' "$W/au" || fail "2 POST /oauth2/token with Content-Type '$ct': HTTP $c, want Hydra's answer to the plain form type ($ref_c $ref_err): $(head -c 200 "$W/au")"
+done
 FRONTLOG=$(for h in ambit-hydra-0 ambit-hydra-1; do kubectl -n "$NS" logs "$h" -c hydra-public 2>/dev/null; done)
 grep -q 'oauth-token' <<<"$FRONTLOG" && grep -q 'client-assertion' <<<"$FRONTLOG" && grep -q 'jwk-header' <<<"$FRONTLOG" && grep -q '0b1c2d3e-aaaa-bbbb-cccc-1234567890ab' <<<"$FRONTLOG" || fail "2 the refusals of the front are not in the log of hydra-public with the area, the reason and the client"
 ! grep -q 'eyJ\|ory_rt_made-up' <<<"$FRONTLOG" || fail "2 the log of hydra-public repeats a refused assertion or token"
@@ -230,6 +254,7 @@ c=$(auth "$PA" GET /.well-known/jwks.json -H 'Host: console.localtest.me'); [[ "
 pass "2 on the sign-in host: JWKS (GET) reaches Hydra, token and revoke (POST) reach it through hydra-public, which refuses client assertions, assertion grants, a key in the revoked token's header, other form types and a body of 40 KB, and logs each refusal; 70 other paths, methods and path variants and other host names are 404"
 
 # the admission policy: a change of the Hydra route that opens more than the chart wrote is refused (server-side dry run)
+at_case_where 2 AT-GHSA-8fhp-v8p4-x7gr
 for patch in '[{"op":"add","path":"/spec/rules/0/filters/-","value":{"type":"URLRewrite","urlRewrite":{"path":{"type":"ReplaceFullPath","replaceFullPath":"/admin/keys/hydra.jwt.access-token"}}}}]' \
   '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/port","value":4445}]' \
   '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/name","value":"ambit-hydra-admin"}]' \
@@ -254,6 +279,7 @@ kubectl -n "$NS" patch httproute ambit-auth-hydra --type json -p '[{"op":"replac
 pass "2 the route policy refuses a rewrite, a mirror, another header edit, another backend or port, an extra or a missing path, a wildcard host and another listener"
 
 # --- 3 · who may reach Hydra (NetworkPolicy), and what the admin port asks for (a token of ambit-auth or the console)
+at_case_where 3 AT-GHSA-p978-pfc5-vvv2
 probe() { # probe NAME [label=value ...]: a pod that can run Python, with the given labels (PROBE_ARGS: more kubectl run arguments)
   local n=$1; shift
   kubectl -n "${PROBE_NS:-$NS}" delete pod "$n" --ignore-not-found --wait=true >/dev/null 2>&1 || true
@@ -287,6 +313,13 @@ for p in np-auth np-console; do
   [[ $(reach $p "$HADM") == 401 && $(reach $p "$HKEYS") == 401 ]] || fail "3 a pod with the label of ambit-auth or the console and no token: $p got $(reach $p "$HKEYS"), want 401"
 done
 [[ $(reach np-auth-sa "$HKEYS" /var/run/secrets/kubernetes.io/serviceaccount/token) == 401 ]] || fail "3 ambit-auth's account with a token for the API server must get 401 on the admin API"
+# #880: a token of ambit-auth made for the right audience (ambit-hydra-admin) is accepted by the API server (TokenReview says authenticated, with that audience),
+# and the proxy still refuses it when it is bound to no pod: 401. The same account's token bound to a running pod passes (200). The tokens go to the pod through
+# stdin, never into a command line or the output.
+kubectl -n "$NS" create token ambit-auth --audience ambit-hydra-admin --duration 10m | kubectl -n "$NS" exec -i np-auth-sa -- sh -c 'cat > /tmp/token-unbound' || fail "3 the token of ambit-auth that is bound to no pod could not be made"
+kubectl -n "$NS" create token ambit-auth --audience ambit-hydra-admin --duration 10m --bound-object-kind Pod --bound-object-name np-auth-sa | kubectl -n "$NS" exec -i np-auth-sa -- sh -c 'cat > /tmp/token-pod' || fail "3 the token of ambit-auth that is bound to a pod could not be made"
+[[ $(reach np-auth-sa "$HKEYS" /tmp/token-unbound) == 401 && $(reach np-auth-sa "$HADM" /tmp/token-unbound) == 401 ]] || fail "3 a token of ambit-auth with the right audience that is bound to no pod must get 401 on the admin API (a real TokenReview)"
+[[ $(reach np-auth-sa "$HADM" /tmp/token-pod) == 200 ]] || fail "3 a token of ambit-auth with the right audience that is bound to a pod must pass the admin proxy: $(reach np-auth-sa "$HADM" /tmp/token-pod)"
 # From the node: Hydra's admin API is not on the pod's address (only on its loopback), and the proxy asks for the token.
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4445/admin/keys/hydra.jwt.access-token"); [[ "$c" == 401 ]] || fail "3 the admin port from the node, without a token: $c, want 401"
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4446/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's admin API answers on the pod address from the node: $c"
@@ -304,7 +337,7 @@ except urllib.error.HTTPError as e: print(e.code)' 2>/dev/null || echo exec-fail
 [[ "$c" == 400 ]] || fail "3 a client assertion sent to the Service ambit-hydra-public:4444 from inside the cluster: $c, want 400 from the front"
 [[ $(reach np-auth "http://ambit-hydra-public:4444/health/alive") == 200 && $(reach np-auth "http://ambit-hydra-public:4444/.well-known/jwks.json") == 200 ]] || fail "3 the front must pass Hydra's health and key set endpoints"
 kubectl -n "$NS" delete pod -l "$L" --wait=false >/dev/null; kubectl -n kube-system delete pod np-host --wait=false >/dev/null
-pass "3 Hydra's public port is open to the public Gateway, the controller, ambit-auth and the console only; the admin port to ambit-auth and the console only, and it answers 401 to their labels without their token (also from the node); Hydra's admin API itself is on loopback only"
+pass "3 Hydra's public port is open to the public Gateway, the controller, ambit-auth and the console only; the admin port to ambit-auth and the console only, and it answers 401 to their labels without their token, and to a token of ambit-auth with the right audience that is bound to no pod (a real TokenReview; the same token bound to a pod passes; also from the node); Hydra's admin API itself is on loopback only"
 
 # --- 4 · the database check, one pod per case (the init container of Hydra's pods, run alone)
 want pg17 ok 'postgresMajor=17' "$(dsn 17)"
@@ -329,7 +362,13 @@ oaset --set oauth.database.dsnSecret.name=ambit-oauth-db-bad
 init_exit() { kubectl -n "$NS" get pod ambit-hydra-1 -o jsonpath='{.status.initContainerStatuses[?(@.name=="check-database")].lastState.terminated.exitCode}{.status.initContainerStatuses[?(@.name=="check-database")].state.terminated.exitCode}' 2>/dev/null; }
 wait_for 180 '[[ "$(init_exit)" == 1* ]]' || fail "5 the database check of the new pod did not fail: exit '$(init_exit)'"
 log=$(kubectl -n "$NS" logs ambit-hydra-1 -c check-database 2>&1) || true  # read first: grep -q on a pipe can end kubectl with SIGPIPE (#456)
-grep -q 'sslmode=verify-full (it says require)' <<<"$log" || fail "5 the pod's log does not name the fix: $(tail -c 300 <<<"$log")"
+if ! grep -q 'sslmode=verify-full (it says require)' <<<"$log"; then
+  # The kubelet may have restarted the failed init container since; the message is then in the previous instance's log.
+  prev=$(kubectl -n "$NS" logs ambit-hydra-1 -c check-database --previous 2>&1) || true
+  if ! grep -q 'sslmode=verify-full (it says require)' <<<"$prev"; then
+    fail "5 the pod's log does not name the fix: current: $(tail -c 150 <<<"$log"); previous: $(tail -c 150 <<<"$prev")"
+  fi
+fi
 [[ "$(hydra_ready ambit-hydra-0)" == True ]] || fail "5 pod 0 must keep serving while pod 1 is refused"
 [[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]] || fail "5 the JWKS must still be served from pod 0"
 # A StatefulSet does not replace a pod that failed its start when the template is fixed: the operator deletes it (docs/oauth.md).
@@ -361,7 +400,7 @@ pa=$(await mig-a); pb=$(await mig-b)
 # Hydra v26.2.0 can fail both runs of an empty database that start together (a race on its first table): what matters is that a
 # run on its own then succeeds, as the retry of a pod's init container does
 echo "  two at the same time: $pa and $pb"
-for m in mig-a mig-b; do [[ $(phase_of $m) == Succeeded ]] || kubectl -n "$NS" logs $m 2>&1 | grep -iE "SQLSTATE|level=error" | head -2 | cut -c1-200; done
+for m in mig-a mig-b; do [[ $(phase_of $m) == Succeeded ]] || kubectl -n "$NS" logs $m 2>&1 | grep -iE "SQLSTATE|level=error" | head -2 | cut -c1-200 | sed "s/^/  (expected, from the migration of this check that failed: $m) /"; done
 mig mig-c
 [[ $(await mig-c) == Succeeded ]] || fail "6 a repeat of the migration must succeed whatever the first two did: $(kubectl -n "$NS" logs mig-c | tail -c 400)"
 pass "6 two migrations of an empty PostgreSQL 15 database started together: $pa and $pb (they may fail if they overlap: the pods start one at a time); a run on its own then succeeds"
@@ -470,8 +509,11 @@ kubectl -n "$NS" rollout status deploy/ambit-guard --timeout=300s >/dev/null || 
 kubectl -n "$NS" wait "servers.$G" time everything --for=condition=Ready --timeout=300s >/dev/null || fail "14 servers not Ready"
 kubectl -n "$NS" wait "servers.$G" time everything --for=condition=ToolsPinned --timeout=300s >/dev/null || fail "14 tools not pinned"
 kubectl -n "$NS" patch "servers.$G" time --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
+kubectl -n "$NS" patch "servers.$G" everything --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
 wait_for 120 "kubectl -n '$NS' get agentgatewaybackend ambit-mcp-public >/dev/null && kubectl -n '$NS' get agentgatewaypolicy ambit-mcp-public-access >/dev/null" || fail "14 no public backend"
 kubectl -n "$NS" wait agentgatewaybackend/ambit-mcp-public --for=condition=Accepted --timeout=120s >/dev/null || fail "14 public backend not accepted"
+wait_for 120 't=$(kubectl -n "'"$NS"'" get agentgatewaybackend ambit-mcp-public -o jsonpath="{.spec.mcp.targets[*].name}" 2>/dev/null); [[ " $t " == *" time "* && " $t " == *" everything "* ]]' ||
+  fail "14 the public backend does not hold both front-door servers: $(kubectl -n "$NS" get agentgatewaybackend ambit-mcp-public -o jsonpath='{.spec.mcp.targets[*].name}' 2>/dev/null)"
 accepted() { kubectl -n "$NS" get agentgatewaypolicy "$1" -o jsonpath='{.status.ancestors[*].conditions[?(@.type=="Accepted")].status}' 2>/dev/null; }
 wait_for 120 '[[ "$(accepted ambit-mcp-public-oauth)" == *True* && "$(accepted ambit-mcp-public-auth)" == *True* ]]' || fail "14 the token or key policy is not accepted: oauth '$(accepted ambit-mcp-public-oauth)' keys '$(accepted ambit-mcp-public-auth)': $(kubectl -n "$NS" get agentgatewaypolicy ambit-mcp-public-oauth ambit-mcp-public-auth -o jsonpath='{range .items[*]}{.metadata.name}: {.status.ancestors[*].conditions[*].message}{"\n"}{end}')"
 PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
@@ -480,7 +522,7 @@ mkkey oauth-key mcp; OKEY=$KEY; OKID=$KID
 # Five more keys for the bucket checks (19): a key has its own count of 60 a minute, and a check of one address uses up to 36 calls: every use of a valid key has a key of its own.
 for kl in B C D E F; do mkkey "oauth-key-$kl" mcp; eval "OKEY$kl=\$KEY"; done; KEY=$OKEY
 cleanup_keys() { for id in ${KEYIDS[@]+"${KEYIDS[@]}"}; do api DELETE "/api/keys/$id" >/dev/null 2>&1 || true; done; kubectl -n "$NS" delete "accessrules.$G" oauth-time --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true; }
+  for s in time everything; do kubectl -n "$NS" patch "servers.$G" "$s" --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true; done; }
 trap 'rc=$?; cleanup_keys; cleanup; on_exit "$rc"' EXIT
 PODS=($(pubpods)); [[ ${#PODS[@]} -eq 2 ]] || fail "14 want 2 public gateway pods, have: ${PODS[*]}"
 PA=$(forward "${PODS[0]}"); PB=$(forward "${PODS[1]}")
@@ -503,7 +545,7 @@ wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$HAP") 2>/dev/null' || fail "14 port-f
 curl -s "http://127.0.0.1:$HAP/admin/keys/hydra.jwt.access-token" | uv run --no-project python -c 'import json,sys;json.dump(json.load(sys.stdin)["keys"][0],open(sys.argv[1],"w"))' "$W/signing.jwk" || fail "14 the signing key could not be read"
 chmod 600 "$W/signing.jwk"; go build -o "$W/oauthmint" ./test/oauthtest || fail "14 build the test signer"
 GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" \
-  MINT="$W/oauthmint" SIGNING_JWK="$W/signing.jwk" STOPCTL="$PWD/test/oauthtest/stopctl.sh" ADMIN_PW="$PW" HTTP_TIMEOUT=90 KEY="$OKEY" ONE_TOOL=time_get_current_time "${PY[@]}" test/oauthtest/gateway.py || fail "14 the gateway checks failed (see FAIL lines above)"
+  MINT="$W/oauthmint" SIGNING_JWK="$W/signing.jwk" STOPCTL="$PWD/test/oauthtest/stopctl.sh" ADMIN_PW="$PW" HTTP_TIMEOUT=90 KEY="$OKEY" KEY_ID="$OKID" ONE_TOOL=time_get_current_time "${PY[@]}" test/oauthtest/gateway.py || fail "14 the gateway checks failed (see FAIL lines above)"
 pass "14 tokens at the public Gateway"
 fi
 
@@ -894,8 +936,13 @@ for h in ambit-hydra-0 ambit-hydra-1; do
 done
 # The agentgateway controller of this chart replaces the pods of the Gateways (they still run the proxy of 0.8.0) some seconds after helm has returned: wait until every
 # pod of ambit-public runs the proxy of this chart and the set of pods stays the same for 20 s, before a port-forward is made to one of them.
-AGWTAG=$(kubectl -n "$NS" get deploy ambit-agentgateway -o jsonpath='{.spec.template.spec.containers[0].image}'); AGWTAG=${AGWTAG##*:}
-wait_for 300 '[[ -n "$(pubpods)" && -z "$(kubectl -n "$NS" get pods -l gateway.networking.k8s.io/gateway-name=ambit-public -o jsonpath="{range .items[*]}{.metadata.deletionTimestamp}|{.spec.containers[0].image}{\"\\n\"}{end}" | grep -vE "^\\|.*:$AGWTAG\$")" ]]' || fail "21 the pods of ambit-public do not run the proxy $AGWTAG after the upgrade"
+# The proxy image is the data plane image the controller starts: take it from the controller's
+# own AGW_PROXY_IMAGE_* env (pinned by tag and digest in this chart), not from the controller image.
+AGWIMG=$(kubectl -n "$NS" get deploy ambit-agentgateway -o json | "${PY[@]}" -c 'import json,sys
+env={e["name"]:e.get("value","") for e in json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0].get("env",[])}
+reg=env.get("AGW_PROXY_IMAGE_REGISTRY","")
+print((reg+"/" if reg else "")+env["AGW_PROXY_IMAGE_REPOSITORY"]+":"+env["AGW_PROXY_IMAGE_TAG"])')
+wait_for 300 '[[ -n "$(pubpods)" && -z "$(kubectl -n "$NS" get pods -l gateway.networking.k8s.io/gateway-name=ambit-public -o jsonpath="{range .items[*]}{.metadata.deletionTimestamp}|{.spec.containers[0].image}{\"\\n\"}{end}" | grep -vFx "|$AGWIMG")" ]]' || fail "21 the pods of ambit-public do not run the proxy $AGWIMG after the upgrade"
 kubectl -n "$NS" rollout status deploy/ambit-public --timeout=300s >/dev/null
 prev=""; same=0
 for _ in $(seq 1 60); do
@@ -912,6 +959,80 @@ wait_for 60 '(exec 3<>"/dev/tcp/127.0.0.1/$IDPP") 2>/dev/null && (exec 3<>"/dev/
 wait_for 120 '[[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]]' || fail "21 the key list is not served after the upgrade"
 flow
 pass "21 the upgrade from the chart of 0.8.0 was accepted in one step, Hydra's pods were replaced with one Ready all the time, and the sign-in flow, tokens and refresh work after it"
+fi
+
+if runs 22; then
+# --- 22 · FX8b: agents and app connections by person, the token broker, and the 30-day migration window (test/oauthtest/person.py).
+#         O2: same-person on a held address: alice's agent keeps working and refreshes; a real per-user MCP request through the gateway
+#             (alice's key -> broker -> her app token at the test SaaS server) works, direct broker calls give her token only to her
+#             person, none to another person or without X-Ambit-Person. O3: a grant without ambit_person (a 0.8 consent) refreshes while
+#             the window is open; after the window end is moved with the test hook the hook refuses it as agent-inactive while a current
+#             grant still refreshes.
+# The test SaaS app redirects only to the redirect URI it is registered with: the console's callback (the redirect URI the console sends is its public URL).
+kubectl -n "$NS" set env deploy/ambit-oauth-saas "SAAS_REDIRECT_URIS=$BASE/connections/callback" >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-oauth-saas --timeout=120s >/dev/null || fail "22 the test SaaS app is not running"
+go build -o "$W/oauthtest" ./test/oauthtest || fail "22 build test/oauthtest"
+ALICE_PW=$(rnd 16)
+CPOD=$(live_pod "$NS" -l app.kubernetes.io/name=ambit-console)
+[[ -n "$CPOD" ]] || fail "22 no console pod"
+CPUID=$(kubectl -n "$NS" get pod "$CPOD" -o jsonpath='{.metadata.uid}')
+# The dex-api proxy in Dex's pod accepts only the console's token for ambit-dex-api bound to the console pod.
+kubectl -n "$NS" create token ambit-console --audience=ambit-dex-api --bound-object-kind Pod --bound-object-name "$CPOD" --bound-object-uid "$CPUID" > "$W/dex-token" || fail "22 token for Dex's gRPC API"
+DEXP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-dex "$DEXP:5557" >/dev/null 2>&1 & echo $! >> "$W/pids"
+wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$DEXP") 2>/dev/null' || fail "22 port-forward to Dex's gRPC API"
+DEX_ADDR="127.0.0.1:$DEXP" DEX_TOKEN_FILE="$W/dex-token" DEX_USER_ID="local-person180" "$W/oauthtest" dexpasswd person180@acme.test "$ALICE_PW" >/dev/null || fail "22 could not add a Dex local password for person180"
+GRANTS="$NS-grants"
+kubectl -n "$GRANTS" create secret generic ambit-conn-saas --from-literal=clientSecret=saas-secret --dry-run=client -o yaml | kubectl apply -f - >/dev/null || fail "22 the test Connection's client secret"
+# The browser on the test host follows the authorization redirect, so the SaaS authorize page is reachable through a
+# port-forward; the console in the cluster reaches the token and revoke endpoints through the Service.
+SAASP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-saas "$SAASP:8080" >/dev/null 2>&1 & echo $! >> "$W/pids"
+wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$SAASP") 2>/dev/null' || fail "22 port-forward to the test SaaS app"
+kubectl -n "$NS" apply -f - >/dev/null <<EOF
+apiVersion: ambitproject.dev/v1alpha1
+kind: Connection
+metadata: { name: saas, labels: { ambitproject.dev/oauth-test: "true" } }
+spec:
+  displayName: SaaS (test)
+  authorizationURL: http://127.0.0.1:$SAASP/authorize
+  tokenURL: http://ambit-oauth-saas.$NS.svc:8080/token
+  revocationURL: http://ambit-oauth-saas.$NS.svc:8080/revoke
+  clientID: ambit-connect
+  clientSecretRef: { name: ambit-conn-saas }
+  scopes: [openid]
+  serverURL: http://ambit-oauth-saas.$NS.svc:8080/mcp
+---
+apiVersion: ambitproject.dev/v1alpha1
+kind: Server
+metadata: { name: saas, labels: { ambitproject.dev/oauth-test: "true" } }
+spec:
+  displayName: SaaS (test)
+  url: http://ambit-oauth-saas.$NS.svc:8080/mcp
+  connection: saas
+---
+apiVersion: ambitproject.dev/v1alpha1
+kind: AccessRule
+metadata: { name: oauth-saas, labels: { ambitproject.dev/oauth-test: "true" } }
+spec: { allSignedIn: true, servers: [{ name: saas }] }
+EOF
+kubectl -n "$NS" wait servers.ambitproject.dev saas --for=condition=Ready --timeout=120s >/dev/null || fail "22 the per-user SaaS server is not Ready"
+wait_for 60 '[[ $(kubectl -n "$NS" get agentgatewaypolicy ambit-conn-saas -o jsonpath='\''{.status.ancestors[*].conditions[?(@.type=="Accepted")].status}'\'' 2>/dev/null) == True ]]' || fail "22 the per-user SaaS broker policy is not accepted"
+BROKER=$(freeport); kubectl -n "$NS" port-forward "pod/$CPOD" "$BROKER:8082" >/dev/null 2>&1 & echo $! >> "$W/pids"
+HADM=$(freeport); kubectl -n "$NS" port-forward pod/ambit-hydra-0 "$HADM:4446" >/dev/null 2>&1 & echo $! >> "$W/pids"
+HADMPUB=$(freeport); kubectl -n "$NS" port-forward pod/ambit-hydra-0 "$HADMPUB:4444" >/dev/null 2>&1 & echo $! >> "$W/pids"
+wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$BROKER") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$HADM") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$HADMPUB") 2>/dev/null' || fail "22 port-forwards to the broker and Hydra's admin and public front"
+person_cmd() { env GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" CONSOLE_BASE="$BASE" ALICE_PW="$ALICE_PW" ADMIN_PW="$PW" BROKER_PORT="$BROKER" HADM_PORT="$HADM" HADM_PUB_PORT="$HADMPUB" STATE_FILE="$W/person.json" ONE_TOOL=time_get_current_time PRIVATE_MCP="$MCP" SAAS_MCP_URL="http://ambit-oauth-saas.$NS.svc:8080/mcp" HTTP_TIMEOUT=90 "$@"; }
+person_cmd "${PY[@]}" test/oauthtest/person.py o2 || fail "22/O2 the agents-and-app-connections-by-person checks failed (see FAIL lines above)"
+pass "22/O2 same-person: alice's agent works and refreshes; the broker gives her app token only for her person, none for another person or without the header"
+person_cmd "${PY[@]}" test/oauthtest/person.py o3a || fail "22/O3 the legacy grant checks failed before the window end (see FAIL lines above)"
+sign_in local admin@ambit.local "$PW" || fail "22 admin sign-in for the window-end hook"
+code=$(api POST /api/test/people/window-end '{}')
+[[ "$code" == 204 ]] || fail "22 the window-end test hook answered $code: $(cat "$W/api")"
+person_cmd "${PY[@]}" test/oauthtest/person.py o3b || fail "22/O3 the legacy grant check failed after the window end (see FAIL lines above)"
+pass "22/O3 a grant without ambit_person refreshes while the window is open and is refused after the window end is moved with the test hook"
+kubectl -n "$NS" delete connection saas --ignore-not-found >/dev/null
+kubectl -n "$NS" delete server saas --ignore-not-found >/dev/null
+kubectl -n "$NS" delete accessrule oauth-saas --ignore-not-found >/dev/null
+kubectl -n "$GRANTS" delete secret ambit-conn-saas --ignore-not-found >/dev/null
 fi
 
 # --- 13 · off again: everything of OAuth goes, the front door stays

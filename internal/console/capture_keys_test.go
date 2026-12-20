@@ -170,6 +170,51 @@ func TestEraseMarksThePersonForTheReceiver(t *testing.T) {
 	}
 }
 
+// An erased mark of a person record keeps the person's period (and accumulates the periods of an address's erasures), so
+// the Sessions copy deletes only those periods; a mark with no periods applies to the whole address.
+func TestErasedMarkPeriods(t *testing.T) {
+	k, _ := newKeys()
+	ctx := context.Background()
+	if err := k.Provision(ctx, "cw-a"); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := k.SubjectHash(ctx, "two@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(2 * time.Hour)
+	if err := k.MarkErasedPeriod(ctx, hash, time.Time{}, t1); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.MarkErasedPeriod(ctx, hash, time.Time{}, t1); err != nil { // safe to repeat
+		t.Fatal(err)
+	}
+	if err := k.MarkErasedPeriod(ctx, hash, t1, t2); err != nil {
+		t.Fatal(err)
+	}
+	marks, err := k.ErasedMarkScopes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := marks[hash]
+	if len(ps) != 2 || !ps[0].From.IsZero() || !ps[0].To.Equal(t1) || !ps[1].From.Equal(t1) || !ps[1].To.Equal(t2) {
+		t.Fatalf("periods: %+v", ps)
+	}
+	if hashes, _ := k.ErasedMarks(ctx); len(hashes) != 1 || hashes[0] != hash {
+		t.Fatalf("marks: %v", hashes)
+	}
+	// A mark without a period is the whole address.
+	legacy := "bbbb0000bbbb0000bbbb0000bbbb0000"
+	if err := k.MarkErased(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	marks, _ = k.ErasedMarkScopes(ctx)
+	if ps, ok := marks[legacy]; !ok || ps != nil {
+		t.Fatalf("legacy mark periods: %+v, ok %v", ps, ok)
+	}
+}
+
 func canceled() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -238,7 +283,7 @@ func TestErasedPeopleListsAnUnfinishedErasure(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range []string{alice, carol} {
-		if err := k.MarkErasing(ctx, h); err != nil {
+		if err := k.MarkErasing(ctx, h, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -251,7 +296,7 @@ func TestErasedPeopleListsAnUnfinishedErasure(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].SubjectHash != alice || !got[0].Unfinished || got[1].SubjectHash != carol || !got[1].Unfinished {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if err := k.ClearErasing(ctx, alice); err != nil {
+	if err := k.ClearErasing(ctx, alice, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = ErasedPeople(ctx, k, fakeEraseRecords{}); len(got) != 2 || got[0].Unfinished && got[0].SubjectHash == alice {

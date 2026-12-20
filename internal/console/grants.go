@@ -21,7 +21,10 @@ import (
 
 // Grant is one user's authorisation for one Connection: the tokens the provider issued to them.
 type Grant struct {
-	Email        string    `json:"email"`
+	Email string `json:"email"`
+	// Person is the person ID of the grant's owner when it was connected ("" for a grant made before 0.9.0 that no sign-in has
+	// stamped yet, legacy).
+	Person       string    `json:"person,omitempty"`
 	Connection   string    `json:"connection"`
 	AccessToken  string    `json:"accessToken"`
 	RefreshToken string    `json:"refreshToken,omitempty"`
@@ -37,6 +40,9 @@ type Grant struct {
 	// ToolReaderFor lists the Servers (by UID) whose tools this user agreed to have read with this grant.
 	// A new grant (reconnect) starts empty, which ends the consent.
 	ToolReaderFor []string `json:"toolReaderFor,omitempty"`
+	// Revision identifies this stored version of the grant: every Put writes a new random one, so a reader can tell
+	// a reconnect or renewal from the grant it read.
+	Revision string `json:"revision,omitempty"`
 }
 
 const (
@@ -104,8 +110,26 @@ func (s *GrantStore) decode(sec *corev1.Secret) (*Grant, error) {
 	return &g, json.Unmarshal(plain, &g)
 }
 
-// Get returns the grant, or nil when the user has not connected this app.
-func (s *GrantStore) Get(ctx context.Context, email, conn string) (*Grant, error) {
+// Get returns the grant for person, or nil when the user has not connected this app or the grant belongs to another person.
+// A legacy grant (person "") counts for the address's bound person only while the migration window is open (person is the
+// address's bound person).
+func (s *GrantStore) Get(ctx context.Context, email, conn, person string, windowOpen bool) (*Grant, error) {
+	g, err := s.GetAny(ctx, email, conn)
+	if err != nil || g == nil || !grantMatches(g, person, windowOpen) {
+		return nil, err
+	}
+	return g, nil
+}
+
+func grantMatches(g *Grant, person string, windowOpen bool) bool {
+	if g.Person != "" {
+		return g.Person == person
+	}
+	return windowOpen
+}
+
+// GetAny returns the grant of the address regardless of its person (offboarding, repair, renewal and tests of the store).
+func (s *GrantStore) GetAny(ctx context.Context, email, conn string) (*Grant, error) {
 	var sec corev1.Secret
 	if err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: grantName(email, conn)}, &sec); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -118,6 +142,7 @@ func (s *GrantStore) Get(ctx context.Context, email, conn string) (*Grant, error
 
 // Put creates or replaces the grant.
 func (s *GrantStore) Put(ctx context.Context, g *Grant) error {
+	g.Revision = randomString()
 	plain, err := json.Marshal(g)
 	if err != nil {
 		return err
@@ -152,8 +177,96 @@ func (s *GrantStore) Delete(ctx context.Context, email, conn string) error {
 	return err
 }
 
-// List returns every grant of one user, or of everyone when email is empty.
-func (s *GrantStore) List(ctx context.Context, email string) ([]*Grant, error) {
+// repairGrantsLocked deletes app connections that no longer belong to the address's current person (another person's
+// grant), revokes them at the provider when the feature is on, and records a History event. A legacy grant (person "") of a
+// bound address after the window no longer counts for anyone and is revoked too; legacy grants of unbound addresses are
+// M4's (retireLegacyLocked). Call it holding s.mu.
+func (s *KeyService) repairGrantsLocked(ctx context.Context, windowOpen, retired bool) error {
+	st := s.grantStore()
+	if st == nil {
+		return nil
+	}
+	all, err := st.ListAny(ctx, "")
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, g := range all {
+		o, err := s.owner(ctx, g.Email)
+		ownerPerson, adoptPerson := "", ""
+		eligible := false
+		switch {
+		case apierrors.IsNotFound(err), errors.Is(err, errBadOwner), errors.Is(err, errOwnerUnlabelled):
+		case err != nil:
+			errs = append(errs, err)
+			continue
+		default:
+			if o.service() {
+				continue
+			}
+			ownerPerson, adoptPerson = o.Person, o.AdoptPerson
+			eligible = o.Kind == "" && !o.Released && !o.Offboarded
+		}
+		legacyOK := windowOpen && eligible && ownerPerson != "" && adoptPerson == ownerPerson
+		mismatch := g.Person != "" && g.Person != ownerPerson
+		// Legacy grants belong to M4 until it finishes: the ordinary grant repair must not revoke an eligible grant whose
+		// stamp failed at the cutoff (or a legacy grant of a replacement person before M4 runs).
+		legacyStale := g.Person == "" && !legacyOK && retired
+		if !mismatch && !legacyStale {
+			continue // unbound legacy grants are M4's until retirement
+		}
+		deleted := false
+		var derr error
+		if s.Conns != nil {
+			_, deleted, derr = s.Conns.revokeMatching(ctx, g, func(curG *Grant) bool {
+				if mismatch {
+					return curG.Person != "" && curG.Person != ownerPerson
+				}
+				return curG.Person == "" && legacyStale
+			})
+		} else {
+			derr = st.Delete(ctx, g.Email, g.Connection)
+			deleted = derr == nil
+		}
+		if derr != nil {
+			errs = append(errs, derr)
+			continue
+		}
+		if !deleted {
+			continue // changed meanwhile: the next repair looks at it again
+		}
+		reason := "person-changed"
+		if legacyStale {
+			reason = "legacy-window-ended"
+		}
+		person := g.Person
+		if person == "" {
+			person = ownerPerson
+		}
+		s.event(ctx, consoleActor, "grant-person-delete", "", g.Email, "connection="+g.Connection+" reason="+reason+" person="+person)
+	}
+	return errors.Join(errs...)
+}
+
+// List returns the grants of one address that count for person: the grants of that person, and legacy grants (person "")
+// while the migration window is open. A grant of another person is treated as no grant.
+func (s *GrantStore) List(ctx context.Context, email, person string, windowOpen bool) ([]*Grant, error) {
+	all, err := s.ListAny(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*Grant, 0, len(all))
+	for _, g := range all {
+		if grantMatches(g, person, windowOpen) {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+// ListAny returns every grant of one address, or of everyone when email is empty, regardless of person (repair,
+// offboarding, checks and tests).
+func (s *GrantStore) ListAny(ctx context.Context, email string) ([]*Grant, error) {
 	opts := []client.ListOption{client.InNamespace(s.Namespace), client.HasLabels{grantConnLabel}}
 	if email != "" {
 		opts = append(opts, client.MatchingLabels{grantUserLabel: userHash(email)})

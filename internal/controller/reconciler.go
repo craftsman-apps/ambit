@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -107,11 +108,14 @@ type Reconciler struct {
 	captureReport    *capture.State              // which windows in force are in the filter, as the last captureBlockFor saw it; nil: not computed
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
 
+	lastHeld              []string          // the last readable key held of ambit-offboarded (L-7: a broken list does not stop the reconcile)
+	lastHeldKnown         bool              // a readable held list was seen (even an empty one)
 	captureAttachRestored bool              // the check of the TLS policy was read back from ambit-capture-state (once per process)
 	captureLogged         map[string]string // windows the log said are not in the gateway's filter, with the reason: said again only when it changes
 	captureHeldLogged     string            // the reason the log gave for holding the block back because of the TLS policy: said again only when it changes
 
 	baseDroppedLogged string // the keys of ambit-access-log-base the log said are not taken over: said again only when they change
+	baseChangedLogged string // what the log said the controller replaced or refused in ambit-access-log-base: said again only when it changes
 }
 
 // How often the tools of a running server are read again by default: servers may add or change tools.
@@ -131,7 +135,11 @@ func (r *Reconciler) refresh() time.Duration {
 // tool whose definition no longer matches its pin, or that has none. ambit-guard hides and refuses those.
 // It returns how many approvals made before 0.5.0 it moved to the new fingerprint (issue 299).
 func pinTools(s *v1.Server) (repinned int) {
-	s.Status.Tools, _ = dropDuplicateTools(s.Status.Tools) // a name with two definitions is never pinned (#675)
+	var clashing []string
+	s.Status.Tools, clashing = dropDuplicateTools(s.Status.Tools) // a name with two definitions is never pinned (#675)
+	if len(clashing) > 0 {
+		s.Status.ClashingTools = mergeClashing(s.Status.ClashingTools, clashing)
+	}
 	if len(s.Status.Tools) == 0 {
 		if len(s.Status.ApprovedTools) > 0 {
 			return 0 // the last read is empty; the approvals stay
@@ -323,6 +331,47 @@ func (r *Reconciler) recordServerRemoval(next handler.EventHandler) handler.Even
 	}
 }
 
+// pruneServers removes what a Server that is refused, or changed to a url, must not keep: the connection policy of a refused Server, and
+// of an image Server that became a remote Server (url) or is refused, its MCPServer (and so its pods) and its network policy (#834). It reads
+// only the Servers of this pass, not the access-log base: audit-only mode runs it before the reads that it needs, so that a failed read
+// never holds the removal back (#917).
+func (r *Reconciler) pruneServers(ctx context.Context, servers []v1.Server, refusedServers map[string]string, secretRefused, frontDoorRefused map[string]metav1.Condition) error {
+	var errs []error // each deletion is tried: one that fails does not hold back the others
+	// Objects of refused Servers: no general prune exists, and owner references only collect on Server deletion.
+	for name := range refusedServers {
+		if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for name := range frontDoorRefused {
+		if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for name := range secretRefused {
+		if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	// An image Server that became a remote Server (url), or is refused: its MCPServer (and so its pods) and its network
+	// policy go (#834). The policy is the only way in to its pods, and the Server no longer runs from its image.
+	for _, s := range servers {
+		_, refused := refusedServers[s.Name]
+		_, refusedSecret := secretRefused[s.Name]
+		if !refused && !refusedSecret && s.Spec.URL == "" {
+			continue
+		}
+		// An install without ToolHive has no MCPServer kind: then there is nothing to remove.
+		if err := r.deleteOwned(ctx, MCPServerGVK, s.Name); err != nil && !meta.IsNoMatchError(err) {
+			errs = append(errs, err)
+		}
+		if err := r.deleteOwned(ctx, NetworkPolicyGVK, NetworkPolicyPrefix+s.Name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	logger := log.FromContext(ctx)
 	var models v1.ModelList
@@ -399,6 +448,11 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	// Audit mode: the inputs of the audit fields besides the AccessRules, as this pass read them.
 	var inputs map[string]string
 	if mode == "audit" {
+		// Removals first: a Server that changed to a url or was refused loses its MCPServer and network policy whatever the reads below say.
+		// A removal that fails does not stop the pass here (the removals of the gate run again and report it, as in the other modes).
+		if err := r.pruneServers(ctx, servers.Items, refusedServers, secretRefused, frontDoorRefused); err != nil {
+			logger.Error(err, "remove the objects of the Servers that are refused or run from a url; the removals of the pass try again")
+		}
 		room, base, err := r.auditRoom(ctx)
 		if err != nil {
 			// The base of the access log is unreadable: the pass stops, but offboarding does not wait for it.
@@ -463,7 +517,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		res.Objects = append(res.Objects, p)
 	}
 
-	// Last: after audit-only mode and every other step, so that no mode and no later step removes the test-key clause.
+	// Last: after audit-only mode and every other step, so that no mode and no later step removes the test-key
+	// clauses. The unknown-tool and task-method clauses live in their own Require policy, which audit-only mode does
+	// not relax.
 	AddConsoleTestClause(res.Objects)
 	AddConsoleTestLLMClause(res.Objects)
 
@@ -539,8 +595,13 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		// with the version of the new rules).
 		same := published.Data["mode"] == mode && published.Data["rulesVersion"] == version
 		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: same, listsUnread: same, captureFP: captureFPUnknown}
-		if published.Data["mode"] == "audit" { // the current rules' fields: the published ones are not kept
-			r.accessLog.fields = fields
+		// The current rules' fields: the published ones are not kept. Only when these are the rules in force: while other rules wait at
+		// the gate, the fields of this pass are those of rules that are not in force yet (#887).
+		if same {
+			r.accessLog.refusal = r.refusal // the reasons of these rules too
+			if published.Data["mode"] == "audit" {
+				r.accessLog.fields = fields
+			}
 		}
 		// A restart while the lists changed: the access log in force has the lists of before, and the steps may not write it.
 		r.syncRefusalListsOrLog(ctx)
@@ -548,40 +609,11 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	// Deletions never wait for agentgateway: each one removes access or a restriction an admin already removed.
 	// urgent runs them before the steps and on every poll of the gate; they run once more after the steps.
 	r.deletions = func(ctx context.Context) error {
-		// Objects of refused Servers: no general prune exists, and owner references only collect on Server deletion.
-		for name := range refusedServers {
-			if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
-				return err
-			}
-		}
-		for name := range frontDoorRefused {
-			if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
-				return err
-			}
-		}
-		for name := range secretRefused {
-			if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
-				return err
-			}
-		}
-		// An image Server that became a remote Server (url), or is refused: its MCPServer (and so its pods) and its network
-		// policy go (#834). The policy is the only way in to its pods, and the Server no longer runs from its image.
-		for _, s := range servers.Items {
-			_, refused := refusedServers[s.Name]
-			_, refusedSecret := secretRefused[s.Name]
-			if !refused && !refusedSecret && s.Spec.URL == "" {
-				continue
-			}
-			// An install without ToolHive has no MCPServer kind: then there is nothing to remove.
-			if err := r.deleteOwned(ctx, MCPServerGVK, s.Name); err != nil && !meta.IsNoMatchError(err) {
-				return err
-			}
-			if err := r.deleteOwned(ctx, NetworkPolicyGVK, NetworkPolicyPrefix+s.Name); err != nil {
-				return err
-			}
+		if err := r.pruneServers(ctx, servers.Items, refusedServers, secretRefused, frontDoorRefused); err != nil {
+			return err
 		}
 		if len(servers.Items) > 0 { // every Server refused, or none running: no shared backend (or policy) either
-			for _, o := range [][2]string{{"AgentgatewayBackend", MCPBackendName}, {"AgentgatewayPolicy", MCPBackendName + "-access"}} {
+			for _, o := range [][2]string{{"AgentgatewayBackend", MCPBackendName}, {"AgentgatewayPolicy", MCPBackendName + "-access"}, {"AgentgatewayPolicy", refusePolicyName(MCPBackendName)}} {
 				if generates(res.Objects, o[0], o[1]) {
 					continue
 				}
@@ -592,7 +624,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		}
 		// No server on the front door (or none acknowledged, or running): no public backend and no public policy. This
 		// runs with no Server at all too: the last front-door server may just have been deleted.
-		for _, o := range [][2]string{{"AgentgatewayBackend", PublicMCPBackendName}, {"AgentgatewayPolicy", PublicMCPBackendName + "-access"}} {
+		for _, o := range [][2]string{{"AgentgatewayBackend", PublicMCPBackendName}, {"AgentgatewayPolicy", PublicMCPBackendName + "-access"}, {"AgentgatewayPolicy", refusePolicyName(PublicMCPBackendName)}} {
 			if generates(res.Objects, o[0], o[1]) {
 				continue
 			}
@@ -788,7 +820,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		if c.Status == metav1.ConditionTrue && r.ListTools != nil && admitted { // admission reads the others' tools
 			var tc *metav1.Condition
 			var chosen bool
-			next.Status.Tools, tc, chosen = r.readTools(ctx, *s)
+			next.Status.Tools, next.Status.ClashingTools, tc, chosen = r.readTools(ctx, *s)
 			if tc != nil {
 				tc.ObservedGeneration = s.Generation
 				meta.SetStatusCondition(&next.Status.Conditions, *tc)
@@ -942,10 +974,29 @@ func (r *Reconciler) offboarding(ctx context.Context) (*unstructured.Unstructure
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: OffboardedConfigMap}, &cm); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
+	// A held list that cannot be read must not become a policy without its addresses. Keep the last good held list for this
+	// object and go on with the others; without one, keep the policy in force (L-7: an edit by hand can break the list).
 	emails, rejected := OffboardedEmails(&cm)
-	if len(rejected) > 0 {
+	held, rejectedHeld := HeldEmails(&cm)
+	heldValid := true
+	if raw := cm.Data["held"]; raw != "" {
+		var l []string
+		if err := json.Unmarshal([]byte(raw), &l); err != nil || l == nil { // "null" is no list either
+			log.FromContext(ctx).Error(err, "ambit-offboarded: data.held is not a JSON list of email addresses; the last good held list stays in force", "key", "held")
+			heldValid = false
+			if !r.lastHeldKnown {
+				return nil, nil // the policy in force stays as it is; the other objects are reconciled
+			}
+			held, rejectedHeld = r.lastHeld, nil
+		}
+	}
+	if heldValid {
+		r.lastHeld, r.lastHeldKnown = append([]string(nil), held...), true
+	}
+	if rejected = append(rejected, rejectedHeld...); len(rejected) > 0 {
 		log.FromContext(ctx).Error(nil, "offboarded list has entries that are not plain emails; they are not blocked", "entries", rejected)
 	}
+	emails = UnionEmails(emails, held) // a held address is refused like an offboarded one; the reason differs (refusal.go)
 	routes := []string{"ambit-mcp", r.Route.Name}
 	if r.PublicGateway != "" {
 		routes = append(routes, PublicMCPRoute)
@@ -1096,7 +1147,7 @@ func awaitsAttachment(current, desired *unstructured.Unstructured, objs []*unstr
 // On failure it keeps the last known list: a slow server must not make its tools vanish from the console.
 // For per-user servers it also returns the ToolsRead condition; nil means the condition does not apply.
 // The third result is true when the console said that an admin chose a reader for the server: it is pinned from then on.
-func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *metav1.Condition, bool) {
+func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, []string, *metav1.Condition, bool) {
 	if r.toolsRead == nil {
 		r.toolsRead = map[types.UID]time.Time{}
 	}
@@ -1108,13 +1159,13 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 		return c.DeepCopy()
 	}
 	if t, ok := r.toolsRead[s.UID]; ok && r.now().Sub(t) < r.refresh() {
-		return s.Status.Tools, last(), false
+		return s.Status.Tools, s.Status.ClashingTools, last(), false
 	}
 	// A server that could not be read is asked again only after toolsRetry: each try can wait up to the read
 	// timeout (directly, or through the console, which asks the vendor), and a down vendor must not make every
 	// pass, and every access change, slow.
 	if t, ok := r.toolsFailed[s.UID]; ok && r.now().Before(t.Add(toolsRetry)) {
-		return s.Status.Tools, last(), false
+		return s.Status.Tools, s.Status.ClashingTools, last(), false
 	}
 	tools, err := r.ListTools(ctx, s)
 	if r.toolsFailed == nil {
@@ -1125,12 +1176,12 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 		r.toolsFailed[s.UID] = r.now()
 	}
 	if errors.Is(err, errToolsNotRead) {
-		return s.Status.Tools, nil, false
+		return s.Status.Tools, s.Status.ClashingTools, nil, false
 	}
 	if errors.Is(err, ErrNoReader) {
 		c := cond(metav1.ConditionFalse, "ReaderUnavailable", "no admin's account is set to read this server's tools; choose one on the Servers page")
 		c.Type = "ToolsRead"
-		return s.Status.Tools, &c, false
+		return s.Status.Tools, s.Status.ClashingTools, &c, false
 	}
 	var chosen *ReaderChosenError
 	if errors.As(err, &chosen) && s.Spec.Connection != "" {
@@ -1138,20 +1189,20 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 		if chosen.CannotUse() {
 			c := cond(metav1.ConditionFalse, "ReaderCannotRead", cannotReadMessage(chosen.Reason))
 			c.Type = "ToolsRead"
-			return s.Status.Tools, &c, true
+			return s.Status.Tools, s.Status.ClashingTools, &c, true
 		}
 		c := cond(metav1.ConditionFalse, "ReadFailed", "the last attempt to read this server's tools failed; the list shown is from an earlier read")
 		c.Type = "ToolsRead"
-		return s.Status.Tools, &c, true
+		return s.Status.Tools, s.Status.ClashingTools, &c, true
 	}
 	if err != nil {
 		log.FromContext(ctx).Error(err, "read tools", "server", s.Name)
 		if s.Spec.Connection == "" {
-			return s.Status.Tools, last(), false // a duplicate name that was found stays said until a read lists the name once
+			return s.Status.Tools, s.Status.ClashingTools, last(), false // a duplicate name that was found stays said until a read lists the name once
 		}
 		c := cond(metav1.ConditionFalse, "ReadFailed", "the last attempt to read this server's tools failed; the list shown is from an earlier read")
 		c.Type = "ToolsRead"
-		return s.Status.Tools, &c, false
+		return s.Status.Tools, s.Status.ClashingTools, &c, false
 	}
 	r.toolsRead[s.UID] = r.now()
 	tools, clashing := dropDuplicateTools(tools)
@@ -1159,14 +1210,14 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 		log.FromContext(ctx).Info("tool names listed twice with different definitions are hidden", "server", s.Name, "tools", len(clashing))
 		c := cond(metav1.ConditionFalse, "DuplicateToolName", duplicateToolsMessage(clashing))
 		c.Type = "ToolsRead"
-		return tools, &c, false
+		return tools, clashing, &c, false
 	}
 	if s.Spec.Connection == "" {
-		return tools, nil, false
+		return tools, nil, nil, false
 	}
 	c := cond(metav1.ConditionTrue, "Read", fmt.Sprintf("%d tools", len(tools)))
 	c.Type = "ToolsRead"
-	return tools, &c, false
+	return tools, nil, &c, false
 }
 
 // cannotReadMessage is the ToolsRead message when the chosen reader cannot be used: the console's reason (bounded: it crosses a service
@@ -1339,7 +1390,7 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 		delete(r.admitWait, s.UID)
 		if s.Spec.Connection == "" { // a per-person server was only probed: its tools are read next, through the console
 			tools, clashing := dropDuplicateTools(answers[k].tools)
-			s.Status.Tools = tools
+			s.Status.Tools, s.Status.ClashingTools = tools, clashing
 			if len(clashing) == 0 { // otherwise the next pass reads again and says why a name is missing (DuplicateToolName)
 				if r.toolsRead == nil {
 					r.toolsRead = map[types.UID]time.Time{}

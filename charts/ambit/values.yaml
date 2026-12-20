@@ -404,7 +404,7 @@ evidence:
     maxRows: 5000000  # an export with more rows is refused (413): split the period
     maxDays: 366      # the longest period of one export
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3.80.13@sha256:d7081fb8a7aac97313b678696f5b88eb3a7f598c7520297992ac2eced6726577
+    image: clickhouse/clickhouse-server:26.11.22.26@sha256:cdcab7a4e8be06cd31237763e3303e841f88ec0a303f5db4ef60321ac8903289
     # One call takes about 256 bytes on disk for `retention` (measured: docs/performance.md). 10Gi fits one year only up to about
     # 75,000 calls a day with 1.5x headroom (1,000,000 calls a day needs about 130Gi). Sizing table: docs/install.md, "ClickHouse disk size";
     # `ambit check` (H9) warns when the volume will fill before the retention ends.

@@ -8,7 +8,7 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
-## 0.9.0 (2026-12-21)
+## 0.9.0 (2026-12-20)
 
 Ambit 0.9.0 is a minor release after 0.8.2 (0.8.3 was a security-only patch). Upgrade from 0.8.2 or 0.8.3 with `ambit upgrade`.
 **The audit trail is on by default from this release**: an install that never set `evidence.enabled` gets it at the upgrade and

@@ -46,15 +46,15 @@ const vr = (v: string): string => `v${v}`;
 
 const growthSteps = [
   {tag: '0.5.0', n: 27}, {tag: '0.6.0', n: 32}, {tag: '0.7.0', n: 37},
-  {tag: '0.7.1', n: 37}, {tag: '0.8.0', n: 38}, {tag: '0.8.2', n: 40},
+  {tag: '0.7.1', n: 37}, {tag: '0.8.0', n: 38}, {tag: '0.8.2', n: 40}, {tag: '0.9.0', n: 46},
 ];
 const growthTests = [
   {tag: '0.5.0', n: 186}, {tag: '0.6.0', n: 210}, {tag: '0.7.0', n: 264},
-  {tag: '0.7.1', n: 266}, {tag: '0.8.0', n: 318}, {tag: '0.8.2', n: 339},
+  {tag: '0.7.1', n: 266}, {tag: '0.8.0', n: 318}, {tag: '0.8.2', n: 339}, {tag: '0.9.0', n: 374},
 ];
 const growthAdvisories = [
   {tag: '0.5.0', n: 0}, {tag: '0.6.0', n: 0}, {tag: '0.7.0', n: 7},
-  {tag: '0.7.1', n: 4}, {tag: '0.8.0', n: 4}, {tag: '0.8.2', n: 6},
+  {tag: '0.7.1', n: 4}, {tag: '0.8.0', n: 4}, {tag: '0.8.2', n: 6}, {tag: '0.8.3', n: 1},
 ];
 
 export default function HomeSections({version, released, stack}: {version: string; released: string; stack: StackVersions}): ReactNode {
@@ -324,28 +324,28 @@ export default function HomeSections({version, released, stack}: {version: strin
           <ul className="grw" aria-labelledby="grow-h">
             <li className="gt">
               <span className="n">End-to-end step scripts</span>
-              <b>27 &rarr; 40</b>
-              <svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polygon className="a1" points="0,24 20,15.5 40,7.1 60,7.1 80,5.4 100,2 100,28 0,28" /><polyline className="l1" points="0,24 20,15.5 40,7.1 60,7.1 80,5.4 100,2" /></svg>
-              <span className="ax" aria-hidden="true"><span>{vr('0.5.0')}</span><span>{vr('0.8.2')}</span></span>
+              <b>27 &rarr; 46</b>
+              <svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polygon className="a1" points="0,24 16.7,18.2 33.3,12.4 50,12.4 66.7,11.3 83.3,8.9 100,2 100,28 0,28" /><polyline className="l1" points="0,24 16.7,18.2 33.3,12.4 50,12.4 66.7,11.3 83.3,8.9 100,2" /></svg>
+              <span className="ax" aria-hidden="true"><span>{vr('0.5.0')}</span><span>{vr('0.9.0')}</span></span>
               <ul className="sr">{growthSteps.map((x) => <li key={x.tag}>{`${vr(x.tag)}: ${x.n}`}</li>)}</ul>
             </li>
             <li className="gt">
               <span className="n">Go test files</span>
-              <b>186 &rarr; 339</b>
-              <svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polygon className="a2" points="0,24 20,21.4 40,15.5 60,15.3 80,5.0 100,2 100,28 0,28" /><polyline className="l2" points="0,24 20,21.4 40,15.5 60,15.3 80,5.0 100,2" /></svg>
-              <span className="ax" aria-hidden="true"><span>{vr('0.5.0')}</span><span>{vr('0.8.2')}</span></span>
+              <b>186 &rarr; 374</b>
+              <svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polygon className="a2" points="0,24 16.7,21.2 33.3,14.9 50,14.6 66.7,8.6 83.3,6.1 100,2 100,28 0,28" /><polyline className="l2" points="0,24 16.7,21.2 33.3,14.9 50,14.6 66.7,8.6 83.3,6.1 100,2" /></svg>
+              <span className="ax" aria-hidden="true"><span>{vr('0.5.0')}</span><span>{vr('0.9.0')}</span></span>
               <ul className="sr">{growthTests.map((x) => <li key={x.tag}>{`${vr(x.tag)}: ${x.n}`}</li>)}</ul>
             </li>
             <li className="gt">
               <span className="n">Security advisories fixed</span>
-              <b>21 <small>since {vr('0.7.0')}</small></b>
-              <span className="bars" aria-hidden="true"><span className="k3 z" title={`${vr('0.5.0')}: 0`}></span><span className="k3 z" title={`${vr('0.6.0')}: 0`}></span><span className="k3" style={{height: '100%'}} title={`${vr('0.7.0')}: 7`}></span><span className="k3" style={{height: '57.1%'}} title={`${vr('0.7.1')}: 4`}></span><span className="k3" style={{height: '57.1%'}} title={`${vr('0.8.0')}: 4`}></span><span className="k3" style={{height: '85.7%'}} title={`${vr('0.8.2')}: 6`}></span></span>
-              <span className="ax" aria-hidden="true"><span>{vr('0.5.0')}: 0</span><span>{vr('0.8.2')}: 6</span></span>
+              <b>22 <small>since {vr('0.7.0')}</small></b>
+              <span className="bars" aria-hidden="true"><span className="k3 z" title={`${vr('0.5.0')}: 0`}></span><span className="k3 z" title={`${vr('0.6.0')}: 0`}></span><span className="k3" style={{height: '100%'}} title={`${vr('0.7.0')}: 7`}></span><span className="k3" style={{height: '57.1%'}} title={`${vr('0.7.1')}: 4`}></span><span className="k3" style={{height: '57.1%'}} title={`${vr('0.8.0')}: 4`}></span><span className="k3" style={{height: '85.7%'}} title={`${vr('0.8.2')}: 6`}></span><span className="k3" style={{height: '14.3%'}} title={`${vr('0.8.3')}: 1`}></span></span>
+              <span className="ax" aria-hidden="true"><span>{vr('0.5.0')}: 0</span><span>{vr('0.8.3')}: 1</span></span>
               <ul className="sr">{growthAdvisories.map((x) => <li key={x.tag}>{`${vr(x.tag)}: ${x.n}`}</li>)}</ul>
             </li>
           </ul>
-          <p className="grow-cap">Counted with git on each release tag through {vr('0.8.2')}; counts show how much we check, not how well.</p>
-          <details className="how"><summary>How we counted</summary><p>Counted with git on each release tag through {vr('0.8.2')} on 2026-12-17: <code>git ls-tree -r --name-only &lt;tag&gt;</code>, files matching <code>test/step*.sh</code> (the scripts the CI <code>e2e</code> job runs, listed in <code>.github/scripts/e2e-parts.sh</code>) and <code>*_test.go</code>. Advisories: <code>gh api repos/craftsman-apps/ambit/security-advisories</code>, published ones by the version that fixes them (21 through {vr('0.8.2')}; one more is closed, not published). Each line is drawn between its own lowest and highest value; the advisory bars are scaled to 7.</p></details>
+          <p className="grow-cap">Counted with git on each release tag through {vr('0.9.0')} (advisories through {vr('0.8.3')}); counts show how much we check, not how well.</p>
+          <details className="how"><summary>How we counted</summary><p>Counted with git on each release tag through {vr('0.9.0')} on 2026-12-20: <code>git ls-tree -r --name-only &lt;tag&gt;</code>, files matching <code>test/step*.sh</code> (the scripts the CI <code>e2e</code> job runs, listed in <code>.github/scripts/e2e-parts.sh</code>) and <code>*_test.go</code>. Advisories: <code>gh api repos/craftsman-apps/ambit/security-advisories</code>, published ones by the version that fixes them (22 through {vr('0.8.3')}, none yet for {vr('0.9.0')}; one more is closed, not published). Each line is drawn between its own lowest and highest value; the advisory bars are scaled to 7.</p></details>
         </div>
       </section>
 

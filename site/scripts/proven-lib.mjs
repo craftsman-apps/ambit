@@ -79,3 +79,23 @@ export function readReports(dir) {
   }
   return reports.sort((a, b) => compareVersions(b.version, a.version));
 }
+
+// The numbers of one report that the site pages quote outside the report itself (the home and the feature pages): the result, and the
+// ranges of the Ambit Proven run on the GitHub-hosted runner. Read from the report, so a page never types them by hand.
+// modelMs and mcpMs: the lowest and the highest median of the time that Ambit adds, over all rates; rps: the lowest "last step that
+// passed" of the breaking-point test. A value that the report does not have is null.
+export function provenNumbers(report) {
+  const check = (id) => report.checks.find((c) => c.id === id);
+  const added = check('added')?.detail?.added ?? [];
+  const range = (prefix) => {
+    const v = added.filter((r) => r.case.startsWith(prefix) && Number.isFinite(r.p50_ms)).map((r) => r.p50_ms);
+    return v.length ? {min: Math.min(...v), max: Math.max(...v)} : null;
+  };
+  const rates = Object.values(check('stress')?.detail?.paths ?? {}).map((p) => p.lastPassedRate).filter(Number.isFinite);
+  const m = report.measuredOn;
+  return {
+    version: report.version, date: report.date, result: report.result, ...report.summary,
+    modelMs: range('llm-'), mcpMs: range('mcp-'), rps: rates.length ? Math.min(...rates) : null,
+    vcpu: Number(/^(\d+) vCPU/.exec(m?.cpu ?? '')?.[1]) || null, runner: m?.label ?? null,
+  };
+}

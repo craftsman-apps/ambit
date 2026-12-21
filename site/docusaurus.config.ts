@@ -1,10 +1,11 @@
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
-import {readFileSync, readdirSync} from 'node:fs';
+import {existsSync, readFileSync, readdirSync} from 'node:fs';
 import {latestRelease, latestReleaseDate} from './scripts/check-install-version.mjs';
 import {attachBlogFaq} from './scripts/blog-content.mjs';
 import remarkStackVersions from './scripts/stack-versions.mjs';
 import {POSTS_PER_PAGE, FEED_LIMIT} from './scripts/blog-posts.mjs';
+import {readReports, provenNumbers} from './scripts/proven-lib.mjs';
 import rehypeScrollTables from './scripts/scroll-tables.mjs';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -31,6 +32,13 @@ function stackVersions() {
   };
 }
 
+// The numbers of the newest Ambit Proven report (src/data/proven), for the home and the feature pages.
+function provenFacts() {
+  const dir = new URL('./src/data/proven/', import.meta.url);
+  const [newest] = existsSync(dir) ? readReports(dir.pathname) : [];
+  return newest ? provenNumbers(newest.report) : null;
+}
+
 const config: Config = {
   title: 'Ambit',
   tagline: 'The AI gateway stack for enterprises. Assembled, tested and security-reviewed.',
@@ -39,7 +47,7 @@ const config: Config = {
   trailingSlash: false,
   favicon: 'brand/ambit-icon.svg',
   // The homepage shows the newest released version and its date. CHANGELOG.md gets its "## x.y.z (date)" heading in the release PR.
-  customFields: (cl => ({version: latestRelease(cl), released: latestReleaseDate(cl), stack: stackVersions()}))(
+  customFields: (cl => ({version: latestRelease(cl), released: latestReleaseDate(cl), stack: stackVersions(), proven: provenFacts()}))(
     readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8')),
   organizationName: 'craftsman-apps',
   projectName: 'ambit',

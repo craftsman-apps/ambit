@@ -28,7 +28,8 @@ on a kind cluster (step 3), the job `proof`, the job `proven-report` (step 6) or
 The script `.github/scripts/release-kind.sh` decides this from the tag name (`release.yml`, job `kind`, and `scan.yml`), and a tag
 that is not `vX.Y.Z` or `vX.Y.Z-...` stops the release before anything is built. What a patch release still has: the build, every
 signature, attestation and SBOM, the scan (with Pod Security recorded as "not run", because that result comes from the release run),
-`supply-chain-check`, `publish-release` and the channels. The first lines of its release notes say which report applies:
+`supply-chain-check`, the CodeQL gate (job `codeql-gate`: an open CodeQL alert of Critical, High or Medium severity stops every release,
+because the report job that used to be the only place for this check is skipped), `publish-release` and the channels. The first lines of its release notes say which report applies:
 `Ambit Proven report: vX.Y.0 (this patch release adds no new Proven run): https://ambitproject.dev/proven/vX.Y.0`. The workflow writes them
 itself (`release-build.yml`, job `draft`: `kind` passes the text as the input `notes`, and `gh release create --notes` puts it in front of
 the generated notes), so the person who edits the notes by hand keeps that line. A patch release must therefore contain only fixes: a change
@@ -171,7 +172,8 @@ that needs a new Proven run (a new feature, a changed default, a new part) is a 
      with a written reason that the report page shows next to the check (today: `bestpractices`, until the OpenSSF Best Practices
      form is submitted). Remove the entry when the badge exists. An entry for a check that does not exist, or without a reason, is an error;
    - CodeQL has an open alert of Critical, High or Medium severity. Fix it, or dismiss a false positive in GitHub with a reason, before
-     you push the tag. Open Low alerts are a warning.
+     you push the tag. Open Low alerts are a warning. The job `codeql-gate` makes the same check for every release, patch releases
+     included (`.github/scripts/codeql-gate.py`, which calls the function of the report), and `publish-release` waits for it.
 
    Warnings with a written reason, and the "not covered yet" items, do not stop the release. The report is uploaded to the draft
    before the job fails, and the job summary lists each blocking check with its reason. Read the job summary before you approve

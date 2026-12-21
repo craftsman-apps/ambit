@@ -15,8 +15,8 @@ permissions: {}
 #     -> cli-channels (Homebrew, npm, Scoop, winget; needs approval) -> cli-windows.
 # Ambit Proven (the release run on a kind cluster, the attack tests and measurements, and the report) runs only for a minor or major
 # release: v0.10.0, v1.0.0 and their -rc.N tags. A patch release (v0.9.1, v0.9.1-rc.1) skips `proof` and `proven-report` and its notes
-# name the report of its minor line. Everything else (build, signatures, attestations, SBOMs, the scan, supply-chain-check, the channels)
-# runs for every release. A skipped job is accepted only when `kind` succeeded and says patch=true.
+# name the report of its minor line. Everything else (build, signatures, attestations, SBOMs, the scan, supply-chain-check, the CodeQL
+# gate, the channels) runs for every release. A skipped job is accepted only when `kind` succeeded and says patch=true.
 # Everything that builds, signs or attests is in release-build.yml (SLSA Build level 3): its certificates name that file.
 # This file only calls it, checks its result and publishes. A failed scan or check stops everything after it.
 jobs:
@@ -87,12 +87,15 @@ jobs:
         with: { name: release-proof, path: release-proof, retention-days: 30, if-no-files-found: error }
 
   # The caller's permissions are the most that the jobs of release-build.yml can ask for; each of them asks for less.
-  # `proof` is skipped for a patch release, and a skipped job in `needs` skips this one unless the condition says otherwise. So the
-  # condition is written out: `kind` succeeded, and either it says patch=true (no release run for a patch release) or `proof`
-  # succeeded. A failed or cancelled `kind` or `proof` runs nothing: `kind` failing leaves patch empty, which is not 'true'.
+  # SKIPPED JOBS AND `needs`. `proof` is skipped for a patch release. GitHub skips a job whose `needs` has a skipped job, and the same
+  # holds further down the chain: a job with no `if` is skipped when ANY job above it in the chain was skipped, also when the job
+  # directly above it ran (a test run on 2026-12-21 showed this). So `build` and every job after it that does not need `proof` itself
+  # has a written condition with a status function (`!cancelled()`) and the results it needs: `build` runs when `kind` succeeded and
+  # either `proof` succeeded or (patch=true and `proof` was skipped); a failed `proof` never opens a release. `kind` failing leaves
+  # patch empty, which is not 'true'. release-workflow_test.py simulates the chain and checks every job.
   build:
     needs: [kind, proof]
-    if: ${{ !cancelled() && needs.kind.result == 'success' && (needs.kind.outputs.patch == 'true' || needs.proof.result == 'success') }}
+    if: ${{ !cancelled() && needs.kind.result == 'success' && (needs.proof.result == 'success' || (needs.kind.outputs.patch == 'true' && needs.proof.result == 'skipped')) }}
     permissions: { contents: write, packages: write, id-token: write, attestations: write }
     uses: ./.github/workflows/release-build.yml
     # The first lines of the release notes of a patch release (the Ambit Proven report that applies); empty for a minor or major release.
@@ -104,6 +107,8 @@ jobs:
     # After the check, and just before publish-release: the answer is as current as possible, so a run that was slow
     # (a long scan) cannot call itself the highest tag after a newer tag was released.
     needs: [build, supply-chain-check]
+    # Written out because `proof` above `build` is skipped for a patch release (see the comment of `build`).
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.supply-chain-check.result == 'success' }}
     runs-on: ubuntu-latest
     permissions: { contents: read }
     outputs: { highest: "${{ steps.highest.outputs.highest }}" }
@@ -130,6 +135,8 @@ jobs:
   # publish-release waits for it, so an incomplete release is never published (and a published release cannot be fixed).
   supply-chain-check:
     needs: build
+    # Written out because `proof` above `build` is skipped for a patch release (see the comment of `build`).
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     outputs: { files: "${{ steps.hash.outputs.files }}" }
     # contents: write only because GitHub shows a draft release to a token with write access. The job reads the draft and
@@ -173,6 +180,28 @@ jobs:
       - name: The Homebrew formula can be written from this release's checksums.txt
         if: ${{ !contains(github.ref_name, '-') }}
         run: node scripts/homebrew/formula.mjs --checksums rel/checksums.txt --version "${GITHUB_REF_NAME#v}" --out "$RUNNER_TEMP/ambit.rb"
+
+  # The CodeQL gate for EVERY release: an open CodeQL alert of Critical, High or Medium severity stops the release (.github/scripts/codeql-gate.py,
+  # which calls the same function as the Ambit Proven report, so the rule is one rule). The report job below has the same check, but a patch
+  # release skips that job, and it was the only place where open alerts stopped a release. No `needs`: it runs first, and it cannot be skipped
+  # by a skipped job above it. publish-release waits for it.
+  codeql-gate:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, security-events: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/scripts
+            hack
+          persist-credentials: false
+      - name: No open CodeQL alert of Critical, High or Medium severity
+        env: { GH_TOKEN: "${{ github.token }}" }
+        # shell: bash gets -eo pipefail: a failed gh call must fail the step, not leave an empty alerts file that passes.
+        shell: bash
+        run: |
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&tool_name=CodeQL&per_page=100" | jq 'add // []' > codeql-alerts.json
+          python3 -I .github/scripts/codeql-gate.py codeql-alerts.json
 
   # The Ambit Proven report (package AP10, hack/proven-report.py): joins the results of every check of this release (the release-proof
   # artifact, the scan results, the versions table, the Scorecard score, the Best Practices answer, the open CodeQL alerts and
@@ -265,8 +294,8 @@ jobs:
   # `proven-report` is skipped for a patch release (which has no ambit-proven-* files: PROVEN is then empty, and draft-release.sh refuses a
   # draft that has any). Every other job must have succeeded; the condition lets only `proven-report` be skipped, and only for patch=true.
   publish-release:
-    needs: [kind, build, highest, supply-chain-check, proven-report]
-    if: ${{ !cancelled() && needs.kind.result == 'success' && needs.build.result == 'success' && needs.highest.result == 'success' && needs.supply-chain-check.result == 'success' && (needs.kind.outputs.patch == 'true' || needs.proven-report.result == 'success') }}
+    needs: [kind, build, highest, supply-chain-check, codeql-gate, proven-report]
+    if: ${{ !cancelled() && needs.kind.result == 'success' && needs.build.result == 'success' && needs.highest.result == 'success' && needs.supply-chain-check.result == 'success' && needs.codeql-gate.result == 'success' && (needs.proven-report.result == 'success' || (needs.kind.outputs.patch == 'true' && needs.proven-report.result == 'skipped')) }}
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
@@ -287,8 +316,9 @@ jobs:
   cli-channels:
     needs: [build, highest, supply-chain-check, publish-release]
     # Prerelease tags (a '-' in the tag) and stable tags below the highest one (a re-run of an old release) are not
-    # published to Homebrew, npm, Scoop or winget; the cli job logs that.
-    if: ${{ !contains(github.ref_name, '-') && needs.highest.outputs.highest == 'true' }}
+    # published to Homebrew, npm, Scoop or winget; the cli job logs that. The results are written out because `proof` and `proven-report`
+    # above are skipped for a patch release (see the comment of `build`).
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.highest.result == 'success' && needs.supply-chain-check.result == 'success' && needs.publish-release.result == 'success' && !contains(github.ref_name, '-') && needs.highest.outputs.highest == 'true' }}
     runs-on: ubuntu-latest
     environment: release-channels
     permissions: { contents: read, id-token: write }  # id-token: npm trusted publishing with provenance

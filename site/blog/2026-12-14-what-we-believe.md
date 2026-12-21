@@ -1,5 +1,6 @@
 ---
 title: "What we believe"
+title_meta: "What we believe about AI gateways and open source"
 description: "The Ambit project believes an AI gateway is seven jobs, open source does each well, and the hard work is joining and testing them. Ambit does that in the open."
 date: 2026-12-14
 authors: [ambit]

@@ -1,11 +1,14 @@
 import type {ReactNode} from 'react';
+import Head from '@docusaurus/Head';
 import Layout from '@theme/Layout';
 import Link from '@docusaurus/Link';
 import ProvenMarks from '../home/ProvenMarks';
 import '../../css/proven.css';
 import {reportDescription, reportTitle} from './meta';
+import {reportPath} from '../../data/ambit-proven';
 import type {Check, Group, HistoryItem, PageData, Report, Status} from './types';
 
+const SITE = 'https://ambitproject.dev';
 const REPO = 'https://github.com/craftsman-apps/ambit';
 
 const QUALITIES: {group: Group; title: string; question: string; id: string}[] = [
@@ -218,6 +221,11 @@ export default function ProvenReport({data}: {data: PageData}): ReactNode {
   const byGroup = (g: Group) => report.checks.filter((c) => c.group === g);
   return (
     <Layout title={reportTitle(report.version)} description={reportDescription(report.version)}>
+      {data.alias ? (
+        <Head>
+          <link rel="canonical" href={`${SITE}${reportPath(report.version)}`} />
+        </Head>
+      ) : null}
       <main className="pv">
         <header className="top" id="top">
           <div className="wrap">

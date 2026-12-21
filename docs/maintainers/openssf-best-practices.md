@@ -16,16 +16,18 @@ Last checked: 2026-12-21, on `main` after the 0.9.0 release.
 
 | | Met | Unmet | N/A |
 |---|---|---|---|
-| Best Practices, passing (67) | 61 | 3 | 3 |
+| Best Practices, passing (67) | 59 | 5 | 3 |
 | OSPS Baseline, level 1 (25) | 22 | 1 | 2 |
 
-The badge "passing" needs every MUST criterion (and most SHOULD criteria) Met or N/A. The three Unmet criteria of
-the passing level are SUGGESTED, so they do not stop the badge. Baseline level 1 has one Unmet control, which only the owner can close.
+The badge "passing" needs every MUST criterion (and most SHOULD criteria) Met or N/A. Four of the five Unmet criteria of
+the passing level are SHOULD or SUGGESTED; `crypto_password_storage` is a MUST and stops the badge until it is fixed or the owner accepts the argument in its row. Baseline level 1 has one Unmet control, which only the owner can close.
 
 ### What is not Met, who closes it
 
 | Item | Why | Who closes it |
 |---|---|---|
+| `crypto_password_storage` (MUST) | The console keeps the generated bootstrap admin password in plain text in the Secret `ambit-initial-admin` (Dex holds only a bcrypt hash) | Keep only a hash in the Secret and show the password once to the installer (a security change), or the owner accepts the argument in the row |
+| `crypto_call` (SHOULD) | The console front end has its own SHA-256 code for plain HTTP pages (web/src/lib/sha256.ts) | Optional, a later maintainer change |
 | `warnings_strict` (SUGGESTED) | Only `go vet` runs; no staticcheck or golangci-lint | Optional, a later maintainer change |
 | `dynamic_analysis` (SUGGESTED) | The 7 fuzz tests run only with their seed inputs; no fuzzing run before a release | Optional: add `go test -fuzz` for a few minutes per target to the release checklist (maintainer) |
 | `dynamic_analysis_enable_assertions` (SUGGESTED) | No `go test -race` in CI | Optional, a later maintainer change |
@@ -87,7 +89,7 @@ which bestpractices.dev reads to propose answers (except `know_secure_design` an
 |---|---|---|---|---|
 | `report_process` | MUST | **Met** | CONTRIBUTING.md tells users to open an issue with the version, what they did and what they expected. | [CONTRIBUTING.md](https://github.com/craftsman-apps/ambit/blob/main/CONTRIBUTING.md) (Questions and reports) |
 | `report_tracker` | SHOULD | **Met** | The project uses GitHub Issues. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
-| `report_responses` | MUST | **Met** | All 525 issues were opened by the maintainer or by an automation (github-actions); no outside person has reported a bug, so none is unanswered. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
+| `report_responses` | MUST | **Met** | Every issue of the project (over 500) was opened by the maintainer or by an automation (github-actions); no outside person has reported a bug, so none is unanswered. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
 | `enhancement_responses` | SHOULD | **Met** | No outside person has asked for an enhancement; every issue was opened by the maintainer or an automation. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
 | `report_archive` | MUST | **Met** | GitHub Issues is a public archive of reports and the replies. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
 | `vulnerability_report_process` | MUST | **Met** | SECURITY.md publishes how to report a vulnerability. | [SECURITY.md](https://github.com/craftsman-apps/ambit/blob/main/SECURITY.md) |
@@ -104,7 +106,7 @@ which bestpractices.dev reads to propose answers (except `know_secure_design` an
 | `test` | MUST | **Met** | Go unit and envtest tests, web tests, and end-to-end step scripts run in CI and in the open repository. | [.github/workflows/ci.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/ci.yml), [test](https://github.com/craftsman-apps/ambit/tree/main/test) |
 | `test_invocation` | SHOULD | **Met** | `go test ./...` and `make test-go` run the Go tests; `npm test` runs the web tests. | [CONTRIBUTING.md](https://github.com/craftsman-apps/ambit/blob/main/CONTRIBUTING.md) (Run the tests) |
 | `test_most` | SUGGESTED | **Met** | The suites cover the Go packages, the console and the whole install on kind. No coverage percentage is published. | [.github/workflows/ci.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/ci.yml) |
-| `test_continuous_integration` | SUGGESTED | **Met** | The ci workflow runs build, tests and end-to-end steps on every pull request and in the merge queue. | [.github/workflows/ci.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/ci.yml) |
+| `test_continuous_integration` | SUGGESTED | **Met** | The ci workflow runs build, tests and end-to-end steps on pull requests and in the merge queue (a path filter skips the jobs that a change cannot affect, for example a change to documents only). | [.github/workflows/ci.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/ci.yml) |
 | `test_policy` | MUST | **Met** | CONTRIBUTING.md says to add tests with the change, not later. | [CONTRIBUTING.md](https://github.com/craftsman-apps/ambit/blob/main/CONTRIBUTING.md) (Pull requests) |
 | `tests_are_added` | MUST | **Met** | Recent pull requests add tests with the change. | [#952](https://github.com/craftsman-apps/ambit/pull/952) (6 test files), [#937](https://github.com/craftsman-apps/ambit/pull/937) (5 test files) |
 | `tests_documented_added` | SUGGESTED | **Met** | The policy to add tests is written in CONTRIBUTING.md. | [CONTRIBUTING.md](https://github.com/craftsman-apps/ambit/blob/main/CONTRIBUTING.md) (Pull requests) |
@@ -118,16 +120,16 @@ which bestpractices.dev reads to propose answers (except `know_secure_design` an
 |---|---|---|---|---|
 | `know_secure_design` | MUST | **Met** | The maintainer attests to knowing secure design (least privilege, input validation, fail closed); the owner answers this on the form. The security reviews of changes are written in the docs. | [docs/oauth.md](https://github.com/craftsman-apps/ambit/blob/main/docs/oauth.md), [docs/compliance.md](https://github.com/craftsman-apps/ambit/blob/main/docs/compliance.md) |
 | `know_common_errors` | MUST | **Met** | The maintainer attests to knowing the common errors of this kind of software; the owner answers this on the form. The project has published 22 advisories since 2026-12-07, each with a patched version. | https://github.com/craftsman-apps/ambit/security/advisories |
-| `crypto_published` | MUST | **Met** | Ambit uses TLS, AES-GCM and SHA-256 from the Go standard library: published and reviewed protocols and algorithms. | [internal/oauth](https://github.com/craftsman-apps/ambit/tree/main/internal/oauth), [internal/console/tlsconfig.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/tlsconfig.go) |
-| `crypto_call` | SHOULD | **Met** | Ambit calls Go's standard crypto packages and does not implement its own. | [internal/oauth/seal.go](https://github.com/craftsman-apps/ambit/blob/main/internal/oauth/seal.go) |
-| `crypto_floss` | MUST | **Met** | All crypto comes from the open source Go standard library. | [go.mod](https://github.com/craftsman-apps/ambit/blob/main/go.mod) |
+| `crypto_published` | MUST | **Met** | Ambit uses TLS, AES-GCM, SHA-256 and bcrypt from the Go standard library and golang.org/x/crypto: published and reviewed protocols and algorithms. | [internal/oauth](https://github.com/craftsman-apps/ambit/tree/main/internal/oauth), [internal/console/tlsconfig.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/tlsconfig.go) |
+| `crypto_call` | SHOULD | **Unmet** | All server-side cryptography calls the Go standard library or golang.org/x/crypto (bcrypt). One exception: the console front end has its own SHA-256 code, used only when the page is served over plain HTTP, where the browser has no crypto.subtle. SHOULD criterion: not needed for passing. | [web/src/lib/sha256.ts](https://github.com/craftsman-apps/ambit/blob/main/web/src/lib/sha256.ts), [internal/oauth/seal.go](https://github.com/craftsman-apps/ambit/blob/main/internal/oauth/seal.go) |
+| `crypto_floss` | MUST | **Met** | All crypto comes from the open source Go standard library and golang.org/x/crypto. | [go.mod](https://github.com/craftsman-apps/ambit/blob/main/go.mod) |
 | `crypto_keylength` | MUST | **Met** | TLS 1.2 or newer with Go's default suites (ECDSA P-256 and RSA 2048 or more); sealed data uses AES-256-GCM. | [internal/console/tlsconfig.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/tlsconfig.go), [internal/capture/mtls.go](https://github.com/craftsman-apps/ambit/blob/main/internal/capture/mtls.go) |
 | `crypto_working` | MUST | **Met** | No broken algorithm (MD5, SHA-1, DES, RC4) is used in the code. | [internal](https://github.com/craftsman-apps/ambit/tree/main/internal) |
 | `crypto_weaknesses` | SHOULD | **Met** | No algorithm with known serious weaknesses is used by default. | [internal](https://github.com/craftsman-apps/ambit/tree/main/internal) |
 | `crypto_pfs` | SHOULD | **Met** | TLS 1.3 and ECDHE suites (forward secrecy) are the Go defaults and are not disabled. | [internal/console/tlsconfig.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/tlsconfig.go) |
-| `crypto_password_storage` | MUST | **Met** | The only passwords Ambit stores are the bootstrap admin's: it hashes them with bcrypt (iterated, with a salt per password) before it gives them to Dex. People otherwise sign in at their identity provider; API keys are random values stored as SHA-256 hashes. | [internal/console/bootstrap.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/bootstrap.go), [docs/api-keys.md](https://github.com/craftsman-apps/ambit/blob/main/docs/api-keys.md) |
+| `crypto_password_storage` | MUST | **Unmet** | Dex stores only a bcrypt hash of the bootstrap admin password (iterated, salted). But the console also keeps the generated one-time password in plain text in the Kubernetes Secret `ambit-initial-admin` (the installer reads it, and the console compares a typed password with it for the fresh-sign-in step); the Secret is deleted when the bootstrap admin is turned off. A strict reading of this MUST criterion is Unmet. The owner decides before the form: fix first, or accept the argument that this is a one-time install credential that is deleted when the bootstrap admin is turned off. | [internal/console/bootstrap.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/bootstrap.go) (the Secret is created at line 172; the hash goes to Dex) |
 | `crypto_random` | MUST | **Met** | Keys, states and tokens come from `crypto/rand`; `math/rand` is used only for retry jitter. | [internal/console/auth.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/auth.go) |
-| `delivery_mitm` | MUST | **Met** | Releases are delivered over HTTPS (GitHub releases, ghcr.io, npm). Each release has checksums.txt, build attestations and Sigstore bundles, and releases are immutable. | [docs/install.md](https://github.com/craftsman-apps/ambit/blob/main/docs/install.md) (Verify a download), [.github/workflows/release.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/release.yml) |
+| `delivery_mitm` | MUST | **Met** | Releases are delivered over HTTPS (GitHub releases, ghcr.io, npm). Each release has checksums.txt and build attestations; releases since v0.9.0-rc.4 are also immutable and carry Sigstore bundles. | [docs/install.md](https://github.com/craftsman-apps/ambit/blob/main/docs/install.md) (Verify a download), [.github/workflows/release.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/release.yml) |
 | `delivery_unsigned` | MUST | **Met** | checksums.txt is fetched over HTTPS from the release, and its authenticity is proven with the release attestation, not with a hash fetched over http. | [docs/install.md](https://github.com/craftsman-apps/ambit/blob/main/docs/install.md) (Verify a download) |
 | `vulnerabilities_fixed_60_days` | MUST | **Met** | Every published advisory names a patched release (0.7.0 to 0.8.3); none is open or in draft. GitHub reports no open Dependabot alert, and CI runs govulncheck and Trivy gates on every release. | https://github.com/craftsman-apps/ambit/security/advisories, https://github.com/craftsman-apps/ambit/security/dependabot |
 | `vulnerabilities_critical_fixed` | SHOULD | **Met** | The critical advisory (GHSA-gxp4-cchx-qcpx) was fixed in 0.8.0; the high ones in 0.8.0, 0.8.2 and 0.8.3. | [CHANGELOG.md](https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md) |
@@ -143,7 +145,7 @@ which bestpractices.dev reads to propose answers (except `know_secure_design` an
 | `static_analysis_often` | SUGGESTED | **Met** | CodeQL runs on every pull request, every push to main and every week. | [.github/workflows/codeql.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/codeql.yml) |
 | `dynamic_analysis` | SUGGESTED | **Unmet** | The 7 Go fuzz tests run only with their seed inputs in `go test`; no fuzzing run or web scanner is applied before a release. SUGGESTED: not needed for passing. | Optional: run `go test -fuzz` for a few minutes per target in the release checklist (maintainer) |
 | `dynamic_analysis_unsafe` | SUGGESTED | **N/A** | Ambit is written in Go and TypeScript, which are memory safe. | [go.mod](https://github.com/craftsman-apps/ambit/blob/main/go.mod) |
-| `dynamic_analysis_enable_assertions` | SUGGESTED | **Unmet** | CI does not run `go test -race`. SUGGESTED: not needed for passing. | Optional: add `-race` to one CI job (maintainer) |
+| `dynamic_analysis_enable_assertions` | SUGGESTED | **Unmet** | No test configuration turns on extra run-time checks: CI does not run `go test -race`. SUGGESTED: not needed for passing. | Optional: add `-race` to one CI job (maintainer) |
 | `dynamic_analysis_fixed` | MUST | **N/A** | No exploitable finding from dynamic analysis is open (none was reported). | - |
 
 ## OSPS Baseline, level 1

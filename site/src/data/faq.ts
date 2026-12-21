@@ -1,4 +1,4 @@
-// The questions and answers of the FAQ page (/faq) and of the homepage FAQ. One source: the visible text and the FAQPage
+// The questions and answers of the FAQ page (/faq). One source: the visible text and the FAQPage
 // structured data are both made from this list, so they cannot differ (Google asks that markup matches the page).
 // Answers use two marks: [text](address) for a link (an address that starts with / is a page of this site) and `code`.
 // Update at each release: the answers that name "0.8.x" or the experimental features, and "Does Ambit store our prompts?".
@@ -27,7 +27,7 @@ export const GROUPS: Group[] = [
       'Use LiteLLM when your need is one API to many models, with spend per team. It is one container and PostgreSQL, supports more providers (140+) and sells support. Use Ambit when you need the whole stack around the gateway: MCP servers in your cluster, company sign-in, budgets, audit, and an owner and a stop for each agent, all under Apache-2.0.',
       'In LiteLLM, SSO for more than 5 users, SCIM and admin-change audit logs need the Enterprise licence ([source](https://docs.litellm.ai/docs/enterprise), read 2026-12-17). You can use both: Ambit can send model calls to a LiteLLM server.']},
     {id: 'agent-setup', q: "Can't I have an AI agent set this up for me?", a: [
-      'Yes: an AI agent can write a setup for a gateway, an MCP runtime, sign-in and audit in an afternoon. It cannot give you the checks: a security review of the joins, a load test, and a new test each time one of eight projects releases. Ambit does those once for every user and publishes what exists (advisories, measured latency, upgrade tests and, from 0.9.0, the Ambit Proven report of each release).',
+      'Yes: an AI agent can write a setup for a gateway, an MCP runtime, sign-in and audit in an afternoon. It cannot give you the checks: a security review of the joins, a load test, and tests of the joins between eight projects. Ambit does those once for every user and publishes what exists (advisories, measured latency, upgrade tests and, from 0.9.0, the Ambit Proven reports).',
       'You can also have your agent install Ambit: it is three documented commands, and `ambit check` shows whether the install worked.']},
     {id: 'know-parts', q: 'Do I need to know agentgateway and ToolHive?', a: [
       'Not to start: `ambit init` asks plain questions and writes the values for every part. When you want to, you can read everything: each part is a normal open-source project in your cluster, `kubectl get pods -n ambit-system` shows them, and the chart\'s values file lists every setting with a comment.']},
@@ -38,7 +38,7 @@ export const GROUPS: Group[] = [
     {id: 'vs-obot', q: 'How is Ambit different from Obot?', a: [
       'Both are open source and self-hosted, with an MCP gateway, an LLM gateway, SCIM (Okta, Entra and OneLogin for Obot) and an audit log. Obot is broader: hosted MCP servers, a catalog of 200+ servers and a hosted option. Its Community edition is free for up to 100 users; Cloud and Enterprise are paid. Ambit adds a stop for each agent that is confirmed on every gateway, an offboarding export that counts recorded calls attributed to the person from five seconds after offboarding (audit is on by default), and has no paid edition. Source: [obot.ai](https://obot.ai/), [pricing](https://obot.ai/pricing/), read 2026-12-17.']},
     {id: 'versions', q: 'Which version of each part is in a release?', a: [
-      'Each release pins every part: the chart names the agentgateway and ToolHive versions, and every other image is pinned by digest. The stack table on the homepage lists the version of each part pinned in the charts of this build; a version table on each release page, with the newest upstream version next to ours, is planned.']},
+      'Each release pins every part: the chart names the agentgateway and ToolHive versions, and every other image is pinned by digest. The stack page lists the version of each part pinned in the charts of this build; a version table on each release page, with the newest upstream version next to ours, is planned.']},
     {id: 'aembit', q: 'Is Ambit the same as Aembit?', a: [
       'No. Aembit is a separate commercial company for workload and AI agent identity. Ambit is an open-source project at ambitproject.dev.']},
   ]},
@@ -86,14 +86,11 @@ export const GROUPS: Group[] = [
     {id: 'experimental', q: 'What is experimental?', a: [
       'In 0.9.x: agents, the public front door for hosted platforms, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.8.x. The rest of Ambit is alpha: the API is `v1alpha1`.']},
     {id: 'latency', q: 'Does Ambit slow down calls?', a: [
-      'A little. On a test cluster it added about 1.3 ms at the median to a model call with a personal key at 10 requests per second, and 1.5 to 4.0 ms at the median to an MCP tool call through the guard. [The method](/docs/performance) shows how to measure it on your cluster.']},
+      'A little. In the Ambit Proven report of 0.9.0, measured on a GitHub-hosted runner, Ambit added 0.8 to 1.5 ms at the median to a model call, and 2.1 to 3.1 ms at the median to an MCP tool call through the guard. Real clusters differ: [the method](/docs/performance) shows how to measure it on yours.']},
     {id: 'not-use', q: 'When should I not use Ambit?', a: [
       'Do not use Ambit if you need a hosted service, if you do not run Kubernetes, if you need a stable API today (the API is `v1alpha1` and can change between releases), or if one plain proxy for a single team or one provider is enough. Ambit also does not confine what an agent does on a machine; use a sandbox for that. See [What is an MCP gateway?](/docs/mcp-gateway#where-ambit-does-not-fit).']},
   ]},
 ];
-
-// The questions that the homepage shows, in this order. The FAQ page has all of them.
-export const HOME_IDS = ['vs-why-litellm', 'agent-setup', 'know-parts', 'paid-edition', 'audit-default', 'vs-obot', 'versions', 'aembit'];
 
 export const ITEMS: Item[] = GROUPS.flatMap((g) => g.items);
 

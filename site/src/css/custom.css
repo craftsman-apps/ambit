@@ -5,7 +5,7 @@
 @import '@fontsource/martian-mono/400.css';
 @import '@fontsource/martian-mono/500.css';
 :root {
-  --ifm-font-family-base: 'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, sans-serif;   /* same fonts as the homepage (home.css) */
+  --ifm-font-family-base: 'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, sans-serif;   /* same fonts as the site pages (site.css) */
   --ifm-font-family-monospace: 'Martian Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   --ifm-color-primary: #2563EB; --ifm-color-primary-dark: #1D4ED8; --ifm-color-primary-darker: #1E40AF;
   --ifm-color-primary-darkest: #1E3A8A; --ifm-color-primary-light: #3B82F6; --ifm-color-primary-lighter: #60A5FA;
@@ -19,7 +19,7 @@
   --ifm-code-font-size: 82%;           /* about 14 px */
   --ifm-h1-font-size: 1.8rem;
 }
-/* The CSS minifier drops an @font-face that no font-family declaration names (see home.css); name both here. */
+/* The CSS minifier drops an @font-face that no font-family declaration names (see site.css); name both here. */
 body { font-family: 'Hanken Grotesk', var(--ifm-font-family-base); }
 code, pre, kbd { font-family: 'Martian Mono', var(--ifm-font-family-monospace); }
 .menu { font-size: 15px; }             /* sidebar 15 px */
@@ -34,7 +34,7 @@ code, pre, kbd { font-family: 'Martian Mono', var(--ifm-font-family-monospace); 
   --ifm-color-emphasis-600: #939CA6; --ifm-code-background: #1A1D21;
 }
 .navbar, .footer { box-shadow: none; border-bottom: 1px solid var(--ifm-toc-border-color); }
-/* Palette shared with the homepage (src/css/home.css): logo blue, graphite in dark mode. */
+/* Palette shared with the site pages (src/css/site.css): logo blue, graphite in dark mode. */
 /* Navbar: the alpha mark next to the logo and the "Get started" button. */
 .navbar-alpha { font: 500 10.5px/1 var(--ifm-font-family-monospace); color: #965A06; border: 1px solid rgba(150, 90, 6, .45);
   padding: 4px 6px; border-radius: 3px; margin-left: 2px; }
@@ -71,3 +71,14 @@ code, pre, kbd { font-family: 'Martian Mono', var(--ifm-font-family-monospace); 
 .blog-byline img { width: 22px; height: 22px; border-radius: 4px; }
 .blog-post-tags { margin: 0 0 .75rem; font-size: .92rem; }
 .blog-card-tags ul, .blog-post-tags ul { margin-bottom: 0; }
+
+/* The Product menu: two groups, Features and What Ambit is, side by side (docusaurus.config.ts, navbar). */
+.nav-group { display: block; font: 500 11px/1 var(--ifm-font-family-monospace); text-transform: uppercase; letter-spacing: .05em;
+  color: var(--ifm-color-emphasis-600); padding: 10px 10px 6px; }
+.menu__list-item.nav-group-item { padding-top: .25rem; }
+@media (min-width: 997px) {
+  .navbar .dropdown__menu:has(.nav-group-item) { display: grid; grid-template-rows: repeat(5, auto); grid-auto-flow: column;
+    grid-auto-columns: minmax(250px, 1fr); min-width: 540px; column-gap: 12px; padding: .5rem; }
+  .navbar .dropdown__menu:has(.nav-group-item) > li:nth-child(n+6) { padding-left: 12px; border-left: 1px solid var(--ifm-toc-border-color); }
+  .navbar .dropdown__menu:has(.nav-group-item) .dropdown__link { padding: 8px 10px; font-size: 15px; font-weight: 500; }
+}

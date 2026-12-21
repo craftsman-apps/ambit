@@ -1,5 +1,5 @@
 /* The Ambit Proven report page (src/components/proven/ProvenReport.tsx), scoped under .pv so nothing here reaches other pages.
-   Tokens and rules follow the approved mockup (verification-mockup.html, round 5) and home.css: the same colours in light and
+   Tokens and rules follow the approved mockup (verification-mockup.html, round 5) and site.css: the same colours in light and
    dark, result chips with a pastel fill and a darker outline. Contrast is checked against WCAG AA in both themes. */
 [data-theme='dark'] .pv {color-scheme:dark;
   --bg:#141619; --bg-2:#1A1D21; --bg-3:#22262B; --sunk:#0E1013; --line:#2B3036; --line-2:#22262B;

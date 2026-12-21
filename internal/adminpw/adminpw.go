@@ -75,10 +75,15 @@ func ValidHash(hash []byte) error {
 	return nil
 }
 
-// Mark is the value of SyncedAnnotation for hash: the hash itself. It is no more than the Secret already holds in its
-// key hash, and a mark that is the hash cannot match another hash (a digest of it would add a hash function on password
-// data, and nothing else).
-func Mark(hash []byte) string { return string(hash) }
+// Mark is the value of SyncedAnnotation for hash: the bcrypt salt of the hash (22 characters). The salt is public by design
+// (it is in the hash), differs for each hash and is not taken from the password, so a mark does not help to guess a
+// password the way the whole hash would, in an annotation that tools show in full. A value that is no bcrypt hash gives "".
+func Mark(hash []byte) string {
+	if len(hash) < 29 {
+		return ""
+	}
+	return string(hash[7:29])
+}
 
 // Store writes hash as the admin's password: the Secret gets the keys email and hash only. A plain password key of an
 // older install is removed, and the console's sync mark is cleared so that the console puts the new hash into Dex.

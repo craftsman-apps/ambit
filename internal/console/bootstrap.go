@@ -82,9 +82,9 @@ func EnsureValkeyPassword(ctx context.Context, kube kubernetes.Interface, ns str
 type Keys struct {
 	SessionKey   []byte
 	ClientSecret string
-	GrantKey     []byte // AES-256 key for users' SaaS tokens (Connections); added on upgrade if missing
-	SCIMToken    string // bearer token the identity provider uses for SCIM offboarding
-	AdminHash    string // the bootstrap admin's hash that Dex holds after the start ("" when there is none); see WatchAdmin
+	GrantKey     []byte    // AES-256 key for users' SaaS tokens (Connections); added on upgrade if missing
+	SCIMToken    string    // bearer token the identity provider uses for SCIM offboarding
+	Admin        AdminSync // the state of the bootstrap admin's password after the start; see WatchAdmin
 }
 
 // Bootstrap prepares everything the chart deliberately does not generate (GitOps rule 6):
@@ -152,79 +152,98 @@ func Bootstrap(ctx context.Context, kube kubernetes.Interface, dex api.DexClient
 
 	// A bad value in the Secret does not stop the console: SSO sign-in works without it, Dex keeps its last password, and
 	// WatchAdmin tries again and logs the reason once.
-	hash, err := SyncAdmin(ctx, kube, dex, ns, "")
-	if err != nil {
+	if keys.Admin, err = SyncAdmin(ctx, kube, dex, ns, AdminSync{}); err != nil {
 		slog.Error("bootstrap admin password not applied; the console starts without it", "err", err)
 	}
-	keys.AdminHash = hash
 	return keys, nil
 }
 
+// AdminSync is what a run of SyncAdmin leaves behind.
+//   - Seen is the hash that the Secret holds and that may sign in ("" when there is no Secret or no usable hash). A change
+//     of Seen is a change of the password, for the record of it.
+//   - Applied is the hash that this process put into Dex ("" when none, after the start, or when Dex has none). The same
+//     hash is not sent again: the mark in the Secret is not trusted for this, because a Secret that was restored from a
+//     copy carries a mark of its own.
+//   - Fresh is true when this run found a hash that no console had applied yet (the Secret has no mark of it), that is a
+//     password that was set while the console was not running.
+type AdminSync struct {
+	Seen, Applied string
+	Fresh         bool
+}
+
 // SyncAdmin makes Dex accept the bootstrap admin's password: the hash in the Secret ambit-initial-admin (key hash) is put
-// into Dex, and the Secret is marked with that hash (the annotation, which only the CLI reads, to know that Dex has it).
-// The console never makes or holds a plain password: the CLI makes it, shows it once and writes only the hash
-// (ambit local up, ambit install, ambit admin reset-password).
-//   - No Secret: the password is removed from Dex, so that nobody signs in with a password that no Secret shows. The admin
-//     signs in again after the CLI has set a new one.
+// into Dex, and the Secret is marked with the salt of that hash (the annotation, which only the CLI reads, to know that Dex
+// has it). The console never makes or holds a plain password: the CLI makes it, shows it once and writes only the hash
+// (ambit local up, ambit install, ambit admin reset-password). prev is the result of the run before ("" fields at the start).
+//   - No Secret, or a Secret without a usable hash (no key hash, a value that is not a bcrypt hash, a cost that Dex refuses,
+//     a plain value of more than 72 bytes): the password is removed from Dex, so that nobody signs in with a password that
+//     no Secret shows. A Secret with a bad value also gives an error that says why. The admin signs in again after the CLI
+//     has set a new password.
 //   - A Secret of an install from 0.9.0 or earlier has the plain key password: its hash is made here, put into Dex and the
 //     Secret, and the plain key is removed in the same write. A Secret that has both keys keeps its hash (a reset wins).
-//   - known is the hash that this process put into Dex before ("" at the start). The same hash is not sent again. The mark
-//     in the Secret is not trusted for this: a Secret that was restored from a copy carries a mark of its own.
-//
-// It returns the hash that Dex holds now ("" when there is none), also with an error after Dex was set.
-func SyncAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns, known string) (string, error) {
+func SyncAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns string, prev AdminSync) (AdminSync, error) {
 	// A write conflict means the CLI or another console changed the Secret while Dex was being set: read it again and set Dex
 	// again, so that Dex ends with the hash that the Secret holds now.
 	var (
-		hash string
-		err  error
+		r   AdminSync
+		err error
 	)
 	for try := 0; try < 3; try++ {
-		if hash, err = syncAdminOnce(ctx, kube, dex, ns, known); !apierrors.IsConflict(err) {
-			return hash, err
+		if r, err = syncAdminOnce(ctx, kube, dex, ns, prev); !apierrors.IsConflict(err) {
+			return r, err
 		}
-		known = ""
+		prev.Applied = ""
 	}
-	return hash, err
+	return r, err
 }
 
-func syncAdminOnce(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns, known string) (string, error) {
+func syncAdminOnce(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns string, prev AdminSync) (AdminSync, error) {
 	secrets := kube.CoreV1().Secrets(ns)
+	// noPassword removes the password from Dex. why (nil for a missing Secret) is returned as the error when it worked.
+	noPassword := func(why error) (AdminSync, error) {
+		if _, err := dex.DeletePassword(ctx, &api.DeletePasswordReq{Email: BootstrapEmail}); err != nil { // NotFound is an answer, not an error
+			return prev, fmt.Errorf("dex DeletePassword: %w", err)
+		}
+		return AdminSync{}, why
+	}
 	sec, err := secrets.Get(ctx, AdminSecret, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		if _, err := dex.DeletePassword(ctx, &api.DeletePasswordReq{Email: BootstrapEmail}); err != nil { // NotFound is an answer, not an error
-			return known, fmt.Errorf("dex DeletePassword: %w", err)
-		}
-		return "", nil
+		return noPassword(nil)
 	}
 	if err != nil {
-		return known, fmt.Errorf("read %s: %w", AdminSecret, err)
+		return prev, fmt.Errorf("read %s: %w", AdminSecret, err)
 	}
 	hash, legacy := sec.Data["hash"], len(sec.Data["password"]) > 0
 	if len(hash) == 0 {
 		if !legacy {
-			return known, nil
+			return noPassword(fmt.Errorf("%s has no key hash; the bootstrap admin cannot sign in until ambit admin reset-password sets one", AdminSecret))
 		}
 		if len(sec.Data["password"]) > adminpw.MaxPassword {
-			return known, fmt.Errorf("%s: the plain key password is longer than %d bytes, which bcrypt cannot hash; write a new password with ambit admin reset-password", AdminSecret, adminpw.MaxPassword)
+			return noPassword(fmt.Errorf("%s: the plain key password is longer than %d bytes, which bcrypt cannot hash; the bootstrap admin cannot sign in until ambit admin reset-password sets a new password", AdminSecret, adminpw.MaxPassword))
 		}
 		if hash, err = bcrypt.GenerateFromPassword(sec.Data["password"], adminpw.Cost); err != nil {
-			return known, fmt.Errorf("hash the password of %s: %w", AdminSecret, err)
+			return prev, fmt.Errorf("hash the password of %s: %w", AdminSecret, err)
 		}
 	}
 	if err := adminpw.ValidHash(hash); err != nil {
-		return known, fmt.Errorf("%s: key hash is refused (%w); write a new one with ambit admin reset-password", AdminSecret, err)
+		return noPassword(fmt.Errorf("%s: key hash is refused (%w); the bootstrap admin cannot sign in until the value is fixed or ambit admin reset-password sets a new one", AdminSecret, err))
+	}
+	mark := adminpw.Mark(hash)
+	r := AdminSync{Seen: mark, Applied: prev.Applied, Fresh: !legacy && sec.Annotations[adminpw.SyncedAnnotation] != mark}
+	if legacy {
+		r.Seen = "plain" // the hash is made here and differs on each run: the password itself is the same one
 	}
 	_, hasLastApplied := sec.Annotations[adminpw.LastApplied]
-	inDex := known == adminpw.Mark(hash)
-	if inDex && !legacy && !hasLastApplied && sec.Annotations[adminpw.SyncedAnnotation] == adminpw.Mark(hash) {
-		return known, nil
+	inDex := prev.Applied == string(hash)
+	if inDex && !legacy && !hasLastApplied && !r.Fresh {
+		return r, nil
 	}
 	// Dex first, Secret second: if the Secret write fails, the next run does it again.
 	if !inDex {
 		if err := setDexPassword(ctx, dex, hash); err != nil {
-			return known, err
+			return r, err
 		}
+		r.Applied = string(hash)
 	}
 	// The Secret is written even when it is marked already: the write is checked against the version that was read, so a hash
 	// that somebody wrote meanwhile (and put into Dex) gives a conflict and a second run, never a stale hash in Dex.
@@ -232,12 +251,12 @@ func syncAdminOnce(ctx context.Context, kube kubernetes.Interface, dex api.DexCl
 	if sec.Annotations == nil {
 		sec.Annotations = map[string]string{}
 	}
-	sec.Annotations[adminpw.SyncedAnnotation] = adminpw.Mark(hash)
+	sec.Annotations[adminpw.SyncedAnnotation] = mark
 	delete(sec.Annotations, adminpw.LastApplied)
 	if _, err := secrets.Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
-		return adminpw.Mark(hash), fmt.Errorf("update %s: %w", AdminSecret, err)
+		return r, fmt.Errorf("update %s: %w", AdminSecret, err)
 	}
-	return adminpw.Mark(hash), nil
+	return r, nil
 }
 
 // setDexPassword creates the bootstrap admin's password in Dex, or replaces it; an account that is deleted between the two
@@ -264,10 +283,10 @@ func setDexPassword(ctx context.Context, dex api.DexClient, hash []byte) error {
 }
 
 // WatchAdmin runs SyncAdmin every interval until ctx ends, so that a new password (ambit admin reset-password, or a
-// hash written by hand) works within seconds without a restart. known is Keys.AdminHash. onErr gets a failure when its
-// text is new, so that a bad Secret gives one log line, not one every interval. onChange gets every change of the
-// password after the start (the password is set, replaced or removed).
-func WatchAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns, known string, interval time.Duration, onErr func(error), onChange func()) {
+// hash written by hand) works within seconds without a restart. state is Keys.Admin. onErr gets a failure when its text is
+// new, so that a bad Secret gives one log line, not one every interval. onChange gets every change of the password
+// after the start (the password is set, replaced or removed).
+func WatchAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns string, state AdminSync, interval time.Duration, onErr func(error), onChange func()) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	var lastErr string
@@ -276,18 +295,19 @@ func WatchAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClien
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			hash, err := SyncAdmin(ctx, kube, dex, ns, known)
-			if err != nil && err.Error() != lastErr {
+			next, err := SyncAdmin(ctx, kube, dex, ns, state)
+			msg := ""
+			if err != nil {
+				msg = err.Error()
+			}
+			if err != nil && msg != lastErr {
 				onErr(err)
 			}
-			lastErr = ""
-			if err != nil {
-				lastErr = err.Error()
-			}
-			if hash != known {
-				known = hash
+			lastErr = msg
+			if next.Seen != state.Seen {
 				onChange()
 			}
+			state = next
 		}
 	}
 }

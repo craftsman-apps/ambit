@@ -184,7 +184,7 @@ test("history: agent actions, and an unknown action shows its code in words", ()
 
 test("history: every action the console writes has words (no raw code reaches the page)", () => {
   const known = ["create", "revoke", "revoke-self", "offboard", "offboard-delete", "reactivate", "cleanup-delete", "repair", "repair-delete", "refresh", "settings-changed", "exposed",
-    "sa-create", "sa-delete", "sa-delete-key", "cli-signin-open", "cli-signin-confirm", "cli-signin-deny", "agent-create", "agent-update", "agent-move", "agent-delete",
+    "sa-create", "sa-delete", "sa-delete-key", "admin-password-changed", "cli-signin-open", "cli-signin-confirm", "cli-signin-deny", "agent-create", "agent-update", "agent-move", "agent-delete",
     "agent-delete-key", "agent-repair-delete", "agent-stop", "agent-stop-key", "agent-stop-unlisted", "agent-stopped", "agent-stop-not-confirmed", "agent-start",
     "agent-orphaned", "agent-orphan-stop", "oauth-signing-key-rotation", "oauth-client-delete"];
   for (const c of known) assert.ok(actionCodes.includes(c), c);

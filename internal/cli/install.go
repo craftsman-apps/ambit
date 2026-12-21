@@ -208,7 +208,11 @@ func (a *app) firstAdminPassword(ctx context.Context, p *out.Printer, c *kube.Cl
 		return nil
 	}
 	reset := "ambit admin reset-password" + a.targetFlags()
-	if sec, err := c.Kube.CoreV1().Secrets(ns).Get(ctx, adminpw.Secret, metav1.GetOptions{}); err == nil && len(sec.Data["hash"]) > 0 {
+	sec, err := c.Kube.CoreV1().Secrets(ns).Get(ctx, adminpw.Secret, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return &out.Error{What: "the Secret " + adminpw.Secret + " cannot be read", Why: err.Error(), Next: reset}
+	}
+	if err == nil && len(sec.Data["hash"]) > 0 {
 		p.Line("Bootstrap admin %s: the Secret %s has a password hash already. A new password: %s", adminpw.Email, adminpw.Secret, reset)
 		return nil
 	}

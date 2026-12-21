@@ -54,6 +54,10 @@ lockf /tmp/ambit-kind.lock sh -c 'KIND_CLUSTER=<your cluster name> make image in
 
 `test/stepcollectorcreds.sh` (0.9.0 package FX14) installs the published 0.8.2 chart with evidence on, upgrades to this chart with traffic running, rolls back once, upgrades again, and then checks that a sender without the collector's token is refused and counted (with the expression of the alert `AmbitAuditSenderRefused` run on a Prometheus container on your computer), that the collector's ClickHouse user can only insert, and that the summary views work. It is a step of the CI part `d` (`make test STEPS=collectorcreds`). It runs the same way; it needs Docker for the Prometheus container and reads the token and the collector user's password of your own test cluster from its Secrets.
 
+## The password of the bootstrap admin in the tests
+
+The cluster keeps only a hash of the bootstrap admin's password, so a script cannot read it from the Secret. `admin_pw` in `test/lib.sh` (it calls `test/adminpw.sh`) prints it: the first call on a cluster sets a new password with `ambit admin reset-password` (built from this checkout) and keeps it in a private file in `$TMPDIR`; later calls print the same password until the cluster gets another hash (a new install). `test/adminpw.sh` refuses the context `kind-ambit` outside CI, because it replaces the password of that cluster. `test/stepvalkey.sh` is the exception: it installs an older release, which still writes the plain password, reads it, upgrades, and checks that the old password still works and that the Secret then holds only `email` and `hash`.
+
 ## Policy scripts that need a cluster without Ambit
 
 `test/sa-token-secrets.sh` (the admission policy `ambit-sa-token-secrets`) and `test/notify-secret.sh` (`ambit-notify-secret-writer`)

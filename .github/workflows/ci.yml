@@ -153,6 +153,8 @@ jobs:
         run: test/lib-live-pods_test.sh
       - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
         run: test/lib-key_test.sh
+      - name: The step scripts get the bootstrap admin's password from test/adminpw.sh, which keeps it per cluster and refuses the shared cluster
+        run: test/adminpw_test.sh
       - name: The attack case IDs print on PASS and FAIL lines, write one JSONL record per ID, and the registry is valid
         run: |
           test/lib-attack_test.sh

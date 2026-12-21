@@ -103,6 +103,7 @@ kubectl -n "$NS" delete "accessrules.$G" person-upgrade-all --ignore-not-found >
 kubectl -n "$NS" delete "servers.$G" time --ignore-not-found >/dev/null 2>&1 || true
 kubectl -n "$NS" delete agentgatewaypolicy ambit-access-log --ignore-not-found >/dev/null 2>&1 || true
 kubectl -n "$NS" delete configmap ambit-offboarded ambit-person-migration --ignore-not-found >/dev/null 2>&1 || true
+kubectl -n "$NS" delete secret ambit-initial-admin --ignore-not-found >/dev/null   # the old console makes its own (plain) one
 git show "v$PREV:charts/ambit/values-kind.yaml" > "$W/prev-values.yaml"
 command helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version "$PREV" -n "$NS" -f "$W/prev-values.yaml" \
   --set evidence.enabled=true --set mcp.enabled=true --set mcp.host=mcp.localtest.me --set mcp.jwt.dex=true \
@@ -120,7 +121,10 @@ dexadd() { # EMAIL PASSWORD USERID [TOKEN-FILE]
   local email=$1 pw=$2 uid=$3 token=${4:-}
   DEX_ADDR="127.0.0.1:$DEXP" DEX_USER_ID="$uid" DEX_TOKEN_FILE="$token" "$W/oauthtest" dexpasswd "$email" "$pw" >/dev/null || fail "dexpasswd $email"
 }
-PW=$(admin_pw)
+# The release $PREV keeps the plain password in the Secret: read it before the upgrade. The upgrade converts it to a hash, and
+# the sign-ins below use this same password (an admin of an old install is not locked out).
+wait_for 60 "kubectl -n '$NS' get secret ambit-initial-admin >/dev/null" || fail "0a the console of $PREV did not make Secret ambit-initial-admin"
+PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
 ALICE_PW=$(rnd); BOB_PW=$(rnd); CAROL_PW=$(rnd)
 dexadd alice@example.com "$ALICE_PW" local-alice-1
 dexadd bob@example.com "$BOB_PW" local-bob-1

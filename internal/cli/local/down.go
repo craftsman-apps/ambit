@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -61,6 +62,15 @@ func Down(ctx context.Context, p *out.Printer, e *Env, name string, in io.Reader
 // Password sets a new bootstrap admin password for the local cluster and prints it (spec 4.2). The cluster keeps only a
 // hash of the password, so the old one cannot be printed again; the old one stops working.
 func Password(ctx context.Context, p *out.Printer, e *Env, name string) error {
+	unlock, err := e.Store.Lock(name) // not while local up or down changes the same cluster
+	if err != nil {
+		var oe *out.Error
+		if !errors.As(err, &oe) {
+			err = &out.Error{What: "cannot take the lock of " + name, Why: err.Error(), Next: "check that " + e.Store.Dir + " is writable, then run the command again"}
+		}
+		return err
+	}
+	defer unlock()
 	if _, err := e.ReadyDocker(); err != nil {
 		return err
 	}

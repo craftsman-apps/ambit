@@ -62,7 +62,7 @@ Without the CLI, write a bcrypt hash into the Secret yourself. `htpasswd` comes 
 
 ```sh
 PW=$(LC_ALL=C tr -dc 'a-km-zA-HJ-NP-Z2-9' </dev/urandom | head -c 24; echo)
-HASH=$(htpasswd -bnBC 12 "" "$PW" | tr -d ':\n')
+HASH=$(printf '%s' "$PW" | htpasswd -niBC 12 "" | tr -d ':\n')
 kubectl -n ambit-system create secret generic ambit-initial-admin --from-literal=email=admin@ambit.local --from-literal=hash="$HASH" \
   --dry-run=client -o yaml | kubectl apply -f -
 ```

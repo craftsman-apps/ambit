@@ -5,8 +5,10 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -40,6 +42,7 @@ func TestCheck(t *testing.T) {
 		{"right password", hash, pw, true},
 		{"wrong password", hash, pw + "x", false},
 		{"empty password", hash, "", false},
+		{"the right start followed by more than bcrypt reads", hash, pw + strings.Repeat("x", 80), false},
 		{"no hash", nil, pw, false},
 		{"plain text instead of a hash", []byte(pw), pw, false},
 	} {
@@ -111,5 +114,54 @@ func TestWaitSynced(t *testing.T) {
 	kube.CoreV1().Secrets(ns).Update(t.Context(), sec, metav1.UpdateOptions{})
 	if err := WaitSynced(t.Context(), kube, ns, hash, time.Second, 10*time.Millisecond); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStoreWritesOnlyForAConsoleThatReadsTheHash(t *testing.T) {
+	hash, _ := Hash("x")
+	console := func(ann map[string]string) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "ambit-console", Namespace: ns, Annotations: ann}}
+	}
+	for _, c := range []struct {
+		name string
+		objs []runtime.Object
+		ok   bool
+	}{
+		{"a console of an older release (no mark)", []runtime.Object{console(nil)}, false},
+		{"a console that reads the hash", []runtime.Object{console(map[string]string{ConsoleAnnotation: "hash"})}, true},
+		{"no console Deployment known (another name, GitOps)", nil, true},
+	} {
+		kube := fake.NewClientset(c.objs...)
+		err := Store(t.Context(), kube, ns, hash)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok=%v", c.name, err, c.ok)
+		}
+		if _, gerr := kube.CoreV1().Secrets(ns).Get(t.Context(), Secret, metav1.GetOptions{}); (gerr == nil) != c.ok {
+			t.Errorf("%s: the Secret exists = %v, want %v (an older console must find its plain key untouched)", c.name, gerr == nil, c.ok)
+		}
+	}
+}
+
+func TestStoreRemovesKubectlsCopyOfAPlainPassword(t *testing.T) {
+	kube := fake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: Secret, Namespace: ns,
+		Annotations: map[string]string{LastApplied: `{"stringData":{"password":"plain"}}`}}, Data: map[string][]byte{"password": []byte("plain")}})
+	hash, _ := Hash("new")
+	if err := Store(t.Context(), kube, ns, hash); err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := kube.CoreV1().Secrets(ns).Get(t.Context(), Secret, metav1.GetOptions{})
+	if _, ok := sec.Annotations[LastApplied]; ok {
+		t.Fatal("the last-applied copy of the plain password is still there")
+	}
+}
+
+func TestWaitSyncedStopsWhenAnotherPasswordWasSet(t *testing.T) {
+	kube := fake.NewClientset()
+	mine, _ := Hash("mine")
+	other, _ := Hash("other")
+	Store(t.Context(), kube, ns, other)
+	err := WaitSynced(t.Context(), kube, ns, mine, time.Minute, 10*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "another password") {
+		t.Fatalf("want an immediate error about another password, got %v", err)
 	}
 }

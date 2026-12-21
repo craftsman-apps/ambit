@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -10,8 +11,11 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // fakeDex records calls; embedding the interface panics on any call we did not expect.
@@ -342,5 +346,74 @@ func TestBootstrapPasswordCheck(t *testing.T) {
 	}
 	if ok, _ := check(t.Context(), pw); ok {
 		t.Fatal("the password passed after the bootstrap admin was removed")
+	}
+}
+
+// notFoundOnce makes Dex answer "not found" to the first UpdatePassword: the account was deleted between the two calls.
+type notFoundOnce struct {
+	*fakeDex
+	done bool
+}
+
+func (f *notFoundOnce) UpdatePassword(ctx context.Context, in *api.UpdatePasswordReq, o ...grpc.CallOption) (*api.UpdatePasswordResp, error) {
+	if !f.done {
+		f.done = true
+		f.calls = append(f.calls, "UpdatePassword")
+		delete(f.passwords, in.Email)
+		return &api.UpdatePasswordResp{NotFound: true}, nil
+	}
+	return f.fakeDex.UpdatePassword(ctx, in, o...)
+}
+
+func TestSyncAdminCreatesTheAccountAgainWhenDexLostItBetweenTheCalls(t *testing.T) {
+	kube, dex := fake.NewClientset(), &notFoundOnce{fakeDex: newFakeDex()}
+	dex.passwords[BootstrapEmail] = []byte("something old") // CreatePassword answers AlreadyExists
+	setAdminPassword(t, kube, "a password")
+	if err := SyncAdmin(t.Context(), kube, dex, ns, true); err != nil {
+		t.Fatal(err)
+	}
+	if bcrypt.CompareHashAndPassword(dex.passwords[BootstrapEmail], []byte("a password")) != nil {
+		t.Fatal("Dex has no working password for the admin after its account was deleted during the sync")
+	}
+}
+
+func TestSyncAdminSetsDexAgainAfterAWriteConflict(t *testing.T) {
+	kube, dex := fake.NewClientset(), newFakeDex()
+	setAdminPassword(t, kube, "first")
+	second, _ := adminpw.Hash("second")
+	conflicts := 0
+	kube.PrependReactor("update", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if conflicts == 0 { // the CLI writes a new hash while the console sets Dex (written straight into the tracker: a reactor holds the fake's lock)
+			conflicts++
+			kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("secrets"), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: AdminSecret, Namespace: ns},
+				Data: map[string][]byte{"email": []byte(BootstrapEmail), "hash": second}}, ns)
+			return true, nil, apierrors.NewConflict(corev1.Resource("secrets"), AdminSecret, errors.New("changed"))
+		}
+		return false, nil, nil
+	})
+	if err := SyncAdmin(t.Context(), kube, dex, ns, true); err != nil {
+		t.Fatal(err)
+	}
+	if bcrypt.CompareHashAndPassword(dex.passwords[BootstrapEmail], []byte("second")) != nil {
+		t.Fatal("Dex kept the hash that was replaced during the sync; the new password would not work")
+	}
+	sec, _ := kube.CoreV1().Secrets(ns).Get(t.Context(), AdminSecret, metav1.GetOptions{})
+	if sec.Annotations[adminpw.SyncedAnnotation] != adminpw.Digest(sec.Data["hash"]) {
+		t.Fatal("the Secret is not marked with the hash that Dex holds")
+	}
+}
+
+func TestSyncAdminRemovesKubectlsCopyOfThePlainPassword(t *testing.T) {
+	kube := fake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: AdminSecret, Namespace: ns,
+		Annotations: map[string]string{adminpw.LastApplied: `{"stringData":{"password":"plain-from-kubectl-apply"}}`}},
+		Data: map[string][]byte{"email": []byte(BootstrapEmail), "password": []byte("plain-from-kubectl-apply")}})
+	if err := SyncAdmin(t.Context(), kube, newFakeDex(), ns, true); err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := kube.CoreV1().Secrets(ns).Get(t.Context(), AdminSecret, metav1.GetOptions{})
+	for k, v := range sec.Annotations {
+		if strings.Contains(v, "plain-from-kubectl-apply") {
+			t.Fatalf("annotation %s still holds the plain password", k)
+		}
 	}
 }

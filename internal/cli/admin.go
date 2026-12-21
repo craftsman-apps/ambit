@@ -48,7 +48,7 @@ func (a *app) resetPassword(ctx context.Context) error {
 	}
 	pw, err := a.setAdminPassword(ctx, c.Kube, ns)
 	if err != nil {
-		return &out.Error{What: "the new password was not set", Why: err.Error(),
+		return &out.Error{What: "the new password is not active", Why: err.Error() + " (if the hash was written, it works as soon as the console applies it; run the command again for another password)",
 			Next: "check that you can write the Secret ambit-initial-admin in " + ns + " and that the console runs: kubectl -n " + ns + " get pods"}
 	}
 	p.Line("%s", pw) // the one command whose purpose is to print it; it is not registered with the redactor

@@ -518,7 +518,7 @@ ambit admin reset-password [--yes]
 
 Sets a new password for the bootstrap admin (`admin@ambit.local`) of the cluster of the current context, and prints it once, as the last line of the output (`PW=$(ambit admin reset-password --yes | tail -n 1)`). Use it when the person who installed lost the password, and after an install with `helm` alone, where nobody has a password yet. It shows the target and asks first (`--yes` skips the question; without a terminal it is required).
 
-Ambit keeps only a salted bcrypt hash of this password (cost 12). The command makes a random password of 24 characters, writes only its hash into the Secret `ambit-initial-admin` (keys `email` and `hash`; a plain `password` key of an earlier release is removed), and waits up to 2 minutes until the console has put the hash into Dex. The old password stops working. It refuses (exit 1) when `bootstrapAdmin.enabled` is `false`. It needs the right to read and write Secrets in the namespace (`-n`, default `ambit-system`).
+Ambit keeps only a salted bcrypt hash of this password (cost 12). The command makes a random password of 24 characters, writes only its hash into the Secret `ambit-initial-admin` (keys `email` and `hash`; a plain `password` key of an earlier release is removed), and waits up to 2 minutes until the console has put the hash into Dex. The old password stops working. It refuses (exit 1) when `bootstrapAdmin.enabled` is `false`, and when the console of the install is from an earlier release (its Deployment has no `ambitproject.dev/admin-password: hash` annotation): such a console never applies the hash, so run `ambit upgrade` first. It needs the right to read and write Secrets in the namespace (`-n`, default `ambit-system`).
 
 ## ambit oauth block
 

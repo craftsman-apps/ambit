@@ -239,6 +239,7 @@ VALS=(-f test/frontdoor/values.yaml -f test/oauth/values.yaml
   --set "oauth.signIn.issuer=https://$IDPH"
   --set "oauth.auth.consoleURL=http://ambit-oauth-console.$NS.svc:8085")
 PORT=(); [[ "$HOST_PORT" != 8080 ]] && PORT=(--set "gateway.port=$HOST_PORT" --set "console.url=$BASE")
+kubectl -n "$NS" delete secret ambit-initial-admin --ignore-not-found >/dev/null   # the old console makes its own (plain) one
 git show "v$PREV:charts/ambit/values-kind.yaml" > "$W/prev-values.yaml" || fail "0 no tag v$PREV in this checkout"
 command helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version "$PREV" -n "$NS" \
   -f "$W/prev-values.yaml" "${VALS[@]}" ${PORT[@]+"${PORT[@]}"} \

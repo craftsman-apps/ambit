@@ -8,6 +8,7 @@
 set -euo pipefail
 NS=${1:-${NS:-ambit-system}}
 CTX=${2:-$(kubectl config current-context)}
+[[ "$CTX" == kind-* || "${CI:-}" == true || "${AMBIT_TEST_CLUSTER:-}" == "$CTX" ]] || { echo "adminpw.sh: $CTX is not a kind test cluster (kind-*); it replaces the admin's password. To use it anyway: AMBIT_TEST_CLUSTER=$CTX" >&2; exit 1; }
 [[ "$CTX" != kind-ambit || "${CI:-}" == true ]] || { echo "adminpw.sh: refusing to change the password of the shared cluster kind-ambit; use a cluster of your own (KIND_CLUSTER)" >&2; exit 1; }
 cd "$(dirname "$0")/.."
 DIR=${AMBIT_TEST_PW_DIR:-${TMPDIR:-/tmp}/ambit-test-admin-pw}

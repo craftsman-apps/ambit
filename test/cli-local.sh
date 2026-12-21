@@ -131,9 +131,16 @@ pass "4 local up again repairs the same cluster and keeps the test model"
 # 5 · on a terminal (and only there) the summary shows the password. The terminal log holds the password by
 # design, so it is kept outside $O and checked on its own.
 script -qec "$AMBIT ${UP[*]}" /dev/null > "$W/tty.log" 2>&1 || { fail "5 local up on a terminal (log not printed: it holds the password)"; }
-grep -qF "Password: $PW" "$W/tty.log" || fail "5 no password in the terminal summary"
-! grep -qF "Password: $PW" "$O/up1.log" "$O/up2.log" || fail "5 the password is in a summary without a terminal"
-pass "5 the password is printed on a terminal only"
+# A repair sets a new password (the cluster keeps only a hash), so the summary shows a new one: the one of step 3 stops working.
+OLDPW=$PW
+PW=$(sed -n 's/.*Password: \([A-Za-z0-9]\{24\}\).*/\1/p' "$W/tty.log" | sed -n 1p)
+[[ ${#PW} -eq 24 && "$PW" != "$OLDPW" ]] || fail "5 no new password in the terminal summary"
+! grep -qF "$PW" "$O/up1.log" "$O/up2.log" || fail "5 the password is in a summary without a terminal"
+! grep -qF "$OLDPW" "$W/tty.log" || fail "5 the old password is in the terminal summary"
+keys=$(kubectl --context "$CTX" -n ambit-system get secret ambit-initial-admin -o go-template='{{range $k, $v := .data}}{{$k}} {{end}}')
+[[ "$keys" == "email hash " ]] || fail "5 the Secret ambit-initial-admin should hold email and hash only, it holds: $keys"
+rm -f "$W/tty.log"   # the terminal log holds the password
+pass "5 the password is printed on a terminal only, and the cluster keeps only its hash"
 
 # 6 · restricted permissions: a ServiceAccount bound to `view` gets only pass, warn, fail, unknown or n/a
 kubectl --context "$CTX" -n ambit-system create serviceaccount ambit-view >/dev/null
@@ -256,7 +263,7 @@ pass "7 local down deleted $NAME"
 
 # 8 · redaction (spec 9.2a): no captured stream holds the password, the Dex token or the ServiceAccount token
 for f in "$O"/*; do
-  for s in "$PW" "$TOK" "$SATOK" "$KEY"; do
+  for s in "$PW" "$OLDPW" "$TOK" "$SATOK" "$KEY"; do
     ! grep -qF -- "$s" "$f" || fail "8 a secret appears in $(basename "$f")"
   done
 done

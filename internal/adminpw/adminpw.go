@@ -26,6 +26,12 @@ const (
 	Email  = "admin@ambit.local"
 	// SyncedAnnotation is set by the console on the Secret, to Digest of the hash it has put into Dex.
 	SyncedAnnotation = "ambitproject.dev/dex-synced"
+	// ConsoleAnnotation is on the console Deployment of a chart whose console reads the key hash (and puts it into Dex).
+	// Store refuses to write a hash for an older console: that console would never apply it.
+	ConsoleAnnotation = "ambitproject.dev/admin-password"
+	// LastApplied is kubectl apply's copy of the last applied manifest. Of a Secret that a person applied with a plain
+	// password it holds that password, so every write here removes it.
+	LastApplied = "kubectl.kubernetes.io/last-applied-configuration"
 	// Cost is the bcrypt cost: 12 (Dex's default is 10). A hash made with another cost still checks.
 	Cost = 12
 )
@@ -47,9 +53,10 @@ func New() string {
 // Hash returns the salted, iterated bcrypt hash of pw.
 func Hash(pw string) ([]byte, error) { return bcrypt.GenerateFromPassword([]byte(pw), Cost) }
 
-// Check reports whether pw matches hash. An empty password, an empty hash and a value that is not a bcrypt hash all give false.
+// Check reports whether pw matches hash. An empty password, one longer than bcrypt reads (72 bytes: the rest would be
+// ignored), an empty hash and a value that is not a bcrypt hash all give false.
 func Check(hash []byte, pw string) bool {
-	return len(hash) > 0 && pw != "" && bcrypt.CompareHashAndPassword(hash, []byte(pw)) == nil
+	return len(hash) > 0 && pw != "" && len(pw) <= 72 && bcrypt.CompareHashAndPassword(hash, []byte(pw)) == nil
 }
 
 // Digest names a hash in SyncedAnnotation without repeating it.
@@ -61,6 +68,11 @@ func Digest(hash []byte) string {
 // Store writes hash as the admin's password: the Secret gets the keys email and hash only. A plain password key of an
 // older install is removed, and the console's sync mark is cleared so that the console puts the new hash into Dex.
 func Store(ctx context.Context, kube kubernetes.Interface, ns string, hash []byte) error {
+	// A console of an older release does not read the key hash: it would keep checking the plain key that this removes.
+	// Not found or not readable: nothing is known, so the write goes on.
+	if dep, err := kube.AppsV1().Deployments(ns).Get(ctx, "ambit-console", metav1.GetOptions{}); err == nil && dep.Annotations[ConsoleAnnotation] != "hash" {
+		return errors.New("the console of this install is from an older release and does not read the password hash; upgrade Ambit first (ambit upgrade)")
+	}
 	secrets := kube.CoreV1().Secrets(ns)
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		sec, err := secrets.Get(ctx, Secret, metav1.GetOptions{})
@@ -77,6 +89,7 @@ func Store(ctx context.Context, kube kubernetes.Interface, ns string, hash []byt
 		}
 		sec.Data = map[string][]byte{"email": []byte(Email), "hash": hash}
 		delete(sec.Annotations, SyncedAnnotation)
+		delete(sec.Annotations, LastApplied)
 		_, err = secrets.Update(ctx, sec, metav1.UpdateOptions{})
 		return err
 	})
@@ -87,6 +100,9 @@ func WaitSynced(ctx context.Context, kube kubernetes.Interface, ns string, hash 
 	deadline := time.Now().Add(timeout)
 	for {
 		sec, err := kube.CoreV1().Secrets(ns).Get(ctx, Secret, metav1.GetOptions{})
+		if err == nil && string(sec.Data["hash"]) != string(hash) {
+			return errors.New("another password was set meanwhile (somebody else ran a reset)")
+		}
 		if err == nil && sec.Annotations[SyncedAnnotation] == Digest(hash) {
 			return nil
 		}

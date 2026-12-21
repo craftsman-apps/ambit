@@ -101,8 +101,8 @@ func (r *installRig) run(args ...string) (int, string) {
 	}
 	a := &app{in: strings.NewReader(r.stdin), out: &b, errw: &b, testTTY: r.tty, testUpdate: r.update.env(), args: r.args, testLocalEnv: r.local, tty: r.outTTY,
 		testAdminSynced: func(h []byte) error { r.synced = h; return nil },
-		newHelm:  func(helmx.Options) (helmx.Client, error) { return r.helm, nil },
-		testKube: &kube.Clients{Kube: r.kube, Ctrl: r.ctrl},
+		newHelm:         func(helmx.Options) (helmx.Client, error) { return r.helm, nil },
+		testKube:        &kube.Clients{Kube: r.kube, Ctrl: r.ctrl},
 		testChecks: func(g map[string]bool) []checks.Result {
 			r.checked = append(r.checked, g)
 			for name := range g {

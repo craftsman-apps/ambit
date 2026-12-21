@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"regexp"
@@ -161,6 +162,18 @@ func Bootstrap(ctx context.Context, kube kubernetes.Interface, dex api.DexClient
 //     Secret, and the plain key is removed in the same write. A Secret that has both keys keeps its hash (a reset wins).
 //   - force false (the periodic run): a hash already marked is not sent to Dex again.
 func SyncAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns string, force bool) error {
+	// A write conflict means the CLI or another console changed the Secret while Dex was being set: read it again and set Dex
+	// again, so that Dex ends with the hash that the Secret holds now.
+	var err error
+	for try := 0; try < 3; try++ {
+		if err = syncAdminOnce(ctx, kube, dex, ns, force || try > 0); !apierrors.IsConflict(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func syncAdminOnce(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns string, force bool) error {
 	secrets := kube.CoreV1().Secrets(ns)
 	sec, err := secrets.Get(ctx, AdminSecret, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -181,21 +194,16 @@ func SyncAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClient
 	if _, err := bcrypt.Cost(hash); err != nil {
 		return fmt.Errorf("%s: key hash is not a bcrypt hash; write a new one with ambit admin reset-password", AdminSecret)
 	}
-	if !force && !legacy && sec.Annotations[adminpw.SyncedAnnotation] == adminpw.Digest(hash) {
+	marked := sec.Annotations[adminpw.SyncedAnnotation] == adminpw.Digest(hash)
+	_, hasLastApplied := sec.Annotations[adminpw.LastApplied]
+	if !force && !legacy && marked && !hasLastApplied {
 		return nil
 	}
 	// Dex first, Secret second: if the Secret write fails, the next run does it again.
-	pr, err := dex.CreatePassword(ctx, &api.CreatePasswordReq{Password: &api.Password{
-		Email: BootstrapEmail, Hash: hash, Username: "admin", UserId: "ambit-bootstrap-admin"}})
-	if err != nil {
-		return fmt.Errorf("dex CreatePassword: %w", err)
+	if err := setDexPassword(ctx, dex, hash); err != nil {
+		return err
 	}
-	if pr.AlreadyExists {
-		if _, err := dex.UpdatePassword(ctx, &api.UpdatePasswordReq{Email: BootstrapEmail, NewHash: hash}); err != nil {
-			return fmt.Errorf("dex UpdatePassword: %w", err)
-		}
-	}
-	if sec.Annotations[adminpw.SyncedAnnotation] == adminpw.Digest(hash) && !legacy {
+	if marked && !legacy && !hasLastApplied {
 		return nil
 	}
 	sec.Data = map[string][]byte{"email": []byte(BootstrapEmail), "hash": hash}
@@ -203,11 +211,34 @@ func SyncAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClient
 		sec.Annotations = map[string]string{}
 	}
 	sec.Annotations[adminpw.SyncedAnnotation] = adminpw.Digest(hash)
+	delete(sec.Annotations, adminpw.LastApplied)
 	if _, err := secrets.Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
-		// A conflict means the CLI wrote a newer hash meanwhile: the next run puts that one into Dex.
 		return fmt.Errorf("update %s: %w", AdminSecret, err)
 	}
 	return nil
+}
+
+// setDexPassword creates the bootstrap admin's password in Dex, or replaces it; an account that is deleted between the two
+// calls is created again.
+func setDexPassword(ctx context.Context, dex api.DexClient, hash []byte) error {
+	for try := 0; try < 2; try++ {
+		pr, err := dex.CreatePassword(ctx, &api.CreatePasswordReq{Password: &api.Password{
+			Email: BootstrapEmail, Hash: hash, Username: "admin", UserId: "ambit-bootstrap-admin"}})
+		if err != nil {
+			return fmt.Errorf("dex CreatePassword: %w", err)
+		}
+		if !pr.AlreadyExists {
+			return nil
+		}
+		ur, err := dex.UpdatePassword(ctx, &api.UpdatePasswordReq{Email: BootstrapEmail, NewHash: hash})
+		if err != nil {
+			return fmt.Errorf("dex UpdatePassword: %w", err)
+		}
+		if !ur.NotFound {
+			return nil
+		}
+	}
+	return errors.New("dex: the bootstrap admin's password was deleted again and again while it was set")
 }
 
 // WatchAdmin runs SyncAdmin every interval until ctx ends, so that a new password (ambit admin reset-password, or a

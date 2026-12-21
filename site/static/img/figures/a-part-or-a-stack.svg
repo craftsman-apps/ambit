@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 255" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title id="t">Three kinds of product: a part, a stack and a hosted gateway</title>
+<desc id="d">Three columns. A part does one job and you join the rest yourself: LiteLLM, agentgateway and ToolHive. A stack installs and joins many jobs and you run it: Obot and Ambit. A hosted gateway is run by the vendor and you configure it: AWS Bedrock AgentCore Gateway and Cloudflare AI Gateway.</desc>
+<rect x="0.5" y="0.5" width="899" height="254" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+<rect x="30" y="30" width="270" height="195" rx="8" fill="#FFFFFF" stroke="#94A3B8"/><text x="46" y="62" font-size="20" font-weight="700" fill="#0F172A">A part</text><text x="46" y="86" font-size="13" fill="#334155">You join the rest yourself</text>
+<text x="46" y="128" font-size="16" fill="#0F172A">LiteLLM</text>
+<text x="46" y="162" font-size="16" fill="#0F172A">agentgateway</text>
+<text x="46" y="196" font-size="16" fill="#0F172A">ToolHive</text>
+<rect x="315" y="30" width="270" height="195" rx="8" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/><text x="331" y="62" font-size="20" font-weight="700" fill="#1D4ED8">A stack</text><text x="331" y="86" font-size="13" fill="#334155">Joins many jobs; you run it</text>
+<text x="331" y="128" font-size="16" fill="#0F172A">Obot</text>
+<text x="331" y="162" font-size="16" fill="#0F172A">Ambit</text>
+<rect x="600" y="30" width="270" height="195" rx="8" fill="#FFFFFF" stroke="#94A3B8"/><text x="616" y="62" font-size="20" font-weight="700" fill="#0F172A">A hosted gateway</text><text x="616" y="86" font-size="13" fill="#334155">The vendor runs it</text>
+<text x="616" y="128" font-size="14" fill="#0F172A">AWS Bedrock AgentCore Gateway</text>
+<text x="616" y="162" font-size="16" fill="#0F172A">Cloudflare AI Gateway</text>
+</svg>

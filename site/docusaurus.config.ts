@@ -73,9 +73,10 @@ const config: Config = {
         feedOptions: {type: ['rss', 'atom'], title: 'Ambit releases', description: 'Ambit release notes'},
       },
       theme: {customCss: './src/css/custom.css'},
-      // The search page and the paged and archive lists of releases and the Blog are not pages to find in a search engine.
+      // The search page, the paged and archive lists of releases and the Blog, /why and /proven are not pages to find in a
+      // search engine: /why and /proven are aliases whose canonical link points to the post and the newest report.
       // No lastmod: Vercel builds from a shallow clone, so git dates would be wrong, and a wrong lastmod is ignored by Google.
-      sitemap: {changefreq: 'weekly', ignorePatterns: ['/search', '/releases/page/**', '/releases/archive', '/blog/page/**', '/blog/tags/**', '/blog/tags', '/blog/archive', '/blog/authors/**', '/why']},
+      sitemap: {changefreq: 'weekly', ignorePatterns: ['/search', '/releases/page/**', '/releases/archive', '/blog/page/**', '/blog/tags/**', '/blog/tags', '/blog/archive', '/blog/authors/**', '/why', '/proven']},
     } satisfies Preset.Options,
   ]],
   plugins: [
@@ -86,7 +87,7 @@ const config: Config = {
         id: 'blog',
         path: './blog',
         routeBasePath: 'blog',
-        blogTitle: 'Blog',
+        blogTitle: 'Ambit blog: the AI gateway stack, essays and releases',
         blogDescription: 'The Ambit project\'s point of view on AI gateways, open-source stacks, audit and releases.',
         blogSidebarCount: 0,
         postsPerPage: POSTS_PER_PAGE,

@@ -179,6 +179,14 @@ test('/why is a small page with a link and exactly one canonical to What we beli
   assert.ok(!html.includes('The Ambit project believes that an AI gateway for a company is seven jobs'), '/why repeats the post text');
 });
 
+test('/blog, the What we believe post and /why have descriptive HTML titles, and the post H1 stays short', {skip: !hasBuild && 'run npm run build first'}, () => {
+  const titleOf = (file) => /<title[^>]*>([^<]*)<\/title>/i.exec(readFileSync(join(buildDir, file), 'utf8'))?.[1]?.trim();
+  assert.equal(titleOf('blog.html'), 'Ambit blog: the AI gateway stack, essays and releases | Ambit');
+  assert.equal(titleOf('blog/what-we-believe.html'), 'What we believe about AI gateways and open source | Ambit');
+  assert.equal(titleOf('why.html'), 'What we believe about AI gateways and open source | Ambit');
+  assert.match(readFileSync(join(buildDir, 'blog/what-we-believe.html'), 'utf8'), /<h1[^>]*>What we believe<\/h1>/);
+});
+
 test('wide tables on E4 and the stack page are focusable labelled scroll regions, and other docs tables are unchanged', {skip: !hasBuild && 'run npm run build first'}, () => {
   for (const [file, label] of [
     [htmlFile('/blog/a-part-or-a-stack'), 'E4'],
@@ -223,7 +231,7 @@ test('docs/ai-gateway-stack is built with exact versions cells taken from the ch
   assert.ok(!rendered.some((row) => row.some((cell) => /\b\d+\.\d+\.\d+ \(\d{4}-\d{2}-\d{2}\)/.test(cell))), 'a release number appeared in the versions table');
 });
 
-test('the sitemap has every published post and hides the Blog lists and /why; llms.txt in the build lists every post', {skip: !hasBuild && 'run npm run build first'}, () => {
+test('the sitemap has every published post and hides the Blog lists, /why and /proven; llms.txt in the build lists every post, the Proven report and the attack tests', {skip: !hasBuild && 'run npm run build first'}, () => {
   const sitemap = readFileSync(join(buildDir, 'sitemap.xml'), 'utf8');
   const locs = new Set([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]));
   for (const post of posts) assert.ok(locs.has(`https://ambitproject.dev${post.permalink}`), `sitemap misses ${post.permalink}`);
@@ -231,8 +239,13 @@ test('the sitemap has every published post and hides the Blog lists and /why; ll
   for (const hidden of ['/blog/tags', '/blog/archive', '/blog/page', '/blog/authors', '/releases/archive', '/releases/page', '/search', '/why']) {
     assert.ok(!paths.some((p) => p === hidden || p.startsWith(`${hidden}/`)), `sitemap includes ${hidden}`);
   }
-  const llms = urlsIn(readFileSync(join(buildDir, 'llms.txt'), 'utf8'));
+  assert.ok(!paths.includes('/proven'), 'sitemap includes /proven (its canonical is the versioned report page)');
+  assert.ok(paths.includes('/proven/v0.9.0'), 'sitemap misses /proven/v0.9.0');
+  const llmsText = readFileSync(join(buildDir, 'llms.txt'), 'utf8');
+  const llms = urlsIn(llmsText);
   for (const post of posts) assert.ok(llms.has(`https://ambitproject.dev${post.permalink}`), `llms.txt misses ${post.permalink}`);
   assert.ok(llms.has('https://ambitproject.dev/docs/ai-gateway-stack'));
   assert.ok(llms.has('https://ambitproject.dev/why'));
+  assert.ok(llms.has('https://ambitproject.dev/docs/attack-tests'), 'llms.txt misses the attack tests page');
+  assert.ok(llms.has('https://ambitproject.dev/proven/v0.9.0'), 'llms.txt misses the Proven report');
 });

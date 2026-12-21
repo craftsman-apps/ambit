@@ -25,8 +25,10 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 - [Agents](https://ambitproject.dev/docs/agents): an owner, its own key and a scope for each agent, and a stop with confirmation (experimental).
 - [The public front door](https://ambitproject.dev/docs/front-door): an optional public MCP address for hosted platforms (experimental; tested with the requests the platforms send, not yet with live accounts).
 - [Audit](https://ambitproject.dev/docs/audit): the audit log of model and tool calls, refusals included; it is on by default.
+- [Attack tests and the OWASP mapping](https://ambitproject.dev/docs/attack-tests): the attack tests Ambit runs on every release, their OWASP Agentic, MCP and LLM and MITRE ATLAS mapping, and what stays out of a gateway's reach. An item is tested only when its examples pass through Ambit as requests it can refuse, a mapped cluster case exists, and every mapped case passes in the release run.
 - [Notifications](https://ambitproject.dev/docs/notifications): a short message to one channel when something waits for an admin, and for capture events when capture is on; off by default.
 - [Compliance and audits](https://ambitproject.dev/docs/compliance): a mapping to SOC 2, ISO/IEC 27001 and EU AI Act controls, with your part for each. Not a certificate or a report.
+- [Ambit Proven report: v0.9.0](https://ambitproject.dev/proven/v0.9.0): the results of every check of this release: security, performance, reliability and upstream versions. A warning has a written reason, a check that did not run says why, and the numbers were measured on a GitHub-hosted runner, not a promise for your cluster.
 - [Performance](https://ambitproject.dev/docs/performance): time added by the gateway, measured on a test cluster, with the method to repeat it.
 - [Command line](https://ambitproject.dev/docs/cli): every ambit command.
 - [Upgrading](https://ambitproject.dev/docs/upgrading): what to do for each release.

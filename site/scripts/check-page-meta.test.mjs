@@ -15,7 +15,7 @@ function site(pages) {
   for (const p of pages) {
     const file = p.file ?? (p.path === '/' ? 'index.html' : p.path.slice(1) + '.html');
     mkdirSync(join(dir, file, '..'), {recursive: true});
-    writeFileSync(join(dir, file), page(p.title ?? 'A page | Ambit', p.description ?? 'A description that is exactly long enough to pass the min.'));
+    writeFileSync(join(dir, file), page(p.title ?? 'A page with a title of thirty characters | Ambit', p.description ?? 'A description that is exactly long enough to pass the min.'));
   }
   return {dir, sitemap: `<?xml version="1.0"?><urlset>${locs}</urlset>`};
 }
@@ -29,18 +29,23 @@ test('pages within the limits pass, flat files and directory index files', () =>
   assert.deepEqual(buildMetaProblems(sitemap, dir), []);
 });
 
-test('title at 70 passes and 71 fails', () => {
+test('title at 30 and 70 passes; 29 and 71 fail', () => {
+  const atMin = 'x'.repeat(30 - ' | Ambit'.length) + ' | Ambit';
+  const under = 'x'.repeat(29 - ' | Ambit'.length) + ' | Ambit';
   const at = 'x'.repeat(70 - ' | Ambit'.length);
   const over = 'x'.repeat(71 - ' | Ambit'.length);
+  assert.deepEqual(pageMetaProblems(page(atMin, 'A description that is exactly long enough to pass the min.')), []);
+  assert.match(pageMetaProblems(page(under, 'A description that is exactly long enough to pass the min.'))[0], /title is 29 characters/);
   assert.deepEqual(pageMetaProblems(page(`${at} | Ambit`, 'A description that is exactly long enough to pass the min.')), []);
   assert.match(pageMetaProblems(page(`${over} | Ambit`, 'A description that is exactly long enough to pass the min.'))[0], /title is 71 characters/);
 });
 
 test('description at 50 and 160 passes; 49 and 161 fail', () => {
-  assert.deepEqual(pageMetaProblems(page('A page | Ambit', 'x'.repeat(50))), []);
-  assert.deepEqual(pageMetaProblems(page('A page | Ambit', 'x'.repeat(160))), []);
-  assert.match(pageMetaProblems(page('A page | Ambit', 'x'.repeat(49)))[0], /description is 49 characters/);
-  assert.match(pageMetaProblems(page('A page | Ambit', 'x'.repeat(161)))[0], /description is 161 characters/);
+  const title = 'A page with a title of thirty characters | Ambit';
+  assert.deepEqual(pageMetaProblems(page(title, 'x'.repeat(50))), []);
+  assert.deepEqual(pageMetaProblems(page(title, 'x'.repeat(160))), []);
+  assert.match(pageMetaProblems(page(title, 'x'.repeat(49)))[0], /description is 49 characters/);
+  assert.match(pageMetaProblems(page(title, 'x'.repeat(161)))[0], /description is 161 characters/);
 });
 
 test('missing title or meta description is reported', () => {
@@ -49,9 +54,10 @@ test('missing title or meta description is reported', () => {
 
 test('HTML entities count as the characters a reader sees', () => {
   assert.equal(decodeHtml('Ambit&#x27;s &amp; &quot;tools&quot;'), 'Ambit\'s & "tools"');
+  const title = 'A page with a title of thirty characters | Ambit';
   const text = 'Ambit&#x27;s description is long enough to pass the fifty character minimum.';
-  assert.deepEqual(pageMetaProblems(page('A page | Ambit', text)), []);
-  assert.deepEqual(pageMetaProblems(page('A page | Ambit', "Which controls Ambit's records support, and what stays your part; a mapping, not a certificate.")), []);
+  assert.deepEqual(pageMetaProblems(page(title, text)), []);
+  assert.deepEqual(pageMetaProblems(page(title, "Which controls Ambit's records support, and what stays your part; a mapping, not a certificate.")), []);
 });
 
 test('a sitemap page with no built file is reported', () => {

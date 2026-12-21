@@ -30,7 +30,7 @@ We also found two gaps in what we told readers. In 0.7.0, a bare Helm install le
 
 ## What we changed
 
-![Before 0.7.0, five places that refuse a call wrote little or nothing. From 0.7.0, each writes one record with the reason, and the export has refusals.csv.](/img/blog/every-refusal-recorded-before-after.svg)
+![Before 0.7.0, five places that refuse a call wrote little or nothing. From 0.7.0, each writes one record with the reason, and the export has refusals.csv.](/img/figures/every-refusal-recorded-before-after.svg)
 
 *Figure: what each of the five places recorded when it refused a call.*
 

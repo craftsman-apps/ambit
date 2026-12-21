@@ -1,0 +1,50 @@
+<style>
+.ix{padding:48px 0 72px}
+.ix h1{font-size:40px;letter-spacing:-.03em}
+.ix .lede{font-size:18px}
+.ix ul.list{margin-top:30px;display:grid;gap:12px;max-width:900px}
+.ix ul.list a{display:grid;grid-template-columns:150px 1fr;gap:16px;border:1px solid var(--line);border-radius:8px;background:var(--bg-2);padding:18px 20px;text-decoration:none;color:var(--ink)}
+.ix ul.list a:hover{border-color:color-mix(in srgb,var(--sig) 60%,var(--line))}
+.ix ul.list b{font:600 14px/1.4 'Martian Mono',monospace;color:var(--sig-ink)}
+.ix ul.list span{font-size:15.5px;color:var(--ink-2);line-height:1.5}
+.ix .map{margin-top:36px;max-width:900px}
+.ix pre{margin-top:12px;background:var(--bg-2);border:1px solid var(--line);border-radius:8px;padding:16px 18px;font:12.5px/1.7 'Martian Mono',monospace;color:var(--ink-2);overflow-x:auto}
+.ix h2{font-size:22px}
+.ix .how{margin-top:30px;font-size:14.5px;color:var(--muted);max-width:90ch}
+</style>
+<main class="ix"><div class="wrap">
+  <p class="mk">Ambit website · design study · round 1 2026-12-21 · round 2 2026-12-22</p>
+  <h1>New website structure: simple home, one page per subject, Ambit Proven page</h1>
+  <p class="lede">Three mockups and one proposal, for the owner to approve before anything is built. Nothing here changes the live site. The real copy and the real numbers of the v0.9.0 report are used; yellow boxes are mockup notes, not page text.</p>
+  <ul class="list">
+    <li><a href="home-research.md"><b>home-research.md</b><span>Round 2: the home pages of 10 developer infrastructure products, measured (sections, words on the first screen and in total, proof, links, menu names), with screenshots in research-shots/.</span></a></li>
+    <li><a href="proposal.md"><b>proposal.md</b><span>Round 2 section first: the new home in numbers, the navigation proposal and the open decisions. Then round 1: The site map (every page and its job), the navigation, where each current home section goes and what is dropped, the term-note pattern with the list of terms, and the decisions for the owner (A/B/C, each with a recommendation).</span></a></li>
+    <li><a href="home.html"><b>home.html</b><span>Round 2 home in 5 sections and about 600 words: what Ambit is (with the call diagram), why it is needed (one card per feature), how it differs, Ambit Proven, start. The yellow bar switches between navigation A and B.</span></a></li>
+    <li><a href="proven.html"><b>proven.html</b><span>The Ambit Proven overview: why it exists, the result of each release, every check explained (what it is, what it proves, what it does not, the tool), the numbers measured on a GitHub-hosted runner, and the upstream parts with their security fixes.</span></a></li>
+    <li><a href="subject.html"><b>subject.html</b><span>One feature page, Agent control, to show the template that every feature page uses.</span></a></li>
+  </ul>
+  <div class="map">
+    <h2>Site map in one view</h2>
+<pre>/                    Home: what Ambit is, why it is needed, how it differs (5 sections)
+├─ Product ▾           (navigation A: one menu with two groups)
+│  ├─ Features
+│  │  ├─ /agent-control   Agent control: owner, key, scope, kill switch   (mockup: subject.html)
+│  │  ├─ /access          Models, tools and budgets: access rules, MCP servers, approval, budgets
+│  │  ├─ /audit-trail     Audit trail: records, refusals, sessions, capture, evidence, SIEM copy
+│  │  └─ /sign-in         Sign-in and offboarding: Dex, keys, SCIM, one address one account
+│  └─ What Ambit is
+│     ├─ /stack           The stack: parts and versions, joins, build-by-hand, defaults, deploy
+│     ├─ /compare         Full comparison tables with sources; links to /docs/compare/*
+│     └─ /security        Security and status: alpha status, controls, verify a release, report
+├─ /proven           Ambit Proven overview                            (mockup: proven.html)
+│  └─ /proven/v0.9.0   Report of one release (exists today)
+├─ /docs             Docs (unchanged; adds /docs/glossary)
+├─ /releases         Changelog, one entry per version (unchanged)
+├─ /blog             Blog; release posts have the tag "release" (unchanged)
+└─ /faq              FAQ (unchanged; leaves the home; linked from the footer)
+
+Navigation B splits the Product menu in two: "Product ▾" (the stack, compare, security)
+and "Features ▾" (the four feature pages). Everything else is the same.</pre>
+  </div>
+  <p class="how">Each mockup is one HTML file with inline styles; fonts load from Google Fonts. "Dark / light" switches the theme; "Hide mockup notes" shows the page alone. Links to pages that are not mocked go nowhere (their address shows in the tooltip); links to docs and the blog go to the live site. The files are made from <code>src/</code> with <code>python3 -I src/build.py</code>, so a term note has the same text on every page.</p>
+</div></main>

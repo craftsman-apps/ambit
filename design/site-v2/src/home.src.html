@@ -1,0 +1,187 @@
+<style>
+.hero{padding:44px 0 56px;border-bottom:1px solid var(--line)}
+.rel{display:inline-flex;align-items:center;gap:10px;font-size:14px;color:var(--muted);text-decoration:none;margin-bottom:22px}
+.rel i{width:7px;height:7px;border-radius:50%;background:var(--sig);box-shadow:0 0 0 3px var(--sig-dim)}
+.rel u{color:var(--sig-ink)}
+.hero h1{font-size:50px;letter-spacing:-.035em;line-height:1.08;max-width:none}
+.hero h1 span{display:block;color:var(--sig-ink)}
+.hero .oss{margin-top:16px;font:600 15px/1.3 'Martian Mono',monospace;color:var(--ok)}
+.hero .sub{margin-top:12px;font-size:21px;color:var(--ink-2);max-width:48ch}
+.hero .ctas{margin-top:26px}
+.pchip{margin-top:18px;display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:14.5px;color:var(--ink-2);text-decoration:none}
+.pchip .pn,.pv-head .pn{font:600 13px/1 'Martian Mono',monospace;color:var(--sig-ink);background:var(--sig-dim);padding:7px 9px;border-radius:4px}
+.pchip u{color:var(--sig-ink)}
+/* Call diagram ("signal path"), from home.css, labels only. */
+.flow{margin:44px 0 0;display:grid;grid-template-columns:minmax(0,1fr) 36px minmax(0,2.6fr) 36px minmax(0,1fr);align-items:center}
+.flow .end{display:grid;gap:10px}
+.flow .end-h{font:500 11px/1 'Martian Mono',monospace;color:var(--faint)}
+.flow .grp{border:1px solid var(--line);border-radius:8px;background:var(--bg-2);padding:11px 12px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
+.flow .grp b{font-size:15px}
+.flow .conn{position:relative;height:2px;background:repeating-linear-gradient(90deg,var(--sig) 0 6px,transparent 6px 12px)}
+.flow .conn::after{content:"";position:absolute;right:-1px;top:-4px;border:5px solid transparent;border-right:0;border-left:7px solid var(--sig)}
+.flow .cl{border:1px dashed color-mix(in srgb,var(--sig) 45%,var(--line));border-radius:12px;padding:10px}
+.flow .cl-h{display:block;font:500 11px/1 'Martian Mono',monospace;color:var(--sig-ink);padding:2px 4px 10px}
+.flow .core{border:1px solid color-mix(in srgb,var(--sig) 40%,var(--line));border-radius:6px;padding:16px 18px 18px;background:linear-gradient(180deg,color-mix(in srgb,var(--sig) 6%,var(--bg-2)),var(--bg-2));box-shadow:0 30px 80px -40px rgba(37,99,235,.35)}
+.flow .core-h{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px}
+.flow .core-h svg{width:22px;height:22px}
+.flow .gates{margin-top:18px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0 8px;position:relative}
+.flow .gates::before{content:"";position:absolute;left:10%;right:10%;top:8px;height:2px;background:color-mix(in srgb,var(--sig) 55%,var(--line))}
+.flow .gates li{display:flex;flex-direction:column;align-items:center;text-align:center}
+.flow .gates .lb{width:18px;height:18px;border-radius:3px;background:var(--sig);box-shadow:0 0 0 4px var(--bg-2);position:relative;z-index:1}
+.flow .gates b{margin-top:10px;font-size:15px}
+.flow .gates .ptag{margin-top:7px;font-size:10px;padding:4px 5px}
+.flow .gates li.stop .lb{background:var(--stop)} .flow .gates li.stop b{color:var(--stop)}
+.flow-cap{margin-top:16px;font-size:15px;color:var(--muted);max-width:90ch}
+/* Why: the four features */
+.fq{margin-top:30px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.fq .card{display:flex;flex-direction:column;gap:10px}
+.fq .ft{margin-top:auto;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.fq h3{font-size:19px;line-height:1.25}
+.fq p{font-size:15px;color:var(--ink-2);line-height:1.45}
+.fq .go{font-weight:600;font-size:14.5px}
+/* Difference */
+.cmp th.q{width:140px} .cmp .am{min-width:150px}
+.cmp td,.cmp th{font-size:14px}
+/* Proven */
+.pv-head{margin-top:26px;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;font-size:14.5px;color:var(--ink-2)}
+.mgrid{margin-top:16px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px}
+.mm{border:1px solid var(--line);border-radius:6px;padding:12px 12px 14px;display:grid;gap:8px;align-content:start;background:var(--bg)}
+.mm .n{font-size:13px;color:var(--muted);line-height:1.3}
+.mm a{font-size:16px;font-weight:700;line-height:1.2;color:var(--ink);text-decoration:none}
+.mm a:hover{color:var(--sig-ink)}
+.nums{margin-top:12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) minmax(0,1.2fr);gap:10px}
+.nums > div{border:1px solid var(--line);border-radius:6px;padding:14px 16px;background:var(--bg)}
+.nums b{display:block;font:600 26px/1.1 'Martian Mono',monospace;letter-spacing:-.02em}
+.nums > div > span{display:block;margin-top:6px;font-size:14px;color:var(--ink-2)}
+.nums .on{border-style:dashed;font-size:14px;color:var(--muted);line-height:1.5;padding-top:20px}
+/* Start */
+.inst{margin-top:28px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.inst .card{display:flex;flex-direction:column;gap:12px}
+.inst h3{font-size:20px}
+.inst p{font-size:15px;color:var(--muted)}
+.status{margin-top:16px;font-size:15px;color:var(--ink-2)}
+@media (max-width:1100px){.mgrid{grid-template-columns:repeat(4,minmax(0,1fr))}.fq{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:1000px){.flow{grid-template-columns:1fr}.flow .conn{width:2px;height:28px;margin-left:24px;background:repeating-linear-gradient(180deg,var(--sig) 0 6px,transparent 6px 12px)}.flow .conn::after{display:none}.flow .gates{grid-template-columns:1fr;row-gap:12px}.flow .gates::before{display:none}.flow .gates li{flex-direction:row;gap:10px;align-items:center;text-align:left}.flow .gates b,.flow .gates .ptag{margin-top:0}.nums{grid-template-columns:1fr}.inst{grid-template-columns:1fr}}
+@media (max-width:620px){.hero h1{font-size:36px}.mgrid,.fq{grid-template-columns:1fr}}
+</style>
+
+<div class="wrap"><aside class="mnote">Round 2 home: 5 sections and 592 words (round 1: 6 sections, 1,599 words; live home: 18 sections, 6,078 words; all counted the same way, without navigation, footer and these notes). The first screen has 96 words, 38 of them diagram labels (round 1: 182; live: 379). The first screen has the headline, one sub-line, two buttons, the Ambit Proven result and the top of the call diagram. Each section has one heading, at most one sentence, one picture, table or list, and one link to the details. "When you do not need Ambit" moves to /compare. The navigation at the top has two versions: switch them with the button in the yellow bar. Where the removed text goes: proposal.md, "Round 2".</aside></div>
+
+<!-- 1. WHAT AMBIT IS -->
+<section class="hero" id="top"><div class="wrap">
+  <a class="rel" href="/blog/ambit-0-9-0"><i></i><span>Ambit 0.9.0, released 2026-12-20. <u>What is new</u></span></a>
+  <h1>The [[ai-gateway|AI gateway]] stack for enterprises. <span>Assembled, tested and security-reviewed.</span></h1>
+  <p class="oss">Open source. No paid edition.</p>
+  <p class="sub">Give each [[agent|agent]] an owner, allowed tools, an [[audit-trail|audit trail]], and a [[kill-switch|kill switch]].</p>
+  <div class="ctas"><a class="btn go" href="#start">Start on your laptop</a><a class="btn" href="/docs/install">Install on your cluster</a></div>
+  <p><a class="pchip" href="/proven"><span class="pn">Ambit Proven · v0.9.0</span><span>Passed with warnings: 11 checks passed, 0 failed.</span><u>What we check</u></a></p>
+
+  <figure class="flow" aria-label="What Ambit does with every call">
+    <div class="end">
+      <p class="end-h">Who calls</p>
+      <div class="grp"><b>People</b></div>
+      <div class="grp"><b>Coding agents</b></div>
+      <div class="grp"><b>Bots on hosted platforms</b><span class="ptag exp">experimental</span></div>
+    </div>
+    <div class="conn" aria-hidden="true"></div>
+    <div class="cl"><span class="cl-h">Your [[cluster|Kubernetes cluster]]</span>
+      <div class="core">
+        <div class="core-h"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M25.53 21.50A11 11 0 1 1 25.53 10.50" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M16 16H30" fill="none" stroke="var(--logo)" stroke-width="3" stroke-linecap="round"/><circle cx="16" cy="16" r="3.5" fill="var(--logo)"/></svg>Ambit</div>
+        <ol class="gates">
+          <li><i class="lb"></i><b>Owner</b></li>
+          <li><i class="lb"></i><b>Allowed tools</b></li>
+          <li><i class="lb"></i><b>[[masking|Masked results]]</b><span class="ptag off">off by default</span></li>
+          <li><i class="lb"></i><b>Audit trail</b><span class="ptag off">on by default</span></li>
+          <li class="stop"><i class="lb"></i><b>Kill switch</b><span class="ptag exp">experimental</span></li>
+        </ol>
+      </div>
+    </div>
+    <div class="conn" aria-hidden="true"></div>
+    <div class="end">
+      <p class="end-h">Where the call goes</p>
+      <div class="grp"><b>Model providers</b></div>
+      <div class="grp"><b>Your [[mcp-server|MCP servers]]</b></div>
+    </div>
+  </figure>
+  <p class="flow-cap">Ambit installs agentgateway, ToolHive, Dex, Valkey and ClickHouse in your cluster and joins them. You can read and change each part. <a href="/stack">The stack</a></p>
+  <aside class="mnote">Round 1 had a definition paragraph, a parts paragraph, a description under each control and two footnotes here (about 180 words on the first screen). They move to the feature pages and /stack. The diagram keeps only the labels, like the LiteLLM and Cloudflare AI Gateway first screens.</aside>
+</div></section>
+
+<!-- 2. WHY IT IS NEEDED: ONE CARD PER FEATURE -->
+<section class="s alt" id="why"><div class="wrap">
+  <p class="mk">Why you need it</p>
+  <h2>AI agents now call company tools. Ambit answers four questions about them.</h2>
+  <div class="fq">
+    <article class="card"><h3>Who owns this agent, and what can it touch?</h3>
+      <p>A named owner, its own [[api-key|key]] and a list of allowed tools. You can stop it on every gateway.</p><span class="ft"><a class="go" href="/agent-control">Agent control</a><span class="ptag exp">experimental</span></span></article>
+    <article class="card"><h3>Which models and tools may each team use?</h3>
+      <p>Rules from your company groups, MCP servers approved by a second person, and daily budgets.</p><span class="ft"><a class="go" href="/access">Models, tools and budgets</a></span></article>
+    <article class="card"><h3>A person left. Do their keys still work?</h3>
+      <p>One [[scim|SCIM]] deactivation ends their sessions and keys, and stops the agents that act as them.</p><span class="ft"><a class="go" href="/sign-in">Sign-in and offboarding</a></span></article>
+    <article class="card"><h3>What did the agent do?</h3>
+      <p>Every call that reaches a gateway is recorded, refusals too. Prompts and answers are stored only if an admin opens a capture window.</p><span class="ft"><a class="go" href="/audit-trail">Audit trail</a><span class="ptag off">on by default</span></span></article>
+  </div>
+  <aside class="mnote">Round 1 sections 2 (three questions) and 5 (eight link cards) become these four cards: one per feature, each a question, a one-line answer and the link to the feature page. The Stack, Compare and Security pages are in the Product menu and are linked from the sections below.</aside>
+</div></section>
+
+<!-- 3. HOW IT DIFFERS -->
+<section class="s" id="difference"><div class="wrap">
+  <p class="mk">How Ambit is different</p>
+  <h2>The whole stack, in your own cluster.</h2>
+  <p class="lede">The parts are free; joining them is the work. Ambit pins a version of every part and tests them together before each release.</p>
+  <div class="tbox cmp" tabindex="0" role="region" aria-label="Compact comparison">
+    <table>
+      <thead><tr><th class="q" scope="col"><span style="position:absolute;left:-9999px">Question</span></th><th scope="col" class="am">Ambit</th><th scope="col">ToolHive</th><th scope="col">agentgateway</th><th scope="col">LiteLLM</th><th scope="col">Obot</th><th scope="col">AWS and Cloudflare</th></tr></thead>
+      <tbody>
+        <tr><th scope="row" class="q">What it is</th><td class="am"><span class="v">The whole stack, joined</span></td><td>Runs MCP servers</td><td>Proxy for model and MCP calls</td><td>One API for many models</td><td>A stack</td><td>A hosted gateway</td></tr>
+        <tr><th scope="row" class="q">Where it runs</th><td class="am">Your Kubernetes</td><td>Laptop or Kubernetes</td><td>Your servers</td><td>Your servers</td><td>Obot Cloud or yours</td><td>The vendor's cloud</td></tr>
+        <tr><th scope="row" class="q">Read and change it</th><td class="am"><span class="v yes">Every part</span></td><td><span class="v yes">Yes</span></td><td><span class="v yes">Yes</span></td><td><span class="v yes">Yes</span></td><td><span class="v yes">Yes</span></td><td><span class="v no">No</span></td></tr>
+        <tr><th scope="row" class="q">Paid edition</th><td class="am"><span class="v yes">None</span></td><td>Stacklok Enterprise</td><td>Solo.io Enterprise</td><td>Enterprise: SSO above 5 users, SCIM</td><td>Cloud and Enterprise</td><td>Paid service</td></tr>
+        <tr><th scope="row" class="q">Maturity</th><td class="am"><span class="v part">Alpha, since 2026</span>No paid support</td><td>Stacklok support</td><td>Linux Foundation</td><td>Since 2023</td><td>Paid support</td><td>Vendor support</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tfoot">Read on 2026-12-17 from each project's own pages. <a href="/compare">Sources and the full comparison</a></p>
+</div></section>
+
+<!-- 4. AMBIT PROVEN -->
+<section class="s alt" id="proven"><div class="wrap">
+  <p class="mk">Ambit Proven</p>
+  <h2>Every minor and major release is Ambit Proven.</h2>
+  <p class="lede">Outside tools that anyone can run check the release before it is published. A failed check stops the release.</p>
+  <div class="pv-head"><span class="pn">Ambit Proven · v0.9.0</span><span class="res warn">Passed with warnings</span><span>11 passed, 0 failed. Checked 2026-12-20.</span></div>
+  <ul class="mgrid">
+    <li class="mm"><span class="n">[[scorecard|OpenSSF Scorecard]]</span><a href="/proven#scorecard">6.8 / 10</a></li>
+    <li class="mm"><span class="n">[[slsa|SLSA]]</span><a href="/proven#slsa">Build level 3</a></li>
+    <li class="mm"><span class="n">[[sigstore|Sigstore]]</span><a href="/proven#sigstore">Image, CLI and charts signed</a></li>
+    <li class="mm"><span class="n">[[trivy|Trivy]], Ambit's image</span><a href="/proven#trivy">0 Critical, 0 High</a></li>
+    <li class="mm"><span class="n">[[govulncheck]]</span><a href="/proven#govulncheck">0 reachable</a></li>
+    <li class="mm"><span class="n">[[kubescape|Kubescape]] [[nsa-cisa|NSA/CISA]]</span><a href="/proven#kubescape">89 %</a></li>
+    <li class="mm"><span class="n">[[owasp-agentic|OWASP Agentic Top 10]]</span><a href="/proven#ai">8 of 10 tested</a></li>
+  </ul>
+  <div class="nums">
+    <div><b>0.8 to 1.5 ms</b><span>added to a model call, [[median|median]]</span></div>
+    <div><b>400</b><span>[[rps|requests per second]]: the highest load step that passed</span></div>
+    <div class="on">v0.9.0 run, on a [[runner|GitHub-hosted runner]] with 4 vCPU</div>
+  </div>
+  <div class="ctas"><a class="btn go" href="/proven">What each check means</a><a class="btn" href="/proven/v0.9.0">Ambit Proven report: v0.9.0</a></div>
+  <aside class="mnote">The seven marks keep the live values (site/src/data/ambit-proven.json); each label opens a term note and each value links to the check on /proven. The two numbers are new on the home: they come from the v0.9.0 run on the GitHub-hosted runner (decision D3), shown the way LiteLLM shows its benchmark.</aside>
+</div></section>
+
+<!-- 5. START -->
+<section class="s" id="start"><div class="wrap">
+  <p class="mk">Start</p>
+  <h2>Try it on your laptop. Then install it on your cluster.</h2>
+  <div class="inst">
+    <article class="card"><h3>On your laptop</h3><p>Docker with about 6 GB of memory.</p>
+      <figure class="nterm"><div class="bar"><span>macOS and Linux</span></div><pre><span class="p">$</span> brew install craftsman-apps/tap/ambit
+<span class="p">$</span> ambit local up</pre></figure>
+      <a href="/docs/quick-start">Quick start</a></article>
+    <article class="card"><h3>On your cluster</h3><p>Kubernetes 1.30 or later, DNS names, a TLS certificate and your identity provider.</p>
+      <figure class="nterm"><div class="bar"><span>any Kubernetes</span></div><pre><span class="p">$</span> ambit init
+<span class="p">$</span> ambit install -f values.yaml
+<span class="p">$</span> ambit check</pre></figure>
+      <a href="/docs/install">Install on your cluster</a></article>
+  </div>
+  <p class="status">Ambit is [[alpha|alpha]]: the API can change between releases. <a href="/security">Security and status</a></p>
+</div></section>

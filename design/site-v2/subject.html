@@ -1,0 +1,361 @@
+<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Mockup: Agent control</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=Martian+Mono:wght@400;500;600&display=swap"><style>/* Shared style of the site-structure mockups. Colors, fonts and spacing are copied from site/src/css/home.css and
+   custom.css ("signal path" in the logo blue; dark first, with a light mode). */
+:root[data-theme='dark']{color-scheme:dark;
+  --bg:#141619; --bg-2:#1A1D21; --bg-3:#22262B; --sunk:#0E1013; --line:#2B3036; --line-2:#22262B;
+  --ink:#E4E9EE; --ink-2:#C3CAD1; --muted:#939CA6; --faint:#848E98; --logo:#5B8DEF;
+  --sig:#5B8DEF; --sig-ink:#8AAFF4; --sig-dim:#17223A; --glow:rgba(91,141,239,.45);
+  --go:#2563EB; --go-hover:#1D4ED8; --on-go:#FFFFFF;
+  --ok:#5CC98A; --ok-dim:#16301F; --stop:#FF6F5F; --stop-dim:#3A1C19; --warn:#F0B85A; --warn-dim:#2E240F;
+  --term:#0E1013; --term-ink:#E4E9EE; --note:#3A3112; --note-ink:#F3DE9B; --note-line:#8A7322}
+:root[data-theme='light']{color-scheme:light;
+  --bg:#F4F6F7; --bg-2:#FFFFFF; --bg-3:#E6EAED; --sunk:#EAEEF1; --line:#D3D9DE; --line-2:#DCE1E5;
+  --ink:#16191D; --ink-2:#3A424A; --muted:#525B65; --faint:#626B75; --logo:#2563EB;
+  --sig:#2563EB; --sig-ink:#1A50C8; --sig-dim:#DCE6FB; --glow:rgba(37,99,235,.22);
+  --go:#2563EB; --go-hover:#1D4ED8; --on-go:#FFFFFF;
+  --ok:#137A4B; --ok-dim:#E1F3E8; --stop:#C7392B; --stop-dim:#F7E0DC; --warn:#965A06; --warn-dim:#F8ECD5;
+  --term:#16191D; --term-ink:#E4E9EE; --note:#FFF5CF; --note-ink:#5A4300; --note-line:#C9A227}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 'Hanken Grotesk',ui-sans-serif,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+code,pre,.mono{font-family:'Martian Mono',ui-monospace,SFMono-Regular,Menlo,monospace}
+code{font-size:.82em;background:var(--bg-3);padding:1px 4px;border-radius:2px}
+a{color:var(--sig-ink)}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.025em;line-height:1.08}
+p{margin:0}
+ul,ol{margin:0;padding:0;list-style:none}
+img{max-width:100%;height:auto;display:block}
+[id]{scroll-margin-top:84px}
+:focus-visible{outline:2px solid var(--sig);outline-offset:3px}
+.wrap{max-width:1180px;margin:0 auto;padding:0 32px}
+.mk{font:500 12px/1.4 'Martian Mono',monospace;color:var(--sig-ink);letter-spacing:.02em}
+.lede{color:var(--muted);font-size:18px;max-width:64ch;margin-top:16px;line-height:1.55}
+.btn{display:inline-flex;align-items:center;gap:10px;height:46px;padding:0 20px;border-radius:4px;font:600 15px/1 'Hanken Grotesk',sans-serif;text-decoration:none;border:1px solid var(--line);color:var(--ink);background:transparent;white-space:nowrap}
+.btn:hover{border-color:var(--ink-2)}
+.btn.go{background:var(--go);border-color:var(--go);color:var(--on-go);box-shadow:0 0 24px -6px var(--glow)}
+.btn.go:hover{background:var(--go-hover)}
+.ctas{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}
+.ptag{display:inline-flex;align-items:center;font:500 11.5px/1 'Martian Mono',monospace;padding:5px 7px;border-radius:3px;white-space:nowrap;vertical-align:middle}
+.ptag.today{color:var(--ok);background:var(--ok-dim)}
+.ptag.exp{color:var(--warn);background:var(--warn-dim)}
+.ptag.off{color:var(--muted);background:var(--bg-3)}
+.res{display:inline-flex;align-items:center;gap:6px;font:600 12px/1 'Martian Mono',monospace;padding:5px 8px;border-radius:3px;white-space:nowrap}
+.res::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
+.res.pass{color:var(--ok);background:var(--ok-dim)}
+.res.warn{color:var(--warn);background:var(--warn-dim)}
+.res.fail{color:var(--stop);background:var(--stop-dim)}
+.res.na{color:var(--muted);background:var(--bg-3)}
+.res.score{color:var(--sig-ink);background:var(--sig-dim)}
+section.s{padding:72px 0;border-bottom:1px solid var(--line)}
+section.s.alt{background:var(--bg-2)}
+section.s h2{font-size:38px;margin-top:12px;max-width:26ch}
+.card{border:1px solid var(--line);border-radius:8px;background:var(--bg-2);padding:20px}
+section.alt .card{background:var(--bg)}
+.src,.tfoot{margin-top:12px;font-size:13px;color:var(--faint);max-width:100ch;line-height:1.5}
+
+/* Mockup frame: the grey bar on top and the yellow notes are not part of the page design. */
+.mbar{position:sticky;top:0;z-index:50;background:#2A2410;color:#F3DE9B;font:500 12px/1.3 'Martian Mono',monospace;border-bottom:1px solid #5C4C17}
+.mbar .wrap{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;min-height:38px;padding-top:6px;padding-bottom:6px}
+.mbar a{color:#FFE9A8}
+.mbar button{font:inherit;color:#FFE9A8;background:transparent;border:1px solid #6B5A1E;border-radius:3px;padding:4px 8px;cursor:pointer}
+.mbar .sp{margin-left:auto;display:flex;gap:8px}
+.mnote{display:block;margin:14px 0;border:1px dashed var(--note-line);background:var(--note);color:var(--note-ink);border-radius:6px;padding:10px 14px;font-size:14px;line-height:1.5}
+.mnote::before{content:'MOCKUP NOTE';display:block;font:600 10.5px/1.4 'Martian Mono',monospace;letter-spacing:.04em;margin-bottom:3px}
+.mnote code{background:transparent;padding:0}
+body.no-notes .mnote{display:none}
+
+/* Navigation and footer (the proposed ones). */
+.nav{position:sticky;top:38px;z-index:40;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+.nav .wrap{display:flex;align-items:center;gap:22px;height:60px}
+.nav .logo{display:flex;align-items:center;gap:9px;font-weight:700;font-size:19px;text-decoration:none;color:var(--ink)}
+.nav .logo svg{width:26px;height:26px}
+.nav .alpha{font:500 10.5px/1 'Martian Mono',monospace;color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);padding:4px 6px;border-radius:3px}
+.nav .items{display:flex;gap:4px;align-items:center}
+.nav .items > a,.nav .dd > button{font:500 15px/1 'Hanken Grotesk',sans-serif;color:var(--ink-2);text-decoration:none;padding:9px 10px;border-radius:4px;background:none;border:0;cursor:pointer}
+.nav .items > a:hover,.nav .dd > button:hover{color:var(--ink);background:var(--bg-3)}
+.nav .items > a.on,.nav .dd.on > button{color:var(--ink);box-shadow:inset 0 -2px 0 var(--sig)}
+.nav .dd{position:relative}
+.nav .dd > button::after{content:'';display:inline-block;margin-left:6px;border:4px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
+.nav .menu{display:none;position:absolute;top:100%;left:0;min-width:320px;background:var(--bg-2);border:1px solid var(--line);border-radius:8px;padding:8px;box-shadow:0 20px 50px -20px rgba(0,0,0,.5)}
+.nav .dd:hover .menu,.nav .dd:focus-within .menu{display:grid}
+.nav .menu a{display:grid;gap:2px;padding:9px 10px;border-radius:5px;text-decoration:none;color:var(--ink)}
+.nav .menu a:hover{background:var(--bg-3)}
+.nav .menu a b{font-size:15px;font-weight:600}
+.nav .menu a span{font-size:13px;color:var(--muted)}
+.nav .menu hr{border:0;border-top:1px solid var(--line-2);margin:6px 4px}
+.nav .menu.two{grid-template-columns:repeat(2,minmax(0,1fr));min-width:640px;gap:0 8px}
+.nav .menu .col{display:grid;align-content:start;gap:2px}
+.nav .menu .col + .col{border-left:1px solid var(--line-2);padding-left:8px}
+.nav .menu .mh{font:500 11px/1 'Martian Mono',monospace;color:var(--faint);text-transform:uppercase;letter-spacing:.05em;padding:10px 10px 6px}
+body.show-nav-b .nav-a,body:not(.show-nav-b) .nav-b{display:none}
+.nav .right{margin-left:auto;display:flex;gap:10px;align-items:center}
+.nav .right a{font-size:15px;color:var(--ink-2);text-decoration:none}
+.nav .right .go{background:var(--go);color:#fff;border-radius:4px;padding:8px 14px;font-weight:600}
+.foot{padding:56px 0 40px;border-top:1px solid var(--line);background:var(--bg)}
+.foot .cols{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:24px}
+.foot h4{margin:0 0 10px;font-size:14px;font-weight:600}
+.foot li{margin:6px 0}
+.foot li a{color:var(--muted);text-decoration:none;font-size:14.5px}
+.foot li a:hover{color:var(--ink)}
+.foot .cr{margin-top:32px;font-size:13px;color:var(--faint)}
+
+/* Term notes: the one way every page explains a technical word where it first appears. A dotted underline; tap,
+   click, Enter or hover opens a one-sentence note in plain words. The note text comes from one terms file. */
+.term{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:help;text-decoration:underline dotted color-mix(in srgb,var(--sig) 75%,transparent);text-decoration-thickness:1.5px;text-underline-offset:3px;text-align:inherit;line-height:inherit;letter-spacing:inherit}
+.term:hover{color:var(--sig-ink)}
+.tn{position:fixed;inset:auto;margin:0;max-width:min(340px,calc(100vw - 24px));padding:12px 14px;border:1px solid color-mix(in srgb,var(--sig) 45%,var(--line));border-radius:8px;background:var(--bg-2);color:var(--ink-2);font:400 14px/1.5 'Hanken Grotesk',sans-serif;letter-spacing:0;text-align:left;box-shadow:0 18px 40px -18px rgba(0,0,0,.6)}
+.tn:not(:popover-open){display:none !important}
+.tn b{display:block;color:var(--ink);font-weight:600;margin-bottom:3px}
+.tn a{display:inline-block;margin-top:6px;font-size:13px}
+
+/* Tables. */
+.tbox{margin-top:26px;border:1px solid var(--line);border-radius:8px;background:var(--bg-2);overflow-x:auto}
+section.alt .tbox{background:var(--bg)}
+.tbox table{border-collapse:collapse;width:100%;font-size:14px}
+.tbox th,.tbox td{text-align:left;vertical-align:top;padding:11px 14px;border-bottom:1px solid var(--line-2);color:var(--ink-2)}
+.tbox thead th{font-weight:600;font-size:13.5px;background:var(--sunk);color:var(--ink)}
+.tbox tbody th{font-weight:600;color:var(--ink)}
+.tbox tbody tr:last-child > *{border-bottom:0}
+.tbox .am{background:var(--sig-dim)}
+.tbox small{display:block;color:var(--muted);font-size:12.5px;font-weight:400;margin-top:2px}
+.num{font-family:'Martian Mono',monospace;font-size:13px;white-space:nowrap}
+.v{display:block;font-weight:600;color:var(--ink);margin-bottom:2px}
+.v.yes{color:var(--ok)} .v.no{color:var(--stop)} .v.part{color:var(--warn)}
+
+/* Terminal. */
+.nterm{margin:0;background:var(--term);color:var(--term-ink);border-radius:8px;overflow:hidden;border:1px solid #000}
+.nterm .bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #2B3036;font:500 12px/1 'Martian Mono',monospace;color:#939CA6}
+.nterm pre{margin:0;padding:14px 16px 16px;font:12.5px/1.75 'Martian Mono',monospace;white-space:pre-wrap;color:var(--term-ink)}
+.nterm .p{color:#8AAFF4} .nterm .m{color:#848E98} .nterm .g{color:#5CC98A}
+
+/* Screenshots: one picture per theme. */
+:root[data-theme='dark'] .lt,:root[data-theme='light'] .dk{display:none}
+.shot{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--bg-2)}
+.shot .wb{display:flex;justify-content:space-between;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);font:500 11.5px/1.3 'Martian Mono',monospace;color:var(--muted)}
+.shot figcaption{padding:10px 12px;font-size:13.5px;color:var(--muted);border-top:1px solid var(--line-2)}
+
+@media (max-width:900px){
+  .nav .items{display:none}
+  .foot .cols{grid-template-columns:repeat(2,minmax(0,1fr))}
+  section.s h2{font-size:30px}
+}
+@media (max-width:620px){.wrap{padding:0 18px} section.s{padding:52px 0} .nav .wrap{gap:12px} .nav .right a:not(.go){display:none} .mbar .sp{margin-left:0}}
+</style></head><body><div class="mbar"><div class="wrap"><span>MOCKUP · Feature page: Agent control ( /agent-control ) · Ambit site-structure study · 2026-12-21, round 2 2026-12-22</span><a href="index.html">All mockups</a><a href="proposal.md">proposal.md</a><span class="sp"><button type=button data-nav-btn></button><button type="button" data-notes-btn>Hide mockup notes</button><button type="button" data-theme-btn>Dark / light</button></span></div></div><header class="nav nav-a"><div class="wrap"><a class="logo" href="home.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M25.53 21.50A11 11 0 1 1 25.53 10.50" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M16 16H30" fill="none" stroke="var(--logo)" stroke-width="3" stroke-linecap="round"/><circle cx="16" cy="16" r="3.5" fill="var(--logo)"/></svg>Ambit</a><span class="alpha">alpha</span><nav class="items" aria-label="Main"><div class="dd on"><button type="button">Product</button><div class="menu two"><div class="col"><p class="mh">Features</p><a href="subject.html"><b>Agent control</b><span>An owner, a key and allowed tools for each agent; stop it</span></a><a href="#proposed-access" title="Proposed page /access: not part of this mockup"><b>Models, tools and budgets</b><span>Access rules, MCP servers, approval, daily budgets</span></a><a href="#proposed-audit-trail" title="Proposed page /audit-trail: not part of this mockup"><b>Audit trail</b><span>Every call recorded, refusals too; no prompts stored</span></a><a href="#proposed-sign-in" title="Proposed page /sign-in: not part of this mockup"><b>Sign-in and offboarding</b><span>Company sign-in; leavers lose keys and agents</span></a></div><div class="col"><p class="mh">What Ambit is</p><a href="#proposed-stack" title="Proposed page /stack: not part of this mockup"><b>The stack</b><span>The open-source parts, their versions, how Ambit joins them</span></a><a href="#proposed-compare" title="Proposed page /compare: not part of this mockup"><b>Compare</b><span>Ambit next to ToolHive, agentgateway, LiteLLM, Obot, cloud gateways</span></a><a href="#proposed-security" title="Proposed page /security: not part of this mockup"><b>Security and status</b><span>Alpha status, verify a release, report a problem</span></a></div></div></div><a href="proven.html">Ambit Proven</a><a href="https://ambitproject.dev/docs">Docs</a><a href="https://ambitproject.dev/releases">Releases</a><a href="https://ambitproject.dev/blog">Blog</a></nav><div class="right"><a href="https://github.com/craftsman-apps/ambit">GitHub</a><a class="go" href="https://ambitproject.dev/docs/quick-start">Get started</a></div></div></header><header class="nav nav-b"><div class="wrap"><a class="logo" href="home.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M25.53 21.50A11 11 0 1 1 25.53 10.50" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M16 16H30" fill="none" stroke="var(--logo)" stroke-width="3" stroke-linecap="round"/><circle cx="16" cy="16" r="3.5" fill="var(--logo)"/></svg>Ambit</a><span class="alpha">alpha</span><nav class="items" aria-label="Main"><div class="dd"><button type="button">Product</button><div class="menu"><a href="#proposed-stack" title="Proposed page /stack: not part of this mockup"><b>The stack</b><span>The open-source parts, their versions, how Ambit joins them</span></a><a href="#proposed-compare" title="Proposed page /compare: not part of this mockup"><b>Compare</b><span>Ambit next to ToolHive, agentgateway, LiteLLM, Obot, cloud gateways</span></a><a href="#proposed-security" title="Proposed page /security: not part of this mockup"><b>Security and status</b><span>Alpha status, verify a release, report a problem</span></a></div></div><div class="dd on"><button type="button">Features</button><div class="menu"><a href="subject.html"><b>Agent control</b><span>An owner, a key and allowed tools for each agent; stop it</span></a><a href="#proposed-access" title="Proposed page /access: not part of this mockup"><b>Models, tools and budgets</b><span>Access rules, MCP servers, approval, daily budgets</span></a><a href="#proposed-audit-trail" title="Proposed page /audit-trail: not part of this mockup"><b>Audit trail</b><span>Every call recorded, refusals too; no prompts stored</span></a><a href="#proposed-sign-in" title="Proposed page /sign-in: not part of this mockup"><b>Sign-in and offboarding</b><span>Company sign-in; leavers lose keys and agents</span></a></div></div><a href="proven.html">Ambit Proven</a><a href="https://ambitproject.dev/docs">Docs</a><a href="https://ambitproject.dev/releases">Releases</a><a href="https://ambitproject.dev/blog">Blog</a></nav><div class="right"><a href="https://github.com/craftsman-apps/ambit">GitHub</a><a class="go" href="https://ambitproject.dev/docs/quick-start">Get started</a></div></div></header><style>
+.top{padding:40px 0 56px;border-bottom:1px solid var(--line)}
+.crumb{font-size:14px;color:var(--muted)} .crumb a{color:var(--muted)}
+.top .g{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:44px;align-items:start;margin-top:18px}
+.top .tags{display:flex;gap:8px;align-items:center}
+.top h1{margin-top:14px;font-size:44px;letter-spacing:-.035em;line-height:1.05;max-width:18ch}
+.top .lede{font-size:19px;color:var(--ink-2)}
+.four{margin-top:26px;display:grid;gap:12px}
+.four li{display:grid;grid-template-columns:8px 1fr;gap:14px;font-size:16px;color:var(--ink-2);line-height:1.5}
+.four li i{width:8px;height:8px;border-radius:2px;background:var(--sig);box-shadow:0 0 10px var(--glow);margin-top:9px}
+.four b{color:var(--ink)}
+.qs{margin-top:30px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.q{display:flex;flex-direction:column;gap:12px}
+.q .who{font-size:13.5px;color:var(--muted)} .q h3{font-size:21px;line-height:1.25}
+.q .st{display:block;font-size:15.5px;color:var(--ink-2);line-height:1.5}
+.q .st em{display:block;margin-bottom:4px;font:500 11.5px/1 'Martian Mono',monospace;font-style:normal}
+.q .st.bad em{color:var(--stop)} .q .st.good em{color:var(--ok)}
+.how{margin-top:30px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:start}
+.trace{border:1px solid var(--line);border-radius:8px;background:var(--bg-2);overflow:hidden}
+.trace .wb{display:flex;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--line);font:500 11.5px/1.3 'Martian Mono',monospace;color:var(--muted)}
+.trace .req{padding:14px 16px;font:500 13px/1.4 'Martian Mono',monospace;color:var(--ink);border-bottom:1px solid var(--line-2)}
+.trace ol{padding:6px 16px}
+.trace li{display:grid;grid-template-columns:14px 1fr auto;gap:12px;align-items:start;padding:10px 0;border-bottom:1px solid var(--line-2);font-size:14.5px;color:var(--ink-2)}
+.trace li:last-child{border-bottom:0}
+.trace li i{width:10px;height:10px;border-radius:50%;background:var(--ok);margin-top:6px}
+.trace li i.x{background:var(--stop)} .trace li i.s{background:var(--bg-3);border:1px solid var(--line)}
+.trace li b{display:block;color:var(--ink)}
+.trace .r{font:500 11.5px/1.4 'Martian Mono',monospace;color:var(--ok)} .trace .r.x{color:var(--stop)} .trace .r.s{color:var(--faint)}
+.trace .out{padding:12px 16px;border-top:1px solid var(--line);font:500 13px/1.4 'Martian Mono',monospace;color:var(--stop)}
+.trace figcaption{padding:10px 16px;font-size:13px;color:var(--muted);border-top:1px solid var(--line-2)}
+.steps{display:grid;gap:12px}
+.steps li{display:grid;grid-template-columns:28px 1fr;gap:12px;font-size:15.5px;color:var(--ink-2);line-height:1.5}
+.steps li span.n{font:500 12px/26px 'Martian Mono',monospace;width:26px;height:26px;text-align:center;border-radius:50%;border:1px solid color-mix(in srgb,var(--sig) 50%,var(--line));color:var(--sig-ink)}
+.steps b{color:var(--ink)}
+.track{margin-top:30px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.track li{border-top:3px solid var(--sig);padding-top:12px;display:grid;gap:6px}
+.track li.stp{border-top-color:var(--warn)} .track li.dn{border-top-color:var(--ok)}
+.track b{font-size:16.5px} .track span{font-size:14px;color:var(--muted);line-height:1.45}
+.tl{position:relative;margin-top:34px;height:150px}
+.tl .line{position:absolute;left:0;right:0;top:56px;height:2px;background:var(--line)}
+.tl .s1{position:absolute;left:0;width:calc(.92 / 9 * 100%);top:55px;height:4px;background:var(--stop)}
+.tl .s2{position:absolute;left:calc(.92 / 9 * 100%);width:calc((8.3 - .92) / 9 * 100%);top:55px;height:4px;background:var(--warn)}
+.tl .pt{position:absolute;top:50px;width:14px;height:14px;border-radius:50%;background:var(--sig);transform:translateX(-50%);box-shadow:0 0 0 4px var(--bg)}
+.tl .pt.red{background:var(--stop)} .tl .pt.grn{background:var(--ok)}
+.tl .lab{position:absolute;font-size:13.5px;color:var(--ink-2);line-height:1.35;max-width:30ch}
+.tl .lab b{display:block;font:600 14px/1.3 'Martian Mono',monospace;color:var(--ink)}
+.tl .up{top:0} .tl .dn{top:76px}
+.meas{margin-top:14px;font-size:13.5px;color:var(--muted);max-width:100ch}
+.lim{margin-top:26px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.lim li{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:6px;background:var(--bg-2);padding:14px 16px;font-size:15px;color:var(--ink-2);line-height:1.5}
+.lim b{color:var(--ink)}
+.try{margin-top:28px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.try a{display:grid;gap:6px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:16px;text-decoration:none;color:var(--ink)}
+.try a:hover{border-color:color-mix(in srgb,var(--sig) 60%,var(--line))}
+.try b{font-size:16px} .try span{font-size:14px;color:var(--muted);line-height:1.45}
+.rel{margin-top:22px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:15px;color:var(--muted)}
+.rel a{font-weight:600}
+@media (max-width:1000px){.top .g,.how,.qs,.lim,.try{grid-template-columns:1fr}.track{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+
+<div class="wrap"><aside class="mnote">Round 2: these pages are features, so the menu and the breadcrumb say "Features" (see the navigation switch in the yellow bar). Every feature page uses the same seven blocks, in this order: (1) header with the promise, the four main points and one picture; (2) the problem, as questions that real roles ask; (3) how it works, as one diagram or illustration; (4) the main task, step by step, with measured numbers where they exist; (5) the details a buyer compares (here: two kinds of agent); (6) what it does not do; (7) try it, docs links and related subjects. This page takes the live home sections "01 Agents", "04 See the console", the stop timeline of "06 Measured", and two problem cards.</aside></div>
+
+<header class="top"><div class="wrap">
+  <p class="crumb"><a href="home.html">Ambit</a> / Features / Agent control</p>
+  <div class="g">
+    <div>
+      <div class="tags"><span class="mk">Agent control</span><span class="ptag exp">experimental</span></div>
+      <h1>Know every agent, and stop it when you need to.</h1>
+      <p class="lede">An <button type="button" class="term" popovertarget="tn-1" aria-describedby="tn-1">AI agent</button><span class="tn" id="tn-1" popover role="note"><b>AI agent</b>A program or a hosted assistant that calls AI models and company tools by itself, for example a chat bot for the sales team or a nightly script. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span> is a program or a hosted assistant that calls company tools by itself, with a key of its own: a chat bot for the sales team, a Copilot Studio agent, a nightly script. Ambit gives each agent a named owner and a list of allowed tools, and lets you stop it on every gateway.</p>
+      <ul class="four">
+        <li><i></i><span><b>A named owner.</b> Anyone can create an agent for themselves. Admins create agents that act as a <button type="button" class="term" popovertarget="tn-2" aria-describedby="tn-2">service account</button><span class="tn" id="tn-2" popover role="note"><b>Service account</b>An account for a program, not a person. An itself-mode agent calls as its own service account. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span>, owned by a person or a team.</span></li>
+        <li><i></i><span><b>Its own <button type="button" class="term" popovertarget="tn-3" aria-describedby="tn-3">key</button><span class="tn" id="tn-3" popover role="note"><b>Key (API key)</b>A secret string that a program sends with each call to prove who it is. In Ambit each person and each agent has its own key, with an end date. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span>.</b> Shown once, with an end date (up to 90 days by default), and limited to <button type="button" class="term" popovertarget="tn-4" aria-describedby="tn-4">source address ranges</button><span class="tn" id="tn-4" popover role="note"><b>Source address range</b>A list of network addresses that a key works from. A stolen key does not work from another network. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span> if you want.</span></li>
+        <li><i></i><span><b>A <button type="button" class="term" popovertarget="tn-5" aria-describedby="tn-5">scope</button><span class="tn" id="tn-5" popover role="note"><b>Scope</b>The list of MCP servers and tools that one agent may use. A new agent has an empty scope, which means no tool. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span> of tools.</b> The <button type="button" class="term" popovertarget="tn-6" aria-describedby="tn-6">MCP servers</button><span class="tn" id="tn-6" popover role="note"><b>MCP server</b>A program that offers tools to AI agents over MCP. Each company tool (GitHub, Jira, a database) is usually one MCP server. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span> and tools it may use. A new agent has an empty scope, which means no tool.</span></li>
+        <li><i></i><span><b>A <button type="button" class="term" popovertarget="tn-7" aria-describedby="tn-7">kill switch</button><span class="tn" id="tn-7" popover role="note"><b>Kill switch</b>A way to stop one agent at once. In Ambit, the agent&#x27;s keys are deleted and every gateway refuses its calls. The console shows Stopped only after every gateway has confirmed it. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span>.</b> Stop the agent on every gateway. The console shows Stopped only after every gateway has confirmed it.</span></li>
+      </ul>
+      <div class="ctas"><a class="btn go" href="https://ambitproject.dev/docs/agents">Read the Agents docs</a><a class="btn" href="https://ambitproject.dev/docs/quick-start">Try it on your laptop</a></div>
+    </div>
+    <figure class="shot" style="margin:0">
+      <div class="wb"><span>console / You / Agents</span><span>Sample data</span></div>
+      <img class="dk" src="https://ambitproject.dev/home/agents-list-dark.png" width="2000" height="1320" alt="Ambit console, Agents page: three agents with their owner, declared platform, kind, last use, tools and state.">
+      <img class="lt" src="https://ambitproject.dev/home/agents-list-light.png" width="2000" height="1320" alt="Ambit console, Agents page: three agents with their owner, declared platform, kind, last use, tools and state.">
+      <figcaption><b>Agents page.</b> "Declared platform" is what the owner said; Ambit does not check it.</figcaption>
+    </figure>
+  </div>
+</div></header>
+
+<!-- 2. THE PROBLEM -->
+<section class="s alt"><div class="wrap">
+  <p class="mk">The problem</p>
+  <h2>Two questions that a shared service account cannot answer</h2>
+  <div class="qs">
+    <article class="card q"><p class="who">The security lead</p><h3>"Who owns this bot, and what can it touch?"</h3>
+      <p class="st bad"><em>today</em>The bot uses one shared service account. Nobody can say for whom it acts or which tools it may use.</p>
+      <p class="st good"><em>with Ambit</em>The bot is an agent with a named owner, its own key and a scope. Its calls appear in the <button type="button" class="term" popovertarget="tn-8" aria-describedby="tn-8">audit trail</button><span class="tn" id="tn-8" popover role="note"><b>Audit trail</b>A record of who called which model or tool, when, and with what result. Auditors and security teams read it after an incident. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span> with the agent, its owner when the key was issued, and its owner now.</p></article>
+    <article class="card q"><p class="who">Security operations, during an incident</p><h3>"Stop that agent now, and show me that it stopped."</h3>
+      <p class="st bad"><em>today</em>Someone finds and rotates every key. Nobody knows when the last call got through.</p>
+      <p class="st good"><em>with Ambit</em>One click on Stop agent. Stopped is shown only after every gateway confirmed it, and the stop evidence counts the calls made after the request.</p></article>
+  </div>
+</div></section>
+
+<!-- 3. HOW IT WORKS -->
+<section class="s"><div class="wrap">
+  <p class="mk">How a call is checked</p>
+  <h2>An agent's call reaches a tool only if the owner's rules and the agent's scope both allow it.</h2>
+  <div class="how">
+    <figure class="trace" style="margin:0">
+      <div class="wb"><span>what the gateway checks</span><span>Illustration</span></div>
+      <div class="req">nightly-report → github · tools/call delete_repo</div>
+      <ol>
+        <li><i></i><span><b>Identify</b>The key belongs to the agent nightly-report, owner group:platform.</span><span class="r">known</span></li>
+        <li><i class="x"></i><span><b>Allow</b>The tool is not in the agent's scope.</span><span class="r x">refused</span></li>
+        <li><i class="s"></i><span><b>Guard</b>Not reached.</span><span class="r s">skipped</span></li>
+        <li><i></i><span><b>Audit</b>The refusal is recorded with the agent, the owner and the tool.</span><span class="r">recorded</span></li>
+      </ol>
+      <div class="out">→ 403 to the caller. The MCP server never sees the call.</div>
+      <figcaption>Illustration, not a screenshot. The order of the checks follows the docs; the names are invented.</figcaption>
+    </figure>
+    <ol class="steps">
+      <li><span class="n">1</span><span><b>Identify.</b> The gateway reads the key and finds the agent, its mode and its owner.</span></li>
+      <li><span class="n">2</span><span><b>Allow.</b> The tool must be allowed twice: by the owner's <button type="button" class="term" popovertarget="tn-9" aria-describedby="tn-9">access rules</button><span class="tn" id="tn-9" popover role="note"><b>Access rule</b>A rule that says which company group may use which models and which tools. Without a rule, a call is refused. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span> and by the agent's scope. Anything else is refused.</span></li>
+      <li><span class="n">3</span><span><b>Guard.</b> When you turn on the guard, personal data in the tool's result is <button type="button" class="term" popovertarget="tn-10" aria-describedby="tn-10">masked</button><span class="tn" id="tn-10" popover role="note"><b>Masking</b>Replacing personal data (for example an email address or a phone number) with a placeholder before the agent sees it. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span> before the agent sees it.</span></li>
+      <li><span class="n">4</span><span><b>Record.</b> The call is recorded with the agent, its mode, the platform it declared and its owner when the key was issued. Refused calls are recorded too.</span></li>
+    </ol>
+  </div>
+</div></section>
+
+<!-- 4. MAIN TASK: STOP -->
+<section class="s alt"><div class="wrap">
+  <p class="mk">Stop an agent</p>
+  <h2>Stop an agent in three steps, and see when it took effect.</h2>
+  <p class="lede">The owner (for an agent that acts as its owner) or an admin chooses Stop agent on the agent's page. Ambit deletes the agent's keys at once and puts the agent on a stop list on every model and MCP route of every gateway.</p>
+  <ol class="track">
+    <li><b>1 · Ask to stop</b><span>The console says what will happen: the keys are deleted, and a call that is already on its way can still be accepted until every gateway confirms.</span></li>
+    <li class="stp"><b>2 · Stopping</b><span>The keys are deleted. The steps are repeated every 2 seconds until every gateway has confirmed.</span></li>
+    <li class="dn"><b>3 · Stopped, confirmed</b><span>The console shows the time of the confirmation. Start gives the agent new keys; the old keys stay deleted.</span></li>
+    <li><b>Check the record</b><span>Admins download the stop evidence, <code>agent-stop.zip</code>: each step, each gateway's confirmation, and the calls made after the request, counted.</span></li>
+  </ol>
+  <div class="tl" role="img" aria-label="Timeline: at 0 seconds the stop is requested; at 0.92 seconds the first call is refused, after 36 calls were accepted; at 8.3 seconds the console shows Stopped.">
+    <div class="line"></div><div class="s1"></div><div class="s2"></div>
+    <span class="pt" style="left:0"></span><span class="pt red" style="left:calc(.92 / 9 * 100%)"></span><span class="pt grn" style="left:calc(8.3 / 9 * 100%)"></span>
+    <span class="lab up" style="left:0"><b>0 s</b>Stop requested</span>
+    <span class="lab dn" style="left:calc(.92 / 9 * 100% - 10px)"><b>0.92 s</b>First call refused. 36 calls were accepted after the request.</span>
+    <span class="lab up" style="right:0;text-align:right"><b>8.3 s</b>The console shows Stopped</span>
+  </div>
+  <p class="meas">What a client saw, calling every 25 ms. <button type="button" class="term" popovertarget="tn-11" aria-describedby="tn-11">Median</button><span class="tn" id="tn-11" popover role="note"><b>Median</b>The middle value: half of the calls were faster, half were slower. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span> of 20 runs on a test cluster (<button type="button" class="term" popovertarget="tn-12" aria-describedby="tn-12">kind</button><span class="tn" id="tn-12" popover role="note"><b>kind</b>Kubernetes in Docker: a test cluster that runs on one machine. Ambit&#x27;s tests and the local install use it. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span>, one gateway pod) on a Mac mini M4 Pro, November 2026. Real clusters with more pods will differ. <a href="https://ambitproject.dev/docs/agents#stopping-an-agent">Stop measurements and the slower cases</a></p>
+  <aside class="mnote">These stop numbers come from a laptop test cluster, not from the Ambit Proven run. If decision D3 is A (runner numbers only), the stop test should move into the Ambit Proven run first; until then this page keeps the laptop numbers with their label.</aside>
+</div></section>
+
+<!-- 5. DETAILS -->
+<section class="s"><div class="wrap">
+  <p class="mk">Two kinds of agent</p>
+  <h2>An agent acts as its owner, or as itself.</h2>
+  <div class="tbox" tabindex="0" role="region" aria-label="Two kinds of agent">
+    <table>
+      <thead><tr><th scope="col" style="width:170px"><span style="position:absolute;left:-9999px">Property</span></th><th scope="col">Person mode</th><th scope="col">Itself mode</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Who creates it</th><td>Any signed-in person, for themselves</td><td>Admins only</td></tr>
+        <tr><th scope="row">Who it acts as</th><td>Its owner: the same groups, access rules, budgets and offboarding as the owner's own keys</td><td>A service account with one group</td></tr>
+        <tr><th scope="row">Owner</th><td>The person who created it. It never changes.</td><td>A person or a team that is responsible for it. An admin can move it.</td></tr>
+        <tr><th scope="row">When the owner leaves</th><td>The agent stops with the owner's keys</td><td>A waiting period (7 days by default) to move it to a new owner, or it stops</td></tr>
+        <tr><th scope="row">Keys</th><td>Up to 2 live keys, with an end date</td><td>Up to 2 keys, with an end date</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tfoot">There is no delegation: an agent never acts for a person other than its owner. A team that wants one shared assistant uses one itself-mode agent. <a href="https://ambitproject.dev/docs/agents">Agents docs</a></p>
+</div></section>
+
+<!-- 6. LIMITS -->
+<section class="s alt"><div class="wrap">
+  <p class="mk">What it does not do</p>
+  <h2>Read this before you rely on it.</h2>
+  <ul class="lim">
+    <li><b><button type="button" class="term" popovertarget="tn-13" aria-describedby="tn-13">Experimental</button><span class="tn" id="tn-13" popover role="note"><b>Experimental</b>A feature that works and is tested, but that may change in a later release. Every change comes with an upgrade note. <a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">All terms</a></span> in 0.9.x.</b> The agent API, the agent fields of a key and the agent columns of the audit trail may change in a later release, with an upgrade note.</li>
+    <li><b>A call on its way can still be accepted</b> until every gateway confirms the stop. Ambit counts these calls; it does not promise that there are none.</li>
+    <li><b>If the agentgateway controller is down,</b> keys are not refused until it is back. The docs show this case and the other slow cases.</li>
+    <li><b>No budget of its own.</b> Agents add no budget and no limit. Budgets apply to people and groups.</li>
+    <li><b>The declared platform is not checked.</b> It is what the owner said the agent is. No rule, limit or bill uses it.</li>
+    <li><b>Hosted platforms are not yet tested with live accounts.</b> Their setups are tested with the request shapes that the platforms send.</li>
+  </ul>
+</div></section>
+
+<!-- 7. TRY IT -->
+<section class="s"><div class="wrap">
+  <p class="mk">Try it</p>
+  <h2>Create an agent on your laptop in a few minutes.</h2>
+  <div class="try">
+    <a href="https://ambitproject.dev/docs/quick-start"><b>Quick start</b><span><code>ambit local up</code> starts a test install with a model, a rule and a first call.</span></a>
+    <a href="https://ambitproject.dev/docs/agents"><b>Agents</b><span>Create an agent, give it a scope and a key, stop it and start it again.</span></a>
+    <a href="https://ambitproject.dev/docs/guides/agents/grok-bot"><b>Connect a hosted agent</b><span>Guides for a Grok bot, Copilot Studio, AWS AgentCore and Cloudflare (experimental).</span></a>
+  </div>
+  <p class="rel">Related pages: <a href="#proposed-audit-trail" title="Proposed page /audit-trail: not part of this mockup">Audit trail</a> · <a href="#proposed-sign-in" title="Proposed page /sign-in: not part of this mockup">Sign-in and offboarding</a> · <a href="#proposed-access" title="Proposed page /access: not part of this mockup">Models, tools and budgets</a> · <a href="proven.html">Ambit Proven</a></p>
+</div></section>
+<footer class="foot"><div class="wrap"><div class="cols">
+<div><h4>Product</h4><ul><li><a href="#proposed-stack" title="Proposed page /stack: not part of this mockup">The stack</a></li><li><a href="#proposed-compare" title="Proposed page /compare: not part of this mockup">Compare</a></li><li><a href="#proposed-security" title="Proposed page /security: not part of this mockup">Security and status</a></li></ul></div>
+<div><h4>Features</h4><ul><li><a href="subject.html">Agent control</a></li><li><a href="#proposed-access" title="Proposed page /access: not part of this mockup">Models, tools and budgets</a></li><li><a href="#proposed-audit-trail" title="Proposed page /audit-trail: not part of this mockup">Audit trail</a></li><li><a href="#proposed-sign-in" title="Proposed page /sign-in: not part of this mockup">Sign-in and offboarding</a></li></ul></div>
+<div><h4>Proof</h4><ul><li><a href="proven.html">Ambit Proven</a></li><li><a href="https://ambitproject.dev/proven/v0.9.0">Ambit Proven report: v0.9.0</a></li><li><a href="https://ambitproject.dev/docs/compliance">Compliance mapping</a></li></ul></div>
+<div><h4>Learn</h4><ul><li><a href="https://ambitproject.dev/docs/quick-start">Quick start</a></li><li><a href="https://ambitproject.dev/docs">Docs</a></li><li><a href="https://ambitproject.dev/docs/mcp-gateway">What is an MCP gateway?</a></li><li><a href="https://ambitproject.dev/blog">Blog</a></li><li><a href="https://ambitproject.dev/faq">FAQ</a></li><li><a href="#proposed-glossary" title="Proposed page /glossary: not part of this mockup">Glossary</a></li></ul></div>
+<div><h4>Project</h4><ul><li><a href="https://github.com/craftsman-apps/ambit">GitHub</a></li><li><a href="https://ambitproject.dev/releases">Releases</a></li><li><a href="https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md">Changelog</a></li><li><a href="https://github.com/craftsman-apps/ambit/blob/main/LICENSE">License (Apache-2.0)</a></li><li><a href="https://github.com/craftsman-apps/ambit/security/policy">Security policy</a></li></ul></div>
+</div><p class="cr">The AI gateway stack for enterprises. Ambit is Alpha software. Apache-2.0.</p></div></footer><script>
+(() => {
+  const root = document.documentElement, KEY = 'ambit-mock-theme';
+  root.dataset.theme = localStorage.getItem(KEY) || 'dark';
+  document.querySelector('[data-theme-btn]').onclick = () => { root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'; localStorage.setItem(KEY, root.dataset.theme); };
+  const NAV = 'ambit-mock-nav', nb = document.querySelector('[data-nav-btn]');
+  const showNav = (v) => { document.body.classList.toggle('show-nav-b', v === 'b'); if (nb) nb.textContent = v === 'b' ? 'Navigation B: Product + Features menus' : 'Navigation A: one Product menu (recommended)'; };
+  showNav(localStorage.getItem(NAV) || 'a');
+  if (nb) nb.onclick = () => { const v = document.body.classList.contains('show-nav-b') ? 'a' : 'b'; localStorage.setItem(NAV, v); showNav(v); };
+  document.querySelector('[data-notes-btn]').onclick = (e) => { document.body.classList.toggle('no-notes'); e.target.textContent = document.body.classList.contains('no-notes') ? 'Show mockup notes' : 'Hide mockup notes'; };
+  // Term notes: native popover (tap, click, Enter, Esc, click outside). Placed under the word; hover opens it with a mouse.
+  const place = (b, p) => { const r = b.getBoundingClientRect(); p.style.top = Math.min(r.bottom + 6, innerHeight - p.offsetHeight - 8) + 'px'; p.style.left = Math.max(8, Math.min(r.left, innerWidth - p.offsetWidth - 8)) + 'px'; };
+  document.querySelectorAll('.term').forEach((b) => {
+    const p = document.getElementById(b.getAttribute('popovertarget'));
+    p.addEventListener('toggle', (e) => { if (e.newState === 'open') place(b, p); else delete p.dataset.hover; });
+    b.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse' && !p.matches(':popover-open')) { p.dataset.hover = '1'; p.showPopover(); } });
+    b.addEventListener('pointerleave', () => { if (p.dataset.hover) p.hidePopover(); });
+    b.addEventListener('click', (e) => { if (p.dataset.hover) { delete p.dataset.hover; e.preventDefault(); } });
+  });
+  addEventListener('scroll', () => document.querySelectorAll('.tn:popover-open').forEach((p) => p.hidePopover()), {passive: true});
+})();
+</script></body></html>

@@ -1,0 +1,258 @@
+{
+ "ai-gateway": [
+  "AI gateway",
+  "One entry point that every call to AI models and AI tools passes through, so the company can check each call against its rules and record it."
+ ],
+ "agent": [
+  "AI agent",
+  "A program or a hosted assistant that calls AI models and company tools by itself, for example a chat bot for the sales team or a nightly script."
+ ],
+ "kubernetes": [
+  "Kubernetes",
+  "Open-source software that runs and restarts containers on a group of servers. The group is called a cluster. Ambit installs into a Kubernetes cluster that you run."
+ ],
+ "cluster": [
+  "Kubernetes cluster",
+  "A group of servers that Kubernetes manages as one. Ambit runs in your cluster, in your own cloud account or data center."
+ ],
+ "mcp": [
+  "MCP (Model Context Protocol)",
+  "An open standard that AI agents use to call tools, for example a tool that reads GitHub issues or queries a database."
+ ],
+ "mcp-server": [
+  "MCP server",
+  "A program that offers tools to AI agents over MCP. Each company tool (GitHub, Jira, a database) is usually one MCP server."
+ ],
+ "kill-switch": [
+  "Kill switch",
+  "A way to stop one agent at once. In Ambit, the agent's keys are deleted and every gateway refuses its calls. The console shows Stopped only after every gateway has confirmed it."
+ ],
+ "audit-trail": [
+  "Audit trail",
+  "A record of who called which model or tool, when, and with what result. Auditors and security teams read it after an incident."
+ ],
+ "owner": [
+  "Owner of an agent",
+  "The person or team that is responsible for an agent. Every agent key in Ambit names its owner."
+ ],
+ "scope": [
+  "Scope",
+  "The list of MCP servers and tools that one agent may use. A new agent has an empty scope, which means no tool."
+ ],
+ "api-key": [
+  "Key (API key)",
+  "A secret string that a program sends with each call to prove who it is. In Ambit each person and each agent has its own key, with an end date."
+ ],
+ "access-rule": [
+  "Access rule",
+  "A rule that says which company group may use which models and which tools. Without a rule, a call is refused."
+ ],
+ "default-deny": [
+  "Denied unless allowed",
+  "Nothing is allowed until a rule allows it. A new person, key or agent reaches no model and no tool."
+ ],
+ "masking": [
+  "Masking",
+  "Replacing personal data (for example an email address or a phone number) with a placeholder before the agent sees it."
+ ],
+ "idp": [
+  "Identity provider",
+  "The system that holds your company accounts and signs people in, for example Okta, Microsoft Entra ID or Google Workspace."
+ ],
+ "scim": [
+  "SCIM",
+  "A standard way for your identity provider to tell other systems that a person joined, changed team or left the company."
+ ],
+ "dex": [
+  "Dex",
+  "An open-source sign-in service. It connects Ambit to your identity provider (OIDC, SAML, LDAP or GitHub)."
+ ],
+ "siem": [
+  "SIEM",
+  "The security team's system that collects logs from many systems and raises alerts, for example Splunk or Microsoft Sentinel."
+ ],
+ "helm-chart": [
+  "Helm chart",
+  "A package that installs an application on Kubernetes, with settings you can change in one file (values.yaml)."
+ ],
+ "container-image": [
+  "Container image",
+  "A packaged program with everything it needs to run. Kubernetes starts containers from images."
+ ],
+ "pod": [
+  "Pod",
+  "The smallest unit that Kubernetes runs: one or more containers that start and stop together."
+ ],
+ "digest": [
+  "Pinned by digest",
+  "An image named by a fingerprint of its exact content (sha256:...), not only by a version name. The same digest always means the same bytes."
+ ],
+ "network-policy": [
+  "Network policy",
+  "A Kubernetes rule that says which pods may talk to which. Ambit's chart gives each part its own rule."
+ ],
+ "upstream": [
+  "Upstream",
+  "The original open-source project that Ambit includes, for example agentgateway or Dex. Upstream publishes new versions and security fixes."
+ ],
+ "openssf": [
+  "OpenSSF",
+  "The Open Source Security Foundation, part of the Linux Foundation. It maintains free tools and standards for the security of open-source software."
+ ],
+ "scorecard": [
+  "OpenSSF Scorecard",
+  "A free, automated check that reads a project's GitHub repository and scores how safely it is maintained, from 0 to 10."
+ ],
+ "bestpractices": [
+  "OpenSSF Best Practices badge",
+  "A public list of good practices. The project answers each one with a link to evidence, and anyone can read the answers."
+ ],
+ "slsa": [
+  "SLSA Build level 3",
+  "SLSA (say \"salsa\") is a public standard for builds. At level 3 the build service, not the build script, writes a signed record of what was built, from which source code and by which workflow."
+ ],
+ "provenance": [
+  "Provenance",
+  "A signed record that says where a file was built, from which source code and by which build workflow."
+ ],
+ "sigstore": [
+  "Sigstore",
+  "A free public signing service from the OpenSSF. A file is signed with the build workflow's identity, and every signature is written to a public log that anyone can search."
+ ],
+ "cosign": [
+  "cosign",
+  "Sigstore's tool to sign container images and Helm charts, and to check those signatures."
+ ],
+ "sbom": [
+  "SBOM (software bill of materials)",
+  "A list of every component and version inside a file or image, like the list of ingredients on food. Ambit writes it in the SPDX format."
+ ],
+ "cve": [
+  "CVE",
+  "A public ID for one known vulnerability, for example CVE-2026-12345. Scanners report findings by CVE."
+ ],
+ "advisory": [
+  "Security advisory",
+  "A public notice from a project about a vulnerability: what is affected, how serious it is, and which version fixes it."
+ ],
+ "severity": [
+  "Severity",
+  "How serious a vulnerability is: Critical, High, Medium or Low, as rated by the project or by the vulnerability database."
+ ],
+ "trivy": [
+  "Trivy",
+  "A free, open-source scanner from Aqua Security. It looks for known vulnerabilities (CVEs) in container images."
+ ],
+ "grype": [
+  "Grype",
+  "A second free vulnerability scanner, from Anchore. Ambit uses it as a second opinion next to Trivy."
+ ],
+ "vex": [
+  "VEX file",
+  "A file that says, for each vulnerability a scanner found, whether it affects the product and why. Ambit's VEX file is reviewed and public."
+ ],
+ "govulncheck": [
+  "govulncheck",
+  "The Go team's vulnerability checker. It reports a vulnerability only when the program actually calls the affected code."
+ ],
+ "reachable": [
+  "Reachable",
+  "The program actually calls the affected function. A vulnerability in code that is never called cannot be used through the program."
+ ],
+ "codeql": [
+  "CodeQL",
+  "GitHub's code scanner. It reads the source code and looks for patterns of security bugs."
+ ],
+ "kubescape": [
+  "Kubescape",
+  "A free, open-source tool (a CNCF project) that checks Kubernetes settings against security hardening guides."
+ ],
+ "nsa-cisa": [
+  "NSA/CISA hardening guide",
+  "The Kubernetes Hardening Guide by two US government security agencies, NSA and CISA. Kubescape turns it into automatic checks."
+ ],
+ "cncf": [
+  "CNCF",
+  "The Cloud Native Computing Foundation, part of the Linux Foundation. It hosts Kubernetes and many related open-source projects."
+ ],
+ "pod-security": [
+  "Pod Security: restricted",
+  "Kubernetes has three built-in security levels for pods. Restricted is the strictest: no root user, no extra privileges, no access to the server's own files."
+ ],
+ "owasp": [
+  "OWASP",
+  "A non-profit foundation that publishes free, widely used lists of the most common security risks, for example the OWASP Top 10."
+ ],
+ "owasp-agentic": [
+  "OWASP Top 10 for Agentic Applications",
+  "OWASP's list of the ten biggest security risks of AI agents, for example an agent that misuses a tool or an identity."
+ ],
+ "mitre-atlas": [
+  "MITRE ATLAS",
+  "A public knowledge base of attack techniques against AI systems, kept by MITRE, a US non-profit."
+ ],
+ "attack-test": [
+  "Attack test",
+  "A test that sends a request an attacker would send, and checks that Ambit refuses it, records it or detects it."
+ ],
+ "median": [
+  "Median",
+  "The middle value: half of the calls were faster, half were slower."
+ ],
+ "p99": [
+  "99th percentile",
+  "99 of 100 calls were faster than this value. It shows the slow calls that a median hides."
+ ],
+ "rps": [
+  "Requests per second",
+  "How many calls are sent to the gateway each second during a test."
+ ],
+ "runner": [
+  "GitHub-hosted runner",
+  "A fresh virtual machine that GitHub provides for one workflow run. Every release is measured on the same kind of machine, so releases can be compared."
+ ],
+ "kind": [
+  "kind",
+  "Kubernetes in Docker: a test cluster that runs on one machine. Ambit's tests and the local install use it."
+ ],
+ "rollback": [
+  "Rollback",
+  "Going back from a new release to the previous one, for example when an upgrade causes a problem."
+ ],
+ "crd": [
+  "CRD",
+  "Custom resource definition: a new kind of Kubernetes object that a project adds, for example the Gateway API's routes."
+ ],
+ "gateway-api": [
+  "Gateway API",
+  "The Kubernetes standard objects for routing traffic into a cluster. agentgateway reads them."
+ ],
+ "conformance": [
+  "Conformance tests",
+  "The official tests that check whether a product follows a standard correctly."
+ ],
+ "minor-release": [
+  "Minor and patch releases",
+  "Ambit uses version numbers like 0.9.0. A minor release (0.9.0, 0.10.0) adds features. A patch release (0.9.1) only fixes problems."
+ ],
+ "alpha": [
+  "Alpha",
+  "An early stage of the software. It works and is tested, but its API and settings can still change between releases."
+ ],
+ "experimental": [
+  "Experimental",
+  "A feature that works and is tested, but that may change in a later release. Every change comes with an upgrade note."
+ ],
+ "otlp": [
+  "OTLP",
+  "The OpenTelemetry protocol: a standard way to send logs and traces to another system, for example your SIEM."
+ ],
+ "service-account": [
+  "Service account",
+  "An account for a program, not a person. An itself-mode agent calls as its own service account."
+ ],
+ "source-range": [
+  "Source address range",
+  "A list of network addresses that a key works from. A stolen key does not work from another network."
+ ]
+}

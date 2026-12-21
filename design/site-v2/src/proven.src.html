@@ -1,0 +1,357 @@
+<style>
+.top{padding:40px 0 48px;border-bottom:1px solid var(--line)}
+.crumb{font-size:14px;color:var(--muted)} .crumb a{color:var(--muted)}
+.top .pn{display:inline-block;margin-top:18px;font:600 13px/1 'Martian Mono',monospace;color:var(--sig-ink);background:var(--sig-dim);padding:7px 9px;border-radius:4px}
+.top h1{margin-top:14px;font-size:46px;letter-spacing:-.035em}
+.top .lede{font-size:19px;color:var(--ink-2)}
+.jump{margin-top:22px;display:flex;flex-wrap:wrap;gap:8px}
+.jump a{font:500 12.5px/1 'Martian Mono',monospace;color:var(--sig-ink);background:var(--sig-dim);padding:8px 10px;border-radius:4px;text-decoration:none}
+.latest{margin-top:30px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:24px;border:1px solid var(--line);border-radius:8px;background:var(--bg-2);padding:22px}
+.latest .lbl{font:500 11.5px/1 'Martian Mono',monospace;color:var(--muted)}
+.latest .vr{margin-top:10px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.latest .vr b{font-size:22px}
+.seg{margin-top:14px;display:flex;height:10px;border-radius:5px;overflow:hidden;gap:2px}
+.seg i{display:block}
+.seg .p{background:var(--ok)} .seg .w{background:var(--warn)} .seg .n{background:var(--muted)}
+.counts{margin-top:12px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.counts div{font-size:13px;color:var(--muted);line-height:1.3}
+.counts b{display:block;font-size:24px;color:var(--ink);font-weight:600}
+.latest .meta{margin-top:12px;font-size:13px;color:var(--faint);line-height:1.5}
+.why{display:grid;gap:10px}
+.why li{display:grid;grid-template-columns:auto 1fr;gap:10px;font-size:14.5px;color:var(--ink-2);line-height:1.45;align-items:start}
+.why li .res{margin-top:1px}
+.rules{margin-top:30px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.rules .card h3{font-size:17px;line-height:1.25}
+.rules .card p{margin-top:8px;font-size:14.5px;color:var(--ink-2);line-height:1.5}
+.rules .n{font:500 12px/1 'Martian Mono',monospace;color:var(--sig-ink);display:block;margin-bottom:10px}
+tr.patch td,tr.patch th{border-top:1px dashed var(--line);color:var(--muted);font-style:italic}
+.grw{margin-top:16px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.gt{border:1px solid var(--line);border-radius:8px;background:var(--bg-2);padding:12px 14px;display:grid;gap:6px}
+.gt .n{font-size:13px;color:var(--muted)} .gt b{font-size:20px} .gt b small{font-size:13px;color:var(--muted);font-weight:500}
+.gt svg{width:100%;height:28px} .gt polyline{fill:none;stroke:var(--sig);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.gt polygon{fill:var(--sig-dim)}
+.gt .ax{display:flex;justify-content:space-between;font:500 10.5px/1.2 'Martian Mono',monospace;color:var(--muted)}
+.qh{margin-top:44px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;border-top:1px solid var(--line);padding-top:26px}
+.qh:first-of-type{margin-top:30px}
+.qh h3{font-size:26px} .qh span{font-size:15.5px;color:var(--muted)}
+.cks{margin-top:16px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.ck{border:1px solid var(--line);border-radius:8px;background:var(--bg-2);padding:20px;display:flex;flex-direction:column;gap:12px}
+section.alt .ck{background:var(--bg)}
+.ck.wide{grid-column:1 / -1}
+.ck header{display:flex;justify-content:space-between;gap:14px;align-items:flex-start}
+.ck h4{margin:0;font-size:20px;font-weight:600;letter-spacing:-.02em;line-height:1.2}
+.ck .tool{margin-top:5px;font-size:13.5px;color:var(--muted)}
+.ck .r{display:grid;gap:6px;justify-items:end;text-align:right}
+.ck .r b{font-size:15px;max-width:22ch;line-height:1.25}
+.ck dl{margin:0;display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px 16px;font-size:15px;line-height:1.5}
+.ck dt{font:500 12px/1.6 'Martian Mono',monospace;color:var(--muted)}
+.ck dd{margin:0;color:var(--ink-2)}
+.ck dd.in{color:var(--ink)}
+.ck .run{font-size:13.5px;color:var(--muted)} .ck .run code{font-size:12px;word-break:break-all}
+.mini{border-collapse:collapse;width:100%;font-size:13.5px;margin-top:6px}
+.mini th,.mini td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line-2);color:var(--ink-2)}
+.mini thead th{font-weight:600;color:var(--ink);background:var(--sunk)}
+.runner{border:1px solid color-mix(in srgb,var(--sig) 45%,var(--line));border-radius:8px;background:linear-gradient(180deg,var(--sig-dim),transparent 160%);padding:20px 22px;margin-top:26px}
+.runner .lb{display:inline-block;font:600 13px/1 'Martian Mono',monospace;color:var(--on-go);background:var(--go);padding:8px 10px;border-radius:4px}
+.runner dl{margin:16px 0 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 20px}
+.runner dt{font:500 11.5px/1.4 'Martian Mono',monospace;color:var(--muted)}
+.runner dd{margin:3px 0 0;font-size:15px;color:var(--ink)}
+.mh{margin-top:34px;font-size:20px}
+.mh small{font-size:14px;color:var(--muted);font-weight:400;margin-left:8px}
+.rulebox{margin-top:24px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.rulebox .card b{display:block;font-size:26px;letter-spacing:-.02em}
+.rulebox .card span{display:block;margin-top:6px;font-size:14.5px;color:var(--ink-2);line-height:1.45}
+.later{margin-top:24px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.later .card h3{font-size:18px;margin-top:10px} .later .card p{margin-top:6px;font-size:15px;color:var(--ink-2)}
+.next{font:600 11.5px/1 'Martian Mono',monospace;color:var(--warn);border:1px dashed var(--warn);padding:5px 7px;border-radius:3px}
+@media (max-width:1000px){.latest,.cks,.later{grid-template-columns:1fr}.rules{grid-template-columns:repeat(2,minmax(0,1fr))}.runner dl,.rulebox,.grw{grid-template-columns:1fr}.ck dl{grid-template-columns:1fr}.ck dt{margin-top:4px}}
+</style>
+
+<header class="top"><div class="wrap">
+  <p class="crumb"><a href="/">Ambit</a> / Ambit Proven</p>
+  <span class="pn">Ambit Proven · v0.9.0</span>
+  <h1>Ambit Proven</h1>
+  <p class="lede">Ambit Proven is the set of public checks that every minor and major release of Ambit must pass before it is published. This page explains each check in plain words, shows the result of each release, and shows how current each [[upstream|upstream]] part is.</p>
+  <nav class="jump" aria-label="On this page"><a href="#why">Why it exists</a><a href="#releases">Results by release</a><a href="#checks">The checks, explained</a><a href="#runner">Measured on a GitHub-hosted runner</a><a href="#upstream">Upstream parts and security fixes</a><a href="#notyet">Not covered yet</a></nav>
+
+  <div class="latest">
+    <div>
+      <p class="lbl">Newest report</p>
+      <div class="vr"><b>v0.9.0</b><span class="res warn">Passed with warnings</span></div>
+      <div class="seg" role="img" aria-label="15 checks with a release gate: 11 passed, 3 warnings, 0 failed, 1 not run"><i class="p" style="flex:11"></i><i class="w" style="flex:3"></i><i class="n" style="flex:1"></i></div>
+      <div class="counts"><div><b>11</b>passed of 15</div><div><b>3</b>warnings, each with a reason</div><div><b>0</b>failed</div><div><b>1</b>not run, with the reason</div></div>
+      <p class="meta">Released 2026-12-20 · commit <a href="https://github.com/craftsman-apps/ambit/commit/2fbfcf09cc1141498abfa60f9f5916199352b843"><code>2fbfcf09</code></a> · plus 1 score with no gate (OpenSSF Scorecard 6.8 / 10). <a href="/proven/v0.9.0">Ambit Proven report: v0.9.0</a></p>
+    </div>
+    <ul class="why" aria-label="Warnings and checks that did not run">
+      <li><span class="res warn">Warning</span><span><a href="#trivy">Trivy image scan</a>: 46 High hits in the Dex and Ory Hydra images are accepted until 2027-01-31, each with a dated exception and a tracking issue.</span></li>
+      <li><span class="res warn">Warning</span><span><a href="#restarts">Pods stopped under load</a>: 100 audit records were lost while the audit collector was stopped, and 38 while the gateway container was stopped.</span></li>
+      <li><span class="res warn">Warning</span><span><a href="#versions">Versions against upstream</a>: the Gateway API CRDs have an open High advisory, and upstream has no fix yet.</span></li>
+      <li><span class="res na">Not run</span><span><a href="#bestpractices">OpenSSF Best Practices badge</a>: the project has not submitted its answers yet.</span></li>
+    </ul>
+  </div>
+  <aside class="mnote">Today /proven shows the newest report (an alias of /proven/v0.9.0). In this proposal /proven becomes this overview, and each report keeps its own address (/proven/v0.9.0). Decision D2.</aside>
+</div></header>
+
+<!-- WHY -->
+<section class="s" id="why"><div class="wrap">
+  <p class="mk">Why it exists</p>
+  <h2>You should be able to check Ambit, not only trust it.</h2>
+  <p class="lede">Ambit sits between your people, your AI agents and your company tools. An AI assistant can now write a gateway stack in an afternoon. The work that stays is checking the stack every time one of its parts changes. Ambit Proven is that checking, done in public, for each release.</p>
+  <div class="rules">
+    <div class="card"><span class="n">1</span><h3>Outside tools and public standards</h3><p>Each check is a tool or a list that someone else maintains: the [[openssf|OpenSSF]], [[slsa|SLSA]], [[sigstore|Sigstore]], Trivy, the Go team, Kubescape, OWASP and MITRE. Most of them you can run yourself.</p></div>
+    <div class="card"><span class="n">2</span><h3>The release pipeline writes the report</h3><p>Nobody edits the report by hand. The raw result of each check is a file attached to the GitHub release.</p></div>
+    <div class="card"><span class="n">3</span><h3>A failed check stops the release</h3><p>A warning is shown with its written reason. A check that did not run is named, with the reason, and shows no value.</p></div>
+    <div class="card"><span class="n">4</span><h3>Minor and major releases</h3><p>The full run is made for each [[minor-release|minor and major release]] (0.9.0, 0.10.0, 1.0.0). Patch releases (0.9.1) are still signed, get an [[sbom|SBOM]] and are scanned; their notes link to the report of their minor release.</p></div>
+  </div>
+</div></section>
+
+<!-- RESULTS BY RELEASE -->
+<section class="s alt" id="releases"><div class="wrap">
+  <p class="mk">Results by release</p>
+  <h2>The result of each release</h2>
+  <div class="tbox" tabindex="0" role="region" aria-label="Results by release">
+    <table>
+      <thead><tr><th scope="col">Release</th><th scope="col">Date</th><th scope="col">Result</th><th scope="col">Passed</th><th scope="col">Warnings</th><th scope="col">Failed</th><th scope="col">Not run</th><th scope="col">Report</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">v0.9.0 <small>minor release</small></th><td class="num">2026-12-20</td><td><span class="res warn">Passed with warnings</span></td><td class="num">11</td><td class="num">3</td><td class="num">0</td><td class="num">1</td><td><a href="/proven/v0.9.0">Ambit Proven report: v0.9.0</a></td></tr>
+        <tr class="patch"><th scope="row">v0.9.1 <small>patch release</small></th><td class="num">–</td><td colspan="5">Uses the report of v0.9.0. A patch release adds no new Ambit Proven run.</td><td><a href="/proven/v0.9.0">Ambit Proven report: v0.9.0</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tfoot">Releases before 0.9.0 have no report: Ambit Proven started with 0.9.0. The next report comes with the next minor or major release.</p>
+  <aside class="mnote">v0.9.1 does not exist yet. The dashed row only shows how a patch release will look in this table (owner rule 2026-12-21: Ambit Proven runs for minor and major releases only). It is not on the real page until 0.9.1 is released.</aside>
+
+  <h3 class="mh">How much Ambit checks, by release <small>counted with git on each release tag</small></h3>
+  <ul class="grw">
+    <li class="gt"><span class="n">End-to-end step scripts</span><b>27 → 46</b><svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polygon points="0,24 16.7,18.2 33.3,12.4 50,12.4 66.7,11.3 83.3,8.9 100,2 100,28 0,28"/><polyline points="0,24 16.7,18.2 33.3,12.4 50,12.4 66.7,11.3 83.3,8.9 100,2"/></svg><span class="ax"><span>v0.5.0</span><span>v0.9.0</span></span></li>
+    <li class="gt"><span class="n">Go test files</span><b>186 → 374</b><svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polygon points="0,24 16.7,21.2 33.3,14.9 50,14.6 66.7,8.6 83.3,6.1 100,2 100,28 0,28"/><polyline points="0,24 16.7,21.2 33.3,14.9 50,14.6 66.7,8.6 83.3,6.1 100,2"/></svg><span class="ax"><span>v0.5.0</span><span>v0.9.0</span></span></li>
+    <li class="gt"><span class="n">Security advisories fixed</span><b>22 <small>since v0.7.0, through v0.8.3</small></b><svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,27 16.7,27 33.3,2 50,13 66.7,13 83.3,5.5 100,23.5"/></svg><span class="ax"><span>v0.5.0: 0</span><span>v0.8.3: 1</span></span></li>
+  </ul>
+  <p class="tfoot">The counts show how much we check, not how well. Step scripts: files matching <code>test/step*.sh</code>; Go test files: <code>*_test.go</code>; advisories: published ones, by the version that fixes them. Moved here from the home.</p>
+</div></section>
+
+<!-- THE CHECKS -->
+<section class="s" id="checks"><div class="wrap">
+  <p class="mk">The checks, explained</p>
+  <h2>Every check: what it is, what it proves, and what it does not</h2>
+  <p class="lede">The checks are grouped by four questions. Each card names the tool, with a link, and the result for v0.9.0.</p>
+  <aside class="mnote">The check names below have no term note: the card itself is the explanation. Term notes are used for other words inside the cards (for example VEX or digest).</aside>
+
+  <div class="qh"><h3>Secure</h3><span>Who checked it, and what did they find?</span></div>
+  <div class="cks">
+    <article class="ck" id="scorecard"><header><div><h4>OpenSSF Scorecard</h4><p class="tool">Tool: <a href="https://scorecard.dev/">OpenSSF Scorecard</a></p></div><div class="r"><span class="res score">Score</span><b>6.8 / 10</b></div></header>
+      <dl><dt>What it is</dt><dd>An automated check by the OpenSSF. It reads the project's GitHub repository and gives about 18 sub-scores from 0 to 10, for example: are changes reviewed before they are merged, are dependencies pinned, are releases signed. It adds them up to one weighted score.</dd>
+      <dt>What it proves</dt><dd>How the project is built and maintained, measured with the same public rules that are used for many thousands of open-source projects.</dd>
+      <dt>What it does not</dt><dd>Anything about what the software does when it runs. Some sub-scores depend on the size of the team: for example, Code-Review needs a second person to approve each change.</dd>
+      <dt>In v0.9.0</dt><dd class="in">6.8, read from scorecard.dev on 2026-12-20. Lowest sub-scores: Code-Review 0, Contributors 0, Maintained 0, CII-Best-Practices 0, Signed-Releases 2, Branch-Protection 3; CI-Tests and SAST could not be computed. A score, not a release gate.</dd></dl>
+      <p class="run"><a href="https://scorecard.dev/viewer/?uri=github.com/craftsman-apps/ambit">Ambit's live result on scorecard.dev</a></p></article>
+
+    <article class="ck" id="bestpractices"><header><div><h4>OpenSSF Best Practices badge</h4><p class="tool">Tool: <a href="https://www.bestpractices.dev/">bestpractices.dev</a></p></div><div class="r"><span class="res na">Not run</span><b>No value</b></div></header>
+      <dl><dt>What it is</dt><dd>A public list of good practices for open-source projects, kept by the OpenSSF. For example: the project has a security policy, has automated tests, and fixes known vulnerabilities in time. The project answers each item with a link to evidence, and anyone can read the answers.</dd>
+      <dt>What it proves</dt><dd>That the project follows known good practices, with evidence that a reader can check.</dd>
+      <dt>What it does not</dt><dd>The answers are given by the project itself. The badge does not test the code.</dd>
+      <dt>In v0.9.0</dt><dd class="in">Not run: the project had not submitted its answers yet, so there was no badge to read. This check gets a result when the badge exists.</dd></dl></article>
+
+    <article class="ck" id="slsa"><header><div><h4>SLSA Build level 3</h4><p class="tool">Tool: GitHub artifact attestations, which follow the <a href="https://slsa.dev/">SLSA standard</a></p></div><div class="r"><span class="res pass">Passed</span><b>Build L3</b></div></header>
+      <dl><dt>What it is</dt><dd>SLSA (say "salsa") is a public standard for how software is built. At Build level 3, the build service itself writes a signed record of each file, its [[provenance|provenance]]: what was built, from which source code, and by which workflow. The build steps cannot change that record.</dd>
+      <dt>What it proves</dt><dd>Each release file, the console image and both [[helm-chart|Helm charts]] were built by Ambit's release workflow from the tagged source code. A file that was changed after the build no longer matches its record.</dd>
+      <dt>What it does not</dt><dd>That the source code is free of bugs or vulnerabilities. It proves where a file came from, not that it is safe.</dd>
+      <dt>In v0.9.0</dt><dd class="in">18 release files, the console image and both charts have provenance from the workflow <code>release-build.yml</code>, checked with <code>gh attestation verify</code> on the tag.</dd></dl>
+      <p class="run">Check it yourself: <code>gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit</code></p></article>
+
+    <article class="ck" id="sigstore"><header><div><h4>Sigstore signatures</h4><p class="tool">Tool: <a href="https://www.sigstore.dev/">Sigstore</a> and its tool [[cosign|cosign]]</p></div><div class="r"><span class="res pass">Passed</span><b>Image, CLI, charts</b></div></header>
+      <dl><dt>What it is</dt><dd>Sigstore is a free public signing service from the OpenSSF. The release workflow signs each file with a short-lived certificate that names the workflow, so there is no long-lived private key that someone could steal. Every signature is written to a public log that anyone can search.</dd>
+      <dt>What it proves</dt><dd>The file or [[container-image|image]] you downloaded is the one that Ambit's release workflow signed, and nobody changed it after.</dd>
+      <dt>What it does not</dt><dd>That the content is free of vulnerabilities.</dd>
+      <dt>In v0.9.0</dt><dd class="in">The console image and both Helm charts carry a cosign signature; every CLI file has a <code>.sigstore.json</code> bundle. The release check verified them against the [[digest|digests]] that the build pushed.</dd></dl>
+      <p class="run"><a href="/docs/compliance">How to verify a release file, the image and the charts</a></p></article>
+
+    <article class="ck" id="sbom"><header><div><h4>SBOM (software bill of materials)</h4><p class="tool">Format: <a href="https://spdx.dev/">SPDX</a>, an open standard</p></div><div class="r"><span class="res pass">Passed</span><b>8 SBOM files</b></div></header>
+      <dl><dt>What it is</dt><dd>The list of every component and its version inside a file, like the list of ingredients on food.</dd>
+      <dt>What it proves</dt><dd>You can see what is inside each CLI archive and each image platform, and you can check that list against new vulnerability reports later, without asking us.</dd>
+      <dt>What it does not</dt><dd>That the components are safe: an SBOM is a list, not a scan. The Helm charts have no SBOM.</dd>
+      <dt>In v0.9.0</dt><dd class="in">8 SPDX files: one for each of the 6 CLI archives and one for each of the 2 image platforms (linux/amd64, linux/arm64).</dd></dl></article>
+
+    <article class="ck" id="codeql"><header><div><h4>CodeQL</h4><p class="tool">Tool: <a href="https://codeql.github.com/">CodeQL</a> by GitHub</p></div><div class="r"><span class="res pass">Passed</span><b>0 open alerts</b></div></header>
+      <dl><dt>What it is</dt><dd>GitHub's code scanner. It reads Ambit's Go and TypeScript source code and looks for known patterns of security bugs, for example user input that reaches a command or a query without a check.</dd>
+      <dt>What it proves</dt><dd>No open alert of any severity when the report was made. It also runs on every change to <code>main</code> and every week.</dd>
+      <dt>What it does not</dt><dd>That there are no bugs that do not match a known pattern.</dd>
+      <dt>In v0.9.0</dt><dd class="in">0 open alerts: Critical 0, High 0, Medium 0, Low 0.</dd></dl></article>
+
+    <article class="ck" id="govulncheck"><header><div><h4>govulncheck</h4><p class="tool">Tool: <a href="https://go.dev/doc/security/vuln/">govulncheck</a> by the Go team</p></div><div class="r"><span class="res pass">Passed</span><b>0 reachable</b></div></header>
+      <dl><dt>What it is</dt><dd>The Go team's vulnerability checker. It compares Ambit's Go code and its Go libraries with the Go vulnerability database. It reports a vulnerability as [[reachable|reachable]] only when Ambit's code actually calls the affected function.</dd>
+      <dt>What it proves</dt><dd>No known Go vulnerability in the code paths that Ambit uses. Findings in code that is never called are counted apart.</dd>
+      <dt>What it does not</dt><dd>Anything about the images of other projects (Trivy covers those), or about vulnerabilities that are not in the database yet.</dd>
+      <dt>In v0.9.0</dt><dd class="in">0 reachable, and 0 findings of any kind.</dd></dl>
+      <p class="run">Check it yourself, in a checkout of the tag v0.9.0: <code>govulncheck ./...</code></p></article>
+
+    <article class="ck" id="trivy"><header><div><h4>Trivy image scan</h4><p class="tool">Tool: <a href="https://trivy.dev/">Trivy</a> by Aqua Security, with [[grype|Grype]] as a second opinion</p></div><div class="r"><span class="res warn">Warning</span><b>Ambit's own image: 0 Critical, 0 High</b></div></header>
+      <dl><dt>What it is</dt><dd>Trivy scans container images for known vulnerabilities ([[cve|CVEs]]). Ambit scans every image that the chart installs, not only its own. Each Critical and High finding must be fixed, or explained in a reviewed [[vex|VEX file]].</dd>
+      <dt>What it proves</dt><dd>Ambit's own console image has no Critical and no High finding. Every Critical and High finding in the other images has a reviewed statement: fixed, not affected, or affected with a dated exception.</dd>
+      <dt>What it does not</dt><dd>That the images of other projects are free of findings. Those images come from upstream; Ambit moves to a fixed upstream release when one exists.</dd>
+      <dt>In v0.9.0</dt><dd class="in">26 image reports. Warning: 46 High hits in the Dex and Ory Hydra images affect those images and are accepted until 2027-01-31, each with a dated exception and a tracking issue (a hit is one finding in one image report). Both images are built with an older Go standard library than the newest fix.</dd></dl>
+      <p class="run">Check it yourself: <code>trivy image ghcr.io/craftsman-apps/ambit-console:0.9.0</code></p></article>
+
+    <article class="ck" id="kubescape"><header><div><h4>Kubescape: NSA/CISA</h4><p class="tool">Tool: <a href="https://kubescape.io/">Kubescape</a>, a [[cncf|CNCF]] project, with the [[nsa-cisa|NSA/CISA hardening guide]]</p></div><div class="r"><span class="res pass">Passed</span><b>Score 89 %</b></div></header>
+      <dl><dt>What it is</dt><dd>Kubescape checks Kubernetes settings against security hardening guides. Ambit scans the settings of its chart twice: with the default values, and with every optional feature on.</dd>
+      <dt>What it proves</dt><dd>How closely Ambit's own Kubernetes settings follow the guide. Every control that fails has a written reason in <code>security/kubescape-exceptions.json</code>.</dd>
+      <dt>What it does not</dt><dd>That your cluster is hardened. It checks Ambit's chart, not your servers, your network or your cloud account.</dd>
+      <dt>In v0.9.0</dt><dd class="in">89 % with the default values (25 failed controls, each with a reason) and 91 % with every optional feature on (52, each with a reason). The report shows the lower score.</dd></dl></article>
+
+    <article class="ck" id="podsecurity"><header><div><h4>Pod Security: restricted</h4><p class="tool">Standard: <a href="https://kubernetes.io/docs/concepts/security/pod-security-standards/">Kubernetes Pod Security Standards</a></p></div><div class="r"><span class="res pass">Passed</span><b>11 pods checked</b></div></header>
+      <dl><dt>What it is</dt><dd>Kubernetes has three built-in security levels for [[pod|pods]]. Restricted is the strictest: a pod runs as a normal user, without extra privileges and without access to the server's own files.</dd>
+      <dt>What it proves</dt><dd>Every pod in Ambit's namespace, after the upgrade to the new release, meets the restricted level.</dd>
+      <dt>What it does not</dt><dd>What the code inside a pod does. It checks pod settings only.</dd>
+      <dt>In v0.9.0</dt><dd class="in">11 pods checked, 0 findings.</dd></dl></article>
+
+    <article class="ck wide" id="ai"><header><div><h4>Attack tests, mapped to OWASP and MITRE ATLAS</h4><p class="tool">Tool: Ambit's own [[attack-test|attack tests]], mapped to the <a href="https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/">OWASP Top 10 for Agentic Applications</a>, the <a href="https://github.com/OWASP/www-project-mcp-top-10">OWASP MCP Top 10</a>, the <a href="https://genai.owasp.org/top-10-for-llm-applications-2026/">OWASP Top 10 for LLM Applications</a> and <a href="https://github.com/mitre-atlas/atlas-data">MITRE ATLAS</a></p></div><div class="r"><span class="res pass">Passed</span><b>8 of 10 Agentic risks tested</b></div></header>
+      <dl><dt>What it is</dt><dd>Requests and cluster actions that an attacker would try, run against a real test cluster. Each case checks that Ambit refuses, records or detects the action, and each case maps to an item of a public risk list: the three OWASP lists or [[mitre-atlas|MITRE ATLAS]].</dd>
+      <dt>What it proves</dt><dd>For each item counted as tested, the part of the risk that passes through a gateway is tested, and every case for it passed in the release run.</dd>
+      <dt>What it does not</dt><dd>That the risk is gone. A gateway cannot stop every part of a risk: each tested item has a "not in reach" line in the mapping. These are Ambit's own tests mapped to the lists; OWASP and MITRE do not certify them.</dd>
+      <dt>In v0.9.0</dt><dd class="in"><table class="mini"><thead><tr><th>List</th><th>Version</th><th>Tested</th><th>Outside a gateway's reach</th><th>Failed</th><th>Not run</th></tr></thead><tbody>
+        <tr><td>OWASP Top 10 for Agentic Applications</td><td>2026</td><td><b>8 of 10</b></td><td>2</td><td>0</td><td>0</td></tr>
+        <tr><td>OWASP MCP Top 10</td><td>v0.1 (2025, beta)</td><td><b>10 of 10</b></td><td>0</td><td>0</td><td>0</td></tr>
+        <tr><td>OWASP Top 10 for LLM Applications</td><td>2026</td><td><b>5 of 10</b></td><td>5</td><td>0</td><td>0</td></tr>
+        <tr><td>MITRE ATLAS</td><td>v2026.11</td><td><b>30 of 47</b> techniques</td><td>17</td><td>0</td><td>0</td></tr></tbody></table></dd></dl>
+      <p class="run"><a href="/docs/attack-tests">Attack tests and the OWASP mapping: each item, its cases, and what stays out of reach</a></p></article>
+  </div>
+
+  <div class="qh"><h3>Measured</h3><span>How much time does it add, and where does it break?</span></div>
+  <div class="cks">
+    <article class="ck" id="added"><header><div><h4>Time Ambit adds</h4><p class="tool">Tool: Ambit's release measurement, on a [[runner|GitHub-hosted runner]]</p></div><div class="r"><span class="res pass">Passed</span><b>0.8 ms added to a model call ([[median|median]])</b></div></header>
+      <dl><dt>What it is</dt><dd>The same requests are sent with Ambit and without Ambit (directly to the test model or tool), on the same cluster. The difference is the time that Ambit adds.</dd>
+      <dt>What it proves</dt><dd>How much time the gateway adds on a known machine, and whether a release is slower than the previous one.</dd>
+      <dt>What it does not</dt><dd>The time on your cluster. Real clusters with more pods, a load balancer and real model providers differ.</dd>
+      <dt>In v0.9.0</dt><dd class="in">At the median: 0.8 to 1.5 ms added to a model call, and 2.1 to 3.1 ms to an MCP tool call through the guard. <a href="#runner">All numbers</a></dd></dl></article>
+
+    <article class="ck" id="stress"><header><div><h4>Breaking point</h4><p class="tool">Tool: Ambit's release measurement, on a GitHub-hosted runner</p></div><div class="r"><span class="res pass">Passed</span><b>400 requests per second</b></div></header>
+      <dl><dt>What it is</dt><dd>The load is raised step by step until more than 1 % of calls fail or the [[p99|99th percentile]] passes 1 second. The result is the last step that passed.</dd>
+      <dt>What it proves</dt><dd>What the gateway handled on this machine before it failed, and which part failed first.</dd>
+      <dt>What it does not</dt><dd>The limit of a production cluster with more gateway replicas and more CPU.</dd>
+      <dt>In v0.9.0</dt><dd class="in">400 [[rps|requests per second]] for model calls and for MCP calls with masking. At 800 the gateway failed: CPU for model calls, out of memory for MCP calls with masking.</dd></dl></article>
+  </div>
+
+  <div class="qh"><h3>Reliable</h3><span>Does it survive restarts and upgrades?</span></div>
+  <div class="cks">
+    <article class="ck" id="restarts"><header><div><h4>Pods stopped under load</h4><p class="tool">Tool: Ambit's release measurement, on a GitHub-hosted runner</p></div><div class="r"><span class="res warn">Warning</span><b>7 stops under load</b></div></header>
+      <dl><dt>What it is</dt><dd>While traffic runs, each part is stopped in turn: the gateway, the guard, the audit collector, ClickHouse, the console, the controller and the gateway's container. The test counts failed calls, lost audit records, and the time until the part is ready again.</dd>
+      <dt>What it proves</dt><dd>Every part came back without help, in 1.4 to 14.6 seconds. Calls failed only while the gateway, its container or the guard was down.</dd>
+      <dt>What it does not</dt><dd>That no audit record is lost. Ambit delivers audit records on a best-effort basis, and this test measures the gap.</dd>
+      <dt>In v0.9.0</dt><dd class="in">Warning: 138 audit records lost, 100 while the audit collector was stopped and 38 while the gateway container was stopped. 74 failed calls of 19,599. <a href="#runner">Table</a></dd></dl></article>
+
+    <article class="ck" id="rollback"><header><div><h4>Upgrade and rollback</h4><p class="tool">Tool: <code>ambit upgrade</code> and Helm, on a GitHub-hosted runner</p></div><div class="r"><span class="res pass">Passed</span><b>Upgrade and rollback checked</b></div></header>
+      <dl><dt>What it is</dt><dd>The previous release (0.8.3) is installed, upgraded to 0.9.0 with <code>ambit upgrade</code>, and then [[rollback|rolled back]] to 0.8.3. The same checks run before the upgrade, after it and after the rollback.</dd>
+      <dt>What it proves</dt><dd>An upgrade from the previous release works, and you can go back if you must.</dd>
+      <dt>What it does not</dt><dd>Upgrades from older releases, or with your own values and parts. Read the upgrade notes of each release.</dd>
+      <dt>In v0.9.0</dt><dd class="in">32 checks passed in all three phases.</dd></dl></article>
+  </div>
+
+  <div class="qh"><h3>Current</h3><span>How far behind upstream is it?</span></div>
+  <div class="cks">
+    <article class="ck wide" id="versions"><header><div><h4>Versions against upstream</h4><p class="tool">Tool: Ambit's version report, which reads each upstream project's releases and security advisories</p></div><div class="r"><span class="res warn">Warning</span><b>18 of 19 checked parts on the newest patch of their line</b></div></header>
+      <dl><dt>What it is</dt><dd>Each part from another project that Ambit pins is compared with the newest upstream release on the same version line, and with the upstream [[advisory|security advisories]] that affect the pinned version.</dd>
+      <dt>What it proves</dt><dd>How far behind upstream each part is on the release day, and which upstream security fixes are still open.</dd>
+      <dt>What it does not</dt><dd>Two parts are pinned by a name or a commit without a version number, so they cannot be compared.</dd>
+      <dt>In v0.9.0</dt><dd class="in">Warning: the Gateway API CRDs have an open High advisory, and upstream has no fixed release yet. <a href="#upstream">The full table</a></dd></dl></article>
+  </div>
+</div></section>
+
+<!-- RUNNER -->
+<section class="s alt" id="runner"><div class="wrap">
+  <p class="mk">Measured on a GitHub-hosted runner</p>
+  <h2>The numbers of the v0.9.0 release run</h2>
+  <div class="runner">
+    <span class="lb">measured on a GitHub-hosted runner</span>
+    <dl>
+      <div><dt>Machine</dt><dd>GitHub-hosted <code>ubuntu-latest</code>, image ubuntu26 20261214.36.1</dd></div>
+      <div><dt>CPU and memory</dt><dd>4 vCPU, Intel Xeon 6975P-C; 15 GiB</dd></div>
+      <div><dt>Cluster</dt><dd>[[kind|kind]] v0.33.0, Kubernetes v1.37.0</dd></div>
+      <div><dt>When</dt><dd>2026-12-20, 03:13 to 04:35 UTC</dd></div>
+      <div><dt>Release run</dt><dd><a href="https://github.com/craftsman-apps/ambit/actions/runs/50574127792">Run 50574127792</a></dd></div>
+      <div><dt>Raw file</dt><dd><a href="https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-runner.json">ambit-proven-0.9.0-runner.json</a></dd></div>
+    </dl>
+  </div>
+  <p class="tfoot">Numbers from a shared cloud machine vary from run to run. Use them to compare releases that were measured the same way, not as a promise for your cluster. Method: <a href="/docs/performance">Performance</a>.</p>
+
+  <h3 class="mh">Time Ambit adds <small>milliseconds, lower is better; v0.8.3 measured in the same job</small></h3>
+  <div class="tbox" tabindex="0" role="region" aria-label="Time Ambit adds">
+    <table><thead><tr><th scope="col">Call</th><th scope="col">Requests per second</th><th scope="col">Median</th><th scope="col">95th percentile</th><th scope="col">99th percentile</th><th scope="col">Median in v0.8.3</th></tr></thead><tbody>
+      <tr><th scope="row">Model call, personal key</th><td class="num">10</td><td class="num">1.4</td><td class="num">1.5</td><td class="num">1.3</td><td class="num">0.8</td></tr>
+      <tr><th scope="row">Model call, personal key</th><td class="num">50</td><td class="num">0.8</td><td class="num">0.9</td><td class="num">1.5</td><td class="num">0.6</td></tr>
+      <tr><th scope="row">Model call, company sign-in token</th><td class="num">10</td><td class="num">1.5</td><td class="num">1.6</td><td class="num">1.5</td><td class="num">1.3</td></tr>
+      <tr><th scope="row">Model call, company sign-in token</th><td class="num">50</td><td class="num">0.9</td><td class="num">1.0</td><td class="num">1.1</td><td class="num">0.8</td></tr>
+      <tr><th scope="row">MCP tool call, masking on</th><td class="num">10</td><td class="num">3.1</td><td class="num">3.4</td><td class="num">3.8</td><td class="num">2.8</td></tr>
+      <tr><th scope="row">MCP tool call, masking on</th><td class="num">50</td><td class="num">2.3</td><td class="num">2.5</td><td class="num">2.9</td><td class="num">2.1</td></tr>
+      <tr><th scope="row">MCP tool call, masking and compression</th><td class="num">10</td><td class="num">3.0</td><td class="num">3.4</td><td class="num">4.1</td><td class="num">3.0</td></tr>
+      <tr><th scope="row">MCP tool call, masking and compression</th><td class="num">50</td><td class="num">2.1</td><td class="num">2.3</td><td class="num">2.7</td><td class="num">1.9</td></tr>
+    </tbody></table>
+  </div>
+  <p class="tfoot">Added time is the time with Ambit minus the time without Ambit at the same percentile, so a higher percentile can show a smaller added time. The two releases are compared only when their direct baselines agree: at most 10 % apart at the median and 25 % at the 99th percentile (or 0.2 and 0.5 ms).</p>
+
+  <h3 class="mh">Breaking point</h3>
+  <div class="tbox" tabindex="0" role="region" aria-label="Breaking point">
+    <table><thead><tr><th scope="col">Call</th><th scope="col">Last step that passed</th><th scope="col">First step that failed</th><th scope="col">What failed</th></tr></thead><tbody>
+      <tr><th scope="row">Model call, personal key</th><td class="num">400 per second</td><td class="num">800 per second</td><td>The gateway: CPU</td></tr>
+      <tr><th scope="row">MCP tool call, masking on</th><td class="num">400 per second</td><td class="num">800 per second</td><td>The gateway: out of memory</td></tr>
+    </tbody></table>
+  </div>
+
+  <h3 class="mh">Pods stopped under load <small>19,599 calls sent during the test</small></h3>
+  <div class="tbox" tabindex="0" role="region" aria-label="Pods stopped under load">
+    <table><thead><tr><th scope="col">Part stopped</th><th scope="col">How</th><th scope="col">Ready again after</th><th scope="col">Failed calls</th><th scope="col">Audit records lost</th></tr></thead><tbody>
+      <tr><th scope="row">Gateway</th><td>pod deleted</td><td class="num">2.57 s</td><td class="num">25</td><td class="num">0</td></tr>
+      <tr><th scope="row">Guard</th><td>pod deleted</td><td class="num">1.42 s</td><td class="num">28</td><td class="num">0</td></tr>
+      <tr><th scope="row">Audit collector</th><td>pod deleted</td><td class="num">2.61 s</td><td class="num">0</td><td class="num"><b style="color:var(--warn)">100</b></td></tr>
+      <tr><th scope="row">ClickHouse</th><td>pod deleted</td><td class="num">14.59 s</td><td class="num">0</td><td class="num">0</td></tr>
+      <tr><th scope="row">Console</th><td>pod deleted</td><td class="num">1.41 s</td><td class="num">0</td><td class="num">0</td></tr>
+      <tr><th scope="row">Controller</th><td>pod deleted</td><td class="num">1.35 s</td><td class="num">0</td><td class="num">0</td></tr>
+      <tr><th scope="row">Gateway container</th><td>container killed</td><td class="num">2.54 s</td><td class="num">21</td><td class="num"><b style="color:var(--warn)">38</b></td></tr>
+    </tbody></table>
+  </div>
+
+  <h3 class="mh">Upgrade and rollback</h3>
+  <p class="lede" style="font-size:16px">v0.8.3 installed → upgraded to v0.9.0 with <code>ambit upgrade</code> → rolled back to v0.8.3. The same 32 checks passed before the upgrade, after the upgrade and after the rollback.</p>
+  <aside class="mnote">The live home says "About 1.3 ms added" (laptop kind cluster, November 2026). This page says 0.8 to 1.5 ms (GitHub-hosted runner, 2026-12-20). Two numbers for one claim confuse readers. Decision D3: show only the runner numbers on the site pages, and keep the laptop method in the docs.</aside>
+</div></section>
+
+<!-- UPSTREAM -->
+<section class="s" id="upstream"><div class="wrap">
+  <p class="mk">Upstream parts and security fixes</p>
+  <h2>Every part from another project, and how current it is in v0.9.0</h2>
+  <div class="rulebox">
+    <div class="card"><b>7 days</b><span>for a High or Critical upstream security fix that applies to Ambit: it ships in a patch release.</span></div>
+    <div class="card"><b>30 days</b><span>for a Medium fix. A Low fix, or one that does not apply to Ambit, goes into the next release.</span></div>
+    <div class="card"><b>Every release</b><span>moves each part to the newest patch on its line. Day 0 is the day upstream publishes a release that contains the fix.</span></div>
+  </div>
+  <div class="tbox" tabindex="0" role="region" aria-label="Upstream parts in v0.9.0">
+    <table><thead><tr><th scope="col">Part</th><th scope="col">Pinned in v0.9.0</th><th scope="col">Newest patch of its line</th><th scope="col">Newest upstream</th><th scope="col">Open upstream security advisories</th><th scope="col">Accepted image findings</th><th scope="col">State</th></tr></thead><tbody>
+      <tr><th scope="row">agentgateway<small>chart, controller, proxy, CRDs</small></th><td class="num">v1.8.1</td><td class="num">1.8.1</td><td class="num">1.8.1</td><td>None</td><td>None</td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">ToolHive operator<small>chart, operator, proxy runner, vMCP, CRDs</small></th><td class="num">0.80.0</td><td class="num">0.80.0</td><td class="num">0.81.0</td><td>None</td><td>None</td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">ToolHive registry API</th><td class="num">v1.5.4</td><td class="num">1.5.4</td><td class="num">1.9.0</td><td>None</td><td>None</td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">Dex</th><td class="num">v2.46.1-distroless</td><td class="num">2.46.1</td><td class="num">2.46.1</td><td>None</td><td>4 High vulnerabilities (20 hits), until 2027-01-31; <a href="https://github.com/craftsman-apps/ambit/issues/1054">#1054</a>, <a href="https://github.com/craftsman-apps/ambit/issues/1085">#1085</a></td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">Ory Hydra<small>off unless you turn on OAuth</small></th><td class="num">v26.2.0</td><td class="num">26.2.0</td><td class="num">26.2.0</td><td>None</td><td>13 High vulnerabilities (26 hits), until 2027-01-31; <a href="https://github.com/craftsman-apps/ambit/issues/1055">#1055</a>, <a href="https://github.com/craftsman-apps/ambit/issues/1056">#1056</a></td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">ClickHouse server</th><td class="num">26.3.80.13</td><td class="num">26.3.80.13</td><td class="num">26.12.1.2964</td><td>None</td><td>None</td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">OpenTelemetry Collector Contrib</th><td class="num">0.167.0</td><td class="num">0.167.0</td><td class="num">0.167.0</td><td>None</td><td>None</td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">Valkey</th><td class="num">9.1.5-alpine</td><td class="num">9.1.5</td><td class="num">9.2.2</td><td>None</td><td>None</td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">[[gateway-api|Gateway API]] [[crd|CRDs]]</th><td class="num">v1.7.1</td><td class="num">1.7.1</td><td class="num">1.7.1</td><td><a href="https://github.com/kubernetes-sigs/gateway-api/security/advisories/GHSA-mgfg-vvp2-32xf">GHSA-mgfg-vvp2-32xf</a> (High); no upstream fix yet, waiting since 2026-12-18</td><td>None</td><td><span class="res warn">Waiting on upstream</span></td></tr>
+      <tr><th scope="row">Go toolchain</th><td class="num">1.27.5</td><td class="num">1.27.5</td><td class="num">1.27.5</td><td>None</td><td>None</td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">Go base image</th><td class="num">1.27.5</td><td class="num">1.27.5</td><td class="num">1.27.5</td><td>None</td><td>None</td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">Node.js base image</th><td class="num">26-alpine</td><td class="num">26.15.1</td><td class="num">26.15.1</td><td>None</td><td>None</td><td><span class="res pass">Current</span></td></tr>
+      <tr><th scope="row">Envoy rate limit service</th><td class="num">1a27121a</td><td>–</td><td>–</td><td>–</td><td>None</td><td><span class="res na">Not a version tag</span></td></tr>
+      <tr><th scope="row">distroless static (nonroot)</th><td class="num">nonroot</td><td>–</td><td>–</td><td>–</td><td>None</td><td><span class="res na">Not a version tag</span></td></tr>
+    </tbody></table>
+  </div>
+  <p class="tfoot">"Current" means the part is on the newest patch of its version line. A newer line (for example ToolHive 0.81.0) is a separate decision for a later release. A hit is one finding in one image report. The daily version report is in the GitHub issue "Versions table and upstream security fixes". Raw file: <a href="https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0-versions.json">ambit-proven-0.9.0-versions.json</a>.</p>
+  <aside class="mnote">21 rows in the report are grouped into 14 by upstream project (for example agentgateway's chart, controller, proxy and CRDs are one row; they always move together). The report shows the Gateway API CRDs as "Behind", although v1.7.1 is the newest release; the cause is an open advisory with no fix. This mockup proposes the label "Waiting on upstream" (no 7-day clock runs until upstream publishes a fix). The "Accepted image findings" column comes from the Trivy check, so a reader sees both kinds of open item for a part in one row.</aside>
+</div></section>
+
+<!-- NOT YET -->
+<section class="s alt" id="notyet"><div class="wrap">
+  <p class="mk">Not covered yet</p>
+  <h2>What Ambit Proven does not cover, and when it comes</h2>
+  <div class="later">
+    <div class="card"><span class="next">Next</span><h3>Gateway API conformance</h3><p>The official Gateway API [[conformance|conformance tests]] are not run yet.</p></div>
+    <div class="card"><span class="next">Later</span><h3>Independent security audit</h3><p>No outside firm has audited Ambit yet.</p></div>
+  </div>
+  <p class="tfoot" style="margin-top:22px">Each release report is made by <code>hack/proven-report.py</code> in the release workflow and attached to the release with its raw results. <a href="https://github.com/craftsman-apps/ambit/releases/download/v0.9.0/ambit-proven-0.9.0.json">Download ambit-proven-0.9.0.json</a> · <a href="/proven/v0.9.0">Ambit Proven report: v0.9.0</a></p>
+</div></section>

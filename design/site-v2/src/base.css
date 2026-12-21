@@ -1,0 +1,141 @@
+/* Shared style of the site-structure mockups. Colors, fonts and spacing are copied from site/src/css/home.css and
+   custom.css ("signal path" in the logo blue; dark first, with a light mode). */
+:root[data-theme='dark']{color-scheme:dark;
+  --bg:#141619; --bg-2:#1A1D21; --bg-3:#22262B; --sunk:#0E1013; --line:#2B3036; --line-2:#22262B;
+  --ink:#E4E9EE; --ink-2:#C3CAD1; --muted:#939CA6; --faint:#848E98; --logo:#5B8DEF;
+  --sig:#5B8DEF; --sig-ink:#8AAFF4; --sig-dim:#17223A; --glow:rgba(91,141,239,.45);
+  --go:#2563EB; --go-hover:#1D4ED8; --on-go:#FFFFFF;
+  --ok:#5CC98A; --ok-dim:#16301F; --stop:#FF6F5F; --stop-dim:#3A1C19; --warn:#F0B85A; --warn-dim:#2E240F;
+  --term:#0E1013; --term-ink:#E4E9EE; --note:#3A3112; --note-ink:#F3DE9B; --note-line:#8A7322}
+:root[data-theme='light']{color-scheme:light;
+  --bg:#F4F6F7; --bg-2:#FFFFFF; --bg-3:#E6EAED; --sunk:#EAEEF1; --line:#D3D9DE; --line-2:#DCE1E5;
+  --ink:#16191D; --ink-2:#3A424A; --muted:#525B65; --faint:#626B75; --logo:#2563EB;
+  --sig:#2563EB; --sig-ink:#1A50C8; --sig-dim:#DCE6FB; --glow:rgba(37,99,235,.22);
+  --go:#2563EB; --go-hover:#1D4ED8; --on-go:#FFFFFF;
+  --ok:#137A4B; --ok-dim:#E1F3E8; --stop:#C7392B; --stop-dim:#F7E0DC; --warn:#965A06; --warn-dim:#F8ECD5;
+  --term:#16191D; --term-ink:#E4E9EE; --note:#FFF5CF; --note-ink:#5A4300; --note-line:#C9A227}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 'Hanken Grotesk',ui-sans-serif,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+code,pre,.mono{font-family:'Martian Mono',ui-monospace,SFMono-Regular,Menlo,monospace}
+code{font-size:.82em;background:var(--bg-3);padding:1px 4px;border-radius:2px}
+a{color:var(--sig-ink)}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.025em;line-height:1.08}
+p{margin:0}
+ul,ol{margin:0;padding:0;list-style:none}
+img{max-width:100%;height:auto;display:block}
+[id]{scroll-margin-top:84px}
+:focus-visible{outline:2px solid var(--sig);outline-offset:3px}
+.wrap{max-width:1180px;margin:0 auto;padding:0 32px}
+.mk{font:500 12px/1.4 'Martian Mono',monospace;color:var(--sig-ink);letter-spacing:.02em}
+.lede{color:var(--muted);font-size:18px;max-width:64ch;margin-top:16px;line-height:1.55}
+.btn{display:inline-flex;align-items:center;gap:10px;height:46px;padding:0 20px;border-radius:4px;font:600 15px/1 'Hanken Grotesk',sans-serif;text-decoration:none;border:1px solid var(--line);color:var(--ink);background:transparent;white-space:nowrap}
+.btn:hover{border-color:var(--ink-2)}
+.btn.go{background:var(--go);border-color:var(--go);color:var(--on-go);box-shadow:0 0 24px -6px var(--glow)}
+.btn.go:hover{background:var(--go-hover)}
+.ctas{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}
+.ptag{display:inline-flex;align-items:center;font:500 11.5px/1 'Martian Mono',monospace;padding:5px 7px;border-radius:3px;white-space:nowrap;vertical-align:middle}
+.ptag.today{color:var(--ok);background:var(--ok-dim)}
+.ptag.exp{color:var(--warn);background:var(--warn-dim)}
+.ptag.off{color:var(--muted);background:var(--bg-3)}
+.res{display:inline-flex;align-items:center;gap:6px;font:600 12px/1 'Martian Mono',monospace;padding:5px 8px;border-radius:3px;white-space:nowrap}
+.res::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
+.res.pass{color:var(--ok);background:var(--ok-dim)}
+.res.warn{color:var(--warn);background:var(--warn-dim)}
+.res.fail{color:var(--stop);background:var(--stop-dim)}
+.res.na{color:var(--muted);background:var(--bg-3)}
+.res.score{color:var(--sig-ink);background:var(--sig-dim)}
+section.s{padding:72px 0;border-bottom:1px solid var(--line)}
+section.s.alt{background:var(--bg-2)}
+section.s h2{font-size:38px;margin-top:12px;max-width:26ch}
+.card{border:1px solid var(--line);border-radius:8px;background:var(--bg-2);padding:20px}
+section.alt .card{background:var(--bg)}
+.src,.tfoot{margin-top:12px;font-size:13px;color:var(--faint);max-width:100ch;line-height:1.5}
+
+/* Mockup frame: the grey bar on top and the yellow notes are not part of the page design. */
+.mbar{position:sticky;top:0;z-index:50;background:#2A2410;color:#F3DE9B;font:500 12px/1.3 'Martian Mono',monospace;border-bottom:1px solid #5C4C17}
+.mbar .wrap{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;min-height:38px;padding-top:6px;padding-bottom:6px}
+.mbar a{color:#FFE9A8}
+.mbar button{font:inherit;color:#FFE9A8;background:transparent;border:1px solid #6B5A1E;border-radius:3px;padding:4px 8px;cursor:pointer}
+.mbar .sp{margin-left:auto;display:flex;gap:8px}
+.mnote{display:block;margin:14px 0;border:1px dashed var(--note-line);background:var(--note);color:var(--note-ink);border-radius:6px;padding:10px 14px;font-size:14px;line-height:1.5}
+.mnote::before{content:'MOCKUP NOTE';display:block;font:600 10.5px/1.4 'Martian Mono',monospace;letter-spacing:.04em;margin-bottom:3px}
+.mnote code{background:transparent;padding:0}
+body.no-notes .mnote{display:none}
+
+/* Navigation and footer (the proposed ones). */
+.nav{position:sticky;top:38px;z-index:40;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+.nav .wrap{display:flex;align-items:center;gap:22px;height:60px}
+.nav .logo{display:flex;align-items:center;gap:9px;font-weight:700;font-size:19px;text-decoration:none;color:var(--ink)}
+.nav .logo svg{width:26px;height:26px}
+.nav .alpha{font:500 10.5px/1 'Martian Mono',monospace;color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);padding:4px 6px;border-radius:3px}
+.nav .items{display:flex;gap:4px;align-items:center}
+.nav .items > a,.nav .dd > button{font:500 15px/1 'Hanken Grotesk',sans-serif;color:var(--ink-2);text-decoration:none;padding:9px 10px;border-radius:4px;background:none;border:0;cursor:pointer}
+.nav .items > a:hover,.nav .dd > button:hover{color:var(--ink);background:var(--bg-3)}
+.nav .items > a.on,.nav .dd.on > button{color:var(--ink);box-shadow:inset 0 -2px 0 var(--sig)}
+.nav .dd{position:relative}
+.nav .dd > button::after{content:'';display:inline-block;margin-left:6px;border:4px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
+.nav .menu{display:none;position:absolute;top:100%;left:0;min-width:320px;background:var(--bg-2);border:1px solid var(--line);border-radius:8px;padding:8px;box-shadow:0 20px 50px -20px rgba(0,0,0,.5)}
+.nav .dd:hover .menu,.nav .dd:focus-within .menu{display:grid}
+.nav .menu a{display:grid;gap:2px;padding:9px 10px;border-radius:5px;text-decoration:none;color:var(--ink)}
+.nav .menu a:hover{background:var(--bg-3)}
+.nav .menu a b{font-size:15px;font-weight:600}
+.nav .menu a span{font-size:13px;color:var(--muted)}
+.nav .menu hr{border:0;border-top:1px solid var(--line-2);margin:6px 4px}
+.nav .menu.two{grid-template-columns:repeat(2,minmax(0,1fr));min-width:640px;gap:0 8px}
+.nav .menu .col{display:grid;align-content:start;gap:2px}
+.nav .menu .col + .col{border-left:1px solid var(--line-2);padding-left:8px}
+.nav .menu .mh{font:500 11px/1 'Martian Mono',monospace;color:var(--faint);text-transform:uppercase;letter-spacing:.05em;padding:10px 10px 6px}
+body.show-nav-b .nav-a,body:not(.show-nav-b) .nav-b{display:none}
+.nav .right{margin-left:auto;display:flex;gap:10px;align-items:center}
+.nav .right a{font-size:15px;color:var(--ink-2);text-decoration:none}
+.nav .right .go{background:var(--go);color:#fff;border-radius:4px;padding:8px 14px;font-weight:600}
+.foot{padding:56px 0 40px;border-top:1px solid var(--line);background:var(--bg)}
+.foot .cols{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:24px}
+.foot h4{margin:0 0 10px;font-size:14px;font-weight:600}
+.foot li{margin:6px 0}
+.foot li a{color:var(--muted);text-decoration:none;font-size:14.5px}
+.foot li a:hover{color:var(--ink)}
+.foot .cr{margin-top:32px;font-size:13px;color:var(--faint)}
+
+/* Term notes: the one way every page explains a technical word where it first appears. A dotted underline; tap,
+   click, Enter or hover opens a one-sentence note in plain words. The note text comes from one terms file. */
+.term{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:help;text-decoration:underline dotted color-mix(in srgb,var(--sig) 75%,transparent);text-decoration-thickness:1.5px;text-underline-offset:3px;text-align:inherit;line-height:inherit;letter-spacing:inherit}
+.term:hover{color:var(--sig-ink)}
+.tn{position:fixed;inset:auto;margin:0;max-width:min(340px,calc(100vw - 24px));padding:12px 14px;border:1px solid color-mix(in srgb,var(--sig) 45%,var(--line));border-radius:8px;background:var(--bg-2);color:var(--ink-2);font:400 14px/1.5 'Hanken Grotesk',sans-serif;letter-spacing:0;text-align:left;box-shadow:0 18px 40px -18px rgba(0,0,0,.6)}
+.tn:not(:popover-open){display:none !important}
+.tn b{display:block;color:var(--ink);font-weight:600;margin-bottom:3px}
+.tn a{display:inline-block;margin-top:6px;font-size:13px}
+
+/* Tables. */
+.tbox{margin-top:26px;border:1px solid var(--line);border-radius:8px;background:var(--bg-2);overflow-x:auto}
+section.alt .tbox{background:var(--bg)}
+.tbox table{border-collapse:collapse;width:100%;font-size:14px}
+.tbox th,.tbox td{text-align:left;vertical-align:top;padding:11px 14px;border-bottom:1px solid var(--line-2);color:var(--ink-2)}
+.tbox thead th{font-weight:600;font-size:13.5px;background:var(--sunk);color:var(--ink)}
+.tbox tbody th{font-weight:600;color:var(--ink)}
+.tbox tbody tr:last-child > *{border-bottom:0}
+.tbox .am{background:var(--sig-dim)}
+.tbox small{display:block;color:var(--muted);font-size:12.5px;font-weight:400;margin-top:2px}
+.num{font-family:'Martian Mono',monospace;font-size:13px;white-space:nowrap}
+.v{display:block;font-weight:600;color:var(--ink);margin-bottom:2px}
+.v.yes{color:var(--ok)} .v.no{color:var(--stop)} .v.part{color:var(--warn)}
+
+/* Terminal. */
+.nterm{margin:0;background:var(--term);color:var(--term-ink);border-radius:8px;overflow:hidden;border:1px solid #000}
+.nterm .bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #2B3036;font:500 12px/1 'Martian Mono',monospace;color:#939CA6}
+.nterm pre{margin:0;padding:14px 16px 16px;font:12.5px/1.75 'Martian Mono',monospace;white-space:pre-wrap;color:var(--term-ink)}
+.nterm .p{color:#8AAFF4} .nterm .m{color:#848E98} .nterm .g{color:#5CC98A}
+
+/* Screenshots: one picture per theme. */
+:root[data-theme='dark'] .lt,:root[data-theme='light'] .dk{display:none}
+.shot{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--bg-2)}
+.shot .wb{display:flex;justify-content:space-between;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);font:500 11.5px/1.3 'Martian Mono',monospace;color:var(--muted)}
+.shot figcaption{padding:10px 12px;font-size:13.5px;color:var(--muted);border-top:1px solid var(--line-2)}
+
+@media (max-width:900px){
+  .nav .items{display:none}
+  .foot .cols{grid-template-columns:repeat(2,minmax(0,1fr))}
+  section.s h2{font-size:30px}
+}
+@media (max-width:620px){.wrap{padding:0 18px} section.s{padding:52px 0} .nav .wrap{gap:12px} .nav .right a:not(.go){display:none} .mbar .sp{margin-left:0}}

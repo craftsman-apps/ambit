@@ -53,14 +53,14 @@ test('stale files in the output folder are removed', () => {
   assert.ok(!existsSync(join(dir, 'v9.9.9.md')));
 });
 
-test('the 0.7.0 release post is a link above its changelog with the post description, and only there', () => {
-  const [p070, p060] = [releasePages(real).find((p) => p.version === '0.7.0'), releasePages(real).find((p) => p.version === '0.6.0')];
-  const raw = p070.content.split('---\n\n').slice(1).join('---\n\n');
-  const marker = '<!-- truncate -->\n\n';
-  const body = raw.startsWith(marker) ? raw.slice(marker.length) : raw;
-  assert.ok(body.startsWith('Read the release post: [Ambit 0.7.0: what changes when you upgrade from 0.6.x](/blog/ambit-0-7-0)\n\n---\n\n'));
-  assert.ok(body.indexOf('\n\n---\n\n') < body.indexOf('### What is new\n', body.indexOf('\n\n---\n\n')));
-  assert.ok(!body.includes('\n## '), 'the release page must not repeat the post headings or text');
+test('the 0.7.0 release post is linked from its page with the post description, and only there', () => {
+  const pages = releasePages(real);
+  const [p070, p060] = [pages.find((p) => p.version === '0.7.0'), pages.find((p) => p.version === '0.6.0')];
+  const body = p070.content.split('---\n\n').slice(1).join('---\n\n');
+  assert.ok(body.includes('Read the release post: [Ambit 0.7.0: what changes when you upgrade from 0.6.x](/blog/ambit-0-7-0)'));
+  assert.ok(body.indexOf('Read the release post:') < body.indexOf('<details>'), 'the post link is above the folded notes');
+  assert.ok(body.includes('<details>\n<summary>Full release notes</summary>\n\nAmbit 0.7.0 rebuilds the console'));
+  assert.ok(!body.includes('## What is new\n\n1. **A new console**'), 'the release page must not repeat the post text');
   assert.ok(!p060.content.includes('what changes when you upgrade from 0.6.x'));
   assert.ok(!p070.content.includes('r28x-38p2-x8cj'));
   assert.ok(p070.content.includes('description: "Ambit 0.7.0 rebuilds the console'));
@@ -167,6 +167,14 @@ test('a summary without upgrade warnings has no Before you upgrade section', () 
   assert.ok(page.content.includes('<details>\n<summary>Full release notes</summary>\n\nAmbit 1.2.4 is small.\n\n</details>\n'));
 });
 
+test('a first release summary has no Better than table', () => {
+  const [page] = releasePages('## 1.0.0 (2026-01-02)\n\nAmbit 1.0.0 is the first release.\n', [], {
+    '1.0.0': {objective: 'Ambit 1.0.0 is the first release.', fixes: ['This release fixes no publicly known vulnerability.']},
+  });
+  assert.ok(!page.content.includes('## Better than'));
+  assert.ok(page.content.includes('**Objective.** Ambit 1.0.0 is the first release.\n\n<!-- truncate -->\n\n## Selected fixes\n\n- This release fixes no publicly known vulnerability.\n\n'));
+});
+
 test('a malformed summary fails with the version and field', () => {
   const better = [{before: 'A.', now: 'B.'}, {before: 'C.', now: 'D.'}, {before: 'E.', now: 'F.'}];
   const base = {objective: 'Ambit 1.2.3 fixes one thing.', better, fixes: ['D.', 'E.', 'F.']};
@@ -178,6 +186,7 @@ test('a malformed summary fails with the version and field', () => {
   assert.throws(() => call({...base, better: [{before: 'A.', now: ''}, ...better.slice(1)]}), /1\.2\.3\.better/);
   assert.throws(() => call({...base, better: [{before: 'A.', now: 'B.', extra: 'x'}, ...better.slice(1)]}), /1\.2\.3\.better has an unknown key "extra"/);
   assert.throws(() => call({...base, fixes: ['A.', 'B.', 'C.', 'D.', 'E.', 'F.']}), /1\.2\.3\.fixes/);
+  assert.throws(() => call({...base, fixes: []}), /1\.2\.3\.fixes/);
   assert.throws(() => call({...base, beforeUpgrade: ['A.', 'B.', 'C.', 'D.']}), /1\.2\.3\.beforeUpgrade/);
   assert.throws(() => call({...base, beforeUpgrade: []}), /1\.2\.3\.beforeUpgrade/);
   assert.throws(() => call({...base, extra: 'x'}), /unknown key "extra"/);
@@ -188,16 +197,21 @@ test('a malformed summary fails with the version and field', () => {
 test('every summary in release-summaries.json has the required counts and at most 300 visible words', () => {
   const pages = releasePages(real);
   const summaries = readReleaseSummaries();
-  assert.ok(Object.keys(summaries).length >= 2);
+  assert.ok(Object.keys(summaries).length >= 15);
   for (const [version, summary] of Object.entries(summaries)) {
     const page = pages.find((p) => p.version === version);
     assert.ok(page, version);
     const words = visibleWords(visibleText(page));
     assert.ok(words <= 300, `${version}: ${words} visible words`);
     assert.ok(sentenceCount(summary.objective) >= 1 && sentenceCount(summary.objective) <= 2, `${version}: objective sentences`);
-    assert.ok(summary.better.length >= 3 && summary.better.length <= 6, `${version}: better rows`);
-    for (const row of summary.better) assert.ok(row.before.trim() && row.now.trim(), `${version}: better row`);
-    assert.ok(summary.fixes.length >= 3 && summary.fixes.length <= 5, `${version}: fixes bullets`);
+    if (version === '0.1.0') {
+      assert.equal(summary.better, undefined, '0.1.0: first release has no Better than table');
+      assert.ok(!page.content.includes('## Better than'), '0.1.0: no Better than heading');
+    } else {
+      assert.ok(summary.better.length >= 3 && summary.better.length <= 6, `${version}: better rows`);
+      for (const row of summary.better) assert.ok(row.before.trim() && row.now.trim(), `${version}: better row`);
+    }
+    assert.ok(summary.fixes.length >= 1 && summary.fixes.length <= 5, `${version}: fixes bullets`);
     assert.ok(!summary.beforeUpgrade || summary.beforeUpgrade.length <= 3, `${version}: beforeUpgrade bullets`);
   }
   assert.ok(pages.find((p) => p.version === '0.9.0').content.includes('## Better than 0.8.3\n\n| Before in 0.8.3 | Now in 0.9.0 |'));
@@ -214,12 +228,19 @@ test('the visible summaries do not name internal details from the review', () =>
   }
 });
 
-test('the 0.9.0 and 0.8.2 summaries link their published security advisories and no longer say they come later', () => {
+test('each published security advisory is linked from the visible summary of the release that fixed it', () => {
   const pages = releasePages(real);
-  const advisories = (version) => [...pages.find((p) => p.version === version).content.matchAll(/GHSA-[a-z0-9]+-[a-z0-9]+-[a-z0-9]+/g)].map((m) => m[0]);
-  for (const id of ['GHSA-2f4x-5g7g-4j5g', 'GHSA-2wf9-8wvv-cg55', 'GHSA-hv9m-25j4-5mhv']) assert.ok(advisories('0.9.0').includes(id), id);
-  for (const id of ['GHSA-8fhp-v8p4-x7gr', 'GHSA-p978-pfc5-vvv2', 'GHSA-gjh7-vwc6-fh2q', 'GHSA-46c8-45qm-6q57', 'GHSA-w773-vx2j-c5gr', 'GHSA-r4pq-3g2r-gp85']) {
-    assert.ok(advisories('0.8.2').includes(id), id);
+  const expected = {
+    '0.9.0': ['GHSA-2f4x-5g7g-4j5g', 'GHSA-2wf9-8wvv-cg55', 'GHSA-hv9m-25j4-5mhv'],
+    '0.8.3': ['GHSA-c8f4-73gx-94g7'],
+    '0.8.2': ['GHSA-8fhp-v8p4-x7gr', 'GHSA-p978-pfc5-vvv2', 'GHSA-gjh7-vwc6-fh2q', 'GHSA-46c8-45qm-6q57', 'GHSA-w773-vx2j-c5gr', 'GHSA-r4pq-3g2r-gp85'],
+    '0.8.0': ['GHSA-mj8f-242h-54r4', 'GHSA-7mrw-8675-rpcj', 'GHSA-26p7-8458-rq2q', 'GHSA-gxp4-cchx-qcpx'],
+    '0.7.1': ['GHSA-4hcr-xrg9-3pv5', 'GHSA-m77f-q8g2-c6gx', 'GHSA-vm5v-wx87-c82w', 'GHSA-cqf6-966x-jrrx'],
+    '0.7.0': ['GHSA-wqw4-cmw2-g78w', 'GHSA-vv6c-pjgf-8qv8', 'GHSA-9m8v-xj79-xq8w', 'GHSA-xc9f-qph6-mm88', 'GHSA-rrcp-h6g2-73q4', 'GHSA-m24h-pw2r-gw3g', 'GHSA-6m72-94hc-28qh'],
+  };
+  for (const [version, ids] of Object.entries(expected)) {
+    const text = visibleText(pages.find((p) => p.version === version));
+    for (const id of ids) assert.ok(text.includes(id), `${version}: ${id} is not linked in the visible summary`);
   }
   for (const version of ['0.9.0', '0.8.2']) {
     assert.ok(!pages.find((p) => p.version === version).content.includes('advisories will be published'), version);

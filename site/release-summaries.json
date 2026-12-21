@@ -3,16 +3,16 @@
     "objective": "Ambit 0.9.0 makes the audit trail the default, adds Ambit Proven, and binds email addresses to one account.",
     "better": [
       {
-        "before": "Audit trail off by default, ClickHouse memory 1536Mi",
-        "now": "Audit trail on by default, ClickHouse memory 2048Mi"
+        "before": "Audit trail off by default",
+        "now": "Audit trail on by default; needs about 2 GiB more memory"
       },
       {
         "before": "No Ambit Proven report",
-        "now": "[Ambit Proven report](/proven/v0.9.0) published: 11 checks passed, 3 warnings, 1 not run"
+        "now": "[Ambit Proven report](/proven/v0.9.0): 11 checks passed, 3 warnings, 1 not run"
       },
       {
         "before": "No public attack test cases",
-        "now": "54 public attack test cases; 8 of 10 Agentic, 10 of 10 MCP, 5 of 10 LLM risks tested"
+        "now": "54 public attack test cases; 8 of 10 OWASP Top 10 for Agentic Applications, 10 of 10 OWASP MCP Top 10, 5 of 10 OWASP Top 10 for LLM Applications risks tested"
       },
       {
         "before": "ToolHive 0.79.1, ClickHouse 26.3.36.6, Gateway API CRDs v1.7.0",
@@ -26,14 +26,38 @@
     "fixes": [
       "**Identity:** a new holder of a reused email address no longer gets the former holder's access. [GHSA-2f4x-5g7g-4j5g](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-2f4x-5g7g-4j5g)",
       "**Offboarding:** adding a person to the offboarding list directly ends their console sessions and CLI sign-ins within seconds. [GHSA-2wf9-8wvv-cg55](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-2wf9-8wvv-cg55)",
-      "**Dex:** its management API accepts only the console's service account token. [GHSA-hv9m-25j4-5mhv](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-hv9m-25j4-5mhv)",
-      "**Audit export:** a busy day's export no longer stops the console; a missing or invalid CA certificate no longer stops the copy sent to your monitoring.",
+      "**Dex:** its management API accepts only the console's token. [GHSA-hv9m-25j4-5mhv](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-hv9m-25j4-5mhv)",
+      "**Audit export:** a busy day's export no longer stops the console; a missing or invalid CA certificate no longer stops the monitoring copy.",
       "**Content capture:** erasing a person deletes their session history."
     ],
     "beforeUpgrade": [
-      "**Audit trail:** plan about 2 GiB more memory and a default StorageClass; `evidence.enabled: false` keeps it off.",
-      "**Open MCP sessions end:** the gateway and each image MCP server proxy restart once; clients start a new session.",
-      "**Sign in once within 30 days:** after that, keys not linked to a person are deleted and their agents stop."
+      "**Audit trail:** plan a default StorageClass; `evidence.enabled: false` keeps it off.",
+      "**Open MCP sessions end:** the gateway and image MCP server proxies restart once; clients start a new session.",
+      "**Sign in once within 30 days:** after that, keys with no person are deleted and their agents stop."
+    ]
+  },
+  "0.8.3": {
+    "objective": "Ambit 0.8.3 is a security update. It moves Dex to v2.46.1 and the rate limit service to a newer build, both with upstream security fixes.",
+    "better": [
+      {
+        "before": "Dex v2.45.1",
+        "now": "Dex v2.46.1 (distroless build)"
+      },
+      {
+        "before": "Rate limit service build 63c7e9cc",
+        "now": "Rate limit service build 1a27121a"
+      },
+      {
+        "before": "SAML company sign-in: Dex's signature check could be bypassed",
+        "now": "Dex v2.46.1 fixes the SAML signature check"
+      }
+    ],
+    "fixes": [
+      "**Dex:** v2.46.1 fixes a SAML signature check bypass that affected SAML company sign-in. [GHSA-c8f4-73gx-94g7](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-c8f4-73gx-94g7)",
+      "**Rate limit service:** a newer build includes upstream security fixes."
+    ],
+    "beforeUpgrade": [
+      "**Upgrade with `ambit upgrade`.** If you use SAML company sign-in, upgrade soon."
     ]
   },
   "0.8.2": {
@@ -71,6 +95,360 @@
       "**Upgrade the CRDs first:** Gateway API v1.7.0 and agentgateway CRDs, then `ambit-crds`, then `ambit`; `ambit upgrade` does this order.",
       "**Open MCP sessions end:** the gateway and each image MCP server proxy restart once; clients start a new session.",
       "**Stricter rules:** a `Server` that uses one of Ambit's own Secrets stops with `SecretRefused`; some ToolHive fields and kinds are refused."
+    ]
+  },
+  "0.8.0": {
+    "objective": "Ambit 0.8.0 adds a Sessions page, opt-in content capture, a notifications webhook and an OTLP copy of the audit records. It also hashes MCP session IDs in logs and limits MCP server proxies.",
+    "better": [
+      {
+        "before": "No session replay",
+        "now": "Sessions page with replay of each session"
+      },
+      {
+        "before": "Ambit stored no content",
+        "now": "Optional content capture, off by default: masked, encrypted, deleted after retention"
+      },
+      {
+        "before": "MCP session IDs in plain text in logs and audit records",
+        "now": "Stored only as a hash"
+      },
+      {
+        "before": "No notifications or audit copy to monitoring",
+        "now": "Optional webhook message and OTLP copy of audit records (both off by default)"
+      }
+    ],
+    "fixes": [
+      "**Session IDs:** MCP session IDs are stored only as a hash in the gateway log and audit records. [GHSA-mj8f-242h-54r4](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-mj8f-242h-54r4) [GHSA-7mrw-8675-rpcj](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-7mrw-8675-rpcj)",
+      "**MCP server network:** each proxy pod reaches only its own server's pods. [GHSA-26p7-8458-rq2q](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-26p7-8458-rq2q)",
+      "**Console Secrets:** service accounts cannot create service-account token Secrets in Ambit's namespaces; the agentgateway controller writes only in the release namespace. [GHSA-gxp4-cchx-qcpx](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-gxp4-cchx-qcpx)",
+      "**Console test buttons:** try once more when the first connection to the gateway cannot be made."
+    ],
+    "beforeUpgrade": [
+      "**Upgrade `ambit-crds` first:** it adds the `CaptureWindow` resource; `ambit upgrade` does the order.",
+      "**Rows older than your retention can be deleted:** the first start of the new console can delete stored rows older than `evidence.retention`; export first.",
+      "**Image MCP servers with a `-proxy` or `-headless` name (streamable-http or sse) do not start again:** create them under another name. Old plain-text session IDs stay until you run the cleanup steps."
+    ]
+  },
+  "0.7.1": {
+    "objective": "Ambit 0.7.1 makes the upgrade path clearer, fixes the console menu, adds an SBOM to every release and makes OAuth sign-in and audit-only mode stricter.",
+    "better": [
+      {
+        "before": "`ambit local up` reset settings on an older install",
+        "now": "It stops and points to `ambit upgrade --local`"
+      },
+      {
+        "before": "Menu covered the page list at some widths",
+        "now": "Menu stays above the page content and can dock beside the page"
+      },
+      {
+        "before": "No SBOM for CLI archives or image platforms",
+        "now": "SBOM (SPDX JSON) for each CLI archive and image platform"
+      },
+      {
+        "before": "OAuth sign-in steps could be decided again",
+        "now": "Each step is decided once, ends after 11 minutes and a changed request is refused"
+      }
+    ],
+    "fixes": [
+      "**OAuth sign-in:** each sign-in step is decided once, also across a Valkey restart, and the request after sign-in must be unchanged. [GHSA-4hcr-xrg9-3pv5](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-4hcr-xrg9-3pv5) [GHSA-m77f-q8g2-c6gx](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-m77f-q8g2-c6gx) [GHSA-vm5v-wx87-c82w](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-vm5v-wx87-c82w)",
+      "**Audit-only mode:** a switch waits for agentgateway to accept the access log and starts again when a rule changes. [GHSA-cqf6-966x-jrrx](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-cqf6-966x-jrrx)",
+      "**`ambit local up`:** stops before it resets settings on an older local install and says to run `ambit upgrade --local`."
+    ],
+    "beforeUpgrade": [
+      "**`ambit local up` on an older local install stops with exit code 1.** Use `ambit upgrade --local`; scripts must change.",
+      "**OAuth sign-in (experimental):** open sign-ins end at the upgrade or a Valkey restart; a step over 11 minutes is refused.",
+      "**Bundled Valkey has a memory limit:** it restarts once and loses the current minute and day budget counts."
+    ]
+  },
+  "0.7.0": {
+    "objective": "Ambit 0.7.0 rebuilds the console, shows why a request was refused, and makes tool approval show what you approve. It adds `ambit status` and a one-step `ambit upgrade`.",
+    "better": [
+      {
+        "before": "Old console pages",
+        "now": "New left menu, Overview, Usage and Audit pages with one line per call"
+      },
+      {
+        "before": "Audit did not say why a call was refused",
+        "now": "Audit shows why each call was refused and which Budget limit it hit"
+      },
+      {
+        "before": "Tool approval showed names and descriptions only",
+        "now": "It shows every field the approval covers and what changed"
+      },
+      {
+        "before": "`ambit upgrade` needed `-f values.yaml`",
+        "now": "One step updates CLI and cluster; `ambit status` shows the install on one screen"
+      }
+    ],
+    "fixes": [
+      "**Console sign-in:** refuses an unverified email address and a person on the offboarding list. [GHSA-wqw4-cmw2-g78w](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-wqw4-cmw2-g78w)",
+      "**Offboarding and audit:** offboarding applies even when another policy is too large; the audit collector accepts only Ambit's own pods; clients cannot write audit route fields. [GHSA-vv6c-pjgf-8qv8](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-vv6c-pjgf-8qv8) [GHSA-9m8v-xj79-xq8w](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-9m8v-xj79-xq8w) [GHSA-xc9f-qph6-mm88](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-xc9f-qph6-mm88)",
+      "**Tool approval:** approves the definitions the admin read; a server cannot change an approved tool without a new approval; long tool lists no longer stop other servers' updates. [GHSA-rrcp-h6g2-73q4](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-rrcp-h6g2-73q4) [GHSA-m24h-pw2r-gw3g](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-m24h-pw2r-gw3g) [GHSA-6m72-94hc-28qh](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-6m72-94hc-28qh)"
+    ],
+    "beforeUpgrade": [
+      "**Upgrade `ambit-crds` first:** with an old CRD every tool approval is refused until the CRDs are upgraded.",
+      "**Four API calls now need a version:** access rules, budgets, agents and approve-tools refuse a request without the version; scripts must send it.",
+      "**Some tools need approval again once:** tools with a large integer in their schema and old-form approvals with extra fields; other tools keep approval."
+    ]
+  },
+  "0.6.0": {
+    "objective": "Ambit 0.6.0 adds experimental agents, a public front door, OAuth sign-in for MCP clients and an injection guard for MCP results. The last three are off by default.",
+    "better": [
+      {
+        "before": "No agents or agent keys",
+        "now": "Agents and agent keys, on by default, each with its own scope"
+      },
+      {
+        "before": "Only the private gateway",
+        "now": "Optional public front door, off by default, serving only chosen servers"
+      },
+      {
+        "before": "MCP clients needed a fixed key",
+        "now": "Optional OAuth sign-in (off by default): a 15-minute token opens only ticked tools"
+      },
+      {
+        "before": "No injection guard for MCP results",
+        "now": "Optional injection guard, off by default, with 13 built-in rules and your own patterns"
+      },
+      {
+        "before": "First image server ready in about 129 s",
+        "now": "About 10 s (measured on kind)"
+      }
+    ],
+    "fixes": [
+      "**Rules changes:** a race is fixed: a deleted access-log policy could let authorization be written before the access log was active again.",
+      "**Console and audit:** a down or slow collector no longer delays MCP app decisions by up to 5 seconds; failed records are sent again up to two more times.",
+      "**`ambit connect`:** stops and asks you to run it again when a config file changed since it was read."
+    ],
+    "beforeUpgrade": [
+      "**Upgrade `ambit-crds` first:** `Server` and `ServerRequest` gain a `frontDoor` field; dependency CRDs do not change.",
+      "**Agents are on by default:** set `agents.enabled: false` to refuse new agents and agent keys.",
+      "**App connections can fail briefly during the upgrade;** try one after the rollout. Front door, OAuth and the injection guard are off by default."
+    ]
+  },
+  "0.5.0": {
+    "objective": "Ambit 0.5.0 adds service accounts, evidence exports for auditors and a prompt guard on the model path. It also tightens the MCP guard and argument limits and adds CLI install commands.",
+    "better": [
+      {
+        "before": "No service accounts",
+        "now": "Service accounts for CI jobs and agents, with up to 2 keys, treated as one person of one group"
+      },
+      {
+        "before": "No evidence exports",
+        "now": "Settings → Evidence downloads access review, offboarding and audit log ZIPs with SHA-256 manifests"
+      },
+      {
+        "before": "No prompt guard",
+        "now": "Optional prompt guard with built-in patterns, your regexes and a webhook; audit, reject or mask"
+      },
+      {
+        "before": "`ambit` could not install a cluster",
+        "now": "`ambit init`, `install`, `upgrade` and `uninstall` work on any cluster"
+      }
+    ],
+    "fixes": [
+      "**Build:** Go 1.27.4 and updated libraries fix known vulnerabilities in the CLI and console image; `govulncheck` reports no called vulnerability.",
+      "**MCP guard:** withholds a tool result that is not a JSON object and masks more card, ID and email forms.",
+      "**Argument limits:** limits hold for every letter case, and `notContains` treats spaces, tabs, newlines and SQL comments as one space.",
+      "**Errors:** a request with no key says how to send one; a prompt guard refusal is a JSON error."
+    ],
+    "beforeUpgrade": [
+      "**Upgrade `ambit-crds` first:** AccessRule gains `arguments[].min` and Server status gains `tools[].legacyFingerprint`.",
+      "**Tool approvals move to a new fingerprint:** unchanged tools keep approval; a changed tool stays hidden until approved again. A shared server whose tools were never read is now closed until the controller reads them.",
+      "**`allSignedIn: true` grants no service account; tokens ending in `@svc.ambit.internal` are refused.** The audit log no longer stores JSON-RPC error text."
+    ]
+  },
+  "0.4.0": {
+    "objective": "Ambit 0.4.0 adds per-minute request limits, model key management in the console and signed release images. It also improves the Audit page, the Savings page and the CLI.",
+    "better": [
+      {
+        "before": "agentgateway v1.6.0",
+        "now": "agentgateway v1.7.0"
+      },
+      {
+        "before": "Daily limits only",
+        "now": "Daily and per-minute request limits, per person and per group"
+      },
+      {
+        "before": "Refused model calls had no caller",
+        "now": "Refused model calls show the caller; a search lists requests with a wrong, revoked or expired key"
+      },
+      {
+        "before": "Could not change or delete a model's key",
+        "now": "Change key and Delete on the Models page, also in GitOps mode"
+      },
+      {
+        "before": "Images were not signed; npm used a stored token",
+        "now": "Console image signed with cosign; npm trusted publishing through GitHub OIDC"
+      }
+    ],
+    "fixes": [
+      "**Answers:** an unallowed tool gets `unknown resource` (was `Unknown tool: <name>`); gateway errors no longer include internal details.",
+      "**Streaming:** every streamed chat request ends with a usage chunk; `/v1/messages` requests to OpenAI's own API use Responses requests.",
+      "**Embeddings:** embeddings requests count against daily limits after the answer; refused ones no longer count.",
+      "**CLI:** `ambit connect` to a new address deletes the old key when unused; concurrent runs keep state; `ambit disconnect --revoke` revokes deleted keys."
+    ],
+    "beforeUpgrade": [
+      "**Apply the new dependency CRDs first** (agentgateway v1.7.0), then `ambit-crds`, then `ambit`.",
+      "**Some answers change:** an unallowed tool gets `unknown resource`; gateway errors lose internal details; every streamed chat request ends with a usage chunk; `Retry-After` is the reset of the limit that refused.",
+      "**The policy `ambit-llm-usage` is removed** during the upgrade. With an external ClickHouse the console creates a third summary table; the user needs no extra rights."
+    ]
+  },
+  "0.3.0": {
+    "objective": "Ambit 0.3.0 adds model fallback and load sharing, smaller MCP tool results and a Savings page. It also lets image servers use each person's own sign-in and handles large tool results in masking.",
+    "better": [
+      {
+        "before": "No fallback or load sharing",
+        "now": "A Model can list fallback Models and extra endpoints; several servers share requests"
+      },
+      {
+        "before": "Tool results sent as returned",
+        "now": "Optional `lossless` or `shorten` compression; `shorten` measured 49% fewer input tokens per session with opencode, 31% with Codex"
+      },
+      {
+        "before": "No savings view",
+        "now": "Savings page shows estimated tokens and dollars saved by compression and routing"
+      },
+      {
+        "before": "Guard accepted tool results up to 4 MiB",
+        "now": "Up to 32 MiB, with less memory for large results"
+      }
+    ],
+    "fixes": [
+      "**Presidio masking:** setting Presidio no longer turns off the built-in masks; built-in masks run first and Presidio adds to them.",
+      "**Presidio and compression:** JSON tool results are not compressed while Presidio is set; the share of names found had fallen from 93.2% to 10.0%.",
+      "**Codex and Zoom:** Codex gets `/v1/models` in the shape it reads; the Zoom preset no longer fails the contract check by mistake."
+    ],
+    "beforeUpgrade": [
+      "**Upgrade `ambit-crds` first:** Model, Server and ServerRequest gain new optional fields; existing objects need no change.",
+      "**The guard's memory limit is 512 MiB** (was 128 MiB); a large tool result can use up to that on its node.",
+      "**With an external ClickHouse**, the Savings page needs `CREATE VIEW`, `ALTER` and `SELECT` on `system.tables`; a Model with `baseURL` and extra endpoints needs a `baseURL` for each."
+    ]
+  },
+  "0.2.3": {
+    "objective": "Ambit 0.2.3 lets access rules name people by email address as well as groups. It also fixes the install pages and the website, and gives the changelog a Releases menu.",
+    "better": [
+      {
+        "before": "Access rules could name groups only",
+        "now": "Access rules can name people by email address, matched by a verified email"
+      },
+      {
+        "before": "Changelog page had no menu or RSS feed",
+        "now": "Releases menu with one page per version and an RSS feed"
+      },
+      {
+        "before": "LLM gateway answered 403 for an unknown path",
+        "now": "It answers 404 and names the path"
+      },
+      {
+        "before": "Install pages installed 0.1.0",
+        "now": "They install 0.2.2; the quick start's `go install` names 0.2.0"
+      }
+    ],
+    "fixes": [
+      "**Access rules:** an older guard does not know `users` and ignores argument limits for people; upgrade controller and guard together.",
+      "**Website:** the Content-Security-Policy no longer blocks PostHog page views or the site's own fonts.",
+      "**`ambit check --deep`:** tries the next Ready model (up to 3) on a 429 or 5xx and names the models it tried."
+    ],
+    "beforeUpgrade": [
+      "**Upgrade the controller and the guard together** (the chart does this): an older guard does not know `users` rules."
+    ]
+  },
+  "0.2.2": {
+    "objective": "Ambit 0.2.2 shortens the quick start and the coding-tools guides, and adds the Releases page to the website. The charts and the API are unchanged.",
+    "better": [
+      {
+        "before": "No changelog page",
+        "now": "Changelog page at ambitproject.dev/releases, made from CHANGELOG.md"
+      },
+      {
+        "before": "Three coding-tools guides",
+        "now": "One shorter page, Connect your coding agents; the two old addresses redirect to it"
+      },
+      {
+        "before": "The Connect a tool box showed manual steps first",
+        "now": "It shows the `ambit connect` command first for Claude Code, Codex, opencode and Cursor"
+      },
+      {
+        "before": "No page view counts",
+        "now": "Page views counted with PostHog, without cookies or local storage, production only"
+      },
+      {
+        "before": "Every CI job ran for every change",
+        "now": "Each job runs only when files it builds or tests change"
+      }
+    ],
+    "fixes": [
+      "**Quick start:** the `ambit local up` section is shorter and states the order in which the OpenRouter key is chosen.",
+      "**Guides:** the three coding-tools guides are now one shorter page, and the two old addresses redirect to it.",
+      "**Console:** the Connect a tool box shows the `ambit connect` command first, with shorter manual steps second."
+    ]
+  },
+  "0.2.1": {
+    "objective": "Ambit 0.2.1 puts the `ambit` CLI on Homebrew and npm for the first time. It also makes offboarding apply at once and hardens the release steps.",
+    "better": [
+      {
+        "before": "CLI available with `install.sh` or `install.ps1`",
+        "now": "CLI on Homebrew and npm for the first time; for 0.2.0 use `install.sh` or `install.ps1`"
+      },
+      {
+        "before": "An offboarded person's sign-in token could keep working for up to about 3 seconds during an access-rule change",
+        "now": "Offboarding applies at once"
+      },
+      {
+        "before": "Release could be marked latest without all CLI files",
+        "now": "Marked latest only when all CLI files are present, and built for the tag that was pushed"
+      },
+      {
+        "before": "Homebrew formula was not written from the verified checksums",
+        "now": "Formula written from the verified `checksums.txt`"
+      }
+    ],
+    "fixes": [
+      "**Offboarding:** offboarding now applies at once while the controller waits for agentgateway to settle after a rule or mode change; before, an offboarded person's sign-in token could keep working for up to about 3 seconds. No security advisory was published for this defect.",
+      "**Homebrew:** the formula is written from the verified `checksums.txt` of the release.",
+      "**npm:** the packages are published by their absolute paths.",
+      "**Release:** the CLI is built for the tag that was pushed, and a release is marked latest only when all of its CLI files are present."
+    ]
+  },
+  "0.2.0": {
+    "objective": "Ambit 0.2.0 is the first release with the `ambit` command-line tool. It also adds audit-only mode, waits for access-rule changes to apply, and adds guides and docs.",
+    "better": [
+      {
+        "before": "No command-line tool",
+        "now": "`ambit` CLI with `local up`, `local down`, `local password`, `check`, `validate` and `version`"
+      },
+      {
+        "before": "No `ambit connect`",
+        "now": "`ambit connect` and `disconnect` set up Claude Code, Codex, opencode and Cursor with a personal key kept in the keychain or a 0600 file, never in a tool's config"
+      },
+      {
+        "before": "Rules were always enforced",
+        "now": "Audit-only mode (`access.mode: audit`): requests go through, each record says whether the rules would have refused it, with a console banner, badge and filter"
+      },
+      {
+        "before": "Access-rule changes were not confirmed applied",
+        "now": "Each change waits until agentgateway reports it applied; a change not applied within 120 s shows `ModeSwitchStalled` or `RulesNotActive`"
+      },
+      {
+        "before": "Fewer guides and docs pages",
+        "now": "New guides for Claude Desktop with models, Claude Desktop with MCP tools, coding agents and audit-only mode; new Install, CLI, Concepts and Compliance pages"
+      }
+    ],
+    "fixes": [
+      "**`helm upgrade --reuse-values` from 0.1.0 works:** a missing `access` value means `enforce`, an activation timeout of 120 s and a settle time of 3 s.",
+      "**Access changes wait for agentgateway:** a change of mode or access rules that is not applied within `access.activationTimeout` (120 s) shows `ModeSwitchStalled` or `RulesNotActive` on the AccessRules.",
+      "**Keychain:** `ambit connect` and `disconnect` wait up to 60 seconds; `ambit key print` waits 2 seconds."
+    ],
+    "beforeUpgrade": [
+      "**Access-log policy gap:** `ambit-access-log` is now written by `ambit-controller` (same name), so there is a gap of about a second without an access-log policy during the upgrade.",
+      "**Rollback:** a rollback to an earlier chart needs four manual commands (see Upgrading)."
+    ]
+  },
+  "0.1.0": {
+    "objective": "Ambit 0.1.0 is the first release of Ambit, an AI gateway stack for Kubernetes. It is Alpha software: the API is `ambitproject.dev/v1alpha1` and can change between releases.",
+    "fixes": [
+      "**Security:** this release fixes no publicly known vulnerability."
     ]
   }
 }

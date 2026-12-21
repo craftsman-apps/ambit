@@ -186,7 +186,7 @@ test('a release with a summary shows the Objective line on the Releases list, a 
   }
   for (const [version, summary] of Object.entries(summaries)) {
     const previous = versions[versions.indexOf(version) + 1];
-    assert.ok(previous, `v${version}: no previous release`);
+    if (summary.better) assert.ok(previous, `v${version}: no previous release`);
     const file = join(buildDir, 'releases', `v${version}.html`);
     assert.ok(existsSync(file), `missing release page ${version}`);
     const $ = load(readFileSync(file, 'utf8'));
@@ -197,9 +197,13 @@ test('a release with a summary shows the Objective line on the Releases list, a 
     const visible = $('.markdown').clone();
     visible.find('details').remove();
     const table = visible.find('table');
-    assert.equal(table.length, 1, `v${version}: no Better than table`);
-    assert.deepEqual(table.find('thead th').map((_, el) => $(el).text().trim()).get(), [`Before in ${previous}`, `Now in ${version}`], `v${version}: table header`);
-    assert.equal(table.find('tbody tr').length, summary.better.length, `v${version}: table rows`);
+    if (summary.better) {
+      assert.equal(table.length, 1, `v${version}: no Better than table`);
+      assert.deepEqual(table.find('thead th').map((_, el) => $(el).text().trim()).get(), [`Before in ${previous}`, `Now in ${version}`], `v${version}: table header`);
+      assert.equal(table.find('tbody tr').length, summary.better.length, `v${version}: table rows`);
+    } else {
+      assert.equal(table.length, 0, `v${version}: unexpected table`);
+    }
     const visibleText = `${visible.text()} Full release notes`.replace(/\s+/g, ' ').trim();
     assert.ok(visibleText.split(' ').length <= 300, `v${version}: ${visibleText.split(' ').length} visible words`);
     assert.ok(visibleText.includes(summary.objective.replace(/[`*]/g, '')), `v${version}: the Objective is not visible at the top`);

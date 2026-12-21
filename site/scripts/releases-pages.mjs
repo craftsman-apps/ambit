@@ -48,24 +48,24 @@ function checkSummary(version, summary) {
   }
   if (typeof summary.objective !== 'string' || !summary.objective.trim()) throw new Error(`release-summaries.json: ${version}.objective must be a non-empty string`);
   if (sentenceCount(summary.objective) > 2) throw new Error(`release-summaries.json: ${version}.objective must be 1 or 2 sentences`);
-  checkBetter(version, summary.better);
-  checkList(version, 'fixes', summary.fixes, 3, 5);
+  if (summary.better !== undefined) checkBetter(version, summary.better);
+  checkList(version, 'fixes', summary.fixes, 1, 5);
   if (summary.beforeUpgrade !== undefined) checkList(version, 'beforeUpgrade', summary.beforeUpgrade, 1, 3);
 }
 
 // The visible top of a release page: the summary block, with the truncate marker after the Objective so the Releases
 // list shows the Objective line only. The "Better than" table compares with the previous published release (the next
-// dated section of CHANGELOG.md). The link to the full upgrade notes is added when the release has upgrade notes.
+// dated section of CHANGELOG.md); the first release has no table. The link to the full upgrade notes is added when the
+// release has upgrade notes.
 export function summaryOf(version, summary, previous) {
   checkSummary(version, summary);
-  if (!previous) throw new Error(`release-summaries.json: ${version} has no previous release in CHANGELOG.md to compare with`);
-  const rows = summary.better.map((row) => `| ${row.before} | ${row.now} |`).join('\n');
-  const lines = [
-    `**Objective.** ${summary.objective}`,
-    '<!-- truncate -->',
-    `## Better than ${previous}\n\n| Before in ${previous} | Now in ${version} |\n| --- | --- |\n${rows}`,
-    `## Selected fixes\n\n${bulletList(summary.fixes)}`,
-  ];
+  const lines = [`**Objective.** ${summary.objective}`, '<!-- truncate -->'];
+  if (summary.better) {
+    if (!previous) throw new Error(`release-summaries.json: ${version} has no previous release in CHANGELOG.md to compare with`);
+    const rows = summary.better.map((row) => `| ${row.before} | ${row.now} |`).join('\n');
+    lines.push(`## Better than ${previous}\n\n| Before in ${previous} | Now in ${version} |\n| --- | --- |\n${rows}`);
+  }
+  lines.push(`## Selected fixes\n\n${bulletList(summary.fixes)}`);
   if (summary.beforeUpgrade) {
     lines.push(`## Before you upgrade\n\n${bulletList(summary.beforeUpgrade)}\n\nFull upgrade notes: [Upgrading](/docs/upgrading); full release notes below.`);
   }

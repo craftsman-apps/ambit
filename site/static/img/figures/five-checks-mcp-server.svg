@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 530" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title id="t">Five checks between an AI agent and an MCP server</title>
+<desc id="d">From left to right: an AI agent asks to use a tool, the request passes through Ambit, and only then reaches the MCP server. Ambit makes five checks. Check 1, second approver: another person must decide on a request for a server; checked when a server is added. Check 2, image pinned by digest: a tag is refused and only the exact approved image runs; checked when a server is added. Check 3, tool pinning: a changed or new tool is hidden until it is approved again; checked on every call. Check 4, argument rules: a value outside the rule is refused before the call; checked on every call. Check 5, per-server network policy: only the gateway can connect to the server's pods; always on. A note below says what is not covered: text in a server's answer that talks the agent into something harmful (prompt injection), where Ambit's guard is experimental and off by default.</desc>
+<style>
+.bg{fill:#F8FAFC;stroke:#CBD5E1}
+.box{fill:#FFFFFF;stroke:#94A3B8}
+.gate{fill:#EFF6FF;stroke:#2563EB}
+.row{fill:#FFFFFF;stroke:#CBD5E1}
+.chip{fill:#DBEAFE}
+.chipt{fill:#1E3A8A}
+.dot{fill:#2563EB}
+.dotn{fill:#FFFFFF}
+.tx{fill:#0F172A}
+.mu{fill:#334155}
+.ac{fill:#1D4ED8}
+.ln{stroke:#475569}
+.ar{fill:#475569}
+.note{fill:#FFFBEB;stroke:#F59E0B}
+@media (prefers-color-scheme: dark){
+.bg{fill:#0F172A;stroke:#334155}
+.box{fill:#1E293B;stroke:#64748B}
+.gate{fill:#172554;stroke:#60A5FA}
+.row{fill:#1E293B;stroke:#475569}
+.chip{fill:#1E3A8A}
+.chipt{fill:#DBEAFE}
+.dot{fill:#60A5FA}
+.dotn{fill:#0F172A}
+.tx{fill:#F1F5F9}
+.mu{fill:#CBD5E1}
+.ac{fill:#93C5FD}
+.ln{stroke:#94A3B8}
+.ar{fill:#94A3B8}
+.note{fill:#422006;stroke:#F59E0B}
+}
+</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" class="ar"/></marker></defs>
+<rect class="bg" x="0.5" y="0.5" width="899" height="529" rx="8"/>
+
+<rect class="box" x="24" y="159" width="150" height="130" rx="8"/>
+<text class="tx" x="99" y="216" font-size="17" font-weight="700" text-anchor="middle">AI agent</text>
+<text class="mu" x="99" y="240" font-size="13" text-anchor="middle">asks to use a tool</text>
+
+<line class="ln" x1="176" y1="224" x2="212" y2="224" stroke-width="2" marker-end="url(#a)"/>
+
+<rect class="gate" x="214" y="24" width="472" height="400" rx="8" stroke-width="2"/>
+<text class="ac" x="234" y="54" font-size="18" font-weight="700">Ambit, the security desk</text>
+
+<rect class="row" x="234" y="72" width="432" height="60" rx="6"/>
+<circle class="dot" cx="256" cy="94" r="11"/><text class="dotn" x="256" y="99" font-size="13" font-weight="700" text-anchor="middle">1</text>
+<text class="tx" x="276" y="99" font-size="15" font-weight="700">Second approver</text>
+<rect class="chip" x="490" y="82" width="164" height="22" rx="11"/><text class="chipt" x="572" y="97" font-size="12" text-anchor="middle">when a server is added</text>
+<text class="mu" x="276" y="121" font-size="13">Another person must decide on a request for a server.</text>
+
+<rect class="row" x="234" y="140" width="432" height="60" rx="6"/>
+<circle class="dot" cx="256" cy="162" r="11"/><text class="dotn" x="256" y="167" font-size="13" font-weight="700" text-anchor="middle">2</text>
+<text class="tx" x="276" y="167" font-size="15" font-weight="700">Image pinned by digest</text>
+<rect class="chip" x="490" y="150" width="164" height="22" rx="11"/><text class="chipt" x="572" y="165" font-size="12" text-anchor="middle">when a server is added</text>
+<text class="mu" x="276" y="189" font-size="13">A tag is refused. Only the exact approved image runs.</text>
+
+<rect class="row" x="234" y="208" width="432" height="60" rx="6"/>
+<circle class="dot" cx="256" cy="230" r="11"/><text class="dotn" x="256" y="235" font-size="13" font-weight="700" text-anchor="middle">3</text>
+<text class="tx" x="276" y="235" font-size="15" font-weight="700">Tool pinning</text>
+<rect class="chip" x="550" y="218" width="104" height="22" rx="11"/><text class="chipt" x="602" y="233" font-size="12" text-anchor="middle">on every call</text>
+<text class="mu" x="276" y="257" font-size="13">A changed or new tool is hidden until approved again.</text>
+
+<rect class="row" x="234" y="276" width="432" height="60" rx="6"/>
+<circle class="dot" cx="256" cy="298" r="11"/><text class="dotn" x="256" y="303" font-size="13" font-weight="700" text-anchor="middle">4</text>
+<text class="tx" x="276" y="303" font-size="15" font-weight="700">Argument rules</text>
+<rect class="chip" x="550" y="286" width="104" height="22" rx="11"/><text class="chipt" x="602" y="301" font-size="12" text-anchor="middle">on every call</text>
+<text class="mu" x="276" y="325" font-size="13">A value outside the rule is refused before the call.</text>
+
+<rect class="row" x="234" y="344" width="432" height="60" rx="6"/>
+<circle class="dot" cx="256" cy="366" r="11"/><text class="dotn" x="256" y="371" font-size="13" font-weight="700" text-anchor="middle">5</text>
+<text class="tx" x="276" y="371" font-size="15" font-weight="700">Per-server network policy</text>
+<rect class="chip" x="568" y="354" width="86" height="22" rx="11"/><text class="chipt" x="611" y="369" font-size="12" text-anchor="middle">always on</text>
+<text class="mu" x="276" y="393" font-size="13">Only the gateway can connect to the server's pods.</text>
+
+<line class="ln" x1="688" y1="224" x2="724" y2="224" stroke-width="2" marker-end="url(#a)"/>
+
+<rect class="box" x="726" y="159" width="150" height="130" rx="8"/>
+<text class="tx" x="801" y="216" font-size="17" font-weight="700" text-anchor="middle">MCP server</text>
+<text class="mu" x="801" y="240" font-size="13" text-anchor="middle">does its job,</text>
+<text class="mu" x="801" y="258" font-size="13" text-anchor="middle">inside these limits</text>
+
+<rect class="note" x="24" y="448" width="852" height="62" rx="6" stroke-width="1.5"/>
+<text class="tx" x="42" y="474" font-size="14" font-weight="700">Not covered:</text>
+<text class="mu" x="140" y="474" font-size="14">text in a server's answer that talks the agent into something harmful (prompt injection).</text>
+<text class="mu" x="42" y="496" font-size="14">Ambit's guard for this is experimental and off by default.</text>
+</svg>

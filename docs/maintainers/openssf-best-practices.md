@@ -5,11 +5,12 @@ This page holds the answers for two self-assessments of the Ambit repository, ea
 - the **OpenSSF Best Practices badge, "passing" level** (67 criteria, <https://www.bestpractices.dev/en/criteria/0>), and
 - the **OSPS Baseline, level 1** (25 controls, <https://baseline.openssf.org>, version v2026.08.28).
 
-The owner signs in at <https://www.bestpractices.dev> with GitHub, adds the project, and enters these answers. The project
-page shows the account that submits. The form accepts a URL and a short justification for each criterion: copy the
-"Why" and "Evidence" columns. The `static_analysis_fixed` row is Met only after pull request #1000 has merged (its note says so).
+The owner signs in at <https://www.bestpractices.dev> with GitHub, adds the project, and checks the answers. bestpractices.dev reads the
+file `.bestpractices.json` at the top of this repository and proposes the answers and justifications of the passing level from it
+(click "Save (and continue)" with the robot symbol to read the file again). The two criteria that a person must attest, `know_secure_design` and
+`know_common_errors`, are not in the file. Keep the file and the tables below the same; change both in one pull request.
 
-Last checked: 2026-12-16, on the branch of pull request #1000. The page is meant for `main` after that pull request merges.
+Last checked: 2026-12-21, on `main` after the 0.9.0 release.
 
 ## Summary
 
@@ -28,25 +29,25 @@ the passing level are SUGGESTED, so they do not stop the badge. Baseline level 1
 | `warnings_strict` (SUGGESTED) | Only `go vet` runs; no staticcheck or golangci-lint | Optional, a later maintainer change |
 | `dynamic_analysis` (SUGGESTED) | The 7 fuzz tests run only with their seed inputs; no fuzzing run before a release | Optional: add `go test -fuzz` for a few minutes per target to the release checklist (maintainer) |
 | `dynamic_analysis_enable_assertions` (SUGGESTED) | No `go test -race` in CI | Optional, a later maintainer change |
-| `static_analysis_fixed` (MUST) | Three CodeQL alerts were open until pull request #1000 | Package AP1 (pull request #1000, issue #936). Met when the alert list is empty on `main` |
 | `OSPS-AC-01.01` | The organisation does not require two-factor authentication | **Owner action**: organisation settings, require two-factor authentication |
 
 ### Owner actions (repository and organisation settings: nothing here is done by a pull request)
 
-1. Sign in at bestpractices.dev, add the project, enter the answers below, and send the project number to the maintainers (the number goes into the README badge).
+1. Sign in at bestpractices.dev, add the project, check the proposed answers, answer the two attested criteria, and send the project number to the maintainers (the number goes into the README badge).
 2. Organisation settings: require two-factor authentication for all members (`OSPS-AC-01.01`).
-3. Branch protection on `main` (raises the Scorecard Branch-Protection check): apply the rules to administrators, dismiss stale approvals. The ruleset `main: merge queue` already has no bypass actors.
-4. Repository settings: turn on Immutable releases (Scorecard Signed-Releases reads it), and Dependabot alerts and security updates (Dependabot alerts are off today).
+3. Branch protection on `main` (Scorecard Branch-Protection check): the rules already apply to administrators and the ruleset `main: merge queue` has no bypass actors. Requiring a reviewer needs a second person.
+4. Immutable releases and Dependabot security updates are on (Scorecard Signed-Releases reads the first).
 
 ### Scorecard checks that stay low with one maintainer
 
-Code-Review (no second reviewer), Contributors (one organisation), and, until five releases are signed, Signed-Releases. Maintained is 0 until
+Code-Review (no second reviewer), Contributors (one organisation), and, until the last five releases are immutable, Signed-Releases. Maintained is 0 until
 the repository is 90 days old (2026-12-22).
 
 ## Best Practices, passing level
 
-Levels: MUST, SHOULD, SUGGESTED as on the criteria page. Evidence links are files on `main`, workflows, pull requests or
-GitHub pages of the repository <https://github.com/craftsman-apps/ambit>.
+Levels: MUST, SHOULD, SUGGESTED as on the criteria page, in the order of the form. Evidence links are files on `main`, workflows, pull requests or
+GitHub pages of the repository <https://github.com/craftsman-apps/ambit>. The same answers are in the file `.bestpractices.json` at the top of the repository,
+which bestpractices.dev reads to propose answers (except `know_secure_design` and `know_common_errors`, which a person answers).
 
 ### Basics
 
@@ -64,8 +65,9 @@ GitHub pages of the repository <https://github.com/craftsman-apps/ambit>.
 | `sites_https` | MUST | **Met** | The website, the repository and the download addresses (GitHub releases, ghcr.io) use HTTPS. | https://ambitproject.dev, https://github.com/craftsman-apps/ambit |
 | `discussion` | MUST | **Met** | Issues and pull requests on GitHub are public, searchable and have a URL; no software needs to be installed to take part. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
 | `english` | SHOULD | **Met** | All documentation and issues are in English. | [README.md](https://github.com/craftsman-apps/ambit/blob/main/README.md) |
+| `maintained` | MUST | **Met** | The repository is not archived and not marked as deprecated. There were commits in 14 of the last 14 weeks, and the newest release (v0.9.0) is from 2026-12-20. | https://github.com/craftsman-apps/ambit/commits/main, https://github.com/craftsman-apps/ambit/releases |
 
-### Change control
+### Change Control
 
 | Criterion | Level | Answer | Why | Evidence |
 |---|---|---|---|---|
@@ -74,10 +76,10 @@ GitHub pages of the repository <https://github.com/craftsman-apps/ambit>.
 | `repo_interim` | MUST | **Met** | Work happens on branches and pull requests in public before it reaches main, not only at release. | https://github.com/craftsman-apps/ambit/pulls?q=is%3Apr |
 | `repo_distributed` | SUGGESTED | **Met** | The project uses Git. | https://github.com/craftsman-apps/ambit |
 | `version_unique` | MUST | **Met** | Every release has its own version tag. | https://github.com/craftsman-apps/ambit/tags |
-| `version_semver` | SUGGESTED | **Met** | Releases use Semantic Versioning (v0.8.2). | https://github.com/craftsman-apps/ambit/releases |
-| `version_tags` | SUGGESTED | **Met** | Every release is a Git tag (v0.8.2, v0.8.0, v0.7.1, and so on). | https://github.com/craftsman-apps/ambit/tags |
-| `release_notes` | MUST | **Met** | CHANGELOG.md has a human-readable section for each release, and each GitHub release page lists the merged pull requests. | [CHANGELOG.md](https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md), https://github.com/craftsman-apps/ambit/releases/tag/v0.8.2 |
-| `release_notes_vulns` | MUST | **Met** | Each CHANGELOG section names the publicly known vulnerabilities that the release fixes, or says that it fixes none. | [CHANGELOG.md](https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md) |
+| `version_semver` | SUGGESTED | **Met** | Releases use Semantic Versioning (v0.9.0). | https://github.com/craftsman-apps/ambit/releases |
+| `version_tags` | SUGGESTED | **Met** | Every release is a Git tag (v0.9.0, v0.8.3, v0.8.2, and so on). | https://github.com/craftsman-apps/ambit/tags |
+| `release_notes` | MUST | **Met** | CHANGELOG.md has a human-readable section for each release (0.9.0 is the newest), and each GitHub release page links the changelog and lists the merged pull requests. | [CHANGELOG.md](https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md), https://github.com/craftsman-apps/ambit/releases/tag/v0.9.0 |
+| `release_notes_vulns` | MUST | **Met** | Fixed vulnerabilities are published as GitHub security advisories, each with its patched version (22 published). Release notes say when a release has security fixes. No vulnerability had a CVE or an advisory ID when its release was created: advisories are published after the release. | https://github.com/craftsman-apps/ambit/security/advisories, [SECURITY.md](https://github.com/craftsman-apps/ambit/blob/main/SECURITY.md) (Published advisories), [CHANGELOG.md](https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md) |
 
 ### Reporting
 
@@ -85,8 +87,8 @@ GitHub pages of the repository <https://github.com/craftsman-apps/ambit>.
 |---|---|---|---|---|
 | `report_process` | MUST | **Met** | CONTRIBUTING.md tells users to open an issue with the version, what they did and what they expected. | [CONTRIBUTING.md](https://github.com/craftsman-apps/ambit/blob/main/CONTRIBUTING.md) (Questions and reports) |
 | `report_tracker` | SHOULD | **Met** | The project uses GitHub Issues. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
-| `report_responses` | MUST | **Met** | No bug report from an outside user is left unanswered (the maintainer opened almost all issues; no outside report is open without a reply). | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
-| `enhancement_responses` | SHOULD | **Met** | No enhancement request from an outside user is left unanswered. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
+| `report_responses` | MUST | **Met** | All 525 issues were opened by the maintainer or by an automation (github-actions); no outside person has reported a bug, so none is unanswered. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
+| `enhancement_responses` | SHOULD | **Met** | No outside person has asked for an enhancement; every issue was opened by the maintainer or an automation. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
 | `report_archive` | MUST | **Met** | GitHub Issues is a public archive of reports and the replies. | [GitHub Issues](https://github.com/craftsman-apps/ambit/issues) |
 | `vulnerability_report_process` | MUST | **Met** | SECURITY.md publishes how to report a vulnerability. | [SECURITY.md](https://github.com/craftsman-apps/ambit/blob/main/SECURITY.md) |
 | `vulnerability_report_private` | MUST | **Met** | Private vulnerability reporting is on for the repository, and SECURITY.md says to use it. | [SECURITY.md](https://github.com/craftsman-apps/ambit/blob/main/SECURITY.md), https://github.com/craftsman-apps/ambit/security/advisories/new |
@@ -115,7 +117,7 @@ GitHub pages of the repository <https://github.com/craftsman-apps/ambit>.
 | Criterion | Level | Answer | Why | Evidence |
 |---|---|---|---|---|
 | `know_secure_design` | MUST | **Met** | The maintainer attests to knowing secure design (least privilege, input validation, fail closed); the owner answers this on the form. The security reviews of changes are written in the docs. | [docs/oauth.md](https://github.com/craftsman-apps/ambit/blob/main/docs/oauth.md), [docs/compliance.md](https://github.com/craftsman-apps/ambit/blob/main/docs/compliance.md) |
-| `know_common_errors` | MUST | **Met** | The maintainer attests to knowing the common errors of this kind of software; the owner answers this on the form. The project has published 21 advisories since 2026-12-07, each with a patched version. | https://github.com/craftsman-apps/ambit/security/advisories |
+| `know_common_errors` | MUST | **Met** | The maintainer attests to knowing the common errors of this kind of software; the owner answers this on the form. The project has published 22 advisories since 2026-12-07, each with a patched version. | https://github.com/craftsman-apps/ambit/security/advisories |
 | `crypto_published` | MUST | **Met** | Ambit uses TLS, AES-GCM and SHA-256 from the Go standard library: published and reviewed protocols and algorithms. | [internal/oauth](https://github.com/craftsman-apps/ambit/tree/main/internal/oauth), [internal/console/tlsconfig.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/tlsconfig.go) |
 | `crypto_call` | SHOULD | **Met** | Ambit calls Go's standard crypto packages and does not implement its own. | [internal/oauth/seal.go](https://github.com/craftsman-apps/ambit/blob/main/internal/oauth/seal.go) |
 | `crypto_floss` | MUST | **Met** | All crypto comes from the open source Go standard library. | [go.mod](https://github.com/craftsman-apps/ambit/blob/main/go.mod) |
@@ -125,11 +127,11 @@ GitHub pages of the repository <https://github.com/craftsman-apps/ambit>.
 | `crypto_pfs` | SHOULD | **Met** | TLS 1.3 and ECDHE suites (forward secrecy) are the Go defaults and are not disabled. | [internal/console/tlsconfig.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/tlsconfig.go) |
 | `crypto_password_storage` | MUST | **Met** | The only passwords Ambit stores are the bootstrap admin's: it hashes them with bcrypt (iterated, with a salt per password) before it gives them to Dex. People otherwise sign in at their identity provider; API keys are random values stored as SHA-256 hashes. | [internal/console/bootstrap.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/bootstrap.go), [docs/api-keys.md](https://github.com/craftsman-apps/ambit/blob/main/docs/api-keys.md) |
 | `crypto_random` | MUST | **Met** | Keys, states and tokens come from `crypto/rand`; `math/rand` is used only for retry jitter. | [internal/console/auth.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/auth.go) |
-| `delivery_mitm` | MUST | **Met** | Releases are delivered over HTTPS (GitHub releases, ghcr.io, npm), with checksums.txt, build attestations and cosign signatures to verify a download. | [docs/install.md](https://github.com/craftsman-apps/ambit/blob/main/docs/install.md) (Verify a download), [.github/workflows/release.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/release.yml) |
+| `delivery_mitm` | MUST | **Met** | Releases are delivered over HTTPS (GitHub releases, ghcr.io, npm). Each release has checksums.txt, build attestations and Sigstore bundles, and releases are immutable. | [docs/install.md](https://github.com/craftsman-apps/ambit/blob/main/docs/install.md) (Verify a download), [.github/workflows/release.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/release.yml) |
 | `delivery_unsigned` | MUST | **Met** | checksums.txt is fetched over HTTPS from the release, and its authenticity is proven with the release attestation, not with a hash fetched over http. | [docs/install.md](https://github.com/craftsman-apps/ambit/blob/main/docs/install.md) (Verify a download) |
-| `vulnerabilities_fixed_60_days` | MUST | **Met** | Every published advisory names a patched release (0.7.0 to 0.8.2); none is open. Advisories on the docs-site build tools (not shipped) are handled in the dependency update of the same release. | https://github.com/craftsman-apps/ambit/security/advisories |
-| `vulnerabilities_critical_fixed` | SHOULD | **Met** | The critical advisory (GHSA-gxp4-cchx-qcpx) is fixed in 0.8.0; the high ones in 0.8.0 and 0.8.2. | [CHANGELOG.md](https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md) |
-| `no_leaked_credentials` | MUST | **Met** | Secret scanning and push protection are on for the repository (since 2026-12-15); the one alert was a test fixture and is closed. | https://github.com/craftsman-apps/ambit/security/secret-scanning |
+| `vulnerabilities_fixed_60_days` | MUST | **Met** | Every published advisory names a patched release (0.7.0 to 0.8.3); none is open or in draft. GitHub reports no open Dependabot alert, and CI runs govulncheck and Trivy gates on every release. | https://github.com/craftsman-apps/ambit/security/advisories, https://github.com/craftsman-apps/ambit/security/dependabot |
+| `vulnerabilities_critical_fixed` | SHOULD | **Met** | The critical advisory (GHSA-gxp4-cchx-qcpx) was fixed in 0.8.0; the high ones in 0.8.0, 0.8.2 and 0.8.3. | [CHANGELOG.md](https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md) |
+| `no_leaked_credentials` | MUST | **Met** | Secret scanning and push protection are on for the repository; no secret-scanning alert is open (the one earlier alert was a test fixture and is closed). | https://github.com/craftsman-apps/ambit/security/secret-scanning |
 
 ### Analysis
 
@@ -137,9 +139,9 @@ GitHub pages of the repository <https://github.com/craftsman-apps/ambit>.
 |---|---|---|---|---|
 | `static_analysis` | MUST | **Met** | GitHub CodeQL analyses Go and TypeScript. | [.github/workflows/codeql.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/codeql.yml) |
 | `static_analysis_common_vulnerabilities` | SUGGESTED | **Met** | CodeQL looks for common vulnerabilities (injection, cookie flags, integer conversion, logging of secrets). | [.github/workflows/codeql.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/codeql.yml) |
-| `static_analysis_fixed` | MUST | **Met** | The three open CodeQL alerts (#3, #6, #7) are fixed by pull request #1000. Answer Met only after that pull request is merged and the alert list is empty. | https://github.com/craftsman-apps/ambit/security/code-scanning, [#936](https://github.com/craftsman-apps/ambit/issues/936) |
+| `static_analysis_fixed` | MUST | **Met** | No CodeQL alert is open. The three alerts of December were fixed by pull request #1000 (released in 0.9.0). | https://github.com/craftsman-apps/ambit/security/code-scanning?query=is%3Aopen+tool%3ACodeQL, https://github.com/craftsman-apps/ambit/issues/936 |
 | `static_analysis_often` | SUGGESTED | **Met** | CodeQL runs on every pull request, every push to main and every week. | [.github/workflows/codeql.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/codeql.yml) |
-| `dynamic_analysis` | SUGGESTED | **Unmet** | The 7 Go fuzz tests run only with their seed inputs in `go test`; no fuzzing run happens before a release. SUGGESTED: not needed for passing. | Optional: run `go test -fuzz` for a few minutes per target in the release checklist (maintainer) |
+| `dynamic_analysis` | SUGGESTED | **Unmet** | The 7 Go fuzz tests run only with their seed inputs in `go test`; no fuzzing run or web scanner is applied before a release. SUGGESTED: not needed for passing. | Optional: run `go test -fuzz` for a few minutes per target in the release checklist (maintainer) |
 | `dynamic_analysis_unsafe` | SUGGESTED | **N/A** | Ambit is written in Go and TypeScript, which are memory safe. | [go.mod](https://github.com/craftsman-apps/ambit/blob/main/go.mod) |
 | `dynamic_analysis_enable_assertions` | SUGGESTED | **Unmet** | CI does not run `go test -race`. SUGGESTED: not needed for passing. | Optional: add `-race` to one CI job (maintainer) |
 | `dynamic_analysis_fixed` | MUST | **N/A** | No exploitable finding from dynamic analysis is open (none was reported). | - |
@@ -178,6 +180,6 @@ Controls of OSPS Baseline v2026.08.28 that apply at maturity level 1.
 
 ## Method and limits
 
-- The answers come from the files named as evidence and from the repository settings read on 2026-12-16 (branch rules, organisation settings, secret scanning, security advisories). Settings can change: read them again before you submit.
+- The answers come from the files named as evidence and from the repository settings read on 2026-12-16 for the Baseline rows and on 2026-12-21 for the Best Practices rows (branch rules, organisation settings, secret scanning, security advisories). Settings can change: read them again before you submit.
 - `know_secure_design` and `know_common_errors` are self-certified by a maintainer. The owner answers them on the form.
 - Scorecard publishes its own result from `.github/workflows/scorecard.yml`; see [Compliance and audits](../compliance.md#openssf-scorecard). This page does not repeat a score.

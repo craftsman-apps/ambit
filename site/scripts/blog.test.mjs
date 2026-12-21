@@ -165,7 +165,7 @@ test('opinion posts start with the short answer and have dated sources and relat
   for (const p of opinion) {
     assert.ok(p.body.trimStart().startsWith('**Short answer.**'), `${p.file}: no short answer at the top`);
     assert.match(p.body, /^## Sources$/m, `${p.file}: no Sources section`);
-    assert.match(p.body, /read on 2026-12-17/i, `${p.file}: sources have no date`);
+    assert.match(p.body, /read on \d{4}-\d{2}-\d{2}/i, `${p.file}: sources have no date`);
     assert.match(p.body, /^## Related docs$/m, `${p.file}: no Related docs section`);
     assert.match(p.body, /\]\(\/docs\//, `${p.file}: no link to a docs page`);
     assert.match(p.body, /https:\/\//, `${p.file}: sources have no URL`);

@@ -1,46 +1,76 @@
 {
   "0.9.0": {
-    "objective": "Ambit 0.9.0 makes the audit trail the default, adds Ambit Proven, and binds each email address to one account.",
-    "changed": [
-      "**Ambit Proven:** [the v0.9.0 report](/proven/v0.9.0) lists the checks this release passed.",
-      "**Audit trail on by default:** new installs get Audit, Usage and Savings at once; `evidence.enabled: false` keeps it off.",
-      "**One address, one account:** keys, agents and app connections belong to a person ID.",
-      "**Bundled services:** the audit collector, Valkey and Dex's management API now require their own credentials.",
-      "**Console and CLI:** Audit shows the person of each call; Content capture can erase one person; `ambit check` has H11.",
-      "**Upstream updates:** ToolHive 0.80.0, ClickHouse 26.3.80.13 and Gateway API CRDs v1.7.1."
+    "objective": "Ambit 0.9.0 makes the audit trail the default, adds Ambit Proven, and binds email addresses to one account.",
+    "better": [
+      {
+        "before": "Audit trail off by default, ClickHouse memory 1536Mi",
+        "now": "Audit trail on by default, ClickHouse memory 2048Mi"
+      },
+      {
+        "before": "No Ambit Proven report",
+        "now": "[Ambit Proven report](/proven/v0.9.0) published: 11 checks passed, 3 warnings, 1 not run"
+      },
+      {
+        "before": "No public attack test cases",
+        "now": "54 public attack test cases; 8 of 10 Agentic, 10 of 10 MCP, 5 of 10 LLM risks tested"
+      },
+      {
+        "before": "ToolHive 0.79.1, ClickHouse 26.3.36.6, Gateway API CRDs v1.7.0",
+        "now": "ToolHive 0.80.0, ClickHouse 26.3.80.13, Gateway API CRDs v1.7.1"
+      },
+      {
+        "before": "Valkey had no password; Dex management API had no authentication",
+        "now": "Valkey requires a password; Dex management API accepts only the console's token"
+      }
     ],
     "fixes": [
       "**Identity:** a new holder of a reused email address no longer gets the former holder's access. [GHSA-2f4x-5g7g-4j5g](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-2f4x-5g7g-4j5g)",
       "**Offboarding:** adding a person to the offboarding list directly ends their console sessions and CLI sign-ins within seconds. [GHSA-2wf9-8wvv-cg55](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-2wf9-8wvv-cg55)",
-      "**Dex:** its gRPC API listens only on the pod's loopback interface and accepts only the console's service account token. [GHSA-hv9m-25j4-5mhv](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-hv9m-25j4-5mhv)",
-      "**Audit export:** the busy-day export no longer stops the console; the OTLP export survives a missing CA Secret.",
-      "**Content capture:** erasing a person also deletes their Sessions rows."
+      "**Dex:** its management API accepts only the console's service account token. [GHSA-hv9m-25j4-5mhv](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-hv9m-25j4-5mhv)",
+      "**Audit export:** a busy day's export no longer stops the console; a missing or invalid CA certificate no longer stops the copy sent to your monitoring.",
+      "**Content capture:** erasing a person deletes their session history."
     ],
     "beforeUpgrade": [
       "**Audit trail:** plan about 2 GiB more memory and a default StorageClass; `evidence.enabled: false` keeps it off.",
-      "**Open MCP sessions end:** the gateway and image server proxies restart once; clients start a new session.",
-      "**Sign in once within 30 days:** after that, keys with no person are deleted and person-mode agents stop."
+      "**Open MCP sessions end:** the gateway and each image MCP server proxy restart once; clients start a new session.",
+      "**Sign in once within 30 days:** after that, keys not linked to a person are deleted and their agents stop."
     ]
   },
   "0.8.2": {
     "objective": "Ambit 0.8.2 is a patch release after 0.8.0; 0.8.1 was never published. It fixes security problems and updates upstream parts.",
-    "changed": [
-      "**Upstream updates:** agentgateway v1.8.1, Gateway API CRDs v1.7.0, ToolHive 0.79.1, OpenTelemetry Collector 0.167.0, Valkey 9.1.5.",
-      "**Admission and network policies:** new rules limit ToolHive objects and MCP proxies, fence off `ambit-access-log-base`, and restrict port 9978.",
-      "**Content capture:** the gateway presents a client certificate to `ambit-capture`, which stays inside `capture.memoryLimitMiB`; a row counts 32 bytes.",
-      "**Console, chart and CLI:** Show all sessions keeps the chosen period; new value `connections.podSecurityLevel`; `ambit init`, `install` and `upgrade` with `-n` set namespace lists."
+    "better": [
+      {
+        "before": "agentgateway v1.7.0, ToolHive 0.51.4",
+        "now": "agentgateway v1.8.1, ToolHive 0.79.1"
+      },
+      {
+        "before": "MCP server proxy could read pod logs and ConfigMaps",
+        "now": "The proxy cannot read pod logs or ConfigMaps, or create objects"
+      },
+      {
+        "before": "Ambit service accounts could change access log settings",
+        "now": "Only Helm or a person with rights can change them"
+      },
+      {
+        "before": "Capture had no client certificate check or memory limit",
+        "now": "Capture requires the gateway's client certificate and a memory limit"
+      },
+      {
+        "before": "ToolHive objects and MCP servers from an image could use Ambit's own Secrets",
+        "now": "They cannot; a `Server` that does stops with `SecretRefused`"
+      }
     ],
     "fixes": [
-      "**Sign-in:** Dex answers only the paths Ambit uses; a new Hydra container checks token and revoke requests before Hydra parses them. [GHSA-8fhp-v8p4-x7gr](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-8fhp-v8p4-x7gr)",
-      "**Hydra admin API:** listens only on the pod's loopback interface and requires the token of `ambit-auth` or the console. [GHSA-p978-pfc5-vvv2](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-p978-pfc5-vvv2)",
+      "**Sign-in:** the sign-in service answers only the paths Ambit uses and checks token and revoke requests before parsing them. [GHSA-8fhp-v8p4-x7gr](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-8fhp-v8p4-x7gr)",
+      "**OAuth sign-in admin API:** accepts calls only from Ambit's own components. [GHSA-p978-pfc5-vvv2](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-p978-pfc5-vvv2)",
       "**Upstream parts:** agentgateway v1.8.1, ToolHive 0.79.1 and OpenTelemetry Collector 0.167.0 include security fixes. [GHSA-gjh7-vwc6-fh2q](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-gjh7-vwc6-fh2q)",
-      "**Access log:** policies take over only the base ConfigMap keys they should carry; service accounts can no longer write it. [GHSA-46c8-45qm-6q57](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-46c8-45qm-6q57)",
-      "**Secrets:** ToolHive objects and image MCP servers can no longer use Ambit's own Secrets. [GHSA-w773-vx2j-c5gr](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-w773-vx2j-c5gr) [GHSA-r4pq-3g2r-gp85](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-r4pq-3g2r-gp85)"
+      "**Access log:** Ambit uses only the settings it expects; service accounts can no longer change them. [GHSA-46c8-45qm-6q57](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-46c8-45qm-6q57)",
+      "**Secrets:** ToolHive objects and MCP servers from an image can no longer use Ambit's own Secrets. [GHSA-w773-vx2j-c5gr](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-w773-vx2j-c5gr) [GHSA-r4pq-3g2r-gp85](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-r4pq-3g2r-gp85)"
     ],
     "beforeUpgrade": [
       "**Upgrade the CRDs first:** Gateway API v1.7.0 and agentgateway CRDs, then `ambit-crds`, then `ambit`; `ambit upgrade` does this order.",
-      "**Open MCP sessions end:** the gateway pod and each image MCP server proxy restart once; clients start a new session.",
-      "**Stricter rules:** a `Server` that uses one of Ambit's own Secrets stops (`SecretRefused`); ToolHive objects may not name certain Secrets or kinds."
+      "**Open MCP sessions end:** the gateway and each image MCP server proxy restart once; clients start a new session.",
+      "**Stricter rules:** a `Server` that uses one of Ambit's own Secrets stops with `SecretRefused`; some ToolHive fields and kinds are refused."
     ]
   }
 }

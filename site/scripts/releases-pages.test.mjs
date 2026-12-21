@@ -125,30 +125,42 @@ const visibleText = (page) => {
   return `${before}\nFull release notes`;
 };
 const visibleWords = (text) => text
+  .replace(/^\|[\s:|-]+\|$/gm, '')
+  .replace(/\|/g, ' ')
   .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
   .replace(/\*\*|`/g, '')
   .replace(/^#+\s*/gm, '')
   .replace(/^---\s*$/gm, '')
   .trim().split(/\s+/).length;
 
-test('a release with a summary shows the Objective, changes, fixes and upgrade warnings, then folds the full notes', () => {
+test('a release with a summary shows the Objective, Better than the previous release, fixes and upgrade warnings, then folds the full notes', () => {
   const summary = {
-    objective: 'Ambit 1.2.3 fixes one thing.',
-    changed: ['One change.', 'Two changes.', 'Three changes.'],
+    objective: 'Ambit 1.2.4 fixes one thing.',
+    better: [
+      {before: 'One before.', now: 'One now.'},
+      {before: 'Two before.', now: 'Two now.'},
+      {before: 'Three before.', now: 'Three now.'},
+    ],
     fixes: ['One fix.', 'Two fixes.', 'Three fixes.'],
     beforeUpgrade: ['One warning.'],
   };
-  const [page] = releasePages('## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is small.\n\n### What is new\n\n- One.\n', [], {'1.2.3': summary});
+  const md = '## 1.2.4 (2026-01-03)\n\nAmbit 1.2.4 is small.\n\n### What is new\n\n- One.\n\n## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is older.\n';
+  const [page] = releasePages(md, [], {'1.2.4': summary});
   const body = page.content.split('---\n\n').slice(1).join('---\n\n');
-  assert.ok(page.content.includes('\ndate: 2026-01-02T12:00:00.000Z\ntoc_max_heading_level: 2\n---\n\n'));
-  assert.ok(body.startsWith('**Objective.** Ambit 1.2.3 fixes one thing.\n\n<!-- truncate -->\n\n## What improved or changed\n\n- One change.\n- Two changes.\n- Three changes.\n\n## Selected fixes\n\n- One fix.\n- Two fixes.\n- Three fixes.\n\n## Before you upgrade\n\n- One warning.\n\nFull upgrade notes: [Upgrading](/docs/upgrading). The full release notes are below.\n\n'));
-  assert.ok(body.includes('\n\n<details>\n<summary>Full release notes</summary>\n\nAmbit 1.2.3 is small.\n\n### What is new\n\n- One.\n\n</details>\n'));
-  assert.ok(body.indexOf('<!-- truncate -->') < body.indexOf('## What improved or changed'));
+  assert.ok(page.content.includes('\ndate: 2026-01-03T12:00:00.000Z\ntoc_max_heading_level: 2\n---\n\n'));
+  assert.ok(body.startsWith('**Objective.** Ambit 1.2.4 fixes one thing.\n\n<!-- truncate -->\n\n## Better than 1.2.3\n\n| Before in 1.2.3 | Now in 1.2.4 |\n| --- | --- |\n| One before. | One now. |\n| Two before. | Two now. |\n| Three before. | Three now. |\n\n## Selected fixes\n\n- One fix.\n- Two fixes.\n- Three fixes.\n\n## Before you upgrade\n\n- One warning.\n\nFull upgrade notes: [Upgrading](/docs/upgrading); full release notes below.\n\n'));
+  assert.ok(body.includes('\n\n<details>\n<summary>Full release notes</summary>\n\nAmbit 1.2.4 is small.\n\n### What is new\n\n- One.\n\n</details>\n'));
+  assert.ok(body.indexOf('<!-- truncate -->') < body.indexOf('## Better than 1.2.3'));
 });
 
 test('a summary without upgrade warnings has no Before you upgrade section', () => {
-  const [page] = releasePages('## 1.2.4 (2026-01-03)\n\nAmbit 1.2.4 is small.\n', [], {
-    '1.2.4': {objective: 'Ambit 1.2.4 is small.', changed: ['A.', 'B.', 'C.'], fixes: ['D.', 'E.', 'F.']},
+  const md = '## 1.2.4 (2026-01-03)\n\nAmbit 1.2.4 is small.\n\n## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is older.\n';
+  const [page] = releasePages(md, [], {
+    '1.2.4': {
+      objective: 'Ambit 1.2.4 is small.',
+      better: [{before: 'A.', now: 'B.'}, {before: 'C.', now: 'D.'}, {before: 'E.', now: 'F.'}],
+      fixes: ['D.', 'E.', 'F.'],
+    },
   });
   assert.ok(!page.content.includes('## Before you upgrade'));
   assert.ok(!page.content.includes('Full upgrade notes'));
@@ -156,16 +168,21 @@ test('a summary without upgrade warnings has no Before you upgrade section', () 
 });
 
 test('a malformed summary fails with the version and field', () => {
-  const base = {objective: 'Ambit 1.2.3 fixes one thing.', changed: ['A.', 'B.', 'C.'], fixes: ['D.', 'E.', 'F.']};
-  const call = (summary) => releasePages('## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is small.\n', [], {'1.2.3': summary});
+  const better = [{before: 'A.', now: 'B.'}, {before: 'C.', now: 'D.'}, {before: 'E.', now: 'F.'}];
+  const base = {objective: 'Ambit 1.2.3 fixes one thing.', better, fixes: ['D.', 'E.', 'F.']};
+  const md = '## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is small.\n\n## 1.2.2 (2026-01-01)\n\nAmbit 1.2.2 is older.\n';
+  const call = (summary) => releasePages(md, [], {'1.2.3': summary});
   assert.throws(() => call({...base, objective: 'One. Two. Three.'}), /1\.2\.3\.objective/);
-  assert.throws(() => call({...base, changed: ['A.', 'B.']}), /1\.2\.3\.changed/);
-  assert.throws(() => call({...base, changed: ['A.', 'B.', 'C.', 'D.', 'E.', 'F.', 'G.']}), /1\.2\.3\.changed/);
+  assert.throws(() => call({...base, better: better.slice(0, 2)}), /1\.2\.3\.better/);
+  assert.throws(() => call({...base, better: [...better, ...better, better[0]]}), /1\.2\.3\.better/);
+  assert.throws(() => call({...base, better: [{before: 'A.', now: ''}, ...better.slice(1)]}), /1\.2\.3\.better/);
+  assert.throws(() => call({...base, better: [{before: 'A.', now: 'B.', extra: 'x'}, ...better.slice(1)]}), /1\.2\.3\.better has an unknown key "extra"/);
   assert.throws(() => call({...base, fixes: ['A.', 'B.', 'C.', 'D.', 'E.', 'F.']}), /1\.2\.3\.fixes/);
   assert.throws(() => call({...base, beforeUpgrade: ['A.', 'B.', 'C.', 'D.']}), /1\.2\.3\.beforeUpgrade/);
   assert.throws(() => call({...base, beforeUpgrade: []}), /1\.2\.3\.beforeUpgrade/);
   assert.throws(() => call({...base, extra: 'x'}), /unknown key "extra"/);
-  assert.throws(() => releasePages('## 1.2.3 (2026-01-02)\n\nx\n', [], {'9.9.9': base}), /version 9\.9\.9 is not in CHANGELOG\.md/);
+  assert.throws(() => releasePages(md, [], {'9.9.9': base}), /version 9\.9\.9 is not in CHANGELOG\.md/);
+  assert.throws(() => releasePages('## 1.2.3 (2026-01-02)\n\nx\n', [], {'1.2.3': base}), /no previous release/);
 });
 
 test('every summary in release-summaries.json has the required counts and at most 300 visible words', () => {
@@ -178,9 +195,22 @@ test('every summary in release-summaries.json has the required counts and at mos
     const words = visibleWords(visibleText(page));
     assert.ok(words <= 300, `${version}: ${words} visible words`);
     assert.ok(sentenceCount(summary.objective) >= 1 && sentenceCount(summary.objective) <= 2, `${version}: objective sentences`);
-    assert.ok(summary.changed.length >= 3 && summary.changed.length <= 6, `${version}: changed bullets`);
+    assert.ok(summary.better.length >= 3 && summary.better.length <= 6, `${version}: better rows`);
+    for (const row of summary.better) assert.ok(row.before.trim() && row.now.trim(), `${version}: better row`);
     assert.ok(summary.fixes.length >= 3 && summary.fixes.length <= 5, `${version}: fixes bullets`);
     assert.ok(!summary.beforeUpgrade || summary.beforeUpgrade.length <= 3, `${version}: beforeUpgrade bullets`);
+  }
+  assert.ok(pages.find((p) => p.version === '0.9.0').content.includes('## Better than 0.8.3\n\n| Before in 0.8.3 | Now in 0.9.0 |'));
+  assert.ok(pages.find((p) => p.version === '0.8.2').content.includes('## Better than 0.8.0\n\n| Before in 0.8.0 | Now in 0.8.2 |'));
+});
+
+test('the visible summaries do not name internal details from the review', () => {
+  const pages = releasePages(real);
+  for (const version of Object.keys(readReleaseSummaries())) {
+    const text = visibleText(pages.find((p) => p.version === version));
+    for (const phrase of ['port 9978', '32 bytes', 'H11', 'Hydra container', 'ambit-capture']) {
+      assert.ok(!text.includes(phrase), `${version}: visible summary contains "${phrase}"`);
+    }
   }
 });
 

@@ -167,9 +167,10 @@ test('every release page in the build links to its Blog release post and keeps t
   }
 });
 
-test('a release with a summary shows the Objective line on the Releases list and folds its full notes on the page', {skip: !hasBuild && 'run npm run build first'}, () => {
+test('a release with a summary shows the Objective line on the Releases list, a Better than table and its full notes folded on the page', {skip: !hasBuild && 'run npm run build first'}, () => {
   const summaries = readReleaseSummaries();
   assert.ok(Object.keys(summaries).length >= 2);
+  const versions = [...readFileSync(join(siteDir, '..', 'CHANGELOG.md'), 'utf8').matchAll(/^## (\S+) \(\d{4}-\d{2}-\d{2}\)$/gm)].map((m) => m[1]);
   const listFiles = [join(buildDir, 'releases.html')];
   const pageDir = join(buildDir, 'releases', 'page');
   if (existsSync(pageDir)) {
@@ -184,6 +185,8 @@ test('a release with a summary shows the Objective line on the Releases list and
     });
   }
   for (const [version, summary] of Object.entries(summaries)) {
+    const previous = versions[versions.indexOf(version) + 1];
+    assert.ok(previous, `v${version}: no previous release`);
     const file = join(buildDir, 'releases', `v${version}.html`);
     assert.ok(existsSync(file), `missing release page ${version}`);
     const $ = load(readFileSync(file, 'utf8'));
@@ -193,6 +196,10 @@ test('a release with a summary shows the Objective line on the Releases list and
     assert.ok(details.text().length > 100, `v${version}: the full notes are missing from the details block`);
     const visible = $('.markdown').clone();
     visible.find('details').remove();
+    const table = visible.find('table');
+    assert.equal(table.length, 1, `v${version}: no Better than table`);
+    assert.deepEqual(table.find('thead th').map((_, el) => $(el).text().trim()).get(), [`Before in ${previous}`, `Now in ${version}`], `v${version}: table header`);
+    assert.equal(table.find('tbody tr').length, summary.better.length, `v${version}: table rows`);
     const visibleText = `${visible.text()} Full release notes`.replace(/\s+/g, ' ').trim();
     assert.ok(visibleText.split(' ').length <= 300, `v${version}: ${visibleText.split(' ').length} visible words`);
     assert.ok(visibleText.includes(summary.objective.replace(/[`*]/g, '')), `v${version}: the Objective is not visible at the top`);
@@ -201,6 +208,7 @@ test('a release with a summary shows the Objective line on the Releases list and
     const cardText = card.text().replace(/\s+/g, ' ').trim();
     assert.ok(cardText.includes(summary.objective.replace(/[`*]/g, '')), `v${version}: the list card does not show the Objective`);
     assert.ok(!cardText.includes('What is new'), `v${version}: the list card shows the full notes`);
+    assert.equal(card.find('table').length, 0, `v${version}: the list card shows the table`);
     assert.ok(card.find(`a[href="/releases/v${version}"]`).length >= 2, `v${version}: the list card has no link to the page`);
   }
 });

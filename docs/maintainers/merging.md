@@ -85,6 +85,14 @@ required check; (3) nobody can bypass the rules, administrators included; (4) a 
 `.github/` (for example with a CODEOWNERS entry), because the queue runs the workflow and `merge-gate.sh` from the
 candidate commit itself, so a change to them is judged by the version it brings.
 
+## Site preview on a pull request
+
+A pull request that changes `docs/`, `site/`, `README.md` or a workflow file always builds and checks the site
+(`site` workflow), but it gets no Vercel preview by default: each preview is billed. To get one, add the label
+`site-preview` to the pull request. Adding the label starts the build and the preview; every later push to the pull
+request deploys the preview again while the label stays. The preview URL appears as a comment on the pull request.
+Pull requests from forks never get a preview, because the deploy uses secrets. Adding any other label runs nothing.
+
 ## How long an e2e part takes
 
 Each part runs on its own runner and its own kind cluster. Measured in the merge-queue runs of 2026-11-26 to 2026-11-29

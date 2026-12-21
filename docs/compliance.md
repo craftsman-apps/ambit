@@ -279,7 +279,7 @@ These limits come from the current release. Tell your auditor about the ones tha
 
 ## Supply chain
 
-Ambit runs attack tests on every release and maps them to the OWASP Top 10 lists for agentic applications, MCP and LLM applications and to MITRE ATLAS, with the counting rule, the cases and the known accepted limits: see [Attack tests and the OWASP mapping](attack-tests.md).
+Ambit runs attack tests against a real test cluster and maps them to the OWASP Top 10 lists for agentic applications, MCP and LLM applications and to MITRE ATLAS, with the counting rule, the cases and the known accepted limits: see [Attack tests and the OWASP mapping](attack-tests.md).
 
 For every release, `.github/workflows/release.yml` calls the reusable workflow `.github/workflows/release-build.yml`. That workflow builds the console image `ghcr.io/craftsman-apps/ambit-console` (for `linux/amd64` and `linux/arm64`), packages both Helm charts, builds the CLI archives, and signs and attests all of it. Everything runs on GitHub-hosted runners.
 
@@ -334,7 +334,7 @@ gh attestation verify oci://ghcr.io/craftsman-apps/charts/ambit:0.9.0 --repo cra
   --source-ref refs/tags/v0.9.0
 ```
 
-Each command fails for a file, image or chart that was not built by this workflow in `craftsman-apps/ambit` on that tag. The release workflow runs the same checks on every release before it publishes the GitHub release (job `supply-chain-check`; see the [release checklist](https://github.com/craftsman-apps/ambit/blob/main/docs/maintainers/release-checklist.md)), by digest, and checks that the public tag points to the same digest.
+Each command fails for a file, image or chart that was not built by this workflow in `craftsman-apps/ambit` on that tag. The release workflow runs the same checks before it publishes the GitHub release (job `supply-chain-check`; see the [release checklist](https://github.com/craftsman-apps/ambit/blob/main/docs/maintainers/release-checklist.md)), by digest, and checks that the public tag points to the same digest.
 
 **Releases before 0.9.0.** Their attestations and image signatures name `release.yml` as the signer: use `--signer-workflow craftsman-apps/ambit/.github/workflows/release.yml` and `--certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release.yml@refs/tags/v<version>`. CLI archives, their SBOMs and `checksums.txt` are at build level 2, the image is signed from 0.4.0 (earlier images are not), and the charts and the other release files have no signature or attestation. There are no `.sigstore.json` files.
 
@@ -351,9 +351,9 @@ Image labels give the source repository, licence (Apache-2.0), version and commi
 
 The Helm charts have no SBOM. Third-party images that the chart installs (agentgateway, ToolHive, Dex, ClickHouse and others) come from their own projects, with their own release practices.
 
-## Scans on every change and release
+## Scans in CI
 
-Every change and every release is scanned with open-source tools. The scans run in CI and their JSON results are kept as workflow artifacts; the files that explain findings and the fields of the summary are described in [`security/README.md`](https://github.com/craftsman-apps/ambit/blob/main/security/README.md). A daily scheduled run on `main` runs the image scan and the Trivy VEX gate, so a new CVE in a pinned image shows up early; it is separate from pull requests and does not block them by itself.
+CI scans changes and the release workflow scans the images of a release, with open-source tools. The JSON results of the scans are kept as workflow artifacts; the files that explain findings and the fields of the summary are described in [`security/README.md`](https://github.com/craftsman-apps/ambit/blob/main/security/README.md). A daily scheduled run on `main` runs the image scan and the Trivy VEX gate, so a new CVE in a pinned image shows up early; it is separate from pull requests and does not block them by itself.
 
 | Tool | What it checks | When it runs | Where the result is |
 |---|---|---|---|
@@ -415,7 +415,7 @@ Scorecard checks how the project is built and maintained, not what the software 
 
 ## Ambit Proven report
 
-Every release has one public report, "Ambit Proven report: v<version>", that joins the results of every check of that release: the supply-chain checks, the scans, the attack tests, the measurements on a GitHub-hosted runner, the restart and rollback tests, and the versions of every part against upstream. The newest report is at [ambitproject.dev/proven](https://ambitproject.dev/proven); each release keeps its own page, `/proven/v<version>`. The report is made by the release workflow, nobody edits it by hand (the `ambit-proven-*` files are not release files in the sense of the section on build provenance above: they have no Sigstore bundle or attestation, and the release is published only when they are the files that the report job uploaded), and the release carries it as `ambit-proven-<version>.json` with the raw result files that it was made from. A check that did not run is shown as "not run" with the reason, never with a value. A release is not published when a check failed (a Critical or High finding without a written reason in an image that Ambit builds, or no file kind with verified build provenance, counts as failed; Critical or High findings in upstream images that are accepted through a dated exception, or Build level 3 for some file kinds only, are warnings that the report states), when a check did not run without a written reason on a short allow list in the repository, or when CodeQL has an open alert of Critical, High or Medium severity.
+An Ambit Proven report is one public report, "Ambit Proven report: v<version>", that joins the results of every check of its release: the supply-chain checks, the scans, the attack tests, the measurements on a GitHub-hosted runner, the restart and rollback tests, and the versions of every part against upstream. The newest report is at [ambitproject.dev/proven](https://ambitproject.dev/proven); each report keeps its own page, `/proven/v<version>`. The report is made by the release workflow, nobody edits it by hand (the `ambit-proven-*` files are not release files in the sense of the section on build provenance above: they have no Sigstore bundle or attestation, and the release is published only when they are the files that the report job uploaded), and the release carries it as `ambit-proven-<version>.json` with the raw result files that it was made from. A check that did not run is shown as "not run" with the reason, never with a value. A release is not published when a check failed (a Critical or High finding without a written reason in an image that Ambit builds, or no file kind with verified build provenance, counts as failed; Critical or High findings in upstream images that are accepted through a dated exception, or Build level 3 for some file kinds only, are warnings that the report states), when a check did not run without a written reason on a short allow list in the repository, or when CodeQL has an open alert of Critical, High or Medium severity.
 
 The comparison with the previous release is made on one cluster, one release right after the other, and is shown only when the two measurements are comparable: the direct baselines (the same requests without Ambit) of the two releases must agree, and a 99th percentile is shown only from a load sender that was on time. Otherwise the report says that the two measurements are not comparable in this run and gives the direct numbers. The method and the limits are in [Performance](performance.md#release-numbers-on-a-github-hosted-runner).
 

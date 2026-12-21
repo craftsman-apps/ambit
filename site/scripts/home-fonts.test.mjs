@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
 // The CSS minifier (cssnano discardUnused) drops an @font-face whose family no `font-family` declaration names, even
-// when a custom property (var(--sans)) uses it. Each font that src/css/home.css imports must be named literally.
+// when a custom property (var(--sans)) uses it. Each font that src/css/site.css imports (the pages of the site structure) must be named literally.
 export function unnamedFonts(css, familyOf) {
   const pkgs = [...new Set([...css.matchAll(/@import '@fontsource\/([^/]+)\//g)].map((m) => m[1]))];
   return pkgs.map(familyOf).filter((family) => !new RegExp(`font-family:\\s*['"]${family}['"]`).test(css));
@@ -12,8 +12,8 @@ export function unnamedFonts(css, familyOf) {
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
 const familyOf = (pkg) => read(`../node_modules/@fontsource/${pkg}/400.css`).match(/font-family: '([^']+)'/)[1];
 
-test('every font the homepage imports is named in a font-family declaration', () => {
-  assert.deepEqual(unnamedFonts(read('../src/css/home.css'), familyOf), []);
+test('every font the site pages import is named in a font-family declaration', () => {
+  assert.deepEqual(unnamedFonts(read('../src/css/site.css'), familyOf), []);
 });
 test('every font the docs pages import (custom.css) is named in a font-family declaration', () => {
   assert.deepEqual(unnamedFonts(read('../src/css/custom.css'), familyOf), []);

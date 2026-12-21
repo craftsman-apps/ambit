@@ -5,18 +5,20 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
-import {checkProvenBuild, provenPageProblems, stripCheck} from './check-proven-pages.mjs';
+import {checkProvenBuild, overviewProblems, provenPageProblems, stripCheck} from './check-proven-pages.mjs';
 import {provenRoutes} from '../plugins/proven.mjs';
 import {readReports, stripData} from './proven-lib.mjs';
-import {reportDescription, reportTitle} from '../src/components/proven/meta.ts';
+import {OVERVIEW_DESCRIPTION, OVERVIEW_TITLE, reportDescription, reportTitle} from '../src/components/proven/meta.ts';
 
 const RECORDED = fileURLToPath(new URL('./testdata/ambit-proven-0.9.0.json', import.meta.url));
+const overview = (extra = '') => `<html><head><title data-rh="true">${OVERVIEW_TITLE} | Ambit</title><meta data-rh="true" name="description" content="${OVERVIEW_DESCRIPTION}"></head><body><h1>Ambit Proven</h1>${extra}</body></html>`;
 const page = (v, extra = '') => `<html><head><title data-rh="true">Ambit Proven report: v${v} | Ambit</title><meta data-rh="true" name="description" content="Ambit Proven report: v${v}. The results of every check."><link data-rh="true" rel="canonical" href="https://ambitproject.dev/proven/v${v}"></head><body><h1>Ambit Proven report: v${v}</h1>${extra}</body></html>`;
 
-test('a version gets /proven/v<version>, and the newest also /proven', () => {
+test('a version gets /proven/v<version>, and /proven is the overview', () => {
   const reports = [{version: '0.9.1'}, {version: '0.9.0'}, {version: '0.9.0-rc.2'}];
   assert.deepEqual(provenRoutes(reports).map((r) => [r.path, r.version]),
     [['/proven/v0.9.1', '0.9.1'], ['/proven/v0.9.0', '0.9.0'], ['/proven/v0.9.0-rc.2', '0.9.0-rc.2'], ['/proven', '0.9.1']]);
+  assert.deepEqual(provenRoutes(reports).filter((r) => r.overview).map((r) => r.path), ['/proven']);
   assert.deepEqual(provenRoutes([]), []);
 });
 
@@ -36,7 +38,14 @@ test('a built page needs the title, one h1, the description and one canonical to
   assert.equal(provenPageProblems(noCanonical, '0.9.0').length, 1);
 });
 
-test('every report in the data folder has its page and /proven is the newest', () => {
+test('the overview needs its own title, one h1, its description and no canonical link to a report', () => {
+  assert.deepEqual(overviewProblems(overview()), []);
+  assert.equal(overviewProblems(page('0.9.0')).length, 4);
+  assert.match(overviewProblems(overview('<link rel="canonical" href="https://ambitproject.dev/proven/v0.9.0">'))[0], /canonical link points to a report/);
+  assert.match(overviewProblems(overview('<h1>x</h1>'))[0], /2 h1/);
+});
+
+test('every report in the data folder has its page and /proven is the overview', () => {
   const root = mkdtempSync(join(tmpdir(), 'proven-pages-'));
   try {
     const data = join(root, 'data');
@@ -46,13 +55,15 @@ test('every report in the data folder has its page and /proven is the newest', (
     const build = join(root, 'build');
     mkdirSync(join(build, 'proven'), {recursive: true});
     writeFileSync(join(build, 'proven', 'v0.9.0.html'), page('0.9.0'));
-    writeFileSync(join(build, 'proven.html'), page('0.9.1'));
+    writeFileSync(join(build, 'proven.html'), overview());
     const problems = checkProvenBuild(build, data);
     assert.deepEqual(problems, ['proven/v0.9.1: no built page (' + join(build, 'proven/v0.9.1.html') + ')']);
     writeFileSync(join(build, 'proven', 'v0.9.1.html'), page('0.9.1'));
     assert.deepEqual(checkProvenBuild(build, data), []);
     writeFileSync(join(build, 'proven.html'), page('0.9.0'));
     assert.match(checkProvenBuild(build, data)[0], /^proven: /);
+    rmSync(join(build, 'proven.html'));
+    assert.match(checkProvenBuild(build, data)[0], /^proven: no built page/);
     assert.deepEqual(checkProvenBuild(build, join(root, 'none')), []);
   } finally { rmSync(root, {recursive: true, force: true}); }
 });
@@ -112,7 +123,7 @@ test('the check writes deploy=false to GITHUB_OUTPUT for a release tag without i
     const dataDir = fileURLToPath(new URL('../src/data/proven', import.meta.url));
     const reports = existsSync(dataDir) ? readReports(dataDir) : [];
     for (const r of reports) { writeFileSync(join(build, 'proven', `v${r.version}.html`), page(r.version)); }
-    if (reports.length) writeFileSync(join(build, 'proven.html'), page(reports[0].version));
+    if (reports.length) writeFileSync(join(build, 'proven.html'), overview());
     const release = spawnSync(process.execPath, [script, build], {encoding: 'utf8', env: env('v99.0.0')});
     assert.equal(release.status, 0, release.stderr);
     assert.match(release.stdout, /::notice title=The site is not deployed from this tag::v99\.0\.0: the report of this version is added after the release run/);

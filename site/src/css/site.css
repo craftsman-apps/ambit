@@ -1,0 +1,131 @@
+@import '@fontsource/hanken-grotesk/400.css';
+@import '@fontsource/hanken-grotesk/500.css';
+@import '@fontsource/hanken-grotesk/600.css';
+@import '@fontsource/hanken-grotesk/700.css';
+@import '@fontsource/martian-mono/400.css';
+@import '@fontsource/martian-mono/500.css';
+/* The pages of the site structure (home, feature pages, stack, compare, security, glossary, Ambit Proven): the design of
+   site/design/site-v2, in the colors and fonts of the site ("signal path" in the logo blue, dark first, with a light mode).
+   Everything is scoped under .sx so nothing here reaches the docs, the Blog or the report pages. A page adds its own class
+   (.pg-home, .pg-feature, .pg-proven) for its own rules. The CSS minifier (cssnano discardUnused) drops an @font-face whose
+   family no font-family declaration names, so both families are named literally below. */
+[data-theme='dark'] .sx{color-scheme:dark;
+  --bg:#141619; --bg-2:#1A1D21; --bg-3:#22262B; --sunk:#0E1013; --line:#2B3036; --line-2:#22262B;
+  --ink:#E4E9EE; --ink-2:#C3CAD1; --muted:#939CA6; --faint:#848E98; --logo:#5B8DEF;
+  --sig:#5B8DEF; --sig-ink:#8AAFF4; --sig-dim:#17223A; --glow:rgba(91,141,239,.45);
+  --go:#2563EB; --go-hover:#1D4ED8; --on-go:#FFFFFF;
+  --ok:#5CC98A; --ok-dim:#16301F; --stop:#FF6F5F; --stop-dim:#3A1C19; --warn:#F0B85A; --warn-dim:#2E240F;
+  --term:#0E1013; --term-ink:#E4E9EE;
+  --ok-strong:#5CC98A; --stop-strong:#FF6F5F; --warn-strong:#F0B85A}
+[data-theme='light'] .sx{color-scheme:light;
+  --bg:#F4F6F7; --bg-2:#FFFFFF; --bg-3:#E6EAED; --sunk:#EAEEF1; --line:#D3D9DE; --line-2:#DCE1E5;
+  --ink:#16191D; --ink-2:#3A424A; --muted:#525B65; --faint:#626B75; --logo:#2563EB;
+  --sig:#2563EB; --sig-ink:#1A50C8; --sig-dim:#DCE6FB; --glow:rgba(37,99,235,.22);
+  --go:#2563EB; --go-hover:#1D4ED8; --on-go:#FFFFFF;
+  --ok:#137A4B; --ok-dim:#E1F3E8; --stop:#C7392B; --stop-dim:#F7E0DC; --warn:#965A06; --warn-dim:#F8ECD5;
+  --term:#16191D; --term-ink:#E4E9EE;
+  --ok-strong:#0F6B41; --stop-strong:#B22F20; --warn-strong:#7E4C00}
+/* Infima (the docs theme) styles these elements on every page. The variables below make its link, table and code rules
+   agree with this design, whatever the order of the style sheets. */
+.sx{--sans:'Hanken Grotesk',ui-sans-serif,system-ui,-apple-system,sans-serif;--mono:'Martian Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --ifm-link-color:var(--sig-ink);--ifm-link-hover-color:var(--sig-ink);--ifm-link-decoration:underline;--ifm-link-hover-decoration:underline;
+  --ifm-table-background:transparent;--ifm-table-stripe-background:transparent;--ifm-table-border-width:0;--ifm-table-cell-padding:0;
+  --ifm-code-background:transparent;--ifm-code-border-radius:0;--ifm-code-padding-horizontal:0;--ifm-code-padding-vertical:0;
+  background:var(--bg);color:var(--ink);font:17px/1.55 var(--sans);font-family:'Hanken Grotesk',ui-sans-serif,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.sx code,.sx pre,.sx .mono{font-family:'Martian Mono',ui-monospace,SFMono-Regular,Menlo,monospace}
+.sx code{font-size:.82em;background:var(--bg-3);padding:1px 4px;border-radius:2px;border:0;vertical-align:baseline}
+.sx pre{background:none;padding:0;margin:0;border-radius:0;font-size:inherit;line-height:inherit}
+.sx *,.sx *::before,.sx *::after{box-sizing:border-box}
+.sx h1,.sx h2,.sx h3,.sx h4{margin:0;font-weight:600;letter-spacing:-.025em;line-height:1.08;color:inherit;font-family:inherit}
+.sx p,.sx figure,.sx dl,.sx dd{margin:0}
+.sx ul,.sx ol{margin:0;padding:0;list-style:none}
+.sx img{max-width:100%;height:auto;display:block}
+.sx table{display:table;margin:0;overflow:visible;width:100%}
+.sx table tr{background:none;border:0}
+.sx th,.sx td{border:0;background:none}
+.sx [id]{scroll-margin-top:calc(var(--ifm-navbar-height) + 16px)}
+.sx :focus-visible{outline:2px solid var(--sig);outline-offset:3px}
+.sx .sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.sx .ptag.plan{color:var(--warn);border:1px dashed var(--warn);background:transparent}
+.sx .wrap{max-width:1180px;margin:0 auto;padding:0 32px}
+.sx .mk{font:500 12px/1.4 'Martian Mono',monospace;color:var(--sig-ink);letter-spacing:.02em}
+.sx .lede{color:var(--muted);font-size:18px;max-width:64ch;margin-top:16px;line-height:1.55}
+.sx .btn{display:inline-flex;align-items:center;gap:10px;height:46px;padding:0 20px;border-radius:4px;font:600 15px/1 'Hanken Grotesk',sans-serif;text-decoration:none;border:1px solid var(--line);color:var(--ink);background:transparent;white-space:nowrap}
+.sx .btn:hover{border-color:var(--ink-2)}
+.sx .btn.go{background:var(--go);border-color:var(--go);color:var(--on-go);box-shadow:0 0 24px -6px var(--glow)}
+.sx .btn.go:hover{background:var(--go-hover)}
+.sx .ctas{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}
+.sx .ptag{display:inline-flex;align-items:center;font:500 11.5px/1 'Martian Mono',monospace;padding:5px 7px;border-radius:3px;white-space:nowrap;vertical-align:middle}
+.sx .ptag.today{color:var(--ok);background:var(--ok-dim)}
+.sx .ptag.exp{color:var(--warn);background:var(--warn-dim)}
+.sx .ptag.off{color:var(--muted);background:var(--bg-3)}
+.sx .res{display:inline-flex;align-items:center;gap:6px;font:600 12px/1 'Martian Mono',monospace;padding:5px 8px;border-radius:3px;white-space:nowrap}
+.sx .res::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
+.sx .res.pass{color:var(--ok);background:var(--ok-dim)}
+.sx .res.warn{color:var(--warn);background:var(--warn-dim)}
+.sx .res.fail{color:var(--stop);background:var(--stop-dim)}
+.sx .res.na{color:var(--muted);background:var(--bg-3)}
+.sx .res.score{color:var(--sig-ink);background:var(--sig-dim)}
+.sx section.s{padding:72px 0;border-bottom:1px solid var(--line)}
+.sx section.s.alt{background:var(--bg-2)}
+.sx section.s h2{font-size:38px;margin-top:12px;max-width:26ch}
+.sx .card{border:1px solid var(--line);border-radius:8px;background:var(--bg-2);padding:20px}
+.sx section.alt .card{background:var(--bg)}
+.sx .src,
+.sx .tfoot{margin-top:12px;font-size:13px;color:var(--faint);max-width:100ch;line-height:1.5}
+.sx .term{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:help;text-decoration:underline dotted color-mix(in srgb,var(--sig) 75%,transparent);text-decoration-thickness:1.5px;text-underline-offset:3px;text-align:inherit;line-height:inherit;letter-spacing:inherit}
+.sx .term:hover{color:var(--sig-ink)}
+.sx .tn{position:fixed;inset:auto;margin:0;max-width:min(340px,calc(100vw - 24px));padding:12px 14px;border:1px solid color-mix(in srgb,var(--sig) 45%,var(--line));border-radius:8px;background:var(--bg-2);color:var(--ink-2);font:400 14px/1.5 'Hanken Grotesk',sans-serif;letter-spacing:0;text-align:left;box-shadow:0 18px 40px -18px rgba(0,0,0,.6)}
+.sx .tn:not(:popover-open){display:none !important}
+.sx .tn b{display:block;color:var(--ink);font-weight:600;margin-bottom:3px}
+.sx .tn a{display:inline-block;margin-top:6px;font-size:13px}
+.sx .tbox{margin-top:26px;border:1px solid var(--line);border-radius:8px;background:var(--bg-2);overflow-x:auto}
+.sx section.alt .tbox{background:var(--bg)}
+.sx .tbox table{border-collapse:collapse;width:100%;font-size:14px}
+.sx .tbox th,
+.sx .tbox td{text-align:left;vertical-align:top;padding:11px 14px;border-bottom:1px solid var(--line-2);color:var(--ink-2)}
+.sx .tbox thead th{font-weight:600;font-size:13.5px;background:var(--sunk);color:var(--ink)}
+.sx .tbox tbody th{font-weight:600;color:var(--ink)}
+.sx .tbox tbody tr:last-child > *{border-bottom:0}
+.sx .tbox .am{background:var(--sig-dim)}
+.sx .tbox small{display:block;color:var(--muted);font-size:12.5px;font-weight:400;margin-top:2px}
+.sx .num{font-family:'Martian Mono',monospace;font-size:13px;white-space:nowrap}
+.sx .v{display:block;font-weight:600;color:var(--ink);margin-bottom:2px}
+.sx .v.yes{color:var(--ok)}
+.sx .v.no{color:var(--stop)}
+.sx .v.part{color:var(--warn)}
+.sx .nterm{margin:0;background:var(--term);color:var(--term-ink);border-radius:8px;overflow:hidden;border:1px solid #000}
+.sx .nterm .bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #2B3036;font:500 12px/1 'Martian Mono',monospace;color:#939CA6}
+.sx .nterm pre{margin:0;padding:14px 16px 16px;font:12.5px/1.75 'Martian Mono',monospace;white-space:pre-wrap;color:var(--term-ink)}
+.sx .nterm .p{color:#8AAFF4}
+.sx .nterm .m{color:#848E98}
+.sx .nterm .g{color:#5CC98A}
+[data-theme='dark'] .sx .lt,
+[data-theme='light'] .sx .dk{display:none}
+.sx .shot{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--bg-2)}
+.sx .shot .wb{display:flex;justify-content:space-between;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);font:500 11.5px/1.3 'Martian Mono',monospace;color:var(--muted)}
+.sx .shot figcaption{padding:10px 12px;font-size:13.5px;color:var(--muted);border-top:1px solid var(--line-2)}
+@media (max-width:900px){
+.sx section.s h2{font-size:30px}
+}
+@media (max-width:620px){
+.sx .wrap{padding:0 18px}
+.sx section.s{padding:52px 0}
+}
+@supports not selector(:popover-open){.sx .tn{display:none !important}}
+
+/* The header block of a page: breadcrumb, headline, one paragraph. */
+.sx .top{padding:40px 0 56px;border-bottom:1px solid var(--line)}
+.sx .crumb{font-size:14px;color:var(--muted)}
+.sx .crumb a{color:var(--muted)}
+.sx .top h1{margin-top:14px;font-size:44px;letter-spacing:-.035em;line-height:1.05;max-width:18ch}
+.sx .top .lede{font-size:19px;color:var(--ink-2)}
+
+/* Glossary. */
+.sx.pg-glossary .az{margin-top:26px;display:flex;flex-wrap:wrap;gap:8px}
+.sx.pg-glossary .az a{font:500 12.5px/1 var(--mono);color:var(--sig-ink);background:var(--sig-dim);padding:8px 10px;border-radius:4px;text-decoration:none}
+.sx.pg-glossary section{padding:40px 0 8px}
+.sx.pg-glossary h2{font-size:30px}
+.sx.pg-glossary dl{margin-top:16px;display:grid;gap:0;max-width:78ch}
+.sx.pg-glossary dt{margin-top:22px;font-weight:600;font-size:18px;color:var(--ink)}
+.sx.pg-glossary dd{margin-top:4px;color:var(--ink-2);line-height:1.55}

@@ -38,7 +38,7 @@ test('the rollback needs the three phases, all true', () => {
 });
 
 test('version currency is read from the versions, apart from the advisories', () => {
-  const newestWithAdvisory = part({name: 'Gateway API CRDs', status: 'behind', pinned: 'v1.7.1', sameLine: '1.7.1', advisories: [adv()]});
+  const newestWithAdvisory = part({name: 'Gateway API CRDs', status: 'waiting_on_upstream', pinned: 'v1.7.1', sameLine: '1.7.1', advisories: [adv()]});
   const outdatedWithAdvisory = part({name: 'Outdated', status: 'behind', pinned: 'v1.0.0', sameLine: '1.0.3', advisories: [adv()]});
   const outdated = part({name: 'Old', status: 'behind', pinned: 'v1.0.0', sameLine: '1.0.3'});
   const tagWithSuffix = part({name: 'Valkey', status: 'current', pinned: '9.1.5-alpine', sameLine: '9.1.5'});
@@ -57,7 +57,7 @@ test('version currency is read from the versions, apart from the advisories', ()
 });
 
 test('the versions card shows the corrected count, and every other card the value of the report', () => {
-  const rows = [part(), part({name: 'Gateway API CRDs', status: 'behind', pinned: 'v1.7.1', sameLine: '1.7.1', advisories: [adv()]})];
+  const rows = [part(), part({name: 'Gateway API CRDs', status: 'waiting_on_upstream', pinned: 'v1.7.1', sameLine: '1.7.1', advisories: [adv()]})];
   const versions = check({id: 'versions', status: 'warn', value: '1 of 2 checked parts on the newest patch of their line'});
   assert.equal(shownValue(versions, rows), '2 of 2 checked parts on the newest patch of their line');
   assert.equal(shownValue(check({value: '0 open alerts'}), rows), '0 open alerts');

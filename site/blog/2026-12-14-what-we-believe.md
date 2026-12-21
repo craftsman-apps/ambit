@@ -36,7 +36,7 @@ Hosted gateways, such as AWS Bedrock AgentCore Gateway and Cloudflare AI Gateway
 
 ## How we show it: Ambit Proven
 
-Ambit Proven is our verification suite. Every change that touches security gets a security review before it is merged, and end-to-end tests run on a cluster in the merge queue. On 2026-12-14, 15 security advisories were published, each with the version that fixes it. Since Ambit 0.9.0 (released 2026-12-20), each release publishes a report of the checks it passed, on its release page and at `/proven/v0.9.0`. A check that failed stops the release, and a check that did not run is named with its reason ([Ambit 0.9.0](/blog/ambit-0-9-0)).
+Ambit Proven is our verification suite. Every change that touches security gets a security review before it is merged, and end-to-end tests run on a cluster in the merge queue. On 2026-12-14, 15 security advisories were published, each with the version that fixes it. Ambit Proven publishes reports of the checks a release passed, at [/proven](/proven). A check that failed stops the release, and a check that did not run is named with its reason.
 
 ## Sources
 

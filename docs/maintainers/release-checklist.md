@@ -22,6 +22,18 @@ result here (spec of the CLI, section 9.3).
 The website, the Helm charts, the image and the CLI are all released from one tagged commit. Merging to `main`
 deploys nothing.
 
+**Ambit Proven runs only for a minor or major release** (owner rule 2026-12-21): `v0.10.0`, `v1.0.0` and their `-rc.N` tags, that is
+a tag whose patch number is 0. A patch release (`v0.9.1`, `v0.9.1-rc.1`, a tag whose patch number is not 0) does not run the release run
+on a kind cluster (step 3), the job `proof`, the job `proven-report` (step 6) or the site page (step 7); it has no report of its own.
+The script `.github/scripts/release-kind.sh` decides this from the tag name (`release.yml`, job `kind`, and `scan.yml`), and a tag
+that is not `vX.Y.Z` or `vX.Y.Z-...` stops the release before anything is built. What a patch release still has: the build, every
+signature, attestation and SBOM, the scan (with Pod Security recorded as "not run", because that result comes from the release run),
+`supply-chain-check`, `publish-release` and the channels. The first lines of its release notes say which report applies:
+`Ambit Proven report: vX.Y.0 (this patch release adds no new Proven run): https://ambitproject.dev/proven/vX.Y.0`. The workflow writes them
+itself (`release-build.yml`, job `draft`: `kind` passes the text as the input `notes`, and `gh release create --notes` puts it in front of
+the generated notes), so the person who edits the notes by hand keeps that line. A patch release must therefore contain only fixes: a change
+that needs a new Proven run (a new feature, a changed default, a new part) is a minor release.
+
 1. Run `python3 hack/versions.py --json versions.json --markdown versions-table.md` and move every part to the newest
    patch on its line (the upstream fix rule in [Upstream updates](upstream-updates.md)). Attach
    `versions-table.md` to the release pull request. A part left off the newest patch on its line needs the reason
@@ -36,7 +48,9 @@ deploys nothing.
    (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.9.x").
    The site Releases section (one page per version) is generated from `CHANGELOG.md` (without "Unreleased") and appears at the next `v*` or `site-*` tag.
    The release post is a Blog post in `site/blog/` with the date, the tag `release`, `release_version` and `description` in its front matter, and an image under `site/static/img/blog/`; the release page `/releases/v<version>` keeps the changelog and links to that post instead of repeating it.
-3. Run the release run, then push the tag on that commit. The release run measures the commit on a kind cluster on a
+3. For a minor or major release (patch number 0), run the release run, then push the tag on that commit. For a patch release go
+   straight to "Push the tag on that commit" below: no release run is started, and the `release` workflow does not look for one.
+   The release run measures the commit on a kind cluster on a
    GitHub-hosted runner, together with the previous release on the same runner (package AP8, `.github/workflows/release-proof.yml`).
    Start it before you ask for the tag, with the full 40-character commit ID (a short ID or a branch name is refused):
 
@@ -72,8 +86,9 @@ deploys nothing.
    `git worktree add ../gate-check <commit> && (cd ../gate-check && go run ./cmd/presetcheck gate)`, then `git worktree remove ../gate-check`.
    If it refuses (results older than 7 days, or code that the gate watches changed since the last full run), run `make preset-live`,
    merge the new `test/presets/results.json`, and start the release run again on the new commit (see `docs/maintainers/preset-testing.md`).
-   The `release` workflow stops before it builds anything when no successful run exists for the tagged commit (job `proof`
-   of `release.yml`), and takes the artifact into the release run for the release report (package AP10).
+   The `release` workflow stops before it builds anything when no successful run exists for the tagged commit of a minor or major
+   release (job `proof` of `release.yml`; a patch release skips it), and takes the artifact into the release run for the release
+   report (package AP10).
 
    Push the tag on that commit: `git tag v0.2.0 <commit>` then `git push origin v0.2.0`. The `release` workflow
    publishes the image, the charts and the CLI; the `site` workflow deploys ambitproject.dev from the same commit.
@@ -98,7 +113,8 @@ deploys nothing.
    run on a kind cluster (step 3 above) also runs the Pod Security restricted check
    (`.github/scripts/pod-security.sh`) on the upgraded candidate. Its `pod-security.json` goes into `scan-results` before the
    summary is written, and `scan-summary.py --release` fails the release when the file is missing or a pod and rule
-   in it have no reviewed exception.
+   in it have no reviewed exception. A patch release has no release run, so no `pod-security.json`: `scan.yml` runs
+   `scan-summary.py --release --no-release-proof`, which records Pod Security as "not run" and keeps every other release rule.
 4. Approve the `cli-channels` job (Homebrew, npm, Scoop and winget) after the checksum check passes. Before it
    writes any channel, the job proves with `gh attestation verify` that `checksums.txt` was made by this repository's
    release workflow. Only the highest stable tag reaches the channels: a re-run of an older tag's workflow is not
@@ -137,7 +153,8 @@ deploys nothing.
    Artifact Hub reads the charts from the registry: `publish-oci` pushes `charts/<chart>/artifacthub-repo.yml` to the tag
    `artifacthub.io` of each chart (the file holds only the `repositoryID` line of the verified publisher: no owners, names, e-mail addresses or comments).
 
-6. The `proven-report` job runs after `supply-chain-check` and before `publish-release` (package AP10). It joins the results of
+6. The `proven-report` job (minor and major releases only; a patch release skips it, and `publish-release` then publishes a draft that
+   has no `ambit-proven-*` file) runs after `supply-chain-check` and before `publish-release` (package AP10). It joins the results of
    every check of the release into one file, `ambit-proven-<version>.json`, with `hack/proven-report.py`, and uploads it
    to the **draft** release together with the raw results (`ambit-proven-<version>-scan-summary.json`, `-proof-summary.json`,
    `-runner.json`, `-stress.json`, `-restarts.json`, `-rollback.json`, `-pod-security.json`, `-attack-results.json`,
@@ -160,7 +177,8 @@ deploys nothing.
    before the job fails, and the job summary lists each blocking check with its reason. Read the job summary before you approve
    `cli-channels`. To see the file again before the release is public: the artifact `ambit-proven-report`
    of the run (kept 30 days). Re-run only this job with "Re-run failed jobs"; it replaces the files of the earlier attempt.
-7. The site page. After the tag and before the site tag (the site goes live one day after the release tag), open a small pull
+7. The site page (minor and major releases only; a patch release has no report to add, and the site goes live from a site tag as
+   usual). After the tag and before the site tag (the site goes live one day after the release tag), open a small pull
    request that adds the released report to the site. It needs no network during the site build:
 
    ```sh

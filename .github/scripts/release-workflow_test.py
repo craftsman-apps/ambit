@@ -200,11 +200,31 @@ def main():
             check(forbidden not in text, f"{name}: must not use `{forbidden}` (a published release is immutable)")
 
     # ---- release.yml only calls, checks and publishes
-    for job in ("proof", "build", "highest", "supply-chain-check", "proven-report", "publish-release", "cli-channels", "cli-windows"):
+    for job in ("kind", "proof", "build", "highest", "supply-chain-check", "proven-report", "publish-release", "cli-channels", "cli-windows"):
         check(job in rj, f"release.yml: missing job {job}")
     check("uses: ./.github/workflows/release-build.yml" in rj.get("build", ""), "release.yml: build must call release-build.yml")
-    # nothing is built before a successful release run on a GitHub-hosted runner exists for this commit (package AP8)
-    check(needs_of(rj.get("build", "")) == {"proof"}, "release.yml: build must need proof, and nothing else")
+    # nothing is built before a successful release run on a GitHub-hosted runner exists for this commit (package AP8), except for a patch
+    # release: Ambit Proven runs only for a minor or major release, and one script (release-kind.sh) decides which this tag is
+    kind = rj.get("kind", "")
+    check(needs_of(rj.get("build", "")) == {"kind", "proof"}, "release.yml: build must need kind and proof, and nothing else")
+    check(needs_of(kind) == set() and permissions_of(kind) == {"contents": "read"}, "release.yml: kind must need nothing and have only contents read")
+    check('out=$(.github/scripts/release-kind.sh "$GITHUB_REF_NAME")' in kind and "| tee -a \"$GITHUB_OUTPUT\"" in kind,
+          "release.yml: kind must run release-kind.sh on the tag into a variable before it writes the output (a pipe from the script would hide a refused tag)")
+    check("sparse-checkout: .github/scripts" in kind and "persist-credentials: false" in kind, "release.yml: kind checks out only .github/scripts, without a token")
+    scan_text = open(path.replace("release.yml", "scan.yml"), encoding="utf-8").read()
+    check(release.count('release-kind.sh "$GITHUB_REF_NAME"') == 1 and scan_text.count('release-kind.sh "$GITHUB_REF_NAME"') == 1,
+          "the tag kind is decided by release-kind.sh alone (release.yml: job kind, scan.yml: one step), not by a pattern in a job")
+    check(re.search(r"=~|BASH_REMATCH|startsWith\(github\.ref_name", release) is None, "release.yml must not decide the tag kind with its own pattern")
+    check(needs_of(rj.get("proof", "")) == {"kind"} and if_of(rj.get("proof", "")) == "needs.kind.outputs.patch != 'true'",
+          "release.yml: proof must need kind and be skipped only when kind says patch=true (an unknown answer runs it)")
+    check(if_of(rj.get("build", "")) == "!cancelled() && needs.kind.result == 'success' && (needs.kind.outputs.patch == 'true' || needs.proof.result == 'success')",
+          "release.yml: build must run only when kind succeeded and (kind says patch=true, or proof succeeded)")
+    check("needs.kind.outputs.notes" in rj.get("build", "") and "notes:" in rj.get("build", ""), "release.yml: build must pass the notes of kind to release-build.yml")
+    check(if_of(rj.get("proven-report", "")) == "needs.kind.outputs.patch != 'true'" and "kind" in needs_of(rj.get("proven-report", "")),
+          "release.yml: proven-report must be skipped only when kind says patch=true")
+    check(if_of(rj.get("publish-release", "")) == "!cancelled() && needs.kind.result == 'success' && needs.build.result == 'success' && needs.highest.result == 'success' && needs.supply-chain-check.result == 'success' && (needs.kind.outputs.patch == 'true' || needs.proven-report.result == 'success')"
+          and "kind" in needs_of(rj.get("publish-release", "")),
+          "release.yml: publish-release must need build, highest and supply-chain-check to succeed, and proven-report too unless kind says patch=true")
     proof = rj.get("proof", "")
     check(permissions_of(proof) == {"contents": "read", "actions": "read"}, "release.yml: proof must have only contents read and actions read")
     check(".github/scripts/proof-find.sh \"$GITHUB_SHA\" \"$GITHUB_REF_NAME\"" in proof, "release.yml: proof must look for the release-proof run of GITHUB_SHA on main or the release branch of the tag's line")
@@ -328,6 +348,13 @@ def main():
 
     draft = bj.get("draft", "")
     check({"stage", "attest", "publish-oci"} <= needs_of(draft), "draft must need stage, attest and publish-oci")
+    # the notes of a patch release are data: an input read through the environment, put in front of the generated notes
+    check(re.search(r"(?m)^    inputs:\n      notes:\n(?:        .*\n)*?        type: string\n        default: \"\"", build) is not None,
+          "release-build.yml: the notes input must be an optional string that defaults to empty")
+    check(len(re.findall(r"\$\{\{\s*inputs\.notes\s*\}\}", build)) == 1 and 'NOTES: "${{ inputs.notes }}"' in draft,
+          "release-build.yml: inputs.notes must be read once, through the environment of the draft job")
+    check('lead=(); if [ -n "$NOTES" ]; then lead=(--notes "$NOTES"); fi' in draft and '--generate-notes "${lead[@]}"' in draft,
+          "release-build.yml: the draft must put a non-empty NOTES in front of the generated notes (--notes with --generate-notes)")
     check("gh release create" in draft and "--draft" in draft, "draft must create the release as a draft")
     check("--latest=false" in draft, "the draft must not be the latest release")
     check("release-bundles/*" in draft and "release-files/*" in draft, "draft must upload every file and every bundle")
@@ -415,12 +442,37 @@ def main():
     check(ok == set(bj), f"with a passing scan every job of release-build.yml must run, but {sorted(set(bj) - ok)} do not")
     # The caller: `build` fails when a job in it fails; nothing that checks, publishes or announces may run.
     after_build = simulate(release, {"build": "failure"}, {"highest": {"highest": "true"}})
-    check(after_build <= {"proof", "highest"}, f"jobs of release.yml that run after a failed build: {sorted(after_build - {'proof', 'highest'})}")
+    check(after_build <= {"kind", "proof", "highest"}, f"jobs of release.yml that run after a failed build: {sorted(after_build - {'kind', 'proof', 'highest'})}")
+    minor = {"kind": {"patch": "false"}, "highest": {"highest": "true"}}
+    patch = {"kind": {"patch": "true"}, "highest": {"highest": "true"}}
     # No successful release-proof run: nothing at all runs after the proof job (nothing is built, staged, signed or published).
-    after_proof = simulate(release, {"proof": "failure"}, {"highest": {"highest": "true"}})
-    check(after_proof == set(), f"jobs of release.yml that run after a failed proof: {sorted(after_proof)}")
-    ok = simulate(release, {}, {"highest": {"highest": "true"}})
+    after_proof = simulate(release, {"proof": "failure"}, minor)
+    check(after_proof == {"kind"}, f"jobs of release.yml that run after a failed proof: {sorted(after_proof - {'kind'})}")
+    # A proof that did not run does not open a minor or major release either (only kind: patch=true skips it).
+    after_skipped_proof = simulate(release, {"proof": "skipped"}, minor)
+    check(after_skipped_proof == {"kind"}, f"jobs of release.yml that run after a skipped proof of a minor release: {sorted(after_skipped_proof - {'kind'})}")
+    # A tag that release-kind.sh refuses (kind fails) runs nothing: no proof, no build, no publish.
+    after_kind = simulate(release, {"kind": "failure"}, {"highest": {"highest": "true"}})
+    check(after_kind == set(), f"jobs of release.yml that run after a failed kind: {sorted(after_kind)}")
+    # A minor or major release runs every job, proof and proven-report included.
+    ok = simulate(release, {}, minor)
     check(ok == set(rj), f"with a passing build every job of release.yml must run, but {sorted(set(rj) - ok)} do not")
+    # A patch release skips proof and proven-report and nothing else: it still builds, signs, scans, checks, publishes and goes to the channels.
+    ok_patch = simulate(release, {}, patch)
+    check(ok_patch == set(rj) - {"proof", "proven-report"},
+          f"a patch release must skip exactly proof and proven-report, but the jobs that do not run are {sorted(set(rj) - ok_patch)}")
+    # ... and the checks still stop it: a failed build or supply-chain-check publishes nothing, also for a patch release.
+    for failed in ("build", "supply-chain-check", "highest"):
+        after = simulate(release, {failed: "failure"}, patch)
+        check(not (after & {"publish-release", "cli-channels", "cli-windows"}), f"a patch release publishes after a failed {failed}: {sorted(after)}")
+    # ... and a patch release does not publish when proven-report ran and failed (it cannot run for patch=true, but a skipped
+    # proven-report is accepted only with patch=true: with patch=false a skipped proven-report publishes nothing).
+    after_skipped_report = simulate(release, {"proven-report": "skipped"}, minor)
+    check(not (after_skipped_report & {"publish-release", "cli-channels", "cli-windows"}),
+          f"a skipped proven-report of a minor release publishes: {sorted(after_skipped_report)}")
+    # An unknown kind answer (no output) is not patch=true: proof and proven-report run, and nothing is skipped by accident.
+    unknown = simulate(release, {}, {"highest": {"highest": "true"}})
+    check(unknown == set(rj), f"without a patch=true answer every job must run, but {sorted(set(rj) - unknown)} do not")
     # The check stops the release: a failed supply-chain-check keeps the draft unpublished and the channels untouched.
     after_check = simulate(release, {"supply-chain-check": "failure"}, {"highest": {"highest": "true"}})
     check(not (after_check & {"proven-report", "publish-release", "cli-channels", "cli-windows"}),

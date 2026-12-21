@@ -5,15 +5,44 @@ on:
 permissions: {}
 
 # The order of a release:
-#   proof (a successful release-proof.yml run on a GitHub-hosted runner exists for this very commit; without one nothing is built)
+#   kind (minor or major release, or patch release: .github/scripts/release-kind.sh; a tag it does not understand stops the release)
+#   proof (a minor or major release only: a successful release-proof.yml run on a GitHub-hosted runner exists for this very commit;
+#          without one nothing is built)
 #     -> build (release-build.yml: stage, scan, files, attest, publish-oci, draft)
 #     -> supply-chain-check (checks the draft release, the image and both charts from the outside)
-#     -> proven-report (the Ambit Proven report of this release and its raw results, uploaded to the draft; AP10)
+#     -> proven-report (a minor or major release only: the Ambit Proven report of this release and its raw results, uploaded to the draft; AP10)
 #     -> publish-release (publishes the draft: the last change to a release, it is immutable after it)
 #     -> cli-channels (Homebrew, npm, Scoop, winget; needs approval) -> cli-windows.
+# Ambit Proven (the release run on a kind cluster, the attack tests and measurements, and the report) runs only for a minor or major
+# release: v0.10.0, v1.0.0 and their -rc.N tags. A patch release (v0.9.1, v0.9.1-rc.1) skips `proof` and `proven-report` and its notes
+# name the report of its minor line. Everything else (build, signatures, attestations, SBOMs, the scan, supply-chain-check, the channels)
+# runs for every release. A skipped job is accepted only when `kind` succeeded and says patch=true.
 # Everything that builds, signs or attests is in release-build.yml (SLSA Build level 3): its certificates name that file.
 # This file only calls it, checks its result and publishes. A failed scan or check stops everything after it.
 jobs:
+  # Which kind of release is this tag (.github/scripts/release-kind.sh, which has a test): a patch release (the patch number is not 0)
+  # runs no Ambit Proven. The one script decides, here and in scan.yml; a tag it refuses fails this job and stops the release.
+  kind:
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    outputs:
+      patch: "${{ steps.kind.outputs.patch }}"
+      notes: "${{ steps.kind.outputs.notes }}"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Minor or major release (Ambit Proven runs), or patch release (it does not)?
+        id: kind
+        # The script's output goes to a variable first: a refused tag must fail this step (a pipe into tee would hide its exit code).
+        run: |
+          out=$(.github/scripts/release-kind.sh "$GITHUB_REF_NAME")
+          printf '%s\n' "$out" | tee -a "$GITHUB_OUTPUT"
+          if [ "$(printf '%s\n' "$out" | sed -n 1p)" = patch=true ]; then
+            echo "::notice::$GITHUB_REF_NAME is a patch release: no release run (proof) and no Ambit Proven report. Its release notes name the report of its minor line."
+          fi
+
   # The release run on a GitHub-hosted runner (release-proof.yml, package AP8) must have passed for the commit that this tag
   # points at: the previous release and this one measured on a kind cluster, the suites, the Pod Security check and the
   # attack tests. Start it before you push the tag: `gh workflow run release-proof.yml -f ref=<commit>`
@@ -21,7 +50,10 @@ jobs:
   # finds that run (.github/scripts/proof-find.sh, which has a test), takes its artifact into this run as `release-proof`
   # (the Pod Security result for the scan summary, and the numbers for the release report, package AP10), and stops the release
   # before anything is built, pushed or signed when there is none.
+  # Skipped for a patch release (needs kind: patch=true). A job-level `if` without a status function also needs `kind` to have succeeded.
   proof:
+    needs: kind
+    if: ${{ needs.kind.outputs.patch != 'true' }}
     runs-on: ubuntu-latest
     permissions: { contents: read, actions: read }
     steps:
@@ -55,10 +87,16 @@ jobs:
         with: { name: release-proof, path: release-proof, retention-days: 30, if-no-files-found: error }
 
   # The caller's permissions are the most that the jobs of release-build.yml can ask for; each of them asks for less.
+  # `proof` is skipped for a patch release, and a skipped job in `needs` skips this one unless the condition says otherwise. So the
+  # condition is written out: `kind` succeeded, and either it says patch=true (no release run for a patch release) or `proof`
+  # succeeded. A failed or cancelled `kind` or `proof` runs nothing: `kind` failing leaves patch empty, which is not 'true'.
   build:
-    needs: proof
+    needs: [kind, proof]
+    if: ${{ !cancelled() && needs.kind.result == 'success' && (needs.kind.outputs.patch == 'true' || needs.proof.result == 'success') }}
     permissions: { contents: write, packages: write, id-token: write, attestations: write }
     uses: ./.github/workflows/release-build.yml
+    # The first lines of the release notes of a patch release (the Ambit Proven report that applies); empty for a minor or major release.
+    with: { notes: "${{ needs.kind.outputs.notes }}" }
 
   # A re-run of the workflow of an older stable tag must not make that tag the latest again, nor send an old
   # version to the channels (#108 W2). Prerelease tags are never the highest.
@@ -147,8 +185,10 @@ jobs:
   # written reason that the report page shows), or when CodeQL has an open alert of Critical, High or Medium severity. Warnings do not
   # stop the release. The report and the raw files are uploaded before the job fails, so the draft shows why; fix the cause and re-run
   # the job (an upload replaces the file of the same name). The job summary lists each blocking check with its reason.
+  # Skipped for a patch release: it has no release run to join, and its release notes name the report of its minor line.
   proven-report:
-    needs: [proof, build, supply-chain-check]
+    needs: [kind, proof, build, supply-chain-check]
+    if: ${{ needs.kind.outputs.patch != 'true' }}
     runs-on: ubuntu-latest
     outputs: { files: "${{ steps.hash.outputs.files }}" }
     # contents: write because GitHub shows a draft release only to a token with write access, and the files are uploaded to it;
@@ -222,8 +262,11 @@ jobs:
   # Publishes the draft release: the last change to it. Immutable releases: no file can be added afterwards, so
   # everything was uploaded by the draft job and checked above. A prerelease is never the latest release. The latest
   # release is set here, in the same call, so install.sh and install.ps1 never find a latest release without its files.
+  # `proven-report` is skipped for a patch release (which has no ambit-proven-* files: PROVEN is then empty, and draft-release.sh refuses a
+  # draft that has any). Every other job must have succeeded; the condition lets only `proven-report` be skipped, and only for patch=true.
   publish-release:
-    needs: [build, highest, supply-chain-check, proven-report]
+    needs: [kind, build, highest, supply-chain-check, proven-report]
+    if: ${{ !cancelled() && needs.kind.result == 'success' && needs.build.result == 'success' && needs.highest.result == 'success' && needs.supply-chain-check.result == 'success' && (needs.kind.outputs.patch == 'true' || needs.proven-report.result == 'success') }}
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:

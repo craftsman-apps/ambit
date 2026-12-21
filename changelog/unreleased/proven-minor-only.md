@@ -1,0 +1,1 @@
+- Ambit Proven now runs only for a minor or major release (for example 0.10.0 or 1.0.0). A patch release (for example 0.9.1) is built, signed, scanned and checked as before, but it has no new Ambit Proven run and no report of its own; the first lines of its release notes name the report of its minor line and link to it.

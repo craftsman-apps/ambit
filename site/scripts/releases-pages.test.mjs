@@ -4,8 +4,8 @@ import {existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync} from 
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {describeRelease, postOf, releasePages, writeReleases} from './releases-pages.mjs';
-import {readReleasePosts} from './blog-posts.mjs';
+import {describeRelease, postOf, readReleaseSummaries, releasePages, writeReleases} from './releases-pages.mjs';
+import {readReleasePosts, sentenceCount} from './blog-posts.mjs';
 
 const real = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8');
 
@@ -26,7 +26,7 @@ test('every dated version in CHANGELOG.md gives one file with the right slug, ti
 
 test('Unreleased is not emitted and the next version is complete', () => {
   const md = '# Changelog\n\n## Unreleased\n\nAdd a line.\n\n- draft\n\n## 0.2.1 (2026-10-16)\n\n- First bullet.\n- Middle.\n\nUpgrade: run the command.\n\n- Last bullet.\n\n## 0.2.0 (2026-10-15)\n\n- Old.\n';
-  const pages = releasePages(md);
+  const pages = releasePages(md, [], {});
   assert.deepEqual(pages.map((p) => p.version), ['0.2.1', '0.2.0']);
   assert.ok(!pages.some((p) => p.content.includes('Unreleased') || p.content.includes('draft')));
   assert.ok(pages[0].content.endsWith('\n\n- First bullet.\n- Middle.\n\nUpgrade: run the command.\n\n- Last bullet.\n'));
@@ -37,25 +37,25 @@ test('Unreleased is not emitted and the next version is complete', () => {
 });
 
 test('a heading without a date throws and names the heading', () => {
-  assert.throws(() => releasePages('## 0.3.0\n\n- x\n'), /"## 0\.3\.0"/);
+  assert.throws(() => releasePages('## 0.3.0\n\n- x\n', [], {}), /"## 0\.3\.0"/);
 });
 
 test('docs links are rewritten with fragments kept; https links are unchanged', () => {
-  const [p] = releasePages('## 1.0.0 (2026-01-02)\n\n[a](docs/upgrading.md) [b](docs/guides/x.md) [c](docs/index.md#known-limitations) [d](docs/upgrading.md#to-audit) [e](https://github.com/o/r/blob/main/docs/a.md)\n');
+  const [p] = releasePages('## 1.0.0 (2026-01-02)\n\n[a](docs/upgrading.md) [b](docs/guides/x.md) [c](docs/index.md#known-limitations) [d](docs/upgrading.md#to-audit) [e](https://github.com/o/r/blob/main/docs/a.md)\n', [], {});
   assert.ok(p.content.endsWith('[a](/docs/upgrading) [b](/docs/guides/x) [c](/docs#known-limitations) [d](/docs/upgrading#to-audit) [e](https://github.com/o/r/blob/main/docs/a.md)\n'));
 });
 
 test('stale files in the output folder are removed', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rel-'));
   writeFileSync(join(dir, 'v9.9.9.md'), 'stale');
-  writeReleases('## 0.1.0 (2026-10-12)\n\n- x\n', pathToFileURL(dir + '/'));
+  writeReleases('## 0.1.0 (2026-10-12)\n\n- x\n', pathToFileURL(dir + '/'), {});
   assert.deepEqual(readdirSync(dir), ['v0.1.0.md']);
   assert.ok(!existsSync(join(dir, 'v9.9.9.md')));
 });
 
 test('the 0.7.0 release post is a link above its changelog with the post description, and only there', () => {
   const [p070, p060] = [releasePages(real).find((p) => p.version === '0.7.0'), releasePages(real).find((p) => p.version === '0.6.0')];
-  const body = p070.content.split('---\n\n').slice(1).join('---\n\n');
+  const body = p070.content.split('---\n\n').slice(1).join('---\n\n').replace(/^<!-- truncate -->\n\n/, '');
   assert.ok(body.startsWith('Read the release post: [Ambit 0.7.0: what changes when you upgrade from 0.6.x](/blog/ambit-0-7-0)\n\n---\n\n'));
   assert.ok(body.indexOf('\n\n---\n\n') < body.indexOf('### What is new\n', body.indexOf('\n\n---\n\n')));
   assert.ok(!body.includes('\n## '), 'the release page must not repeat the post headings or text');
@@ -72,7 +72,7 @@ test('a link to the release post comes from the release_version in the post fron
   assert.equal(postOf('1.2.3', posts), 'Read the release post: [Release \\[1.2.3\\]](/blog/ambit-1-2-3)\n\n---\n\n');
   assert.equal(postOf('1.2.4', posts), '');
   assert.equal(postOf('9.9.9', posts), '');
-  const [page] = releasePages('## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is small.\n', posts);
+  const [page] = releasePages('## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is small.\n', posts, {});
   assert.ok(page.content.includes('Read the release post: [Release \\[1.2.3\\]](/blog/ambit-1-2-3)'));
   assert.ok(page.content.includes('description: "Short."'));
 });
@@ -90,7 +90,7 @@ test('front matter uses the YAML parser: a folded description works and a draft 
   const draft = posts.find((p) => p.release_version === '9.9.10');
   assert.equal(draft?.draft, true, 'draft release fixture missing');
   const md = '## 9.9.9 (2026-01-02)\n\nAmbit 9.9.9 is small.\n\n## 9.9.10 (2026-01-03)\n\nAmbit 9.9.10 is small.\n';
-  const [posted, drafted] = releasePages(md, posts);
+  const [posted, drafted] = releasePages(md, posts, {});
   assert.ok(posted.content.includes('Read the release post: [Fixture with a folded description](/blog/fixture-folded)'));
   const desc = JSON.parse(posted.content.match(/^description: (.+)$/m)[1]);
   assert.equal(desc.trim(), 'A folded description that wraps over two lines.');
@@ -113,6 +113,86 @@ test('a section without an "Ambit <version>" paragraph gets the fixed descriptio
 });
 
 test('the front matter of a page with a quote or a colon in its description is valid JSON-quoted YAML', () => {
-  const [p] = releasePages('## 1.0.0 (2026-01-02)\n\nAmbit 1.0.0 says "yes": a test.\n');
+  const [p] = releasePages('## 1.0.0 (2026-01-02)\n\nAmbit 1.0.0 says "yes": a test.\n', [], {});
   assert.ok(p.content.includes('description: "Ambit 1.0.0 says \\"yes\\": a test."\n'));
+});
+
+const visibleText = (page) => {
+  const body = page.content.split('---\n\n').slice(1).join('---\n\n');
+  const before = body.split('<details>')[0];
+  const label = body.match(/<summary>([^<]*)<\/summary>/)?.[1] ?? '';
+  return `${before}\n${label}`;
+};
+const visibleWords = (text) => text
+  .replace(/<!--[\s\S]*?-->/g, '')
+  .replace(/<[^>]+>/g, '')
+  .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+  .replace(/\*\*|`/g, '')
+  .replace(/^#+\s*/gm, '')
+  .replace(/^---\s*$/gm, '')
+  .trim().split(/\s+/).length;
+
+test('a release with a summary shows the Objective, changes, fixes and upgrade warnings, then folds the full notes', () => {
+  const summary = {
+    objective: 'Ambit 1.2.3 fixes one thing.',
+    changed: ['One change.', 'Two changes.', 'Three changes.'],
+    fixes: ['One fix.', 'Two fixes.', 'Three fixes.'],
+    beforeUpgrade: ['One warning.'],
+  };
+  const [page] = releasePages('## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is small.\n\n### What is new\n\n- One.\n', [], {'1.2.3': summary});
+  const body = page.content.split('---\n\n').slice(1).join('---\n\n');
+  assert.ok(page.content.includes('\ndate: 2026-01-02T12:00:00.000Z\ntoc_max_heading_level: 2\n---\n\n'));
+  assert.ok(body.startsWith('**Objective.** Ambit 1.2.3 fixes one thing.\n\n<!-- truncate -->\n\n## What improved or changed\n\n- One change.\n- Two changes.\n- Three changes.\n\n## Selected fixes\n\n- One fix.\n- Two fixes.\n- Three fixes.\n\n## Before you upgrade\n\n- One warning.\n\nFull upgrade notes: [Upgrading](/docs/upgrading). The full release notes are below.\n\n'));
+  assert.ok(body.includes('\n\n<details>\n<summary>Full release notes</summary>\n\nAmbit 1.2.3 is small.\n\n### What is new\n\n- One.\n\n</details>\n'));
+  assert.ok(body.indexOf('<!-- truncate -->') < body.indexOf('## What improved or changed'));
+});
+
+test('a summary without upgrade warnings has no Before you upgrade section', () => {
+  const [page] = releasePages('## 1.2.4 (2026-01-03)\n\nAmbit 1.2.4 is small.\n', [], {
+    '1.2.4': {objective: 'Ambit 1.2.4 is small.', changed: ['A.', 'B.', 'C.'], fixes: ['D.', 'E.', 'F.']},
+  });
+  assert.ok(!page.content.includes('## Before you upgrade'));
+  assert.ok(!page.content.includes('Full upgrade notes'));
+  assert.ok(page.content.includes('<details>\n<summary>Full release notes</summary>\n\nAmbit 1.2.4 is small.\n\n</details>\n'));
+});
+
+test('a malformed summary fails with the version and field', () => {
+  const base = {objective: 'Ambit 1.2.3 fixes one thing.', changed: ['A.', 'B.', 'C.'], fixes: ['D.', 'E.', 'F.']};
+  const call = (summary) => releasePages('## 1.2.3 (2026-01-02)\n\nAmbit 1.2.3 is small.\n', [], {'1.2.3': summary});
+  assert.throws(() => call({...base, objective: 'One. Two. Three.'}), /1\.2\.3\.objective/);
+  assert.throws(() => call({...base, changed: ['A.', 'B.']}), /1\.2\.3\.changed/);
+  assert.throws(() => call({...base, changed: ['A.', 'B.', 'C.', 'D.', 'E.', 'F.', 'G.']}), /1\.2\.3\.changed/);
+  assert.throws(() => call({...base, fixes: ['A.', 'B.', 'C.', 'D.', 'E.', 'F.']}), /1\.2\.3\.fixes/);
+  assert.throws(() => call({...base, beforeUpgrade: ['A.', 'B.', 'C.', 'D.']}), /1\.2\.3\.beforeUpgrade/);
+  assert.throws(() => call({...base, beforeUpgrade: []}), /1\.2\.3\.beforeUpgrade/);
+  assert.throws(() => call({...base, extra: 'x'}), /unknown key "extra"/);
+  assert.throws(() => releasePages('## 1.2.3 (2026-01-02)\n\nx\n', [], {'9.9.9': base}), /version 9\.9\.9 is not in CHANGELOG\.md/);
+});
+
+test('every summary in release-summaries.json has the required counts and at most 300 visible words', () => {
+  const pages = releasePages(real);
+  const summaries = readReleaseSummaries();
+  assert.ok(Object.keys(summaries).length >= 2);
+  for (const [version, summary] of Object.entries(summaries)) {
+    const page = pages.find((p) => p.version === version);
+    assert.ok(page, version);
+    const words = visibleWords(visibleText(page));
+    assert.ok(words <= 300, `${version}: ${words} visible words`);
+    assert.ok(sentenceCount(summary.objective) >= 1 && sentenceCount(summary.objective) <= 2, `${version}: objective sentences`);
+    assert.ok(summary.changed.length >= 3 && summary.changed.length <= 6, `${version}: changed bullets`);
+    assert.ok(summary.fixes.length >= 3 && summary.fixes.length <= 5, `${version}: fixes bullets`);
+    assert.ok(!summary.beforeUpgrade || summary.beforeUpgrade.length <= 3, `${version}: beforeUpgrade bullets`);
+  }
+});
+
+test('the 0.9.0 and 0.8.2 summaries link their published security advisories and no longer say they come later', () => {
+  const pages = releasePages(real);
+  const advisories = (version) => [...pages.find((p) => p.version === version).content.matchAll(/GHSA-[a-z0-9]+-[a-z0-9]+-[a-z0-9]+/g)].map((m) => m[0]);
+  for (const id of ['GHSA-2f4x-5g7g-4j5g', 'GHSA-2wf9-8wvv-cg55', 'GHSA-hv9m-25j4-5mhv']) assert.ok(advisories('0.9.0').includes(id), id);
+  for (const id of ['GHSA-8fhp-v8p4-x7gr', 'GHSA-p978-pfc5-vvv2', 'GHSA-gjh7-vwc6-fh2q', 'GHSA-46c8-45qm-6q57', 'GHSA-w773-vx2j-c5gr', 'GHSA-r4pq-3g2r-gp85']) {
+    assert.ok(advisories('0.8.2').includes(id), id);
+  }
+  for (const version of ['0.9.0', '0.8.2']) {
+    assert.ok(!pages.find((p) => p.version === version).content.includes('advisories will be published'), version);
+  }
 });

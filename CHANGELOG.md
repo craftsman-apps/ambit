@@ -15,7 +15,7 @@ Ambit 0.9.0 is a minor release after 0.8.2 (0.8.3 was a security-only patch). Up
 needs about 2 GiB more memory and a default StorageClass (an install that set it to `false` keeps it off). Every release now
 publishes **Ambit Proven**, a report of the checks that the release passed. Each email address is bound to one account at your
 identity provider, and the bundled Valkey, the audit collector and Dex's management API are protected with their own
-credentials. The release has **security fixes in several areas; advisories will be published after the release.**
+credentials. The release has **security fixes in several areas**; the published advisories are linked under Security fixes.
 **Read the upgrade notes**: open MCP sessions end during the upgrade, several pods restart, and several rules are stricter than in 0.8.2.
 The agents, the public front door, OAuth sign-in, the injection guard and the Sessions API are still experimental.
 
@@ -24,8 +24,11 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
 **Security fixes**
 
 - Security fixes in sign-in and identity, in content capture, in the audit trail and its collector, in the bundled services
-  (Valkey, ClickHouse and Dex), and in the rules for MCP servers and for the accounts of workloads. Advisories will be
-  published after the release. Some of these fixes change what you see: they are listed in the upgrade notes.
+  (Valkey, ClickHouse and Dex), and in the rules for MCP servers and for the accounts of workloads. Published advisories:
+  [GHSA-2f4x-5g7g-4j5g](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-2f4x-5g7g-4j5g),
+  [GHSA-2wf9-8wvv-cg55](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-2wf9-8wvv-cg55) and
+  [GHSA-hv9m-25j4-5mhv](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-hv9m-25j4-5mhv). Some of these
+  fixes change what you see: they are listed in the upgrade notes.
 
 **Ambit Proven**
 
@@ -367,7 +370,7 @@ Security update. Dex moves to v2.46.1 and the rate limit service to a newer buil
 
 Ambit 0.8.2 is a patch release. **0.8.1 was tagged but never published: the release workflow stopped at the preset gate.** Upgrade from 0.8.0 to 0.8.2. It updates agentgateway to v1.8.1 (with the Gateway API CRDs v1.7.0), ToolHive to 0.79.1, the
 OpenTelemetry Collector to 0.167.0 and Valkey to 9.1.5, and it is built with Go 1.27.5. It has **security fixes in sign-in, content capture and the
-rules for MCP servers; advisories will be published after the release.** It adds admission policies, closes ports that
+rules for MCP servers**; the published advisories are linked under Security fixes. It adds admission policies, closes ports that
 were open to every pod, and fixes problems in content capture, the Sessions page, the chart and the CLI.
 **Read the upgrade notes**: an open MCP session ends during the upgrade, and several rules are stricter than in 0.8.0.
 The agents, the public front door, OAuth sign-in, the injection guard and the Sessions API are still experimental.
@@ -377,8 +380,14 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
 **Security fixes**
 
 - Security fixes in sign-in (Dex and the experimental OAuth sign-in), in content capture, and in the rules that limit MCP
-  servers and the namespaces of Ambit. Advisories will be published after the release. Some of these fixes change what
-  you see: they are listed in the upgrade notes.
+  servers and the namespaces of Ambit. Published advisories:
+  [GHSA-8fhp-v8p4-x7gr](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-8fhp-v8p4-x7gr),
+  [GHSA-p978-pfc5-vvv2](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-p978-pfc5-vvv2),
+  [GHSA-gjh7-vwc6-fh2q](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-gjh7-vwc6-fh2q),
+  [GHSA-46c8-45qm-6q57](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-46c8-45qm-6q57),
+  [GHSA-w773-vx2j-c5gr](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-w773-vx2j-c5gr) and
+  [GHSA-r4pq-3g2r-gp85](https://github.com/craftsman-apps/ambit/security/advisories/GHSA-r4pq-3g2r-gp85). Some of these
+  fixes change what you see: they are listed in the upgrade notes.
 
 **Upstream updates**
 

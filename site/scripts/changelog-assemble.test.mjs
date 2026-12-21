@@ -33,7 +33,7 @@ test('fragments go into the new version in file name order, below Unreleased; th
   assert.ok(md.includes('## Unreleased\n\nEach pull request adds a file.\n\n## 0.2.4 (2026-10-20)\n\n- First.\n  More of first.\n- Second.\n\n## 0.2.3 (2026-10-18)'));
   assert.ok(!existsSync(join(s.path, 'a-first.md')) && !existsSync(join(s.path, 'b-second.md')));
   assert.ok(existsSync(join(s.path, 'README.md')) && existsSync(join(s.path, 'notes.txt')));
-  const pages = releasePages(md);
+  const pages = releasePages(md, [], {});
   assert.deepEqual(pages.map((p) => p.version), ['0.2.4', '0.2.3']);
   assert.ok(pages[0].content.endsWith('\n\n- First.\n  More of first.\n- Second.\n'));
 });
@@ -62,7 +62,7 @@ test('Unreleased as the last section still works', () => {
   const s = setup({'a.md': '- A.\n'});
   writeFileSync(s.file, '# Changelog\n\n## Unreleased\n\nText.\n');
   assemble('0.2.4', '2026-10-20', s.file, s.dir);
-  assert.deepEqual(releasePages(s.read()).map((p) => p.version), ['0.2.4']);
+  assert.deepEqual(releasePages(s.read(), [], {}).map((p) => p.version), ['0.2.4']);
 });
 
 test('the existing-version check is plain text: 0.2.30 is not 0.2.3, and special characters in a version are refused', () => {

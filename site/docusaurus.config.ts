@@ -69,7 +69,7 @@ const config: Config = {
         blogSidebarTitle: 'Releases',
         blogSidebarCount: 'ALL',
         showReadingTime: false,
-        onUntruncatedBlogPosts: 'ignore',   // no truncate marker: the list page shows each version in full
+        onUntruncatedBlogPosts: 'throw',   // the list page shows the Objective line only (scripts/releases-pages.mjs adds the marker)
         feedOptions: {type: ['rss', 'atom'], title: 'Ambit releases', description: 'Ambit release notes'},
       },
       theme: {customCss: './src/css/custom.css'},

@@ -70,9 +70,10 @@ function SignInPage() {
               The bootstrap admin is for first setup only. Turn it off after you connect SSO.
             </p>
             <p className="mt-2 text-small text-muted" data-testid="lost-password-hint">
-              Lost the password? On a cluster made by <code>ambit local up</code>, run <code>ambit local password</code>.
-              Otherwise it is in the Secret <code>ambit-initial-admin</code>
-              {opts.data.namespace && <> in the namespace <code>{opts.data.namespace}</code></>}.
+              Lost the password? Run <code>ambit admin reset-password</code> (on a cluster made by <code>ambit local up</code>:
+              {" "}<code>ambit local password</code>). It makes a new one. Ambit keeps only a hash of the password, in the Secret{" "}
+              <code>ambit-initial-admin</code>
+              {opts.data.namespace && <> in the namespace <code>{opts.data.namespace}</code></>}, so it cannot show the old one.
             </p>
           </>
         )}

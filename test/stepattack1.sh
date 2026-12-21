@@ -88,7 +88,7 @@ trap 'rc=$?; cleanup || rc=1; on_exit $rc' EXIT
 
 
 ensure_llm_setup "$NS"
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 sign_in local admin@ambit.local "$PW" || fail "0 admin sign-in"
 START=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
 NEXT=$(date -u -v+2d +%Y-%m-%d 2>/dev/null || date -u -d '+2 days' +%Y-%m-%d)

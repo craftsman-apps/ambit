@@ -16,17 +16,16 @@ Last checked: 2026-12-21, on `main` after the 0.9.0 release.
 
 | | Met | Unmet | N/A |
 |---|---|---|---|
-| Best Practices, passing (67) | 59 | 5 | 3 |
+| Best Practices, passing (67) | 60 | 4 | 3 |
 | OSPS Baseline, level 1 (25) | 22 | 1 | 2 |
 
-The badge "passing" needs every MUST criterion (and most SHOULD criteria) Met or N/A. Four of the five Unmet criteria of
-the passing level are SHOULD or SUGGESTED; `crypto_password_storage` is a MUST and stops the badge until it is fixed or the owner accepts the argument in its row. Baseline level 1 has one Unmet control, which only the owner can close.
+The badge "passing" needs every MUST criterion (and most SHOULD criteria) Met or N/A. The four Unmet criteria of
+the passing level are SHOULD or SUGGESTED, so none of them stops the badge. Baseline level 1 has one Unmet control, which only the owner can close.
 
 ### What is not Met, who closes it
 
 | Item | Why | Who closes it |
 |---|---|---|
-| `crypto_password_storage` (MUST) | The console keeps the generated bootstrap admin password in plain text in the Secret `ambit-initial-admin` (Dex holds only a bcrypt hash) | Keep only a hash in the Secret and show the password once to the installer (a security change), or the owner accepts the argument in the row |
 | `crypto_call` (SHOULD) | The console front end has its own SHA-256 code for plain HTTP pages (web/src/lib/sha256.ts) | Optional, a later maintainer change |
 | `warnings_strict` (SUGGESTED) | Only `go vet` runs; no staticcheck or golangci-lint | Optional, a later maintainer change |
 | `dynamic_analysis` (SUGGESTED) | The 7 fuzz tests run only with their seed inputs; no fuzzing run before a release | Optional: add `go test -fuzz` for a few minutes per target to the release checklist (maintainer) |
@@ -127,7 +126,7 @@ which bestpractices.dev reads to propose answers (except `know_secure_design` an
 | `crypto_working` | MUST | **Met** | No broken algorithm (MD5, SHA-1, DES, RC4) is used in the code. | [internal](https://github.com/craftsman-apps/ambit/tree/main/internal) |
 | `crypto_weaknesses` | SHOULD | **Met** | No algorithm with known serious weaknesses is used by default. | [internal](https://github.com/craftsman-apps/ambit/tree/main/internal) |
 | `crypto_pfs` | SHOULD | **Met** | TLS 1.3 and ECDHE suites (forward secrecy) are the Go defaults and are not disabled. | [internal/console/tlsconfig.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/tlsconfig.go) |
-| `crypto_password_storage` | MUST | **Unmet** | Dex stores only a bcrypt hash of the bootstrap admin password (iterated, salted). But the console also keeps the generated one-time password in plain text in the Kubernetes Secret `ambit-initial-admin` (the installer reads it, and the console compares a typed password with it for the fresh-sign-in step); the Secret is deleted when the bootstrap admin is turned off. A strict reading of this MUST criterion is Unmet. The owner decides before the form: fix first, or accept the argument that this is a one-time install credential that is deleted when the bootstrap admin is turned off. | [internal/console/bootstrap.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/bootstrap.go) (the Secret is created at line 172; the hash goes to Dex) |
+| `crypto_password_storage` | MUST | **Met** | The bootstrap admin password is stored only as a salted, iterated bcrypt hash (cost 12). The CLI makes the password and shows it once; the cluster gets only the hash, in the Kubernetes Secret `ambit-initial-admin` (key `hash`) and in Dex. The console checks a typed password against that hash (no plain value is stored or compared), and converts the plain key of an earlier install to a hash at its start. | [internal/adminpw/adminpw.go](https://github.com/craftsman-apps/ambit/blob/main/internal/adminpw/adminpw.go), [internal/console/bootstrap.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/bootstrap.go) (SyncAdmin, BootstrapPasswordCheck), [pull request #1179](https://github.com/craftsman-apps/ambit/pull/1179) |
 | `crypto_random` | MUST | **Met** | Keys, states and tokens come from `crypto/rand`; `math/rand` is used only for retry jitter. | [internal/console/auth.go](https://github.com/craftsman-apps/ambit/blob/main/internal/console/auth.go) |
 | `delivery_mitm` | MUST | **Met** | Releases are delivered over HTTPS (GitHub releases, ghcr.io, npm). Each release has checksums.txt and build attestations; releases since v0.9.0-rc.4 are also immutable and carry Sigstore bundles. | [docs/install.md](https://github.com/craftsman-apps/ambit/blob/main/docs/install.md) (Verify a download), [.github/workflows/release.yml](https://github.com/craftsman-apps/ambit/blob/main/.github/workflows/release.yml) |
 | `delivery_unsigned` | MUST | **Met** | checksums.txt is fetched over HTTPS from the release, and its authenticity is proven with the release attestation, not with a hash fetched over http. | [docs/install.md](https://github.com/craftsman-apps/ambit/blob/main/docs/install.md) (Verify a download) |

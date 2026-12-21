@@ -117,6 +117,19 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release that keeps only a hash of the first admin password
+
+**No manual step.** Sign-in of the bootstrap admin (`admin@ambit.local`) keeps working with the same password. Earlier releases wrote the password of the bootstrap admin, in plain text, into the Secret `ambit-initial-admin` (key `password`). This release keeps only a salted bcrypt hash of it (key `hash`), so a person who can read Secrets in the namespace no longer reads the password.
+
+- **At the upgrade,** the new console starts, makes the hash of the old password, puts it into Dex, and writes the Secret again with the keys `email` and `hash` and without the key `password`, in one write. Nobody is locked out: the hash is of the password that worked before. If `bootstrapAdmin.enabled` is `false`, the console deletes the Secret, as before.
+- **Set a new password after the upgrade, if others could read the old one.** The password stays the same, so a person who read the Secret before, and every backup of it (a Velero backup, an etcd snapshot, the history of etcd until it is compacted), still holds a password that works. If that applies, run `ambit admin reset-password` after the upgrade: it ends the open console sessions of the bootstrap admin and the old password stops working. Tokens that Dex already issued with the old password stay valid until they expire (Dex's default is 24 hours for ID tokens). Deleting the Secret has the same effect on the password (the console removes it from Dex), but it leaves nobody able to sign in as the bootstrap admin until you make a new one.
+- **Deleting the Secret.** In 0.9.0, deleting `ambit-initial-admin` and restarting the console made a new password. Now the console makes none: deleting the Secret removes the password, and `ambit admin reset-password` makes a new one.
+- **Check it.** This command prints the key names only, never a value: `kubectl -n ambit-system get secret ambit-initial-admin -o go-template='{{range $k, $v := .data}}{{$k}} {{end}}'`. After the upgrade it prints `email hash`.
+- **New commands.** `ambit install` and `ambit local up` make the password, show it once, and send only its hash to the cluster. `ambit admin reset-password` sets a new password, for a lost password and for an install with `helm` alone. `ambit local password` no longer prints the old password (nobody has it): it sets a new one and prints that ([`ambit admin reset-password`](cli.md#ambit-admin-reset-password)).
+- **A script that reads the password from the Secret** (`kubectl get secret ambit-initial-admin -o jsonpath='{.data.password}'`) stops working. Make the password in the script: `PW=$(ambit admin reset-password --yes | tail -n 1)`.
+- **While the pods are replaced,** an old console pod that still runs cannot check the password of the bootstrap admin again (the fresh-password step of content capture and of the people decisions) because the plain key is gone. The sign-in itself is not affected. The step works again when the old pod has stopped.
+- **Rolling back.** `helm rollback` to 0.9.0 works, but the 0.9.0 console needs the plain key for the fresh-password step and does not make it again, because the Secret exists. Dex keeps the hash, so the bootstrap admin can still sign in. To get the step back after a rollback, delete the Secret and restart the console: the 0.9.0 console makes a new password and writes it into Dex and the Secret again.
+
 ## To 0.9.0: what to do, in order (0.9.0)
 
 This is the short list for an upgrade from 0.8.2 or 0.8.3 to 0.9.0. Each point names the section below that has the details. `ambit upgrade` prints the sections that apply to your install.

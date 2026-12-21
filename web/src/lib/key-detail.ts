@@ -136,7 +136,7 @@ const actions: Record<string, string> = {
   "cleanup-delete": "Key deleted", repair: "Key brought up to date", "repair-delete": "Key deleted by a repair: its owner is gone, offboarded or of another kind, or its record could not be read",
   refresh: "Keys refreshed at sign-in", "settings-changed": "Settings changed", exposed: "End date lowered: its issuer was offboarded",
   "sa-create": "Service account created", "sa-delete": "Service account deleted", "sa-delete-key": "Key deleted with its service account",
-  "cli-signin-open": "Command-line sign-in opened", "cli-signin-confirm": "Command-line sign-in confirmed", "cli-signin-deny": "Command-line sign-in denied",
+  "admin-password-changed": "Bootstrap admin password changed", "cli-signin-open": "Command-line sign-in opened", "cli-signin-confirm": "Command-line sign-in confirmed", "cli-signin-deny": "Command-line sign-in denied",
   "agent-create": "Agent created", "agent-update": "Agent changed", "agent-move": "Agent moved to another owner", "agent-delete": "Agent deleted",
   "agent-delete-key": "Agent key deleted with its agent", "agent-repair-delete": "Agent key deleted by a repair",
   "agent-stop": "Agent stopped", "agent-stop-key": "Agent key stopped", "agent-stop-unlisted": "Agent stopped: the stop list is full",

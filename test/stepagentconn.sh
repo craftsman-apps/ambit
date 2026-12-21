@@ -49,7 +49,7 @@ cleanup() {
   kubectl -n "$NS" delete "accessrules.$G" whoami-agents --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete -f "$(rendered test/connections/objects.yaml)" --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$GRANTS" delete secret -l ambitproject.dev/connection=saas --ignore-not-found >/dev/null 2>&1 || true
-  local pw; pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' 2>/dev/null | base64 -d) || true
+  local pw; pw=$(admin_pw 2>/dev/null) || true
   if sign_in local admin@ambit.local "$pw" >/dev/null 2>&1; then
     for n in ${AGENTS[@]+"${AGENTS[@]}"}; do api DELETE "/api/agents/$n" >/dev/null 2>&1 || true; done
   fi

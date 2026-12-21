@@ -14,7 +14,7 @@ r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE/")
 pass "2 unauthenticated: 302 /login, API 401"
 
 # 3 · bootstrap admin signs in
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 [[ ${#PW} -eq 24 ]] || fail "3 bootstrap password missing"
 sign_in local admin@ambit.local "$PW"
 [[ $(me_status) == 200 ]] || fail "3 /api/me after sign-in: $(cat "$W/me")"

@@ -3,6 +3,9 @@ kind: Deployment
 metadata:
   name: ambit-console
   labels: { app.kubernetes.io/name: ambit-console }
+  # Says that this console reads the key hash of the Secret ambit-initial-admin and puts it into Dex: the CLI writes a new
+  # admin password only for such a console (ambit admin reset-password).
+  annotations: { ambitproject.dev/admin-password: hash }
 spec:
   {{- if gt (int .Values.console.replicas) 1 }}{{ fail "console.replicas must be 1: personal API keys and sessions need a single console (spec: one writer)" }}{{ end }}
   replicas: {{ .Values.console.replicas }}

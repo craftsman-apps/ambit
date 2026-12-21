@@ -33,7 +33,7 @@ done
 pass "2 CSP (no inline script, frame-ancestors none), X-Frame-Options, nosniff on pages and API"
 
 # 3 · sign-out ends the session even for a copied cookie
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 sign_in local admin@ambit.local "$PW"
 [[ $(me_status) == 200 ]] || fail "3 sign-in"
 cp "$W/jar" "$W/stolen"

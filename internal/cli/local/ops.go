@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	ambitv1alpha1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/adminpw"
 	"github.com/craftsman-apps/ambit/internal/cli/helmx"
 	"github.com/craftsman-apps/ambit/internal/cli/kube"
 )
@@ -74,7 +75,9 @@ type Ops interface {
 	ApplySecret(ctx context.Context, name string, data map[string]string) error
 	Apply(ctx context.Context, manifest []byte) error
 	WaitReady(ctx context.Context, kind, name string, timeout time.Duration) error // kind: Model or AccessRule
-	AdminPassword(ctx context.Context) (string, error)
+	// SetAdminPassword stores the hash of the bootstrap admin's new password (Secret ambit-initial-admin) and waits until the
+	// console has put it into Dex. The cluster never gets the plain password.
+	SetAdminPassword(ctx context.Context, hash []byte) error
 	// InstalledVersion is the chart version of the release ambit; "" when it is not installed.
 	InstalledVersion(ctx context.Context) (string, error)
 }
@@ -209,12 +212,11 @@ func (o *clusterOps) InstalledVersion(ctx context.Context) (string, error) {
 	return r.ChartVersion, nil
 }
 
-func (o *clusterOps) AdminPassword(ctx context.Context) (string, error) {
-	var s corev1.Secret
-	if err := o.c.Ctrl.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: "ambit-initial-admin"}, &s); err != nil {
-		return "", err
+func (o *clusterOps) SetAdminPassword(ctx context.Context, hash []byte) error {
+	if err := adminpw.Store(ctx, o.c.Kube, Namespace, hash); err != nil {
+		return err
 	}
-	return string(s.Data["password"]), nil
+	return adminpw.WaitSynced(ctx, o.c.Kube, Namespace, hash, 2*time.Minute, time.Second)
 }
 
 // CurrentContext returns the current context of the kubeconfig (empty Kubeconfig: $KUBECONFIG or ~/.kube/config).

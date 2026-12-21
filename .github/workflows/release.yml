@@ -43,6 +43,7 @@ jobs:
         id: kind
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         # The script's output goes to a variable first: a refused tag must fail this step (a pipe into tee would hide its exit code).
+        shell: bash
         run: |
           out=$(.github/scripts/release-kind.sh "$GITHUB_REF_NAME" "$GITHUB_SHA")
           printf '%s\n' "$out" | tee -a "$GITHUB_OUTPUT"

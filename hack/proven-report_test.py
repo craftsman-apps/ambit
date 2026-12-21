@@ -827,6 +827,38 @@ class Versions(unittest.TestCase):
         self.assertEqual(next(x for x in r["versions"] if x["name"] == part["name"])["status"], "behind")
 
 
+    def _part_status(self, edit):
+        doc = load(os.path.join(DATA, "versions.json"))
+        part = next(p for p in doc["parts"] if p.get("same_line") and p.get("pinned_version"))
+        part["same_line"]["version"] = part["pinned_version"]  # on the newest version of its line
+        part["advisories"] = []
+        edit(part)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "versions.json")
+            write(p, doc)
+            r = pr.build(args(versions=p))
+        c = next(c for c in r["checks"] if c["id"] == "versions")
+        return part, c, next(x for x in r["versions"] if x["name"] == part["name"])["status"]
+
+    def test_a_part_on_the_newest_version_without_advisory_is_current(self):
+        part, c, status = self._part_status(lambda p: None)
+        self.assertEqual(status, "current")
+        self.assertNotIn(part["name"], c["reason"])
+
+    def test_a_part_on_the_newest_version_with_an_unfixed_advisory_waits_on_upstream(self):
+        part, c, status = self._part_status(lambda p: p.update(advisories=[{"id": "GHSA-x", "severity": "high", "fixed_version": None}]))
+        self.assertEqual(status, "waiting_on_upstream")
+        self.assertEqual(c["status"], "warn")  # the gate outcome is the same as for "behind"
+        self.assertIn(f"waiting on an upstream fix: {part['name']}", c["reason"])
+        self.assertNotIn(f"behind: {part['name']}", c["reason"])
+        self.assertNotIn(f", {part['name']}", c["reason"].split("waiting on")[0])
+
+    def test_a_part_with_a_fixed_version_it_does_not_have_is_behind(self):
+        part, c, status = self._part_status(lambda p: p.update(advisories=[{"id": "GHSA-x", "severity": "high", "fixed_version": "999.0.1"}]))
+        self.assertEqual(status, "behind")
+        self.assertEqual(c["status"], "warn")
+        self.assertIn(f"behind: {part['name']}", c["reason"])
+
     def test_a_tag_that_names_only_a_line_is_current(self):
         with tempfile.TemporaryDirectory() as d:
             r = pr.build(args(versions=os.path.join(DATA, "versions.json")))

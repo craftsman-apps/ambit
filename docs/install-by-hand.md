@@ -103,8 +103,8 @@ kubectl -n ambit-system wait models.ambitproject.dev/free-model --for=condition=
 Ambit's own Dex issues tokens in this setup. Ask it for a token for the bootstrap admin (`PW` is the password from step 3):
 
 ```sh
-TOKEN=$(curl -s http://console.localtest.me:8080/dex/token -d grant_type=password -d client_id=ambit-cli \
-  -d scope="openid email profile" --data-urlencode username=admin@ambit.local --data-urlencode password="$PW" \
+TOKEN=$(printf '%s' "$PW" | curl -s http://console.localtest.me:8080/dex/token -d grant_type=password -d client_id=ambit-cli \
+  -d scope="openid email profile" --data-urlencode username=admin@ambit.local --data-urlencode password@- \
   | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
 ```
 

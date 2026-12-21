@@ -250,10 +250,6 @@ func run(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if bootstrapAdmin {
-		// A new password (ambit admin reset-password) reaches Dex within seconds, without a restart.
-		go console.WatchAdmin(ctx, kube, api.NewDexClient(conn), ns, 10*time.Second, func(err error) { slog.Error("bootstrap admin password sync", "err", err) })
-	}
 	podName := os.Getenv("AMBIT_POD_NAME")
 	if podName == "" {
 		return errors.New("AMBIT_POD_NAME is required: it names this console in the key Lease")
@@ -620,6 +616,19 @@ func run(ctx context.Context) error {
 		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk}
 	}
 	keySvc.Sessions = auth.Sessions // a hold ends the console sessions of the address
+	if bootstrapAdmin {
+		// A new password (ambit admin reset-password) reaches Dex within seconds, without a restart. A change after the
+		// start ends the console sessions of the bootstrap admin and is recorded with the key events.
+		go console.WatchAdmin(ctx, kube, api.NewDexClient(conn), ns, keys.AdminHash, 10*time.Second,
+			func(err error) { slog.Error("bootstrap admin password not applied", "err", err) },
+			func() {
+				ended := auth.Sessions.RevokeUser(console.BootstrapEmail)
+				slog.Info("bootstrap admin password changed", "sessions_ended", ended)
+				if err := keySvc.Record(context.WithoutCancel(ctx), "ambit-console", "admin-password-changed", console.BootstrapEmail); err != nil {
+					slog.Error("record the change of the bootstrap admin password", "err", err)
+				}
+			})
+	}
 	// One password step for capture and for the people decisions (L-2): one failure counter per 5 minutes, not two.
 	var passwordStep *console.PasswordStep
 	if bootstrapAdmin {

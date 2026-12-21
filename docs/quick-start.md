@@ -95,8 +95,8 @@ Ambit is running.
   Remove:   ambit local down
 
 Call the model from your shell (PW is the password above):
-  TOKEN=$(curl -s http://console.localtest.me:8080/dex/token -d grant_type=password -d client_id=ambit-cli -d scope="openid email profile" \
-    --data-urlencode username=admin@ambit.local --data-urlencode password="$PW" | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+  TOKEN=$(printf '%s' "$PW" | curl -s http://console.localtest.me:8080/dex/token -d grant_type=password -d client_id=ambit-cli -d scope="openid email profile" \
+    --data-urlencode username=admin@ambit.local --data-urlencode password@- | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
   curl -s http://llm.localtest.me:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d '{"model":"local/echo","messages":[{"role":"user","content":"Hello"}]}'
 ```

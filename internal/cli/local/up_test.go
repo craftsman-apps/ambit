@@ -673,7 +673,7 @@ func TestCurlExample(t *testing.T) {
 		t.Fatalf("PowerShell example:\n%s", ps)
 	}
 	sh := curlExample("linux", 18080, "local/echo")
-	if !strings.Contains(sh, "http://llm.localtest.me:18080/v1/chat/completions") || strings.Contains(sh, "ambit local password") {
+	if !strings.Contains(sh, "http://llm.localtest.me:18080/v1/chat/completions") || strings.Contains(sh, "ambit local password") || strings.Contains(sh, `password="$PW"`) || !strings.Contains(sh, "password@-") {
 		t.Fatalf("sh example:\n%s", sh)
 	}
 }

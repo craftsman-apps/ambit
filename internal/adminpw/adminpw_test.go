@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,6 +34,14 @@ func TestCheck(t *testing.T) {
 	if strings.Contains(string(hash), pw) {
 		t.Fatal("the hash contains the password")
 	}
+	costed := func(cost int) []byte {
+		h, err := bcrypt.GenerateFromPassword([]byte(pw), cost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	tooHigh := []byte(strings.Replace(string(hash), "$12$", "$17$", 1)) // the cost is read from the text
 	for _, c := range []struct {
 		name string
 		hash []byte
@@ -40,6 +49,9 @@ func TestCheck(t *testing.T) {
 		want bool
 	}{
 		{"right password", hash, pw, true},
+		{"the lowest cost that Dex accepts", costed(MinCost), pw, true},
+		{"a cost below what Dex accepts (htpasswd -B without -C makes 5)", costed(5), pw, false},
+		{"a cost above what Dex accepts", tooHigh, pw, false},
 		{"wrong password", hash, pw + "x", false},
 		{"empty password", hash, "", false},
 		{"the right start followed by more than bcrypt reads", hash, pw + strings.Repeat("x", 80), false},
@@ -110,7 +122,7 @@ func TestWaitSynced(t *testing.T) {
 		t.Fatal("want a timeout while the console has not marked the Secret")
 	}
 	sec, _ := kube.CoreV1().Secrets(ns).Get(t.Context(), Secret, metav1.GetOptions{})
-	sec.Annotations = map[string]string{SyncedAnnotation: Digest(hash)}
+	sec.Annotations = map[string]string{SyncedAnnotation: Mark(hash)}
 	kube.CoreV1().Secrets(ns).Update(t.Context(), sec, metav1.UpdateOptions{})
 	if err := WaitSynced(t.Context(), kube, ns, hash, time.Second, 10*time.Millisecond); err != nil {
 		t.Fatal(err)

@@ -6,8 +6,6 @@ package adminpw
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
@@ -24,7 +22,7 @@ import (
 const (
 	Secret = "ambit-initial-admin"
 	Email  = "admin@ambit.local"
-	// SyncedAnnotation is set by the console on the Secret, to Digest of the hash it has put into Dex.
+	// SyncedAnnotation is set by the console on the Secret, to Mark of the hash it has put into Dex.
 	SyncedAnnotation = "ambitproject.dev/dex-synced"
 	// ConsoleAnnotation is on the console Deployment of a chart whose console reads the key hash (and puts it into Dex).
 	// Store refuses to write a hash for an older console: that console would never apply it.
@@ -32,8 +30,13 @@ const (
 	// LastApplied is kubectl apply's copy of the last applied manifest. Of a Secret that a person applied with a plain
 	// password it holds that password, so every write here removes it.
 	LastApplied = "kubectl.kubernetes.io/last-applied-configuration"
-	// Cost is the bcrypt cost: 12 (Dex's default is 10). A hash made with another cost still checks.
-	Cost = 12
+	// Cost is the bcrypt cost: 12 (Dex's default is 10). A hash of a cost from MinCost to MaxCost (the range that Dex
+	// accepts) is also accepted.
+	Cost    = 12
+	MinCost = 10
+	MaxCost = 16
+	// MaxPassword is the longest password that bcrypt reads: it ignores the rest.
+	MaxPassword = 72
 )
 
 // New makes a password of 24 characters without the ones that are easy to misread when copied from a terminal.
@@ -54,16 +57,28 @@ func New() string {
 func Hash(pw string) ([]byte, error) { return bcrypt.GenerateFromPassword([]byte(pw), Cost) }
 
 // Check reports whether pw matches hash. An empty password, one longer than bcrypt reads (72 bytes: the rest would be
-// ignored), an empty hash and a value that is not a bcrypt hash all give false.
+// ignored), an empty hash, a value that is not a bcrypt hash and a cost outside 10 to 16 all give false.
 func Check(hash []byte, pw string) bool {
-	return len(hash) > 0 && pw != "" && len(pw) <= 72 && bcrypt.CompareHashAndPassword(hash, []byte(pw)) == nil
+	return pw != "" && len(pw) <= MaxPassword && ValidHash(hash) == nil && bcrypt.CompareHashAndPassword(hash, []byte(pw)) == nil
 }
 
-// Digest names a hash in SyncedAnnotation without repeating it.
-func Digest(hash []byte) string {
-	sum := sha256.Sum256(hash)
-	return hex.EncodeToString(sum[:])
+// ValidHash refuses a value that is not a bcrypt hash, and a bcrypt cost that Dex refuses (Dex accepts 10 to 16): a hash
+// of another cost would be accepted by the console and refused by Dex.
+func ValidHash(hash []byte) error {
+	c, err := bcrypt.Cost(hash)
+	if err != nil {
+		return errors.New("not a bcrypt hash")
+	}
+	if c < MinCost || c > MaxCost {
+		return fmt.Errorf("bcrypt cost %d, but %d to %d is accepted", c, MinCost, MaxCost)
+	}
+	return nil
 }
+
+// Mark is the value of SyncedAnnotation for hash: the hash itself. It is no more than the Secret already holds in its
+// key hash, and a mark that is the hash cannot match another hash (a digest of it would add a hash function on password
+// data, and nothing else).
+func Mark(hash []byte) string { return string(hash) }
 
 // Store writes hash as the admin's password: the Secret gets the keys email and hash only. A plain password key of an
 // older install is removed, and the console's sync mark is cleared so that the console puts the new hash into Dex.
@@ -100,15 +115,18 @@ func Store(ctx context.Context, kube kubernetes.Interface, ns string, hash []byt
 	})
 }
 
+// ErrReplaced is the answer of WaitSynced when the Secret holds another hash: another reset ran, so this password is void.
+var ErrReplaced = errors.New("another password was set meanwhile (somebody else ran a reset)")
+
 // WaitSynced waits until the console has put hash into Dex (it marks the Secret), so that the password works.
 func WaitSynced(ctx context.Context, kube kubernetes.Interface, ns string, hash []byte, timeout, every time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		sec, err := kube.CoreV1().Secrets(ns).Get(ctx, Secret, metav1.GetOptions{})
 		if err == nil && string(sec.Data["hash"]) != string(hash) {
-			return errors.New("another password was set meanwhile (somebody else ran a reset)")
+			return ErrReplaced
 		}
-		if err == nil && sec.Annotations[SyncedAnnotation] == Digest(hash) {
+		if err == nil && sec.Annotations[SyncedAnnotation] == Mark(hash) {
 			return nil
 		}
 		if err != nil && !apierrors.IsNotFound(err) {

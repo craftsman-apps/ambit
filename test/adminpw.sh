@@ -33,7 +33,7 @@ h=$(hash_of)
 if command -v htpasswd >/dev/null 2>&1; then
   t=$(mktemp); trap 'rm -f "$t"; rmdir "$LOCK" 2>/dev/null || true' EXIT
   printf 'admin:%s\n' "$(printf '%s' "$h" | base64 -d 2>/dev/null || printf '%s' "$h" | base64 -D)" > "$t"
-  htpasswd -vb "$t" admin "$pw" >/dev/null 2>&1 || { echo "adminpw.sh: the Secret was changed by another reset while this one ran; run it again" >&2; exit 1; }
+  printf '%s\n' "$pw" | htpasswd -vi "$t" admin >/dev/null 2>&1 || { echo "adminpw.sh: the Secret was changed by another reset while this one ran; run it again" >&2; exit 1; }
 fi
 f="$DIR/$(file_for "$h")"
 ( umask 077; printf '%s\n' "$pw" > "$f" )

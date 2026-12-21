@@ -221,14 +221,22 @@ func (a *app) firstAdminPassword(ctx context.Context, p *out.Printer, c *kube.Cl
 		return nil
 	}
 	var pw string
-	if err := stepper(p)("Admin password (the cluster keeps only a hash)", func() (err error) {
+	stepErr := stepper(p)("Admin password (the cluster keeps only a hash)", func() (err error) {
 		pw, err = a.setAdminPassword(ctx, c.Kube, ns)
 		return err
-	}); err != nil {
-		return &out.Error{What: "the bootstrap admin password was not set", Why: err.Error(), Next: reset}
+	})
+	if pw != "" {
+		// Also after a failed wait: the hash is stored and the console may apply it later, so the password must be seen.
+		p.RevealOnTTY("Bootstrap admin "+adminpw.Email+" password", pw)
+		p.Redactor().Add(pw)
 	}
-	p.RevealOnTTY("Bootstrap admin "+adminpw.Email+" password", pw)
-	p.Redactor().Add(pw)
+	if stepErr != nil {
+		why := stepErr.Error()
+		if pw != "" {
+			why += ". The password above is stored and works as soon as the console applies it."
+		}
+		return &out.Error{What: "the bootstrap admin password is not active yet", Why: why, Next: reset}
+	}
 	p.Line("This password is shown once; the cluster keeps only its hash. Lost it? %s", reset)
 	return nil
 }

@@ -250,7 +250,8 @@ func Up(ctx context.Context, p *out.Printer, e *Env, o UpOptions) error {
 		}
 		return ops.SetAdminPassword(ctx, hash)
 	}); err != nil {
-		return stepError("the bootstrap admin password cannot be set", again, err)
+		// The hash may be stored, and the console may apply it later: then the old password is gone and this one was never shown.
+		return stepError("the bootstrap admin password is not active", again+"; or ambit local password"+nameFlag(o.Name)+" for a new password", err)
 	}
 	httpc := e.HTTP(o.HTTPPort)
 	call := func(model string) (string, error) {
@@ -568,8 +569,8 @@ func curlExample(goos string, port int, model string) string {
 $tok = (Invoke-RestMethod -Method Post %s/dex/token -Body @{grant_type='password'; client_id='ambit-cli'; scope='openid email profile'; username='%s'; password=$pw}).access_token
 Invoke-RestMethod -Method Post %s/v1/chat/completions -Headers @{Authorization="Bearer $tok"} -ContentType 'application/json' -Body '{"model":"%s","messages":[{"role":"user","content":"Hello"}]}'`, AdminEmail, c, AdminEmail, l, model)
 	}
-	return fmt.Sprintf(`TOKEN=$(curl -s %s/dex/token -d grant_type=password -d client_id=ambit-cli -d scope="openid email profile" \
-  --data-urlencode username=%s --data-urlencode password="$PW" | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+	return fmt.Sprintf(`TOKEN=$(printf '%%s' "$PW" | curl -s %s/dex/token -d grant_type=password -d client_id=ambit-cli -d scope="openid email profile" \
+  --data-urlencode username=%s --data-urlencode password@- | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
 curl -s %s/v1/chat/completions -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"model":"%s","messages":[{"role":"user","content":"Hello"}]}'`, c, AdminEmail, l, model)
 }

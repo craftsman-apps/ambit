@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"regexp"
 	"strings"
@@ -154,5 +155,48 @@ func TestResetPasswordRefusesWhenTheBootstrapAdminIsOff(t *testing.T) {
 	code, s := r.run("admin", "reset-password", "--yes")
 	if code != 1 || !strings.Contains(s, "the bootstrap admin is turned off") {
 		t.Fatalf("exit %d\n%s", code, s)
+	}
+}
+
+// The hash is stored and the console may apply it later: then the old password is gone, so the new one must be shown.
+func TestInstallShowsThePasswordWhenTheConsoleHasNotAppliedItYet(t *testing.T) {
+	r := newInstallRig(t)
+	r.outTTY = true
+	r.syncErr = errors.New("the console has not applied the new password yet (is the console running?)")
+	code, s := r.run("install", "-f", r.path("values.yaml"), "--yes")
+	m := shownPassword.FindStringSubmatch(s)
+	if code == 0 || m == nil || !strings.Contains(s, "works as soon as the console applies it") {
+		t.Fatalf("exit %d, password shown: %v\n%s", code, m != nil, s)
+	}
+	if !adminpw.Check(adminSecret(t, r).Data["hash"], m[1]) {
+		t.Fatal("the shown password is not the stored one")
+	}
+}
+
+func TestInstallDoesNotShowAPasswordThatAnotherResetReplaced(t *testing.T) {
+	r := newInstallRig(t)
+	r.outTTY = true
+	r.syncErr = adminpw.ErrReplaced
+	code, s := r.run("install", "-f", r.path("values.yaml"), "--yes")
+	if code == 0 || shownPassword.MatchString(s) {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+}
+
+func TestResetPasswordShowsThePasswordWhenTheConsoleIsSlow(t *testing.T) {
+	r := newInstallRig(t)
+	r.syncErr = errors.New("the console has not applied the new password yet (is the console running?)")
+	code, s := r.run("admin", "reset-password", "--yes")
+	if code == 0 || !strings.Contains(s, "works as soon as the console applies it") {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+	found := false
+	for _, l := range strings.Split(s, "\n") {
+		if len(l) == 24 && adminpw.Check(adminSecret(t, r).Data["hash"], l) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the stored password is not shown:\n%s", s)
 	}
 }

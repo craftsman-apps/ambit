@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -48,14 +49,22 @@ func (a *app) resetPassword(ctx context.Context) error {
 	}
 	pw, err := a.setAdminPassword(ctx, c.Kube, ns)
 	if err != nil {
-		return &out.Error{What: "the new password is not active", Why: err.Error() + " (if the hash was written, it works as soon as the console applies it; run the command again for another password)",
-			Next: "check that you can write the Secret ambit-initial-admin in " + ns + " and that the console runs: kubectl -n " + ns + " get pods"}
+		why := err.Error() + " (run the command again for another password)"
+		if pw != "" {
+			// The hash is stored: the console will apply it, and the old password stops working then. So the new one is shown.
+			p.Line("%s", pw)
+			why = err.Error() + ". The password above is stored and works as soon as the console applies it."
+		}
+		return &out.Error{What: "the new password is not active yet", Why: why,
+			Next: "check that the console runs: kubectl -n " + ns + " get pods"}
 	}
 	p.Line("%s", pw) // the one command whose purpose is to print it; it is not registered with the redactor
 	return nil
 }
 
-// setAdminPassword makes a new password, writes only its hash, and waits until the console has put it into Dex.
+// setAdminPassword makes a new password, writes only its hash, and waits until the console has put it into Dex. When the
+// hash is stored but the wait fails, the password is returned with the error: the console may apply the hash later, and
+// then nobody else knows the password. It is empty when nothing was stored, or when another reset replaced the hash.
 func (a *app) setAdminPassword(ctx context.Context, kc kubernetes.Interface, ns string) (string, error) {
 	pw := adminpw.New()
 	hash, err := adminpw.Hash(pw)
@@ -66,7 +75,12 @@ func (a *app) setAdminPassword(ctx context.Context, kc kubernetes.Interface, ns 
 		return "", err
 	}
 	if a.testAdminSynced != nil {
-		return pw, a.testAdminSynced(hash)
+		err = a.testAdminSynced(hash)
+	} else {
+		err = adminpw.WaitSynced(ctx, kc, ns, hash, 2*time.Minute, time.Second)
 	}
-	return pw, adminpw.WaitSynced(ctx, kc, ns, hash, 2*time.Minute, time.Second)
+	if errors.Is(err, adminpw.ErrReplaced) {
+		return "", err
+	}
+	return pw, err
 }

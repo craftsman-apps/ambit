@@ -54,6 +54,7 @@ type installRig struct {
 	local   *local.Env  // for ambit upgrade --local
 	outTTY  bool        // standard output is a terminal (the first admin password is shown only then)
 	synced  []byte      // the hash the CLI waited for: what the console would put into Dex
+	syncErr error       // what the wait for the console answers
 }
 
 func newInstallRig(t *testing.T, objs ...runtime.Object) *installRig {
@@ -100,7 +101,7 @@ func (r *installRig) run(args ...string) (int, string) {
 		r.update = &fakeUpdate{latest: version}
 	}
 	a := &app{in: strings.NewReader(r.stdin), out: &b, errw: &b, testTTY: r.tty, testUpdate: r.update.env(), args: r.args, testLocalEnv: r.local, tty: r.outTTY,
-		testAdminSynced: func(h []byte) error { r.synced = h; return nil },
+		testAdminSynced: func(h []byte) error { r.synced = h; return r.syncErr },
 		newHelm:         func(helmx.Options) (helmx.Client, error) { return r.helm, nil },
 		testKube:        &kube.Clients{Kube: r.kube, Ctrl: r.ctrl},
 		testChecks: func(g map[string]bool) []checks.Result {

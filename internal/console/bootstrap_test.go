@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/craftsman-apps/ambit/internal/adminpw"
 	"github.com/dexidp/dex/api/v2"
@@ -113,7 +114,7 @@ func TestBootstrapPutsTheHashIntoDexAndMarksTheSecret(t *testing.T) {
 	if err := bcrypt.CompareHashAndPassword(dex.passwords[BootstrapEmail], []byte("first password")); err != nil {
 		t.Fatalf("Dex does not hold the hash of the password: %v", err)
 	}
-	if string(dex.passwords[BootstrapEmail]) != string(sec.Data["hash"]) || sec.Annotations[adminpw.SyncedAnnotation] != adminpw.Digest(sec.Data["hash"]) {
+	if string(dex.passwords[BootstrapEmail]) != string(sec.Data["hash"]) || sec.Annotations[adminpw.SyncedAnnotation] != adminpw.Mark(sec.Data["hash"]) {
 		t.Fatal("the Secret is not marked as synced with the hash that Dex holds")
 	}
 	if _, ok := sec.Data["password"]; ok {
@@ -124,30 +125,135 @@ func TestBootstrapPutsTheHashIntoDexAndMarksTheSecret(t *testing.T) {
 func TestSyncAdminPeriodicRunSendsOnlyANewHash(t *testing.T) {
 	kube, dex := fake.NewClientset(), newFakeDex()
 	setAdminPassword(t, kube, "one")
-	if err := SyncAdmin(t.Context(), kube, dex, ns, false); err != nil {
+	known, err := SyncAdmin(t.Context(), kube, dex, ns, "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	dex.calls = nil
-	if err := SyncAdmin(t.Context(), kube, dex, ns, false); err != nil || len(dex.calls) != 0 {
-		t.Fatalf("a marked hash was sent again: %v %v", dex.calls, err)
+	if k, err := SyncAdmin(t.Context(), kube, dex, ns, known); err != nil || k != known || len(dex.calls) != 0 {
+		t.Fatalf("a hash that Dex holds was sent again: %v %v", dex.calls, err)
 	}
 	setAdminPassword(t, kube, "two") // a reset: the new hash has no mark
-	if err := SyncAdmin(t.Context(), kube, dex, ns, false); err != nil {
+	known, err = SyncAdmin(t.Context(), kube, dex, ns, known)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if bcrypt.CompareHashAndPassword(dex.passwords[BootstrapEmail], []byte("two")) != nil {
 		t.Fatal("the reset password does not work in Dex")
 	}
 	dex.calls = nil
-	if err := SyncAdmin(t.Context(), kube, dex, ns, true); err != nil || len(dex.calls) == 0 {
-		t.Fatalf("a start must send the hash even when it is marked (Dex may have lost it): %v %v", dex.calls, err)
+	if _, err := SyncAdmin(t.Context(), kube, dex, ns, ""); err != nil || len(dex.calls) == 0 {
+		t.Fatalf("a start must send the hash (Dex may have lost it): %v %v", dex.calls, err)
+	}
+}
+
+// A Secret that is restored from a copy, or applied by GitOps from one, has a mark of its own. The mark is for the CLI only.
+func TestSyncAdminDoesNotTrustTheMarkInTheSecret(t *testing.T) {
+	kube, dex := fake.NewClientset(), newFakeDex()
+	setAdminPassword(t, kube, "one")
+	known, _ := SyncAdmin(t.Context(), kube, dex, ns, "")
+	setAdminPassword(t, kube, "two")
+	h, _ := adminpw.Hash("two")
+	sec, _ := kube.CoreV1().Secrets(ns).Get(t.Context(), AdminSecret, metav1.GetOptions{})
+	sec.Data["hash"] = h
+	sec.Annotations = map[string]string{adminpw.SyncedAnnotation: adminpw.Mark(h)} // the copy says that Dex has it
+	if _, err := kube.CoreV1().Secrets(ns).Update(t.Context(), sec, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SyncAdmin(t.Context(), kube, dex, ns, known); err != nil {
+		t.Fatal(err)
+	}
+	if bcrypt.CompareHashAndPassword(dex.passwords[BootstrapEmail], []byte("two")) != nil {
+		t.Fatal("Dex keeps the old hash because the Secret says that it is synced")
+	}
+}
+
+func TestSyncAdminRefusesABcryptCostThatDexRefuses(t *testing.T) {
+	for _, cost := range []int{4, 9, 17} {
+		h, err := bcrypt.GenerateFromPassword([]byte("pw"), cost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kube, dex := fake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: AdminSecret, Namespace: ns},
+			Data: map[string][]byte{"hash": h}}), newFakeDex()
+		if _, err := SyncAdmin(t.Context(), kube, dex, ns, ""); err == nil || !strings.Contains(err.Error(), "cost") {
+			t.Fatalf("cost %d: want an error that names the cost, got %v", cost, err)
+		}
+		if len(dex.passwords) != 0 {
+			t.Fatalf("cost %d: the hash reached Dex", cost)
+		}
+		if ok, _ := BootstrapPasswordCheck(kube, ns)(t.Context(), "pw"); ok {
+			t.Fatalf("cost %d: the console accepted a hash that Dex refuses", cost)
+		}
+	}
+}
+
+func TestSyncAdminRefusesAPlainPasswordOfMoreThan72Bytes(t *testing.T) {
+	long := strings.Repeat("x", 73)
+	kube, dex := fake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: AdminSecret, Namespace: ns},
+		Data: map[string][]byte{"password": []byte(long)}}), newFakeDex()
+	_, err := SyncAdmin(t.Context(), kube, dex, ns, "")
+	if err == nil || !strings.Contains(err.Error(), "72") || strings.Contains(err.Error(), long) {
+		t.Fatalf("want an error that names the limit and not the value, got %v", err)
+	}
+}
+
+// A bad value in the admin Secret must not stop the console (SSO admins would be locked out too).
+func TestBootstrapStartsWithABadAdminSecret(t *testing.T) {
+	kube, dex := fake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: AdminSecret, Namespace: ns},
+		Data: map[string][]byte{"hash": []byte("junk")}}), newFakeDex()
+	keys, err := Bootstrap(t.Context(), kube, dex, ns, pub, true)
+	if err != nil {
+		t.Fatalf("the console did not start: %v", err)
+	}
+	if len(keys.SessionKey) == 0 || keys.AdminHash != "" {
+		t.Fatalf("keys: %+v", keys)
+	}
+}
+
+func TestWatchAdminReportsEachChangeAfterTheStart(t *testing.T) {
+	kube, dex := fake.NewClientset(), newFakeDex()
+	setAdminPassword(t, kube, "one")
+	keys, err := Bootstrap(t.Context(), kube, dex, ns, pub, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	changed, done := make(chan struct{}, 4), make(chan struct{})
+	go func() {
+		defer close(done)
+		WatchAdmin(ctx, kube, dex, ns, keys.AdminHash, 5*time.Millisecond, func(error) {}, func() { changed <- struct{}{} })
+	}()
+	defer func() { cancel(); <-done }()
+	wait := func(what string) {
+		t.Helper()
+		select {
+		case <-changed:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no change reported: %s", what)
+		}
+	}
+	select {
+	case <-changed:
+		t.Fatal("a change was reported with no change")
+	case <-time.After(100 * time.Millisecond):
+	}
+	setAdminPassword(t, kube, "two")
+	wait("a reset")
+	if bcrypt.CompareHashAndPassword(dex.passwords[BootstrapEmail], []byte("two")) != nil {
+		t.Fatal("the reset password does not work in Dex")
+	}
+	kube.CoreV1().Secrets(ns).Delete(t.Context(), AdminSecret, metav1.DeleteOptions{})
+	wait("a deleted Secret")
+	if _, ok := dex.passwords[BootstrapEmail]; ok {
+		t.Fatal("the password stays in Dex after the Secret was deleted")
 	}
 }
 
 func TestSyncAdminRefusesAHashThatIsNotBcrypt(t *testing.T) {
 	kube, dex := fake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: AdminSecret, Namespace: ns},
 		Data: map[string][]byte{"hash": []byte("not a hash")}}), newFakeDex()
-	if err := SyncAdmin(t.Context(), kube, dex, ns, true); err == nil || strings.Contains(err.Error(), "not a hash") {
+	if _, err := SyncAdmin(t.Context(), kube, dex, ns, ""); err == nil || strings.Contains(err.Error(), "not a hash") {
 		t.Fatalf("want an error that does not repeat the value, got %v", err)
 	}
 	if len(dex.passwords) != 0 {
@@ -203,7 +309,7 @@ func TestResetOnAPlainSecretWinsOverTheOldPassword(t *testing.T) {
 	sec, _ := kube.CoreV1().Secrets(ns).Get(t.Context(), AdminSecret, metav1.GetOptions{})
 	sec.Data["hash"] = hash
 	kube.CoreV1().Secrets(ns).Update(t.Context(), sec, metav1.UpdateOptions{})
-	if err := SyncAdmin(t.Context(), kube, dex, ns, true); err != nil {
+	if _, err := SyncAdmin(t.Context(), kube, dex, ns, ""); err != nil {
 		t.Fatal(err)
 	}
 	sec, _ = kube.CoreV1().Secrets(ns).Get(t.Context(), AdminSecret, metav1.GetOptions{})
@@ -248,7 +354,8 @@ func TestBootstrapRecreatesClientWhenKeysSecretLost(t *testing.T) {
 	}
 }
 
-func TestBootstrapKeepsDexPasswordWhenAdminSecretLost(t *testing.T) {
+// Deleting the Secret removes the password (the 0.9.0 recipe for a new one): no password works that no Secret shows.
+func TestBootstrapRemovesTheDexPasswordWhenAdminSecretLost(t *testing.T) {
 	kube, dex := fake.NewClientset(), newFakeDex()
 	setAdminPassword(t, kube, "a password")
 	Bootstrap(t.Context(), kube, dex, ns, pub, true)
@@ -258,6 +365,9 @@ func TestBootstrapKeepsDexPasswordWhenAdminSecretLost(t *testing.T) {
 	}
 	if _, err := kube.CoreV1().Secrets(ns).Get(t.Context(), AdminSecret, metav1.GetOptions{}); err == nil {
 		t.Fatal("the console made a Secret on its own")
+	}
+	if _, ok := dex.passwords[BootstrapEmail]; ok {
+		t.Fatal("Dex still accepts the old password with no Secret")
 	}
 	if ok, _ := BootstrapPasswordCheck(kube, ns)(t.Context(), "a password"); ok {
 		t.Fatal("the password step passed without a Secret")
@@ -369,7 +479,7 @@ func TestSyncAdminCreatesTheAccountAgainWhenDexLostItBetweenTheCalls(t *testing.
 	kube, dex := fake.NewClientset(), &notFoundOnce{fakeDex: newFakeDex()}
 	dex.passwords[BootstrapEmail] = []byte("something old") // CreatePassword answers AlreadyExists
 	setAdminPassword(t, kube, "a password")
-	if err := SyncAdmin(t.Context(), kube, dex, ns, true); err != nil {
+	if _, err := SyncAdmin(t.Context(), kube, dex, ns, ""); err != nil {
 		t.Fatal(err)
 	}
 	if bcrypt.CompareHashAndPassword(dex.passwords[BootstrapEmail], []byte("a password")) != nil {
@@ -391,14 +501,14 @@ func TestSyncAdminSetsDexAgainAfterAWriteConflict(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	if err := SyncAdmin(t.Context(), kube, dex, ns, true); err != nil {
+	if _, err := SyncAdmin(t.Context(), kube, dex, ns, ""); err != nil {
 		t.Fatal(err)
 	}
 	if bcrypt.CompareHashAndPassword(dex.passwords[BootstrapEmail], []byte("second")) != nil {
 		t.Fatal("Dex kept the hash that was replaced during the sync; the new password would not work")
 	}
 	sec, _ := kube.CoreV1().Secrets(ns).Get(t.Context(), AdminSecret, metav1.GetOptions{})
-	if sec.Annotations[adminpw.SyncedAnnotation] != adminpw.Digest(sec.Data["hash"]) {
+	if sec.Annotations[adminpw.SyncedAnnotation] != adminpw.Mark(sec.Data["hash"]) {
 		t.Fatal("the Secret is not marked with the hash that Dex holds")
 	}
 }
@@ -407,7 +517,7 @@ func TestSyncAdminRemovesKubectlsCopyOfThePlainPassword(t *testing.T) {
 	kube := fake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: AdminSecret, Namespace: ns,
 		Annotations: map[string]string{adminpw.LastApplied: `{"stringData":{"password":"plain-from-kubectl-apply"}}`}},
 		Data: map[string][]byte{"email": []byte(BootstrapEmail), "password": []byte("plain-from-kubectl-apply")}})
-	if err := SyncAdmin(t.Context(), kube, newFakeDex(), ns, true); err != nil {
+	if _, err := SyncAdmin(t.Context(), kube, newFakeDex(), ns, ""); err != nil {
 		t.Fatal(err)
 	}
 	sec, _ := kube.CoreV1().Secrets(ns).Get(t.Context(), AdminSecret, metav1.GetOptions{})

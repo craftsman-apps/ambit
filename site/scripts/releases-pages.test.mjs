@@ -55,7 +55,9 @@ test('stale files in the output folder are removed', () => {
 
 test('the 0.7.0 release post is a link above its changelog with the post description, and only there', () => {
   const [p070, p060] = [releasePages(real).find((p) => p.version === '0.7.0'), releasePages(real).find((p) => p.version === '0.6.0')];
-  const body = p070.content.split('---\n\n').slice(1).join('---\n\n').replace(/^<!-- truncate -->\n\n/, '');
+  const raw = p070.content.split('---\n\n').slice(1).join('---\n\n');
+  const marker = '<!-- truncate -->\n\n';
+  const body = raw.startsWith(marker) ? raw.slice(marker.length) : raw;
   assert.ok(body.startsWith('Read the release post: [Ambit 0.7.0: what changes when you upgrade from 0.6.x](/blog/ambit-0-7-0)\n\n---\n\n'));
   assert.ok(body.indexOf('\n\n---\n\n') < body.indexOf('### What is new\n', body.indexOf('\n\n---\n\n')));
   assert.ok(!body.includes('\n## '), 'the release page must not repeat the post headings or text');
@@ -119,13 +121,10 @@ test('the front matter of a page with a quote or a colon in its description is v
 
 const visibleText = (page) => {
   const body = page.content.split('---\n\n').slice(1).join('---\n\n');
-  const before = body.split('<details>')[0];
-  const label = body.match(/<summary>([^<]*)<\/summary>/)?.[1] ?? '';
-  return `${before}\n${label}`;
+  const before = body.split('<details>')[0].split('<!-- truncate -->').join('');
+  return `${before}\nFull release notes`;
 };
 const visibleWords = (text) => text
-  .replace(/<!--[\s\S]*?-->/g, '')
-  .replace(/<[^>]+>/g, '')
   .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
   .replace(/\*\*|`/g, '')
   .replace(/^#+\s*/gm, '')

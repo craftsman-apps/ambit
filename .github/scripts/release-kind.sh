@@ -11,7 +11,8 @@
 # BOTH hold, and otherwise patch=false, so it runs the full release run like a minor release:
 #   1. the tagged commit is on main (git merge-base --is-ancestor <commit> origin/main). main passes the merge queue and its required checks; the
 #      release-X.Y branches have no required check, so a commit that is only on a release branch has no other proof of its tests;
-#   2. the release vX.Y.0 is published (not a draft) and has the asset ambit-proven-X.Y.0.json: the report that the notes point to exists.
+#   2. the release vX.Y.0 is published (not a draft), is immutable, was created by github-actions[bot] (the release workflow, not a person
+#      with write access) and has the asset ambit-proven-X.Y.0.json: the report that the notes point to exists and was not put there by hand.
 # When git or gh cannot answer, the answer is patch=false (the stricter path), with the reason on stderr.
 # A tag that is not vX.Y.Z or vX.Y.Z-<prerelease> (numbers without leading zeros) is refused with exit 2: the caller fails, so
 # nothing is built. The decision is only here; no workflow job decides it with its own pattern.
@@ -34,9 +35,9 @@ if [ "$patch" != 0 ]; then
       patch_release=false
     else
       want="ambit-proven-${proven_tag#v}.json"
-      info=$(gh release view "$proven_tag" --json isDraft,assets --jq '[.isDraft, ([.assets[].name] | index("'"$want"'") != null)] | @tsv' 2> /dev/null) || info=""
-      if [ "$info" != $'false\ttrue' ]; then
-        echo "release-kind: $tag is a patch tag, but $proven_tag is not a published release with the asset $want (answer: '${info:-none}'): the full release run is needed" >&2
+      info=$(gh release view "$proven_tag" --json isDraft,isImmutable,author,assets --jq '[.isDraft, .isImmutable, .author.login, ([.assets[].name] | index("'"$want"'") != null)] | @tsv' 2> /dev/null) || info=""
+      if [ "$info" != $'false\ttrue\tgithub-actions[bot]\ttrue' ]; then
+        echo "release-kind: $tag is a patch tag, but $proven_tag is not a published, immutable release of github-actions[bot] with the asset $want (answer: '${info:-none}'): the full release run is needed" >&2
         patch_release=false
       fi
     fi

@@ -29,8 +29,8 @@ of these hold**; otherwise it runs the full release run like a minor release:
 
 - its commit is on `main`. `main` has the merge queue and its required checks; the `release-X.Y` branches have no required check, so for a
   commit that is only on a release branch the release run is the only proof that its tests ran;
-- the release `vX.Y.0` of its own line is published (not a draft) and has the asset `ambit-proven-X.Y.0.json`, so the report that the
-  release notes point to exists. A line whose `vX.Y.0` was never released (a skipped number, a failed first release) gets a release run.
+- the release `vX.Y.0` of its own line is published (not a draft), is immutable, was created by `github-actions[bot]` (the release
+  workflow, not a person) and has the asset `ambit-proven-X.Y.0.json`, so the report that the release notes point to exists. A line whose `vX.Y.0` was never released (a skipped number, a failed first release) gets a release run.
 
 The script `.github/scripts/release-kind.sh` decides this once, from the tag name, the commit and the release (`release.yml`, job `kind`);
 the answer goes to `release-build.yml` and from there to `scan.yml`, which does not decide it again. A tag that is not `vX.Y.Z` or

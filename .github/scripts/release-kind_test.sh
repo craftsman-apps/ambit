@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests release-kind.sh. By its name a tag with a patch number that is not 0 is a patch release; it skips Ambit Proven (patch=true) only
-# when its commit is on main AND the release vX.Y.0 is published with the asset ambit-proven-X.Y.0.json. Otherwise patch=false.
+# when its commit is on main AND the release vX.Y.0 is published, immutable, made by github-actions[bot] and has the asset
+# ambit-proven-X.Y.0.json. Otherwise patch=false.
 # A value that is not a release tag is refused with exit 2. Git and gh are real git (a temporary repository) and a fake gh.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -57,16 +58,21 @@ git checkout -q -b release-0.9; git commit -q --allow-empty -m backport; only_br
 mkdir "$tmp/bin"
 cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
-# fake: gh release view <tag> --json isDraft,assets --jq <expr>  (the answer is chosen by GH_RELEASE: published, draft, noasset, none, broken)
+# fake: gh release view <tag> --json isDraft,isImmutable,author,assets --jq <expr>
+# (the answer is chosen by GH_RELEASE: published, draft, noasset, mutable, person, none, broken)
 [[ "$1 $2 $4" == "release view --json" ]] || { echo "unexpected gh call: $*" >&2; exit 9; }
+bot='{"login":"github-actions[bot]"}'
 case "${GH_RELEASE:-none}" in
-  published) json='{"isDraft":false,"assets":[{"name":"ambit-proven-0.9.0.json"},{"name":"ambit-proven-0.9.0-scan-summary.json"}]}' ;;
-  draft)     json='{"isDraft":true,"assets":[{"name":"ambit-proven-0.9.0.json"}]}' ;;
-  noasset)   json='{"isDraft":false,"assets":[{"name":"ambit-proven-0.9.0-runner.json"},{"name":"checksums.txt"}]}' ;;
+  published) json='{"isDraft":false,"isImmutable":true,"author":'"$bot"',"assets":[{"name":"ambit-proven-0.9.0.json"},{"name":"ambit-proven-0.9.0-scan-summary.json"}]}' ;;
+  draft)     json='{"isDraft":true,"isImmutable":false,"author":'"$bot"',"assets":[{"name":"ambit-proven-0.9.0.json"}]}' ;;
+  noasset)   json='{"isDraft":false,"isImmutable":true,"author":'"$bot"',"assets":[{"name":"ambit-proven-0.9.0-runner.json"},{"name":"checksums.txt"}]}' ;;
+  mutable)   json='{"isDraft":false,"isImmutable":false,"author":'"$bot"',"assets":[{"name":"ambit-proven-0.9.0.json"}]}' ;;
+  person)    json='{"isDraft":false,"isImmutable":true,"author":{"login":"some-maintainer"},"assets":[{"name":"ambit-proven-0.9.0.json"}]}' ;;
+  noauthor)  json='{"isDraft":false,"isImmutable":true,"author":null,"assets":[{"name":"ambit-proven-0.9.0.json"}]}' ;;
   none)      echo "release not found" >&2; exit 1 ;;
   broken)    echo "HTTP 502" >&2; exit 1 ;;
 esac
-[[ "$5 $6" == "isDraft,assets --jq" ]] || { echo "unexpected gh arguments: $*" >&2; exit 9; }
+[[ "$5 $6" == "isDraft,isImmutable,author,assets --jq" ]] || { echo "unexpected gh arguments: $*" >&2; exit 9; }
 printf '%s' "$json" | jq -r "$7"
 GH
 chmod +x "$tmp/bin/gh"
@@ -87,13 +93,13 @@ grep -q "is not on main" "$tmp/err" || fail "the reason (not on main) must be on
 [[ "$(patch_of v0.9.1 "$tip")" == patch=false ]] || fail "a commit that main does not contain must run the full proof"
 echo "ok   a patch tag whose commit is not on main: patch=false (the full release run)"
 
-for state in draft noasset none broken; do
+for state in draft noasset mutable person noauthor none broken; do
   GH_RELEASE=$state
   [[ "$(patch_of v0.9.1 "$on_main")" == patch=false ]] || fail "a patch tag with the release vX.Y.0 in state '$state' must be patch=false"
-  grep -q "not a published release with the asset ambit-proven-0.9.0.json" "$tmp/err" || fail "the reason ($state): $(cat "$tmp/err")"
+  grep -q "not a published, immutable release of github-actions\[bot\] with the asset ambit-proven-0.9.0.json" "$tmp/err" || fail "the reason ($state): $(cat "$tmp/err")"
 done
 GH_RELEASE=published
-echo "ok   a patch tag without a published vX.Y.0 that has ambit-proven-X.Y.0.json (draft, no asset, no release, gh error): patch=false"
+echo "ok   a patch tag without a published, immutable vX.Y.0 of github-actions[bot] that has ambit-proven-X.Y.0.json (draft, no asset, not immutable, other author, no author, no release, gh error): patch=false"
 
 # the line of the tag decides which release is asked for: v0.10.1 asks for v0.10.0 (the fake only knows v0.9.0's asset name)
 [[ "$(patch_of v0.10.1 "$on_main")" == patch=false ]] || fail "v0.10.1 needs the asset ambit-proven-0.10.0.json, not the one of 0.9.0"

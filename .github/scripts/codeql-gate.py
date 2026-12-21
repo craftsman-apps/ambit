@@ -5,8 +5,9 @@ list of alerts cannot be read, or when CodeQL has not analysed this release rece
   python3 -I .github/scripts/codeql-gate.py codeql-alerts.json codeql-analyses.json <full commit ID> [--now 2026-12-21T00:00:00Z]
 
 An empty list of alerts means "clean" only when CodeQL ran: if the CodeQL workflow is broken, the list stays empty and a gate that read
-only the alerts would pass. So the gate also needs one CodeQL analysis (from the code-scanning analyses API, no `error`) that is either
-of the tagged commit itself (any ref) or of the branch main and not older than 7 days.
+only the alerts would pass. So the gate also needs, for each category (/language:go and /language:javascript-typescript), one CodeQL
+analysis (from the code-scanning analyses API, no `error`) that is either of the tagged commit itself (any ref) or of the branch main and
+not older than 7 days. If Go failed and only JavaScript/TypeScript is good, the gate fails.
 
 The alert rule is the one of the Ambit Proven report (hack/proven-report.py, codeql_check); this script calls that function, so the two
 cannot drift apart. release.yml runs it for every release: a patch release has no Ambit Proven report job, and that job was the only place
@@ -21,6 +22,8 @@ import re
 import sys
 
 MAX_AGE = datetime.timedelta(days=7)
+# The two CodeQL categories of .github/workflows/codeql.yml (one per language): each needs its own good analysis.
+CATEGORIES = ("/language:go", "/language:javascript-typescript")
 
 
 def parse_time(text):
@@ -28,7 +31,7 @@ def parse_time(text):
 
 
 def recent_analysis(path, commit, now):
-    """(True, description) when a CodeQL analysis of the commit, or of main within 7 days, exists; else (False, reason)."""
+    """(True, description) when each CodeQL category has a good analysis of the commit, or of main within 7 days; else (False, reason)."""
     try:
         with open(path, encoding="utf-8") as f:
             analyses = json.load(f)
@@ -36,18 +39,27 @@ def recent_analysis(path, commit, now):
         return False, f"the list of CodeQL analyses cannot be read: {err}"
     if not isinstance(analyses, list):
         return False, "the list of CodeQL analyses is not a JSON list"
-    for a in analyses:
-        if not isinstance(a, dict) or ((a.get("tool") or {}).get("name") != "CodeQL") or a.get("error"):
-            continue
-        try:
-            created = parse_time(a.get("created_at", ""))
-        except ValueError:
-            continue
-        if a.get("commit_sha") == commit:
-            return True, f"an analysis of the tagged commit ({a['created_at']}, {a.get('ref')})"
-        if a.get("ref") == "refs/heads/main" and now - MAX_AGE <= created <= now + datetime.timedelta(minutes=5):
-            return True, f"an analysis of main from {a['created_at']}"
-    return False, f"no CodeQL analysis without an error of commit {commit}, or of main within the last 7 days, exists"
+    found = []
+    for category in CATEGORIES:
+        for a in analyses:
+            if not isinstance(a, dict) or ((a.get("tool") or {}).get("name") != "CodeQL") or a.get("error"):
+                continue
+            if a.get("category") != category:
+                continue
+            try:
+                created = parse_time(a.get("created_at", ""))
+            except ValueError:
+                continue
+            if a.get("commit_sha") == commit:
+                found.append(f"{category}: an analysis of the tagged commit ({a['created_at']}, {a.get('ref')})")
+                break
+            if a.get("ref") == "refs/heads/main" and now - MAX_AGE <= created <= now + datetime.timedelta(minutes=5):
+                found.append(f"{category}: an analysis of main from {a['created_at']}")
+                break
+        else:
+            return False, (f"no CodeQL analysis of the category {category} without an error, of commit {commit} or of main within the "
+                           "last 7 days, exists")
+    return True, "; ".join(found)
 
 
 def main(argv):

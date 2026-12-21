@@ -27,6 +27,7 @@ jobs:
   # here; the answer goes to release-build.yml and on to scan.yml as an input. A tag it refuses fails this job and stops the release.
   kind:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions: { contents: read }
     outputs:
       patch: "${{ steps.kind.outputs.patch }}"
@@ -187,7 +188,7 @@ jobs:
   # supply-chain-check, so the alerts it reads are as current as possible when publish-release publishes (and, as before, after the build:
   # the versioned image and charts are pushed before any gate that reads alerts). publish-release waits for it.
   # An empty list of alerts is not enough: CodeQL must also have analysed the tagged commit, or main within the last 7 days (a broken CodeQL
-  # workflow leaves the list empty).
+  # workflow leaves the list empty). It needs one in each category (Go, JavaScript/TypeScript): a failed Go analysis is not covered by a good JS/TS one.
   codeql-gate:
     needs: supply-chain-check
     runs-on: ubuntu-latest
@@ -205,10 +206,8 @@ jobs:
         shell: bash
         run: |
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&tool_name=CodeQL&per_page=100" | jq 'add // []' > codeql-alerts.json
-          # The analyses of the tagged commit, and the newest ones of main (the API lists the newest first): two calls into files, so that a failed call fails the step.
-          gh api "repos/${GITHUB_REPOSITORY}/code-scanning/analyses?tool_name=CodeQL&sha=${GITHUB_SHA}&per_page=100" > analyses-commit.json
-          gh api "repos/${GITHUB_REPOSITORY}/code-scanning/analyses?tool_name=CodeQL&ref=refs/heads/main&per_page=100" > analyses-main.json
-          jq -s 'add // []' analyses-commit.json analyses-main.json > codeql-analyses.json
+          # The newest analyses of main (the API lists the newest first; it has no filter by commit, so a commit is matched in the script). A failed call fails the step.
+          gh api "repos/${GITHUB_REPOSITORY}/code-scanning/analyses?tool_name=CodeQL&ref=refs/heads/main&per_page=100" > codeql-analyses.json
           python3 -I .github/scripts/codeql-gate.py codeql-alerts.json codeql-analyses.json "$GITHUB_SHA"
 
   # The Ambit Proven report (package AP10, hack/proven-report.py): joins the results of every check of this release (the release-proof

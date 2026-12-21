@@ -223,6 +223,7 @@ def main():
     check(needs_of(kind) == set() and permissions_of(kind) == {"contents": "read"}, "release.yml: kind must need nothing and have only contents read")
     check('out=$(.github/scripts/release-kind.sh "$GITHUB_REF_NAME" "$GITHUB_SHA")' in kind and "| tee -a \"$GITHUB_OUTPUT\"" in kind,
           "release.yml: kind must run release-kind.sh on the tag and the commit into a variable before it writes the output (a pipe from the script would hide a refused tag)")
+    check(re.search(r"(?m)^    timeout-minutes: 10\s*$", kind) is not None, "release.yml: kind must have timeout-minutes: 10 (a hung gh call must not wait for 6 hours)")
     check("fetch-depth: 0" in kind and "sparse-checkout: .github/scripts" in kind and "persist-credentials: false" in kind,
           "release.yml: kind checks out the full history (is the commit on main?) but only .github/scripts, without a token")
     check(re.search(r"(?m)^\s+env: \{ GH_TOKEN: .*\}$", kind) is not None and not re.search(r"(?m)^    env:", kind),
@@ -275,9 +276,9 @@ def main():
     check(needs_of(gate) == {"supply-chain-check"}
           and permissions_of(gate) == {"contents": "read", "security-events": "read"}
           and 'codeql-gate.py codeql-alerts.json codeql-analyses.json "$GITHUB_SHA"' in gate
-          and "code-scanning/analyses?tool_name=CodeQL&sha=${GITHUB_SHA}" in gate and "code-scanning/analyses?tool_name=CodeQL&ref=refs/heads/main" in gate
+          and "code-scanning/analyses?tool_name=CodeQL&ref=refs/heads/main&per_page=100\" > codeql-analyses.json" in gate and "&sha=" not in gate
           and re.search(r"(?m)^        shell: bash\s*$", gate) is not None,
-          "release.yml: codeql-gate must come after supply-chain-check, read only security events, give codeql-gate.py the alerts, the analyses of the commit and of main and the commit, and use shell: bash (pipefail)")
+          "release.yml: codeql-gate must come after supply-chain-check, read only security events, give codeql-gate.py the alerts, the analyses of main (the API ignores sha=) and the commit, and use shell: bash (pipefail)")
     proof = rj.get("proof", "")
     check(permissions_of(proof) == {"contents": "read", "actions": "read"}, "release.yml: proof must have only contents read and actions read")
     check(".github/scripts/proof-find.sh \"$GITHUB_SHA\" \"$GITHUB_REF_NAME\"" in proof, "release.yml: proof must look for the release-proof run of GITHUB_SHA on main or the release branch of the tag's line")

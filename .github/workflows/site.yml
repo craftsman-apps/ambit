@@ -68,8 +68,13 @@ jobs:
         with: { name: site-build, path: site/build }
       - name: Skip when Vercel is not set up yet
         id: ready
-        env: { T: "${{ secrets.VERCEL_TOKEN }}" }
-        run: if [ -n "$T" ]; then echo ok=true >> "$GITHUB_OUTPUT"; else echo "::notice::Vercel secrets not set; deploy skipped"; fi
+        env: { T: "${{ secrets.VERCEL_TOKEN }}", GH_TOKEN: "${{ github.token }}", PR: "${{ github.event.pull_request.number }}" }
+        run: |
+          # The label is read again here: it may have been removed while the site was building.
+          labels=$(gh api "repos/${{ github.repository }}/issues/$PR/labels" --jq '.[].name' || true)
+          if [ -n "$PR" ] && ! printf '%s\n' "$labels" | grep -qx site-preview; then
+            echo "::notice::The site-preview label was removed; deploy skipped"
+          elif [ -n "$T" ]; then echo ok=true >> "$GITHUB_OUTPUT"; else echo "::notice::Vercel secrets not set; deploy skipped"; fi
       - if: steps.ready.outputs.ok == 'true'
         run: node site/scripts/vercel-output.mjs site/build .vercel/output
       - if: steps.ready.outputs.ok == 'true'

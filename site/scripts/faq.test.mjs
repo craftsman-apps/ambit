@@ -1,19 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
-import {GROUPS, HOME_IDS, ITEMS, faqJsonLd, parts, plain} from '../src/data/faq.ts';
+import {GROUPS, ITEMS, faqJsonLd, parts, plain} from '../src/data/faq.ts';
 
 // The FAQ text and the FAQPage structured data come from one list (site/src/data/faq.ts). These tests keep the rules of the
 // audit (section 4.4): a claim keeps its condition in the same sentence, a claim about another product has a source and a date,
 // and nothing says "compliant" or "certified".
 const text = (i) => [i.q, ...i.a].join('\n');
 
-test('every question ends with ?, ids are unique, and the homepage list names real questions', () => {
+test('every question ends with ?, ids are unique, and ', () => {
   assert.ok(ITEMS.length >= 18);
   assert.ok(GROUPS.length >= 4);
   for (const i of ITEMS) assert.ok(i.q.endsWith('?') && i.a.length > 0, i.id);
   assert.equal(new Set(ITEMS.map((i) => i.id)).size, ITEMS.length);
-  for (const id of HOME_IDS) assert.ok(ITEMS.some((i) => i.id === id), id);
 });
 
 test('the structured data has one Question for each item and the same text as the page, without marks', () => {

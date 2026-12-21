@@ -23,6 +23,12 @@ jobs:
         working-directory: site
       - run: npm run build
         working-directory: site
+      - name: The pages of the site structure keep their word count and their wording
+        run: npm run check-pages
+        working-directory: site
+      - name: The home has its first screen and word count in a browser, and the old addresses go to the new pages
+        run: npm run check-browser
+        working-directory: site
       - name: Every README docs address has a page
         run: npm run check-readme-urls
         working-directory: site

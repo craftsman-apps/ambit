@@ -231,7 +231,7 @@ test('docs/ai-gateway-stack is built with exact versions cells taken from the ch
   assert.ok(!rendered.some((row) => row.some((cell) => /\b\d+\.\d+\.\d+ \(\d{4}-\d{2}-\d{2}\)/.test(cell))), 'a release number appeared in the versions table');
 });
 
-test('the sitemap has every published post and hides the Blog lists, /why and /proven; llms.txt in the build lists every post, the Proven report and the attack tests', {skip: !hasBuild && 'run npm run build first'}, () => {
+test('the sitemap has every published post and hides the Blog lists and /why, and has the pages of the site structure and the Proven overview; llms.txt in the build lists every post, the Proven report and the attack tests', {skip: !hasBuild && 'run npm run build first'}, () => {
   const sitemap = readFileSync(join(buildDir, 'sitemap.xml'), 'utf8');
   const locs = new Set([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]));
   for (const post of posts) assert.ok(locs.has(`https://ambitproject.dev${post.permalink}`), `sitemap misses ${post.permalink}`);
@@ -239,7 +239,7 @@ test('the sitemap has every published post and hides the Blog lists, /why and /p
   for (const hidden of ['/blog/tags', '/blog/archive', '/blog/page', '/blog/authors', '/releases/archive', '/releases/page', '/search', '/why']) {
     assert.ok(!paths.some((p) => p === hidden || p.startsWith(`${hidden}/`)), `sitemap includes ${hidden}`);
   }
-  assert.ok(!paths.includes('/proven'), 'sitemap includes /proven (its canonical is the versioned report page)');
+  for (const page of ['/proven', '/agent-control', '/access', '/audit-trail', '/sign-in', '/stack', '/compare', '/security', '/glossary']) assert.ok(paths.includes(page), `sitemap misses ${page}`);
   assert.ok(paths.includes('/proven/v0.9.0'), 'sitemap misses /proven/v0.9.0');
   const llmsText = readFileSync(join(buildDir, 'llms.txt'), 'utf8');
   const llms = urlsIn(llmsText);

@@ -1,16 +1,16 @@
 ---
 title: "Attack tests and the OWASP mapping"
 sidebar_label: Attack tests
-description: "The attack tests Ambit runs on every release, their OWASP Agentic, MCP and LLM and MITRE ATLAS mapping, and the N of 10 tested counting rule."
+description: "The attack tests Ambit runs against a real test cluster, their OWASP Agentic, MCP and LLM and MITRE ATLAS mapping, and the N of 10 tested counting rule."
 ---
 
 # Attack tests and the OWASP mapping
 
-Every Ambit release runs a set of attack tests: requests and cluster operations that the gateway, the guard, the audit trail or the admission policies should refuse, record or detect. They run in the e2e jobs: on a pull request that is ready for review when the merge queue is not enabled (draft pull requests skip these jobs); in the merge queue when it is enabled; and on the release candidate in the release run. Each test case has a stable ID (`AT-...`) and a public title; its result is `pass`, `fail` or `not_run`.
+Ambit has a set of attack tests: requests and cluster operations that the gateway, the guard, the audit trail or the admission policies should refuse, record or detect. They run in CI, in the e2e jobs: on a pull request that is ready for review when the merge queue is not enabled (draft pull requests skip these jobs); in the merge queue when it is enabled; and on the release candidate in the release run. Each test case has a stable ID (`AT-...`) and a public title; its result is `pass`, `fail` or `not_run`.
 
 The cases are grouped by the four outside lists they map to: the OWASP Top 10 for Agentic Applications, the OWASP MCP Top 10, the OWASP Top 10 for LLM Applications and MITRE ATLAS. This page is the public mapping: what each list item maps to in Ambit, which test cases cover it, and what stays out of a gateway's reach.
 
-The results of a release are in its results file, `ambit-proven/attack-results.json` (schema `ambit.attack-results/v1`), written by `hack/attack-report.py` from the JSONL records of the test jobs and the Go tests. The [Ambit Proven report](https://ambitproject.dev/proven) shows the numbers of each release; the release run attaches the results file to its `ambit-proven-<commit>` artifact.
+The results of a release are in its results file, `ambit-proven/attack-results.json` (schema `ambit.attack-results/v1`), written by `hack/attack-report.py` from the JSONL records of the test jobs and the Go tests. The [Ambit Proven report](https://ambitproject.dev/proven) shows the numbers of a release; the release run attaches the results file to its `ambit-proven-<commit>` artifact.
 
 ## Counting rule
 
@@ -41,6 +41,8 @@ The count for a list is the number of its items with status `tested` in the rele
 | OWASP MCP Top 10 v0.1 | **10** (all; several only in part, see "not in reach") | 0 | 10 |
 | OWASP Top 10 for LLM Applications 2026 | **5** (`LLM01`, `LLM02`, `LLM03`, `LLM06`, `LLM10`; 2025: `LLM01`, `LLM02`, `LLM06`, `LLM10`, `LLM05`) | 5 (`LLM04`, `LLM05`, `LLM07`, `LLM08`, `LLM09`; 2025: `LLM03`, `LLM04`, `LLM09`, `LLM07`, `LLM08`) | 10 |
 | MITRE ATLAS v2026.11 | **30 techniques tested** | 17 listed as not in reach of a gateway (MITRE ATLAS is not a fixed top 10) | — |
+
+The cases for tool pins, argument rules and masking need the guard (`protection.enabled`). The chart default is off, and `ambit init` proposes it on; with it off, the protections that those cases test are not active in your install.
 
 ## OWASP Top 10 for Agentic Applications 2026
 

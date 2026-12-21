@@ -69,8 +69,8 @@ On 2026-11-10, in a first full run that was not published, one run (`mcp-mask` a
 
 ## Release numbers on a GitHub-hosted runner
 
-The tables above come from one laptop and stay as they are: they are reference numbers for that machine. Every release is also
-measured by the workflow `release-proof.yml` on a kind cluster on a GitHub-hosted runner, together with the **previous release on
+The tables above come from one laptop and stay as they are: they are reference numbers for that machine. The workflow
+`release-proof.yml` also measures a release on a kind cluster on a GitHub-hosted runner, together with the **previous release on
 the same cluster**. These numbers are **measured on a GitHub-hosted runner**. The workflow installs the previous release from its
 published charts and image on a kind cluster, waits until every pod is Ready and then a fixed 60 seconds, and runs `test/bench.sh`.
 Then it upgrades the same cluster to the release candidate with `ambit upgrade`, waits the same way, and runs `test/bench.sh` again
@@ -106,9 +106,9 @@ load and reliability tests below, takes about 3.5 hours. The result is in the ar
 kind and Kubernetes versions. A GitHub-hosted runner is a shared virtual machine: compare the two versions of one run with each
 other (when the report says they are comparable), and do not compare a runner number with a laptop number or with the runner number of another release run.
 
-## Load and reliability tests (each release)
+## Load and reliability tests (Ambit Proven run)
 
-The latency numbers above come from one laptop and are reference numbers. Every release run measures three more things on a GitHub-hosted runner, with the candidate installed on a kind cluster as for a company install (audit trail on, budgets, guard): the breaking point under load, restarts under load with the lost audit records counted, and a rollback to the previous release. These release numbers are **measured on a GitHub-hosted runner**; each JSON file records the machine it ran on (CPU model and cores, memory, kind and Kubernetes versions) under `machine`. All three files have the common top-level fields `suite`, `pass`, `reason` (one line when `pass` is false), `previous` and `candidate` (the versions, where they apply), `settings` (the effective values after env overrides), `machine`, `started` and `finished`. The release run runs `test/stress.sh`, then `test/restarts.sh`, then `test/rollback.sh` (after the candidate cluster is deleted, on a fresh cluster) and collects `stress.json`, `restarts.json` and `rollback.json` from `OUT`. The Ambit Proven report of each release joins these files (`ambit-proven-<version>.json`, attached to the release, and the page `/proven/<version>` on the website); the numbers of a release are in its report, not among the laptop numbers above. Each script exits 0 when it ran and wrote its JSON, also when `pass` is false; the JSON carries the verdict.
+The latency numbers above come from one laptop and are reference numbers. The Ambit Proven run measures three more things on a GitHub-hosted runner, with the candidate installed on a kind cluster as for a company install (audit trail on, budgets, guard): the breaking point under load, restarts under load with the lost audit records counted, and a rollback to the previous release. These release numbers are **measured on a GitHub-hosted runner**; each JSON file records the machine it ran on (CPU model and cores, memory, kind and Kubernetes versions) under `machine`. All three files have the common top-level fields `suite`, `pass`, `reason` (one line when `pass` is false), `previous` and `candidate` (the versions, where they apply), `settings` (the effective values after env overrides), `machine`, `started` and `finished`. The release run runs `test/stress.sh`, then `test/restarts.sh`, then `test/rollback.sh` (after the candidate cluster is deleted, on a fresh cluster) and collects `stress.json`, `restarts.json` and `rollback.json` from `OUT`. An Ambit Proven report joins these files (`ambit-proven-<version>.json`, attached to the release, and the page `/proven/<version>` on the website); the numbers of a release are in its report, not among the laptop numbers above. Each script exits 0 when it ran and wrote its JSON, also when `pass` is false; the JSON carries the verdict.
 
 ### Breaking point (`test/stress.sh`)
 

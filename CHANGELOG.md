@@ -12,8 +12,8 @@ Each pull request adds a file in changelog/unreleased/ (see its README); the rel
 
 Ambit 0.9.0 is a minor release after 0.8.2 (0.8.3 was a security-only patch). Upgrade from 0.8.2 or 0.8.3 with `ambit upgrade`.
 **The audit trail is on by default from this release**: an install that never set `evidence.enabled` gets it at the upgrade and
-needs about 2 GiB more memory and a default StorageClass (an install that set it to `false` keeps it off). Every release now
-publishes **Ambit Proven**, a report of the checks that the release passed. Each email address is bound to one account at your
+needs about 2 GiB more memory and a default StorageClass (an install that set it to `false` keeps it off). 0.9.0 publishes
+**Ambit Proven**, a report of the checks that the release passed. Each email address is bound to one account at your
 identity provider, and the bundled Valkey, the audit collector and Dex's management API are protected with their own
 credentials. The release has **security fixes in several areas**; the published advisories are linked under Security fixes.
 **Read the upgrade notes**: open MCP sessions end during the upgrade, several pods restart, and several rules are stricter than in 0.8.2.
@@ -32,8 +32,8 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
 
 **Ambit Proven**
 
-- Each release publishes an **Ambit Proven report**: one file, `ambit-proven-<version>.json`, on the release page, and one
-  page, `/proven/v<version>`, on the website. It joins the results of the checks of that release and says which check did
+- 0.9.0 publishes its **Ambit Proven report**: one file, `ambit-proven-0.9.0.json`, on the release page, and one
+  page, [Ambit Proven report: v0.9.0](https://ambitproject.dev/proven/v0.9.0), on the website. It joins the results of the checks of that release and says which check did
   not run and why. A check that failed stops the release.
 - What it checks: the OpenSSF Scorecard of the repository; SLSA Build level 3 provenance and Sigstore signatures for every
   release file, the console image and both Helm charts (see [Verify a download](docs/install.md#verify-a-download)); scans
@@ -272,14 +272,14 @@ Every release file has a `.sigstore.json` file and a build provenance that `gh a
 ### All changes
 
 - The repository publishes an OpenSSF Scorecard result, with a badge in the README. See [Compliance and audits](docs/compliance.md#openssf-scorecard).
-- Each release publishes an Ambit Proven report with the results of its checks: one file, `ambit-proven-<version>.json`, on the release, and one page, `/proven/v<version>`, on the site.
+- 0.9.0 publishes an Ambit Proven report with the results of its checks: one file, `ambit-proven-0.9.0.json`, on the release, and one page, [Ambit Proven report: v0.9.0](https://ambitproject.dev/proven/v0.9.0), on the site.
 - Release files, the console image and both Helm charts carry SLSA Build level 3 provenance and Sigstore signatures; docs/compliance.md shows how to check them.
 - Every change and release is scanned with govulncheck, Trivy, Grype and Kubescape; findings that do not affect Ambit are explained in a reviewed VEX file.
 - The documentation states how fast Ambit follows upstream security fixes (docs/compliance.md).
 - A new docs page lists the attack tests that run on every release and maps them to the OWASP Top 10 lists for agentic applications, MCP and LLM applications, and MITRE ATLAS.
-- Every release is measured on a kind cluster on a GitHub-hosted runner, together with the previous release on the same runner.
+- 0.9.0 is measured on a kind cluster on a GitHub-hosted runner, together with the previous release on the same runner.
 - Upgrading: roll back an install made with Helm 4 and upgraded with `ambit upgrade` with `helm rollback --server-side=false` (client-side); `--force-conflicts` left the fields the new chart added (the Dex sidecar container and the console token volume) in place, so the previous console and Dex did not start. `test/rollback.sh` uses the same command.
-- Each release measures the breaking point, restarts under load and a rollback to the previous release; the method is in docs/performance.md.
+- 0.9.0 measures the breaking point, restarts under load and a rollback to the previous release; the method is in docs/performance.md.
 - The release run measures the previous release and the release candidate on the same cluster, one right after the other, and the Ambit Proven report shows the comparison with the previous release only when the direct baselines of the two measurements agree (and a 99th percentile only when the load sender was on time); otherwise it says that the two measurements are not comparable in this run.
 - Fixed: `ambit-capture` counts the email, agent, server, model and window strings of a call in its memory budget, as it counts the texts.
 - Fixed: a capture window is not "capturing" when the policy `ambit-capture-tls` does not name the client certificate (`backend.tls.mtlsCertificateRef: ambit-capture-client`); the reason names the Secret. Before, the window said "capturing" while the receiver refused every connection.

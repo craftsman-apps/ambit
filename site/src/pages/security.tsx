@@ -19,7 +19,7 @@ export default function Security(): ReactNode {
   const line = useReleaseLine();
   return (
     <FeaturePage
-      title="Security and status of Ambit: what it does and what it does not"
+      title="Ambit security and status: what it does and does not do"
       description="Ambit's alpha and experimental status, the eight controls a security review asks for, how to verify a release, and how to report a vulnerability."
       name="Security and status"
       h1="Written for the security review."
@@ -51,12 +51,12 @@ export default function Security(): ReactNode {
       </Block>
 
       <Block alt mk="Verify a release" title="Check that a file is the one that Ambit's release workflow built."
-        lede={<>Each release file, the console image and both Helm charts have build <Term id="provenance">provenance</Term>, and the console image and the charts are signed with <Term id="cosign">cosign</Term>. The Ambit Proven report shows the result of these checks for a release.</>}>
+        lede={<>The CLI archives, the console image and both Helm charts have build <Term id="provenance">provenance</Term>, and the console image and the charts are signed with <Term id="cosign">cosign</Term>. The Ambit Proven report shows the result of these checks for a release.</>}>
         <figure className="nterm" aria-label="Verify a CLI archive">
           <div className="bar"><span>verify a CLI archive</span></div>
           <pre><span className="p">$</span>{' gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit'}</pre>
         </figure>
-        <p className="tfoot"><Link to="/docs/compliance">How to verify the image, the charts and the other files</Link> · <Link to="/proven">Sigstore signatures in the Ambit Proven report</Link></p>
+        <p className="tfoot"><Link to="/docs/compliance">How to verify the image, the charts and the other files</Link> · <Link to="/proven#sigstore">Sigstore signatures in the Ambit Proven report</Link></p>
       </Block>
 
       <Block mk="Report a problem" title="Report a vulnerability in private.">

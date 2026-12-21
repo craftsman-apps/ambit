@@ -1,4 +1,4 @@
-// The questions and answers of the FAQ page (/faq) and of the homepage FAQ. One source: the visible text and the FAQPage
+// The questions and answers of the FAQ page (/faq). One source: the visible text and the FAQPage
 // structured data are both made from this list, so they cannot differ (Google asks that markup matches the page).
 // Answers use two marks: [text](address) for a link (an address that starts with / is a page of this site) and `code`.
 // Update at each release: the answers that name "0.8.x" or the experimental features, and "Does Ambit store our prompts?".
@@ -38,7 +38,7 @@ export const GROUPS: Group[] = [
     {id: 'vs-obot', q: 'How is Ambit different from Obot?', a: [
       'Both are open source and self-hosted, with an MCP gateway, an LLM gateway, SCIM (Okta, Entra and OneLogin for Obot) and an audit log. Obot is broader: hosted MCP servers, a catalog of 200+ servers and a hosted option. Its Community edition is free for up to 100 users; Cloud and Enterprise are paid. Ambit adds a stop for each agent that is confirmed on every gateway, an offboarding export that counts recorded calls attributed to the person from five seconds after offboarding (audit is on by default), and has no paid edition. Source: [obot.ai](https://obot.ai/), [pricing](https://obot.ai/pricing/), read 2026-12-17.']},
     {id: 'versions', q: 'Which version of each part is in a release?', a: [
-      'Each release pins every part: the chart names the agentgateway and ToolHive versions, and every other image is pinned by digest. The stack table on the homepage lists the version of each part pinned in the charts of this build; a version table on each release page, with the newest upstream version next to ours, is planned.']},
+      'Each release pins every part: the chart names the agentgateway and ToolHive versions, and every other image is pinned by digest. The stack page lists the version of each part pinned in the charts of this build; a version table on each release page, with the newest upstream version next to ours, is planned.']},
     {id: 'aembit', q: 'Is Ambit the same as Aembit?', a: [
       'No. Aembit is a separate commercial company for workload and AI agent identity. Ambit is an open-source project at ambitproject.dev.']},
   ]},
@@ -91,9 +91,6 @@ export const GROUPS: Group[] = [
       'Do not use Ambit if you need a hosted service, if you do not run Kubernetes, if you need a stable API today (the API is `v1alpha1` and can change between releases), or if one plain proxy for a single team or one provider is enough. Ambit also does not confine what an agent does on a machine; use a sandbox for that. See [What is an MCP gateway?](/docs/mcp-gateway#where-ambit-does-not-fit).']},
   ]},
 ];
-
-// The questions that the homepage shows, in this order. The FAQ page has all of them.
-export const HOME_IDS = ['vs-why-litellm', 'agent-setup', 'know-parts', 'paid-edition', 'audit-default', 'vs-obot', 'versions', 'aembit'];
 
 export const ITEMS: Item[] = GROUPS.flatMap((g) => g.items);
 

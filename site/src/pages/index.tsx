@@ -1,27 +1,29 @@
 import type {ReactNode} from 'react';
-import {useEffect, useRef} from 'react';
+import {useEffect} from 'react';
 import Head from '@docusaurus/Head';
-import Layout from '@theme/Layout';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
-import '../css/home.css';
-import Sprite from '../components/home/Sprite';
-import HomeSections, {type StackVersions} from '../components/home/HomeSections';
-import {attach} from '../components/home/behavior';
+import Page from '../components/site/Page';
+import {OLD_HOME_ANCHORS} from '../data/home-anchors.ts';
+import HomeSections from '../components/home/HomeSections';
+import '../css/site-home.css';
 
 // The title and description keep the phrase "enterprise AI gateway". The headline stays
 // "The AI gateway stack for enterprises. Assembled, tested and security-reviewed."
 const TITLE = 'Open-source enterprise AI gateway stack for Kubernetes';
 const DESCRIPTION = 'Ambit is an open-source enterprise AI gateway stack for Kubernetes. Give each agent an owner, allowed tools, an audit trail, and a kill switch.';
-// The same sentences as the definition paragraph and sub-line under the headline (HomeSections.tsx). Structured data must match the page text.
-const DEFINITION = 'Ambit is an open-source enterprise AI gateway stack for Kubernetes. It installs and joins agentgateway for model and MCP traffic, ToolHive for MCP servers, Dex for company sign-in, Valkey for budgets and ClickHouse for audit. Give each agent an owner, allowed tools, an audit trail (on by default) and a kill switch (experimental). No paid edition.';
+// The same sentences as the headline, the sub-line and the line under the call diagram (HomeSections.tsx). Structured data must match the page text.
+const DEFINITION = 'The AI gateway stack for enterprises. Open source. No paid edition. Give each agent an owner, allowed tools, an audit trail (on by default) and a kill switch (experimental). Ambit installs agentgateway, ToolHive, Dex, Valkey and ClickHouse in your cluster and joins them.';
 const SITE = 'https://ambitproject.dev';
 const REPO = 'https://github.com/craftsman-apps/ambit';
 const NAME = 'Ambit (ambitproject.dev)';
 
 export default function Home(): ReactNode {
-  const {version, released, stack} = useDocusaurusContext().siteConfig.customFields as {version: string; released: string; stack: StackVersions};
-  const root = useRef<HTMLElement>(null);
-  useEffect(() => (root.current ? attach(root.current) : undefined), []);
+  const {version} = useDocusaurusContext().siteConfig.customFields as {version: string};
+  // A link to a section of the old home page (#stack, #faq, ...) goes to where the section is now.
+  useEffect(() => {
+    const target = Object.hasOwn(OLD_HOME_ANCHORS, window.location.hash.slice(1)) ? OLD_HOME_ANCHORS[window.location.hash.slice(1)] : undefined;
+    if (target) window.location.replace(target);
+  }, []);
   // No ratings or reviews: there are none. The version comes from CHANGELOG.md, like the text on the page.
   const structuredData = {
     '@context': 'https://schema.org',
@@ -49,16 +51,13 @@ export default function Home(): ReactNode {
     ],
   };
   return (
-    <Layout title={TITLE} description={DESCRIPTION}>
+    <Page title={TITLE} description={DESCRIPTION} page="home">
       <Head>
         <meta name="twitter:title" content={`${TITLE} | Ambit`} />
         <meta name="twitter:description" content={DESCRIPTION} />
         <script type="application/ld+json">{JSON.stringify(structuredData)}</script>
       </Head>
-      <main className="ah" ref={root}>
-        <Sprite />
-        <HomeSections version={version} released={released} stack={stack} />
-      </main>
-    </Layout>
+      <HomeSections />
+    </Page>
   );
 }

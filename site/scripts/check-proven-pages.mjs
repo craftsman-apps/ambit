@@ -1,5 +1,5 @@
 // After `npm run build`: every report in src/data/proven has a page build/proven/v<version>.html with the title and the h1
-// "Ambit Proven report: v<version>", /proven is the newest one, and the pages link only to pages and anchors that exist
+// "Ambit Proven report: v<version>", /proven is the overview (title, one h1 "Ambit Proven", no canonical link to a report), and the pages link only to pages and anchors that exist
 // (Docusaurus checks that itself: onBrokenLinks and onBrokenAnchors are set to throw). Usage: node scripts/check-proven-pages.mjs build
 import {appendFileSync, existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {decodeHtml as decode} from './check-page-meta.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {readReports, stripData} from './proven-lib.mjs';
+import {OVERVIEW_DESCRIPTION, OVERVIEW_TITLE} from '../src/components/proven/meta.ts';
 
 
 function canonicalLinks(html) {
@@ -15,8 +16,7 @@ function canonicalLinks(html) {
     .map((tag) => /\bhref=["']([^"']+)["']/i.exec(tag)?.[1] ?? '');
 }
 
-// The problems of one built page for a version, as plain sentences. Both /proven/v<version> and /proven (the newest
-// report's alias) carry the canonical link to /proven/v<version>.
+// The problems of one built page for a version, as plain sentences. The canonical link of /proven/v<version> is its own address.
 export function provenPageProblems(html, version) {
   const want = `Ambit Proven report: v${version}`;
   const out = [];
@@ -33,6 +33,19 @@ export function provenPageProblems(html, version) {
   return out;
 }
 
+// The problems of the built overview /proven: its own title, one h1 "Ambit Proven", its description, and no canonical link to a report.
+export function overviewProblems(html) {
+  const out = [];
+  const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1];
+  if (title === undefined || !decode(title).trim().startsWith(OVERVIEW_TITLE)) out.push(`the title is not "${OVERVIEW_TITLE}"`);
+  const h1 = [...html.matchAll(/<h1[^>]*>([^<]*)<\/h1>/gi)].map((m) => decode(m[1]).trim());
+  if (h1.length !== 1 || h1[0] !== 'Ambit Proven') out.push(`the page has ${h1.length} h1, and it is not "Ambit Proven"`);
+  const meta = /<meta\b[^>]*\bname="description"[^>]*>/i.exec(html)?.[0] ?? '';
+  if (decode(/\bcontent="([^"]*)"/i.exec(meta)?.[1] ?? '') !== OVERVIEW_DESCRIPTION) out.push('the meta description is not the one of the overview');
+  if (canonicalLinks(html).some((href) => /\/proven\/v/.test(href))) out.push('the canonical link points to a report: the overview is its own page');
+  return out;
+}
+
 export function checkProvenBuild(buildDir, dataDir) {
   if (!existsSync(dataDir)) return [];
   const reports = readReports(dataDir);
@@ -43,7 +56,11 @@ export function checkProvenBuild(buildDir, dataDir) {
     for (const p of provenPageProblems(readFileSync(file, 'utf8'), version)) problems.push(`${path}: ${p}`);
   };
   for (const r of reports) page(`proven/v${r.version}`, r.version);
-  if (reports.length) page('proven', reports[0].version);
+  if (reports.length) {
+    const file = join(buildDir, 'proven.html');
+    if (!existsSync(file)) problems.push(`proven: no built page (${file})`);
+    else for (const p of overviewProblems(readFileSync(file, 'utf8'))) problems.push(`proven: ${p}`);
+  }
   return problems;
 }
 

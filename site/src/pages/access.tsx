@@ -69,7 +69,7 @@ export default function Access(): ReactNode {
           <li className="dn"><b>3 · Allow</b><span>An admin writes an access rule that gives a group the tools. Until then, nobody can call the server.</span></li>
           <li><b>4 · Changes</b><span>With the guard on, a tool whose description or schema changed is hidden until an admin approves it again.</span></li>
         </ol>
-        <p className="meas">Time that Ambit adds at the <Term id="median">median</Term>, measured on a <Term id="runner">GitHub-hosted runner</Term>: {p.modelMs ? <>{range(p.modelMs)} to a model call</> : null}{p.mcpMs ? <>, {range(p.mcpMs)} to an MCP tool call through the guard</> : null}. <Link to="/proven">How it is measured</Link></p>
+        <p className="meas">Time that Ambit adds at the <Term id="median">median</Term>, measured on a <Term id="runner">GitHub-hosted runner</Term>: {p.modelMs ? <>{range(p.modelMs)} to a model call</> : null}{p.mcpMs ? <>, {range(p.mcpMs)} to an MCP tool call through the guard</> : null}. <Link to="/proven#added">How it is measured</Link></p>
       </Block>
 
       <Block mk="Budgets" title="A budget counts per day, for a group and for each person in it.">

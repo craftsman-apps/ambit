@@ -8,8 +8,8 @@ export default function AuditTrail(): ReactNode {
   const line = useReleaseLine();
   return (
     <FeaturePage
-      title="Audit trail: every AI call recorded, refusals too, no prompts stored"
-      description="Ambit records every request that reaches a gateway, refused ones too, and stores no prompt or answer unless an admin opens a capture window for one scope and one time."
+      title="Audit trail: every AI call recorded, no prompts stored"
+      description="Ambit records every request that reaches a gateway, refusals too. It stores no prompt or answer unless an admin opens a capture window for one scope and time."
       name="Audit trail"
       group="Features"
       tags={<span className="ptag off">on by default</span>}
@@ -74,7 +74,7 @@ export default function AuditTrail(): ReactNode {
 
       <Block alt mk="What it does not do" title="Read this before you rely on it.">
         <Limits items={[
-          <><b>Delivery is best effort.</b> A record can be lost when a part stops. The Ambit Proven report counts the records lost when each part is stopped under load. <Link to="/proven">Pods stopped under load</Link></>,
+          <><b>Delivery is best effort.</b> A record can be lost when a part stops. The Ambit Proven report counts the records lost when each part is stopped under load. <Link to="/proven#restarts">Pods stopped under load</Link></>,
           <><b>Only requests that reach a gateway are recorded.</b> A call that never arrives at a gateway is not in the trail.</>,
           <><b>The caller is named only when the credential was valid.</b> A call with an invalid key is recorded without a person.</>,
           <><b>You can turn it off.</b> Set <code>evidence.enabled: false</code>. Then the Audit page, the evidence files and the stop and offboarding counts have nothing to read.</>,

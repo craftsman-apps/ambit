@@ -8,7 +8,7 @@ export default function SignIn(): ReactNode {
   const line = useReleaseLine();
   return (
     <FeaturePage
-      title="Sign-in and offboarding: company login, and a leaver loses access"
+      title="Sign-in and offboarding: company login, leavers lose access"
       description="People sign in to Ambit with the company account through Dex. When the identity provider deactivates someone over SCIM, their sessions, keys and agents end."
       name="Sign-in and offboarding"
       group="Features"

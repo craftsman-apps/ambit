@@ -12,7 +12,7 @@ export default function Stack(): ReactNode {
   return (
     <FeaturePage
       title="The Ambit stack: the open-source parts and how they are joined"
-      description="Ambit installs agentgateway, ToolHive, Dex, Valkey and ClickHouse in your Kubernetes cluster and joins them. Each part, its version and its licence, and what Ambit adds."
+      description="Ambit installs agentgateway, ToolHive, Dex, Valkey and ClickHouse in your Kubernetes cluster and joins them. Each part, its version, and what Ambit adds."
       name="The stack"
       h1="The open-source parts, joined and tested as one stack."
       lede={<>Ambit installs the open-source parts that an <Term id="ai-gateway">AI gateway</Term> needs in your own <Term id="cluster">Kubernetes cluster</Term>, and joins them. You can read and change every part. Each layer below is a well-known project at the version that this release pins. The blue column is Ambit's own work: the joins between the layers.</>}
@@ -93,7 +93,7 @@ export default function Stack(): ReactNode {
                   <p className="src">Versions are read at build time from <a href="https://github.com/craftsman-apps/ambit/blob/main/charts/ambit/Chart.yaml">charts/ambit/Chart.yaml</a>, <a href="https://github.com/craftsman-apps/ambit/blob/main/charts/ambit/values.yaml">values.yaml</a> and <code>deploy/crds</code>.</p>
       </Block>
 
-      <Block alt mk="Build it yourself, or install it" title="The parts are free. The joins are the work."
+      <Block alt id="by-hand" mk="Build it yourself, or install it" title="The parts are free. The joins are the work."
         lede="You can build this stack yourself, and an AI agent can write the first version in an afternoon. These are the jobs that come with it, the first day and every month after.">
         <div className="vs">
                     <div className="hand">
@@ -135,7 +135,7 @@ export default function Stack(): ReactNode {
           <><b>Ory Hydra is off unless you turn on OAuth,</b> and it needs a PostgreSQL that you run.</>,
           <><b>Network policies act only with a network plugin</b> that enforces them.</>,
           <><b>In the bare Helm chart, MCP, budgets and the guard are off</b> until your values turn them on. The audit trail is on.</>,
-          <><b>The versions are pinned for each release.</b> A newer version of a part reaches Ambit with a later release, and an upstream security fix follows the rule on the Ambit Proven page.</>,
+          <><b>The versions are pinned.</b> A newer version of a part reaches Ambit with a later release, and an upstream security fix follows the rule on the Ambit Proven page.</>,
         ]} />
       </Block>
 
@@ -144,7 +144,7 @@ export default function Stack(): ReactNode {
           {to: '/docs/quick-start', title: 'Quick start', text: <><code>ambit local up</code> starts a test install on your laptop.</>},
           {to: '/docs/install', title: 'Install on your cluster', text: <><code>ambit init</code>, <code>ambit install</code> and <code>ambit check</code>.</>},
           {to: '/docs/upgrading', title: 'Upgrading', text: <><code>ambit upgrade</code> moves every part to the next release and keeps your settings.</>},
-        ]} related={[{to: '/compare', label: 'Compare'}, {to: '/security', label: 'Security and status'}, {to: '/proven', label: 'Upstream parts and security fixes'}, {to: '/agent-control', label: 'Agent control'}]} />
+        ]} related={[{to: '/compare', label: 'Compare'}, {to: '/security', label: 'Security and status'}, {to: '/proven#upstream', label: 'Upstream parts and security fixes'}, {to: '/agent-control', label: 'Agent control'}]} />
       </Block>
     </FeaturePage>
   );

@@ -10,7 +10,7 @@ export default function Compare(): ReactNode {
   return (
     <FeaturePage
       title="Compare Ambit with LiteLLM, agentgateway, ToolHive and Obot"
-      description="Where Ambit fits next to the parts, the stacks and the cloud gateways: where each runs, whether you can read it, what it covers, its licence, and what Ambit does not do."
+      description="Where Ambit fits next to the parts, the stacks and the cloud gateways: where each runs, can you read it, what it covers, its licence, and what Ambit lacks."
       name="Compare"
       h1="A part, a stack, or a cloud service."
       lede="Many good projects solve one layer. Two projects ship the stack. The cloud vendors run a gateway for you. The difference is where it runs and whether you can read and change it."

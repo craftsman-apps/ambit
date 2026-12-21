@@ -31,7 +31,7 @@
   --ifm-link-color:var(--sig-ink);--ifm-link-hover-color:var(--sig-ink);--ifm-link-decoration:underline;--ifm-link-hover-decoration:underline;
   --ifm-table-background:transparent;--ifm-table-stripe-background:transparent;--ifm-table-border-width:0;--ifm-table-cell-padding:0;
   --ifm-code-background:transparent;--ifm-code-border-radius:0;--ifm-code-padding-horizontal:0;--ifm-code-padding-vertical:0;
-  background:var(--bg);color:var(--ink);font:17px/1.55 'Hanken Grotesk',ui-sans-serif,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+  background:var(--bg);color:var(--ink);font:17px/1.55 var(--sans);font-family:'Hanken Grotesk',ui-sans-serif,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
 .sx code,.sx pre,.sx .mono{font-family:'Martian Mono',ui-monospace,SFMono-Regular,Menlo,monospace}
 .sx code{font-size:.82em;background:var(--bg-3);padding:1px 4px;border-radius:2px;border:0;vertical-align:baseline}
 .sx pre{background:none;padding:0;margin:0;border-radius:0;font-size:inherit;line-height:inherit}

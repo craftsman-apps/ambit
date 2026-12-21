@@ -83,3 +83,7 @@
 .sx.pg-proven .ck dl{grid-template-columns:1fr}
 .sx.pg-proven .ck dt{margin-top:4px}
 }
+.sx.pg-proven .seg .f{background:var(--stop)}
+.sx.pg-proven .top .lede{max-width:78ch}
+.sx.pg-proven .ck .tool{max-width:70ch}
+.sx.pg-proven .grw .gt .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}

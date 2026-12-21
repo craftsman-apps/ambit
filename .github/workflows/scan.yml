@@ -44,6 +44,11 @@ on:
         required: false
         type: boolean
         default: false
+      patch_release:
+        description: "'true' for a patch release without a release run (release.yml's job kind decided it; release-build.yml passes it): the Pod Security result of that run is not needed. Anything else: a full release"
+        required: false
+        type: string
+        default: "false"
       ref:
         description: "The commit to scan (ci.yml passes it when release-proof.yml calls it on a release candidate); empty: the commit of the event"
         required: false
@@ -77,20 +82,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: release-chart, path: chart-dist }
 
-      # A patch release (vX.Y.Z with Z > 0, and its -rc.N tags) has no release run on a kind cluster: Ambit Proven runs only for a minor
-      # or major release (.github/scripts/release-kind.sh, the same decision as release.yml's job kind). Its scan is the same in
-      # every other way; only the Pod Security result of that run is missing, and the summary records it as "not run".
-      - name: Is this a patch release? (release only)
-        id: kind
-        if: ${{ env.INPUT_RELEASE == 'true' }}
-        run: .github/scripts/release-kind.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-
       # The Pod Security result of the release run on a kind cluster (release-proof.yml, package AP8). release.yml's job proof
       # downloaded that run's artifact into this run as `release-proof`. In release mode the summary fails without the file
-      # (a minor or major release), and on a finding that no exception explains (scan-summary.py); otherwise Pod Security is recorded as "not run".
+      # (a release with a release run), and on a finding that no exception explains (scan-summary.py); otherwise Pod Security is recorded as "not run".
       - name: Download the release run's results (release only)
         id: proof
-        if: ${{ env.INPUT_RELEASE == 'true' && steps.kind.outputs.patch != 'true' }}
+        if: ${{ env.INPUT_RELEASE == 'true' && inputs.patch_release != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: release-proof, path: release-proof }
@@ -287,7 +284,7 @@ jobs:
           SCAN_OUTCOME_VEX_GATE: ${{ steps.vex_gate.outcome }}
           SCAN_OUTCOME_KUBESCAPE_GATE: ${{ steps.kubescape_gate.outcome }}
           SCAN_OUTCOME_REPORTS: ${{ steps.reports.outcome }}
-          PATCH_RELEASE: ${{ steps.kind.outputs.patch }}
+          PATCH_RELEASE: ${{ inputs.patch_release }}
         run: |
           release_flag=()
           if [ "$INPUT_RELEASE" = "true" ]; then release_flag=(--release); fi

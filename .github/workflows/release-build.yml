@@ -27,6 +27,11 @@ on:
         required: false
         type: string
         default: ""
+      patch:
+        description: "What release.yml's job kind decided: 'true' for a patch release that has no release run (scan.yml then takes a missing Pod Security result as not run); anything else is a full release"
+        required: false
+        type: string
+        default: "false"
     outputs:
       digest:
         description: "Digest of the console image index that was scanned, promoted, signed and attested"
@@ -151,6 +156,7 @@ jobs:
       console_image: ghcr.io/${{ github.repository_owner }}/ambit-console@${{ needs.stage.outputs.digest }}
       chart_version: ${{ needs.stage.outputs.version }}
       release: true
+      patch_release: ${{ inputs.patch }}
 
   # The files of the release, built and collected into one folder. This job runs build steps (GoReleaser) and has no
   # `id-token`, so nothing here can sign.

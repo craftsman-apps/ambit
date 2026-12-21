@@ -14,14 +14,17 @@ permissions: {}
 #     -> publish-release (publishes the draft: the last change to a release, it is immutable after it)
 #     -> cli-channels (Homebrew, npm, Scoop, winget; needs approval) -> cli-windows.
 # Ambit Proven (the release run on a kind cluster, the attack tests and measurements, and the report) runs only for a minor or major
-# release: v0.10.0, v1.0.0 and their -rc.N tags. A patch release (v0.9.1, v0.9.1-rc.1) skips `proof` and `proven-report` and its notes
-# name the report of its minor line. Everything else (build, signatures, attestations, SBOMs, the scan, supply-chain-check, the CodeQL
-# gate, the channels) runs for every release. A skipped job is accepted only when `kind` succeeded and says patch=true.
+# release: v0.10.0, v1.0.0 and their -rc.N tags. A patch release (v0.9.1, v0.9.1-rc.1) whose commit is on main, and whose minor line has a
+# published report, does not run it (kind: patch=true): the steps of `proof` and `proven-report` are skipped, and its notes name the report of
+# its minor line. NO JOB IS SKIPPED: both jobs always run and succeed with all their steps skipped, so no job below them is skipped by a
+# skipped job above it (a job with no `if` is skipped when any job above it in the chain is skipped; checked on a real run). Everything
+# else (build, signatures, attestations, SBOMs, the scan, supply-chain-check, the CodeQL gate, the channels) runs for every release.
 # Everything that builds, signs or attests is in release-build.yml (SLSA Build level 3): its certificates name that file.
 # This file only calls it, checks its result and publishes. A failed scan or check stops everything after it.
 jobs:
   # Which kind of release is this tag (.github/scripts/release-kind.sh, which has a test): a patch release (the patch number is not 0)
-  # runs no Ambit Proven. The one script decides, here and in scan.yml; a tag it refuses fails this job and stops the release.
+  # skips Ambit Proven only when its commit is on main and the release vX.Y.0 is published with its report. The one script decides, once,
+  # here; the answer goes to release-build.yml and on to scan.yml as an input. A tag it refuses fails this job and stops the release.
   kind:
     runs-on: ubuntu-latest
     permissions: { contents: read }
@@ -29,18 +32,21 @@ jobs:
       patch: "${{ steps.kind.outputs.patch }}"
       notes: "${{ steps.kind.outputs.notes }}"
     steps:
+      # The full history: the script asks whether the tagged commit is on main. No token is kept; GH_TOKEN is set only on the step.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           sparse-checkout: .github/scripts
           persist-credentials: false
       - name: Minor or major release (Ambit Proven runs), or patch release (it does not)?
         id: kind
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         # The script's output goes to a variable first: a refused tag must fail this step (a pipe into tee would hide its exit code).
         run: |
-          out=$(.github/scripts/release-kind.sh "$GITHUB_REF_NAME")
+          out=$(.github/scripts/release-kind.sh "$GITHUB_REF_NAME" "$GITHUB_SHA")
           printf '%s\n' "$out" | tee -a "$GITHUB_OUTPUT"
           if [ "$(printf '%s\n' "$out" | sed -n 1p)" = patch=true ]; then
-            echo "::notice::$GITHUB_REF_NAME is a patch release: no release run (proof) and no Ambit Proven report. Its release notes name the report of its minor line."
+            echo "::notice::$GITHUB_REF_NAME is a patch release on main whose minor line has a published report: no release run (proof) and no Ambit Proven report. Its release notes name the report of its minor line."
           fi
 
   # The release run on a GitHub-hosted runner (release-proof.yml, package AP8) must have passed for the commit that this tag
@@ -50,20 +56,22 @@ jobs:
   # finds that run (.github/scripts/proof-find.sh, which has a test), takes its artifact into this run as `release-proof`
   # (the Pod Security result for the scan summary, and the numbers for the release report, package AP10), and stops the release
   # before anything is built, pushed or signed when there is none.
-  # Skipped for a patch release (needs kind: patch=true). A job-level `if` without a status function also needs `kind` to have succeeded.
+  # For a patch release (kind: patch=true) every step is skipped and the job succeeds, so no job below it is skipped. An unknown answer
+  # of `kind` (no output) is not 'true': the steps run.
   proof:
     needs: kind
-    if: ${{ needs.kind.outputs.patch != 'true' }}
     runs-on: ubuntu-latest
     permissions: { contents: read, actions: read }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         with:
           sparse-checkout: |
             .github
             test/attack
           persist-credentials: false
       - name: A successful release-proof run exists for this commit
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         id: find
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
@@ -71,6 +79,7 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "release-proof run $run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
       - name: Its artifact is for this commit, passed, and says where it was measured
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         # shell: bash gets -eo pipefail: the gate output is piped to tee, and a failed gate must fail the step.
         shell: bash
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", RUN: "${{ steps.find.outputs.run }}" }
@@ -84,22 +93,17 @@ jobs:
           if [ -f test/attack/cases.json ]; then attack=(--attack-cases-present); else attack=(); fi
           python3 -I .github/scripts/proof-release-gate.py --dir release-proof --commit "$GITHUB_SHA" "${attack[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         with: { name: release-proof, path: release-proof, retention-days: 30, if-no-files-found: error }
 
   # The caller's permissions are the most that the jobs of release-build.yml can ask for; each of them asks for less.
-  # SKIPPED JOBS AND `needs`. `proof` is skipped for a patch release. GitHub skips a job whose `needs` has a skipped job, and the same
-  # holds further down the chain: a job with no `if` is skipped when ANY job above it in the chain was skipped, also when the job
-  # directly above it ran (a test run on 2026-12-21 showed this). So `build` and every job after it that does not need `proof` itself
-  # has a written condition with a status function (`!cancelled()`) and the results it needs: `build` runs when `kind` succeeded and
-  # either `proof` succeeded or (patch=true and `proof` was skipped); a failed `proof` never opens a release. `kind` failing leaves
-  # patch empty, which is not 'true'. release-workflow_test.py simulates the chain and checks every job.
   build:
     needs: [kind, proof]
-    if: ${{ !cancelled() && needs.kind.result == 'success' && (needs.proof.result == 'success' || (needs.kind.outputs.patch == 'true' && needs.proof.result == 'skipped')) }}
     permissions: { contents: write, packages: write, id-token: write, attestations: write }
     uses: ./.github/workflows/release-build.yml
-    # The first lines of the release notes of a patch release (the Ambit Proven report that applies); empty for a minor or major release.
-    with: { notes: "${{ needs.kind.outputs.notes }}" }
+    # What `kind` decided, for the release notes (a patch release names the Ambit Proven report that applies) and for the scan (a patch
+    # release has no Pod Security result of a release run). The scan does not decide it again.
+    with: { notes: "${{ needs.kind.outputs.notes }}", patch: "${{ needs.kind.outputs.patch }}" }
 
   # A re-run of the workflow of an older stable tag must not make that tag the latest again, nor send an old
   # version to the channels (#108 W2). Prerelease tags are never the highest.
@@ -107,8 +111,6 @@ jobs:
     # After the check, and just before publish-release: the answer is as current as possible, so a run that was slow
     # (a long scan) cannot call itself the highest tag after a newer tag was released.
     needs: [build, supply-chain-check]
-    # Written out because `proof` above `build` is skipped for a patch release (see the comment of `build`).
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.supply-chain-check.result == 'success' }}
     runs-on: ubuntu-latest
     permissions: { contents: read }
     outputs: { highest: "${{ steps.highest.outputs.highest }}" }
@@ -135,8 +137,6 @@ jobs:
   # publish-release waits for it, so an incomplete release is never published (and a published release cannot be fixed).
   supply-chain-check:
     needs: build
-    # Written out because `proof` above `build` is skipped for a patch release (see the comment of `build`).
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     outputs: { files: "${{ steps.hash.outputs.files }}" }
     # contents: write only because GitHub shows a draft release to a token with write access. The job reads the draft and
@@ -185,11 +185,11 @@ jobs:
   # which calls the same function as the Ambit Proven report, so the rule is one rule). The report job below has the same check, but a patch
   # release skips that job, and it was the only place where open alerts stopped a release. It sits where that job sat: after
   # supply-chain-check, so the alerts it reads are as current as possible when publish-release publishes (and, as before, after the build:
-  # the versioned image and charts are pushed before any gate that reads alerts). publish-release waits for it. Written-out condition,
-  # because `proof` above `build` is skipped for a patch release (see the comment of `build`).
+  # the versioned image and charts are pushed before any gate that reads alerts). publish-release waits for it.
+  # An empty list of alerts is not enough: CodeQL must also have analysed the tagged commit, or main within the last 7 days (a broken CodeQL
+  # workflow leaves the list empty).
   codeql-gate:
     needs: supply-chain-check
-    if: ${{ !cancelled() && needs.supply-chain-check.result == 'success' }}
     runs-on: ubuntu-latest
     permissions: { contents: read, security-events: read }
     steps:
@@ -205,7 +205,11 @@ jobs:
         shell: bash
         run: |
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&tool_name=CodeQL&per_page=100" | jq 'add // []' > codeql-alerts.json
-          python3 -I .github/scripts/codeql-gate.py codeql-alerts.json
+          # The analyses of the tagged commit, and the newest ones of main (the API lists the newest first): two calls into files, so that a failed call fails the step.
+          gh api "repos/${GITHUB_REPOSITORY}/code-scanning/analyses?tool_name=CodeQL&sha=${GITHUB_SHA}&per_page=100" > analyses-commit.json
+          gh api "repos/${GITHUB_REPOSITORY}/code-scanning/analyses?tool_name=CodeQL&ref=refs/heads/main&per_page=100" > analyses-main.json
+          jq -s 'add // []' analyses-commit.json analyses-main.json > codeql-analyses.json
+          python3 -I .github/scripts/codeql-gate.py codeql-alerts.json codeql-analyses.json "$GITHUB_SHA"
 
   # The Ambit Proven report (package AP10, hack/proven-report.py): joins the results of every check of this release (the release-proof
   # artifact, the scan results, the versions table, the Scorecard score, the Best Practices answer, the open CodeQL alerts and
@@ -218,10 +222,11 @@ jobs:
   # written reason that the report page shows), or when CodeQL has an open alert of Critical, High or Medium severity. Warnings do not
   # stop the release. The report and the raw files are uploaded before the job fails, so the draft shows why; fix the cause and re-run
   # the job (an upload replaces the file of the same name). The job summary lists each blocking check with its reason.
-  # Skipped for a patch release: it has no release run to join, and its release notes name the report of its minor line.
+  # For a patch release (kind: patch=true) every step is skipped and the job succeeds with an empty `files` output: it has no release run to
+  # join, and its release notes name the report of its minor line. publish-release then gets an empty hash and refuses a draft that has
+  # any ambit-proven-* file.
   proven-report:
     needs: [kind, proof, build, supply-chain-check]
-    if: ${{ needs.kind.outputs.patch != 'true' }}
     runs-on: ubuntu-latest
     outputs: { files: "${{ steps.hash.outputs.files }}" }
     # contents: write because GitHub shows a draft release only to a token with write access, and the files are uploaded to it;
@@ -229,19 +234,25 @@ jobs:
     permissions: { contents: write, security-events: read }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         with: { name: release-proof, path: release-proof }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         with: { name: scan-results, path: scan-results }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         with: { version: v4.3.3 }
       - name: The versions of every part, against upstream (hack/versions.py)
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           helm dependency build charts/ambit && python3 hack/versions.py --json versions.json \
             || echo "::warning::hack/versions.py failed: the report shows the versions check as not run"
       - name: The Scorecard score, the Best Practices answer and the open CodeQL alerts
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         env: { GH_TOKEN: "${{ github.token }}" }
         # shell: bash gets -eo pipefail: a failed gh call must not leave a half-written alerts file.
         shell: bash
@@ -253,9 +264,11 @@ jobs:
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&tool_name=CodeQL&per_page=100" | jq 'add // []' > codeql-alerts.json \
             || { rm -f codeql-alerts.json; echo "::warning::the open CodeQL alerts could not be read: the report shows them as not run"; }
       - name: The files of the draft release
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         env: { GH_TOKEN: "${{ github.token }}" }
         run: .github/scripts/draft-release.sh download "$GITHUB_REF_NAME" rel
       - name: Write ambit-proven-<version>.json and copy the raw results
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         id: report
         # The step ends with 1 when a check stops the release; the report is still uploaded below, and the last step then fails the job.
         continue-on-error: true
@@ -279,11 +292,14 @@ jobs:
             --raw-dir proven-assets --out "proven-assets/ambit-proven-$VERSION.json"
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         with: { name: ambit-proven-report, path: proven-assets, retention-days: 30, if-no-files-found: error }
       - name: Upload the report and its raw results to the draft release
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         env: { GH_TOKEN: "${{ github.token }}" }
         run: .github/scripts/draft-release.sh upload "$GITHUB_REF_NAME" proven-assets
       - name: Hash of the uploaded files (publish-release publishes only a draft with these ambit-proven-* files)
+        if: ${{ needs.kind.outputs.patch != 'true' }}
         id: hash
         run: .github/scripts/draft-release.sh hash proven-assets | sed 's/^/files=/' >> "$GITHUB_OUTPUT"
       - name: Stop the release when a check blocks it
@@ -295,11 +311,9 @@ jobs:
   # Publishes the draft release: the last change to it. Immutable releases: no file can be added afterwards, so
   # everything was uploaded by the draft job and checked above. A prerelease is never the latest release. The latest
   # release is set here, in the same call, so install.sh and install.ps1 never find a latest release without its files.
-  # `proven-report` is skipped for a patch release (which has no ambit-proven-* files: PROVEN is then empty, and draft-release.sh refuses a
-  # draft that has any). Every other job must have succeeded; the condition lets only `proven-report` be skipped, and only for patch=true.
+  # A patch release has no ambit-proven-* files: PROVEN is then empty, and draft-release.sh refuses a draft that has any.
   publish-release:
-    needs: [kind, build, highest, supply-chain-check, codeql-gate, proven-report]
-    if: ${{ !cancelled() && needs.kind.result == 'success' && needs.build.result == 'success' && needs.highest.result == 'success' && needs.supply-chain-check.result == 'success' && needs.codeql-gate.result == 'success' && (needs.proven-report.result == 'success' || (needs.kind.outputs.patch == 'true' && needs.proven-report.result == 'skipped')) }}
+    needs: [build, highest, supply-chain-check, codeql-gate, proven-report]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
@@ -320,9 +334,8 @@ jobs:
   cli-channels:
     needs: [build, highest, supply-chain-check, publish-release]
     # Prerelease tags (a '-' in the tag) and stable tags below the highest one (a re-run of an old release) are not
-    # published to Homebrew, npm, Scoop or winget; the cli job logs that. The results are written out because `proof` and `proven-report`
-    # above are skipped for a patch release (see the comment of `build`).
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.highest.result == 'success' && needs.supply-chain-check.result == 'success' && needs.publish-release.result == 'success' && !contains(github.ref_name, '-') && needs.highest.outputs.highest == 'true' }}
+    # published to Homebrew, npm, Scoop or winget; the cli job logs that.
+    if: ${{ !contains(github.ref_name, '-') && needs.highest.outputs.highest == 'true' }}
     runs-on: ubuntu-latest
     environment: release-channels
     permissions: { contents: read, id-token: write }  # id-token: npm trusted publishing with provenance

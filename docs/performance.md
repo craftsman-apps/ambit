@@ -69,7 +69,7 @@ On 2026-11-10, in a first full run that was not published, one run (`mcp-mask` a
 
 ## Release numbers on a GitHub-hosted runner
 
-The tables above come from one laptop and stay as they are: they are reference numbers for that machine. Every minor and major release (not a patch release) is also
+The tables above come from one laptop and stay as they are: they are reference numbers for that machine. Every release is also
 measured by the workflow `release-proof.yml` on a kind cluster on a GitHub-hosted runner, together with the **previous release on
 the same cluster**. These numbers are **measured on a GitHub-hosted runner**. The workflow installs the previous release from its
 published charts and image on a kind cluster, waits until every pod is Ready and then a fixed 60 seconds, and runs `test/bench.sh`.

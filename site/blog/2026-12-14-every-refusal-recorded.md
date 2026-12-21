@@ -10,7 +10,7 @@ slug: /every-refusal-recorded
 
 **Short answer.** An audit log that holds only accepted calls cannot answer the first questions an auditor asks: who tried something they were not allowed to do, and why it was refused. In a stack of several open-source parts, a refusal can happen in five places, and each place records in its own way. We found this gap in our own stack, fixed it in Ambit 0.7.0, and now test it on every release.
 
-We have not run this test on other projects, so we make no claim about them.
+We ran this test only on Ambit. We do not know what other AI gateways record, so this post does not say.
 
 ## We looked for refusals and did not find them
 
@@ -29,6 +29,10 @@ In our own stack, a call can be refused in five places: sign-in, the console, th
 We also found two gaps in what we told readers. In 0.7.0, a bare Helm install left audit off, but our concepts page said "denied calls included" without that condition. And audit delivery is best effort, which the audit pages did not say clearly.
 
 ## What we changed
+
+![Before 0.7.0, five places that refuse a call wrote little or nothing. From 0.7.0, each writes one record with the reason, and the export has refusals.csv.](/img/blog/every-refusal-recorded-before-after.svg)
+
+*Figure: what each of the five places recorded when it refused a call.*
 
 The 0.7.0 section of the [CHANGELOG](https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md) lists the changes under "Refusal logging":
 
@@ -69,7 +73,7 @@ They show attempts that the controls stopped. An auditor needs them to see that 
 With audit on (the default from 0.9.0), every refusal that reaches a gateway as an HTTP request, and the refusals of sign-in, console and key requests, per the 0.7.0 changelog and the Audit documentation read on 2026-12-17. Refusals before any HTTP request are not recorded, and delivery is best effort.
 
 **Can I run this test on LiteLLM, agentgateway or Obot?**
-Yes. We have not run it on them, so we do not say what they record.
+Yes. We ran this test only on Ambit. We do not know what LiteLLM, agentgateway or Obot record, so this post does not say.
 
 ## Sources
 

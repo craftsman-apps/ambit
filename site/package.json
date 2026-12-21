@@ -8,6 +8,7 @@
     "start": "docusaurus start",
     "prebuild": "node scripts/releases-pages.mjs",
     "build": "docusaurus build",
+    "postbuild": "node scripts/check-terms.mjs build",
     "swizzle": "docusaurus swizzle",
     "deploy": "docusaurus deploy",
     "clear": "docusaurus clear",
@@ -22,6 +23,7 @@
     "check-install-methods": "node scripts/check-install-methods.mjs build/docs/quick-start.html",
     "check-install-version": "node scripts/check-install-version.mjs",
     "check-proven": "node scripts/check-proven-pages.mjs build",
+    "check-terms": "node scripts/check-terms.mjs build",
     "proven-fetch": "node scripts/proven-fetch.mjs"
   },
   "dependencies": {

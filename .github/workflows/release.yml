@@ -183,9 +183,13 @@ jobs:
 
   # The CodeQL gate for EVERY release: an open CodeQL alert of Critical, High or Medium severity stops the release (.github/scripts/codeql-gate.py,
   # which calls the same function as the Ambit Proven report, so the rule is one rule). The report job below has the same check, but a patch
-  # release skips that job, and it was the only place where open alerts stopped a release. No `needs`: it runs first, and it cannot be skipped
-  # by a skipped job above it. publish-release waits for it.
+  # release skips that job, and it was the only place where open alerts stopped a release. It sits where that job sat: after
+  # supply-chain-check, so the alerts it reads are as current as possible when publish-release publishes (and, as before, after the build:
+  # the versioned image and charts are pushed before any gate that reads alerts). publish-release waits for it. Written-out condition,
+  # because `proof` above `build` is skipped for a patch release (see the comment of `build`).
   codeql-gate:
+    needs: supply-chain-check
+    if: ${{ !cancelled() && needs.supply-chain-check.result == 'success' }}
     runs-on: ubuntu-latest
     permissions: { contents: read, security-events: read }
     steps:

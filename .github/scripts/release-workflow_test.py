@@ -258,10 +258,12 @@ def main():
         condition = if_of(rj.get(job, "")) or ""
         check(condition.startswith("!cancelled() &&") and all(f"needs.{n}.result == 'success'" in condition for n in needed),
               f"release.yml: {job} must have a condition with !cancelled() and the success of {sorted(needed)}: a skipped proof above build would skip it")
-    check(needs_of(rj.get("codeql-gate", "")) == set() and permissions_of(rj.get("codeql-gate", "")) == {"contents": "read", "security-events": "read"}
-          and "codeql-gate.py codeql-alerts.json" in rj.get("codeql-gate", "") and rj.get("codeql-gate", "").count("if:") == 0
+    check(needs_of(rj.get("codeql-gate", "")) == {"supply-chain-check"}
+          and if_of(rj.get("codeql-gate", "")) == "!cancelled() && needs.supply-chain-check.result == 'success'"
+          and permissions_of(rj.get("codeql-gate", "")) == {"contents": "read", "security-events": "read"}
+          and "codeql-gate.py codeql-alerts.json" in rj.get("codeql-gate", "")
           and re.search(r"(?m)^        shell: bash\s*$", rj.get("codeql-gate", "")) is not None,
-          "release.yml: codeql-gate must need nothing, have no condition, read only security events, run codeql-gate.py and use shell: bash (pipefail)")
+          "release.yml: codeql-gate must come after supply-chain-check with a written condition, read only security events, run codeql-gate.py and use shell: bash (pipefail)")
     proof = rj.get("proof", "")
     check(permissions_of(proof) == {"contents": "read", "actions": "read"}, "release.yml: proof must have only contents read and actions read")
     check(".github/scripts/proof-find.sh \"$GITHUB_SHA\" \"$GITHUB_REF_NAME\"" in proof, "release.yml: proof must look for the release-proof run of GITHUB_SHA on main or the release branch of the tag's line")
@@ -479,7 +481,7 @@ def main():
     check(ok == set(bj), f"with a passing scan every job of release-build.yml must run, but {sorted(set(bj) - ok)} do not")
     # The caller: `build` fails when a job in it fails; nothing that checks, publishes or announces may run.
     after_build = simulate(release, {"build": "failure"}, {"highest": {"highest": "true"}})
-    free = {"kind", "codeql-gate"}  # codeql-gate needs nothing: it runs for every release, whatever happens above
+    free = {"kind"}
     check(after_build <= free | {"proof"}, f"jobs of release.yml that run after a failed build: {sorted(after_build - free - {'proof'})}")
     minor = {"kind": {"patch": "false"}, "highest": {"highest": "true"}}
     patch = {"kind": {"patch": "true"}, "highest": {"highest": "true"}}
@@ -491,7 +493,7 @@ def main():
     check(after_skipped_proof == free, f"jobs of release.yml that run after a skipped proof of a minor release: {sorted(after_skipped_proof - free)}")
     # A tag that release-kind.sh refuses (kind fails) runs nothing: no proof, no build, no publish.
     after_kind = simulate(release, {"kind": "failure"}, {"highest": {"highest": "true"}})
-    check(after_kind == {"codeql-gate"}, f"jobs of release.yml that run after a failed kind: {sorted(after_kind - {'codeql-gate'})}")
+    check(after_kind == set(), f"jobs of release.yml that run after a failed kind: {sorted(after_kind)}")
     # A failed CodeQL gate stops every release, patch releases too.
     for name, answers in (("minor", minor), ("patch", patch)):
         after = simulate(release, {"codeql-gate": "failure"}, answers)

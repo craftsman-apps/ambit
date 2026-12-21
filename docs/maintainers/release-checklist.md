@@ -28,8 +28,9 @@ on a kind cluster (step 3), the job `proof`, the job `proven-report` (step 6) or
 The script `.github/scripts/release-kind.sh` decides this from the tag name (`release.yml`, job `kind`, and `scan.yml`), and a tag
 that is not `vX.Y.Z` or `vX.Y.Z-...` stops the release before anything is built. What a patch release still has: the build, every
 signature, attestation and SBOM, the scan (with Pod Security recorded as "not run", because that result comes from the release run),
-`supply-chain-check`, the CodeQL gate (job `codeql-gate`: an open CodeQL alert of Critical, High or Medium severity stops every release,
-because the report job that used to be the only place for this check is skipped), `publish-release` and the channels. The first lines of its release notes say which report applies:
+`supply-chain-check`, the CodeQL gate (job `codeql-gate`, after `supply-chain-check`: an open CodeQL alert of Critical, High or Medium
+severity stops every release, because the report job that used to be the only place for this check is skipped), `publish-release` and
+the channels. The first lines of its release notes say which report applies:
 `Ambit Proven report: vX.Y.0 (this patch release adds no new Proven run): https://ambitproject.dev/proven/vX.Y.0`. The workflow writes them
 itself (`release-build.yml`, job `draft`: `kind` passes the text as the input `notes`, and `gh release create --notes` puts it in front of
 the generated notes), so the person who edits the notes by hand keeps that line. A patch release must therefore contain only fixes: a change

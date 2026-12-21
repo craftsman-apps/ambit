@@ -27,6 +27,10 @@ echo '{"not":"a list"}' > "$tmp/obj.json"
 if gate "$tmp/obj.json" >/dev/null; then fail "a list that is not a JSON list must fail the gate"; fi
 echo 'not json' > "$tmp/bad.json"
 if gate "$tmp/bad.json" >/dev/null; then fail "unreadable JSON must fail the gate"; fi
+for odd in '[null]' '[[{}]]' '[{}]' '[1]' '[{"rule":"x"}]'; do
+  echo "$odd" > "$tmp/odd.json"
+  if gate "$tmp/odd.json" >/dev/null; then fail "an entry that is not an alert ($odd) must fail the gate"; fi
+done
 rc=0; python3 -I .github/scripts/codeql-gate.py >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] || fail "no argument is a usage error (exit 2), got $rc"
 echo "ok   a missing or unreadable list fails the gate (fail closed)"

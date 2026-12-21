@@ -10,6 +10,7 @@ where open alerts stopped a release. Exit 0: no blocking alert. Exit 1: a blocki
 """
 
 import importlib.util
+import json
 import os
 import sys
 
@@ -22,6 +23,16 @@ def main(argv):
     spec = importlib.util.spec_from_file_location("proven_report", os.path.join(here, "..", "..", "hack", "proven-report.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # Every alert of the code-scanning API is an object with a `rule` object. A list with anything else is not trusted (fail closed):
+    # codeql_check would count such an entry as an alert of unknown severity, which only warns.
+    try:
+        with open(argv[1], encoding="utf-8") as f:
+            alerts = json.load(f)
+    except (OSError, ValueError):
+        alerts = None  # codeql_check reports it as not run
+    if isinstance(alerts, list) and not all(isinstance(a, dict) and isinstance(a.get("rule"), dict) for a in alerts):
+        print("::error::the list of CodeQL alerts has an entry that is not an alert (an object with a rule): the release stops.")
+        return 1
     result = module.codeql_check(argv[1], module.Raw("0.0.0", "v0.0.0", module.REPO, None))
     status = result["status"]
     print(f"CodeQL: {status}: {result.get('value') or ''} {result.get('reason') or ''}".rstrip())

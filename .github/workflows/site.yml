@@ -68,6 +68,7 @@ jobs:
         with: { name: site-build, path: site/build }
       - name: Skip when Vercel is not set up yet
         id: ready
+        shell: bash
         env: { T: "${{ secrets.VERCEL_TOKEN }}", GH_TOKEN: "${{ github.token }}", PR: "${{ github.event.pull_request.number }}" }
         run: |
           # The label is read again here: it may have been removed while the site was building.

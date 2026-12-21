@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 510" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title id="t">The seven jobs of an AI gateway and the part Ambit 0.8.0 uses for each</title>
+<desc id="d">Two columns. Left: seven jobs: traffic, MCP servers, sign-in, budgets, audit, guards and cluster policy. Right: what Ambit 0.8.0 uses for each: agentgateway, ToolHive, Dex, envoyproxy/ratelimit and Valkey, OpenTelemetry Collector and ClickHouse, Ambit's own guard, and policies in the Helm chart. A note says that between every two jobs is a join, and that we test the joins.</desc>
+<rect x="0.5" y="0.5" width="899" height="509" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+<text x="30" y="44" font-size="20" font-weight="700" fill="#0F172A">The seven jobs</text><text x="470" y="44" font-size="20" font-weight="700" fill="#1D4ED8">What Ambit 0.8.0 uses</text>
+<rect x="30" y="64" width="390" height="46" rx="6" fill="#FFFFFF" stroke="#94A3B8"/><text x="46" y="93" font-size="16" font-weight="700" fill="#0F172A">1  Traffic</text>
+<line x1="420" y1="87" x2="470" y2="87" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="470" y="64" width="400" height="46" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/><text x="486" y="93" font-size="15" fill="#334155">agentgateway</text>
+<rect x="30" y="122" width="390" height="46" rx="6" fill="#FFFFFF" stroke="#94A3B8"/><text x="46" y="151" font-size="16" font-weight="700" fill="#0F172A">2  MCP servers</text>
+<line x1="420" y1="145" x2="470" y2="145" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="470" y="122" width="400" height="46" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/><text x="486" y="151" font-size="15" fill="#334155">ToolHive</text>
+<rect x="30" y="180" width="390" height="46" rx="6" fill="#FFFFFF" stroke="#94A3B8"/><text x="46" y="209" font-size="16" font-weight="700" fill="#0F172A">3  Sign-in</text>
+<line x1="420" y1="203" x2="470" y2="203" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="470" y="180" width="400" height="46" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/><text x="486" y="209" font-size="15" fill="#334155">Dex</text>
+<rect x="30" y="238" width="390" height="46" rx="6" fill="#FFFFFF" stroke="#94A3B8"/><text x="46" y="267" font-size="16" font-weight="700" fill="#0F172A">4  Budgets</text>
+<line x1="420" y1="261" x2="470" y2="261" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="470" y="238" width="400" height="46" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/><text x="486" y="267" font-size="15" fill="#334155">envoyproxy/ratelimit and Valkey</text>
+<rect x="30" y="296" width="390" height="46" rx="6" fill="#FFFFFF" stroke="#94A3B8"/><text x="46" y="325" font-size="16" font-weight="700" fill="#0F172A">5  Audit</text>
+<line x1="420" y1="319" x2="470" y2="319" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="470" y="296" width="400" height="46" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/><text x="486" y="325" font-size="15" fill="#334155">OpenTelemetry Collector and ClickHouse</text>
+<rect x="30" y="354" width="390" height="46" rx="6" fill="#FFFFFF" stroke="#94A3B8"/><text x="46" y="383" font-size="16" font-weight="700" fill="#0F172A">6  Guards</text>
+<line x1="420" y1="377" x2="470" y2="377" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="470" y="354" width="400" height="46" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/><text x="486" y="383" font-size="15" fill="#334155">Ambit's own guard</text>
+<rect x="30" y="412" width="390" height="46" rx="6" fill="#FFFFFF" stroke="#94A3B8"/><text x="46" y="441" font-size="16" font-weight="700" fill="#0F172A">7  Cluster policy</text>
+<line x1="420" y1="435" x2="470" y2="435" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="470" y="412" width="400" height="46" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/><text x="486" y="441" font-size="15" fill="#334155">Policies in the Helm chart</text>
+<text x="30" y="492" font-size="13" fill="#334155">Between every two jobs is a join. We test the joins.</text>
+</svg>

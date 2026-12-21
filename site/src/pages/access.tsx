@@ -17,7 +17,7 @@ export default function Access(): ReactNode {
       points={[
         <><b>Rules from groups.</b> An access rule maps a group to models and <Term id="mcp-server">MCP servers</Term>. An admin chooses which tools of each server the group may call.</>,
         <><b><Term id="default-deny">Denied unless allowed.</Term></b> A new person, key or agent reaches no model and no tool until a rule allows it.</>,
-        <><b>Servers need a second person.</b> A person asks for an MCP server as an image <Term id="digest">pinned by digest</Term>. A different person approves it. It runs in its own pod with its own <Term id="network-policy">network policy</Term>.</>,
+        <><b>A different person approves a server.</b> Anyone can ask for an MCP server, and nobody approves their own request. An image server must be <Term id="digest">pinned by digest</Term>; that is checked when the server is added. A <Term id="network-policy">network policy</Term> limits who can connect to it.</>,
         <><b>Daily budgets.</b> Per group and per person, in requests or estimated dollars, and requests per minute. Model provider keys stay inside Ambit.</>,
       ]}
       ctas={<><Link className="btn go" to="/docs/concepts">Read the concepts</Link><Link className="btn" to="/docs/budgets">Budgets docs</Link></>}
@@ -30,7 +30,7 @@ export default function Access(): ReactNode {
         <Problems items={[
           {who: 'The platform team that owns the cluster', q: '"A developer added an MCP server from the internet."',
             today: 'Unknown code runs with company tokens, and a tool can change its description later without anyone noticing.',
-            ambit: 'The image is pinned by digest, a second person approves it, and it gets its own pod and network policy. With the guard on, a changed tool is hidden until an admin approves it again.'},
+            ambit: 'A different person approves the request. An image server must be pinned by digest, checked when it is added, and a network policy limits who can connect to it. With the guard on, a changed tool is hidden until an admin approves it again. The guard is off in the bare Helm chart; ambit init proposes it on.'},
           {who: 'The security lead', q: '"Which models and tools may each team use?"',
             today: 'Every team uses the same provider key and the same tools, and nobody can say who may use what.',
             ambit: 'Rules from your identity provider\'s groups name the models and the tools a group may use. Without a rule, the call is refused and the refusal is recorded.'},
@@ -61,13 +61,13 @@ export default function Access(): ReactNode {
         </div>
       </Block>
 
-      <Block alt mk="Ask for an MCP server" title="A new MCP server needs a request, a second person and a rule."
+      <Block alt mk="Ask for an MCP server" title="A new MCP server needs a request, an approver and a rule."
         lede="Nothing runs and no tool is available until an approver, a different person, approves the request. The request stays as the record of who asked and who decided.">
         <ol className="track">
-          <li><b>1 · Ask</b><span>Anyone signed in to the console asks for a server: an image pinned by digest, or the address of a server that runs elsewhere. A tag is refused, because a tag can later point to different code.</span></li>
-          <li className="stp"><b>2 · Approve</b><span>A member of the approver group or an admin approves or denies it. Nobody decides on their own request, admins included.</span></li>
+          <li><b>1 · Ask</b><span>Anyone signed in to the console asks for a server: an image, or the address of a server that runs elsewhere. For an image server the digest pin is checked when the server is added, and a tag is refused, because a tag can later point to different code.</span></li>
+          <li className="stp"><b>2 · Approve</b><span>A member of the approver group or an admin approves or denies it. Nobody approves their own request, admins included.</span></li>
           <li className="dn"><b>3 · Allow</b><span>An admin writes an access rule that gives a group the tools. Until then, nobody can call the server.</span></li>
-          <li><b>4 · Changes</b><span>With the guard on, a tool whose description or schema changed is hidden until an admin approves it again.</span></li>
+          <li><b>4 · Changes</b><span>With the guard on, a tool whose description or schema changed is hidden until an admin approves it again. The guard is off in the bare Helm chart; <code>ambit init</code> proposes it on.</span></li>
         </ol>
         <p className="meas">Time that Ambit adds at the <Term id="median">median</Term>, measured on a <Term id="runner">GitHub-hosted runner</Term>: {p.modelMs ? <>{range(p.modelMs)} to a model call</> : null}{p.mcpMs ? <>, {range(p.mcpMs)} to an MCP tool call through the guard</> : null}. <Link to="/proven#added">How it is measured</Link></p>
       </Block>
@@ -89,9 +89,9 @@ export default function Access(): ReactNode {
           <><b>Budgets count model requests only.</b> MCP tool calls are not counted by any budget or limit.</>,
           <><b>Budgets and the guard are off in the bare Helm chart.</b> They stay off until your values turn them on. The answers that <code>ambit init</code> proposes turn them on.</>,
           <><b>Dollar amounts are estimates.</b> A model without a price is refused for a group that has a dollar limit.</>,
-          <><b>Network policies need a network plugin</b> that enforces them. Without one, they do nothing.</>,
+          <><b>A network policy limits who can connect to an MCP server,</b> not where the server connects out. It acts only with a network plugin that enforces it.</>,
           <><b>Fewer model providers than LiteLLM:</b> 19 named providers, plus any server that speaks the OpenAI API.</>,
-          <><b>An admin can add an MCP server with no second person.</b> It is recorded in Audit as added, with no approval.</>,
+          <><b>An admin can add an MCP server alone.</b> It is recorded in Audit as added, with no approval.</>,
         ]} />
       </Block>
 

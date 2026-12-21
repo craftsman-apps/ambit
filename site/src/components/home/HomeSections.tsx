@@ -122,7 +122,7 @@ export default function HomeSections(): ReactNode {
                 Which models and tools may each team use?
               </h3>
               <p>
-                Rules from your company groups, MCP servers approved by a second person, and daily budgets.
+                Rules from your company groups, MCP servers that a different person approves, and daily budgets.
               </p>
               <span className="ft"><Link className="go" to="/access">Models, tools and budgets</Link></span>
             </article>

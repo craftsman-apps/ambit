@@ -39,7 +39,7 @@ export const TERMS: Record<string, TermEntry> = {
   median: {title: "Median", text: "The middle value: half of the calls were faster, half were slower."},
   "minor-release": {title: "Minor and patch releases", text: "Ambit uses version numbers like 0.9.0. A minor release (0.9.0, 0.10.0) adds features. A patch release (0.9.1) only fixes problems."},
   "mitre-atlas": {title: "MITRE ATLAS", text: "A public knowledge base of attack techniques against AI systems, kept by MITRE, a US non-profit."},
-  "network-policy": {title: "Network policy", text: "A Kubernetes rule that says which pods may talk to which. Ambit's chart gives each part its own rule."},
+  "network-policy": {title: "Network policy", text: "A Kubernetes rule that says which pods may connect to a pod. It limits who can connect in, not where a pod connects out. Ambit's chart gives each part its own rule."},
   "nsa-cisa": {title: "NSA/CISA hardening guide", text: "The Kubernetes Hardening Guide by two US government security agencies, NSA and CISA. Kubescape turns it into automatic checks."},
   openssf: {title: "OpenSSF", text: "The Open Source Security Foundation, part of the Linux Foundation. It maintains free tools and standards for the security of open-source software."},
   otlp: {title: "OTLP", text: "The OpenTelemetry protocol: a standard way to send logs and traces to another system, for example your SIEM."},

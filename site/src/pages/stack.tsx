@@ -43,9 +43,9 @@ export default function Stack(): ReactNode {
                     <div className="srow" role="row">
                       <div className="ly" role="rowheader">MCP servers<small>tools in your cluster</small></div>
                       <div className="pt" role="cell"><div className="part"><span className="nm"><a href="https://github.com/stacklok/toolhive">ToolHive operator</a><span className="v">{stack.toolhive}</span><span className="lic">Apache-2.0</span></span><span className="role">Runs each MCP server as its own pod</span></div></div>
-                      <div className="ad" role="cell">A person asks for a server as an image <b><Term id="digest">pinned by digest</Term></b>; a <b>second person</b> approves it; it gets its <b>own <Term id="network-policy">network policy</Term></b>. With the guard on, a changed tool is hidden until an admin approves it again.</div>
+                      <div className="ad" role="cell">A person asks for a server and a <b>different person</b> approves it. An image server must be <b><Term id="digest">pinned by digest</Term></b>, checked when it is added. A <b><Term id="network-policy">network policy</Term></b> limits who can connect to it. With the guard on (off in the bare chart), a changed tool is hidden until an admin approves it again.</div>
                     </div>
-                    <div className="jn" aria-hidden="true"><span>new server → approval + own network rule</span></div>
+                    <div className="jn" aria-hidden="true"><span>new server → approval + network policy</span></div>
         
                     <div className="srow" role="row">
                       <div className="ly" role="rowheader">Sign-in<small>people and platforms</small></div>
@@ -84,11 +84,11 @@ export default function Stack(): ReactNode {
                     </div>
                   </div>
                   <div className="joins" aria-label="The joins Ambit makes and tests">
-                    <span>sign-in → keys</span><span>keys → budgets and allowed tools</span><span>agent → owner and stop</span><span>refusal → audit</span><span>offboarding → every part</span><span>new MCP server → second approver</span><span>one command upgrades all parts</span>
+                    <span>sign-in → keys</span><span>keys → budgets and allowed tools</span><span>agent → owner and stop</span><span>refusal → audit</span><span>offboarding → every part</span><span>new MCP server → different approver</span><span>one command upgrades all parts</span>
                   </div>
                   <dl className="dflt">
                     <dt>On by default?</dt><dd>With the answers <code>ambit init</code> proposes: MCP, audit, budgets and the tool guard are on. <code>ambit local up</code> turns on MCP and audit. In the bare Helm chart, audit is on by default (<code>evidence.enabled: true</code>); MCP, budgets and the guard stay off until your values turn them on, and <code>ambit check --production</code> fails while audit or budgets are off. OAuth sign-in is off until you turn it on.</dd>
-                    <dt>Network policies</dt><dd>They act only with a network plugin that enforces them.</dd>
+                    <dt>Network policies</dt><dd>They limit who can connect to a pod, not where it connects out. They act only with a network plugin that enforces them.</dd>
                   </dl>
                   <p className="src">Versions are read at build time from <a href="https://github.com/craftsman-apps/ambit/blob/main/charts/ambit/Chart.yaml">charts/ambit/Chart.yaml</a>, <a href="https://github.com/craftsman-apps/ambit/blob/main/charts/ambit/values.yaml">values.yaml</a> and <code>deploy/crds</code>.</p>
       </Block>
@@ -105,7 +105,7 @@ export default function Stack(): ReactNode {
                         <li><span><b>Join keys to budgets and to allowed models and tools,</b> so a new key reaches nothing until a rule allows it.</span></li>
                         <li><span><b>Make every refusal land in the audit log,</b> with who and why.<small>Our own check before 0.7.0 found refusals that no part recorded. 0.7.0 closed those gaps (CHANGELOG, "Refusal logging").</small></span></li>
                         <li><span><b>Make offboarding reach every part:</b> sessions, keys, app grants at each vendor, and the person's agents.</span></li>
-                        <li><span><b>Write the network rules between the parts,</b> so an MCP server cannot reach the budget counters or another server.</span></li>
+                        <li><span><b>Write the network rules between the parts,</b> so that only the parts that need to connect to a pod can reach it.</span></li>
                         <li><span><b>Every month: follow each project's releases,</b> test the joins again, review security, measure load.</span></li>
                       </ol>
                     </div>
@@ -133,7 +133,7 @@ export default function Stack(): ReactNode {
         <Limits items={[
           <><b>No hosted service.</b> Ambit runs only in your Kubernetes cluster. If you do not run Kubernetes, it is not for you yet.</>,
           <><b>Ory Hydra is off unless you turn on OAuth,</b> and it needs a PostgreSQL that you run.</>,
-          <><b>Network policies act only with a network plugin</b> that enforces them.</>,
+          <><b>Network policies limit who can connect to a pod,</b> not where it connects out, and they act only with a network plugin that enforces them.</>,
           <><b>In the bare Helm chart, MCP, budgets and the guard are off</b> until your values turn them on. The audit trail is on.</>,
           <><b>The versions are pinned.</b> A newer version of a part reaches Ambit with a later release, and an upstream security fix follows the rule on the Ambit Proven page.</>,
         ]} />

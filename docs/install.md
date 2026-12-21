@@ -105,7 +105,7 @@ The login page shows "Continue with Company sign-in". When it works, set `bootst
 
 Ambit stores the password of the bootstrap admin (`admin@ambit.local`) only as a salted bcrypt hash (cost 12): in the Secret `ambit-initial-admin` (keys `email` and `hash`) for the console's own password check, and in Dex. No Secret, ConfigMap, log or event holds the plain password. The CLI makes the password and shows it once: on a terminal, `ambit install` prints it at the end, and `ambit local up` prints it in its summary. Without a terminal, `ambit install` makes none and says so.
 
-If you installed with `helm` alone, or lost the password, make a new one: `ambit admin reset-password` (the password is the last line of its output). The old password stops working at once. The console puts the new hash into Dex within about 10 seconds, without a restart. See [`ambit admin reset-password`](cli.md#ambit-admin-reset-password), and [Install locally by hand](install-by-hand.md#3-sign-in-to-the-console) for the same step with `kubectl` and `htpasswd`.
+If you installed with `helm` alone, or lost the password, make a new one: `ambit admin reset-password` (the password is the last line of its output). The old password stops working when the console has put the new hash into Dex, within about 10 seconds and without a restart; the command waits for it. See [`ambit admin reset-password`](cli.md#ambit-admin-reset-password), and [Install locally by hand](install-by-hand.md#3-sign-in-to-the-console) for the same step with `kubectl` and `htpasswd`.
 
 ### What of Dex is reachable
 

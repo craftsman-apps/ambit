@@ -32,7 +32,9 @@ Use your own kind cluster, never the cluster `ambit` of a developer's daily inst
 
 ```
 cd web
-AMBIT_E2E_CONTEXT=kind-<your cluster> AMBIT_E2E_KUBECONFIG=<your kubeconfig> AMBIT_ADMIN_PASSWORD=$(../test/adminpw.sh ambit-system kind-<your cluster>) \
+export KUBECONFIG=<your kubeconfig>
+PW=$(../test/adminpw.sh ambit-system kind-<your cluster>) || exit 1   # a failed helper must stop here
+AMBIT_E2E_CONTEXT=kind-<your cluster> AMBIT_E2E_KUBECONFIG=$KUBECONFIG AMBIT_ADMIN_PASSWORD=$PW \
   npx playwright test e2e/<file>.spec.ts
 ```
 

@@ -194,18 +194,16 @@ func syncAdminOnce(ctx context.Context, kube kubernetes.Interface, dex api.DexCl
 	if _, err := bcrypt.Cost(hash); err != nil {
 		return fmt.Errorf("%s: key hash is not a bcrypt hash; write a new one with ambit admin reset-password", AdminSecret)
 	}
-	marked := sec.Annotations[adminpw.SyncedAnnotation] == adminpw.Digest(hash)
 	_, hasLastApplied := sec.Annotations[adminpw.LastApplied]
-	if !force && !legacy && marked && !hasLastApplied {
+	if !force && !legacy && !hasLastApplied && sec.Annotations[adminpw.SyncedAnnotation] == adminpw.Digest(hash) {
 		return nil
 	}
 	// Dex first, Secret second: if the Secret write fails, the next run does it again.
 	if err := setDexPassword(ctx, dex, hash); err != nil {
 		return err
 	}
-	if marked && !legacy && !hasLastApplied {
-		return nil
-	}
+	// The Secret is written even when it is marked already: the write is checked against the version that was read, so a hash
+	// that somebody wrote meanwhile (and put into Dex) gives a conflict and a second run, never a stale hash in Dex.
 	sec.Data = map[string][]byte{"email": []byte(BootstrapEmail), "hash": hash}
 	if sec.Annotations == nil {
 		sec.Annotations = map[string]string{}
@@ -246,14 +244,17 @@ func setDexPassword(ctx context.Context, dex api.DexClient, hash []byte) error {
 func WatchAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns string, interval time.Duration, onErr func(error)) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	force := false // after a failed run, the next one sets Dex again even when the Secret is marked
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := SyncAdmin(ctx, kube, dex, ns, false); err != nil {
+			err := SyncAdmin(ctx, kube, dex, ns, force)
+			if err != nil {
 				onErr(err)
 			}
+			force = err != nil
 		}
 	}
 }

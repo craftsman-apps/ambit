@@ -69,8 +69,13 @@ func Digest(hash []byte) string {
 // older install is removed, and the console's sync mark is cleared so that the console puts the new hash into Dex.
 func Store(ctx context.Context, kube kubernetes.Interface, ns string, hash []byte) error {
 	// A console of an older release does not read the key hash: it would keep checking the plain key that this removes.
-	// Not found or not readable: nothing is known, so the write goes on.
-	if dep, err := kube.AppsV1().Deployments(ns).Get(ctx, "ambit-console", metav1.GetOptions{}); err == nil && dep.Annotations[ConsoleAnnotation] != "hash" {
+	// No Deployment of that name (another release name, GitOps): nothing is known, so the write goes on.
+	dep, err := kube.AppsV1().Deployments(ns).Get(ctx, "ambit-console", metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return fmt.Errorf("read the console Deployment, to check that its release reads the password hash: %w", err)
+	case dep.Annotations[ConsoleAnnotation] != "hash":
 		return errors.New("the console of this install is from an older release and does not read the password hash; upgrade Ambit first (ambit upgrade)")
 	}
 	secrets := kube.CoreV1().Secrets(ns)

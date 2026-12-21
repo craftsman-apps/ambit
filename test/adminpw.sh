@@ -13,6 +13,11 @@ CTX=${2:-$(kubectl config current-context)}
 cd "$(dirname "$0")/.."
 DIR=${AMBIT_TEST_PW_DIR:-${TMPDIR:-/tmp}/ambit-test-admin-pw}
 mkdir -p "$DIR"; chmod 700 "$DIR"
+# One caller at a time per cluster: two resets at once would store a password under another caller's hash.
+LOCK="$DIR/lock.$(printf '%s' "$CTX $NS" | shasum -a 256 | cut -c1-16)"
+for _ in $(seq 1 120); do mkdir "$LOCK" 2>/dev/null && break; sleep 1; done
+[[ -d "$LOCK" ]] || { echo "adminpw.sh: could not take the lock $LOCK (remove it if no other adminpw.sh runs)" >&2; exit 1; }
+trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
 hash_of() { kubectl --context "$CTX" -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.hash}' 2>/dev/null || true; }
 file_for() { printf '%s' "$CTX $NS $1" | shasum -a 256 | cut -c1-40; }
 h=$(hash_of)
@@ -24,6 +29,12 @@ pw=$(tail -n 1 <<<"$out")
 [[ ${#pw} -eq 24 ]] || { echo "adminpw.sh: ambit admin reset-password did not print a password" >&2; exit 1; }
 h=$(hash_of)
 [[ -n "$h" ]] || { echo "adminpw.sh: the Secret ambit-initial-admin has no hash after the reset" >&2; exit 1; }
+# Another reset between the command and this read would put this password under a newer hash: check the pair first.
+if command -v htpasswd >/dev/null 2>&1; then
+  t=$(mktemp); trap 'rm -f "$t"; rmdir "$LOCK" 2>/dev/null || true' EXIT
+  printf 'admin:%s\n' "$(printf '%s' "$h" | base64 -d 2>/dev/null || printf '%s' "$h" | base64 -D)" > "$t"
+  htpasswd -vb "$t" admin "$pw" >/dev/null 2>&1 || { echo "adminpw.sh: the Secret was changed by another reset while this one ran; run it again" >&2; exit 1; }
+fi
 f="$DIR/$(file_for "$h")"
 ( umask 077; printf '%s\n' "$pw" > "$f" )
 printf '%s\n' "$pw"

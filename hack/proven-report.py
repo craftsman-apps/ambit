@@ -650,7 +650,7 @@ def versions_check(path, raw):
         return not_run("versions", "current", title, problem), None
     if not isinstance(doc.get("parts"), list) or not doc["parts"]:
         return not_run("versions", "current", title, "versions.json has no parts"), None
-    rows, behind, seen, own = [], [], set(), 0
+    rows, behind, waiting, seen, own = [], [], [], set(), 0
     for p in doc["parts"]:
         pid = p.get("id") or p.get("name")
         if pid in seen:  # the same part is listed once for values.yaml and once for the chart archive
@@ -668,19 +668,23 @@ def versions_check(path, raw):
             # A tag that names only a line is a moving tag: what counts is the image behind the pinned digest, by its date.
             on_line = bool(p.get("pinned_date")) and bool(same.get("date")) and str(p["pinned_date"]) >= str(same["date"])
         current = on_line and not advisories
-        if known and not current:
+        # On the newest version of its line, with an open advisory that no release fixes: nothing newer exists, so the part is not behind.
+        waits = known and on_line and bool(advisories) and all(not a["fixedVersion"] for a in advisories)
+        if waits:
+            waiting.append(p.get("name"))
+        elif known and not current:
             behind.append(p.get("name"))
         rows.append({"name": p.get("name"), "kind": p.get("kind"), "pinned": p.get("pinned"), "line": p.get("line"), "sameLine": same.get("version"),
                      "newest": newest.get("version"), "advisories": advisories,
-                     "status": "current" if current else ("behind" if known else "not_checked")})
+                     "status": "current" if current else ("waiting_on_upstream" if waits else ("behind" if known else "not_checked"))})
     unchecked = sum(r["status"] == "not_checked" for r in rows)
     if unchecked == len(rows):
         return not_run("versions", "current", title, "no part could be compared with its upstream release"), None
-    status = "warn" if behind else "pass"
+    status = "warn" if behind or waiting else "pass"  # a part waiting on an upstream fix warns, as before
     return check("versions", "current", title, status, f"{sum(r['status'] == 'current' for r in rows)} of {len(rows) - unchecked} checked parts on the newest patch of their line",
                  "Each part of another project that Ambit pins, against the newest upstream release on the same line, and the upstream security fixes that affect the pinned version. "
                  "A part that is pinned by a digest or a name without a version number cannot be compared and is not counted.",
-                 f"behind: {', '.join(behind)}" if behind else "", {"generatedAt": doc.get("generated_at"), "ownPartsLeftOut": own, "notChecked": unchecked}, raw=raw.add("versions.json", path)), rows
+                 "; ".join(x for x in (f"behind: {', '.join(behind)}" if behind else "", f"waiting on an upstream fix: {', '.join(waiting)}" if waiting else "") if x), {"generatedAt": doc.get("generated_at"), "ownPartsLeftOut": own, "notChecked": unchecked}, raw=raw.add("versions.json", path)), rows
 
 
 # ---- The strip of the homepage ---------------------------------------------------------------------------------------

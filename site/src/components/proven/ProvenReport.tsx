@@ -162,7 +162,7 @@ function Versions({report}: {report: Report}) {
         <>{r.name}<small>{r.kind}</small></>,
         <code key="p">{r.pinned}</code>, r.sameLine ? <code key="s">{r.sameLine}</code> : '–', r.newest ? <code key="n">{r.newest}</code> : '–',
         r.advisories.length ? r.advisories.map((a) => <span key={a.id}>{a.url ? <a href={a.url}>{a.id}</a> : a.id} ({a.severity}{a.fixedVersion ? `, fixed in ${a.fixedVersion}` : ''}{a.days != null ? `, ${a.days} days since the fix` : a.waiting ? `, no upstream fix since ${a.waiting}` : ''}); </span>) : 'None',
-        <span key="st" className={`res ${r.status === 'current' ? 'pass' : r.status === 'behind' ? 'warn' : 'na'}`}>{r.status === 'current' ? 'Current' : r.status === 'behind' ? 'Behind' : 'Not a version tag'}</span>,
+        <span key="st" className={`res ${r.status === 'current' ? 'pass' : r.status === 'behind' || r.status === 'waiting_on_upstream' ? 'warn' : 'na'}`}>{r.status === 'current' ? 'Current' : r.status === 'behind' ? 'Behind' : r.status === 'waiting_on_upstream' ? 'Waiting on upstream' : 'Not a version tag'}</span>,
       ])} />
   );
 }

@@ -6,15 +6,9 @@ type Part = NonNullable<Report['versions']>[number];
 
 export const sentence = (s: string): string => (/[.!?]$/.test(s) ? s : `${s}.`);
 
-// The name of a pinned version without the tag suffix and the "v": a tag "vX.Y" and "X.Y.Z-alpine" become "X.Y" and "X.Y.Z".
-const bare = (v: string | null): string | null => (v ? v.replace(/^v/, '').replace(/-(alpine|distroless|slim)$/, '') : null);
-
-// A part is on the newest patch of its line when its pinned version is the newest version of the line. This is read from the versions, not from
-// the status of the report: the report marks a part "behind" also when it is on the newest version and has an open advisory.
+// A part is on the newest patch of its line when the report says it is current, or waiting on an upstream fix (on the newest version, no fix exists).
 export function onNewestPatch(r: Part): boolean {
-  if (r.status === 'not_checked') return false;
-  if (r.status === 'current') return true;
-  return r.sameLine != null && bare(r.pinned) === r.sameLine;
+  return r.status === 'current' || r.status === 'waiting_on_upstream';
 }
 
 // An open advisory that no release fixes yet. No clock runs until upstream publishes a fix.
@@ -22,11 +16,9 @@ export function waitingOnUpstream(r: Part): boolean {
   return r.advisories.length > 0 && r.advisories.every((a) => !a.fixedVersion);
 }
 
-// The state shown for a part: current; waiting on upstream (on the newest version, open advisory without a fix); behind; or not a version tag.
+// The state shown for a part, read from the status of the report.
 export function partState(r: Part): 'current' | 'waiting' | 'behind' | 'not_checked' {
-  if (r.status === 'not_checked') return 'not_checked';
-  if (r.status === 'current') return 'current';
-  return onNewestPatch(r) && waitingOnUpstream(r) ? 'waiting' : 'behind';
+  return r.status === 'waiting_on_upstream' ? 'waiting' : r.status;
 }
 
 // The phases that the rollback check records. Every one must be there and true; a false one fails; a missing one is not a pass.

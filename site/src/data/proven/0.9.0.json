@@ -908,7 +908,7 @@
       "gate": true,
       "value": "18 of 19 checked parts on the newest patch of their line",
       "summary": "Each part of another project that Ambit pins, against the newest upstream release on the same line, and the upstream security fixes that affect the pinned version. A part that is pinned by a digest or a name without a version number cannot be compared and is not counted.",
-      "reason": "behind: Gateway API CRDs",
+      "reason": "waiting on an upstream fix: Gateway API CRDs",
       "detail": {
         "generatedAt": "2026-12-20T05:15:28Z",
         "ownPartsLeftOut": 1,
@@ -1197,7 +1197,7 @@
           "url": "https://github.com/kubernetes-sigs/gateway-api/security/advisories/GHSA-mgfg-vvp2-32xf"
         }
       ],
-      "status": "behind"
+      "status": "waiting_on_upstream"
     },
     {
       "name": "agentgateway CRDs",

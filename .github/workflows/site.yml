@@ -26,7 +26,7 @@ jobs:
       - name: Every README docs address has a page
         run: npm run check-readme-urls
         working-directory: site
-      - name: Every sitemap page has a short title and a description of 50 to 160 characters
+      - name: Every sitemap page has a title of 30 to 70 characters and a description of 50 to 160 characters
         run: npm run check-page-meta
         working-directory: site
       - name: The quick start shows every install method

@@ -9,7 +9,14 @@ import {isDeepStrictEqual} from 'node:util';
 import {readReports, stripData} from './proven-lib.mjs';
 
 
-// The problems of one built page for a version, as plain sentences.
+function canonicalLinks(html) {
+  return [...html.matchAll(/<link\b[^>]*>/gi)].map((m) => m[0])
+    .filter((tag) => /\brel=["']canonical["']/i.test(tag))
+    .map((tag) => /\bhref=["']([^"']+)["']/i.exec(tag)?.[1] ?? '');
+}
+
+// The problems of one built page for a version, as plain sentences. Both /proven/v<version> and /proven (the newest
+// report's alias) carry the canonical link to /proven/v<version>.
 export function provenPageProblems(html, version) {
   const want = `Ambit Proven report: v${version}`;
   const out = [];
@@ -20,6 +27,9 @@ export function provenPageProblems(html, version) {
   const meta = /<meta\b[^>]*\bname="description"[^>]*>/i.exec(html)?.[0] ?? '';
   const description = decode(/\bcontent="([^"]*)"/i.exec(meta)?.[1] ?? '');
   if (!description.startsWith(`${want}.`)) out.push(`the meta description does not start with "${want}."`);
+  const canonical = `https://ambitproject.dev/proven/v${version}`;
+  const canon = canonicalLinks(html);
+  if (canon.length !== 1 || canon[0] !== canonical) out.push(`the canonical link is not ${canonical}`);
   return out;
 }
 

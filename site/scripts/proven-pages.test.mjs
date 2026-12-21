@@ -11,7 +11,7 @@ import {readReports, stripData} from './proven-lib.mjs';
 import {reportDescription, reportTitle} from '../src/components/proven/meta.ts';
 
 const RECORDED = fileURLToPath(new URL('./testdata/ambit-proven-0.9.0.json', import.meta.url));
-const page = (v, extra = '') => `<html><head><title data-rh="true">Ambit Proven report: v${v} | Ambit</title><meta data-rh="true" name="description" content="Ambit Proven report: v${v}. The results of every check."></head><body><h1>Ambit Proven report: v${v}</h1>${extra}</body></html>`;
+const page = (v, extra = '') => `<html><head><title data-rh="true">Ambit Proven report: v${v} | Ambit</title><meta data-rh="true" name="description" content="Ambit Proven report: v${v}. The results of every check."><link data-rh="true" rel="canonical" href="https://ambitproject.dev/proven/v${v}"></head><body><h1>Ambit Proven report: v${v}</h1>${extra}</body></html>`;
 
 test('a version gets /proven/v<version>, and the newest also /proven', () => {
   const reports = [{version: '0.9.1'}, {version: '0.9.0'}, {version: '0.9.0-rc.2'}];
@@ -26,10 +26,14 @@ test('the title, h1 and description helpers say "Ambit Proven report: v<version>
   assert.ok(d.startsWith('Ambit Proven report: v0.9.0.') && d.length >= 50 && d.length <= 160, `${d.length}`);
 });
 
-test('a built page needs the title, one h1 and the description', () => {
+test('a built page needs the title, one h1, the description and one canonical to its versioned page', () => {
   assert.deepEqual(provenPageProblems(page('0.9.0'), '0.9.0'), []);
-  assert.equal(provenPageProblems(page('0.9.0'), '0.9.1').length, 3);
+  assert.equal(provenPageProblems(page('0.9.0'), '0.9.1').length, 4);
   assert.match(provenPageProblems(page('0.9.0', '<h1>x</h1>'), '0.9.0')[0], /2 h1/);
+  const selfCanonical = page('0.9.0').replace('https://ambitproject.dev/proven/v0.9.0', 'https://ambitproject.dev/proven');
+  assert.match(provenPageProblems(selfCanonical, '0.9.0')[0], /canonical link is not https:\/\/ambitproject.dev\/proven\/v0\.9\.0/);
+  const noCanonical = page('0.9.0').replace(/<link[^>]+rel="canonical"[^>]*>/, '');
+  assert.equal(provenPageProblems(noCanonical, '0.9.0').length, 1);
 });
 
 test('every report in the data folder has its page and /proven is the newest', () => {

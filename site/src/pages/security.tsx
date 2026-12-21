@@ -5,7 +5,7 @@ import {Block, Limits, TryIt, useReleaseLine} from '../components/site/blocks';
 import {Term} from '../components/terms/Term.ts';
 
 const CONTROLS: {h: string; text: ReactNode; to: string; link: string}[] = [
-  {h: 'Denied unless allowed', text: 'Access is denied unless a rule allows it. A new agent has no tools.', to: '/docs/concepts', link: 'concepts'},
+  {h: 'Denied unless allowed', text: 'In enforcing mode, access is denied unless a rule allows it. A new agent has no tools. In audit-only mode, requests pass and are recorded as would-be refused.', to: '/docs/concepts', link: 'concepts'},
   {h: 'Self-hosted', text: 'Runs only in your Kubernetes cluster. There is no hosted service.', to: '/docs/install', link: 'install'},
   {h: 'Provider keys', text: 'Model provider keys stay inside Ambit. People and agents use their own Ambit keys instead.', to: '/docs/providers', link: 'providers'},
   {h: 'Own keys', text: 'A key per person and per agent, shown once, with an end date and optional source ranges.', to: '/docs/api-keys', link: 'api keys'},

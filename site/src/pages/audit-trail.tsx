@@ -16,7 +16,7 @@ export default function AuditTrail(): ReactNode {
       h1="Know what each agent did, without storing what it said."
       lede={<>The <Term id="audit-trail">audit trail</Term> records who called which model or tool, when, and with what result. It is on by default. It stores no prompt, answer or tool content unless an admin opens a capture window.</>}
       points={[
-        <><b>Every request that reaches a gateway is recorded,</b> refusals too, with the person or agent (when the credential is valid) and the owner. Delivery is best effort.</>,
+        <><b>Every request that reaches a gateway is recorded when audit is on,</b> refusals too, with the person or agent (when the credential is valid) and the owner. Delivery is best effort.</>,
         <><b>No content by default.</b> An admin can open a capture window for one scope and one time. The text is masked, encrypted and deleted after 7 days by default.</>,
         <><b>Sessions and replay.</b> The calls of one person or agent, grouped, with each step in time order and the refused and failed steps marked.</>,
         <><b>Evidence files and a copy for your <Term id="siem">SIEM</Term>.</b> ZIP files for an access review or offboarding, and the audit records over <Term id="otlp">OTLP</Term> to your own collector.</>,
@@ -31,7 +31,7 @@ export default function AuditTrail(): ReactNode {
         <Problems items={[
           {who: 'The auditor, then the privacy officer', q: '"What did the agent do? And do you store our prompts?"',
             today: 'Either nothing is recorded, or a tracing tool stores every prompt and answer for everyone.',
-            ambit: 'Every request that reaches a gateway is recorded, refusals included. No content is stored unless an admin opens a capture window for one scope and one time: masked, encrypted, deleted after 7 days by default, and every view is recorded.'},
+            ambit: 'Every request that reaches a gateway is recorded when audit is on, refusals included; delivery is best effort. No content is stored unless an admin opens a capture window for one scope and one time: masked, encrypted, deleted after 7 days by default, and every view is recorded.'},
           {who: 'Security operations, after an incident', q: '"Show me every call this agent made, and for whom."',
             today: 'The calls are spread over the logs of the gateway, the tools and the identity provider, and a shared account hides who acted.',
             ambit: 'Audit names the agent, its owner when the key was issued and its owner now. It filters by person, agent, model, tool, outcome and the reason for a refusal.'},

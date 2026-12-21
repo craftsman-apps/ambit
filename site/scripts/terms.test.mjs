@@ -54,5 +54,5 @@ test('a term inside a link, a note twice and a missing note are reported', () =>
 test('a closed note is never visible: the style hides it whatever display another rule sets', () => {
   const css = read('../src/css/site.css');
   assert.match(css, /\.sx \.tn:not\(:popover-open\)\{display:none !important\}/);
-  assert.match(css, /@supports not selector\(:popover-open\)\{\.sx \.tn\{display:none\}\}/);
+  assert.match(css, /@supports not selector\(:popover-open\)\{\.sx \.tn\{display:none !important\}\}/);
 });

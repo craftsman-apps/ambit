@@ -24,6 +24,7 @@
     "check-install-version": "node scripts/check-install-version.mjs",
     "check-proven": "node scripts/check-proven-pages.mjs build",
     "check-terms": "node scripts/check-terms.mjs build",
+    "check-pages": "node --test scripts/home-words.test.mjs scripts/no-proven-schedule.test.mjs scripts/home-anchors.test.mjs",
     "proven-fetch": "node scripts/proven-fetch.mjs"
   },
   "dependencies": {

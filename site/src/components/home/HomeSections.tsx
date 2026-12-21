@@ -140,7 +140,7 @@ export default function HomeSections(): ReactNode {
                 What did the agent do?
               </h3>
               <p>
-                Every call that reaches a gateway is recorded, refusals too. Prompts and answers are stored only if an admin opens a capture window.
+                Every call that reaches a gateway is recorded when audit is on, refusals too; delivery is best effort. Prompts and answers are stored only if an admin opens a capture window.
               </p>
               <span className="ft"><Link className="go" to="/audit-trail">Audit trail</Link><span className="ptag off">on by default</span></span>
             </article>

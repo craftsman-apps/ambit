@@ -29,14 +29,14 @@ export default function Stack(): ReactNode {
                     <div className="srow" role="row">
                       <div className="ly row-me" role="rowheader">Agent control<small>owners, scopes, stops</small></div>
                       <div className="pt me" role="cell"><div className="part"><span className="nm"><a href="https://github.com/craftsman-apps/ambit">Ambit</a><span className="lic">Apache-2.0</span></span><span className="role">Console, controller, guard, router, sign-in pages, capture receiver, and the <code>ambit</code> command</span></div></div>
-                      <div className="ad" role="cell">Each agent gets a <b>named owner</b>, its own key and a <b>scope</b> of tools. A new agent reaches no model and no tool until a rule allows it. <b>Stop</b> is shown as done only after every gateway confirmed it.<span className="ptag exp">experimental</span></div>
+                      <div className="ad" role="cell">Each agent gets a <b>named owner</b>, its own key and a <b>scope</b> of tools. In enforcing mode, a new agent reaches no model and no tool until a rule allows it. <b>Stop</b> is shown as done only after every gateway confirmed it.<span className="ptag exp">experimental</span></div>
                     </div>
                     <div className="jn" aria-hidden="true"><span>agent → owner, key, scope</span></div>
         
                     <div className="srow" role="row">
                       <div className="ly" role="rowheader">Traffic<small>models, MCP, agents</small></div>
                       <div className="pt" role="cell"><div className="part"><span className="nm"><a href="https://github.com/agentgateway/agentgateway">agentgateway</a><span className="v">{stack.agentgateway}</span><span className="lic">Apache-2.0</span></span><span className="role">The proxy for model, MCP and agent-to-agent calls</span></div></div>
-                      <div className="ad" role="cell">Access rules from your identity provider's groups, down to single tools. Models and tools are denied until a rule allows them. A guard <Term id="masking">masks</Term> personal data in tool results when you turn it on.</div>
+                      <div className="ad" role="cell">Access rules from your identity provider's groups, down to single tools. In enforcing mode, models and tools are denied until a rule allows them. A guard <Term id="masking">masks</Term> personal data in tool results when you turn it on.</div>
                     </div>
                     <div className="jn" aria-hidden="true"><span>rules → every gateway pod</span></div>
         

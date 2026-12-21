@@ -122,7 +122,7 @@ export default function AgentControl(): ReactNode {
               <span className="n">3</span><span><b>Guard.</b> When you turn on the guard, personal data in the tool's result is <Term id="masking">masked</Term> before the agent sees it.</span>
             </li>
             <li>
-              <span className="n">4</span><span><b>Record.</b> The call is recorded with the agent, its mode, the platform it declared and its owner when the key was issued. Refused calls are recorded too.</span>
+              <span className="n">4</span><span><b>Record.</b> The call is recorded with the agent, its mode, the platform it declared and its owner when the key was issued. Refused calls are recorded too, when audit is on.</span>
             </li>
           </ol>
         </div>

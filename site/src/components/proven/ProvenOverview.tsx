@@ -1,3 +1,4 @@
+import {useEffect} from 'react';
 import type {ReactNode} from 'react';
 import Link from '@docusaurus/Link';
 import useBrokenLinks from '@docusaurus/useBrokenLinks';
@@ -7,6 +8,7 @@ import growth from '../../data/ambit-growth.json';
 import '../../css/site-proven.css';
 import {EXPLAIN} from './explain';
 import {OVERVIEW_DESCRIPTION, OVERVIEW_TITLE} from './meta';
+import {bestPracticesText, count, currency, ownImage, rollbackState, sentence, waitingOnUpstream} from './logic.ts';
 import type {Check, Group, HistoryItem, Report, Status} from './types';
 
 // The Ambit Proven overview (/proven). Every number on the page is read from the reports in src/data/proven (the plugin
@@ -22,6 +24,8 @@ const GROUPS: {group: Group; title: string; question: string}[] = [
 ];
 const CHIP: Record<Status, [string, string]> = {pass: ['pass', 'Passed'], warn: ['warn', 'Warning'], fail: ['fail', 'Failed'], not_run: ['na', 'Not run'], info: ['score', 'Score']};
 const RESULT_CLASS: Record<Report['result'], string> = {passed: 'pass', 'passed with warnings': 'warn', failed: 'fail'};
+// Anchors of the old /proven (the newest report) that only the report page has.
+export const OLD_REPORT_ANCHORS = ['marks', 'compare'];
 const WIDE = new Set(['ai', 'versions']);
 const CASES: Record<string, string> = {
   'llm-key': 'Model call, personal key', 'llm-jwt': 'Model call, company sign-in token',
@@ -35,7 +39,6 @@ const HOW: Record<string, string> = {'delete-pod': 'pod deleted', 'kill-containe
 
 const fmt = (n: number | null | undefined, digits = 1): string => (typeof n === 'number' ? n.toFixed(digits) : '–');
 const cap = (s: string): string => s[0].toUpperCase() + s.slice(1);
-const sentence = (s: string): string => (/[.!?]$/.test(s) ? s : `${s}.`);
 const Chip = ({status}: {status: Status}) => <span className={`res ${CHIP[status][0]}`}>{CHIP[status][1]}</span>;
 
 function Box({label, head, rows}: {label: string; head: ReactNode[]; rows: ReactNode[][]}): ReactNode {
@@ -49,12 +52,6 @@ function Box({label, head, rows}: {label: string; head: ReactNode[]; rows: React
   );
 }
 
-// A part that is "behind" only because of an open upstream advisory with no fixed release is waiting on upstream: no clock runs until
-// upstream publishes a fix. The report itself says "behind"; this page says why.
-function waitingOnUpstream(r: NonNullable<Report['versions']>[number]): boolean {
-  return r.status === 'behind' && r.advisories.length > 0 && r.advisories.every((a) => !a.fixedVersion);
-}
-
 // The result of one check in this report, in a sentence or two, from the numbers of the report.
 function Result({check, report}: {check: Check; report: Report}): ReactNode {
   const d = check.detail;
@@ -66,7 +63,7 @@ function Result({check, report}: {check: Check; report: Report}): ReactNode {
       return <>{check.value}, read from scorecard.dev on {String(d.date).slice(0, 10)}. Lowest sub-scores: {counted.map((l) => `${l.name} ${l.score}`).join(', ')}{open.length ? `; ${open.join(' and ')} could not be computed` : ''}. A score, not a release gate.</>;
     }
     case 'bestpractices':
-      return <>Not run: {sentence(check.reason)} {check.allowedReason}</>;
+      return <>{bestPracticesText(check)}</>;
     case 'slsa':
       return <>{d.files} release files, the console image and both charts have provenance from the workflow <code>release-build.yml</code>, checked with <code>gh attestation verify</code> on the tag.</>;
     case 'sigstore':
@@ -79,8 +76,10 @@ function Result({check, report}: {check: Check; report: Report}): ReactNode {
     }
     case 'govulncheck':
       return <>{d.reachable} reachable, and {d.findings} findings of any kind.</>;
-    case 'trivy':
-      return <>{d.reports} image reports. Ambit's own console image: {d.ownImage?.critical ?? 0} Critical, {d.ownImage?.high ?? 0} High.{check.reason ? ` ${cap(check.reason)}${/[.]$/.test(check.reason) ? '' : '.'}` : ''}{d.acceptedAffected ? ` A hit is one finding in one image report; the exceptions and their tracking issues are in the table of upstream parts below.` : ''}</>;
+    case 'trivy': {
+      const own = ownImage(d);
+      return <>{d.reports} image reports. Ambit's own console image: {own.critical ?? '–'} Critical, {own.high ?? '–'} High.{check.reason ? ` ${cap(check.reason)}${/[.]$/.test(check.reason) ? '' : '.'}` : ''}{d.acceptedAffected ? ` A hit is one finding in one image report; the exceptions and their tracking issues are in the table of upstream parts below.` : ''}</>;
+    }
     case 'kubescape': {
       const r = d.renders ?? {};
       const part = (k: string, label: string) => (r[k] ? `${Math.round(r[k].nsaScore)} % ${label} (${r[k].failedControls} failed controls, ${r[k].unexplained ? `${r[k].unexplained} without a reason` : 'each with a reason'})` : null);
@@ -104,14 +103,12 @@ function Result({check, report}: {check: Check; report: Report}): ReactNode {
       return <>{(d.stops ?? []).length} stops. {t.errors ?? '–'} failed calls of {t.calls_sent ?? '–'}; {t.lost_records ?? '–'} audit records lost{(d.lost ?? []).length ? ` (${(d.lost as {stop: string; records: number}[]).map((l) => `${l.records} while ${PARTS[l.stop]?.toLowerCase() ?? l.stop} was stopped`).join(', ')})` : ''}. <a href="#runner">Table</a></>;
     }
     case 'rollback': {
-      const ok = Object.values<boolean>(d.phases ?? {}).every(Boolean);
-      return <>{d.checks} checks {ok ? 'passed in all three phases' : 'ran; at least one phase failed'}, with release {d.previous} as the previous release.</>;
+      const state = rollbackState(d.phases);
+      return <>{count(d.checks) ?? '–'} checks {state === 'passed' ? 'passed in all three phases' : state === 'failed' ? 'ran; at least one phase failed' : 'are not recorded for the phases'}, with release {d.previous ?? 'not named'} as the previous release.</>;
     }
     case 'versions': {
-      const rows = report.versions ?? [];
-      const waiting = rows.filter(waitingOnUpstream).map((r) => r.name);
-      const behind = rows.filter((r) => r.status === 'behind' && !waitingOnUpstream(r)).map((r) => r.name);
-      return <>{check.value}.{waiting.length ? ` ${waiting.join(', ')}: an open security advisory and no upstream fix yet.` : ''}{behind.length ? ` Behind: ${behind.join(', ')}.` : ''} <a href="#upstream">The full table</a></>;
+      const c = currency(report.versions);
+      return <>{c.current} of {c.checked} checked parts are current.{c.waiting.length ? ` ${c.waiting.join(', ')}: on the newest version, with an open security advisory and no upstream fix yet.` : ''}{c.behind.length ? ` Behind: ${c.behind.join(', ')}.` : ''} <a href="#upstream">The full table</a></>;
     }
     default:
       return <>{check.value ?? check.summary}</>;
@@ -174,7 +171,12 @@ function Growth({title, total, series, bars}: {title: string; total: ReactNode; 
 export default function ProvenOverview({data}: {data: OverviewData}): ReactNode {
   const {report, history} = data;
   const {collectAnchor} = useBrokenLinks();
-  ['why', 'releases', 'checks', 'runner', 'upstream', 'notyet', ...report.checks.map((c) => c.id)].forEach(collectAnchor);
+  ['top', 'why', 'releases', 'checks', 'runner', 'upstream', 'notyet', ...report.checks.map((c) => c.id)].forEach(collectAnchor);
+  // The old /proven was the newest report, with the anchors #marks and #compare; they are on the report page now.
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    if (OLD_REPORT_ANCHORS.includes(id)) window.location.replace(`/proven/v${report.version}#${id}`);
+  }, [report.version]);
   const s = report.summary;
   const total = s.passed + s.warned + s.failed + s.notRun;
   const problems = report.checks.filter((c) => c.status === 'warn' || c.status === 'fail' || c.status === 'not_run');
@@ -197,7 +199,7 @@ export default function ProvenOverview({data}: {data: OverviewData}): ReactNode 
   const stepTotal = growth.advisories.reduce((a, x) => a + x.n, 0);
   return (
     <Page title={OVERVIEW_TITLE} description={OVERVIEW_DESCRIPTION} page="proven">
-      <header className="top"><div className="wrap">
+      <header className="top" id="top"><div className="wrap">
         <p className="crumb"><Link to="/">Ambit</Link> / Ambit Proven</p>
         <span className="pn">Ambit Proven · v{report.version}</span>
         <h1>Ambit Proven</h1>
@@ -224,11 +226,11 @@ export default function ProvenOverview({data}: {data: OverviewData}): ReactNode 
       <section className="s" id="why"><div className="wrap">
         <p className="mk">Why it exists</p>
         <h2>You should be able to check Ambit, not only trust it.</h2>
-        <p className="lede">Ambit sits between your people, your AI agents and your company tools. An AI assistant can now write a gateway stack in an afternoon. The work that stays is checking the stack every time one of its parts changes. Ambit Proven is that checking, done in public.</p>
+        <p className="lede">Ambit sits between your people, your AI agents and your company tools. An AI assistant can now write a gateway stack in an afternoon. The work that stays is checking the stack. Ambit Proven is that checking, done in public: the reports and the results of every check.</p>
         <div className="rules">
           <div className="card"><span className="n">1</span><h3>Outside tools and public standards</h3><p>Each check is a tool or a list that someone else maintains: the <Term id="openssf">OpenSSF</Term>, <Term id="slsa">SLSA</Term>, <Term id="sigstore">Sigstore</Term>, Trivy, the Go team, Kubescape, <Term id="owasp">OWASP</Term> and MITRE. Most of them you can run yourself.</p></div>
           <div className="card"><span className="n">2</span><h3>The release pipeline writes the report</h3><p>Nobody edits the report by hand. The raw result of each check is a file attached to the GitHub release.</p></div>
-          <div className="card"><span className="n">3</span><h3>Every result is shown</h3><p>A warning is shown with its written reason. A check that failed is shown as failed. A check that did not run is named, with the reason, and shows no value.</p></div>
+          <div className="card"><span className="n">3</span><h3>Every result is shown</h3><p>A warning is shown with its written reason. A check that failed is shown as failed, and a failed check with a release gate stops that release. A check that did not run is named, with the reason, and shows no value.</p></div>
           <div className="card"><span className="n">4</span><h3>Every report is public</h3><p>A report is a page on this website and one file on the GitHub release. The page of a patch release can link to the report of its minor release.</p></div>
         </div>
       </div></section>
@@ -300,7 +302,7 @@ export default function ProvenOverview({data}: {data: OverviewData}): ReactNode 
 
         {rollback ? (<>
           <h3 className="mh">Upgrade and rollback</h3>
-          <p className="lede" style={{fontSize: 16}}>Release {rollback.previous} installed, upgraded to v{report.version} with <code>ambit upgrade</code>, and rolled back to {rollback.previous}. {Object.values<boolean>(rollback.phases ?? {}).every(Boolean) ? `The same ${rollback.checks} checks passed before the upgrade, after the upgrade and after the rollback.` : 'At least one phase failed.'}</p>
+          <p className="lede" style={{fontSize: 16}}>Release {rollback.previous} installed, upgraded to v{report.version} with <code>ambit upgrade</code>, and rolled back to {rollback.previous}. {rollbackState(rollback.phases) === 'passed' ? `The same ${rollback.checks} checks passed before the upgrade, after the upgrade and after the rollback.` : rollbackState(rollback.phases) === 'failed' ? 'At least one phase failed.' : 'The phases are not recorded in the report.'}</p>
         </>) : null}
       </div></section>
 

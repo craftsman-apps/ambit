@@ -52,7 +52,7 @@ export default function SignIn(): ReactNode {
           <li><b>1 · Deactivate</b><span>In your identity provider, turn on "Deactivate users" for the SCIM app that points at Ambit.</span></li>
           <li className="stp"><b>2 · Sessions and keys end</b><span>The person's console sessions end and their keys are refused at the gateway. A revoked key was refused about 350 ms later (median of 20 runs on a test cluster).</span></li>
           <li className="dn"><b>3 · Agents follow</b><span>Person-mode agents stop. Itself-mode agents are marked orphaned and stop after the orphan period if nobody moves them.</span></li>
-          <li><b>4 · Check the record</b><span>The offboarding export counts the person's calls that the gateway accepted from five seconds after the offboarding. The number should be 0.</span></li>
+          <li><b>4 · Check the record</b><span>With the audit trail on, the offboarding export counts the calls of the person that were recorded and that the gateway accepted from five seconds after the offboarding. The number should be 0; a call that was not recorded is not counted.</span></li>
         </ol>
       </Block>
 

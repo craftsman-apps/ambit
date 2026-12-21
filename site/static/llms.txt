@@ -8,7 +8,7 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 
 - [Agent control](https://ambitproject.dev/agent-control): an owner, its own key and a list of allowed tools for each agent, and a stop on every gateway (experimental).
 - [Models, tools and budgets](https://ambitproject.dev/access): access rules from company groups, MCP servers approved by a second person, and daily budgets.
-- [Audit trail](https://ambitproject.dev/audit-trail): every request that reaches a gateway is recorded, refusals too; no content unless an admin opens a capture window.
+- [Audit trail](https://ambitproject.dev/audit-trail): every request that reaches a gateway is recorded when audit is on (on by default), refusals too, and delivery is best effort; no content unless an admin opens a capture window.
 - [Sign-in and offboarding](https://ambitproject.dev/sign-in): company sign-in through Dex, one account for each email address, and offboarding by SCIM.
 - [The stack](https://ambitproject.dev/stack): the open-source parts Ambit installs and joins, with the version of each.
 - [Compare](https://ambitproject.dev/compare): Ambit next to LiteLLM, agentgateway, ToolHive, Obot and the cloud gateways, with dated sources.

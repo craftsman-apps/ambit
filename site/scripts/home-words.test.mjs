@@ -28,3 +28,14 @@ test('the built home has at most 650 visible words and five sections', {skip: !e
   assert.ok(words > 300 && words <= 650, `${words} words`);
   assert.equal(load(html)('main.sx > section').length, 5);
 });
+
+// The first screen at 1440 x 900 has at most 100 words (counted in a browser: 100 on 2026-12-22). A browser is not part of the build, so
+// this is its static form: the first screen is the hero without the caption under the call diagram, which the hero's spacing pushes below
+// the fold. If the spacing in src/css/site-home.css changes, count again in a browser.
+test('the hero without the caption under the diagram has at most 100 words', {skip: !existsSync(build) && 'run npm run build first'}, () => {
+  const $ = load(readFileSync(build, 'utf8'));
+  const hero = $('main.sx section.hero').first().clone();
+  hero.find('.tn, .sr, .flow-cap').remove();
+  const words = hero.html().replace(/<[^>]*>/g, ' ').split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  assert.ok(words <= 100, `${words} words`);
+});

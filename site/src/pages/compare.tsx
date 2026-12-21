@@ -84,12 +84,12 @@ export default function Compare(): ReactNode {
                           <td><span className="v no">Not included</span>JWT, OIDC and API keys; logs over OTLP</td>
                           <td><span className="v yes">Included</span>MIT; enterprise sign-in providers need free Community registration or a paid edition</td></tr>
                         <tr><th scope="row">New agent or key reaches nothing</th>
-                          <td className="am"><span className="v yes">Yes</span>Models and tools denied until a rule allows them</td>
+                          <td className="am"><span className="v yes">Yes</span>In enforcing mode, models and tools are denied until a rule allows them; audit-only mode records instead</td>
                           <td><span className="v no">No</span>Leave a virtual key's models empty to add no key-level limit; team and managed-agent allow lists still apply</td>
                           <td><span className="v no">No</span>"By default, all tool access is allowed"</td>
                           <td><span className="v part">Not verified</span></td></tr>
                         <tr><th scope="row">MCP server approval and tool pinning</th>
-                          <td className="am"><span className="v yes">Yes</span>Image servers pinned by digest when added, a different person approves (an admin can still add alone), a network policy limits who connects, changed tools hidden when the guard is on</td>
+                          <td className="am"><span className="v yes">Yes</span>Image servers pinned by digest when added, a different person approves (an admin can still add alone), a network policy limits who connects, changed tools hidden and argument limits checked only when the guard is on (off in the bare chart)</td>
                           <td><span className="v part">Partly</span>stdio servers as processes, off by default</td>
                           <td><span className="v part">Partly</span>On Kubernetes you deploy servers yourself</td>
                           <td><span className="v part">Partly</span>Pins components to catalog snapshots in Obot-managed vMCPs (Git-managed ones refresh on sync); catalog of 200+ servers</td></tr>

@@ -112,7 +112,7 @@
 .sx .wrap{padding:0 18px}
 .sx section.s{padding:52px 0}
 }
-@supports not selector(:popover-open){.sx .tn{display:none}}
+@supports not selector(:popover-open){.sx .tn{display:none !important}}
 
 /* The header block of a page: breadcrumb, headline, one paragraph. */
 .sx .top{padding:40px 0 56px;border-bottom:1px solid var(--line)}

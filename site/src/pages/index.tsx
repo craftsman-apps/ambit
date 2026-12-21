@@ -3,7 +3,7 @@ import {useEffect} from 'react';
 import Head from '@docusaurus/Head';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import Page from '../components/site/Page';
-import {OLD_HOME_ANCHORS} from '../data/home-anchors.ts';
+import {oldHomeTarget} from '../data/home-anchors.ts';
 import HomeSections from '../components/home/HomeSections';
 import '../css/site-home.css';
 
@@ -19,10 +19,12 @@ const NAME = 'Ambit (ambitproject.dev)';
 
 export default function Home(): ReactNode {
   const {version} = useDocusaurusContext().siteConfig.customFields as {version: string};
-  // A link to a section of the old home page (#stack, #faq, ...) goes to where the section is now.
+  // A link to a section of the old home page (#stack, #faq, ...) goes to where the section is now, also when only the hash changes.
   useEffect(() => {
-    const target = Object.hasOwn(OLD_HOME_ANCHORS, window.location.hash.slice(1)) ? OLD_HOME_ANCHORS[window.location.hash.slice(1)] : undefined;
-    if (target) window.location.replace(target);
+    const go = () => { const target = oldHomeTarget(window.location.hash); if (target) window.location.replace(target); };
+    go();
+    window.addEventListener('hashchange', go);
+    return () => window.removeEventListener('hashchange', go);
   }, []);
   // No ratings or reviews: there are none. The version comes from CHANGELOG.md, like the text on the page.
   const structuredData = {

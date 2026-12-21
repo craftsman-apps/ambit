@@ -1,7 +1,7 @@
 ---
 title: "Attack tests and the OWASP mapping"
 sidebar_label: Attack tests
-description: "The attack tests Ambit runs on every release, their OWASP Agentic, MCP and LLM and MITRE ATLAS mapping, and the N of 10 tested counting rule."
+description: "The attack tests Ambit runs against a real test cluster, their OWASP Agentic, MCP and LLM and MITRE ATLAS mapping, and the N of 10 tested counting rule."
 ---
 
 # Attack tests and the OWASP mapping
@@ -10,7 +10,7 @@ Every Ambit release runs a set of attack tests: requests and cluster operations 
 
 The cases are grouped by the four outside lists they map to: the OWASP Top 10 for Agentic Applications, the OWASP MCP Top 10, the OWASP Top 10 for LLM Applications and MITRE ATLAS. This page is the public mapping: what each list item maps to in Ambit, which test cases cover it, and what stays out of a gateway's reach.
 
-The results of a release are in its results file, `ambit-proven/attack-results.json` (schema `ambit.attack-results/v1`), written by `hack/attack-report.py` from the JSONL records of the test jobs and the Go tests. The [Ambit Proven report](https://ambitproject.dev/proven) shows the numbers of each release; the release run attaches the results file to its `ambit-proven-<commit>` artifact.
+The results of a release are in its results file, `ambit-proven/attack-results.json` (schema `ambit.attack-results/v1`), written by `hack/attack-report.py` from the JSONL records of the test jobs and the Go tests. The [Ambit Proven report](https://ambitproject.dev/proven) shows the numbers of a release; the release run attaches the results file to its `ambit-proven-<commit>` artifact.
 
 ## Counting rule
 

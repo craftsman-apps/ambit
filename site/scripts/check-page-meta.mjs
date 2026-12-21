@@ -3,6 +3,8 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 // Bing URL Inspection flags titles over 70 characters (including the " | Ambit" suffix) and descriptions outside 50 to 160.
+// A title under 30 characters does not say what the page is.
+export const TITLE_MIN = 30;
 export const TITLE_MAX = 70;
 export const DESCRIPTION_MIN = 50;
 export const DESCRIPTION_MAX = 160;
@@ -26,6 +28,7 @@ export function pageMetaProblems(html) {
   if (!titleMatch) problems.push('no <title>');
   else {
     const title = decodeHtml(titleMatch[1]).trim();
+    if (title.length < TITLE_MIN) problems.push(`title is ${title.length} characters (must be at least ${TITLE_MIN}): ${title}`);
     if (title.length > TITLE_MAX) problems.push(`title is ${title.length} characters (limit ${TITLE_MAX}): ${title}`);
   }
   const meta = /<meta\b[^>]*\bname=["']description["'][^>]*>/i.exec(html);
@@ -70,8 +73,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const sitemap = readFileSync(join(buildDir, 'sitemap.xml'), 'utf8');
   const problems = buildMetaProblems(sitemap, buildDir);
   if (problems.length) {
-    console.error(`sitemap pages over the title or description limits:\n${problems.join('\n')}`);
+    console.error(`sitemap pages outside the title or description limits:\n${problems.join('\n')}`);
     process.exit(1);
   }
-  console.log(`all ${sitemapUrls(sitemap).length} sitemap pages have a title of at most ${TITLE_MAX} characters and a description of ${DESCRIPTION_MIN} to ${DESCRIPTION_MAX} characters`);
+  console.log(`all ${sitemapUrls(sitemap).length} sitemap pages have a title of ${TITLE_MIN} to ${TITLE_MAX} characters and a description of ${DESCRIPTION_MIN} to ${DESCRIPTION_MAX} characters`);
 }

@@ -23,7 +23,7 @@ export default function provenPlugin(context) {
       const history = reports.map(({version, report}) => ({version, date: report.date, result: report.result, summary: report.summary}));
       for (const route of provenRoutes(reports)) {
         const report = reports.find((r) => r.version === route.version).report;
-        const data = await actions.createData(`proven-${route.alias ? 'newest' : route.version}.json`, JSON.stringify({report, history, newest: route.newest}));
+        const data = await actions.createData(`proven-${route.alias ? 'newest' : route.version}.json`, JSON.stringify({report, history, newest: route.newest, alias: route.alias === true}));
         actions.addRoute({path: route.path, component: '@site/src/components/proven/ProvenReport.tsx', exact: true, modules: {data}});
       }
     },

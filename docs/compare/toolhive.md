@@ -23,7 +23,7 @@ See [Ask for an MCP app and approve it](../guides/request-an-app.md) and [Concep
 
 - The app presets (GitHub, Slack and others) connect to the vendors' hosted MCP servers. ToolHive runs only the servers you add from an image.
 - A server that speaks stdio cannot be used with per-person sign-in in Ambit; use an image that talks HTTP. See [MCP servers and apps](../presets.md#run-a-server-from-an-image).
-- Ambit does not replace the documentation or the support of ToolHive. Both projects keep their own licence (Apache-2.0); see the credits in the [README](https://github.com/craftsman-apps/ambit#credits).
+- Ambit does not replace the documentation or the support of ToolHive. Both projects use the Apache-2.0 licence (ToolHive: [its LICENSE file](https://github.com/stacklok/toolhive/blob/main/LICENSE), checked 2026-12-21); see the credits in the [README](https://github.com/craftsman-apps/ambit#credits).
 
 ## When to use ToolHive on its own
 

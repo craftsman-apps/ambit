@@ -11,7 +11,7 @@ const DESCRIPTION = 'What the Ambit project believes about AI gateways, open sou
 // post as the one copy (rel=canonical), and a reader gets a link to it.
 export default function Why(): ReactNode {
   return (
-    <Layout title="What we believe" description={DESCRIPTION}>
+    <Layout title="What we believe about AI gateways and open source" description={DESCRIPTION}>
       <Head>
         <link rel="canonical" href={`${SITE}${POST}`} />
       </Head>

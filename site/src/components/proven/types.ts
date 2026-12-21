@@ -42,4 +42,4 @@ export type Report = {
 };
 // What the plugin hands to the page: the report and one line for each report on the site (newest first).
 export type HistoryItem = {version: string; date: string; result: Report['result']; summary: Report['summary']};
-export type PageData = {report: Report; history: HistoryItem[]; newest: boolean};
+export type PageData = {report: Report; history: HistoryItem[]; newest: boolean; alias: boolean};

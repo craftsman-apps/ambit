@@ -89,7 +89,7 @@ export default function Compare(): ReactNode {
                           <td><span className="v no">No</span>"By default, all tool access is allowed"</td>
                           <td><span className="v part">Not verified</span></td></tr>
                         <tr><th scope="row">MCP server approval and tool pinning</th>
-                          <td className="am"><span className="v yes">Yes</span>Image servers pinned by digest when added, a different person approves (an admin can still add alone), a network policy limits who connects, changed tools hidden and argument limits checked only when the guard is on (off in the bare chart)</td>
+                          <td className="am"><span className="v yes">Yes</span>Image servers pinned by digest when added, a request needs a different person to approve it and nobody approves their own (an admin can still add a server directly), a network policy limits who connects, changed tools hidden and argument limits checked only when the guard is on (off in the bare chart)</td>
                           <td><span className="v part">Partly</span>stdio servers as processes, off by default</td>
                           <td><span className="v part">Partly</span>On Kubernetes you deploy servers yourself</td>
                           <td><span className="v part">Partly</span>Pins components to catalog snapshots in Obot-managed vMCPs (Git-managed ones refresh on sync); catalog of 200+ servers</td></tr>

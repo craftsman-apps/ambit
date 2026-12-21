@@ -9,15 +9,15 @@ export default function Access(): ReactNode {
   return (
     <FeaturePage
       title="Models, tools and budgets: access rules for every AI call"
-      description="Access rules from your company groups decide which models and MCP tools each team may use. A new person, key or agent reaches nothing until a rule allows it."
+      description="Access rules from your company groups decide which models and MCP tools each team may use. In enforcing mode, a new key reaches nothing until a rule allows it."
       name="Models, tools and budgets"
       group="Features"
       h1="Allow only the models and tools that a rule allows."
       lede={<>People and agents reach models and company tools through one gateway. <Term id="access-rule">Access rules</Term> come from the groups of your <Term id="idp">identity provider</Term>. In enforcing mode, a call that no rule allows is refused.</>}
       points={[
         <><b>Rules from groups.</b> An access rule maps a group to models and <Term id="mcp-server">MCP servers</Term>. An admin chooses which tools of each server the group may call.</>,
-        <><b><Term id="default-deny">Denied unless allowed.</Term></b> In enforcing mode, a new person, key or agent reaches no model and no tool until a rule allows it. In audit-only mode, requests pass and are recorded as would-be refused; sign-in, offboarding, budgets and tool approval are still enforced.</>,
-        <><b>A different person approves a server.</b> Anyone can ask for an MCP server, and nobody approves their own request. An image server must be <Term id="digest">pinned by digest</Term>; that is checked when the server is added. A <Term id="network-policy">network policy</Term> limits who can connect to it.</>,
+        <><b><Term id="default-deny">Denied unless allowed.</Term></b> In enforcing mode, a new person, key or agent reaches no model and no tool until a rule allows it. In audit-only mode, requests pass and are recorded as would-be refused; sign-in and offboarding are still enforced. Budgets apply when they are on; tool pinning and argument limits apply only with the guard on.</>,
+        <><b>A different person approves a request.</b> When a request needs approval, a different person must approve it; nobody approves their own request. An admin can still add a server directly. An image server must be <Term id="digest">pinned by digest</Term>; that is checked when the server is added. A <Term id="network-policy">network policy</Term> limits who can connect to it.</>,
         <><b>Daily budgets.</b> Per group and per person, in requests or estimated dollars, and requests per minute. Model provider keys stay inside Ambit.</>,
       ]}
       ctas={<><Link className="btn go" to="/docs/concepts">Read the concepts</Link><Link className="btn" to="/docs/budgets">Budgets docs</Link></>}
@@ -30,7 +30,7 @@ export default function Access(): ReactNode {
         <Problems items={[
           {who: 'The platform team that owns the cluster', q: '"A developer added an MCP server from the internet."',
             today: 'Unknown code runs with company tokens, and a tool can change its description later without anyone noticing.',
-            ambit: 'A different person approves the request. An image server must be pinned by digest, checked when it is added, and a network policy limits who can connect to it. With the guard on, a changed tool is hidden until an admin approves it again. The guard is off in the bare Helm chart; ambit init proposes it on.'},
+            ambit: 'When a request needs approval, a different person must approve it; nobody approves their own request. An admin can still add a server directly. An image server must be pinned by digest, checked when it is added, and a network policy limits who can connect to it. With the guard on, a changed tool is hidden until an admin approves it again. The guard is off in the bare Helm chart; ambit init proposes it on.'},
           {who: 'The security lead', q: '"Which models and tools may each team use?"',
             today: 'Every team uses the same provider key and the same tools, and nobody can say who may use what.',
             ambit: 'Rules from your identity provider\'s groups name the models and the tools a group may use. In enforcing mode, a call without a rule is refused, and the refusal is recorded when audit is on.'},
@@ -61,8 +61,8 @@ export default function Access(): ReactNode {
         </div>
       </Block>
 
-      <Block alt mk="Ask for an MCP server" title="A new MCP server needs a request, an approver and a rule."
-        lede="Nothing runs and no tool is available until an approver, a different person, approves the request. The request stays as the record of who asked and who decided.">
+      <Block alt mk="Ask for an MCP server" title="A requested MCP server needs an approver and a rule."
+        lede={<>Anyone signed in can ask for an MCP server. When a request needs approval, a different person must approve it; nobody approves their own request. An admin can still add a server directly. The request stays as the record of who asked and who decided.</>}>
         <ol className="track">
           <li><b>1 · Ask</b><span>Anyone signed in to the console asks for a server: an image, or the address of a server that runs elsewhere. For an image server the digest pin is checked when the server is added, and a tag is refused, because a tag can later point to different code.</span></li>
           <li className="stp"><b>2 · Approve</b><span>A member of the approver group or an admin approves or denies it. Nobody approves their own request, admins included.</span></li>
@@ -99,7 +99,7 @@ export default function Access(): ReactNode {
       <Block mk="What it does not do" title="Read this before you rely on it.">
         <Limits items={[
           <><b>Budgets count model requests only.</b> MCP tool calls are not counted by any budget or limit.</>,
-          <><b>The guard reads results only, and finds known kinds of personal data.</b> It does not check JSON-RPC errors or notifications, which can carry unmasked data. <Link to="/docs/concepts#masking">Masking and its limits</Link></>,
+          <><b>Masking reads supported patterns in MCP results only.</b> JSON-RPC errors and notifications can carry unmasked data. Argument limits check the arguments of a tool call separately, and only with the guard on. <Link to="/docs/concepts#masking">Masking and its limits</Link></>,
           <><b>Budgets and the guard are off in the bare Helm chart.</b> They stay off until your values turn them on. The answers that <code>ambit init</code> proposes turn them on.</>,
           <><b>Dollar amounts are estimates.</b> A model without a price is refused for a group that has a dollar limit.</>,
           <><b>A network policy limits who can connect to an MCP server,</b> not where the server connects out. It acts only with a network plugin that enforces it.</>,

@@ -27,7 +27,7 @@ export const GROUPS: Group[] = [
       'Use LiteLLM when your need is one API to many models, with spend per team. It is one container and PostgreSQL, supports more providers (140+) and sells support. Use Ambit when you need the whole stack around the gateway: MCP servers in your cluster, company sign-in, budgets, audit, and an owner and a stop for each agent, all under Apache-2.0.',
       'In LiteLLM, SSO for more than 5 users, SCIM and admin-change audit logs need the Enterprise licence ([source](https://docs.litellm.ai/docs/enterprise), read 2026-12-17). You can use both: Ambit can send model calls to a LiteLLM server.']},
     {id: 'agent-setup', q: "Can't I have an AI agent set this up for me?", a: [
-      'Yes: an AI agent can write a setup for a gateway, an MCP runtime, sign-in and audit in an afternoon. It cannot give you the checks: a security review of the joins, a load test, and a new test each time one of eight projects releases. Ambit does those once for every user and publishes what exists (advisories, measured latency, upgrade tests and, from 0.9.0, the Ambit Proven reports).',
+      'Yes: an AI agent can write a setup for a gateway, an MCP runtime, sign-in and audit in an afternoon. It cannot give you the checks: a security review of the joins, a load test, and tests of the joins between eight projects. Ambit does those once for every user and publishes what exists (advisories, measured latency, upgrade tests and, from 0.9.0, the Ambit Proven reports).',
       'You can also have your agent install Ambit: it is three documented commands, and `ambit check` shows whether the install worked.']},
     {id: 'know-parts', q: 'Do I need to know agentgateway and ToolHive?', a: [
       'Not to start: `ambit init` asks plain questions and writes the values for every part. When you want to, you can read everything: each part is a normal open-source project in your cluster, `kubectl get pods -n ambit-system` shows them, and the chart\'s values file lists every setting with a comment.']},
@@ -86,7 +86,7 @@ export const GROUPS: Group[] = [
     {id: 'experimental', q: 'What is experimental?', a: [
       'In 0.9.x: agents, the public front door for hosted platforms, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.8.x. The rest of Ambit is alpha: the API is `v1alpha1`.']},
     {id: 'latency', q: 'Does Ambit slow down calls?', a: [
-      'A little. In the Ambit Proven run on a GitHub-hosted runner, Ambit added 0.8 to 1.5 ms at the median to a model call, and 2.1 to 3.1 ms at the median to an MCP tool call through the guard. Real clusters differ: [the method](/docs/performance) shows how to measure it on yours.']},
+      'A little. In the Ambit Proven report of 0.9.0, measured on a GitHub-hosted runner, Ambit added 0.8 to 1.5 ms at the median to a model call, and 2.1 to 3.1 ms at the median to an MCP tool call through the guard. Real clusters differ: [the method](/docs/performance) shows how to measure it on yours.']},
     {id: 'not-use', q: 'When should I not use Ambit?', a: [
       'Do not use Ambit if you need a hosted service, if you do not run Kubernetes, if you need a stable API today (the API is `v1alpha1` and can change between releases), or if one plain proxy for a single team or one provider is enough. Ambit also does not confine what an agent does on a machine; use a sandbox for that. See [What is an MCP gateway?](/docs/mcp-gateway#where-ambit-does-not-fit).']},
   ]},

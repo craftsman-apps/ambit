@@ -20,7 +20,7 @@ export const TERMS: Record<string, TermEntry> = {
   cosign: {title: "cosign", text: "Sigstore's tool to sign container images and Helm charts, and to check those signatures."},
   crd: {title: "CRD", text: "Custom resource definition: a new kind of Kubernetes object that a project adds, for example the Gateway API's routes."},
   cve: {title: "CVE", text: "A public ID for one known vulnerability, for example CVE-2026-12345. Scanners report findings by CVE."},
-  "default-deny": {title: "Denied unless allowed", text: "Nothing is allowed until a rule allows it. A new person, key or agent reaches no model and no tool. In audit-only mode, requests pass and are recorded as would-be refused."},
+  "default-deny": {title: "Denied unless allowed", text: "In enforcing mode, nothing is allowed until a rule allows it. A new person, key or agent reaches no model and no tool. In audit-only mode, requests pass and are recorded as would-be refused."},
   dex: {title: "Dex", text: "An open-source sign-in service. It connects Ambit to your identity provider (OIDC, SAML, LDAP or GitHub)."},
   digest: {title: "Pinned by digest", text: "An image named by a fingerprint of its exact content (sha256:...), not only by a version name. The same digest always means the same bytes."},
   experimental: {title: "Experimental", text: "A feature that works and is tested, but that may change in a later release. Every change comes with an upgrade note."},

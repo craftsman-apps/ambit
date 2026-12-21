@@ -334,7 +334,7 @@ gh attestation verify oci://ghcr.io/craftsman-apps/charts/ambit:0.9.0 --repo cra
   --source-ref refs/tags/v0.9.0
 ```
 
-Each command fails for a file, image or chart that was not built by this workflow in `craftsman-apps/ambit` on that tag. The release workflow runs the same checks on every release before it publishes the GitHub release (job `supply-chain-check`; see the [release checklist](https://github.com/craftsman-apps/ambit/blob/main/docs/maintainers/release-checklist.md)), by digest, and checks that the public tag points to the same digest.
+Each command fails for a file, image or chart that was not built by this workflow in `craftsman-apps/ambit` on that tag. The release workflow runs the same checks before it publishes the GitHub release (job `supply-chain-check`; see the [release checklist](https://github.com/craftsman-apps/ambit/blob/main/docs/maintainers/release-checklist.md)), by digest, and checks that the public tag points to the same digest.
 
 **Releases before 0.9.0.** Their attestations and image signatures name `release.yml` as the signer: use `--signer-workflow craftsman-apps/ambit/.github/workflows/release.yml` and `--certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release.yml@refs/tags/v<version>`. CLI archives, their SBOMs and `checksums.txt` are at build level 2, the image is signed from 0.4.0 (earlier images are not), and the charts and the other release files have no signature or attestation. There are no `.sigstore.json` files.
 
@@ -351,9 +351,9 @@ Image labels give the source repository, licence (Apache-2.0), version and commi
 
 The Helm charts have no SBOM. Third-party images that the chart installs (agentgateway, ToolHive, Dex, ClickHouse and others) come from their own projects, with their own release practices.
 
-## Scans on every change and release
+## Scans in CI
 
-Every change and every release is scanned with open-source tools. The scans run in CI and their JSON results are kept as workflow artifacts; the files that explain findings and the fields of the summary are described in [`security/README.md`](https://github.com/craftsman-apps/ambit/blob/main/security/README.md). A daily scheduled run on `main` runs the image scan and the Trivy VEX gate, so a new CVE in a pinned image shows up early; it is separate from pull requests and does not block them by itself.
+CI scans changes and the release workflow scans the images of a release, with open-source tools. The JSON results of the scans are kept as workflow artifacts; the files that explain findings and the fields of the summary are described in [`security/README.md`](https://github.com/craftsman-apps/ambit/blob/main/security/README.md). A daily scheduled run on `main` runs the image scan and the Trivy VEX gate, so a new CVE in a pinned image shows up early; it is separate from pull requests and does not block them by itself.
 
 | Tool | What it checks | When it runs | Where the result is |
 |---|---|---|---|

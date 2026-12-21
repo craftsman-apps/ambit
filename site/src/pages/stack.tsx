@@ -43,7 +43,7 @@ export default function Stack(): ReactNode {
                     <div className="srow" role="row">
                       <div className="ly" role="rowheader">MCP servers<small>tools in your cluster</small></div>
                       <div className="pt" role="cell"><div className="part"><span className="nm"><a href="https://github.com/stacklok/toolhive">ToolHive operator</a><span className="v">{stack.toolhive}</span><span className="lic">Apache-2.0</span></span><span className="role">Runs each MCP server as its own pod</span></div></div>
-                      <div className="ad" role="cell">A person asks for a server and a <b>different person</b> approves it. An image server must be <b><Term id="digest">pinned by digest</Term></b>, checked when it is added. A <b><Term id="network-policy">network policy</Term></b> limits who can connect to it. With the guard on (off in the bare chart), a changed tool is hidden until an admin approves it again.</div>
+                      <div className="ad" role="cell">Anyone can ask for a server. When a request needs approval, a different person must approve it; nobody approves their own request. An admin can still add a server directly. An image server must be <b><Term id="digest">pinned by digest</Term></b>, checked when it is added. A <b><Term id="network-policy">network policy</Term></b> limits who can connect to it. With the guard on (off in the bare chart), a changed tool is hidden until an admin approves it again.</div>
                     </div>
                     <div className="jn" aria-hidden="true"><span>new server → approval + network policy</span></div>
         

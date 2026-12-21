@@ -8,8 +8,8 @@ export default function AuditTrail(): ReactNode {
   const line = useReleaseLine();
   return (
     <FeaturePage
-      title="Audit trail: every AI call recorded, no prompts stored"
-      description="Ambit records every request that reaches a gateway, refusals too. It stores no prompt or answer unless an admin opens a capture window for one scope and time."
+      title="Audit trail: AI calls recorded when audit is on, no prompts"
+      description="With audit on (the default), Ambit records each request that reaches a gateway, refusals too, best effort. It stores no prompt or answer by default."
       name="Audit trail"
       group="Features"
       tags={<span className="ptag off">on by default</span>}

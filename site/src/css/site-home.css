@@ -32,7 +32,7 @@
 .sx.pg-home .flow .gates .ptag{margin-top:7px;font-size:10px;padding:4px 5px}
 .sx.pg-home .flow .gates li.stop .lb{background:var(--stop)}
 .sx.pg-home .flow .gates li.stop b{color:var(--stop)}
-.sx.pg-home .flow-cap{margin-top:36px;font-size:15px;color:var(--muted);max-width:90ch}
+.sx.pg-home .flow-cap{margin-top:64px;font-size:15px;color:var(--muted);max-width:90ch}
 .sx.pg-home .fq{margin-top:30px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 .sx.pg-home .fq .card{display:flex;flex-direction:column;gap:10px}
 .sx.pg-home .fq .ft{margin-top:auto;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}

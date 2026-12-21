@@ -1,9 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {OLD_HOME_ANCHORS, oldHomeTarget} from '../src/data/home-anchors.ts';
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
+const OLD_REPORT_ANCHORS = ['marks', 'compare'];
 const PAGES = ['/stack', '/proven', '/compare', '/faq', '/audit-trail', '/agent-control', '/access', '/security', '/'];
 
 test('every old home anchor goes to a page of the new site, and to an id that the new page has', () => {
@@ -30,9 +33,25 @@ test('every id of the old home is mapped', () => {
   assert.equal(oldHomeTarget('#constructor'), undefined);
 });
 
-test('the home listens to a change of the hash, and the Proven overview keeps the anchors of the old report page', () => {
+test('the home and the Proven overview listen to a change of the hash', () => {
   assert.match(read('../src/pages/index.tsx'), /addEventListener\('hashchange'/);
   const overview = read('../src/components/proven/ProvenOverview.tsx');
   assert.match(overview, /OLD_REPORT_ANCHORS = \['marks', 'compare'\]/);
-  for (const id of ['top', 'runner', 'secure', 'measured', 'reliable', 'current', 'notyet']) assert.ok(overview.includes(`'${id}'`) || overview.includes(`id="${id}"`) || overview.includes('id={g.group}'), id);
+  assert.match(overview, /addEventListener\('hashchange'/);
+});
+
+// The targets of the old anchors are checked in the built pages (and in a browser by scripts/check-browser.mjs).
+const buildDir = fileURLToPath(new URL('../build/', import.meta.url));
+test('every anchor that an old address or a map entry points to is an id of the built page', {skip: !existsSync(join(buildDir, 'index.html')) && 'run npm run build first'}, () => {
+  const ids = (page) => new Set([...readFileSync(join(buildDir, `${page}.html`), 'utf8').matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
+  for (const [old, target] of Object.entries(OLD_HOME_ANCHORS)) {
+    const [path, id] = target.split('#');
+    if (id) assert.ok(ids(path === '/' ? 'index' : path.slice(1)).has(id), `${old} -> ${target}`);
+  }
+  const proven = ids('proven');
+  for (const id of ['top', 'runner', 'secure', 'measured', 'reliable', 'current', 'notyet', 'releases', 'upstream', 'scorecard', 'slsa', 'sigstore', 'trivy', 'govulncheck', 'kubescape', 'ai', 'added', 'restarts']) {
+    assert.ok(proven.has(id), `/proven has no #${id}`);
+  }
+  const report = ids('proven/v0.9.0');
+  for (const id of OLD_REPORT_ANCHORS) assert.ok(report.has(id), `the report page has no #${id}`);
 });

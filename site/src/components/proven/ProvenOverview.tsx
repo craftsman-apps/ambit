@@ -8,7 +8,7 @@ import growth from '../../data/ambit-growth.json';
 import '../../css/site-proven.css';
 import {EXPLAIN} from './explain';
 import {OVERVIEW_DESCRIPTION, OVERVIEW_TITLE} from './meta';
-import {bestPracticesText, count, currency, ownImage, rollbackState, sentence, waitingOnUpstream} from './logic.ts';
+import {count, currency, notRunText, ownImage, partState, rollbackState, sentence, shownValue} from './logic.ts';
 import type {Check, Group, HistoryItem, Report, Status} from './types';
 
 // The Ambit Proven overview (/proven). Every number on the page is read from the reports in src/data/proven (the plugin
@@ -26,6 +26,7 @@ const CHIP: Record<Status, [string, string]> = {pass: ['pass', 'Passed'], warn: 
 const RESULT_CLASS: Record<Report['result'], string> = {passed: 'pass', 'passed with warnings': 'warn', failed: 'fail'};
 // Anchors of the old /proven (the newest report) that only the report page has.
 export const OLD_REPORT_ANCHORS = ['marks', 'compare'];
+const STATE = {current: ['pass', 'Current'], waiting: ['warn', 'Waiting on upstream'], behind: ['warn', 'Behind'], not_checked: ['na', 'Not a version tag']} as const;
 const WIDE = new Set(['ai', 'versions']);
 const CASES: Record<string, string> = {
   'llm-key': 'Model call, personal key', 'llm-jwt': 'Model call, company sign-in token',
@@ -54,6 +55,8 @@ function Box({label, head, rows}: {label: string; head: ReactNode[]; rows: React
 
 // The result of one check in this report, in a sentence or two, from the numbers of the report.
 function Result({check, report}: {check: Check; report: Report}): ReactNode {
+  const notRun = notRunText(check);
+  if (notRun) return <>{notRun}</>;
   const d = check.detail;
   switch (check.id) {
     case 'scorecard': {
@@ -63,7 +66,7 @@ function Result({check, report}: {check: Check; report: Report}): ReactNode {
       return <>{check.value}, read from scorecard.dev on {String(d.date).slice(0, 10)}. Lowest sub-scores: {counted.map((l) => `${l.name} ${l.score}`).join(', ')}{open.length ? `; ${open.join(' and ')} could not be computed` : ''}. A score, not a release gate.</>;
     }
     case 'bestpractices':
-      return <>{bestPracticesText(check)}</>;
+      return <>{check.value ?? check.summary}</>;
     case 'slsa':
       return <>{d.files} release files, the console image and both charts have provenance from the workflow <code>release-build.yml</code>, checked with <code>gh attestation verify</code> on the tag.</>;
     case 'sigstore':
@@ -108,7 +111,7 @@ function Result({check, report}: {check: Check; report: Report}): ReactNode {
     }
     case 'versions': {
       const c = currency(report.versions);
-      return <>{c.current} of {c.checked} checked parts are current.{c.waiting.length ? ` ${c.waiting.join(', ')}: on the newest version, with an open security advisory and no upstream fix yet.` : ''}{c.behind.length ? ` Behind: ${c.behind.join(', ')}.` : ''} <a href="#upstream">The full table</a></>;
+      return <>{c.onNewest} of {c.checked} checked parts are on the newest patch of their line.{c.outdated.length ? ` Behind: ${c.outdated.join(', ')}.` : ''}{c.unfixedAdvisory.length ? ` Open security advisory with no upstream fix yet: ${c.unfixedAdvisory.join(', ')}.` : ''} <a href="#upstream">The full table</a></>;
     }
     default:
       return <>{check.value ?? check.summary}</>;
@@ -121,7 +124,7 @@ function Card({check, report}: {check: Check; report: Report}): ReactNode {
     <article className={`ck${WIDE.has(check.id) ? ' wide' : ''}`} id={check.id}>
       <header>
         <div><h4>{check.title}</h4>{ex ? <p className="tool">Tool: {ex.tool}</p> : null}</div>
-        <div className="r"><Chip status={check.status} /><b>{check.value ?? 'No value'}</b></div>
+        <div className="r"><Chip status={check.status} /><b>{shownValue(check, report.versions)}</b></div>
       </header>
       {ex ? (
         <dl>
@@ -174,8 +177,13 @@ export default function ProvenOverview({data}: {data: OverviewData}): ReactNode 
   ['top', 'why', 'releases', 'checks', 'runner', 'upstream', 'notyet', ...report.checks.map((c) => c.id)].forEach(collectAnchor);
   // The old /proven was the newest report, with the anchors #marks and #compare; they are on the report page now.
   useEffect(() => {
-    const id = window.location.hash.slice(1);
-    if (OLD_REPORT_ANCHORS.includes(id)) window.location.replace(`/proven/v${report.version}#${id}`);
+    const go = () => {
+      const id = window.location.hash.slice(1);
+      if (OLD_REPORT_ANCHORS.includes(id)) window.location.replace(`/proven/v${report.version}#${id}`);
+    };
+    go();
+    window.addEventListener('hashchange', go);
+    return () => window.removeEventListener('hashchange', go);
   }, [report.version]);
   const s = report.summary;
   const total = s.passed + s.warned + s.failed + s.notRun;
@@ -323,7 +331,7 @@ export default function ProvenOverview({data}: {data: OverviewData}): ReactNode 
             <span className="num" key="p">{r.pinned}</span>, <span className="num" key="s">{r.sameLine ?? '–'}</span>, <span className="num" key="n">{r.newest ?? '–'}</span>,
             r.advisories.length ? r.advisories.map((a) => <span key={a.id}>{a.url ? <a href={a.url}>{a.id}</a> : a.id} ({a.severity}{a.fixedVersion ? `, fixed in ${a.fixedVersion}` : a.waiting ? `; no upstream fix yet, waiting since ${a.waiting}` : ''}{a.days != null ? `, ${a.days} days since the fix` : ''}) </span>) : 'None',
             acc.length ? <>{hits} High or Critical hits, until {acc[0].until ?? '–'}; {issues.map((u, i) => <span key={u}>{i ? ', ' : ''}<a href={u}>{u.replace(/^.*\/issues\//, '#')}</a></span>)}</> : (r.kind === 'image' ? 'None' : '–'),
-            <span className={`res ${r.status === 'current' ? 'pass' : waitingOnUpstream(r) ? 'warn' : r.status === 'behind' ? 'warn' : 'na'}`} key="st">{r.status === 'current' ? 'Current' : waitingOnUpstream(r) ? 'Waiting on upstream' : r.status === 'behind' ? 'Behind' : 'Not a version tag'}</span>,
+            <span className={`res ${STATE[partState(r)][0]}`} key="st">{STATE[partState(r)][1]}</span>,
           ];
         })} />
         <p className="tfoot">"Current" means the part is on the newest patch of its version line. A newer line is a separate decision for a later release. A hit is one finding in one image report. Raw file: <a href={`${REPO}/releases/download/${report.tag}/ambit-proven-${report.version}-versions.json`}>ambit-proven-{report.version}-versions.json</a>.</p>

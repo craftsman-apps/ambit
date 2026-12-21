@@ -1,0 +1,1 @@
+- Patch releases no longer run the Ambit Proven release proof; their notes link to the Ambit Proven report of their minor release. Signing, SBOM, provenance and scans still run on every release.

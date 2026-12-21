@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/craftsman-apps/ambit/internal/adminpw"
 	"github.com/craftsman-apps/ambit/internal/cli/kube"
 	"github.com/craftsman-apps/ambit/internal/cli/out"
 )
@@ -57,7 +58,8 @@ func Down(ctx context.Context, p *out.Printer, e *Env, name string, in io.Reader
 	return nil
 }
 
-// Password prints the bootstrap admin password of the local cluster (spec 4.2).
+// Password sets a new bootstrap admin password for the local cluster and prints it (spec 4.2). The cluster keeps only a
+// hash of the password, so the old one cannot be printed again; the old one stops working.
 func Password(ctx context.Context, p *out.Printer, e *Env, name string) error {
 	if _, err := e.ReadyDocker(); err != nil {
 		return err
@@ -68,7 +70,7 @@ func Password(ctx context.Context, p *out.Printer, e *Env, name string) error {
 	}
 	switch own.Verdict {
 	case Absent:
-		return &out.Error{What: fmt.Sprintf("no kind cluster named %q", name), Why: "there is nothing to read", Next: "ambit local up" + nameFlag(name)}
+		return &out.Error{What: fmt.Sprintf("no kind cluster named %q", name), Why: "there is nothing to change", Next: "ambit local up" + nameFlag(name)}
 	case NotOwned:
 		return own.Refusal(name)
 	}
@@ -76,10 +78,14 @@ func Password(ctx context.Context, p *out.Printer, e *Env, name string) error {
 	if err != nil {
 		return err
 	}
-	pw, err := ops.AdminPassword(ctx)
+	pw := e.newPassword()
+	hash, err := adminpw.Hash(pw)
 	if err != nil {
-		return &out.Error{What: "the bootstrap admin password cannot be read", Why: err.Error(),
-			Next: "the Secret ambit-initial-admin exists only while bootstrapAdmin.enabled is true"}
+		return err
+	}
+	if err := ops.SetAdminPassword(ctx, hash); err != nil {
+		return &out.Error{What: "the new bootstrap admin password cannot be set", Why: err.Error(),
+			Next: "the Secret ambit-initial-admin exists only while bootstrapAdmin.enabled is true; check that the console runs: kubectl --context " + KubeContext(name) + " -n " + Namespace + " get pods"}
 	}
 	p.Line("%s", pw) // the one command whose purpose is to print it; it is not registered with the redactor
 	return nil

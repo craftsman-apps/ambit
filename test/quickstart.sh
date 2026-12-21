@@ -43,7 +43,7 @@ command helm install ambit charts/ambit -n "$NS" -f deploy/quickstart.yaml --set
 pass "2 installed with deploy/quickstart.yaml"
 
 # 3 · the bootstrap admin signs in: the console reached Dex inside the cluster
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 sign_in local admin@ambit.local "$PW"
 [[ $(me_status) == 200 ]] && grep -q '"role":"admin"' "$W/me" || fail "3 sign-in: $(cat "$W/me")"
 pass "3 signed in as the bootstrap admin"

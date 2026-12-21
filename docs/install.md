@@ -101,6 +101,12 @@ dex:
 
 The login page shows "Continue with Company sign-in". When it works, set `bootstrapAdmin.enabled: false`. The console then deletes the bootstrap account and its password.
 
+### The password of the bootstrap admin
+
+Ambit stores the password of the bootstrap admin (`admin@ambit.local`) only as a salted bcrypt hash (cost 12): in the Secret `ambit-initial-admin` (keys `email` and `hash`) for the console's own password check, and in Dex. No Secret, ConfigMap, log or event holds the plain password. The CLI makes the password and shows it once: on a terminal, `ambit install` prints it at the end, and `ambit local up` prints it in its summary. Without a terminal, `ambit install` makes none and says so.
+
+If you installed with `helm` alone, or lost the password, make a new one: `ambit admin reset-password` (the password is the last line of its output). The old password stops working at once. The console puts the new hash into Dex within about 10 seconds, without a restart. See [`ambit admin reset-password`](cli.md#ambit-admin-reset-password), and [Install locally by hand](install-by-hand.md#3-sign-in-to-the-console) for the same step with `kubectl` and `htpasswd`.
+
 ### What of Dex is reachable
 
 On the console host, only the Dex paths that people and the CLI use are routed: `/dex/auth` and `/dex/callback` (the sign-in and the answer of your identity provider), `/dex/approval`, `/dex/static` and `/dex/theme` (the pages), `/dex/.well-known/openid-configuration` and `/dex/keys` (the discovery document and the signing keys), and `POST /dex/token`. Every other path under `/dex/`, for example `/dex/userinfo`, `/dex/token/introspect` and the device flow, answers 404. The `Range` header is removed from the requests to Dex.
@@ -604,7 +610,7 @@ These are the Secrets that a `Server` may not take values from ([Presets](preset
 
 | Secret | What to do |
 |---|---|
-| `ambit-initial-admin` | The password of the bootstrap admin. Delete the Secret and restart the console: it makes a new password, sets it in Dex and writes the Secret again. |
+| `ambit-initial-admin` | The hash of the password of the bootstrap admin (keys `email` and `hash`; never the plain password). To change the password, run `ambit admin reset-password`: it writes a new hash, and the console puts it into Dex within about 10 seconds. Do not put a plain password into the key `hash`: the console refuses a value that is not a bcrypt hash. |
 | `ambit-clickhouse` | The password of the audit store's user `ambit`, made once by the console and read by ClickHouse and the console. (The collector has its own user and Secret, below.) A new value needs the same change in the ClickHouse user. With your own ClickHouse (`evidence.clickhouse.external`), change it at its source and in the Secret that your values name. |
 | `ambit-valkey` | The password of the bundled Valkey, made once by the console (`password`, and `users.acl`, the ACL file that holds its SHA-256 hash) and read by the Valkey pod, the ratelimit service, `ambit-auth` and the console. To change it, delete the Secret and restart the console (it makes a new one), then restart `ambit-valkey`, `ambit-ratelimit` and `ambit-auth`. Do not edit `users.acl` by hand. With your own Valkey (`limits.valkey.external`), change it at its source and in the Secret that your values name. |
 | `ambit-otel-collector-token` | The token that the collector's receiver asks for from every sender, made once by the console (key `token`). To change it, delete the Secret and restart the console; records sent while the senders and the collector have different tokens (up to about a minute) are refused. See [Audit](audit.md#who-can-write-records-and-with-which-clickhouse-user). |

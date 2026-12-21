@@ -248,6 +248,8 @@ prev_rev=$(command helm history ambit -n "$NS" -o json | python3 -c 'import json
 wait_ready deploy/ambit-console deploy/ambit-dex deploy/ambit-controller deploy/ambit-guard deploy/ambit-ratelimit deploy/ambit-valkey deploy/ambit-auth deploy/ambit-public \
   statefulset/ambit-clickhouse statefulset/ambit-hydra deploy/ambit-otel-collector deploy/ambit-oauth-idp deploy/ambit-oauth-console
 wait_for 60 "kubectl -n '$NS' get secret ambit-initial-admin >/dev/null" || fail "0 the console did not make Secret ambit-initial-admin"
+# The release $PREV keeps the plain password in the Secret: read it here, before the upgrade. Step 1 checks that the upgrade replaces it
+# with a hash, and every sign-in below uses this same password (an admin of an old install is not locked out).
 PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
 valkey_old=$(valkey_uid)
 out=$(kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli PING 2>&1 || true)
@@ -260,6 +262,10 @@ helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml "${VAL
   fail "1 helm upgrade to this chart"
 wait_ready deploy/ambit-console deploy/ambit-dex deploy/ambit-controller deploy/ambit-guard deploy/ambit-ratelimit deploy/ambit-valkey deploy/ambit-auth deploy/ambit-public \
   statefulset/ambit-clickhouse statefulset/ambit-hydra deploy/ambit-otel-collector deploy/ambit-oauth-idp deploy/ambit-oauth-console
+keys=$(kubectl -n "$NS" get secret ambit-initial-admin -o go-template='{{range $k, $v := .data}}{{$k}} {{end}}')
+[[ "$keys" == "email hash " ]] || fail "1 after the upgrade the Secret ambit-initial-admin should hold email and hash only, it holds: $keys"
+sign_in local admin@ambit.local "$PW" || true
+[[ $(me_status) == 200 ]] || fail "1 the old admin password does not work after the upgrade"
 kubectl -n "$NS" get secret ambit-valkey >/dev/null 2>&1 || fail "1 the console did not make Secret ambit-valkey"
 pwv=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d)
 acl=$(kubectl -n "$NS" get secret ambit-valkey -o go-template='{{index .data "users.acl"}}' | base64 -d)

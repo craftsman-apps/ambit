@@ -90,12 +90,13 @@ Ambit is running.
   Console:  http://console.localtest.me:8080
   Sign in:  admin@ambit.local
   Password: (the password is printed here on a terminal)
+            This password is shown once; the cluster keeps only its hash. Lost it? `ambit local password` sets a new one.
   kubectl:  kubectl --context kind-ambit -n ambit-system get pods
   Remove:   ambit local down
 
-Call the model from your shell:
+Call the model from your shell (PW is the password above):
   TOKEN=$(curl -s http://console.localtest.me:8080/dex/token -d grant_type=password -d client_id=ambit-cli -d scope="openid email profile" \
-    --data-urlencode username=admin@ambit.local --data-urlencode password="$(ambit local password)" | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+    --data-urlencode username=admin@ambit.local --data-urlencode password="$PW" | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
   curl -s http://llm.localtest.me:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d '{"model":"local/echo","messages":[{"role":"user","content":"Hello"}]}'
 ```
@@ -122,7 +123,8 @@ A key from 2 or 3 replaces the key in the cluster. `--no-key` with `--openrouter
 
 ### The summary
 
-- The password line shows the password on a terminal. Without a terminal, or with `--no-password`, it reads ``Password: run `ambit local password` ``.
+- The password line shows the password on a terminal, once. The cluster keeps only a hash of it, so nobody can read it from the cluster later. Without a terminal, or with `--no-password`, the line reads ``Password: not shown. Set a new one with `ambit local password` ``.
+- Each `ambit local up` run on an existing cluster (a repair) sets a new password and shows it.
 - On Windows, the call command is for PowerShell.
 - With an OpenRouter key, the model in the summary is the one that answered.
 
@@ -140,7 +142,7 @@ A key from 2 or 3 replaces the key in the cluster. `--no-key` with `--openrouter
 
 ## 3. Sign in and see the call
 
-Open <http://console.localtest.me:8080> and sign in as `admin@ambit.local` with the password from the summary. `ambit local password` prints it again. Open **Audit** and search for `admin@ambit.local`: the test call is there, with the model name and the numbers of input and output tokens.
+Open <http://console.localtest.me:8080> and sign in as `admin@ambit.local` with the password from the summary. If you lost it, `ambit local password` sets a new one and prints it; the old one stops working. Open **Audit** and search for `admin@ambit.local`: the test call is there, with the model name and the numbers of input and output tokens.
 
 To test a model later, open **Models** and click the model's name. The **Test this model** section has a **Send test call** button: the console makes a key for you that works only for this model, sends one small call, deletes the key, and shows the first line of the answer. Under the button is a call to copy, with the name that clients send already in it. If an access rule does not name you, the answer is **Refused**; add yourself to a rule on **Access rules** and press the button again. ![The Test this model section after pressing Send test call: "Answered. mock-echo answered in 0.0 s: pong."](assets/console/console-model-test-call.png)
 

@@ -32,7 +32,7 @@ kubectl -n "$NS" rollout status deploy/whoami --timeout=120s >/dev/null
 
 # The console takes the key Lease about 15 s after it starts; a request that needs it answers 503 until then (docs/api-keys.md).
 ag() { local c; for _ in $(seq 1 30); do c=$(api "$@"); [[ "$c" == 503 ]] || break; sleep 2; done; echo "$c"; }
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 OLD_SCIM=$(kubectl -n "$NS" get secret ambit-console-keys -o jsonpath='{.data.scim-token}' | base64 -d)
 OLD_KEYS=$(kubectl -n "$NS" get secret ambit-console-keys -o jsonpath='{.data}')
 

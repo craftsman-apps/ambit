@@ -81,7 +81,9 @@ type app struct {
 	// testUpdate replaces the release lookup and the package manager of ambit upgrade in tests. args are the arguments
 	// of the process, which the CLI passes on to the new binary after it updated itself.
 	testUpdate *updateEnv
-	args       []string
+	// testAdminSynced replaces the wait until the console has applied a new admin password (no console runs in tests).
+	testAdminSynced func(hash []byte) error
+	args            []string
 }
 
 // stdin is standard input as one buffered reader for every question of a command.
@@ -198,6 +200,6 @@ func (a *app) root() *cobra.Command {
 	f.BoolVar(&a.g.noColor, "no-color", false, "no colour in the output")
 	f.BoolVar(&a.g.verbose, "verbose", false, "print library logs (secrets are redacted)")
 	root.AddCommand(a.validateCmd(), a.lintCmd(), a.versionCmd(), a.localCmd(), a.checkCmd(), a.statusCmd(), a.keyCmd(), a.connectCmd(), a.disconnectCmd(),
-		a.initCmd(), a.installCmd(), a.upgradeCmd(), a.uninstallCmd(), a.oauthCmd())
+		a.initCmd(), a.installCmd(), a.upgradeCmd(), a.uninstallCmd(), a.oauthCmd(), a.adminCmd())
 	return root
 }

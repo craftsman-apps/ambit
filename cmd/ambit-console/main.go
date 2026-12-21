@@ -250,6 +250,10 @@ func run(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if bootstrapAdmin {
+		// A new password (ambit admin reset-password) reaches Dex within seconds, without a restart.
+		go console.WatchAdmin(ctx, kube, api.NewDexClient(conn), ns, 10*time.Second, func(err error) { slog.Error("bootstrap admin password sync", "err", err) })
+	}
 	podName := os.Getenv("AMBIT_POD_NAME")
 	if podName == "" {
 		return errors.New("AMBIT_POD_NAME is required: it names this console in the key Lease")

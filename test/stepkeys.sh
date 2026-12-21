@@ -31,7 +31,7 @@ cleanup() {
   [[ -n "$DISABLED" ]] && helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 5m >/dev/null 2>&1 || true
   # R3-3: reactivation clears the block list and the owner flag (the console answers 503 until it holds the key Lease)
   [[ -n "$DEACTIVATED" ]] && { wait_for 60 '[[ $(scim PATCH "/Users/$SCIM_ID" "$PATCH_OFF") == 200 ]]' && wait_for 60 '[[ $(scim PATCH "/Users/$SCIM_ID" "$PATCH_ON") == 200 ]]'; } >/dev/null 2>&1 || true
-  local pw; pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' 2>/dev/null | base64 -d) || true
+  local pw; pw=$(admin_pw 2>/dev/null) || true
   if sign_in local admin@ambit.local "$pw" >/dev/null 2>&1; then
     for id in ${KEYIDS[@]+"${KEYIDS[@]}"}; do api DELETE "/api/admin/keys/$id" >/dev/null 2>&1 || true; done
   fi
@@ -50,7 +50,7 @@ kind: AccessRule
 metadata: { name: keys-everyone-mock }
 spec: { allSignedIn: true, models: [mock-echo] }
 EOF
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 SCIM_TOKEN=$(kubectl -n "$NS" get secret ambit-console-keys -o jsonpath='{.data.scim-token}' | base64 -d)
 # a run that stopped half way may have left keytest offboarded: reactivate it first
 if [[ $(scim GET '/Users?filter=userName%20eq%20%22keytest@example.com%22') == 200 ]]; then

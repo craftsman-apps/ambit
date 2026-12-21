@@ -85,7 +85,7 @@ rc=0; "${A[@]}" install "${VALUES[@]}" --chart-dir charts --yes > "$W/install2.l
 pass "2 a second ambit install refuses: use ambit upgrade"
 
 # 2a · a model call through the gateway: the test model, a rule, a token from Dex, a chat completion (CI only:
-# the token needs the bootstrap admin password from its Secret)
+# the token needs the bootstrap admin password, which `ambit admin reset-password` makes)
 if [[ ${CI:-} == true ]]; then
   kubectl -n "$NS" apply -f deploy/local/test-model.yaml >/dev/null
   kubectl -n "$NS" apply -f - >/dev/null <<'YAML'
@@ -97,7 +97,11 @@ YAML
   kubectl -n "$NS" wait --for=condition=Ready model/local-test accessrule/everyone-test --timeout=180s >/dev/null || fail "2a model or rule not Ready"
   kubectl -n "$NS" port-forward svc/ambit 18080:8080 >/dev/null 2>&1 & PF=$!
   { set +x; } 2>/dev/null
-  PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+  # No terminal: ambit install made no password. The reset makes one and stores only its hash.
+  PW=$("${A[@]}" -n "$NS" admin reset-password --yes | tail -n 1)
+  [[ ${#PW} -eq 24 ]] || fail "2a ambit admin reset-password did not print a password"
+  keys=$(kubectl -n "$NS" get secret ambit-initial-admin -o go-template='{{range $k, $v := .data}}{{$k}} {{end}}')
+  [[ "$keys" == "email hash " ]] || fail "2a the Secret ambit-initial-admin should hold email and hash only, it holds: $keys"
   # Right after the install the port-forward and Dex may not answer yet (seen as an empty answer in CI run 47394475972,
   # 16 s after the workloads were ready). A port-forward ends when its first connection is refused, so it is started again
   # when it is gone. Ask until a token comes, for 60 s at most (each request 5 s at most), and show the last answer if none does.

@@ -120,7 +120,7 @@ dexadd() { # EMAIL PASSWORD USERID [TOKEN-FILE]
   local email=$1 pw=$2 uid=$3 token=${4:-}
   DEX_ADDR="127.0.0.1:$DEXP" DEX_USER_ID="$uid" DEX_TOKEN_FILE="$token" "$W/oauthtest" dexpasswd "$email" "$pw" >/dev/null || fail "dexpasswd $email"
 }
-PW=$(pw_of ambit-initial-admin)
+PW=$(admin_pw)
 ALICE_PW=$(rnd); BOB_PW=$(rnd); CAROL_PW=$(rnd)
 dexadd alice@example.com "$ALICE_PW" local-alice-1
 dexadd bob@example.com "$BOB_PW" local-bob-1

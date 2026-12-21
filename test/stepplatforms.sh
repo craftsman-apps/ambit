@@ -21,7 +21,7 @@ cleanup() {
   stop_forwards
   kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "accessrules.$G" fp-time fp-ops --ignore-not-found >/dev/null 2>&1 || true
-  local pw; pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' 2>/dev/null | base64 -d) || true
+  local pw; pw=$(admin_pw 2>/dev/null) || true
   if sign_in local admin@ambit.local "$pw" >/dev/null 2>&1; then
     for n in ${AGENTS[@]+"${AGENTS[@]}"}; do [[ $(api DELETE "/api/agents/$n" 2>/dev/null) =~ ^20 ]] || echo "cleanup: agent $n was not deleted" >&2; done
     for id in ${KEYIDS[@]+"${KEYIDS[@]}"}; do api DELETE "/api/admin/keys/$id" >/dev/null 2>&1 || true; done
@@ -53,7 +53,7 @@ kubectl -n "$NS" wait "servers.$G" time --for=condition=ToolsPinned --timeout=30
 kubectl -n "$NS" patch "servers.$G" time --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
 wait_for 120 "kubectl -n '$NS' get agentgatewaybackend ambit-mcp-public >/dev/null" || fail "0 no public backend"
 wait_server_settled time  # the label restarts the proxy pod; a call during the rollout answers -32000 Timeout (issue #562)
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 sign_in local admin@ambit.local "$PW" || fail "0 admin sign-in"
 [[ $(api POST /api/test/keys/reset-limits '{}') == 204 ]] || fail "0 reset-limits hook: $(cat "$W/api")"
 reforward

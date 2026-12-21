@@ -70,8 +70,10 @@ func (a *app) localCmd() *cobra.Command {
 	}
 	password := &cobra.Command{
 		Use:   "password",
-		Short: "Print the bootstrap admin password of the local Ambit",
-		Args:  cobra.NoArgs,
+		Short: "Set a new bootstrap admin password for the local Ambit and print it",
+		Long: `Ambit keeps only a hash of the bootstrap admin's password, so it cannot print the old one. This command sets a new
+password, prints it once on a line of its own and the old password stops working.`,
+		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			e, err := a.localEnv(f)
 			if err != nil {

@@ -640,8 +640,8 @@ jobs:
         env: { PW_SHARD: "${{ matrix.part.shard }}" }
         run: |
           # Without the password the live specs skip themselves and the step would still pass.
-          [ -n "$(kubectl --context kind-ambit -n ambit-system get secret ambit-initial-admin -o jsonpath='{.data.password}')" ] \
-            || { echo "::error::no bootstrap admin password in the secret ambit-initial-admin: the live specs would skip"; exit 1; }
+          [ -n "$(test/adminpw.sh ambit-system kind-ambit)" ] \
+            || { echo "::error::no bootstrap admin password (test/adminpw.sh): the live specs would skip"; exit 1; }
           cd web && npm ci --no-fund --no-audit && npx playwright install --with-deps chromium
           cd .. && CI=true AMBIT_PRESETS_E2E=1 make test-ui UI_ARGS="--shard=$PW_SHARD"
       - name: Playwright traces on failure

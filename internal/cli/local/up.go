@@ -16,6 +16,7 @@ import (
 	utilversion "k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/yaml"
 
+	"github.com/craftsman-apps/ambit/internal/adminpw"
 	"github.com/craftsman-apps/ambit/internal/cli/assets"
 	"github.com/craftsman-apps/ambit/internal/cli/checks"
 	"github.com/craftsman-apps/ambit/internal/cli/kindx"
@@ -53,6 +54,14 @@ type Env struct {
 	ModelWait    time.Duration
 	CallLimit    time.Duration
 	CallEvery    time.Duration
+	NewPassword  func() string // the bootstrap admin's new password; nil: adminpw.New (a test gives a fixed one)
+}
+
+func (e *Env) newPassword() string {
+	if e.NewPassword != nil {
+		return e.NewPassword()
+	}
+	return adminpw.New()
 }
 
 // UpOptions are the flags of `ambit local up` (spec 4.1). Key is the OpenRouter key when one was given; Prompt
@@ -231,11 +240,18 @@ func Up(ctx context.Context, p *out.Printer, e *Env, o UpOptions) error {
 	if useKey != "" {
 		p.Redactor().Add(useKey)
 	}
-	pw, err := ops.AdminPassword(ctx)
-	if err != nil {
-		return stepError("the bootstrap admin password cannot be read", again, err)
-	}
+	// The password exists only here and in the summary below: the cluster gets its hash. A repair run sets a new one.
+	pw := e.newPassword()
 	p.Redactor().Add(pw)
+	if err := step("Admin password (the cluster keeps only a hash)", func() error {
+		hash, err := adminpw.Hash(pw)
+		if err != nil {
+			return err
+		}
+		return ops.SetAdminPassword(ctx, hash)
+	}); err != nil {
+		return stepError("the bootstrap admin password cannot be set", again, err)
+	}
 	httpc := e.HTTP(o.HTTPPort)
 	call := func(model string) (string, error) {
 		tok, err := DexToken(ctx, httpc, ConsoleURL(o.HTTPPort), pw)
@@ -524,13 +540,15 @@ func summary(p *out.Printer, o UpOptions, model, pw string) {
 	p.Line("  Console:  %s", console)
 	p.Line("  Sign in:  %s", AdminEmail)
 	if o.NoPassword || !p.RevealOnTTY("  Password", pw) {
-		p.Line("  Password: run `ambit local password%s`", nameFlag(o.Name))
+		p.Line("  Password: not shown. Set a new one with `ambit local password%s`", nameFlag(o.Name))
+	} else {
+		p.Line("            This password is shown once; the cluster keeps only its hash. Lost it? `ambit local password%s` sets a new one.", nameFlag(o.Name))
 	}
 	p.Line("  kubectl:  kubectl --context %s -n %s get pods", KubeContext(o.Name), Namespace)
 	p.Line("  Remove:   ambit local down%s", nameFlag(o.Name))
 	p.Line("")
-	p.Line("Call the model from your shell:")
-	for _, l := range strings.Split(curlExample(runtime.GOOS, o.HTTPPort, o.Name, model), "\n") {
+	p.Line("Call the model from your shell (PW is the password above):")
+	for _, l := range strings.Split(curlExample(runtime.GOOS, o.HTTPPort, model), "\n") {
 		p.Line("  %s", l)
 	}
 }
@@ -543,17 +561,17 @@ func nameFlag(name string) string {
 }
 
 // curlExample is a copy-ready call for the user's shell: PowerShell on Windows, POSIX sh elsewhere (ruling S10).
-func curlExample(goos string, port int, name, model string) string {
-	c, l, n := ConsoleURL(port), LLMURL(port), nameFlag(name)
+func curlExample(goos string, port int, model string) string {
+	c, l := ConsoleURL(port), LLMURL(port)
 	if goos == "windows" {
-		return fmt.Sprintf(`$pw = ambit local password%s
+		return fmt.Sprintf(`$pw = Read-Host "Password of %s"
 $tok = (Invoke-RestMethod -Method Post %s/dex/token -Body @{grant_type='password'; client_id='ambit-cli'; scope='openid email profile'; username='%s'; password=$pw}).access_token
-Invoke-RestMethod -Method Post %s/v1/chat/completions -Headers @{Authorization="Bearer $tok"} -ContentType 'application/json' -Body '{"model":"%s","messages":[{"role":"user","content":"Hello"}]}'`, n, c, AdminEmail, l, model)
+Invoke-RestMethod -Method Post %s/v1/chat/completions -Headers @{Authorization="Bearer $tok"} -ContentType 'application/json' -Body '{"model":"%s","messages":[{"role":"user","content":"Hello"}]}'`, AdminEmail, c, AdminEmail, l, model)
 	}
 	return fmt.Sprintf(`TOKEN=$(curl -s %s/dex/token -d grant_type=password -d client_id=ambit-cli -d scope="openid email profile" \
-  --data-urlencode username=%s --data-urlencode password="$(ambit local password%s)" | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+  --data-urlencode username=%s --data-urlencode password="$PW" | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
 curl -s %s/v1/chat/completions -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"model":"%s","messages":[{"role":"user","content":"Hello"}]}'`, c, AdminEmail, n, l, model)
+  -d '{"model":"%s","messages":[{"role":"user","content":"Hello"}]}'`, c, AdminEmail, l, model)
 }
 
 // KeySource is where an OpenRouter key can come from: --openrouter-key-file, OPENROUTER_API_KEY, or --no-key.

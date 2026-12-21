@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"math/big"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/craftsman-apps/ambit/internal/adminpw"
 	"github.com/dexidp/dex/api/v2"
 	"golang.org/x/crypto/bcrypt"
 	corev1 "k8s.io/api/core/v1"
@@ -22,7 +23,7 @@ import (
 const (
 	ClientID    = "ambit-console"
 	KeysSecret  = "ambit-console-keys"
-	AdminSecret = "ambit-initial-admin"
+	AdminSecret = adminpw.Secret
 )
 
 // EnsureClickHousePassword creates the audit store's password once (Secret ambit-clickhouse, key
@@ -146,35 +147,84 @@ func Bootstrap(ctx context.Context, kube kubernetes.Interface, dex api.DexClient
 		return keys, nil
 	}
 
-	_, err = secrets.Get(ctx, AdminSecret, metav1.GetOptions{})
-	if err == nil {
-		return keys, nil
-	}
-	if !apierrors.IsNotFound(err) {
-		return Keys{}, fmt.Errorf("read %s: %w", AdminSecret, err)
-	}
-	pw := randomPassword(24)
-	hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
-	if err != nil {
+	if err := SyncAdmin(ctx, kube, dex, ns, true); err != nil {
 		return Keys{}, err
 	}
-	// Dex first, Secret second: if the Secret write fails, the next start resets the password again.
+	return keys, nil
+}
+
+// SyncAdmin makes Dex accept the bootstrap admin's password: the hash in the Secret ambit-initial-admin (key hash) is put
+// into Dex, and the Secret is marked with the digest of that hash. The console never makes or holds a plain password: the
+// CLI makes it, shows it once and writes only the hash (ambit local up, ambit install, ambit admin reset-password).
+//   - No Secret: nothing to do; the admin cannot sign in until the CLI has set a password.
+//   - A Secret of an install from 0.9.0 or earlier has the plain key password: its hash is made here, put into Dex and the
+//     Secret, and the plain key is removed in the same write. A Secret that has both keys keeps its hash (a reset wins).
+//   - force false (the periodic run): a hash already marked is not sent to Dex again.
+func SyncAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns string, force bool) error {
+	secrets := kube.CoreV1().Secrets(ns)
+	sec, err := secrets.Get(ctx, AdminSecret, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", AdminSecret, err)
+	}
+	hash, legacy := sec.Data["hash"], len(sec.Data["password"]) > 0
+	if len(hash) == 0 {
+		if !legacy {
+			return nil
+		}
+		if hash, err = bcrypt.GenerateFromPassword(sec.Data["password"], adminpw.Cost); err != nil {
+			return fmt.Errorf("hash the password of %s: %w", AdminSecret, err)
+		}
+	}
+	if _, err := bcrypt.Cost(hash); err != nil {
+		return fmt.Errorf("%s: key hash is not a bcrypt hash; write a new one with ambit admin reset-password", AdminSecret)
+	}
+	if !force && !legacy && sec.Annotations[adminpw.SyncedAnnotation] == adminpw.Digest(hash) {
+		return nil
+	}
+	// Dex first, Secret second: if the Secret write fails, the next run does it again.
 	pr, err := dex.CreatePassword(ctx, &api.CreatePasswordReq{Password: &api.Password{
 		Email: BootstrapEmail, Hash: hash, Username: "admin", UserId: "ambit-bootstrap-admin"}})
 	if err != nil {
-		return Keys{}, fmt.Errorf("dex CreatePassword: %w", err)
+		return fmt.Errorf("dex CreatePassword: %w", err)
 	}
 	if pr.AlreadyExists {
 		if _, err := dex.UpdatePassword(ctx, &api.UpdatePasswordReq{Email: BootstrapEmail, NewHash: hash}); err != nil {
-			return Keys{}, fmt.Errorf("dex UpdatePassword: %w", err)
+			return fmt.Errorf("dex UpdatePassword: %w", err)
 		}
 	}
-	_, err = secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: AdminSecret},
-		Data: map[string][]byte{"email": []byte(BootstrapEmail), "password": []byte(pw)}}, metav1.CreateOptions{})
-	if err != nil {
-		return Keys{}, fmt.Errorf("create %s: %w", AdminSecret, err)
+	if sec.Annotations[adminpw.SyncedAnnotation] == adminpw.Digest(hash) && !legacy {
+		return nil
 	}
-	return keys, nil
+	sec.Data = map[string][]byte{"email": []byte(BootstrapEmail), "hash": hash}
+	if sec.Annotations == nil {
+		sec.Annotations = map[string]string{}
+	}
+	sec.Annotations[adminpw.SyncedAnnotation] = adminpw.Digest(hash)
+	if _, err := secrets.Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
+		// A conflict means the CLI wrote a newer hash meanwhile: the next run puts that one into Dex.
+		return fmt.Errorf("update %s: %w", AdminSecret, err)
+	}
+	return nil
+}
+
+// WatchAdmin runs SyncAdmin every interval until ctx ends, so that a new password (ambit admin reset-password, or a
+// hash written by hand) works within seconds without a restart. onErr gets each failure.
+func WatchAdmin(ctx context.Context, kube kubernetes.Interface, dex api.DexClient, ns string, interval time.Duration, onErr func(error)) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := SyncAdmin(ctx, kube, dex, ns, false); err != nil {
+				onErr(err)
+			}
+		}
+	}
 }
 
 func randomBytes(n int) []byte {
@@ -194,9 +244,10 @@ func randomPassword(n int) string {
 	return string(b)
 }
 
-// BootstrapPasswordCheck checks a typed password against the one the console made for the bootstrap admin (the Secret ambit-initial-admin;
-// Dex's list of passwords does not return the hash), at the moment of the call. It is the fresh password step of capture (owner decision c).
-// The password is not kept and not logged; a wrong password and a missing Secret give the same answer (false).
+// BootstrapPasswordCheck checks a typed password against the hash of the bootstrap admin's password (key hash of the Secret
+// ambit-initial-admin), at the moment of the call. It is the fresh password step of capture (owner decision c). No plain
+// password is stored anywhere to compare with. The password is not kept and not logged; a wrong password, an empty one, a
+// missing Secret and a Secret without a hash all give the same answer (false).
 func BootstrapPasswordCheck(kube kubernetes.Interface, ns string) func(ctx context.Context, password string) (bool, error) {
 	return func(ctx context.Context, password string) (bool, error) {
 		sec, err := kube.CoreV1().Secrets(ns).Get(ctx, AdminSecret, metav1.GetOptions{})
@@ -206,7 +257,6 @@ func BootstrapPasswordCheck(kube kubernetes.Interface, ns string) func(ctx conte
 		if err != nil {
 			return false, fmt.Errorf("read %s: %w", AdminSecret, err)
 		}
-		want := sec.Data["password"]
-		return len(want) > 0 && subtle.ConstantTimeCompare(want, []byte(password)) == 1, nil
+		return adminpw.Check(sec.Data["hash"], password), nil
 	}
 }

@@ -10,7 +10,9 @@ Reads the JSON files kept in a scan-results directory:
   pod-security.json                Pod Security restricted result (written by the release run on a kind cluster,
                                    release-proof.yml, package AP8). Optional on a pull request and on main (recorded as
                                    "not run"); with --release a missing file, an incomplete coverage or a finding that no
-                                   exception explains is an error, so the release fails.
+                                   exception explains is an error, so the release fails. A patch release has no release run
+                                   (release-kind.sh): with --release --no-release-proof a missing file is "not run", not an error;
+                                   a file that is there is checked as before.
 
 Invalid or malformed reports are not counted as clean: they are listed under errors, the
 summary is still written, and the script exits non-zero. Step outcomes from the workflow
@@ -22,7 +24,7 @@ bound to the verified parent image and platform.
 Usage: scan-summary.py --results-dir scan-results --vex security/ambit.openvex.json \
          --exceptions security/kubescape-exceptions.json \
          --release-exceptions security/release-exceptions.json \
-         [--targets-file scan-results/targets.txt] [--release] [--out scan-results/scan-summary.json]
+         [--targets-file scan-results/targets.txt] [--release [--no-release-proof]] [--out scan-results/scan-summary.json]
 """
 
 from __future__ import annotations
@@ -323,9 +325,10 @@ def kubescape_section(files, expected_dir, exceptions_path, errors):
     return {"renders": by_render, "explained": explained}
 
 
-def pod_security_section(path, errors, release=False):
+def pod_security_section(path, errors, release=False, release_proof=True):
     if not os.path.exists(path):
-        if release:
+        # A patch release has no release run (release-kind.sh): the file does not exist, and Pod Security is "not run".
+        if release and release_proof:
             errors.append(f"{path}: the Pod Security result of the release run (release-proof.yml) is missing")
         return {"status": "not run"}
     try:
@@ -378,6 +381,8 @@ def main(argv=None):
     parser.add_argument("--release-exceptions", default="security/release-exceptions.json")
     parser.add_argument("--targets-file")
     parser.add_argument("--release", action="store_true")
+    parser.add_argument("--no-release-proof", action="store_true",
+                        help="the release is a patch release, which has no release run (release-kind.sh): a missing pod-security.json is not an error")
     parser.add_argument("--out")
     args = parser.parse_args(argv)
     results = args.results_dir
@@ -464,7 +469,7 @@ def main(argv=None):
     else:
         tools["kubescape"] = {"status": "not run"}
 
-    pod_section = pod_security_section(os.path.join(results, "pod-security.json"), errors, args.release)
+    pod_section = pod_security_section(os.path.join(results, "pod-security.json"), errors, args.release, not args.no_release_proof)
     if pod_section is not None:
         tools["podSecurity"] = pod_section
 

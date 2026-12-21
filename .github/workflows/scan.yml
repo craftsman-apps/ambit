@@ -1,6 +1,7 @@
 name: scan
 # Scans images and the rendered chart on every change that can alter them and on every release.
-#  - push to main: the main branch scan
+#  - push to main: the main branch scan; not for a push that changes only the website, the docs, a Markdown file at the root or
+#    an issue template (paths-ignore: those files cannot alter an image or the chart)
 #  - schedule: daily on main, the images and the VEX gate only (early warning for new CVEs in
 #    pinned images); govulncheck, Grype, Kubescape and the report check are skipped. A failed
 #    scheduled run does not block pull requests.
@@ -16,6 +17,14 @@ name: scan
 on:
   push:
     branches: [main]
+    # paths-ignore skips the run only when EVERY changed file matches (a push that also changes a Go file still runs). `*.md` matches
+    # Markdown files at the root only. The schedule, workflow_call (releases, ci.yml) and tag runs are not affected.
+    paths-ignore:
+      - "site/**"
+      - "docs/**"
+      - "README.md"
+      - "*.md"
+      - ".github/ISSUE_TEMPLATE/**"
   schedule:
     - cron: "17 3 * * *"
   workflow_call:
@@ -35,6 +44,11 @@ on:
         required: false
         type: boolean
         default: false
+      patch_release:
+        description: "'true' for a patch release without a release run (release.yml's job kind decided it; release-build.yml passes it): the Pod Security result of that run is not needed. Anything else: a full release"
+        required: false
+        type: string
+        default: "false"
       ref:
         description: "The commit to scan (ci.yml passes it when release-proof.yml calls it on a release candidate); empty: the commit of the event"
         required: false
@@ -69,11 +83,11 @@ jobs:
         with: { name: release-chart, path: chart-dist }
 
       # The Pod Security result of the release run on a kind cluster (release-proof.yml, package AP8). release.yml's job proof
-      # downloaded that run's artifact into this run as `release-proof`. In release mode the summary fails without the file,
-      # and on a finding that no exception explains (scan-summary.py); otherwise Pod Security is recorded as "not run".
+      # downloaded that run's artifact into this run as `release-proof`. In release mode the summary fails without the file
+      # (a release with a release run), and on a finding that no exception explains (scan-summary.py); otherwise Pod Security is recorded as "not run".
       - name: Download the release run's results (release only)
         id: proof
-        if: ${{ env.INPUT_RELEASE == 'true' }}
+        if: ${{ env.INPUT_RELEASE == 'true' && inputs.patch_release != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: release-proof, path: release-proof }
@@ -270,9 +284,12 @@ jobs:
           SCAN_OUTCOME_VEX_GATE: ${{ steps.vex_gate.outcome }}
           SCAN_OUTCOME_KUBESCAPE_GATE: ${{ steps.kubescape_gate.outcome }}
           SCAN_OUTCOME_REPORTS: ${{ steps.reports.outcome }}
+          PATCH_RELEASE: ${{ inputs.patch_release }}
         run: |
           release_flag=()
           if [ "$INPUT_RELEASE" = "true" ]; then release_flag=(--release); fi
+          # A patch release has no release run, so no Pod Security result: it is recorded as "not run" (release-kind.sh).
+          if [ "$INPUT_RELEASE" = "true" ] && [ "$PATCH_RELEASE" = "true" ]; then release_flag+=(--no-release-proof); fi
           python3 .github/scripts/scan-summary.py \
             --results-dir scan-results \
             --vex security/ambit.openvex.json \

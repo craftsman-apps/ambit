@@ -21,6 +21,17 @@ name: release-build
 #                 uploaded before the release is published and nothing is added after.
 on:
   workflow_call:
+    inputs:
+      notes:
+        description: "The first lines of the release notes (a patch release names the Ambit Proven report that applies); empty: GitHub's generated notes only"
+        required: false
+        type: string
+        default: ""
+      patch:
+        description: "What release.yml's job kind decided: 'true' for a patch release that has no release run (scan.yml then takes a missing Pod Security result as not run); anything else is a full release"
+        required: false
+        type: string
+        default: "false"
     outputs:
       digest:
         description: "Digest of the console image index that was scanned, promoted, signed and attested"
@@ -145,6 +156,7 @@ jobs:
       console_image: ghcr.io/${{ github.repository_owner }}/ambit-console@${{ needs.stage.outputs.digest }}
       chart_version: ${{ needs.stage.outputs.version }}
       release: true
+      patch_release: ${{ inputs.patch }}
 
   # The files of the release, built and collected into one folder. This job runs build steps (GoReleaser) and has no
   # `id-token`, so nothing here can sign.
@@ -334,7 +346,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: release-bundles, path: release-bundles }
       - name: Draft release with every file and its .sigstore.json
-        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        # NOTES is data (an input read through the environment), never program text.
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", NOTES: "${{ inputs.notes }}" }
         run: |
           for f in release-files/*; do [ -s "release-bundles/$(basename "$f").sigstore.json" ] || { echo "::error::no .sigstore.json for $f"; exit 1; }; done
           # A re-run after a failure replaces the draft of the earlier attempt; a published release is never touched.
@@ -347,4 +360,6 @@ jobs:
           pre=; case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; esac
           # A draft is not the latest release. release.yml marks it latest when it publishes it, after the checks, so
           # install.sh and install.ps1 never find a latest release without its files.
-          gh release create "$GITHUB_REF_NAME" release-files/* release-bundles/* --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --latest=false $pre
+          # --notes goes in front of the generated notes (a patch release: which Ambit Proven report applies).
+          lead=(); if [ -n "$NOTES" ]; then lead=(--notes "$NOTES"); fi
+          gh release create "$GITHUB_REF_NAME" release-files/* release-bundles/* --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${lead[@]}" --latest=false $pre

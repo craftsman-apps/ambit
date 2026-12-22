@@ -1,10 +1,11 @@
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
-import {readFileSync, readdirSync} from 'node:fs';
+import {existsSync, readFileSync, readdirSync} from 'node:fs';
 import {latestRelease, latestReleaseDate} from './scripts/check-install-version.mjs';
 import {attachBlogFaq} from './scripts/blog-content.mjs';
 import remarkStackVersions from './scripts/stack-versions.mjs';
 import {POSTS_PER_PAGE, FEED_LIMIT} from './scripts/blog-posts.mjs';
+import {readReports, provenNumbers} from './scripts/proven-lib.mjs';
 import rehypeScrollTables from './scripts/scroll-tables.mjs';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -31,6 +32,15 @@ function stackVersions() {
   };
 }
 
+// The numbers of the newest Ambit Proven report (src/data/proven), for the home and the feature pages.
+function provenFacts() {
+  const dir = new URL('./src/data/proven/', import.meta.url);
+  const [newest] = existsSync(dir) ? readReports(dir.pathname) : [];
+  return newest ? provenNumbers(newest.report) : null;
+}
+
+const newestReport: string | undefined = provenFacts()?.version;
+
 const config: Config = {
   title: 'Ambit',
   tagline: 'The AI gateway stack for enterprises. Assembled, tested and security-reviewed.',
@@ -39,7 +49,7 @@ const config: Config = {
   trailingSlash: false,
   favicon: 'brand/ambit-icon.svg',
   // The homepage shows the newest released version and its date. CHANGELOG.md gets its "## x.y.z (date)" heading in the release PR.
-  customFields: (cl => ({version: latestRelease(cl), released: latestReleaseDate(cl), stack: stackVersions()}))(
+  customFields: (cl => ({version: latestRelease(cl), released: latestReleaseDate(cl), stack: stackVersions(), proven: provenFacts()}))(
     readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8')),
   organizationName: 'craftsman-apps',
   projectName: 'ambit',
@@ -73,10 +83,10 @@ const config: Config = {
         feedOptions: {type: ['rss', 'atom'], title: 'Ambit releases', description: 'Ambit release notes'},
       },
       theme: {customCss: './src/css/custom.css'},
-      // The search page, the paged and archive lists of releases and the Blog, /why and /proven are not pages to find in a
-      // search engine: /why and /proven are aliases whose canonical link points to the post and the newest report.
+      // The search page, the paged and archive lists of releases and the Blog, and /why are not pages to find in a search
+      // engine: /why is an alias whose canonical link points to the post. /proven is the Ambit Proven overview, a page of its own.
       // No lastmod: Vercel builds from a shallow clone, so git dates would be wrong, and a wrong lastmod is ignored by Google.
-      sitemap: {changefreq: 'weekly', ignorePatterns: ['/search', '/releases/page/**', '/releases/archive', '/blog/page/**', '/blog/tags/**', '/blog/tags', '/blog/archive', '/blog/authors/**', '/why', '/proven']},
+      sitemap: {changefreq: 'weekly', ignorePatterns: ['/search', '/releases/page/**', '/releases/archive', '/blog/page/**', '/blog/tags/**', '/blog/tags', '/blog/archive', '/blog/authors/**', '/why']},
     } satisfies Preset.Options,
   ]],
   plugins: [
@@ -118,9 +128,20 @@ const config: Config = {
       logo: {alt: 'Ambit', src: 'brand/ambit-logo.svg', srcDark: 'brand/ambit-logo-dark.svg'},
       items: [
         {type: 'html', position: 'left', value: '<span class="navbar-alpha">alpha</span>'},
+        // One Product menu with two groups; custom.css lays the groups out as two columns.
+        {type: 'dropdown', label: 'Product', position: 'left', className: 'navbar-product', items: [
+          {type: 'html', value: '<span class="nav-group">Features</span>', className: 'nav-group-item'},
+          {to: '/agent-control', label: 'Agent control'},
+          {to: '/access', label: 'Models, tools and budgets'},
+          {to: '/audit-trail', label: 'Audit trail'},
+          {to: '/sign-in', label: 'Sign-in and offboarding'},
+          {type: 'html', value: '<span class="nav-group">What Ambit is</span>', className: 'nav-group-item'},
+          {to: '/stack', label: 'The stack'},
+          {to: '/compare', label: 'Compare'},
+          {to: '/security', label: 'Security and status'},
+        ]},
+        {to: '/proven', label: 'Ambit Proven', position: 'left', activeBasePath: '/proven'},
         {type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Docs'},
-        {to: '/docs/agents', label: 'Agents', position: 'left'},
-        {to: '/docs/compliance', label: 'Compliance', position: 'left'},
         {to: '/releases', label: 'Releases', position: 'left'},
         {to: '/blog', label: 'Blog', position: 'left'},
         {href: 'https://github.com/craftsman-apps/ambit', label: 'GitHub', position: 'right'},
@@ -131,26 +152,35 @@ const config: Config = {
       style: 'light',
       links: [
         {title: 'Product', items: [
-          {label: 'What is an MCP gateway?', to: '/docs/mcp-gateway'},
-          {label: 'Quick start', to: '/docs/quick-start'},
-          {label: 'Install on your cluster', to: '/docs/install'},
-          {label: 'Agents', to: '/docs/agents'},
-          {label: 'Public front door', to: '/docs/front-door'},
-          {label: 'Ambit vs LiteLLM', to: '/docs/compare/litellm'},
-          {label: 'Ambit vs agentgateway', to: '/docs/compare/agentgateway'},
+          {label: 'The stack', to: '/stack'},
+          {label: 'Compare', to: '/compare'},
+          {label: 'Security and status', to: '/security'},
         ]},
-        {title: 'Trust', items: [
-          {label: 'Security policy', href: 'https://github.com/craftsman-apps/ambit/security/policy'},
+        {title: 'Features', items: [
+          {label: 'Agent control', to: '/agent-control'},
+          {label: 'Models, tools and budgets', to: '/access'},
+          {label: 'Audit trail', to: '/audit-trail'},
+          {label: 'Sign-in and offboarding', to: '/sign-in'},
+        ]},
+        {title: 'Proof', items: [
+          {label: 'Ambit Proven', to: '/proven'},
+          ...(newestReport ? [{label: `Ambit Proven report: v${newestReport}`, to: `/proven/v${newestReport}`}] : []),
           {label: 'Compliance mapping', to: '/docs/compliance'},
-          {label: 'Performance', to: '/docs/performance'},
+        ]},
+        {title: 'Learn', items: [
+          {label: 'Quick start', to: '/docs/quick-start'},
+          {label: 'Docs', to: '/docs'},
+          {label: 'What is an MCP gateway?', to: '/docs/mcp-gateway'},
+          {label: 'Blog', to: '/blog'},
           {label: 'FAQ', to: '/faq'},
-          {label: 'Status', href: 'https://github.com/craftsman-apps/ambit#status-alpha'},
+          {label: 'Glossary', to: '/glossary'},
         ]},
         {title: 'Project', items: [
           {label: 'GitHub', href: 'https://github.com/craftsman-apps/ambit'},
           {label: 'Releases', to: '/releases'},
           {label: 'Changelog', href: 'https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md'},
           {label: 'License (Apache-2.0)', href: 'https://github.com/craftsman-apps/ambit/blob/main/LICENSE'},
+          {label: 'Security policy', href: 'https://github.com/craftsman-apps/ambit/security/policy'},
         ]},
       ],
       copyright: 'The AI gateway stack for enterprises. Ambit is Alpha software. Apache-2.0.',

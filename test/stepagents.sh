@@ -27,7 +27,7 @@ agent_key() {
 AGENTS=(); KEYIDS=()
 cleanup() {
   kubectl -n "$NS" delete "accessrules.$G" agents-everyone-mock --ignore-not-found >/dev/null 2>&1 || true
-  local pw; pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' 2>/dev/null | base64 -d) || true
+  local pw; pw=$(admin_pw 2>/dev/null) || true
   if sign_in local admin@ambit.local "$pw" >/dev/null 2>&1; then
     for n in ${AGENTS[@]+"${AGENTS[@]}"}; do api DELETE "/api/agents/$n" >/dev/null 2>&1 || true; done
     for id in ${KEYIDS[@]+"${KEYIDS[@]}"}; do api DELETE "/api/admin/keys/$id" >/dev/null 2>&1 || true; done
@@ -37,7 +37,7 @@ trap 'rc=$?; cleanup; on_exit "$rc"' EXIT
 
 ensure_llm_setup "$NS"
 kubectl -n "$NS" apply -f test/mcp/objects.yaml >/dev/null && mcp_ready "$NS"
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 sign_in local admin@ambit.local "$PW" || fail "0 bootstrap admin sign-in"
 [[ $(api POST /api/test/keys/reset-limits '{}') == 204 ]] || fail "0 reset-limits hook: $(cat "$W/api")"
 # user09 (ml-research) may use every tool of both test servers: what an agent's scope takes away is then visible.

@@ -20,7 +20,7 @@ cleanup() {
   kubectl -n "$NS" delete -f test/protection/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "budgets.$G" refusal-eng refusal-ml --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "accessrules.$G" refusal-everyone-mock --ignore-not-found >/dev/null 2>&1 || true
-  local pw; pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' 2>/dev/null | base64 -d) || true
+  local pw; pw=$(admin_pw 2>/dev/null) || true
   if sign_in local admin@ambit.local "$pw" >/dev/null 2>&1; then
     for n in ${AGENTS[@]+"${AGENTS[@]}"}; do api DELETE "/api/agents/$n" >/dev/null 2>&1 || true; done
     for id in ${KEYIDS[@]+"${KEYIDS[@]}"}; do api DELETE "/api/admin/keys/$id" >/dev/null 2>&1 || true; done
@@ -50,7 +50,7 @@ metadata: { name: refusal-everyone-mock }
 spec: { allSignedIn: true, models: [mock-echo] }
 YAML
 kubectl -n "$NS" rollout status deploy/ambit-ratelimit deploy/ambit-valkey --timeout=180s >/dev/null
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 as_admin
 [[ $(api POST /api/test/keys/reset-limits '{}') == 204 ]] || fail "0 reset-limits hook: $(cat "$W/api")"
 A=$(token user01); M=$(token user09)   # user01: group eng; user09: group ml-research

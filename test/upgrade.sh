@@ -331,7 +331,7 @@ if out=$(./test/contracts.sh "$NS" 2>&1); then note "contracts     PASS  $(grep 
 else failed=$((failed + 1)); note "contracts     FAIL  $(grep '^FAIL' <<<"$out" | head -1)"; fi
 for s in $STEPS; do
   if [[ "$s" == ui ]]; then
-    pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+    pw=$(admin_pw)
     if ! ctx=$(kind_context 2>"$W/kindnode"); then failed=$((failed + 1)); note "ui            FAIL  $(<"$W/kindnode")"; continue; fi
     if out=$(cd web && AMBIT_E2E_CONTEXT="$ctx" AMBIT_E2E_KUBECONFIG="${KUBECONFIG:-}" AMBIT_URL="$BASE" AMBIT_ADMIN_PASSWORD="$pw" npx playwright test 2>&1); then note "ui            PASS  $(grep -o '[0-9]* passed' <<<"$out" | tail -1)"
     else failed=$((failed + 1)); note "ui            FAIL  $(grep -E '^\s+[0-9]+ failed|✘' <<<"$out" | head -2 | tr -s ' ')"; fi

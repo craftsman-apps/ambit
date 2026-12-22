@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title id="t">Refusal records before and from Ambit 0.7.0</title>
+<desc id="d">Two columns. Before 0.7.0, five places refuse a call and each writes little or nothing: sign-in logs no email, the console writes no record, the gateway writes one generic 403 with no reason, the guard counts a refusal as Failed, and a budget 429 does not name its limit. From 0.7.0, the same five places each write one record with the reason and, when known, the person, into the audit trail, and the audit export has refusals.csv.</desc>
+<rect x="0.5" y="0.5" width="899" height="469" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+<text x="30" y="46" font-size="22" font-weight="700" fill="#0F172A">Before 0.7.0</text>
+<text x="470" y="46" font-size="22" font-weight="700" fill="#1D4ED8">From 0.7.0</text>
+<line x1="450" y1="24" x2="450" y2="446" stroke="#CBD5E1"/>
+<rect x="30" y="70" width="390" height="54" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-dasharray="5 4"/>
+<text x="44" y="92" font-size="15" font-weight="700" fill="#0F172A">Sign-in</text>
+<text x="44" y="113" font-size="14" fill="#334155">Refused OAuth sign-ins: no email logged</text>
+<rect x="470" y="70" width="400" height="54" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<text x="484" y="92" font-size="15" font-weight="700" fill="#0F172A">Sign-in</text>
+<text x="484" y="113" font-size="14" fill="#334155">One record: reason, and the person if known</text>
+<rect x="30" y="136" width="390" height="54" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-dasharray="5 4"/>
+<text x="44" y="158" font-size="15" font-weight="700" fill="#0F172A">Console</text>
+<text x="44" y="179" font-size="14" fill="#334155">401 and 403 answers: no record</text>
+<rect x="470" y="136" width="400" height="54" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<text x="484" y="158" font-size="15" font-weight="700" fill="#0F172A">Console</text>
+<text x="484" y="179" font-size="14" fill="#334155">One record: reason, and the person if known</text>
+<rect x="30" y="202" width="390" height="54" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-dasharray="5 4"/>
+<text x="44" y="224" font-size="15" font-weight="700" fill="#0F172A">Gateway</text>
+<text x="44" y="245" font-size="14" fill="#334155">One generic 403, no reason</text>
+<rect x="470" y="202" width="400" height="54" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<text x="484" y="224" font-size="15" font-weight="700" fill="#0F172A">Gateway</text>
+<text x="484" y="245" font-size="14" fill="#334155">One record: one of ten reason codes</text>
+<rect x="30" y="268" width="390" height="54" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-dasharray="5 4"/>
+<text x="44" y="290" font-size="15" font-weight="700" fill="#0F172A">Guard</text>
+<text x="44" y="311" font-size="14" fill="#334155">Counted as Failed, not Refused</text>
+<rect x="470" y="268" width="400" height="54" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<text x="484" y="290" font-size="15" font-weight="700" fill="#0F172A">Guard</text>
+<text x="484" y="311" font-size="14" fill="#334155">One record: Refused, with the guard's reason</text>
+<rect x="30" y="334" width="390" height="54" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-dasharray="5 4"/>
+<text x="44" y="356" font-size="15" font-weight="700" fill="#0F172A">Budgets</text>
+<text x="44" y="377" font-size="14" fill="#334155">A 429 did not name its limit</text>
+<rect x="470" y="334" width="400" height="54" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<text x="484" y="356" font-size="15" font-weight="700" fill="#0F172A">Budgets</text>
+<text x="484" y="377" font-size="14" fill="#334155">One record: names the limit</text>
+<text x="470" y="428" font-size="13" font-weight="700" fill="#1D4ED8">All five: audit trail, and refusals.csv in the export</text>
+<text x="30" y="428" font-size="14" fill="#334155">Dashed boxes: gaps</text>
+</svg>

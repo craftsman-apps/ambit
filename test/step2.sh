@@ -50,7 +50,7 @@ signed_in_as user10 user10-test-pass admin
 pass "5 removing user10 from ambit-admins in Keycloak makes her viewer at next sign-in; adding back restores admin"
 
 # 6 · turn the bootstrap admin off
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 kubectl -n "$NS" get passwords.dex.coreos.com -o name | grep -q . || fail "6 the bootstrap password is not stored in Dex before it is turned off"
 upgrade --set bootstrapAdmin.enabled=false
 o=$(curl -s "$BASE/api/login-options")

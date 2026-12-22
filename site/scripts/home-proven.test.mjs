@@ -53,20 +53,32 @@ test('site/src/data/ambit-proven.json has the documented shape, at most 8 marks,
 
 test('the homepage strip maps the data through shownMarks and keeps the documented shape in a comment', () => {
   const src = read('../src/components/home/HomeSections.tsx');
-  assert.match(src, /site\/src\/data\/ambit-proven\.json/);
-  assert.match(src, /\{ version, checkedAt, marks: \[\{ id, label, value, detail, href \}\] \}|version: string, checkedAt: string, marks: \[\{ id: string, label: string, value: string, detail: string, href: string \}\]/);
-  assert.match(src, /<ProvenMarks data=\{PROVEN\} \/>/);
-  assert.match(src, /reportPath\(PROVEN\.version\)/);
-  assert.match(src, /Ambit Proven report: v\{PROVEN\.version\}/);
+  assert.match(src, /src\/data\/ambit-proven\.json/);
+  assert.match(src, /PROVEN\.marks\.filter\(\(m\) => m\.value\.trim\(\) !== ''\)\.slice\(0, 8\)/);
+  assert.match(src, /Ambit Proven report: v\{p\.version\}/);
+  assert.match(src, /`\/proven\/v\$\{p\.version\}`/);
   const marks = read('../src/components/home/ProvenMarks.ts');
   assert.match(marks, /value\.trim\(\) !== ''\)\.slice\(0, MAX_MARKS\)/);
 });
 
-test('the headline and "Open source. No paid edition." are on the page', () => {
+test('the Ambit Proven section has the owner-approved title and line, and says nothing about when it runs', () => {
   const src = read('../src/components/home/HomeSections.tsx');
-  assert.ok(src.includes('The AI gateway stack for enterprises. Assembled, tested and security-reviewed.'));
+  assert.ok(src.includes('<h2>Security and speed, measured.</h2>'));
+  assert.ok(src.includes('Attack tests, measurements and supply-chain checks, with every result published.'));
+  assert.ok(!/every (minor|major|release)|each release|minor and major/i.test(src));
+});
+
+test('the headline, "Open source. No paid edition." and the sub-line are on the page', () => {
+  const src = read('../src/components/home/HomeSections.tsx');
+  assert.match(src, /<Term id="ai-gateway">AI gateway<\/Term> stack for enterprises\. <span>Assembled, tested and security-reviewed\.<\/span>/);
   assert.ok(src.includes('Open source. No paid edition.'));
-  assert.ok(src.includes('Give each agent an owner, allowed tools, an audit trail, and a kill switch.'));
+  assert.match(src, /Give each <Term id="agent">agent<\/Term> an owner, allowed tools, an <Term id="audit-trail">audit trail<\/Term>, and a <Term id="kill-switch">kill switch<\/Term>\./);
+});
+
+test('the speed numbers are the Ambit Proven run numbers, read from the report; the laptop number is gone', () => {
+  const src = read('../src/components/home/HomeSections.tsx');
+  assert.ok(src.includes('range(p.modelMs)') && src.includes('p.rps'));
+  assert.ok(!/1\.3 ?ms/.test(src));
 });
 
 test('the page title and description contain "enterprise AI gateway"', () => {

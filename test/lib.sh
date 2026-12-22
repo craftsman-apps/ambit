@@ -28,6 +28,9 @@ if [[ "${OPENROUTER_USE_KEY:-}" == 1 ]]; then OPENROUTER_KEY_FILE=${OPENROUTER_K
 else OPENROUTER_KEY_FILE=/nonexistent/no-key; fi
 export OPENROUTER_KEY_FILE
 export MOCK_PORT=8080   # the port the mock servers listen on inside their pods (not a host port)
+# admin_pw [NS]: the bootstrap admin's password of the cluster of the current kubectl context. The cluster keeps only a bcrypt
+# hash, so test/adminpw.sh sets a password with `ambit admin reset-password` on the first call and prints it on every call.
+admin_pw() { "$(dirname "${BASH_SOURCE[0]}")/adminpw.sh" "${1:-${NS:-ambit-system}}"; }
 CURL_CA=${CURL_CA:-}   # set to a CA file when BASE is https with a private CA
 W=$(mktemp -d)
 # A step passes only if it reaches done_step. macOS's bash 3.2 exits 0 from an EXIT trap after an

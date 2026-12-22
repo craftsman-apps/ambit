@@ -616,6 +616,22 @@ func run(ctx context.Context) error {
 		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk}
 	}
 	keySvc.Sessions = auth.Sessions // a hold ends the console sessions of the address
+	if bootstrapAdmin {
+		// A new password (ambit admin reset-password) reaches Dex within seconds, without a restart. A change after the
+		// start ends the console sessions of the bootstrap admin and is recorded in the History of the keys.
+		changed := func() {
+			ended := auth.Sessions.RevokeUser(console.BootstrapEmail)
+			slog.Info("bootstrap admin password changed", "sessions_ended", ended)
+			if err := keySvc.RecordFor(context.WithoutCancel(ctx), "ambit-console", "admin-password-changed", console.BootstrapEmail, ""); err != nil {
+				slog.Error("record the change of the bootstrap admin password", "err", err)
+			}
+		}
+		if keys.Admin.Fresh { // set while the console was not running: no console has applied it before
+			changed()
+		}
+		go console.WatchAdmin(ctx, kube, api.NewDexClient(conn), ns, keys.Admin, 10*time.Second,
+			func(err error) { slog.Error("bootstrap admin password not applied", "err", err) }, changed)
+	}
 	// One password step for capture and for the people decisions (L-2): one failure counter per 5 minutes, not two.
 	var passwordStep *console.PasswordStep
 	if bootstrapAdmin {

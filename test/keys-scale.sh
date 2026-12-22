@@ -61,7 +61,7 @@ kind: AccessRule
 metadata: { name: everyone-mock }
 spec: { allSignedIn: true, models: [mock-echo] }
 YAML
-PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+PW=$(admin_pw)
 code() { command curl -s -m 5 -o /dev/null -w '%{http_code}' "$LLM/v1/chat/completions" -H 'Content-Type: application/json' -H "x-api-key: $1" \
   -d '{"model":"mock/echo","messages":[{"role":"user","content":"hello"}]}' || true; }
 

@@ -120,6 +120,13 @@ func (s *KeyService) Record(ctx context.Context, actor, action, detail string) e
 	return s.event(ctx, actor, action, "", "", detail)
 }
 
+// RecordFor is Record for an event about a person: the email is kept in its own field, so that the History finds it by owner.
+func (s *KeyService) RecordFor(ctx context.Context, actor, action, email, detail string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.event(ctx, actor, action, "", email, detail)
+}
+
 // RecordName returns a fresh name for one event. RecordNamed writes the event under that name, so a retry with the
 // same name is one event (AlreadyExists counts as success).
 func (s *KeyService) RecordName() string {

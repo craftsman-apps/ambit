@@ -33,7 +33,7 @@ export type Report = {
   checks: Check[];
   comparison: {previous: string | null; rows: {case: string; rate: number; previous: Timing; candidate: Timing; p99Reason?: string}[]; notComparable?: NotComparable[]; rule?: string} | null;
   versions: {
-    name: string; kind: string; pinned: string; line: string | null; sameLine: string | null; newest: string | null; status: 'current' | 'behind' | 'not_checked';
+    name: string; kind: string; pinned: string; line: string | null; sameLine: string | null; newest: string | null; status: 'current' | 'behind' | 'waiting_on_upstream' | 'not_checked';
     advisories: {id: string; severity: string; fixedVersion: string | null; days: number | null; waiting: string | null; url: string | null}[];
   }[] | null;
   attack: {lists: {id: string; name: string; version: string | null; source: string | null; tested: number; out_of_scope: number; failed: number; not_run: number; total: number}[]; docs: string} | null;

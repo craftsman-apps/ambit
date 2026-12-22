@@ -206,3 +206,21 @@ func openMigrationWindow(t *testing.T, s *KeyService) {
 		t.Fatal(err)
 	}
 }
+
+// The email of a person event is in its own field, so that the History finds it by owner.
+func TestRecordForKeepsTheEmailInItsOwnField(t *testing.T) {
+	s, _ := newKeySvc(t)
+	if err := s.RecordFor(context.Background(), "ambit-console", "admin-password-changed", BootstrapEmail, ""); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := s.Events(context.Background())
+	var got []KeyEvent
+	for _, e := range ev {
+		if e.Action == "admin-password-changed" {
+			got = append(got, e)
+		}
+	}
+	if err != nil || len(got) != 1 || got[0].Email != BootstrapEmail || got[0].Actor != "ambit-console" {
+		t.Fatalf("%+v %v", ev, err)
+	}
+}

@@ -53,8 +53,10 @@ test("sign-in page says where a lost bootstrap password is", async ({ page }) =>
   await page.goto("/login");
   const hint = page.getByTestId("lost-password-hint");
   await expect(hint).toBeVisible();
+  await expect(hint).toContainText("ambit admin reset-password");
   await expect(hint).toContainText("ambit local password");
   await expect(hint).toContainText("ambit-initial-admin");
+  await expect(hint).toContainText("only a hash");
 });
 
 test("bootstrap admin signs in and sees the overview", async ({ page }) => {

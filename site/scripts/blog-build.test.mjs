@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {load} from 'cheerio';
 import {FEED_LIMIT, POSTS_PER_PAGE, readBlogPosts, readReleasePosts} from './blog-posts.mjs';
 import {extractFaq} from './blog-content.mjs';
+import {readReleaseSummaries} from './releases-pages.mjs';
 import {stackVersions, stackVersionsTable} from './stack-versions.mjs';
 
 // These checks read the Docusaurus build output. CI runs this file after `npm run build` (site.yml); `npm test`
@@ -163,6 +164,56 @@ test('every release page in the build links to its Blog release post and keeps t
     assert.ok(html.includes(`href="${post.permalink}"`), `v${post.release_version}: no link to ${post.permalink}`);
     assert.ok(html.includes(post.title), `v${post.release_version}: link does not name the post`);
     assert.ok(html.includes('What is new'), `v${post.release_version}: changelog missing`);
+  }
+});
+
+test('a release with a summary shows the Objective line on the Releases list, a Better than table and its full notes folded on the page', {skip: !hasBuild && 'run npm run build first'}, () => {
+  const summaries = readReleaseSummaries();
+  assert.ok(Object.keys(summaries).length >= 2);
+  const versions = [...readFileSync(join(siteDir, '..', 'CHANGELOG.md'), 'utf8').matchAll(/^## (\S+) \(\d{4}-\d{2}-\d{2}\)$/gm)].map((m) => m[1]);
+  const listFiles = [join(buildDir, 'releases.html')];
+  const pageDir = join(buildDir, 'releases', 'page');
+  if (existsSync(pageDir)) {
+    for (const f of readdirSync(pageDir).filter((x) => /^\d+\.html$/.test(x)).sort()) listFiles.push(join(pageDir, f));
+  }
+  const cards = new Map();
+  for (const file of listFiles) {
+    const $ = load(readFileSync(file, 'utf8'));
+    $('main article').each((_, el) => {
+      const href = $(el).find('h2 a').attr('href');
+      if (href) cards.set(href, $(el));
+    });
+  }
+  for (const [version, summary] of Object.entries(summaries)) {
+    const previous = versions[versions.indexOf(version) + 1];
+    if (summary.better) assert.ok(previous, `v${version}: no previous release`);
+    const file = join(buildDir, 'releases', `v${version}.html`);
+    assert.ok(existsSync(file), `missing release page ${version}`);
+    const $ = load(readFileSync(file, 'utf8'));
+    const details = $('.markdown details');
+    assert.equal(details.length, 1, `v${version}: no details block`);
+    assert.equal(details.find('summary').first().text().trim(), 'Full release notes', `v${version}: summary label`);
+    assert.ok(details.text().length > 100, `v${version}: the full notes are missing from the details block`);
+    const visible = $('.markdown').clone();
+    visible.find('details').remove();
+    const table = visible.find('table');
+    if (summary.better) {
+      assert.equal(table.length, 1, `v${version}: no Better than table`);
+      assert.deepEqual(table.find('thead th').map((_, el) => $(el).text().trim()).get(), [`Before in ${previous}`, `Now in ${version}`], `v${version}: table header`);
+      assert.equal(table.find('tbody tr').length, summary.better.length, `v${version}: table rows`);
+    } else {
+      assert.equal(table.length, 0, `v${version}: unexpected table`);
+    }
+    const visibleText = `${visible.text()} Full release notes`.replace(/\s+/g, ' ').trim();
+    assert.ok(visibleText.split(' ').length <= 300, `v${version}: ${visibleText.split(' ').length} visible words`);
+    assert.ok(visibleText.includes(summary.objective.replace(/[`*]/g, '')), `v${version}: the Objective is not visible at the top`);
+    const card = cards.get(`/releases/v${version}`);
+    assert.ok(card, `v${version}: no card on the Releases list`);
+    const cardText = card.text().replace(/\s+/g, ' ').trim();
+    assert.ok(cardText.includes(summary.objective.replace(/[`*]/g, '')), `v${version}: the list card does not show the Objective`);
+    assert.ok(!cardText.includes('What is new'), `v${version}: the list card shows the full notes`);
+    assert.equal(card.find('table').length, 0, `v${version}: the list card shows the table`);
+    assert.ok(card.find(`a[href="/releases/v${version}"]`).length >= 2, `v${version}: the list card has no link to the page`);
   }
 });
 

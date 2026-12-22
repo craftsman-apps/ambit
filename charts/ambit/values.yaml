@@ -596,7 +596,7 @@ limits:
   ratelimit:
     image: envoyproxy/ratelimit:1a27121a@sha256:2eaa3f1e1d01f22352fc058624a6e98637f708e8bd6d53d6ef74a857afe8d6c2
   valkey:
-    image: valkey/valkey:9.1.5-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee
+    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     # The memory the bundled Valkey may use (below its container limit of 128Mi, so that it is never stopped for memory) and what it does
     # when it is full. volatile-ttl removes the keys that expire soonest: OAuth sign-in tickets (11 minutes) and minute rate-limit
     # counters go before the day budget counters, and the gateways keep working. noeviction keeps every key and refuses new writes,

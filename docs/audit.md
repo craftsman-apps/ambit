@@ -68,6 +68,8 @@ The code names the **first** reason that applies, in this order:
 | `address-held` | the email address [arrived with another account](offboarding.md#an-address-that-arrives-with-another-account) and an admin has not decided yet |
 | `agent-stopped` | the [agent](agents.md#stopping-an-agent) (or its OAuth grant) was stopped |
 | `source-range` | the agent's key was used from an address outside its source ranges |
+| `mcp-version` | the request named an [MCP version](mcp-gateway.md#mcp-versions) that the gateway does not speak (400). A client that also speaks an older version then connects with that version |
+| `event-stream` | the client asked for an open event stream, which the gateway does not offer: a `GET` on the MCP address (405), or `subscriptions/listen` (400). See [MCP versions](mcp-gateway.md#mcp-versions) |
 | `unknown-name` | the server or tool name does not exist (the call is answered `unknown resource`, like a name the person may not use) |
 | `agent-scope` | the agent's key or token does not list this server or tool |
 | `console-test` | a console test key was used for something other than its one test target |

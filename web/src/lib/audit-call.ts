@@ -107,6 +107,8 @@ export const refusalText: Record<string, string> = {
   "address-held": "The email address belonged to another account before, and an admin has not yet confirmed who holds it now",
   "agent-stopped": "The agent was stopped",
   "source-range": "The key may not be used from this address (its source ranges)",
+  "mcp-version": "The request used an MCP version the gateway does not speak (it speaks 2025-11-25 and older)",
+  "event-stream": "The request asked for an open event stream, which the gateway does not offer",
   "unknown-name": "The server or tool name does not exist",
   "agent-scope": "The agent's key or token does not list this server or tool (its scope)",
   "console-test": "A console test key may only be used for its one test target",

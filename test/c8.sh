@@ -6,9 +6,10 @@ c8_check() {
 #      answer (issue 949): HTTP 400, content-type application/json, JSON-RPC -32602 "unknown resource" with the exact
 #      request id. Checked with raw HTTP in one session per person, at the same id as a denied tool, comparing every
 #      response header except Date and every body byte, for tools/call, prompts/get, resources/read,
-#      resources/subscribe and resources/unsubscribe, on protocol versions 2024-11-05, 2025-11-25 and 2026-07-28.
-#      An allowed call is not rewritten; a missing or invalid session id and an unsupported protocol version (also
-#      one whose value echoes "unknown service") pass through unchanged.
+#      resources/subscribe and resources/unsubscribe, on protocol versions 2024-11-05 and 2025-11-25.
+#      An allowed call is not rewritten; a missing or invalid session id passes through unchanged.
+#      One MCP version (docs/mcp-gateway.md, "MCP versions"): every way to declare a version outside the list gets HTTP
+#      400 -32022 with the list, whatever the name; GET gets 405; subscriptions/listen is refused.
 tools "$A"
 [[ " $TOOLS " == *" time_get_current_time "* ]] || fail "C8 user01's tools/list lost the <server>_<tool> names: $TOOLS"
 # The changed-tool case needs a server user09 may not use whose approved tool changed since approval: use the crm
@@ -110,14 +111,6 @@ def same_response(label, res, ref, want_status, want_ct):
 def legacy(token, hdrs, rid, method, params, label, ref=None):
     return check(label, send(token, hdrs, {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}), rid, ref)
 
-def modern(token, rid, method, params, name, label, ref=None):
-    p = dict(params)
-    p["_meta"] = META
-    hdrs = {"MCP-Protocol-Version": PV, "MCP-Method": method}
-    if name is not None:
-        hdrs["Mcp-Name"] = name
-    return check(label, send(token, hdrs, {"jsonrpc": "2.0", "id": rid, "method": method, "params": p}), rid, ref)
-
 def literal_id(token, hdrs, literal, want_id, method, params, label, ref=None):
     # The id literal is sent exactly as written (1.0, 1e2, -0); the gateway answers the integer it accepted.
     raw = ('{"jsonrpc":"2.0","id":' + literal + ',"method":' + json.dumps(method) +
@@ -130,24 +123,34 @@ def raw_ok(token, hdrs, body, label):
         raise SystemExit(f"{label}: HTTP {st} {data[:200]!r}")
     return (st, h, data)
 
-def removed(method, label):
-    # 2026-07-28 removed resources/subscribe and resources/unsubscribe: 404 method not found, not an unknown-name answer.
-    hdrs = {"MCP-Protocol-Version": PV, "MCP-Method": method, "Mcp-Name": "nosuchserver+x"}
-    body = {"jsonrpc": "2.0", "id": 41, "method": method, "params": {"uri": "nosuchserver+x", "_meta": META}}
-    st, h, data = send(A, hdrs, body)
-    want = json.dumps({"jsonrpc": "2.0", "id": 41, "error": {"code": -32601, "message": f"method not found: {method}"}},
-                      separators=(",", ":"), ensure_ascii=False).encode()
-    if st != 404 or header(h, "content-type").split(";")[0].strip().lower() != "application/json" or data != want:
-        raise SystemExit(f"{label}: HTTP {st} {data[:300]!r}, want 404 {want[:300]!r}")
+VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
-def protocol_error(res, version, label):
+def request(method, token, headers, raw=None):
+    # headers: a list, so that a header can be sent twice
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=30)
+    c.putrequest(method, u.path, skip_accept_encoding=True)
+    for k, v in [("Authorization", "Bearer " + token), ("Content-Type", "application/json"), ("Accept", ACCEPT)] + headers:
+        c.putheader(k, v)
+    if raw is not None:
+        c.putheader("Content-Length", str(len(raw)))
+    c.endheaders(raw)
+    r = c.getresponse()
+    hdrs = {}
+    for k, v in r.getheaders():
+        hdrs.setdefault(k.lower(), []).append(v)
+    # an open event stream never ends: read its body only when the answer has one
+    data = b"" if header(hdrs, "content-type").startswith("text/event-stream") and method == "GET" else r.read()
+    st = r.status
+    c.close()
+    return st, hdrs, data
+
+def refused(res, rid, requested, label):
     st, h, data = res
-    if st != 400 or header(h, "content-type").split(";")[0].strip().lower() != "application/json":
-        raise SystemExit(f"{label}: HTTP {st} content-type {h.get('content-type')!r} body {data[:300]!r}")
-    msg = json.loads(data)
-    err = msg.get("error") or {}
-    if err.get("code") != -32022 or err.get("message") != f"unsupported MCP protocol version: {version}" or (err.get("data") or {}).get("requested") != version:
-        raise SystemExit(f"{label}: body {data[:300]!r}, want -32022 for version {version!r}")
+    want = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32022,
+            "message": "Unsupported protocol version. This gateway speaks MCP 2025-11-25 and older.",
+            "data": {"supported": VERSIONS, "requested": requested}}}
+    if st != 400 or header(h, "content-type") != "application/json" or header(h, "x-ambit-refusal") != "mcp-version" or json.loads(data or b"null") != want:
+        raise SystemExit(f"{label}: HTTP {st} {header(h, 'x-ambit-refusal')!r} {data[:400]!r}, want 400 {want}")
 
 a = open_session(A, "2025-11-25")
 m = open_session(M, "2025-11-25")
@@ -206,35 +209,62 @@ invalid = send(A, {"Mcp-Session-Id": "no-such-session"}, real_call)
 same_response("invalid session with unknown server", send(A, {"Mcp-Session-Id": "no-such-session"}, unknown_call), invalid, 404, "text/plain")
 if b"session not found" not in invalid[2]:
     raise SystemExit(f"invalid session: {invalid[2][:200]!r}")
-# An unsupported protocol version passes through unchanged, also when its echoed value contains "unknown service".
-for version in ("1999-01-01", "unknown service nosuchserver"):
-    hdrs = {**a, "MCP-Protocol-Version": version}
-    vref = send(A, hdrs, real_call)
-    protocol_error(vref, version, f"unsupported version {version!r} with real tool")
-    same_response(f"unsupported version {version!r} with unknown server", send(A, hdrs, unknown_call), vref, 400, "application/json")
-
-# 2026-07-28: no session; standard headers; the same answer for every method.
-ref_mod = modern(A, 41, "tools/call", denied, "time_convert_time", "2026-07-28 denied tool")
-if headers_without_date(ref_mod[1]) != headers_without_date(ref[1]) or ref_mod[2] != ref[2]:
-    raise SystemExit(f"2026-07-28 denied tool differs from 2025-11-25: {ref_mod[1]} {ref_mod[2]!r} vs {ref[1]} {ref[2]!r}")
-prompt_ref_mod = modern(A, 41, "prompts/get", {"name": "time_someprompt", "arguments": {}}, "time_someprompt", "2026-07-28 denied prompt on a configured server")
-if headers_without_date(prompt_ref_mod[1]) != headers_without_date(ref_mod[1]) or prompt_ref_mod[2] != ref_mod[2]:
-    raise SystemExit(f"2026-07-28 denied prompt differs from denied tool: {prompt_ref_mod[1]} {prompt_ref_mod[2]!r}")
-modern(A, 41, "tools/call", {"name": "everything_echo", "arguments": {}}, "everything_echo", "2026-07-28 denied server", ref=ref_mod)
-modern(A, 41, "tools/call", {"name": "everything_nosuch", "arguments": {}}, "everything_nosuch", "2026-07-28 unknown tool on a fully denied server", ref=ref_mod)
-modern(A, 41, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "nosuchserver_x", "2026-07-28 unknown server", ref=ref_mod)
-modern(A, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "time_nosuch", "2026-07-28 unknown tool", ref=ref_mod)
-modern(M, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "time_nosuch", "2026-07-28 unknown tool of an allowed server", ref=ref_mod)
-modern(A, 41, "prompts/get", {"name": "nosuchserver_p", "arguments": {}}, "nosuchserver_p", "2026-07-28 unknown prompt server", ref=prompt_ref_mod)
-modern(A, 41, "resources/read", {"uri": "nosuchserver+x"}, "nosuchserver+x", "2026-07-28 unknown resource server", ref=ref_mod)
-modern(A, 41, "tasks/get", {"taskId": "nosuchserver+x"}, "nosuchserver+x", "2026-07-28 unknown task server", ref=ref_mod)
-modern(A, 41, "completion/complete", {"ref": {"type": "ref/prompt", "name": "nosuchserver_p"}, "argument": {"name": "arg", "value": "v"}}, None, "2026-07-28 unknown completion server", ref=ref_mod)
-large_mod = modern(A, LARGE_ID, "tools/call", denied, "time_convert_time", "2026-07-28 denied tool, large id")
-modern(A, LARGE_ID, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "nosuchserver_x", "2026-07-28 unknown server, large id", ref=large_mod)
-removed("resources/subscribe", "2026-07-28 removed subscribe")
-removed("resources/unsubscribe", "2026-07-28 removed unsubscribe")
-raw_ok(M, {"MCP-Protocol-Version": PV, "MCP-Method": "tools/call", "Mcp-Name": "time_convert_time"},
-       {"jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": {"name": "time_convert_time", "arguments": CONVERT, "_meta": META}}, "2026-07-28 allowed tool")
+# A request that declares a version outside the list is refused before any server, the same for every name.
+real_params = real_call["params"]
+for version in ("1999-01-01", "2099-01-01", "2026-07-28", "unknown service nosuchserver", ""):
+    refused(send(A, {**a, "MCP-Protocol-Version": version}, real_call), 41, version, f"header {version!r}")
+    refused(send(A, {**a, "MCP-Protocol-Version": version}, unknown_call), 41, version, f"header {version!r}, unknown server")
+# The newest version as a client sends it: header and _meta; also when only _meta declares it; also when the header differs.
+def modern(method, params):
+    return {"jsonrpc": "2.0", "id": "req-9", "method": method, "params": {**params, "_meta": META}}
+for method, params in (("server/discover", {}), ("tools/call", real_params), ("subscriptions/listen", {"notifications": {}})):
+    refused(send(M, {"MCP-Protocol-Version": PV, "MCP-Method": method}, modern(method, params)), "req-9", PV, f"{PV} {method}")
+    refused(send(M, {}, modern(method, params)), "req-9", PV, f"{method}, version in _meta only")
+    refused(send(M, {"MCP-Protocol-Version": PV}, {"jsonrpc": "2.0", "id": "req-9", "method": method, "params": params}), "req-9", PV, f"{method}, version in the header only")
+# The id comes back as sent; a notification and a DELETE have none.
+for rid in (0, LARGE_ID):
+    refused(send(M, {"MCP-Protocol-Version": PV}, {**real_call, "id": rid}), rid, PV, f"id {rid}")
+refused(send(M, {**m, "MCP-Protocol-Version": PV}, {"jsonrpc": "2.0", "method": "notifications/initialized"}), None, PV, "notification")
+refused(request("DELETE", M, [("MCP-Protocol-Version", PV), ("Mcp-Session-Id", m["Mcp-Session-Id"])]), None, PV, "DELETE")
+# initialize that proposes a newer version, without the header.
+for version in (PV, "2099-01-01"):
+    refused(send(M, {}, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": version, "capabilities": {}, "clientInfo": {"name": "contracts", "version": "1"}}}), 1, version, f"initialize {version}")
+# A repeated header is in no list.
+body = json.dumps(real_call).encode()
+st, h, data = request("POST", M, [("Mcp-Session-Id", m["Mcp-Session-Id"]), ("MCP-Protocol-Version", "2025-11-25"), ("MCP-Protocol-Version", "2025-11-25")], body)
+if st != 400 or header(h, "x-ambit-refusal") != "mcp-version":
+    raise SystemExit(f"repeated header: HTTP {st} {data[:300]!r}")
+# Every version of the list is served, with the header; without it too (all the calls above).
+for version in VERSIONS:
+    session = open_session(M, version)
+    raw_ok(M, {**session, "MCP-Protocol-Version": version}, {"jsonrpc": "2.0", "id": 42, "method": "tools/list"}, f"version {version} in the header")
+# An initialize of an older unknown version is negotiated, not refused.
+st, h, data = send(M, {}, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-10-07", "capabilities": {}, "clientInfo": {"name": "contracts", "version": "1"}}})
+if st != 200:
+    raise SystemExit(f"initialize 2024-10-07 is not negotiated: HTTP {st} {data[:300]!r}")
+# The header names a version of the list and _meta a newer one: the gateway refuses the mismatch (-32020).
+st, h, data = send(M, {**m, "MCP-Protocol-Version": "2025-11-25"}, modern("tools/call", real_params))
+if st != 400 or (json.loads(data).get("error") or {}).get("code") != -32020:
+    raise SystemExit(f"header 2025-11-25, _meta {PV}: HTTP {st} {data[:300]!r}, want 400 -32020")
+# A body that is not JSON keeps the gateway's own answer (no error of the version rule).
+st, h, data = request("POST", M, [("Mcp-Session-Id", m["Mcp-Session-Id"])], b"not json")
+if not 400 <= st < 500 or "x-ambit-refusal" in h:
+    raise SystemExit(f"a body that is not JSON: HTTP {st} {h} {data[:300]!r}")
+# No event stream: GET on the MCP path, and subscriptions/listen in a version of the list.
+for path in (u.path, u.path + "/", u.path + "/x"):
+    saved, u = u, u._replace(path=path)
+    st, h, data = request("GET", M, [("Mcp-Session-Id", m["Mcp-Session-Id"]), ("MCP-Protocol-Version", "2025-11-25")])
+    u = saved
+    if st != 405 or header(h, "allow") != "POST, DELETE" or header(h, "x-ambit-refusal") != "event-stream":
+        raise SystemExit(f"GET {path}: HTTP {st} {h} {data[:300]!r}, want 405")
+for headers in (m, {**m, "MCP-Protocol-Version": "2025-11-25"}):
+    st, h, data = send(M, headers, {"jsonrpc": "2.0", "id": 7, "method": "subscriptions/listen", "params": {"notifications": {"toolsListChanged": True}}})
+    if st != 400 or header(h, "x-ambit-refusal") != "event-stream" or (json.loads(data).get("error") or {}).get("code") != -32601:
+        raise SystemExit(f"subscriptions/listen: HTTP {st} {data[:300]!r}, want 400 -32601")
+# A DELETE of a session in a version of the list still works.
+st, h, data = request("DELETE", M, [("Mcp-Session-Id", m["Mcp-Session-Id"])])
+if not 200 <= st < 300:
+    raise SystemExit(f"DELETE of a session: HTTP {st} {data[:300]!r}")
 print("ok")
 PY
 ) || fail "C8 $out"

@@ -425,7 +425,7 @@ you have tried a token on each public gateway pod); a gateway pod applies it wit
 end-to-end test: refused on every pod 0.1 s after the command). The protected-resource metadata document (`/.well-known/oauth-protected-resource/mcp`) stays public:
 it holds no secret and starts the sign-in of a platform.
 Platforms get 403 on `/mcp`: they stay connected, and work again when you lift the block.
-A request that a pod admitted before the block, and an open event stream, run on until they end. To cut them in an incident, restart the public gateway pods
+A request that a pod admitted before the block runs on until it ends (the gateway keeps no [event stream](mcp-gateway.md#mcp-versions) open). To cut running requests in an incident, restart the public gateway pods
 (`kubectl -n ambit-system rollout restart deploy -l gateway.networking.k8s.io/gateway-name=ambit-public`); a new request is refused either way.
 
 What GitOps users do: the same. The block is an object that is not in Git, so no tool puts it back or removes it; do not add it to Git

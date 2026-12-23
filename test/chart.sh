@@ -101,6 +101,28 @@ assert r["set"]==[{"name":":status","value":hit+" ? uint(400) : null"}], r
 assert r["body"]==hit+" ? {\"jsonrpc\": \"2.0\", \"id\": (type(metadata.ambit_unknown_id) == double ? int(metadata.ambit_unknown_id) : metadata.ambit_unknown_id), \"error\": {\"code\": -32602, \"message\": \"unknown resource\"}} : null", r' "MCP unknown names: the response policy rewrites an unresolved name to HTTP 400 -32602 unknown resource with the request id, for every name-resolving method"
 mcp_off=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set mcp.enabled=false)
 ! grep -q 'name: ambit-mcp-unknown-names' <<<"$mcp_off" || { echo "FAIL chart: mcp.enabled=false renders ambit-mcp-unknown-names"; exit 1; }
+# One MCP version and no event stream (docs/mcp-gateway.md, "MCP versions"). The expressions are pinned here; what they answer
+# is tested on a gateway (test/c8.sh, test/stepfd.sh).
+check 'p=one("AgentgatewayPolicy","ambit-mcp-version")["spec"]
+assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-mcp"}], p
+assert set(p["traffic"])=={"directResponse"}, p
+c=p["traffic"]["directResponse"]["conditional"]
+assert [x["policy"]["status"] for x in c]==[405,400,400], c
+V="[\"2025-11-25\", \"2025-06-18\", \"2025-03-26\", \"2024-11-05\"]"
+declared="request.headers[\"mcp-protocol-version\"], json(request.body).params._meta[\"io.modelcontextprotocol/protocolVersion\"]"
+assert c[0]["condition"]=="request.method == \"GET\" && !request.path.startsWith(\"/.well-known/\")", c[0]
+init="coalesce(json(request.body).params.protocolVersion, \"\")"
+newer="type("+init+") == string && "+init+" >= \"2026-07-28\""
+assert c[1]["condition"]=="!(coalesce("+declared+", \"2025-11-25\") in "+V+") || ("+newer+")", c[1]
+assert c[2]["condition"]=="coalesce(json(request.body).method, \"\") == \"subscriptions/listen\"", c[2]
+h=[{x["name"]:x["value"] for x in e["policy"]["headers"]} for e in c]
+assert h[0]=={"allow":"\"POST, DELETE\"","x-ambit-refusal":"\"event-stream\""}, h
+assert h[1]=={"content-type":"\"application/json\"","x-ambit-refusal":"\"mcp-version\""}, h
+assert h[2]=={"content-type":"\"application/json\"","x-ambit-refusal":"\"event-stream\""}, h
+rid="\"id\": coalesce(json(request.body).id, null)"
+assert c[1]["policy"]["bodyExpression"]=="{\"jsonrpc\": \"2.0\", "+rid+", \"error\": {\"code\": -32022, \"message\": \"Unsupported protocol version. This gateway speaks MCP 2025-11-25 and older.\", \"data\": {\"supported\": "+V+", \"requested\": ("+newer+") ? "+init+" : coalesce("+declared+")}}}", c[1]
+assert c[2]["policy"]["bodyExpression"]=="{\"jsonrpc\": \"2.0\", "+rid+", \"error\": {\"code\": -32601, \"message\": \"Method not found: subscriptions/listen. This gateway does not offer an event stream.\"}}", c[2]' "one MCP version: GET gets 405, a version outside the list gets 400 -32022 with the list, subscriptions/listen is refused"
+! grep -q 'name: ambit-mcp-version' <<<"$mcp_off" || { echo "FAIL chart: mcp.enabled=false renders ambit-mcp-version"; exit 1; }
 check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]
@@ -1018,11 +1040,13 @@ s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])[
 assert {"name":"ambit.ingress","expression":"\"private\""} in s, s
 # Nothing rendered by the chart is a load balancer except through the gateways Parameters; no Service names the public gateway.
 assert all(x["spec"].get("type","ClusterIP")=="ClusterIP" for x in docs if x["kind"]=="Service"), [x["metadata"]["name"] for x in docs if x["kind"]=="Service" and x["spec"].get("type","ClusterIP")!="ClusterIP"]
-# The only policies aimed at the public Gateway or its route are the chart'"'"'s five; the controller adds its access-log and offboarding policies.
+# The only policies aimed at the public Gateway or its route are the chart'"'"'s six; the controller adds its access-log and offboarding policies.
 t=sorted(x["metadata"]["name"] for x in docs if x["kind"]=="AgentgatewayPolicy" and any(r["kind"] in ("Gateway","HTTPRoute") and r["name"] in ("ambit-public","ambit-mcp-public") for r in x["spec"].get("targetRefs",[])))
-assert t==["ambit-mcp-public-auth","ambit-mcp-unknown-names","ambit-public-limits","ambit-public-source-limit","ambit-route-headers"], t
+assert t==["ambit-mcp-public-auth","ambit-mcp-unknown-names","ambit-mcp-version","ambit-public-limits","ambit-public-source-limit","ambit-route-headers"], t
 u=one("AgentgatewayPolicy","ambit-mcp-unknown-names")["spec"]["targetRefs"]
-assert [r["name"] for r in u]==["ambit-mcp","ambit-mcp-public"], u' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only five chart policies target it, the unknown-name policy on both MCP routes"
+assert [r["name"] for r in u]==["ambit-mcp","ambit-mcp-public"], u
+v=one("AgentgatewayPolicy","ambit-mcp-version")["spec"]["targetRefs"]
+assert v==u, v' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only six chart policies target it, the unknown-name and version policies on both MCP routes, on the whole route"
 check_fd 'g=one("AgentgatewayPolicy","ambit-mcp-guard")["spec"]["targetRefs"]
 assert [t["name"] for t in g]==["ambit-mcp","ambit-mcp-public"], g
 n=one("NetworkPolicy","ambit-mcp-servers-front-door")["spec"]

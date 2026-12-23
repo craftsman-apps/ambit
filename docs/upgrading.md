@@ -130,6 +130,16 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 - **While the pods are replaced,** an old console pod that still runs cannot check the password of the bootstrap admin again (the fresh-password step of content capture and of the people decisions) because the plain key is gone. The sign-in itself is not affected. The step works again when the old pod has stopped.
 - **Rolling back.** `helm rollback` to 0.9.0 works, but the 0.9.0 console needs the plain key for the fresh-password step and does not make it again, because the Secret exists. Dex keeps the hash, so the bootstrap admin can still sign in. To get the step back after a rollback, delete the Secret and restart the console: the 0.9.0 console makes a new password and writes it into Dex and the Secret again.
 
+## To the release where the gateway speaks one MCP version (0.10.0)
+
+**No manual step for the usual clients and servers.** The MCP gateway now speaks MCP 2025-11-25 and older with clients, and offers no open event stream. Details: [MCP versions](mcp-gateway.md#mcp-versions).
+
+- **A client that is set to only a newer MCP version** (2026-07-28) stops working: it gets HTTP 400 with the JSON-RPC error `-32022`. Before the upgrade it could work. Set the client so that it may use 2025-11-25. A client that tries the newer version first goes back to 2025-11-25 by itself.
+- **A script that opens the event stream** (`GET` on `/mcp`) gets HTTP 405. MCP allows this answer.
+- **A stream that is open during the upgrade** was admitted before the new rule, so it stays open until the client or the gateway pod closes it; a new one is refused. Where the upgrade restarts the gateway pods, it ends then. To end all of them, restart the gateway pods: `kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'`.
+- **Audit** shows two new reasons, `mcp-version` and `event-stream` ([Why a call was refused](audit.md#why-a-call-was-refused)).
+- **Rolling back** to 0.9.0 removes the new rule; no other step.
+
 ## To 0.9.0: what to do, in order (0.9.0)
 
 This is the short list for an upgrade from 0.8.2 or 0.8.3 to 0.9.0. Each point names the section below that has the details. `ambit upgrade` prints the sections that apply to your install.

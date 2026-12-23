@@ -56,8 +56,8 @@ cleanup() {
 trap 'rc=$?; cleanup; on_exit $rc' EXIT
 
 ensure_llm_setup "$NS"
-# This step uses only crm: its fixture is task-aware and answers server/discover, so the task and modern discovery
-# checks run against a server that would expose a missing refusal or a forwarded task parameter.
+# This step uses only crm: its fixture is task-aware and answers server/discover, so the task checks run against a server
+# that would expose a missing refusal or a forwarded task parameter.
 kubectl -n "$NS" delete -f test/protection/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
 kubectl -n "$NS" delete -f test/mcp/objects.yaml --ignore-not-found --wait=true >/dev/null 2>&1 || true
 kubectl -n "$NS" apply -f test/protection/objects.yaml >/dev/null
@@ -184,9 +184,8 @@ pass "1f a tool error returned as a result (isError true) came back masked; mask
 #      call normally; the guard also refuses it if it reaches the guard (its unit test covers that). A task-augmented call must
 #      therefore be either the normal masked synchronous result or the exact approved refusal text, never a task handle
 #      (CreateTaskResult or a taskId) and never unmasked data. The gateway's initialize result must not advertise a tasks
-#      capability. Check every protocol version the gateway accepts: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 (initialize)
-#      and 2026-07-28 (server/discover and per-request _meta, no session). tasks/get, tasks/result, tasks/cancel and tasks/list
-#      stay refused. If this check ever fails, a tool result can reach the client without the guard: do not change the expected
+#      capability. Check every protocol version the gateway accepts: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 (initialize);
+#      2026-07-28 is refused before any server. tasks/get, tasks/result, tasks/cancel and tasks/list stay refused. If this check ever fails, a tool result can reach the client without the guard: do not change the expected
 #      text, change the guard.
 out=$(MCP_URL="$MCP" MCP_TOKEN="$(token user01)" uv run --no-project python - <<'PY' 2>&1
 import http.client, json, os, re, sys, urllib.parse
@@ -267,27 +266,17 @@ for pv in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]:
     check_refused(post(sh, {"jsonrpc": "2.0", "id": 10, "method": "tasks/list", "params": {}}), f"{pv} tasks/list")
     summaries.append(f"{pv}: no tasks capability, task call {kind}, tasks/* refused")
 
+# The newest version is not spoken (docs/mcp-gateway.md, "MCP versions"): no discover, no call, so no task either.
 pv = "2026-07-28"
 meta = {"io.modelcontextprotocol/protocolVersion": pv, "io.modelcontextprotocol/clientInfo": {"name": "step9", "version": "1"},
         "io.modelcontextprotocol/clientCapabilities": {}}
-base = {"MCP-Protocol-Version": pv}
-st, ct, raw, msg, hdrs = post({**base, "MCP-Method": "server/discover"}, {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}})
-res = msg.get("result") if isinstance(msg, dict) else None
-if st != 200 or not isinstance(res, dict):
-    raise SystemExit(f"{pv}: server/discover gave no result: HTTP {st} {raw[:400]}")
-if pv not in res.get("supportedVersions", []):
-    raise SystemExit(f"{pv}: server/discover result lacks {pv} in supportedVersions: {raw[:400]}")
-if advertises_tasks(res.get("capabilities", {})):
-    raise SystemExit(f"{pv}: server/discover advertises a tasks capability: {json.dumps(res.get('capabilities', {}))}")
-kind = check_safe(post({**base, "MCP-Method": "tools/call", "Mcp-Name": "crm_get_customer"},
-    {"jsonrpc": "2.0", "id": 8, "method": "tools/call",
-     "params": {"_meta": meta, "name": "crm_get_customer", "arguments": {"id": "42"}, "task": {"ttl": 60000}}}), f"{pv} task call")
-for tid in TASK_IDS:
-    for m in ("tasks/get", "tasks/cancel"):
-        check_refused(post({**base, "MCP-Method": m, "Mcp-Name": tid}, {"jsonrpc": "2.0", "id": 9, "method": m, "params": {"_meta": meta, "taskId": tid}}), f"{pv} {m} {tid}")
-    check_refused(post({**base, "MCP-Method": "tasks/result"}, {"jsonrpc": "2.0", "id": 9, "method": "tasks/result", "params": {"_meta": meta, "taskId": tid}}), f"{pv} tasks/result {tid}")
-check_refused(post({**base, "MCP-Method": "tasks/list"}, {"jsonrpc": "2.0", "id": 10, "method": "tasks/list", "params": {"_meta": meta}}), f"{pv} tasks/list")
-summaries.append(f"{pv}: task call {kind}, tasks/* refused")
+for method, extra in (("server/discover", {}), ("tools/call", {"name": "crm_get_customer", "arguments": {"id": "42"}, "task": {"ttl": 60000}}),
+                      ("tasks/get", {"taskId": TASK_IDS[0]})):
+    st, ct, raw, msg, hdrs = post({"MCP-Protocol-Version": pv, "MCP-Method": method},
+        {"jsonrpc": "2.0", "id": 1, "method": method, "params": {"_meta": meta, **extra}})
+    if st != 400 or ((msg or {}).get("error") or {}).get("code") != -32022:
+        raise SystemExit(f"{pv}: {method} is not refused: HTTP {st} {raw[:400]}")
+summaries.append(f"{pv}: refused with -32022")
 print("; ".join(summaries))
 PY
 ) || fail "1h MCP tasks: $out"

@@ -121,6 +121,14 @@ TOK=$(command curl -s "$BASE/dex/token" -d grant_type=password -d client_id=ambi
 [[ $(command curl -s -o /dev/null -w '%{http_code}' -X POST "$MCP" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "Authorization: Bearer $TOK" -d "$INIT") == 200 ]] || fail "2 the company token no longer works on the private route"
 [[ $(command curl -s -o /dev/null -w '%{http_code}' -X POST "$MCP" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "x-api-key: $K" -d "$INIT") == 200 ]] || fail "2 the key no longer works on the private route"
 pass "2 no key, wrong keys, an LLM-scoped key and a company token: 403; a valid MCP key in either header: tools listed; the private route still takes both"
+# 2b · one MCP version and no event stream, on both Gateways (docs/mcp-gateway.md, "MCP versions"). Who passes is decided first.
+NEW='{"jsonrpc":"2.0","id":3,"method":"server/discover","params":{}}'
+[[ $(pub "$PA" /mcp) == 403 ]] || fail "2b a GET without a key on the public Gateway is not refused as before: $(head -c 200 "$W/pub")"
+[[ $(pub "$PA" /mcp "${KH[@]}") == 405 ]] || fail "2b a GET with a key on the public Gateway: want 405: $(head -c 200 "$W/pub")"
+grep -qi '^allow: POST, DELETE' "$W/pubh" || fail "2b the 405 has no Allow header: $(cat "$W/pubh")"
+[[ $(pub "$PA" /mcp -X POST "${MCPH[@]}" "${KH[@]}" -H 'MCP-Protocol-Version: 2026-07-28' -d "$NEW") == 400 ]] && grep -q -- '-32022' "$W/pub" || fail "2b the newest version on the public Gateway: want 400 -32022: $(head -c 300 "$W/pub")"
+[[ $(command curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H "x-api-key: $K" -H 'Accept: text/event-stream' "$MCP") == 405 ]] || fail "2b a GET with a key on the private Gateway: want 405"
+pass "2b GET: 403 without a key, 405 with one, on the public and private Gateway; the newest version: 400 -32022"
 
 # --- 3 · the key expires and the owner is offboarded: refused on the public Gateway like on the private one
 [[ $(api POST "/api/test/keys/$KID_K/expire" "{\"until\":\"$(past)\"}") == 204 ]] || fail "3 expire hook: $(cat "$W/api")"

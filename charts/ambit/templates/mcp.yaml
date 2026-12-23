@@ -74,6 +74,56 @@ spec:
               # A whole number id sent as a JSON float (1.0, 1e2, -0) is accepted by the gateway as that integer and
               # answered as an integer; int() writes the same integer here. Strings and integers stay as they are.
               body: {{ printf `%s ? {"jsonrpc": "2.0", "id": (type(metadata.ambit_unknown_id) == double ? int(metadata.ambit_unknown_id) : metadata.ambit_unknown_id), "error": {"code": -32602, "message": "unknown resource"}} : null` $unknownHit | quote }}
+---
+# One MCP version and no open event streams (docs/mcp-gateway.md, "MCP versions"). The gateway answers these requests itself,
+# after authentication, authorization and rate limits (so a request without a key or token still gets the sign-in answer),
+# and no MCP server gets them. The header x-ambit-refusal names the reason for the access log (ambit.refusal).
+# It is a policy object on purpose: the admission policy ambit-public-routes of an older release is still active during an
+# upgrade and accepts no change of the public route.
+# 1. GET opens an event stream that was checked only when it started. The protocol allows 405.
+# 2. The version a request declares: the MCP-Protocol-Version header, else the body (_meta); a request that declares none is
+#    an older client. A repeated header is in no list. -32022 with the list of versions is the answer a client that can speak
+#    an older version reacts to: it starts again with initialize. An initialize that proposes a newer version is told the
+#    same; agentgateway would refuse it without the list. (An older version in initialize is negotiated as before.)
+# 3. subscriptions/listen is a stream too, and agentgateway also opens it for a request in an older version.
+{{- $versions := `["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]` }}
+{{- $declared := `request.headers["mcp-protocol-version"], json(request.body).params._meta["io.modelcontextprotocol/protocolVersion"]` }}
+{{- $id := `"id": coalesce(json(request.body).id, null)` }}
+{{- $init := `coalesce(json(request.body).params.protocolVersion, "")` }}
+{{- $newer := printf `type(%s) == string && %s >= "2026-07-28"` $init $init }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: ambit-mcp-version
+spec:
+  targetRefs:
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-mcp }
+    {{- if (.Values.frontDoor | default dict).enabled }}
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-mcp-public }
+    {{- end }}
+  traffic:
+    directResponse:
+      conditional:
+        - condition: {{ `request.method == "GET" && !request.path.startsWith("/.well-known/")` | quote }}
+          policy:
+            status: 405
+            headers:
+              - { name: allow, value: '"POST, DELETE"' }
+              - { name: x-ambit-refusal, value: '"event-stream"' }
+        - condition: {{ printf `!(coalesce(%s, "2025-11-25") in %s) || (%s)` $declared $versions $newer | quote }}
+          policy:
+            status: 400
+            headers:
+              - { name: content-type, value: '"application/json"' }
+              - { name: x-ambit-refusal, value: '"mcp-version"' }
+            bodyExpression: {{ printf `{"jsonrpc": "2.0", %s, "error": {"code": -32022, "message": "Unsupported protocol version. This gateway speaks MCP 2025-11-25 and older.", "data": {"supported": %s, "requested": (%s) ? %s : coalesce(%s)}}}` $id $versions $newer $init $declared | quote }}
+        - condition: {{ `coalesce(json(request.body).method, "") == "subscriptions/listen"` | quote }}
+          policy:
+            status: 400
+            headers:
+              - { name: content-type, value: '"application/json"' }
+              - { name: x-ambit-refusal, value: '"event-stream"' }
+            bodyExpression: {{ printf `{"jsonrpc": "2.0", %s, "error": {"code": -32601, "message": "Method not found: subscriptions/listen. This gateway does not offer an event stream."}}` $id | quote }}
 {{- end }}
 {{- if .Values.mcp.enabled }}
 ---

@@ -220,4 +220,15 @@ wait_for 120 'has_call "refusal=no-rule&email=user09@example.com&outcome=refused
   fail "10 no no-rule refused record of the deferred pin failure (server crm, tool get_customer): $(head -c 1000 "$W/api")"
 pass "10 an unknown server and an unknown tool of an allowed server: refused as 'unknown resource', recorded as unknown-name with empty server/tool and time/nosuch; the denied tool stays no-rule with time/convert_time; the changed tool of a server user09 may not use is also refused as 'unknown resource' and recorded as no-rule with crm/get_customer"
 
+# 11 · one MCP version and no event stream (docs/mcp-gateway.md, "MCP versions"): the gateway's own answers carry their reason
+c=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H "Authorization: Bearer $A" -H 'Accept: text/event-stream' "$MCP")
+[[ "$c" == 405 ]] || fail "11 a GET on the MCP path: HTTP $c, want 405"
+c=$(command curl -s -o "$W/v" -w '%{http_code}' -H "Authorization: Bearer $A" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2026-07-28' -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}' "$MCP")
+[[ "$c" == 400 ]] && grep -q -- '-32022' "$W/v" || fail "11 the newest version: HTTP $c, want 400 -32022: $(head -c 300 "$W/v")"
+as_admin
+wait_for 120 'has_call "refusal=event-stream&email=user01@example.com&outcome=refused" "c.get(\"status\")==\"405\""' || fail "11 no event-stream record: $(head -c 1000 "$W/api")"
+wait_for 120 'has_call "refusal=mcp-version&email=user01@example.com&outcome=refused" "c.get(\"status\")==\"400\""' || fail "11 no mcp-version record: $(head -c 1000 "$W/api")"
+pass "11 a GET and a request in the newest version are refused and recorded as event-stream and mcp-version, with the caller"
+
 done_step refusal

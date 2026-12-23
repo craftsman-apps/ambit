@@ -44,6 +44,8 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
 
 - Two collector pods, so that a restart of one part keeps the audit records. The Audit page shows the times in which
   records can be missing.
+- In an upgrade, the old collector pod keeps running for 60 seconds after a new one is Ready, so that the records that
+  wait are written first.
 
 **Upstream updates**
 

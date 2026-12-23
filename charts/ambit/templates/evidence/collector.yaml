@@ -37,6 +37,14 @@ metadata:
   labels: { app.kubernetes.io/name: ambit-otel-collector }
 spec:
   replicas: {{ $collectorReplicas }}
+  {{- if .Release.IsUpgrade }}
+  # The old pod keeps running for 60 seconds after a new one is Ready, so that it can write the records that waited while
+  # ClickHouse restarted (its exporter tries again after at most 30 seconds, plus or minus half of that). Only for an
+  # upgrade: an install has no waiting records and would only be slower.
+  minReadySeconds: 60
+  {{- end }}
+  # No old pod stops before a new one is available. The 25 % default gives 0 only up to three replicas.
+  strategy: { rollingUpdate: { maxUnavailable: 0 } }
   selector:
     matchLabels: { app.kubernetes.io/name: ambit-otel-collector }
   template:

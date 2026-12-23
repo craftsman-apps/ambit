@@ -598,9 +598,9 @@ assert e["async_insert"] is False and e["connection_params"]=={"async_insert":"0
 assert e["sending_queue"]["batch"]=={"enabled":False}, e["sending_queue"]' "$(ex)" "the collector sends synchronous inserts (async_insert=0 on the connection), so ClickHouse block deduplication drops only a repeated block"
 # Two collectors (R2): replicas from evidence.collector.replicas (default 2), preferred node rules only (a one-node
 # install starts), preStop 5 s, termination grace 60 s, PodDisruptionBudget, and the ClickHouse exporter retries without a
-# time limit. The Deployment keeps its rollout defaults (no strategy: new pod first).
+# time limit. New pod first: no old pod stops before a new one is available (maxUnavailable 0, also above three replicas).
 exq 'd=one("Deployment","ambit-otel-collector")["spec"]; t=d["template"]["spec"]; col=t["containers"][0]
-assert d["replicas"]==2 and "strategy" not in d, d
+assert d["replicas"]==2 and d["strategy"]=={"rollingUpdate":{"maxUnavailable":0}}, d
 assert t["terminationGracePeriodSeconds"]==60 and col["lifecycle"]=={"preStop":{"sleep":{"seconds":5}}}, (t.get("terminationGracePeriodSeconds"),col.get("lifecycle"))
 aff=t["affinity"]["podAntiAffinity"]["preferredDuringSchedulingIgnoredDuringExecution"]
 assert len(aff)==2 and sorted(x["weight"] for x in aff)==[50,100], aff
@@ -610,6 +610,11 @@ pdb=one("PodDisruptionBudget","ambit-otel-collector")["spec"]
 assert "minAvailable" not in pdb and pdb["maxUnavailable"]==1 and pdb["unhealthyPodEvictionPolicy"]=="AlwaysAllow" and pdb["selector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"}, pdb
 assert c["exporters"]["clickhouse"]["retry_on_failure"]=={"enabled":True,"max_elapsed_time":0}, c["exporters"]["clickhouse"]
 assert c["exporters"]["clickhouse"]["sending_queue"]["batch"]=={"enabled":False}, c["exporters"]["clickhouse"]["sending_queue"]' "$(ex)" "two collectors: replicas 2, preferred spread and away from ClickHouse, preStop 5 s, grace 60 s, PDB, retry without a time limit"
+# An upgrade keeps the old pod 60 s after a new one is Ready, so that it writes the records that waited; an install does not wait.
+exq 'd=one("Deployment","ambit-otel-collector")["spec"]
+assert d.get("minReadySeconds")==60, d.get("minReadySeconds")' "$(ex --is-upgrade)" "an upgrade keeps the old collector pod for 60 s after a new one is Ready"
+exq 'd=one("Deployment","ambit-otel-collector")["spec"]
+assert "minReadySeconds" not in d, d["minReadySeconds"]' "$(ex)" "an install does not wait 60 s for the collector"
 exq 'd=one("Deployment","ambit-otel-collector")["spec"]
 assert d["replicas"]==1 and not [x for x in docs if x["kind"]=="PodDisruptionBudget" and x["metadata"]["name"]=="ambit-otel-collector"], d' "$(ex --set evidence.collector.replicas=1)" "evidence.collector.replicas=1 renders one collector and no PodDisruptionBudget"
 ! ex --set evidence.collector.replicas=0 >/dev/null 2>&1 || { echo "FAIL chart: evidence.collector.replicas=0 must be refused"; exit 1; }

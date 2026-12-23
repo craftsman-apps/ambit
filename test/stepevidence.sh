@@ -392,7 +392,8 @@ col_any_log() { # the log of any running collector pod matches the extended regu
 ca_case() { # ca_case LABEL INIT_LOG_PATTERN: a restart of the collector with the Secret as it is now
   local label=$1 want=$2 before after pod
   kubectl -n "$NS" rollout restart deploy/ambit-otel-collector >/dev/null
-  kubectl -n "$NS" rollout status deploy/ambit-otel-collector --timeout=180s >/dev/null || fail "8 $label: the collector is not ready"
+  # 300 s: after an upgrade each of the two new pods must be Ready for 60 s (minReadySeconds) before the next step
+  kubectl -n "$NS" rollout status deploy/ambit-otel-collector --timeout=300s >/dev/null || fail "8 $label: the collector is not ready"
   wait_for 60 '[[ $(col_live_pods | wc -l | tr -d " ") -eq $(col_replicas) ]]' || fail "8 $label: an old collector pod is still there"
   for pod in $(col_live_pods); do
     [[ $(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.initContainerStatuses[?(@.name=="export-ca")].state.terminated.exitCode}') == 0 ]] || fail "8 $label: the init container export-ca of $pod did not end with exit code 0"

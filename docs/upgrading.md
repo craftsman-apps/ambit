@@ -236,7 +236,12 @@ No Helm value changes. This section completes [the release that binds each email
 
 No Helm value changes. `ambit-controller` now reads the tools of a server in MCP 2025-11-25. A server from an image that
 0.9.0 locked to a newer version restarts once after the upgrade, and calls that are in progress on it end. See
-[MCP versions and server restarts](mcp-gateway.md#mcp-versions-and-server-restarts).
+[Server versions and restarts](mcp-gateway.md#server-versions-and-restarts).
+
+If a server describes a tool differently in 2025-11-25 than in the newer version, the tool shows as changed after the
+upgrade. With `protection.enabled` it is refused until an admin approves it. If a policy of your cluster checks the
+variables of `MCPServer` objects or pods, allow `AMBIT_SERVER_RESTART`. After a rollback to 0.9.0 these servers restart
+once more, and 0.9.0 locks them again.
 
 ## To the release where the guard uses the newest tool list (0.10.0)
 

@@ -55,8 +55,9 @@ func (r *Reconciler) noteVersion(s v1.Server, err error) {
 		return
 	}
 	gen := strconv.FormatInt(s.Generation, 10)
-	// A server with a connection talks HTTP, where the version is not kept between clients: nothing to restart.
-	if s.Spec.URL == "" && s.Spec.Connection == "" && !setsRestartEnv(s) && st.done[s.UID] != gen && st.wanted[s.UID] != gen {
+	// Over HTTP (a server with a connection too) the version is not kept between clients: nothing to restart.
+	stdio := s.Spec.Transport == "" || s.Spec.Transport == "stdio"
+	if s.Spec.URL == "" && s.Spec.Connection == "" && stdio && !setsRestartEnv(s) && st.done[s.UID] != gen && st.wanted[s.UID] != gen {
 		delete(st.refuses, s.UID) // only a refusal after the restart says that the server accepts nothing older
 		st.wanted[s.UID], st.until[s.UID] = gen, r.now().Add(restartGrace)
 		return
@@ -76,7 +77,7 @@ func (st *restartState) forget(there map[types.UID]bool) {
 // restartCondition is what Ready says instead of c about a server that refuses the version, and until when it may change
 // by itself (zero: it does not).
 func (r *Reconciler) restartCondition(s v1.Server, namespace string, c metav1.Condition) (metav1.Condition, time.Time) {
-	if until, ok := r.restarts.until[s.UID]; ok && r.now().Before(until) {
+	if until, ok := r.restarts.until[s.UID]; ok && r.now().Before(until) && (c.Status != metav1.ConditionFalse || c.Reason == "NotRunning") {
 		return cond(metav1.ConditionFalse, "Restarting", restartingMessage), until
 	}
 	if !r.restarts.refuses[s.UID] || (c.Status != metav1.ConditionTrue && c.Reason != "Starting") {
@@ -116,6 +117,8 @@ func (r *Reconciler) addRestartEnv(objs []*unstructured.Unstructured, servers []
 		if v == "" || v == r.restarts.done[s.UID] {
 			delete(r.restarts.wanted, s.UID)
 			v = r.restarts.done[s.UID]
+		} else if !r.now().Before(r.restarts.until[s.UID]) {
+			v = r.restarts.done[s.UID] // not written in time: go on without the restart (wanted stays, so it is not asked for again)
 		}
 		if v == "" {
 			continue

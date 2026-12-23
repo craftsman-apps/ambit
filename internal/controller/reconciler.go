@@ -898,8 +898,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		if c.Status == metav1.ConditionTrue && r.ListTools != nil && admitted { // admission reads the others' tools
 			var tc *metav1.Condition
 			var chosen bool
+			asked := r.restarts.wanted[s.UID]
 			next.Status.Tools, next.Status.ClashingTools, tc, chosen = r.readTools(ctx, *s)
-			if r.restarts.wanted[s.UID] != "" && r.restarts.wanted[s.UID] != r.restarts.done[s.UID] {
+			if w := r.restarts.wanted[s.UID]; w != "" && w != asked {
 				due(r.now()) // the objects of this pass are applied already
 			}
 			if tc != nil {

@@ -264,3 +264,83 @@ func TestConsoleReaderReportsTheRefusedVersion(t *testing.T) {
 		t.Fatalf("Ready %+v", c)
 	}
 }
+
+// restartPolicy plays a policy of the cluster on the generated MCPServer: it refuses the restart variable, or drops it.
+type restartPolicy struct {
+	client.Client
+	refuse bool
+}
+
+func (p restartPolicy) Patch(ctx context.Context, o client.Object, pa client.Patch, opts ...client.PatchOption) error {
+	if u, ok := o.(*unstructured.Unstructured); ok && u.GetKind() == "MCPServer" && readRestartEnv(u) != "" {
+		if p.refuse {
+			return errors.New("denied by a policy")
+		}
+		unstructured.RemoveNestedField(u.Object, "spec", "env")
+	}
+	return p.Client.Patch(ctx, o, pa, opts...)
+}
+
+// refusesLater is a server that answered before and now refuses the version once it is read again.
+func (w *restartWorld) refusesLater(r *Reconciler) {
+	w.t.Helper()
+	w.answers = nil
+	w.start(r)
+	w.ready(metav1.ConditionTrue, "Running")
+	w.answers = errVersion
+	w.later(r, toolsRefresh+time.Second)
+}
+
+// A policy that refuses the variable must not leave the Server (and every change of the rules) stopped for good.
+func TestRestartThatAPolicyRefusesIsGivenUp(t *testing.T) {
+	w := newRestartWorld(t)
+	r := w.controller(restartPolicy{envClient, true})
+	w.refusesLater(r)
+	w.pass(r)
+	w.ready(metav1.ConditionFalse, "ApplyFailed")
+	w.later(r, restartGrace)
+	w.ready(metav1.ConditionFalse, "NewestVersionOnly")
+	w.answers = nil
+	w.later(r, toolsRetry)
+	w.ready(metav1.ConditionTrue, "Running")
+}
+
+func TestRestartVariableThatIsDroppedMakesNoFastLoop(t *testing.T) {
+	w := newRestartWorld(t)
+	r := w.controller(restartPolicy{envClient, false})
+	w.refusesLater(r)
+	w.pass(r)
+	if res, err := r.Reconcile(t.Context(), reconcile.Request{}); err != nil || res.RequeueAfter < time.Second {
+		t.Fatalf("the next pass is due in %v, err %v", res.RequeueAfter, err)
+	}
+}
+
+// Restarting stands for a pod that is being replaced, not for a Server that Ambit refuses to run.
+func TestRestartingDoesNotHideARefusedServer(t *testing.T) {
+	w := newRestartWorld(t)
+	r := w.controller(envClient)
+	r.OwnSecrets = []string{"ambit-own"}
+	w.refusesLater(r)
+	w.ready(metav1.ConditionFalse, "Restarting")
+	s, _ := w.server()
+	s.Spec.Env = []v1.ServerEnv{{Name: "TOKEN", SecretKeyRef: &v1.SecretKeyRef{Name: "ambit-own", Key: "k"}}}
+	if err := envClient.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	w.pass(r)
+	w.ready(metav1.ConditionFalse, "SecretRefused")
+}
+
+func TestHTTPImageServerIsNotRestarted(t *testing.T) {
+	w := newRestartWorld(t)
+	s, _ := w.server()
+	s.Spec.Transport = "streamable-http"
+	if err := envClient.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	w.start(w.controller(envClient))
+	w.ready(metav1.ConditionFalse, "NewestVersionOnly")
+	if v, _ := w.env(); v != "" {
+		t.Fatalf("restart value %q", v)
+	}
+}

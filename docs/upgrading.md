@@ -103,7 +103,10 @@ The same holds for every other value that the old chart set and the new chart ch
 - **The message of a Budget refusal changed**: one text for every limit, which points to the `Retry-After` header. Change
   anything that looks for "A daily Budget limit was reached".
 - Before a rollback to 0.9.0 or older, check every Budget that has a week or month limit: the older version ignores
-  them, and a save in its console removes them. Set daily limits that keep the spend you want.
+  them, and a save in its console removes them. Set daily limits that keep the spend you want. The older version
+  still shows these Budgets as Ready. A rollback of `ambit-crds` also removes the fields from a stored Budget at its next
+  write, so they can be missing after you upgrade again. Save the Budgets before the rollback
+  (`kubectl -n <namespace> get budgets -o yaml`), and set the week and month limits again after the next upgrade.
 
 ## What you see while an upgrade runs
 

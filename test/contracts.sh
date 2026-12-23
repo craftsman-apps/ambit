@@ -202,7 +202,7 @@ kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: $G/v1alpha1
 kind: Budget
 metadata: { name: contract-ml }
-spec: { group: ml-research, groupDollarsPerDay: "100", userDollarsPerDay: "100", groupDollarsPerWeek: "200", groupDollarsPerMonth: "3000" }
+spec: { group: ml-research, groupDollarsPerDay: "100", userDollarsPerDay: "100", groupDollarsPerWeek: "200", groupDollarsPerMonth: "3000", userDollarsPerMonth: "2000" }
 YAML
 wait_rl "$NS" "ambit-llm.spend_group_ml-research.spend_user: unit=DAY requests_per_unit=10000000,"
 wait_rl "$NS" "ambit-llm.spend_month_group_ml-research: unit=MONTH requests_per_unit=30000000,"
@@ -210,16 +210,17 @@ hold_for_midnight 60; day=$(( $(date -u +%s) / 86400 * 86400 ))   # after the wa
 week=$(( (day / 86400 - (day / 86400 + 3) % 7) * 86400 ))   # Monday; 1970-01-01 was a Thursday
 month=$(uv run --no-project python -c 'import datetime as d; print(int(d.datetime.now(d.timezone.utc).replace(day=1,hour=0,minute=0,second=0,microsecond=0).timestamp()))')
 wk="ambit-llm_spend_week_group_ml-research_$week"; mk="ambit-llm_spend_month_group_ml-research_$month"
+umk="ambit-llm_spend_month_group_ml-research_spend_month_user_user09@example.com_$month"
 gk="ambit-llm_spend_group_ml-research_$day"; uk="ambit-llm_spend_group_ml-research_spend_user_user09@example.com_$day"
 vget() { valkey_cli GET "$1" 2>/dev/null | tr -d '\r'; }
-g0=$(vget "$gk"); u0=$(vget "$uk"); w0=$(vget "$wk"); m0=$(vget "$mk")
+g0=$(vget "$gk"); u0=$(vget "$uk"); w0=$(vget "$wk"); m0=$(vget "$mk"); um0=$(vget "$umk")
 command curl -s -o /dev/null -H "Authorization: Bearer $(token user09)" -H 'Content-Type: application/json' \
   -d '{"model":"mock/echo","messages":[{"role":"user","content":"contract"}]}' http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 for _ in $(seq 1 30); do [[ "$(vget "$gk")" == $(( ${g0:-0} + 3 )) && "$(vget "$uk")" == $(( ${u0:-0} + 3 )) ]] && break; sleep 1; done
 g1=$(vget "$gk"); u1=$(vget "$uk")
 [[ "$g1" == $(( ${g0:-0} + 3 )) && "$u1" == $(( ${u0:-0} + 3 )) ]] || fail "C15 spend keys or cost changed: $gk ${g0:-0}->$g1, $uk ${u0:-0}->$u1 (want +3 each)"
-[[ $(vget "$wk") == $(( ${w0:-0} + 3 )) && $(vget "$mk") == $(( ${m0:-0} + 1 )) ]] ||
-  fail "C15 week or month key or unit changed: $wk ${w0:-0}->$(vget "$wk") (want +3), $mk ${m0:-0}->$(vget "$mk") (want +1)"
+[[ $(vget "$wk") == $(( ${w0:-0} + 3 )) && $(vget "$mk") == $(( ${m0:-0} + 1 )) && $(vget "$umk") == $(( ${um0:-0} + 1 )) ]] ||
+  fail "C15 week or month key or unit changed: $wk ${w0:-0}->$(vget "$wk") (want +3), $mk ${m0:-0}->$(vget "$mk") (want +1), $umk ${um0:-0}->$(vget "$umk") (want +1)"
 # A stream that turns usage off is rewritten to report it (a conditional transformation) and charged.
 command curl -s -o /dev/null -H "Authorization: Bearer $(token user09)" -H 'Content-Type: application/json' \
   -d '{"model":"mock/echo","stream":true,"stream_options":{"include_usage":false},"messages":[{"role":"user","content":"contract"}]}' http://llm.localtest.me:$HOST_PORT/v1/chat/completions

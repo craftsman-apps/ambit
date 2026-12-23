@@ -87,7 +87,7 @@ spec:
           args: ["--copy-service"]
           env:
             - { name: LDAP_ORGANISATION, value: Acme }
-            - { name: LDAP_DOMAIN, value: example.com }
+            - { name: LDAP_DOMAIN, value: acme.test }
             - { name: LDAP_ADMIN_PASSWORD, value: ldap-admin-pass }
             - { name: LDAP_TLS, value: "false" }
           ports: [{ containerPort: 389 }]

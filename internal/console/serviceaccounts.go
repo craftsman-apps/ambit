@@ -75,23 +75,21 @@ func adminEmail(by Session) (string, error) {
 	return e, nil
 }
 
-// CreateAccount creates the service account name in group. Names are never reused: any object at the record's
-// name, readable or not, keeps the name taken.
-func (s *KeyService) CreateAccount(ctx context.Context, by Session, name, group, description string) (Owner, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.createAccountLocked(ctx, by, "", name, group, description, "")
-}
-
-// CreateNamedAccount creates a service account from a display name with any characters: the account name is made
-// from it (names.go), with a suffix when that name was used before.
-func (s *KeyService) CreateNamedAccount(ctx context.Context, by Session, display, group, description string) (Owner, error) {
-	display, ferr := checkDisplayName("displayName", "name", display)
-	if ferr != nil {
-		return Owner{}, ferr
+// CreateAccount creates a service account with display as its display name. Without name, the account name is made
+// from display (names.go), with a suffix when that name was used before; with name, it is used as it is, and display
+// may be left out. Names are never reused: any object at the record's name, readable or not, keeps the name taken.
+func (s *KeyService) CreateAccount(ctx context.Context, by Session, display, name, group, description string) (Owner, error) {
+	if name == "" {
+		var ferr *fieldError
+		if display, ferr = checkDisplayName("displayName", "name", display); ferr != nil {
+			return Owner{}, ferr
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if name != "" {
+		return s.createAccountLocked(ctx, by, display, name, group, description, "")
+	}
 	for _, name := range nameCandidates(display, 40, "account", randomSuffixes(3)) {
 		o, err := s.createAccountLocked(ctx, by, display, name, group, description, "")
 		if !errors.Is(err, ErrNameTaken) {
@@ -136,6 +134,12 @@ func (s *KeyService) createAccountLocked(ctx context.Context, by Session, displa
 	group, description = strings.TrimSpace(group), strings.TrimSpace(description)
 	if !accountNamePattern.MatchString(name) {
 		return Owner{}, badField("name", "The name must be lowercase letters, digits and dashes, starting and ending with a letter or digit, at most 40 characters.")
+	}
+	if display != "" {
+		var ferr *fieldError
+		if display, ferr = checkDisplayName("displayName", "name", display); ferr != nil {
+			return Owner{}, ferr
+		}
 	}
 	if err := checkAccountFields(group, description); err != nil {
 		return Owner{}, err

@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -478,6 +479,36 @@ func TestRevokeErrorsNeverContainTokens(t *testing.T) {
 	_, err := conns.Revoke(t.Context(), g)
 	if err == nil || strings.Contains(err.Error(), "rt-user01") || !strings.Contains(err.Error(), "[token]") {
 		t.Fatalf("error: %v", err)
+	}
+}
+
+// A provider that echoes what it got puts neither the app's client secret nor the header that carries it into the error,
+// which the offboarding record and the person page show; also not a part of it where a long answer is cut.
+func TestRevokeErrorsNeverContainTheClientSecret(t *testing.T) {
+	for _, padding := range []int{0, 150, 175, 190} {
+		echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, secret, _ := r.BasicAuth()
+			http.Error(w, strings.Repeat("x", padding)+" "+secret+" "+r.Header.Get("Authorization"), http.StatusUnauthorized)
+		}))
+		t.Cleanup(echo.Close)
+		saas := newFakeSaaS(t)
+		conns, c := connFixture(t, saas)
+		connect(t, conns, testAuthOnly(), "user01@example.com", "user01")
+		var conn v1.Connection
+		_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn)
+		conn.Spec.RevocationURL = echo.URL + "/revoke"
+		_ = c.Update(t.Context(), &conn)
+		g, _ := conns.Store.GetAny(t.Context(), "user01@example.com", "jira")
+		_, err := conns.Revoke(t.Context(), g)
+		if err == nil {
+			t.Fatal("no error")
+		}
+		basic := base64.StdEncoding.EncodeToString([]byte("ambit:conn-secret"))
+		for _, part := range []string{"conn-s", basic[:8]} {
+			if strings.Contains(err.Error(), part) {
+				t.Errorf("padding %d: %v", padding, err)
+			}
+		}
 	}
 }
 

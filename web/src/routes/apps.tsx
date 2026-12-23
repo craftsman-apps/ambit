@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { isProposed, sendJSON, useConfig, type PresetView, type PullRequest, type Unfinished } from "@/api";
 import { Button } from "@/components/ui/button";
 import { PullRequestNotice } from "@/components/pull-request";
+import { linkClass } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { Field, NameField, SubmitBar, inputClass, useCreateForm } from "@/components/form";
 import { appProblems, newOperation, savedAs } from "@/lib/forms";
@@ -73,7 +74,7 @@ function AppForm({ callbackURL, taken, onDone }: { callbackURL: string; taken: R
 // an MCP server reached by URL then names the app, and each call carries the caller's own token.
 // Offboarding revokes at the provider in its own format (GitHub, Slack, Notion, HubSpot, or RFC 7009);
 // see docs/offboarding.md. HubSpot can revoke only the renewal token.
-function Revokes({ url }: { url?: string }) {
+export function Revokes({ url }: { url?: string }) {
   if (!url) return <span className="text-warn">No: offboarding only forgets the grant</span>;
   if (url.includes("/oauth/v1/refresh-tokens")) return <>Yes, within 30 minutes (HubSpot ends only the renewal token)</>;
   return <>Yes</>;
@@ -114,20 +115,22 @@ function PresetGrid({ onCustom }: { onCustom: () => void }) {
   );
 }
 
-function UnfinishedAdditions() {
+// only: the additions of one app, on its page.
+export function UnfinishedAdditions({ only }: { only?: string }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["unfinished"], queryFn: () => get<Unfinished[]>("/api/apps/unfinished") });
   const [confirm, setConfirm] = useState<string | null>(null);
   const done = () => { qc.invalidateQueries({ queryKey: ["unfinished"] }); qc.invalidateQueries({ queryKey: ["apps"] }); };
   const finish = useMutation({ mutationFn: (op: string) => sendJSON("POST", `/api/apps/unfinished/${encodeURIComponent(op)}/finish`, {}), onSuccess: done });
   const remove = useMutation({ mutationFn: (op: string) => sendJSON("DELETE", `/api/apps/unfinished/${encodeURIComponent(op)}`), onSuccess: () => { setConfirm(null); done(); } });
-  if (!q.data?.length) return null;
+  const list = q.data?.filter((u) => !only || u.app === only) ?? [];
+  if (!list.length) return null;
   return (
     <div className="space-y-2 rounded-md border border-line p-4">
       <h2 className="font-semibold">Unfinished additions</h2>
       <p className="text-small text-muted">These apps were only partly added. Finish them, or remove what was created.</p>
       {(finish.isError || remove.isError) && <p className="text-bad" role="alert">{(finish.error ?? remove.error)?.message}</p>}
-      {q.data.map((u) => (
+      {list.map((u) => (
         <div key={u.operation} className="flex flex-wrap items-center gap-3" data-testid={`unfinished-${u.operation}`}>
           <span className="font-mono">{u.app}</span>
           <span className="text-muted">missing: {u.missing.join(", ")}</span>
@@ -155,6 +158,7 @@ export function AppsPage() {
   const [adding, setAdding] = useState(false);
   const [custom, setCustom] = useState(false);
   const close = () => { setAdding(false); setCustom(false); };
+  const navigate = useNavigate();
   const bind = useMutation({
     mutationFn: (name: string) => sendJSON("PUT", `/api/apps/${encodeURIComponent(name)}/bind`, {}),
     onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["apps"] }); if (isProposed(res)) setPR(res.pullRequest); },
@@ -188,8 +192,10 @@ export function AppsPage() {
             <thead><tr className="border-b border-line"><th className={th}>App</th><th className={th}>Token URL</th><th className={th}>Scopes</th><th className={th}>Revokes on offboarding</th><th className={th}>Status</th><th className={th} /></tr></thead>
             <tbody>
               {q.data.apps.map((a) => (
-                <tr key={a.name} className="border-b border-line-soft align-top" data-testid={`app-${a.name}`}>
-                  <td className="px-3 py-2.5"><span className="font-medium">{a.displayName}</span><span className="block font-mono text-small text-muted">{a.name}</span>
+                // The row opens the App page; the name is the link for the keyboard. A click on a control of the row does only that.
+                <tr key={a.name} className="cursor-pointer border-b border-line-soft align-top hover:bg-sunken" data-testid={`app-${a.name}`}
+                  onClick={(e) => { if (!(e.target as HTMLElement).closest("a, button")) navigate({ to: "/settings/apps/$name", params: { name: a.name } }); }}>
+                  <td className="px-3 py-2.5"><Link to="/settings/apps/$name" params={{ name: a.name }} className={cn("font-medium", linkClass)}>{a.displayName}</Link><span className="block font-mono text-small text-muted">{a.name}</span>
                     {a.preset && <span className="block text-small text-muted">preset {a.preset}</span>}
                     {a.newerPreset && <span className="block text-small text-warn">A newer preset exists (version {a.newerPreset.version}): {a.newerPreset.changes.join("; ")}</span>}
                     {!a.bound && a.bindTo && <span className="block text-small">Not bound to a server <Button variant="outline" className="ml-1 w-auto" disabled={bind.isPending} onClick={() => bind.mutate(a.name)}>Bind to its server</Button>

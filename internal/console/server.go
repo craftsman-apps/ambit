@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/craftsman-apps/ambit/internal/identity"
@@ -94,7 +95,7 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 			return
 		}
 		// favicon.svg and other public build files. Not a session's address: it ends with a start time that has a dot.
-		if strings.Contains(r.URL.Path, ".") && !strings.HasPrefix(r.URL.Path, "/sessions/") {
+		if strings.Contains(r.URL.Path, ".") && !hasPrefixOf(r.URL.Path, "/sessions/", "/settings/apps/") {
 			static.ServeHTTP(w, r)
 			return
 		}
@@ -119,6 +120,10 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 		}
 	}
 	return securityHeaders(catalog.refusals(a, mux), a.secure)
+}
+
+func hasPrefixOf(path string, prefixes ...string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(path, p) })
 }
 
 // securityHeaders applies to every console response. The CSP allows no inline script,

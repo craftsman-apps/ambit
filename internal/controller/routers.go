@@ -35,6 +35,46 @@ type ClassifierInput struct {
 	HasKey    map[string]bool // classifier Model object name -> its credentials Secret has an Authorization entry
 }
 
+const msgNoClassifier = "ambit-router is not installed (routing.router.enabled=false); routes with a category are ignored, the rest is applied"
+
+// unservedRouter are the Ready reasons with which CompileRouters makes no virtual model. The other reasons are warnings.
+var unservedRouter = []string{"NameTaken", "UnknownDefault", "TooManyRoutes", "ClassifierModelInvalid", "CategoryConflict", "AmbiguousTarget"}
+
+// typedRoutes are the routes that the router's classifier type reads: none for type None, which always takes the default.
+func typedRoutes(r v1.ModelRouter) []v1.RouterRoute {
+	if typ := r.Spec.Classifier.Type; typ != "Rules" && typ != "LLM" {
+		return nil
+	}
+	return r.Spec.Routes
+}
+
+// keptRoutes are the routes that are served: a category route needs a classifier and a declared category, and every route a
+// Model. The rest says why routes were dropped.
+func keptRoutes(r v1.ModelRouter, byObject map[string]v1.Model, classified bool) (kept []v1.RouterRoute, missing, undeclared []string, needsClassifier bool) {
+	declared := map[string]bool{}
+	for _, cat := range r.Spec.Classifier.Categories {
+		declared[cat.Name] = true
+	}
+	for _, rt := range typedRoutes(r) {
+		if rt.Category != "" {
+			if !classified { // no classifier: the whole route is ignored
+				needsClassifier = true
+				continue
+			}
+			if !declared[rt.Category] {
+				undeclared = append(undeclared, rt.Category)
+				continue
+			}
+		}
+		if _, ok := byObject[rt.Model]; !ok {
+			missing = append(missing, rt.Model)
+			continue
+		}
+		kept = append(kept, rt)
+	}
+	return kept, missing, undeclared, needsClassifier
+}
+
 // CompileRouters adds one virtual AgentgatewayModel per valid router to res.Objects and returns each router's
 // Ready condition, plus the configuration ambit-router needs for the routers of type LLM. Call it after
 // RefuseUnpriced: each line repeats its target's final access expression. refused is RefuseUnpriced's result: the
@@ -81,10 +121,7 @@ func CompileRouters(routers []v1.ModelRouter, models []v1.Model, res *Result, ro
 			continue
 		}
 		typ := r.Spec.Classifier.Type
-		routes := r.Spec.Routes
-		if typ != "Rules" && typ != "LLM" {
-			routes = nil // type None: always the default
-		}
+		routes := typedRoutes(r)
 		if n := keywordCount(routes); len(routes) > 16 || n > maxKeywords {
 			conds[r.Name] = cond(metav1.ConditionFalse, "TooManyRoutes", fmt.Sprintf("%d routes and %d keywords; at most 16 and %d", len(routes), n, maxKeywords))
 			continue
@@ -103,29 +140,9 @@ func CompileRouters(routers []v1.ModelRouter, models []v1.Model, res *Result, ro
 				continue
 			}
 		}
-		declared := map[string]bool{}
-		for _, cat := range r.Spec.Classifier.Categories {
-			declared[cat.Name] = true
-		}
 		var missing, undeclared []string
-		needsClassifier := false
-		for _, rt := range routes {
-			if rt.Category != "" {
-				if !c.classified { // no classifier: the whole route is ignored
-					needsClassifier = true
-					continue
-				}
-				if !declared[rt.Category] {
-					undeclared = append(undeclared, rt.Category)
-					continue
-				}
-			}
-			if _, ok := byObject[rt.Model]; !ok {
-				missing = append(missing, rt.Model)
-				continue
-			}
-			c.kept = append(c.kept, rt)
-		}
+		var needsClassifier bool
+		c.kept, missing, undeclared, needsClassifier = keptRoutes(r, byObject, c.classified)
 		if amb := ambiguous(append(targetNames(c.kept), r.Spec.Default), byObject, models); amb != "" {
 			conds[r.Name] = cond(metav1.ConditionFalse, "AmbiguousTarget", amb)
 			continue
@@ -143,7 +160,7 @@ func CompileRouters(routers []v1.ModelRouter, models []v1.Model, res *Result, ro
 		}
 		switch {
 		case typ == "LLM" && !ci.Installed:
-			c.reasons, c.msgs = append(c.reasons, "ClassifierNotInstalled"), append(c.msgs, "ambit-router is not installed (routing.router.enabled=false); routes with a category are ignored, the rest is applied")
+			c.reasons, c.msgs = append(c.reasons, "ClassifierNotInstalled"), append(c.msgs, msgNoClassifier)
 		case needsClassifier:
 			c.reasons, c.msgs = append(c.reasons, "CategoryNeedsClassifier"), append(c.msgs, "routes with a category need a classifier (type LLM); they are ignored, the rest is applied")
 		}

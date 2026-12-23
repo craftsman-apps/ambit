@@ -216,6 +216,10 @@ The Kubernetes libraries stay on the 0.37 line at v0.37.4 (it was v0.37.3): v0.3
 
 A script or an agent that looks for the text "unknown resource" after a tool call must look for the code `-32602` instead. The other methods (`prompts/get`, `resources/read` and so on) keep "unknown resource". Rolling back to 0.9.0 brings the old text back.
 
+## To the release with a page for each person (0.10.0)
+
+**No manual step.** Agents that were connected before the upgrade have no recorded groups from their sign-in: until their grants end (`oauth.maxGrantDays`), the person page says that the person may be able to use more than it lists.
+
 ## To the release where normal users see a catalogue without private fields (0.10.0)
 
 A person who is not an admin now gets from the console only what they need: a catalogue of models, servers and approved tools, their own requests, keys, agents and usage, and the access rules that apply to them ([What each person sees](console.md#what-each-person-sees)). Admins see what they saw before. Approvers still see every server request with its address.
@@ -228,6 +232,8 @@ A person who is not an admin now gets from the console only what they need: a ca
 ```sh
 kubectl get servers,serverrequests,connections.ambitproject.dev -A -o jsonpath='{range .items[*]}{.kind}{" "}{.metadata.name}{" "}{.spec.url}{" "}{.spec.server.url}{" "}{.spec.serverURL}{" "}{.spec.resource}{" "}{.spec.authorizationURL}{" "}{.spec.tokenURL}{" "}{.spec.revocationURL}{"\n"}{end}' | grep -E '://[^/ ]*@'
 ```
+
+The command does not find a password that contains a slash.
 
 ## To 0.9.0: what to do, in order (0.9.0)
 

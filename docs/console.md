@@ -134,6 +134,32 @@ The same pages for a person who is not an admin, then for an admin:
 
 ![The same kind of page for an admin, with the image and who approved the server.](assets/console/admin-server-page.png)
 
+## The person page
+
+`/people/<person ID>` answers "what can this person use, and why". It is for admins only. Other people see "Only admins can see this page", the same words for every person.
+
+The page is addressed by the [person ID](audit.md#person-ids) and not by the email address, so that the address is in no URL, no browser history and no access log. For an admin, a person's address on the Audit, Agents, Keys, server request and App pages opens the page. An admin who has only the address types it under **Settings → Offboarding → Open the page of a person**. There is no list of people. Scripts find the ID with `POST /api/people/lookup` and the body `{"email": "person@example.com"}`, then read `GET /api/people/{id}` (both admins only).
+
+- **Header:** the address, the state (active, held or offboarded) and the groups. Ambit reads groups only when a person signs in: to the console (also with `ambit key create`), or for an app or agent that they connect (OAuth). The page shows the groups of the last sign-in of each kind with its date, and counts the rules of all of them. An agent that was connected before the last sign-in for apps and agents keeps the groups of its own sign-in, for up to `oauth.maxGrantDays`: the page then says that the person may be able to use more than it lists. Tokens of your own identity provider can carry other groups, which the page does not count. Keys, their inactivity limit and Budgets go by the console sign-in only. Without any sign-in the page says that the groups are not known, and it counts no rule that names a group.
+- **What this person can use:** models, MCP servers and tools, each with the access rule that allows it, whether the rule names everyone, one of their groups or their address, and whether it allows the tool only with certain arguments. The answer comes from the same rule code that the gateway policy is compiled from. A held or offboarded person can use nothing. What the gateway does not serve is not listed: a refused server, an image server that has not answered yet, a grant with argument limits while protection is off, a model without a price when the groups of every sign-in of the person have a dollar budget, and a router that the gateway does not serve or whose models are all closed to the person. A router that is listed can still refuse a request that it routes to a model the person may not use. In [audit-only mode](guides/audit-only.md) the access rules refuse nothing, and the page says that the person can use more than the list shows. While a change of the rules is not active at the gateway, the page says that the list may differ from what the gateway allows.
+- **Keys, agents and app connections:** names, state, dates and the last use of keys and agents ("not known" without an audit trail). No key value and no token. Older keys, agents and app connections that carry no person ID may be missing.
+- **Spend today against budgets:** the budgets that count this person, with today's use. "Not known" means that the audit store did not answer.
+- **Offboarding record**, when there is one, and a link to Audit filtered to the person.
+
+Each opening of the page is recorded: see [Who opened the page of a person](audit.md#who-opened-the-page-of-a-person). The page does not read again by itself; reload it to see new data.
+
+Only the present holder of an address has a page. An earlier holder, an erased person and an ID that Ambit does not know get the same answer: "Ambit has no page for this ID or address. Either it is not known, or the data of the person was erased. An erased person who is not offboarded can still use Ambit: check Settings → Offboarding." An erasure made with v0.8.3 or earlier also hides later holders of the address.
+
+Limits: Ambit stores no display name, so the page shows the address. A person who has never signed in to Ambit has no person ID and so no page: this covers a user who exists only over SCIM, and one who uses only tokens of your own identity provider. An address that SCIM provisioned again has no page until its next person signs in.
+
+![The person page for an admin: groups with the date of the last sign-in, the models and tools the person can use with the rule that allows each, their keys, agents, app connections and budgets.](assets/console/person-page.png)
+
+## The App page
+
+A row of **Settings → Apps** opens `/settings/apps/<name>`, for admins only. It shows what was set up at the provider (the preset's steps and the callback URL) and in Ambit (client ID, scopes, the three addresses, whether the app refers to a Secret for the client secret, the preset version), the servers that use the app and the people who connected it. The client secret is never shown. It has the actions of the Apps table: **Bind to its server**, **Remove** and, for an addition that stopped half way, **Finish**. Server names in **My connections** and on a server page link to it for admins.
+
+![The App page: the provider steps and callback URL, the settings in Ambit, the servers that use the app and the people who connected it.](assets/console/app-page.png)
+
 ## The Usage page
 
 ![The Usage page at 1280 pixels wide: period buttons, six tiles with changes from the previous period, a chart of requests per day stacked by model with one model marked "no price", and the cards LLM by model, MCP tool calls and Who.](assets/console/usage.png)

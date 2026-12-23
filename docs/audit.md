@@ -21,7 +21,7 @@ Every filter is optional. Filters work alone and together; a call must match all
 | Field | What it matches |
 |---|---|
 | **Email** | The person the call was made as. A call of a person-mode [agent](agents.md) counts as its owner's. Refusals that the gateway logged without an email are included. When the address belonged to more than one person, a **Person** list appears: **All people of the address**, **Current person (since <date>)** or **Former person (until <date>)** |
-| **Person** | The random person ID of the call (`ambit.person`). It is shown for each call in the list and as **Person** in the call detail. It is never the identity provider's account ID; the raw account ID is not shown on the Audit page |
+| **Person** | The random person ID of the call (`ambit.person`). It is shown for each call in the list and as **Person** in the call detail. It is never the identity provider's account ID; the raw account ID is not shown on the Audit page. A search can filter by the person ID alone: **Audit of this person** on the [person page](console.md#the-person-page) does this |
 | **Model** | The model the call used. For a call the gateway refused before it chose a model, the name the client asked for. For a call that went through a [router](routing.md), the router's name matches too |
 | **MCP server** | The server of a tool call, by the name of the `McpServer` |
 | **Tool** | The tool name. Combine it with a server: two servers can have a tool with the same name |
@@ -53,6 +53,26 @@ The gateway writes `ambit.person` on each call: `apiKey.person` for a valid key 
 `GET /api/audit` returns `person` in each call and takes the filter `person` (the person ID). When the email filter matches an address that belonged to more than one person, the answer also has `people`: the current person and each former person, with `person`, `current` and the dates `since`/`until`. The Audit page offers that choice, shows the person per call, and shows **Person** in the call detail. `subject` is empty for calls that carry a person; use `person`. A call without a person (a token of another issuer, or before 0.9.0) keeps its token subject. The Audit log export's `calls.csv` has `person` as its new last column (empty for a call without a person and for calls before 0.9.0); its `subject` column keeps its place and follows the same rule. The version before 0.9.0 has no `person` column. The export manifest records the number of subjects used for the email filter as `subject_count`, not the subjects. The offboarding export gets the same last column.
 
 **What does not use the person ID.** Most refused, Tool health and Sessions count people by the email of the call, else its token subject, so two holders of one address count as one person there (see below). Approvers keep the email. Guard records join the access log by call ID, which now has `ambit.person`. Refusal records of `address-reused` and `address-held` carry the email only, because the refused account has no person.
+
+### Who opened the page of a person
+
+Each time an admin opens the [person page](console.md#the-person-page), the console writes one record to `otel.otel_logs` with `ambit.kind` = `person-viewed`, the admin's address (`ambit.actor`), their console role (`ambit.actor.role`) and the person ID of the person whose page it was (`ambit.viewed.person`). The record holds **no address of the viewed person**. **The Audit page and the Audit log export do not show these records.** To answer "who opened the page of this person", ask ClickHouse, with the person ID in place of `p-...` (the link "Audit of this person" on the person page has it as `person`):
+
+```sql
+SELECT Timestamp, LogAttributes['ambit.actor'] AS who, LogAttributes['ambit.actor.role'] AS role
+FROM otel.otel_logs
+WHERE LogAttributes['ambit.kind'] = 'person-viewed' AND LogAttributes['ambit.viewed.person'] = 'p-...'
+ORDER BY Timestamp DESC
+```
+
+- After an [erasure](offboarding.md#stored-usage-data-of-the-person) the record stays and still holds no address. Somebody who may read the Secrets in the Ambit namespace can still match the person ID to the address, because Ambit keeps the owner record and the offboarding record.
+- The record follows `evidence.retention`. With `evidence.enabled` off there is no record, only a line in the console log with the admin's address and the person ID.
+- [The export to your monitoring](#send-records-to-your-monitoring) sends the record with `ambit.kind`, `ambit.actor` and `ambit.actor.role`, without `ambit.viewed.person`.
+- The page is shown also when the record cannot be delivered, as with other reads by an admin; the console counts the failure.
+
+### Addresses in the access log
+
+The console is served by the same gateway as the models and MCP servers, and the gateway's access log records the **path and the query** of each request (in `otel.otel_logs` as `url.path` and `url.query`, and in the line of the gateway pod's log). So an email address that an admin searches can be there: in an Audit or Usage search, in an audit export, in a Sessions link of one person, or in the decision on a held address (`POST /api/people/<email>/resolve`), and in the lookup that your identity provider sends over SCIM (`GET /scim/v2/Users?filter=...`). Such a record follows `evidence.retention`, and the [erase statements](offboarding.md#stored-usage-data-of-the-person) do not match it. The person page is not affected: its address holds the person ID only.
 
 ## Why a call was refused
 

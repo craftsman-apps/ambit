@@ -95,6 +95,10 @@ type Owner struct {
 	Groups     []string  `json:"groups"`
 	SignedIn   time.Time `json:"signedIn"`
 	Offboarded bool      `json:"offboarded"`
+	// The groups of the person's last OAuth sign-in (an agent or app they connected). Only the person page reads them: keys, their
+	// inactivity limit and Budgets go by Groups and SignedIn, which a console sign-in writes.
+	OAuthGroups   []string  `json:"oauthGroups,omitempty"`
+	OAuthSignedIn time.Time `json:"oauthSignedIn,omitzero"`
 	// The person of the address (person.go). A record without these fields (0.8.2) is not bound.
 	Person     string           `json:"person,omitempty"`     // "p-" + 24 characters of base32; "" = not bound
 	Generation int              `json:"generation,omitempty"` // 1 at the first bind; +1 at each "a new person" and at each bind after Released

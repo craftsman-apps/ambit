@@ -295,6 +295,30 @@ func (s *KeyService) BindPerson(ctx context.Context, email string, id SignInIden
 	return s.bindWrite(ctx, email, id, hash, boot, via)
 }
 
+// SetOAuthGroups keeps the groups of the person's last OAuth sign-in for the person page. It never touches Groups or SignedIn,
+// which the person's keys carry and count their inactivity from.
+func (s *KeyService) SetOAuthGroups(ctx context.Context, email, person string, groups []string) error {
+	email, ok := identity.CanonicalEmail(email)
+	if !ok || person == "" {
+		return ErrBadInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, cancel, err := s.opCtx(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	_, _, err = s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
+		if !exists || o.Person != person || o.Released || o.Offboarded || o.Held != nil {
+			return false, nil
+		}
+		o.OAuthGroups, o.OAuthSignedIn = groups, s.now()
+		return true, nil
+	})
+	return err
+}
+
 // bindWrite runs the rule under the key lock and inside the leadership term, and writes what it decides.
 func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdentity, hash string, boot bool, via string) (string, error) {
 	s.mu.Lock()
@@ -329,6 +353,9 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 					prev.Accounts = append(prev.Accounts, PersonAccount{Source: idn.Source, SubjectHash: idn.SubjectHash})
 				}
 				o.Previous = append(o.Previous, prev)
+			}
+			if !first { // the groups of the former person are not the new person's: the next sign-in writes them
+				o.Groups, o.SignedIn, o.OAuthGroups, o.OAuthSignedIn = nil, time.Time{}, nil, time.Time{}
 			}
 			o.Person, o.Generation, o.BoundAt, o.Released, o.Held, o.Resolving = person, o.Generation+1, now, false, nil, nil
 			o.Identities = []PersonIdentity{{Source: NormalizeSource(id.Source), Subject: id.Subject, SubjectHash: hash, First: now, Last: now}}
@@ -857,7 +884,7 @@ func (s *KeyService) FinishNewPerson(ctx context.Context, email, id string) (for
 		o.Previous = append(o.Previous, prev)
 		h := o.Held
 		o.Person, o.Generation, o.BoundAt = newID, o.Generation+1, now
-		o.Groups, o.SignedIn = nil, time.Time{} // the groups of the former person are not the new person's: the next sign-in writes them
+		o.Groups, o.SignedIn, o.OAuthGroups, o.OAuthSignedIn = nil, time.Time{}, nil, time.Time{} // the groups of the former person are not the new person's: the next sign-in writes them
 		o.Identities = []PersonIdentity{{Source: NormalizeSource(h.Source), Subject: h.Subject, SubjectHash: h.SubjectHash, First: now, Last: now}}
 		o.Held, o.Resolving, o.Released = nil, nil, false
 		o.AdoptPerson, o.LegacyStamp, o.LegacyRetire = "", nil, nil // a new person adopts nothing
@@ -944,6 +971,9 @@ func (s *KeyService) ClearErasedSubject(ctx context.Context, email, person strin
 		}
 		changed := false
 		if o.Person == person {
+			if !o.OAuthSignedIn.IsZero() {
+				o.OAuthGroups, o.OAuthSignedIn, changed = nil, time.Time{}, true
+			}
 			for i := range o.Identities {
 				if o.Identities[i].Subject != "" {
 					o.Identities[i].Subject = ""

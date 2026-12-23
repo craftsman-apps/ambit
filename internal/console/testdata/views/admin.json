@@ -302,6 +302,68 @@
     },
     "status": 200
   },
+  "/api/apps/jira/page": {
+    "body": {
+      "authorizationURL": "https://jira.example/authorize",
+      "bindTo": "https://private-host.example/mcp",
+      "bound": false,
+      "callbackURL": "/connections/callback",
+      "clientID": "private-client",
+      "clientSecretSet": true,
+      "createdBy": "",
+      "displayName": "Jira",
+      "gitManaged": false,
+      "message": "",
+      "name": "jira",
+      "people": [
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "admin@example.com",
+          "person": "PERSON-admin@example.com",
+          "state": "broken"
+        },
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "approver@example.com",
+          "person": "PERSON-approver@example.com",
+          "state": "broken"
+        },
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "owner@example.com",
+          "person": "PERSON-owner@example.com",
+          "state": "broken"
+        },
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "viewer@example.com",
+          "person": "PERSON-viewer@example.com",
+          "state": "broken"
+        }
+      ],
+      "ready": "Unknown",
+      "revocationURL": "http://127.0.0.1:1/private-revoke",
+      "scopes": [],
+      "servers": [
+        {
+          "displayName": "CRM",
+          "name": "crm"
+        }
+      ],
+      "tokenURL": "https://private-token-host.example/token"
+    },
+    "status": 200
+  },
+  "/api/apps/no-such-app/page": {
+    "body": {
+      "error": "no app named no-such-app"
+    },
+    "status": 404
+  },
   "/api/changes": {
     "body": [
       {
@@ -536,6 +598,54 @@
       }
     ],
     "status": 200
+  },
+  "/api/people/PERSON-viewer@example.com": {
+    "body": {
+      "accessMode": "enforce",
+      "agents": [],
+      "budgets": [],
+      "connections": [
+        {
+          "app": "jira",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "displayName": "Jira",
+          "state": "broken"
+        }
+      ],
+      "earlierAgentGroups": false,
+      "email": "viewer@example.com",
+      "grantDays": 0,
+      "groups": [],
+      "groupsAsOf": null,
+      "keys": [],
+      "models": [
+        {
+          "displayName": "gemma display",
+          "grants": [
+            {
+              "rule": "all-rule",
+              "via": "everyone"
+            }
+          ],
+          "name": "gemma",
+          "router": false
+        }
+      ],
+      "oauthGroups": [],
+      "oauthGroupsAsOf": null,
+      "offboarding": [],
+      "person": "PERSON-viewer@example.com",
+      "rulesNotActive": false,
+      "servers": [],
+      "state": "active"
+    },
+    "status": 200
+  },
+  "/api/people/p-zzzzzzzzzzzzzzzzzzzzzzzz": {
+    "body": {
+      "error": "Ambit has no page for this ID or address. Either it is not known, or the data of the person was erased. An erased person who is not offboarded can still use Ambit: check Settings → Offboarding."
+    },
+    "status": 404
   },
   "/api/prices/licence": {
     "body": "(not JSON)",

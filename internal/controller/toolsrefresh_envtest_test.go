@@ -25,7 +25,7 @@ func TestToolReadPlanAndFailure(t *testing.T) {
 	if err := envClient.Create(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	now, reads := time.Now(), 0
+	now, reads := time.Now().Truncate(time.Microsecond), 0
 	var fail error
 	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, Now: func() time.Time { return now },
 		ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) {
@@ -159,7 +159,7 @@ func TestNewestVersionOnlyServer(t *testing.T) {
 	if err := envClient.Create(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
+	now := time.Now().Truncate(time.Microsecond)
 	c := &counting{Client: envClient}
 	r := &Reconciler{Client: c, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, Now: func() time.Time { return now },
 		ListTools: func(ctx context.Context, sv v1.Server) ([]v1.Tool, error) {
@@ -207,7 +207,7 @@ func TestNoRetryLeftAfterAdmission(t *testing.T) {
 	if err := envClient.Create(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
+	now := time.Now().Truncate(time.Microsecond)
 	fail := errors.New("connection refused")
 	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, Now: func() time.Time { return now },
 		ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) {

@@ -134,6 +134,10 @@ After a rollback to 0.9.0, a server with `temporaryFolder` loses its folder and 
 - **While the pods are replaced,** an old console pod that still runs cannot check the password of the bootstrap admin again (the fresh-password step of content capture and of the people decisions) because the plain key is gone. The sign-in itself is not affected. The step works again when the old pod has stopped.
 - **Rolling back.** `helm rollback` to 0.9.0 works, but the 0.9.0 console needs the plain key for the fresh-password step and does not make it again, because the Secret exists. Dex keeps the hash, so the bootstrap admin can still sign in. To get the step back after a rollback, delete the Secret and restart the console: the 0.9.0 console makes a new password and writes it into Dex and the Secret again.
 
+## To the release with a page for each person (0.10.0)
+
+**No manual step.** Agents that were connected before the upgrade have no recorded groups from their sign-in: until their grants end (`oauth.maxGrantDays`), the person page says that the person may be able to use more than it lists.
+
 ## To the release where normal users see a catalogue without private fields (0.10.0)
 
 A person who is not an admin now gets from the console only what they need: a catalogue of models, servers and approved tools, their own requests, keys, agents and usage, and the access rules that apply to them ([What each person sees](console.md#what-each-person-sees)). Admins see what they saw before. Approvers still see every server request with its address.

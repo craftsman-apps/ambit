@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,9 +18,12 @@ import (
 	"github.com/craftsman-apps/ambit/internal/controller"
 	collogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	"google.golang.org/grpc"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const nextPerson = "p-abcdefghijklmnopqrstuvwx"
@@ -559,5 +563,168 @@ func TestPersonPageSaysWhenARuleChangeIsNotActive(t *testing.T) {
 		if _, p, body := f.personPage(t, f.person[viewerEmail]); !p.RulesNotActive {
 			t.Errorf("%s: %s", reason, body)
 		}
+	}
+}
+
+// An agent that was connected before the last sign-in for apps and agents keeps the groups of its own sign-in: the page says so.
+func TestPersonPageSaysWhenAnAgentHasEarlierGroups(t *testing.T) {
+	f := newViewsFixture(t)
+	f.cat.OAuthGrantDays = 14
+	now := t0
+	f.keys.Now = func() time.Time { return now }
+	warned := func(step string, want bool) {
+		t.Helper()
+		code, p, body := f.personPage(t, f.person[ownerEmail])
+		if code != http.StatusOK || p.EarlierAgentGroups != want || p.GrantDays != 14 && want {
+			t.Errorf("%s: %d %s", step, code, body)
+		}
+	}
+	warned("only an agent made by hand", false)
+	f.oauthSignIn(t, ownerEmail, "eng", "ops")
+	now = now.Add(time.Minute)
+	if _, err := f.keys.CreateAgent(context.Background(), Session{Email: ownerEmail, Person: f.person[ownerEmail], Role: RoleViewer, SignedIn: now.Unix()},
+		AgentInput{DisplayName: "Connected", Platform: "grok", Grant: "g-abc-123456"}); err != nil {
+		t.Fatal(err)
+	}
+	warned("one sign-in", false)
+	now = now.Add(time.Hour)
+	f.oauthSignIn(t, ownerEmail, "eng")
+	warned("a later sign-in with other groups", true)
+	if _, _, err := f.keys.changeOwner(context.Background(), ownerEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.OAuthGroups, o.OAuthSignedIn = nil, time.Time{}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	warned("no groups of a sign-in are recorded", true)
+	now = now.Add(15 * 24 * time.Hour)
+	warned("the grant is older than a grant may be", false)
+	f.cat.OAuthGrantDays = 0
+	if _, p, body := f.personPage(t, f.person[ownerEmail]); !p.EarlierAgentGroups || p.GrantDays != 0 {
+		t.Errorf("grants without an age limit: %s", body)
+	}
+}
+
+// The answer says which access mode the page's lists are for; "" when the published mode cannot be read.
+func TestPersonPageHasTheAccessMode(t *testing.T) {
+	f := newViewsFixture(t)
+	ctx := context.Background()
+	mode := func(step, want string) {
+		t.Helper()
+		code, p, body := f.personPage(t, f.person[viewerEmail])
+		if code != http.StatusOK || p.AccessMode != want {
+			t.Errorf("%s: %d %s", step, code, body)
+		}
+	}
+	mode("the install's default", "enforce")
+	var cm corev1.ConfigMap
+	key := client.ObjectKey{Namespace: testNS, Name: controller.AccessModeConfigMap}
+	if err := f.cat.Client.Get(ctx, key, &cm); apierrors.IsNotFound(err) {
+		cm = corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}, Data: map[string]string{"mode": "audit"}}
+		err = f.cat.Client.Create(ctx, &cm)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err != nil {
+			t.Fatal(err)
+		}
+		cm.Data["mode"] = "audit"
+		if err := f.cat.Client.Update(ctx, &cm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mode("published", "audit")
+	f.cat.Client = interceptor.NewClient(f.cat.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+			if k.Name == controller.AccessModeConfigMap {
+				return errors.New("no answer")
+			}
+			return c.Get(ctx, k, o, opts...)
+		}})
+	mode("cannot be read", "")
+}
+
+// The App page reads the owner records, the erasure marks and the migration state once, however many people connected the app.
+func TestAppPageReadsDoNotGrowWithThePeople(t *testing.T) {
+	f := newViewsFixture(t)
+	ctx := context.Background()
+	kube := kubefake.NewClientset()
+	f.cat.Erased = &CaptureKeys{Kube: kube, Namespace: testNS}
+	if _, err := f.cat.Erased.EnsureSalt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	counted := interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+			reads++
+			return c.Get(ctx, k, o, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+			reads++
+			return c.List(ctx, l, opts...)
+		}})
+	f.cat.Client, f.keys.Client, f.keys.Grants.Client = counted, counted, counted
+	people := 0
+	open := func(want int) int {
+		t.Helper()
+		for ; people < want; people++ {
+			email := fmt.Sprintf("connected%d@example.com", people)
+			id, err := f.keys.BindPerson(ctx, email, signIn1(srcAcme, email), ViaConsole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.keys.Grants.Put(ctx, &Grant{Email: email, Person: id, Connection: "jira", State: grantBrokenState, ConnectedAt: t0, CheckedAt: t0}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reads = 0
+		kube.ClearActions()
+		r := do(t, f.h, "GET", "/api/apps/jira/page", f.cookies["admin"], nil)
+		if r.Code != http.StatusOK {
+			t.Fatal(r.Code, r.Body)
+		}
+		if got := len(decodeAs[AppPage](t, r.Body.String()).People); got != 4+want { // the fixture has four readers
+			t.Fatalf("%d people listed, want %d", got, 4+want)
+		}
+		return reads + len(kube.Actions())
+	}
+	if few, many := open(3), open(30); few != many {
+		t.Errorf("%d reads for 7 people, %d for 34", few, many)
+	}
+}
+
+// A model without a price is refused to credentials whose groups have a dollar budget. The page hides it only when the groups
+// of every known sign-in have one.
+func TestPersonPageHidesAnUnpricedModelOnlyWhenEverySignInIsBudgeted(t *testing.T) {
+	f := newViewsFixture(t)
+	f.cat.Budgets = &Budgets{Client: f.c, Namespace: testNS}
+	var gemma v1.Model
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: testNS, Name: "gemma"}, &gemma); err != nil {
+		t.Fatal(err)
+	}
+	gemma.Spec.Price = nil
+	if err := f.c.Update(context.Background(), &gemma); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Create(context.Background(), &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "ops", Namespace: testNS},
+		Spec: v1.BudgetSpec{Group: "ops", UserDollarsPerDay: "5"}}); err != nil {
+		t.Fatal(err)
+	}
+	listed := func() bool {
+		t.Helper()
+		code, p, body := f.personPage(t, f.person[viewerEmail])
+		if code != http.StatusOK {
+			t.Fatal(code, body)
+		}
+		return slices.ContainsFunc(p.Models, func(m PersonModel) bool { return m.Name == "gemma" })
+	}
+	f.oauthSignIn(t, viewerEmail, "eng", "ops")
+	if listed() {
+		t.Error("the only known sign-in has a dollar budget")
+	}
+	f.signedIn(t, viewerEmail, "eng")
+	if !listed() {
+		t.Error("a key of the console sign-in may call the model")
 	}
 }

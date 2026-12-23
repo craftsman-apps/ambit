@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { ApiError, getJSON, useConfig, useMe, type PersonGrant, type PersonPageData } from "@/api";
+import { ApiError, getJSON, useMe, type PersonGrant, type PersonPageData } from "@/api";
 import { DetailHeader, DetailPage, DetailSkeleton, Empty, ErrorWithRetry, Facts, linkClass, Problems, Section, TitleHeading } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { agentPath } from "@/lib/agent-detail";
@@ -82,14 +82,15 @@ function Access({ p }: { p: PersonPageData }) {
 }
 
 function Body({ p }: { p: PersonPageData }) {
-  const audit = useConfig().data?.accessMode === "audit";
   const active = p.state === "active";
   return (
     <>
       <DetailHeader name={p.email} status={<Status ready={stateTone[p.state]} text={stateText[p.state]} />}
         actions={<Link to="/audit" search={{ person: p.person }} className={linkClass}>Audit of this person</Link>} />
       <Problems items={[
-        ...(active && audit ? ["Audit-only mode is on: the access rules are recorded and not enforced, so this person can use more than this list shows."] : []),
+        ...(active && p.accessMode === "audit" ? ["Audit-only mode is on: the access rules are recorded and not enforced, so this person can use more than this list shows."] : []),
+        ...(active && !p.accessMode ? ["Ambit cannot tell whether audit-only mode is on. In that mode the access rules are not enforced, so this person may be able to use more than this list shows."] : []),
+        ...(active && p.earlierAgentGroups ? [`An agent that was connected earlier keeps the groups of its own sign-in${p.grantDays ? `, for up to ${p.grantDays} days` : " until its grant ends"}. This person may be able to use more than this list shows.`] : []),
         ...(active && p.rulesNotActive ? ["The last rule change is not active at the gateway. This person may be able to use more or less than this list shows."] : []),
         ...(active && !p.groupsAsOf && !p.oauthGroupsAsOf ? ["Ambit has no groups for this person from any sign-in. Rules for a group are not counted below."] : []),
       ]} />

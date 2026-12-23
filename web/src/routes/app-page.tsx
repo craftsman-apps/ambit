@@ -81,6 +81,7 @@ function Body({ a }: { a: AppPageData }) {
             </table>
           </div>
         )}
+        <p className="mt-2 text-small text-muted">Earlier holders of an address and erased people are not listed.</p>
       </Section>
       <DangerZone>
         {a.gitManaged && !gitops ? <p className="text-muted">This app is managed in Git: remove it there.</p>

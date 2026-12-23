@@ -1,6 +1,7 @@
 package console
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,12 +10,15 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/identity"
 	"github.com/craftsman-apps/ambit/internal/otlplog"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -26,7 +30,7 @@ import (
 
 // noSuchPerson is the one answer for a person ID or an address that Ambit does not know, an earlier holder of an address, an
 // erased person and a service account.
-const noSuchPerson = "Ambit knows no such person."
+const noSuchPerson = "Ambit has no page for this ID or address. Either it is not known, or the data of the person was erased. An erased person who is not offboarded can still use Ambit: check Settings → Offboarding."
 
 // personViewedKind marks the record of one opening of a person page in otel_logs (LogAttributes['ambit.kind']).
 const personViewedKind = "person-viewed"
@@ -55,6 +59,11 @@ type PersonPage struct {
 	Connections    []PersonConnection  `json:"connections"`
 	Budgets        []PersonBudget      `json:"budgets"`
 	Offboarding    []PersonOffboarding `json:"offboarding"`
+	// EarlierAgentGroups: an agent of the person can still have the groups of an earlier sign-in, for up to GrantDays (0: until
+	// its grant ends), so the person may be able to use more than Models and Servers list.
+	EarlierAgentGroups bool   `json:"earlierAgentGroups"`
+	GrantDays          int    `json:"grantDays"`
+	AccessMode         string `json:"accessMode"` // "enforce" or "audit"; "" when the published mode cannot be read
 }
 
 type PersonModel struct {
@@ -164,6 +173,20 @@ func (c *Catalog) holder(ctx context.Context, email string) (holder, error) {
 	case o.Kind != "" || o.service():
 		return holder{}, errNoPerson
 	}
+	h := holderOf(o)
+	erased, err := readErasures(ctx, c.Erased)
+	if err != nil {
+		return holder{}, err
+	}
+	if erased.covers(email, h.since) {
+		return holder{}, errNoPerson
+	}
+	h.adopts, err = c.Keys.legacyAllowed(ctx, email, h.Person)
+	return h, err
+}
+
+// holderOf is the present holder that a person's owner record names, before the erasure marks and the migration state.
+func holderOf(o Owner) holder {
 	h := holder{Owner: o}
 	if people := personsOf(o); len(people) > 1 {
 		h.earlier, h.since = true, people[len(people)-1].Since
@@ -176,39 +199,41 @@ func (c *Catalog) holder(ctx context.Context, email string) (holder, error) {
 	if o.Released { // the address was provisioned again and its next person has not signed in: nothing of the record is theirs
 		h.earlier, h.Person, h.Groups, h.SignedIn, h.OAuthGroups, h.OAuthSignedIn = true, "", nil, time.Time{}, nil, time.Time{}
 	}
-	erased, err := erasedHolder(ctx, c.Erased, email, h.since)
-	if err != nil {
-		return holder{}, err
-	}
-	if erased {
-		return holder{}, errNoPerson
-	}
-	h.adopts, err = c.Keys.legacyAllowed(ctx, email, h.Person)
-	return h, err
+	return h
 }
 
-// erasedHolder says whether the person who holds the address since then was erased (POST /api/capture/erase). The mark of
-// an earlier holder's erasure ends at or before since.
-func erasedHolder(ctx context.Context, k *CaptureKeys, email string, since time.Time) (bool, error) {
+// erasures are the erasure marks (POST /api/capture/erase) and the salt they are keyed with; no salt: capture was never on.
+type erasures struct {
+	salt  []byte
+	marks map[string][]erasePeriod
+}
+
+func readErasures(ctx context.Context, k *CaptureKeys) (erasures, error) {
 	if k == nil {
-		return false, nil
+		return erasures{}, nil
 	}
-	hash, err := k.SubjectHash(ctx, email)
+	salt, err := k.Salt(ctx)
 	if errors.Is(err, ErrCaptureNoSalt) {
-		return false, nil // capture was never on
+		return erasures{}, nil
 	}
 	if err != nil {
-		return false, err
+		return erasures{}, err
 	}
 	marks, err := k.ErasedMarkScopes(ctx)
-	if err != nil {
-		return false, err
+	return erasures{salt, marks}, err
+}
+
+// covers says whether the person who holds the address since then was erased. The mark of an earlier holder's erasure ends at
+// or before since.
+func (e erasures) covers(email string, since time.Time) bool {
+	if e.salt == nil {
+		return false
 	}
-	periods, marked := marks[hash]
+	periods, marked := e.marks[capture.SubjectHash(e.salt, strings.ToLower(strings.TrimSpace(email)))]
 	if !marked || periods == nil {
-		return marked, nil
+		return marked
 	}
-	return slices.ContainsFunc(periods, func(p erasePeriod) bool { return p.To.IsZero() || p.To.After(since) }), nil
+	return slices.ContainsFunc(periods, func(p erasePeriod) bool { return p.To.IsZero() || p.To.After(since) })
 }
 
 func (c *Catalog) personPage(w http.ResponseWriter, r *http.Request, s Session) {
@@ -274,6 +299,13 @@ func (c *Catalog) describePerson(r *http.Request, email string, h holder) (Perso
 	p := PersonPage{Email: email, Person: h.Person, State: "active", Groups: nonNil(h.Groups), OAuthGroups: nonNil(h.OAuthGroups), Models: []PersonModel{},
 		Servers: []PersonServerView{}, Keys: []KeyView{}, Agents: []PersonAgent{}, Connections: []PersonConnection{},
 		Budgets: []PersonBudget{}, Offboarding: []PersonOffboarding{}}
+	var published corev1.ConfigMap
+	switch err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: controller.AccessModeConfigMap}, &published); {
+	case err == nil || apierrors.IsNotFound(err):
+		p.AccessMode = cmp.Or(published.Data["mode"], c.AccessMode, "enforce")
+	default:
+		slog.Error("person page: the access mode is not known", "err", err)
+	}
 	if !h.SignedIn.IsZero() {
 		p.GroupsAsOf = &h.SignedIn
 	}
@@ -281,8 +313,6 @@ func (c *Catalog) describePerson(r *http.Request, email string, h holder) (Perso
 		p.OAuthGroupsAsOf = &h.OAuthSignedIn
 	}
 	// The gateway allows what the groups of a key or of a token allow, so the page lists what either sign-in gave.
-	// ponytail: one union; a model without a price is hidden when any of these groups has a dollar budget, though the other
-	// sign-in's credentials may still call it. Compute per sign-in if that is ever asked.
 	groups := slices.Concat(h.Groups, h.OAuthGroups)
 	slices.Sort(groups)
 	groups = slices.Compact(groups)
@@ -293,7 +323,14 @@ func (c *Catalog) describePerson(r *http.Request, email string, h holder) (Perso
 		p.State = "held"
 	}
 	if p.State == "active" {
-		if err := c.personAccess(r, email, groups, &p); err != nil {
+		var signIns [][]string // the groups of each sign-in that is known
+		if !h.SignedIn.IsZero() {
+			signIns = append(signIns, h.Groups)
+		}
+		if !h.OAuthSignedIn.IsZero() {
+			signIns = append(signIns, h.OAuthGroups)
+		}
+		if err := c.personAccess(r, email, groups, signIns, &p); err != nil {
 			return p, err
 		}
 	}
@@ -312,6 +349,13 @@ func (c *Catalog) describePerson(r *http.Request, email string, h holder) (Perso
 			v := c.agentView(ctx, a, Session{Email: email, Person: h.Person})
 			p.Agents = append(p.Agents, PersonAgent{Name: v.Name, DisplayName: v.DisplayName, Mode: v.Mode, State: v.State})
 			refs = append(refs, agentRef{a.Name, a.Created})
+			// Only a connected agent has a sign-in of its own: the last one before it was made. Its groups end with its grant,
+			// which is not older than the agent.
+			live := c.OAuthGrantDays == 0 || c.Keys.now().Sub(a.Created) < time.Duration(c.OAuthGrantDays+1)*24*time.Hour
+			if p.State == "active" && a.Mode == ModePerson && a.State == StateActive && len(a.Grants) > 0 && live &&
+				(h.OAuthSignedIn.IsZero() || h.OAuthSignedIn.After(a.Created)) {
+				p.EarlierAgentGroups, p.GrantDays = true, c.OAuthGrantDays
+			}
 		}
 	}
 	c.personAgentUse(ctx, refs, p.Agents)
@@ -356,7 +400,7 @@ func (c *Catalog) personAgentUse(ctx context.Context, refs []agentRef, agents []
 }
 
 // personAccess fills Models and Servers with controller.PersonAccessOf, which reads the rules as the gateway policy does.
-func (c *Catalog) personAccess(r *http.Request, email string, groups []string, p *PersonPage) error {
+func (c *Catalog) personAccess(r *http.Request, email string, groups []string, signIns [][]string, p *PersonPage) error {
 	models, rules, err := c.load(r)
 	if err != nil {
 		return err
@@ -391,6 +435,14 @@ func (c *Catalog) personAccess(r *http.Request, email string, groups []string, p
 			return err
 		}
 		dollarGroups = controller.DollarGroups(budgets.Items)
+	}
+	// The gateway refuses a model without a price to a credential whose groups have a dollar budget. It is hidden only when the
+	// groups of every known sign-in have one: the page may show a little too much, never too little.
+	capped := func(set []string) bool {
+		return slices.ContainsFunc(dollarGroups, func(g string) bool { return slices.Contains(set, g) })
+	}
+	if slices.ContainsFunc(signIns, func(set []string) bool { return !capped(set) }) {
+		dollarGroups = nil
 	}
 	access := controller.PersonAccessOf(controller.PersonAccessInput{Models: models, Routers: routers.Items, Servers: servers,
 		Conns: conns.Items, Rules: rules, OwnSecrets: c.OwnSecrets, DollarGroups: dollarGroups, Email: email, Groups: groups})

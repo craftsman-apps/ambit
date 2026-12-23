@@ -72,7 +72,7 @@ ORDER BY Timestamp DESC
 
 ### Addresses in the access log
 
-The console is served by the same gateway as the models and MCP servers, and the gateway's access log records the **path and the query** of each request (in `otel.otel_logs` as `url.path` and `url.query`, and in the line of the gateway pod's log). So an email address that an admin searches can be there: in an Audit or Usage search, in an audit export, in a Sessions link of one person, or in the decision on a held address (`POST /api/people/<email>/resolve`). Such a record follows `evidence.retention`, and the [erase statements](offboarding.md#stored-usage-data-of-the-person) do not match it. The person page is not affected: its address holds the person ID only.
+The console is served by the same gateway as the models and MCP servers, and the gateway's access log records the **path and the query** of each request (in `otel.otel_logs` as `url.path` and `url.query`, and in the line of the gateway pod's log). So an email address that an admin searches can be there: in an Audit or Usage search, in an audit export, in a Sessions link of one person, or in the decision on a held address (`POST /api/people/<email>/resolve`), and in the lookup that your identity provider sends over SCIM (`GET /scim/v2/Users?filter=...`). Such a record follows `evidence.retention`, and the [erase statements](offboarding.md#stored-usage-data-of-the-person) do not match it. The person page is not affected: its address holds the person ID only.
 
 ## Why a call was refused
 

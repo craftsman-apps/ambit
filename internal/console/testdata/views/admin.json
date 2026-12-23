@@ -628,8 +628,11 @@
           "router": false
         }
       ],
+      "oauthGroups": [],
+      "oauthGroupsAsOf": null,
       "offboarding": [],
       "person": "PERSON-viewer@example.com",
+      "rulesNotActive": false,
       "servers": [],
       "state": "active"
     },

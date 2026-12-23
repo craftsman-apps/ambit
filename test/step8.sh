@@ -355,8 +355,11 @@ ask "$M" mock/echo CACHED >/dev/null; wait_spent $(( ${s0:-0} + 55 )) "12b answe
 # The same counts in a streamed answer and in Anthropic messages, buffered and streamed.
 for how in "true /chat/completions" "false /messages" "true /messages"; do
   read -r stream path <<<"$how"
-  s0=$(spent)
-  ask "$M" mock/echo CACHED "$stream" "$path" >/dev/null; wait_spent $(( s0 + 55 )) "12b cache counts, stream $stream $path"
+  s0=$(spent)   # max_tokens: Anthropic messages requires it
+  c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+    -d "{\"model\":\"mock/echo\",\"stream\":$stream,\"max_tokens\":100,\"messages\":[{\"role\":\"user\",\"content\":\"CACHED\"}]}" "$MOCK$path")
+  [[ "$c" == 200 ]] || fail "12b stream $stream $path: status $c, $(cat "$W/llm")"
+  wait_spent $(( s0 + 55 )) "12b cache counts, stream $stream $path"
 done
 cache_prices null null; wait_policy '"mock/echo": [1000000u, 4000000u]'
 s0=$(spent)

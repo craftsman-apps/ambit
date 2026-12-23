@@ -95,6 +95,12 @@ spec:
     transformation:
       request:
         remove: [x-ambit-route, x-ambit-route-reason, x-ambit-config, x-ambit-classifier-input-tokens, x-ambit-classifier-output-tokens]
+        # The client's Content-Length, for the estimate of a streamed answer that has no token counts (budgets.go). It is
+        # read here, before the model router: the router rewrites the body of some requests and drops the header. A number
+        # only, and no log reads it. Empty for a compressed body, which looks too small. Without the header the expression
+        # fails: the gateway then sets no value and serves the request, and the estimate takes its default.
+        metadata:
+          ambit_content_length: '"content-encoding" in request.headers ? "" : string(request.headers["content-length"])'
       # An unknown path on the LLM host is refused by the authorization policy above (403, or 401 without a valid
       # token), which reads as a bad key when the base URL is wrong (a doubled /v1). Such a refusal becomes a 404
       # with a body that names the path. The route must match "/" (see above) and agentgateway v1.6.0 applies a

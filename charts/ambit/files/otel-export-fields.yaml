@@ -63,6 +63,8 @@ attributes:
   - ambit.session.client
   - ambit.session.mcp
   - ambit.request_bytes
+  # "true" for a streamed answer without token counts
+  - ambit.counts_unknown
   # The guard's records (compression, masking, injection, withheld)
   - ambit.compress.type
   - ambit.compress.mode

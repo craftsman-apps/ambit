@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
@@ -15,10 +16,23 @@ func evalCost(t *testing.T, prices map[string]v1.ModelPrice, model string, in, o
 	return evalUnits(t, prices, map[string]any{"inputTokens": in, "outputTokens": out, "requestModel": model})
 }
 
-// evalUnits is the cost of one answer with these llm.* fields. A field the gateway has no value for is absent.
+// evalUnits is the cost of one answer with these llm.* fields, for an answer that is not streamed. A field the gateway has
+// no value for is absent.
 func evalUnits(t *testing.T, prices map[string]v1.ModelPrice, llm map[string]any) uint64 {
 	t.Helper()
-	env, err := cel.NewEnv(cel.Variable("llm", cel.MapType(cel.StringType, cel.DynType)), ext.Math())
+	u, err := evalCharge(t, prices, llm, map[string]any{"code": 200}, map[string]any{})
+	if err != nil {
+		t.Fatalf("%s: %v", costCEL(prices), err)
+	}
+	return u
+}
+
+// evalCharge runs the cost expression on what the gateway gives it: llm.*, response.* (empty when the charge is made on the
+// stream path, which has no response) and the request's metadata. An error means that nothing is charged.
+func evalCharge(t *testing.T, prices map[string]v1.ModelPrice, llm, response, metadata map[string]any) (uint64, error) {
+	t.Helper()
+	dyn := cel.MapType(cel.StringType, cel.DynType)
+	env, err := cel.NewEnv(cel.Variable("llm", dyn), cel.Variable("response", dyn), cel.Variable("metadata", dyn), ext.Math())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,15 +44,19 @@ func evalUnits(t *testing.T, prices map[string]v1.ModelPrice, llm map[string]any
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, _, err := prg.Eval(map[string]any{"llm": llm})
+	full := map[string]any{"streaming": false, "params": map[string]any{}}
+	for k, v := range llm {
+		full[k] = v
+	}
+	v, _, err := prg.Eval(map[string]any{"llm": full, "response": response, "metadata": metadata})
 	if err != nil {
-		t.Fatalf("%s: %v", costCEL(prices), err)
+		return 0, err
 	}
 	u, ok := v.Value().(uint64)
 	if !ok {
 		t.Fatalf("cost is %T, want uint", v.Value())
 	}
-	return u
+	return u, nil
 }
 
 // One unit is $0.00001. The cost is exact and rounded up: floating point once made 2 x 0.1 + 7 x 0.4 =
@@ -120,23 +138,160 @@ func TestCostWithCachePrices(t *testing.T) {
 	}
 }
 
-// The policy's cost field takes at most 16384 characters (agentgateway CRD). A model without cache prices must not take
-// more of them than it did before cache prices, so an install with many models keeps its spending limits.
+// The policy's cost field takes at most 16384 characters (agentgateway CRD). An install must be able to price no fewer models
+// than in 0.9.0, whose expression named each model twice: about 410 short names, or about 170 names of thirty characters.
 func TestCostCELLength(t *testing.T) {
-	p := map[string]v1.ModelPrice{}
-	for i := range 200 {
-		p[fmt.Sprintf("provider/model-name-of-thirty-%03d", i)] = v1.ModelPrice{InputPerMillionTokens: "3.00", OutputPerMillionTokens: "15.00",
-			CachedInputPerMillionTokens: "0.30", CacheWriteInputPerMillionTokens: "3.75"}
+	for _, c := range []struct {
+		name  string
+		n     int
+		price v1.ModelPrice
+	}{
+		{"m-%03d", 430, v1.ModelPrice{InputPerMillionTokens: "3.00", OutputPerMillionTokens: "15.00"}},
+		{"provider/model-name-of-thirty-%03d", 180, v1.ModelPrice{InputPerMillionTokens: "3.00", OutputPerMillionTokens: "15.00",
+			CachedInputPerMillionTokens: "0.30", CacheWriteInputPerMillionTokens: "3.75"}},
+	} {
+		p := map[string]v1.ModelPrice{}
+		for i := range c.n {
+			p[fmt.Sprintf(c.name, i)] = c.price
+		}
+		if n := len(costCEL(p)); n > 16384 {
+			t.Errorf("%d models like %s: %d characters", c.n, c.name, n)
+		}
 	}
-	if n := len(costCEL(p)); n > 16384 {
-		t.Errorf("200 models: %d characters", n)
+}
+
+// 1 unit an input token and 10 units an output token, so a charge reads as input + 10 x output.
+var streamPrices = map[string]v1.ModelPrice{"m": {InputPerMillionTokens: "10", OutputPerMillionTokens: "100"}}
+
+// streamed is the charge of a streamed 2xx answer: the stream path has no response, and the request's length is what the
+// gateway's transformation copied from Content-Length.
+func streamed(t *testing.T, llm map[string]any, length any) uint64 {
+	t.Helper()
+	full := map[string]any{"requestModel": "m", "streaming": true}
+	for k, v := range llm {
+		full[k] = v
 	}
-	// 350 models with short names and no cache prices took 13413 characters before cache prices.
-	plain := map[string]v1.ModelPrice{}
-	for i := range 350 {
-		plain[fmt.Sprintf("m-%03d", i)] = v1.ModelPrice{InputPerMillionTokens: "3.00", OutputPerMillionTokens: "15.00"}
+	metadata := map[string]any{}
+	if length != nil {
+		metadata["ambit_content_length"] = length
 	}
-	if n := len(costCEL(plain)); n > 13413 {
-		t.Errorf("350 models without cache prices: %d characters", n)
+	u, err := evalCharge(t, streamPrices, full, map[string]any{}, metadata)
+	if err != nil {
+		t.Fatalf("%v, length %v: %v", llm, length, err)
+	}
+	return u
+}
+
+// A streamed answer is complete when it has both counts and a finish reason. Without one of them it is charged an estimate.
+func TestCostOfAStreamedAnswer(t *testing.T) {
+	done := []any{"stop"}
+	for _, c := range []struct {
+		name string
+		llm  map[string]any
+		want uint64
+	}{
+		{"complete: the real counts, not the estimate",
+			map[string]any{"inputTokens": uint64(50), "outputTokens": uint64(7), "finishReasons": done}, 50 + 70},
+		{"complete with a real count of zero output",
+			map[string]any{"inputTokens": uint64(50), "outputTokens": uint64(0), "finishReasons": done}, 50},
+		{"ends before any count (chat completions, responses, translated messages)", map[string]any{}, 1000 + 81920},
+		{"the finish chunk was sent, the usage chunk was not", map[string]any{"finishReasons": done}, 1000 + 81920},
+		{"Anthropic messages: the counts of message_start, no finish reason",
+			map[string]any{"inputTokens": uint64(50), "outputTokens": uint64(1)}, 50 + 81920},
+		{"no finish reason and more output reported than the maximum",
+			map[string]any{"inputTokens": uint64(50), "outputTokens": uint64(9000)}, 50 + 90000},
+		{"only the input count", map[string]any{"inputTokens": uint64(50), "finishReasons": done}, 50 + 81920},
+		{"only the output count: the input is estimated", map[string]any{"outputTokens": uint64(3), "finishReasons": done}, 1000 + 81920},
+	} {
+		if got := streamed(t, c.llm, "4000"); got != c.want {
+			t.Errorf("%s: %d units, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// The output estimate is the request's maximum when it is a plain positive integer up to 8192, else 8192.
+func TestCostEstimateOfTheOutput(t *testing.T) {
+	for _, c := range []struct {
+		max  any // nil: the request names none
+		want uint64
+	}{
+		{nil, 8192}, {uint64(100), 100}, {uint64(1), 1}, {uint64(8192), 8192}, {uint64(8193), 8192}, {uint64(200_000), 8192},
+		{uint64(0), 8192}, {int64(-5), 8192}, {1.5, 8192}, {1e30, 8192}, {uint64(1 << 63), 8192}, {^uint64(0), 8192}, {"100 tokens", 8192},
+	} {
+		params := map[string]any{}
+		if c.max != nil {
+			params["max_tokens"] = c.max
+		}
+		if got := streamed(t, map[string]any{"params": params}, "0"); got != 10*c.want {
+			t.Errorf("maximum %v: %d units, want %d", c.max, got, 10*c.want)
+		}
+	}
+}
+
+// The input estimate is Content-Length / 4; 131072 tokens when there is no usable length. It never fails and never gives 0
+// for a whole charge.
+func TestCostEstimateOfTheInput(t *testing.T) {
+	const out = 81920
+	for _, c := range []struct {
+		name   string
+		length any // nil: the metadata has no value
+		want   uint64
+	}{
+		{"normal", "40000", 10000},
+		{"rounded down", "7", 1},
+		{"zero", "0", 0},
+		{"missing", nil, 131072},
+		{"empty: the request had a Content-Encoding", "", 131072},
+		{"negative", "-5", 131072},
+		{"text", "many", 131072},
+		{"not a whole number", "4.5", 131072},
+		{"a list of two values", "40000, 40000", 131072},
+		{"larger than any body the gateway takes", "999999999999", 8388608},
+		{"larger than a uint", "999999999999999999999999", 131072},
+		{"a number, not a string", uint64(40000), 10000},
+	} {
+		if got := streamed(t, map[string]any{}, c.length); got != c.want+out {
+			t.Errorf("%s: %d units, want %d", c.name, got, c.want+out)
+		}
+	}
+	// The largest price the CRD takes and the largest estimate still fit.
+	big := map[string]v1.ModelPrice{"m": {InputPerMillionTokens: "999999.999999", OutputPerMillionTokens: "999999.999999"}}
+	u, err := evalCharge(t, big, map[string]any{"requestModel": "m", "streaming": true}, map[string]any{},
+		map[string]any{"ambit_content_length": "999999999999999999"})
+	if err != nil || u < 800_000_000_000 {
+		t.Errorf("largest price: %d, %v", u, err)
+	}
+	// The estimate is priced like any input: cache counts that were reported are cut to it.
+	p := map[string]v1.ModelPrice{"m": {InputPerMillionTokens: "10", OutputPerMillionTokens: "100", CachedInputPerMillionTokens: "1"}}
+	u, err = evalCharge(t, p, map[string]any{"requestModel": "m", "streaming": true, "cachedInputTokens": uint64(5000)}, map[string]any{},
+		map[string]any{"ambit_content_length": "4000"})
+	if err != nil || u != 100+81920 {
+		t.Errorf("cache read on an estimate: %d, %v", u, err)
+	}
+}
+
+// Nothing changes for what was not charged before: a failed request, embeddings and a buffered answer without counts.
+func TestCostIsNotEstimatedForOtherAnswers(t *testing.T) {
+	for name, c := range map[string]struct{ llm, response map[string]any }{
+		"a streamed request the provider refused":  {map[string]any{"streaming": true}, map[string]any{"code": 429}},
+		"a streamed request with a provider error": {map[string]any{"streaming": true}, map[string]any{"code": 500}},
+		"not streamed, without counts":             {map[string]any{}, map[string]any{"code": 200}},
+		"embeddings (input count only)":            {map[string]any{"inputTokens": uint64(9)}, map[string]any{"code": 200}},
+	} {
+		llm := map[string]any{"requestModel": "m"}
+		for k, v := range c.llm {
+			llm[k] = v
+		}
+		u, err := evalCharge(t, streamPrices, llm, c.response, map[string]any{"ambit_content_length": "4000"})
+		if err == nil {
+			t.Errorf("%s: charged %d units", name, u)
+		}
+	}
+}
+
+// The expression never reads a body: the gateway would keep it, and show it in its debug trace.
+func TestCostReadsNoBody(t *testing.T) {
+	if e := costCEL(streamPrices); strings.Contains(e, "body") || strings.Contains(e, "request.") {
+		t.Errorf("the cost reads the request: %s", e)
 	}
 }

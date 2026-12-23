@@ -244,6 +244,9 @@ admin approves it or `ambit-guard` restarts. With `protection.enabled`:
 - On a server with `connection`, a call is refused when the gateway cannot tell which person calls: an API key made
   before keys named their person (make a new key), and service accounts and agents that act as themselves.
 
+With `protection.enabled`, tools that ask for more input during a call (`resultType: input_required`) are not supported
+yet: the answer is withheld, and Audit shows `unchecked-kind`.
+
 ## To the release where MCP tasks are not supported yet (0.9.0)
 
 No Helm value changes. MCP tasks are not supported yet. The gateway removes the `task` parameter from a `tools/call` and

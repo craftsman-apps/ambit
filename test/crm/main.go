@@ -255,9 +255,8 @@ func newHandler() http.Handler {
 	return mux
 }
 
-// kindResults are the answers of the kind_* tools (step 9, check 3f), written as they are: a result that asks for input,
-// one that has the fields of an initialize answer, and a normal one. ambit-guard passes only the last. A test lists these
-// tools with POST /admin/tools.
+// kindResults are the answers of the kind_* tools (step 9, check 3f), written as they are. ambit-guard passes only kind_ok. A test
+// lists these tools with POST /admin/tools.
 var kindResults = map[string]string{
 	"kind_input": `{"resultType":"input_required","requestState":"s1","inputRequests":{"q":{"method":"elicitation/create","params":{"mode":"form","message":"KIND-INPUT","requestedSchema":{"type":"object","properties":{}}}}}}`,
 	"kind_init":  `{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"KIND-INIT","version":"1"},"content":[{"type":"text","text":"KIND-INIT"}]}`,

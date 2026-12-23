@@ -466,6 +466,13 @@ var maskRoots = map[string][]struct {
 	"prompts/get":    {{"messages", true, false}, {"description", false, false}, {"_meta", false, false}},
 }
 
+// resultRoots are the parts a result can have, per method; the first is the list that every such result has.
+var resultRoots = map[string][]string{
+	"tools/call":     {"content", "structuredContent", "isError", "resultType", "_meta"},
+	"resources/read": {"contents", "resultType", "ttlMs", "cacheScope", "_meta"},
+	"prompts/get":    {"messages", "description", "resultType", "_meta"},
+}
+
 // maskResult masks personal data in every text of a result: strings, numbers in decimal form (a masked number becomes the
 // placeholder text), uri values, and the object keys of structuredContent. If masking fails the result is
 // withheld: better a failed call than an unmasked national ID number in a model's context.
@@ -488,10 +495,9 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		slog.Error("guard: result is not a JSON object; result withheld", "server", strings.Join(resp.ServiceNames, ","), "method", resp.Method)
 		return withhold(WithheldNotObject, "is not a JSON object, so it could not be checked for personal data and was withheld")
 	}
-	// The gateway reads an answer into a type and writes it again before the guard sees it, so a field can be lost on the
-	// way: a tool result is also known by its content list, which the gateway writes for every tool result.
-	_, hasContent := result["content"].([]any)
-	if t, ok := result["resultType"]; (ok && t != "complete") || (resp.Method == "tools/call" && !hasContent) {
+	// Only an answer with the list that its method has is a result the guard can check.
+	_, hasList := result[resultRoots[resp.Method][0]].([]any)
+	if t, ok := result["resultType"]; (ok && t != "complete") || !hasList {
 		slog.Warn("guard: result of a kind that is not checked; result withheld", "server", strings.Join(resp.ServiceNames, ","), "method", resp.Method)
 		g.recordWithheld(resp, WithheldUnchecked)
 		reason := uncheckedCall
@@ -500,6 +506,14 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		}
 		return &extmcp.McpResponseResult{Result: &extmcp.McpResponseResult_Error{Error: &extmcp.AuthorizationError{
 			Code: withholdErrorCode(WithheldUnchecked), Reason: reason}}}, nil
+	}
+	// Any other part is not checked, so it is not sent (the gateway drops it too, from a result that it can read).
+	dropped := false
+	for k := range result {
+		if !slices.Contains(resultRoots[resp.Method], k) {
+			delete(result, k)
+			dropped = true
+		}
 	}
 	// The decoded form is the only copy we need. Release the raw message now: a large result is held
 	// several times over while it is masked and encoded again, and the guard has a small memory limit.
@@ -530,7 +544,7 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		slog.Error("guard: masking failed; result withheld", "server", strings.Join(resp.ServiceNames, ","), "err", maskErr)
 		return withhold(WithheldMaskingFailed, "could not be checked for personal data, so it was withheld")
 	}
-	changed := total > 0 || compressed || len(hidden) > 0
+	changed := total > 0 || compressed || dropped || len(hidden) > 0
 	var inj InjectionResult
 	if g.Injection != nil {
 		// After masking: a webhook never receives personal data.

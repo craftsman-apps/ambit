@@ -735,11 +735,11 @@ nc_call crm_no_such_tool; ST_NONE9=$NC_STATUS
 [[ "$ST_BIG9" == "$ST_NONE9" && "$(cat "$W/nc.big9")" == "$(cat "$W/nc.body")" && "$(cat "$W/nc.big9")" == *'"error"'* ]] ||
   fail "3e an unauthorized call to the waiting tool does not get the unknown-name answer: HTTP $ST_BIG9 $(cat "$W/nc.big9") / HTTP $ST_NONE9 $(cat "$W/nc.body")"
 pass "3e a callable tool is called before its definition changes; the changed definition is over 32 KiB so it stays waiting as too large to show ($BIGSIZE bytes) while the other changed tool is approved; an authorized call is refused with the pin reason and recorded, an unauthorized call gets the unknown-name answer"
-# 3f · what the guard cannot check, through the real gateway: a result that asks for input and one with the fields of an
-#      initialize answer never reach the client, as JSON and as a stream, and each call leaves one withheld record.
+# 3f · results of a kind the guard does not check, through the real gateway: withheld as JSON and as a stream, with one withheld
+#      record for each call.
 cat > "$W/tools.json" <<'JSON'
 [{"name":"kind_input","description":"Answers with a request for input.","inputSchema":{"type":"object"}},
- {"name":"kind_init","description":"Answers with the fields of an initialize answer.","inputSchema":{"type":"object"}},
+ {"name":"kind_init","description":"Answers with another kind of result.","inputSchema":{"type":"object"}},
  {"name":"kind_ok","description":"Answers with a text.","inputSchema":{"type":"object"}}]
 JSON
 [[ $(crm_set_tools "$W/tools.json") == 204 ]] || fail "3f could not set the kind tools"
@@ -763,6 +763,6 @@ qkind="SELECT LogAttributes['mcp.target'], LogAttributes['gen_ai.tool.name'], Lo
   WHERE Timestamp >= '$kind_since' AND LogAttributes['ambit.kind'] = 'withheld' AND LogAttributes['ambit.withheld.reason'] = 'unchecked-kind' GROUP BY 1, 2, 3 ORDER BY 2 FORMAT TSV"
 want=$'crm\tkind_init\tuser01@example.com\t2\ncrm\tkind_input\tuser01@example.com\t2'
 wait_for 120 '[[ "$(ch "$qkind")" == "$want" ]]' || fail "3f withheld records (server, tool, person, count): $(ch "$qkind")"
-pass "3f a result that asks for input and one with the fields of an initialize answer are withheld, as JSON and as a stream; a normal result passes; one record for each withheld call"
+pass "3f results of a kind the guard does not check are withheld, as JSON and as a stream; a normal result passes; one record for each withheld call"
 
 done_step 9

@@ -36,7 +36,8 @@ exporters:
     # Batching stays in the batch processor (2 s): the exporter's own queue batching (on by default since collector 0.167.0)
     # is off, so that one queue entry stays one batch and the queue size above keeps its meaning.
     sending_queue: { enabled: true, sizer: bytes, queue_size: 67108864, batch: { enabled: false } }
-    retry_on_failure: { enabled: true }
+    # Retry until the batch is written or the queue is full (max_elapsed_time 0 disables the default 5-minute limit).
+    retry_on_failure: { enabled: true, max_elapsed_time: 0 }
   {{- if include "ambit.export.enabled" . }}
   {{- with .Values.evidence.export.otlp }}
   # evidence.export.otlp (docs/audit.md): a copy of every record to the customer's own receiver, from its own pipeline (logs/export).

@@ -413,6 +413,9 @@ func (a *app) checksEnv(c *kube.Clients, h helmx.Client, valuesFile map[string]a
 		Forward: func(ctx context.Context, sel string, port int) (int, func(), error) {
 			return kube.Forward(ctx, c, a.g.namespace, sel, port)
 		},
+		ForwardPod: func(ctx context.Context, pod string, port int) (int, func(), error) {
+			return kube.ForwardPod(ctx, c, a.g.namespace, pod, port)
+		},
 		Exec: func(ctx context.Context, sel string, cmd []string) (string, error) {
 			return kube.Exec(ctx, c, a.g.namespace, sel, cmd)
 		}}

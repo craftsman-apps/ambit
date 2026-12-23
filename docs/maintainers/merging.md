@@ -151,6 +151,10 @@ cli-*) run as usual. A manual run is not the required check for merging; it is f
 Use `hack/wait-pr.sh` for every wait on a pull request. Do not write your own loop that checks `state != OPEN`: it
 misses a pull request that leaves the queue or becomes unmergeable, and then it waits for ever.
 
+With `--checks`, green needs `merge-gate` with the result success. While `merge-gate` is not there or not finished, the
+script keeps waiting. A cancelled `cli-unit macos, first try` is accepted when the second try and `cli-unit (macos-latest)`
+of the same run are green (no macOS runner was free for the first one).
+
 ```
 hack/wait-pr.sh <number>                 # after `gh pr merge --auto`: wait for the merge
 hack/wait-pr.sh <number> --checks        # wait only until the pull request's own checks are finished
@@ -328,7 +332,7 @@ Only the owner changes the repository rules. The recommended values:
 | Required status check | `merge-gate` (only this one) | It covers every job, quickstart and e2e included, and every leg of the matrix jobs (`cli-unit`, `e2e`). The gate reads the parts from `.github/scripts/e2e-parts.sh`, so a new part is required at once. Do not require `e2e (a)` to `e2e (g)` by name. |
 | Branch rule "Require branches to be up to date before merging" | Off | The queue builds on the current `main` itself. With the rule on, every merge of another pull request would mark the others out of date. |
 | Merge method | Merge commit | The merge rule for this repository. |
-| Maximum pull requests to build | 3 | Up to three queue branches are tested at the same time; each one includes the ones ahead of it. |
+| Maximum pull requests to build | 2 | Up to two queue branches are tested at the same time; each one includes the ones ahead of it. |
 | Maximum pull requests to merge | 5 | Up to five pull requests can be merged by one run. One e2e run takes about 50 minutes of Actions time, so grouping saves minutes. |
 | Minimum pull requests to merge | 1 | A single pull request does not wait for others. (The setting "wait time to meet the minimum" then does nothing.) |
 | Status check timeout | 240 minutes | The e2e parts take 15 to 20 minutes when a runner is free. The runner pool is shared, and jobs have waited more than an hour for a runner. |

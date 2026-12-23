@@ -506,6 +506,33 @@ $1" <<<"$2" || { echo "FAIL chart: $3"; exit 1; }; }
 exq 'e=c["exporters"]["clickhouse"]
 assert e["async_insert"] is False and e["connection_params"]=={"async_insert":"0"}, e
 assert e["sending_queue"]["batch"]=={"enabled":False}, e["sending_queue"]' "$(ex)" "the collector sends synchronous inserts (async_insert=0 on the connection), so ClickHouse block deduplication drops only a repeated block"
+# Two collectors (R2): replicas from evidence.collector.replicas (default 2), preferred node rules only (a one-node
+# install starts), preStop 5 s, termination grace 60 s, PodDisruptionBudget, and the ClickHouse exporter retries without a
+# time limit. The Deployment keeps its rollout defaults (no strategy: new pod first).
+exq 'd=one("Deployment","ambit-otel-collector")["spec"]; t=d["template"]["spec"]; col=t["containers"][0]
+assert d["replicas"]==2 and "strategy" not in d, d
+assert t["terminationGracePeriodSeconds"]==60 and col["lifecycle"]=={"preStop":{"sleep":{"seconds":5}}}, (t.get("terminationGracePeriodSeconds"),col.get("lifecycle"))
+aff=t["affinity"]["podAntiAffinity"]["preferredDuringSchedulingIgnoredDuringExecution"]
+assert len(aff)==2 and sorted(x["weight"] for x in aff)==[50,100], aff
+assert all(x["podAffinityTerm"]["topologyKey"]=="kubernetes.io/hostname" for x in aff), aff
+assert {next(iter(x["podAffinityTerm"]["labelSelector"]["matchLabels"].values())) for x in aff}=={"ambit-otel-collector","ambit-clickhouse"}, aff
+pdb=one("PodDisruptionBudget","ambit-otel-collector")["spec"]
+assert "minAvailable" not in pdb and pdb["maxUnavailable"]==1 and pdb["unhealthyPodEvictionPolicy"]=="AlwaysAllow" and pdb["selector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"}, pdb
+assert c["exporters"]["clickhouse"]["retry_on_failure"]=={"enabled":True,"max_elapsed_time":0}, c["exporters"]["clickhouse"]
+assert c["exporters"]["clickhouse"]["sending_queue"]["batch"]=={"enabled":False}, c["exporters"]["clickhouse"]["sending_queue"]' "$(ex)" "two collectors: replicas 2, preferred spread and away from ClickHouse, preStop 5 s, grace 60 s, PDB, retry without a time limit"
+exq 'd=one("Deployment","ambit-otel-collector")["spec"]
+assert d["replicas"]==1 and not [x for x in docs if x["kind"]=="PodDisruptionBudget" and x["metadata"]["name"]=="ambit-otel-collector"], d' "$(ex --set evidence.collector.replicas=1)" "evidence.collector.replicas=1 renders one collector and no PodDisruptionBudget"
+! ex --set evidence.collector.replicas=0 >/dev/null 2>&1 || { echo "FAIL chart: evidence.collector.replicas=0 must be refused"; exit 1; }
+# The metrics scrape, the network policy and the alerts select every collector pod by its label.
+al2=$(ex --set alerts.enabled=true)
+exq_al() { uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+def one(kind,name): return [x for x in docs if x['kind']==kind and __import__('fnmatch').fnmatch(x['metadata']['name'],name)][0]
+$1" <<<"$2" || { echo "FAIL chart: $3"; exit 1; }; }
+exq_al 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]; pm=one("PodMonitor","ambit-otel-collector")["spec"]
+assert n["podSelector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"} and pm["selector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"}, (n,pm)
+rules={x["alert"]:x for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]}
+assert "replicas_available" in rules["AmbitAuditCollectorDown"]["expr"] and "pod=~\"ambit-otel-collector-.+\"" in rules["AmbitAuditSenderRefused"]["expr"], rules["AmbitAuditCollectorDown"]' "$al2" "with two collectors, the network policy and PodMonitor select all collector pods and the alerts keep their pod and deployment selectors"
 exq 'p=c["service"]["pipelines"]
 assert list(p)==["logs"] and p["logs"]["exporters"]==["clickhouse"], p
 assert list(c["exporters"])==["clickhouse"] and "connectors" not in c and "transform/export" not in c["processors"], c

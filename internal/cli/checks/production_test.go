@@ -16,6 +16,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 
 	ambitv1alpha1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/cli/kube"
@@ -175,8 +176,8 @@ func TestCollectorExposesMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(d), "replicas: 1\n") {
-		t.Fatal("the collector Deployment no longer has replicas: 1; P4 --deep reads one pod's counter and must sum every pod")
+	if !strings.Contains(string(d), "evidence.collector.replicas") || !strings.Contains(string(d), "replicas: {{ $collectorReplicas }}") {
+		t.Fatal("the collector Deployment no longer reads evidence.collector.replicas; P4 --deep sums every Ready pod's counter")
 	}
 }
 
@@ -390,4 +391,83 @@ func TestP14GatewayNamespaces(t *testing.T) {
 	cluster["toolhive-operator"] = map[string]any{"operator": map[string]any{"rbac": map[string]any{"scope": "namespace"}}}
 	want(t, one(t, "P14", fx{helm: vals(cluster)}), Pass, "write only in the namespaces")
 	want(t, one(t, "P14", fx{helm: &fakeHelm{err: forbidden}}), Unknown, "cannot get secrets")
+}
+
+// P4 --deep sums the ClickHouse exporter counter of every Ready collector pod: a record sent by the second pod counts.
+func TestP4DeepSumsEveryCollectorPod(t *testing.T) {
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+	}))
+	t.Cleanup(gw.Close)
+	labels := map[string]string{"app.kubernetes.io/name": "ambit-otel-collector"}
+	newHandler := func(before, after int) http.HandlerFunc {
+		var n atomic.Int32
+		return func(w http.ResponseWriter, _ *http.Request) {
+			v := after
+			if n.Add(1) == 1 {
+				v = before
+			}
+			fmt.Fprintf(w, "otelcol_exporter_sent_log_records_total{exporter=\"clickhouse\"} %d\n", v)
+		}
+	}
+	f := fx{helm: vals(map[string]any{"console": map[string]any{"url": gw.URL}, "llm": map[string]any{"host": "127.0.0.1"},
+		"evidence": map[string]any{"enabled": true, "clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}),
+		kubeObjs: []runtime.Object{readyPod("collector-a", labels), readyPod("collector-b", labels)},
+		ctrlObjs: []runtime.Object{model("local-test", "OpenAI", "ambit-llm-local", true)}, deep: true, token: "t", deepWait: time.Second,
+		forwardPod: func(pod string) http.HandlerFunc {
+			if pod == "collector-b" {
+				return newHandler(20, 21) // only the second pod's counter rises
+			}
+			return newHandler(10, 10)
+		}}
+	want(t, one(t, "P4", f), Pass, pinnedP4Line)
+	// A metrics endpoint that does not answer is unknown even when the other pod works.
+	f.forwardPod = func(pod string) http.HandlerFunc {
+		if pod == "collector-b" {
+			return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }
+		}
+		return newHandler(10, 11)
+	}
+	want(t, one(t, "P4", f), Unknown, "the collector's metrics endpoint does not answer: HTTP 503")
+}
+
+// P4 --deep does not fail when one collector pod goes away after the first scrape: the other pod's record counts.
+func TestP4DeepSkipsACollectorThatGoesAway(t *testing.T) {
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+	}))
+	t.Cleanup(gw.Close)
+	labels := map[string]string{"app.kubernetes.io/name": "ambit-otel-collector"}
+	var cs *fake.Clientset
+	newHandler := func(before, after int) http.HandlerFunc {
+		var n atomic.Int32
+		return func(w http.ResponseWriter, _ *http.Request) {
+			v := after
+			if n.Add(1) == 1 {
+				v = before
+			}
+			fmt.Fprintf(w, "otelcol_exporter_sent_log_records_total{exporter=\"clickhouse\"} %d\n", v)
+		}
+	}
+	gone := newHandler(10, 10)
+	f := fx{helm: vals(map[string]any{"console": map[string]any{"url": gw.URL}, "llm": map[string]any{"host": "127.0.0.1"},
+		"evidence": map[string]any{"enabled": true, "clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}),
+		kubeObjs: []runtime.Object{readyPod("collector-a", labels), readyPod("collector-b", labels)},
+		ctrlObjs: []runtime.Object{model("local-test", "OpenAI", "ambit-llm-local", true)}, deep: true, token: "t", deepWait: time.Second,
+		kubeSetup: func(c *fake.Clientset) { cs = c },
+		forwardPod: func(pod string) http.HandlerFunc {
+			if pod == "collector-a" {
+				var n atomic.Int32
+				return func(w http.ResponseWriter, _ *http.Request) {
+					if n.Add(1) > 1 { // after the first scrape the pod goes away
+						_ = cs.CoreV1().Pods(ns).Delete(context.Background(), "collector-a", metav1.DeleteOptions{})
+						w.WriteHeader(503)
+						return
+					}
+					gone(w, nil)
+				}
+			}
+			return newHandler(20, 21)
+		}}
+	want(t, one(t, "P4", f), Pass, pinnedP4Line)
 }

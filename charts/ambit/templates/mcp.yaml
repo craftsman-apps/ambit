@@ -47,8 +47,10 @@ spec:
 # MCP protocol version, for example) and must pass through unchanged.
 # The condition matches only a request whose name did not resolve (the parsed target is absent); a resolved call
 # keeps its own answer. The status and body evaluate to null when the error is another one, so nothing changes then.
+# The response rule runs on every answer of a selected request, also a served one and the gateway's own. Test every
+# value with has() before reading it: an expression that reads a missing value fails the whole answer (503).
 # ":status" takes an unsigned number (uint), not a string: a string value is ignored and the status stays 500.
-{{- $unknownHit := `has(metadata.ambit_unknown_id) && proxy.error != null && (proxy.error.message == "mcp: failed to send message: invalid request: invalid resource name" || proxy.error.message.startsWith("mcp: failed to send message: invalid request: unknown service ") || proxy.error.message == "mcp: invalid request parameters: invalid resource name" || proxy.error.message.startsWith("mcp: invalid request parameters: unknown service "))` }}
+{{- $unknownHit := `has(metadata.ambit_unknown_id) && has(proxy.error) && has(proxy.error.message) && (proxy.error.message == "mcp: failed to send message: invalid request: invalid resource name" || proxy.error.message.startsWith("mcp: failed to send message: invalid request: unknown service ") || proxy.error.message == "mcp: invalid request parameters: invalid resource name" || proxy.error.message.startsWith("mcp: invalid request parameters: unknown service "))` }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -86,11 +88,13 @@ spec:
 #    an older version reacts to: it starts again with initialize. An initialize that proposes a newer version is told the
 #    same; agentgateway would refuse it without the list. (An older version in initialize is negotiated as before.)
 # 3. subscriptions/listen is a stream too, and agentgateway also opens it for a request in an older version.
+# server/discover gets the answer of 2 in every version (issue 1196).
 {{- $versions := `["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]` }}
 {{- $declared := `request.headers["mcp-protocol-version"], json(request.body).params._meta["io.modelcontextprotocol/protocolVersion"]` }}
 {{- $id := `"id": coalesce(json(request.body).id, null)` }}
 {{- $init := `coalesce(json(request.body).params.protocolVersion, "")` }}
 {{- $newer := printf `type(%s) == string && %s >= "2026-07-28"` $init $init }}
+{{- $discover := `coalesce(json(request.body).method, "") == "server/discover"` }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -110,13 +114,13 @@ spec:
             headers:
               - { name: allow, value: '"POST, DELETE"' }
               - { name: x-ambit-refusal, value: '"event-stream"' }
-        - condition: {{ printf `!(coalesce(%s, "2025-11-25") in %s) || (%s)` $declared $versions $newer | quote }}
+        - condition: {{ printf `!(coalesce(%s, "2025-11-25") in %s) || (%s) || %s` $declared $versions $newer $discover | quote }}
           policy:
             status: 400
             headers:
               - { name: content-type, value: '"application/json"' }
               - { name: x-ambit-refusal, value: '"mcp-version"' }
-            bodyExpression: {{ printf `{"jsonrpc": "2.0", %s, "error": {"code": -32022, "message": "Unsupported protocol version. This gateway speaks MCP 2025-11-25 and older.", "data": {"supported": %s, "requested": (%s) ? %s : coalesce(%s)}}}` $id $versions $newer $init $declared | quote }}
+            bodyExpression: {{ printf `{"jsonrpc": "2.0", %s, "error": {"code": -32022, "message": "Unsupported protocol version. This gateway speaks MCP 2025-11-25 and older.", "data": {"supported": %s, "requested": (%s) ? %s : coalesce(%s, "")}}}` $id $versions $newer $init $declared | quote }}
         - condition: {{ `coalesce(json(request.body).method, "") == "subscriptions/listen"` | quote }}
           policy:
             status: 400

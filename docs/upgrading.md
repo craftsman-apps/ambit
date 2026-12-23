@@ -136,7 +136,7 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 - **A client that is set to only a newer MCP version** (2026-07-28) stops working: it gets HTTP 400 with the JSON-RPC error `-32022`. Before the upgrade it could work. Set the client so that it may use 2025-11-25. A client that tries the newer version first goes back to 2025-11-25 by itself.
 - **A script that opens the event stream** (`GET` on `/mcp`) gets HTTP 405. MCP allows this answer.
-- **A stream that is open during the upgrade** was admitted before the new rule, so it stays open until the client or the gateway pod closes it; a new one is refused. Where the upgrade restarts the gateway pods, it ends then. To end all of them, restart the gateway pods: `kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'`.
+- **A stream that is open during the upgrade** was admitted before the new rule, so it stays open until the client or the gateway pod closes it; a new one is refused. Where the upgrade restarts the gateway pods, it ends then. To end all of them, restart the gateway pods: `kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'`. A pod that stops lets running requests finish for up to about a minute.
 - **Audit** shows two new reasons, `mcp-version` and `event-stream` ([Why a call was refused](audit.md#why-a-call-was-refused)). Usage, the Overview and Sessions do not count these records.
 - **Rolling back** to 0.9.0 removes the new rule; no other step.
 

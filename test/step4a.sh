@@ -201,6 +201,9 @@ restrictions() { # restrictions SERVER: the pod and container security settings 
 }
 [[ "$(restrictions memory)" == "$(restrictions time)" && "$(restrictions memory)" == *'"readOnlyRootFilesystem":true'* ]] ||
   fail "11b the folder changed the restrictions: $(restrictions memory) / $(restrictions time)"
+for want in '"runAsNonRoot":true' '"allowPrivilegeEscalation":false' '"drop":["ALL"]' '"type":"RuntimeDefault"'; do
+  [[ "$(restrictions memory)" == *"$want"* ]] || fail "11b the server with a folder lacks $want: $(restrictions memory)"
+done
 vol=$(kubectl -n "$NS" get statefulset memory -o jsonpath='{.spec.template.spec.volumes}')
 [[ "$vol" == '[{"emptyDir":{"sizeLimit":"16Mi"},"name":"ambit-tmp"}]' ]] || fail "11b volumes: $vol"
 [[ -z "$(kubectl -n "$NS" get statefulset time -o jsonpath='{.spec.template.spec.volumes}')" ]] || fail "11b a Server without the setting has a volume"

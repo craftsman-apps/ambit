@@ -642,8 +642,29 @@ func TestTemporaryFolderOnlyWhenAnAdminAdds(t *testing.T) {
 		t.Fatalf("spec %+v", srv.Spec)
 	}
 	for _, s := range decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", admin, nil).Body.String()) {
-		if got := s.TemporaryFolder; (s.Name == "memory") != (got != nil) {
+		if got := s.TemporaryFolder; (s.Name == "memory") != (got != nil) || (got != nil && *got != *folder) {
 			t.Errorf("%s: temporaryFolder %+v", s.Name, got)
 		}
+	}
+}
+
+// A request written with kubectl on a cluster whose CRD lets it through: the approval leaves the folder out.
+func TestApprovalNeverCarriesTheTemporaryFolder(t *testing.T) {
+	h, c, a := serversFixture(t)
+	q := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: "memory-abc", Namespace: testNS},
+		Spec: v1.ServerRequestSpec{ServerName: "memory", RequestedBy: "user01@example.com", Server: v1.ServerSpec{Image: echoDigest, Transport: "stdio",
+			TemporaryFolder: &v1.TemporaryFolder{SizeMiB: 64, MountPath: "/data"}}}}
+	if err := c.Create(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	if r := do(t, h, "POST", "/api/server-requests/memory-abc/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != 200 {
+		t.Fatalf("approve: %d %s", r.Code, r.Body)
+	}
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "memory"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	if srv.Spec.TemporaryFolder != nil {
+		t.Fatalf("the approved server has a temporary folder: %+v", srv.Spec.TemporaryFolder)
 	}
 }

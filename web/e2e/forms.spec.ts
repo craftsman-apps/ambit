@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { serverProblems } from "../src/lib/forms";
 
 // The create forms (issue 474): a name with any characters, the Kubernetes name the console makes from it, and every
 // mistake shown next to its field with the reason. Every API answer is a mock (page.route), so this needs no data: it
@@ -484,4 +485,10 @@ test("server: an admin who adds an image server can give it a temporary folder; 
   await form.getByRole("button", { name: "Add server" }).click();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0].body).toMatchObject({ temporaryFolder: { sizeMiB: 32, mountPath: "/data" } });
+});
+
+test("server: the form accepts the folders that public server images write to, and not /", () => {
+  const problems = (mountPath: string) => serverProblems({ displayName: "x", image: digest, url: "", remote: false, transport: "stdio", reason: "", folder: { sizeMiB: "64", mountPath } });
+  for (const path of ["/tmp", "/home/mcp", "/app/logs", "/.cache", "/home/node/.cache", "/var/lib/mcp/.local"]) expect(problems(path), path).toEqual([]);
+  expect(problems("/")).toHaveLength(1);
 });

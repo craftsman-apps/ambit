@@ -19,6 +19,9 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// Folders that public server images write to (a test of 59 images).
+var serverWriteFolders = []string{"/tmp", "/home/mcp", "/app/logs", "/.cache", "/home/node/.cache", "/var/lib/mcp/.local"}
+
 func folderServer(name string, f *v1.TemporaryFolder) v1.Server {
 	s := server(name, "stdio")
 	s.Spec.TemporaryFolder = f
@@ -66,7 +69,8 @@ func TestTemporaryFolderValidation(t *testing.T) {
 	image := func(size int32, path string) v1.ServerSpec {
 		return v1.ServerSpec{Image: digestImage, TemporaryFolder: &v1.TemporaryFolder{SizeMiB: size, MountPath: path}}
 	}
-	for _, path := range []string{"/tmp", "/data", "/app/data", "/var/tmp", "/var/lib/memory", "/home/node/.cache", "/runtime", "/etcetera", "/etcd-data", "/variable", "/var/running", "/var/runtime", "/usrdata", "/data/a..b"} {
+	for _, path := range []string{"/tmp", "/data", "/app/data", "/var/tmp", "/var/lib/memory", "/home/node/.cache", "/runtime", "/etcetera", "/etcd-data", "/variable", "/var/running", "/var/runtime", "/usrdata", "/data/a..b",
+		"/home/mcp", "/app/logs", "/.cache", "/var/lib/mcp/.local"} {
 		if _, err := create(image(64, path)); err != nil {
 			t.Errorf("%q refused: %v", path, err)
 		}
@@ -211,7 +215,7 @@ func TestTemporaryFolderAdmission(t *testing.T) {
 	if err := apply(other, compiled("not-controller", &v1.TemporaryFolder{SizeMiB: 1})); !refused(err) {
 		t.Errorf("another account of the namespace set the folder: %v", err)
 	}
-	for _, path := range []string{"/variable", "/etcd-data", "/var/tmp", "/var/running"} {
+	for _, path := range append([]string{"/variable", "/etcd-data", "/var/tmp", "/var/running"}, serverWriteFolders...) {
 		if err := apply(controller, compiled("ok-path", &v1.TemporaryFolder{SizeMiB: 1, MountPath: path})); err != nil {
 			t.Errorf("path %q: %v", path, err)
 		}
@@ -305,7 +309,9 @@ func TestTemporaryFolderAdmission(t *testing.T) {
 	policy.SetAPIVersion("admissionregistration.k8s.io/v1")
 	policy.SetKind("ValidatingAdmissionPolicy")
 	must(envClient.Get(ctx, client.ObjectKey{Name: "ambit-mcpserver-pod-settings"}, &policy))
-	old := `!variables.ambitSA || (!object.?spec.?serviceAccount.hasValue() && !object.?spec.?podTemplateSpec.hasValue() && !object.?spec.?volumes.hasValue())`
+	old := `!variables.ambitSA || (!object.?spec.?serviceAccount.hasValue() && !object.?spec.?podTemplateSpec.hasValue() && !object.?spec.?volumes.hasValue()) || ` +
+		`(request.operation == "UPDATE" && object.?spec.?serviceAccount == oldObject.?spec.?serviceAccount && ` +
+		`object.?spec.?podTemplateSpec == oldObject.?spec.?podTemplateSpec && object.?spec.?volumes == oldObject.?spec.?volumes)`
 	policy.Object["spec"].(map[string]any)["validations"] = []any{map[string]any{"expression": old,
 		"message": msg}}
 	must(envClient.Update(ctx, &policy))

@@ -340,6 +340,9 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 	for _, l := range upgradeLinks(app.ChartVersion, charts.Version) {
 		p.Line("%s", l)
 	}
+	if l := restartNote(app.ChartVersion, charts.Version, ns); l != "" {
+		p.Line("%s", l)
+	}
 	a.warnServerNames(ctx, p, c, h)
 	a.warnToolHiveWorkloads(ctx, p, c, h)
 	a.warnAuditOn(ctx, p, c, h, app, vals)
@@ -566,6 +569,16 @@ func upgradeLinks(from, to string) []string {
 		return nil
 	}
 	return append([]string{"Read these notes of docs/upgrading.md before you upgrade:"}, lines...)
+}
+
+// restartNote is the one manual step of 0.10.0: the upgrade does not restart the gateway pods, so an event stream that a
+// client opened before it stays open until they do (docs/upgrading.md).
+func restartNote(from, to, ns string) string {
+	if !semverLess(from, "0.10.0") || semverLess(to, "0.10.0") {
+		return ""
+	}
+	return "After the upgrade, restart the gateway pods once, so that no open event stream stays: kubectl -n " + ns +
+		" rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'"
 }
 
 // anchor is the heading's link anchor as the docs site makes it: lower case, spaces to '-', other marks dropped.

@@ -72,7 +72,7 @@ The MCP gateway speaks **2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05** wit
 
 **No open event streams.** A `GET` on the MCP address is answered with HTTP 405, and `subscriptions/listen` is refused. MCP allows both, and clients keep working. A client does not get the message "the tool list changed" by itself: it sees a new or removed tool at its next `tools/list`, or in a new session. A tool call and its progress messages arrive on the answer of the call itself, so they are not affected.
 
-**Stops and offboarding.** A stop of an agent, an offboarding and a change of access rules act on the next request. A call that is already running finishes. To end running calls in an emergency, restart the gateway pods (this ends the running calls of everyone):
+**Stops and offboarding.** A stop of an agent, an offboarding and a change of access rules act on the next request. A call that is already running finishes. A restart of the gateway pods does not end it sooner: a pod that stops gives its running requests up to about a minute, and ends the ones that still run then. For a server that Ambit runs from an image, a tool call ends after 60 seconds at the latest, with the error `Timeout`. To end requests that run longer, restart the gateway pods (this ends the running calls of everyone):
 
 ```sh
 kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'

@@ -426,7 +426,7 @@ end-to-end test: refused on every pod 0.1 s after the command). The protected-re
 it holds no secret and starts the sign-in of a platform.
 Platforms get 403 on `/mcp`: they stay connected, and work again when you lift the block.
 A request that a pod admitted before the block runs on until it ends (the gateway keeps no [event stream](mcp-gateway.md#mcp-versions) open). To cut running requests in an incident, restart the public gateway pods
-(`kubectl -n ambit-system rollout restart deploy -l gateway.networking.k8s.io/gateway-name=ambit-public`); a new request is refused either way.
+(`kubectl -n ambit-system rollout restart deploy -l gateway.networking.k8s.io/gateway-name=ambit-public`); they end within about a minute, and a new request is refused either way.
 
 What GitOps users do: the same. The block is an object that is not in Git, so no tool puts it back or removes it; do not add it to Git
 during the incident (a tool that prunes by Git would then own it, and a revert of the commit would lift the block). `oauth.emergencyBlock: true`

@@ -443,6 +443,20 @@ func TestUpgradeLinksTo090NameTheShortListAndEverySection(t *testing.T) {
 	}
 }
 
+// An upgrade from before 0.10.0 does not restart the gateway pods, so an event stream that is open stays open: the CLI
+// names the restart command, in the release's namespace.
+func TestUpgradeNamesTheGatewayRestartFor0100(t *testing.T) {
+	const cmd = "kubectl -n team-ambit rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'"
+	if got := restartNote("0.9.0", "0.10.0", "team-ambit"); !strings.Contains(got, cmd) {
+		t.Errorf("0.9.0 to 0.10.0: %q, want the command %q", got, cmd)
+	}
+	for _, v := range [][2]string{{"0.10.0", "0.10.0"}, {"0.10.0", "0.11.0"}, {"0.8.2", "0.9.0"}} {
+		if got := restartNote(v[0], v[1], "team-ambit"); got != "" {
+			t.Errorf("%s to %s: %q, want nothing", v[0], v[1], got)
+		}
+	}
+}
+
 func TestUpgradeLinksNameEachVersionOnce(t *testing.T) {
 	got := upgradeLinks("0.4.0", "0.5.0")
 	if len(got) != 2 || !strings.HasSuffix(got[1], "service accounts (0.5.0): https://ambitproject.dev/docs/upgrading#to-the-release-with-service-accounts-050") {

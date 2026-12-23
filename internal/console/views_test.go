@@ -256,7 +256,7 @@ func viewRoutes(agent, person string) map[string][]string {
 // adminOnlyRoutes answer 403 to every other reader.
 var adminOnlyRoutes = []string{
 	"/api/admin/key-events", "/api/admin/keys", "/api/admin/oauth/clients", "/api/admin/oauth/signing-key", "/api/admin/service-accounts",
-	"/api/apps", "/api/apps/unfinished", "/api/audit", "/api/audit/would-refuse", "/api/budgets", "/api/capture", "/api/capture/windows",
+	"/api/apps", "/api/apps/unfinished", "/api/audit", "/api/audit/gaps", "/api/audit/would-refuse", "/api/budgets", "/api/capture", "/api/capture/windows",
 	"/api/capture/windows/{name}", "/api/capture/windows/{name}/download", "/api/capture/windows/{name}/steps/{step}/content",
 	"/api/dependencies", "/api/evidence", "/api/evidence/access/snapshots", "/api/evidence/agent-stop/{file}", "/api/evidence/{file}",
 	"/api/groups", "/api/model-secrets", "/api/models/unfinished", "/api/models/{name}/price", "/api/notifications", "/api/offboarding",

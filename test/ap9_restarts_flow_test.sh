@@ -378,6 +378,10 @@ case "$*" in
     exit 0 ;;
 esac
 case "$*" in
+  *" rollout restart "*)
+    if [ "${STUB_ROLLOUT_FAIL:-0}" = 1 ]; then echo "simulated rollout restart failure" >&2; exit 1; fi ;;
+esac
+case "$*" in
   *" exec -i "ap9-restarts-load*|*" exec -i "*)
     case "$*" in
       *"cat > /tmp/"*)
@@ -516,6 +520,16 @@ check "plustag: session prefixes use the sanitized stop tag" "$(printf '%s\n' "$
 check "plustag: load file names have no plus" \
   "$([[ -z "$(grep -E '/tmp/(out|err|stats|pid|hashes)-[^ ]*\+' "$STUB/state-plustag/load-calls.log" 2>/dev/null)" ]] && echo yes || echo no)" yes
 check "plustag: stop id in restarts.json is unchanged" "$(json_field "$STUB/out-plustag/restarts.json" stops.0.id)" "collector+clickhouse"
+
+# A failed stop whose id has such a character: the running during load is still ended and its calls are counted.
+rc=0
+run_restarts plusfail STOPS=collector+clickhouse STUB_ROLLOUT_FAIL=1 || rc=$?
+check "plusfail: exit code 0" "$rc" 0
+check_contains "plusfail: reason names the stop error" "$(json_field "$STUB/out-plusfail/restarts.json" reason)" "rollout restart of collector and ClickHouse failed"
+for p in llm mcp; do
+  check_contains "plusfail: the during $p load got SIGTERM" "$(grep -F 'kill -TERM' "$STUB/state-plusfail/kubectl.calls")" "/tmp/pid-collector-clickhouse-during-$p"
+done
+check "plusfail: during calls counted" "$(json_field "$STUB/out-plusfail/restarts.json" stops.0.calls_sent)" 4
 
 # Two stops of one run cannot get the same load tag: the second stop fails with a tag collision.
 rc=0

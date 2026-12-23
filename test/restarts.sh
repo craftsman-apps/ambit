@@ -272,7 +272,8 @@ seen_stop_tag() { # tag: sets SEEN_STOP_TAG_OWNER and returns 0 when tag is alre
   done
   return 1
 }
-tag_active() { local t; for t in ${ACTIVE_TAGS[@]+"${ACTIVE_TAGS[@]}"}; do [[ "$t" == "$1" ]] && return 0; done; return 1; }
+# ACTIVE_TAGS holds cleaned tags (start_load_tag), so a raw stop id is cleaned here before the comparison.
+tag_active() { local t want; want=$(ap9_load_tag "$1"); for t in ${ACTIVE_TAGS[@]+"${ACTIVE_TAGS[@]}"}; do [[ "$t" == "$want" ]] && return 0; done; return 1; }
 tag_remove() { local -a n=(); local t; for t in ${ACTIVE_TAGS[@]+"${ACTIVE_TAGS[@]}"}; do [[ "$t" == "$1" ]] || n+=("$t"); done; ACTIVE_TAGS=(${n[@]+"${n[@]}"}); }
 start_load() { # path tag runid [sid]
   local path=$1 tag=$2 runid=$3 sid=${4:-}

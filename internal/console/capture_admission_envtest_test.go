@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -126,6 +127,35 @@ func TestAdmissionFencesCapture(t *testing.T) {
 	if err := console.Status().Update(ctx, w); err != nil {
 		t.Fatalf("the console cannot set a status: %v", err)
 	}
+	// The console starts and stops a window with dates in UTC, with a capital T and Z and whole seconds.
+	stopAt := time.Now().UTC().Truncate(time.Second)
+	cur := &v1.CaptureWindow{}
+	if err := console.Get(ctx, client.ObjectKeyFromObject(w), cur); err != nil {
+		t.Fatalf("the console cannot read a window: %v", err)
+	}
+	cur.Status.State = v1.CaptureStopped
+	cur.Status.Stopped = v1.CaptureStop{By: "ambit-console", At: &metav1.Time{Time: stopAt}, Why: "stopped in the test"}
+	if err := console.Status().Update(ctx, cur); err != nil {
+		t.Fatalf("the console cannot stop a window: %v", err)
+	}
+	// A date in UTC with a lower-case t or z is refused in stopped.at and keysDestroyedAt, and the status stays as it was.
+	const dateMsg = "the dates of a capture window must be in UTC, with a capital T and Z and whole seconds"
+	badDate := func(field, patch string) {
+		t.Helper()
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(v1.GroupVersion.WithKind("CaptureWindow"))
+		must(console.Get(ctx, client.ObjectKeyFromObject(w), u))
+		if err := console.Status().Patch(ctx, u, client.RawPatch(types.MergePatchType, []byte(patch))); !refused(err, dateMsg) {
+			t.Errorf("%s with a lower-case date: %v", field, err)
+		}
+		var after v1.CaptureWindow
+		must(root.Get(ctx, client.ObjectKeyFromObject(w), &after))
+		if after.Status.Stopped.At == nil || !after.Status.Stopped.At.Time.Equal(stopAt) || after.Status.KeysDestroyedAt != nil {
+			t.Errorf("status changed after refused %s: %+v", field, after.Status)
+		}
+	}
+	badDate("stopped.at", `{"status":{"stopped":{"at":"2026-12-01t00:00:00z"}}}`)
+	badDate("keysDestroyedAt", `{"status":{"keysDestroyedAt":"2026-12-01t00:00:00z"}}`)
 	var got v1.CaptureWindow
 	must(controller.Get(ctx, client.ObjectKeyFromObject(w), &got)) // reading is open to the controller
 	got.Status.State = v1.CaptureEnded

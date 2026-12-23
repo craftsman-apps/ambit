@@ -30,6 +30,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -317,6 +318,12 @@ func watchedConfigMaps() predicate.Funcs {
 	}
 }
 
+// passRetry is the wait after a failed pass: 5 ms, doubled each time, at most 5 minutes. The limit must stay well below the
+// 15 minutes of the alert AmbitControllerFailing: with a longer wait the alert sees no new error and resolves too early.
+func passRetry() workqueue.TypedRateLimiter[reconcile.Request] {
+	return workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](5*time.Millisecond, 5*time.Minute)
+}
+
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	all := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: r.Namespace, Name: "all"}}}
@@ -327,7 +334,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return err
 		}
 	}
-	b := ctrl.NewControllerManagedBy(mgr).Named("ambit").
+	b := ctrl.NewControllerManagedBy(mgr).Named("ambit").WithOptions(ctrlcontroller.Options{RateLimiter: passRetry()}).
 		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(watchedConfigMaps())).
 		// Only spec changes of Ambit objects: our own status writes must not trigger another pass.
 		Watches(&v1.Model{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{})).

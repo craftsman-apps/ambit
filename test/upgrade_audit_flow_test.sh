@@ -102,6 +102,14 @@ ap9_ch_stdin() {
   esac
 }
 
+# Point 1: upgrade_wait_until sleeps until the target epoch and returns at once for a past time.
+t0=$(python3 -c 'import time; print(time.time())')
+upgrade_wait_until "$(python3 -c 'import sys; print(float(sys.argv[1]) + 0.4)' "$t0")" || { echo "FAIL flow: upgrade_wait_until failed"; exit 1; }
+el=$(python3 -c 'import sys,time; print(round(time.time() - float(sys.argv[1]), 2))' "$t0")
+check "flow: upgrade_wait_until waits until the target" "$(python3 -c 'import sys; print("yes" if float(sys.argv[1]) >= 0.3 else "no")' "$el")" yes
+t1=$(python3 -c 'import time; print(time.time() - 5)')
+upgrade_wait_until "$t1" || check "flow: upgrade_wait_until past target" no yes
+
 UPGRADE_AUDIT_STARTED=2026-12-23T09:59:00Z
 UPGRADE_AUDIT_STARTED_SQL=$(upgrade_time_sql)
 UPGRADE_STARTED_AT=2026-12-23T10:00:00Z

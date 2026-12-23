@@ -392,6 +392,17 @@ PYCOUNTS
 
 # --- upgrade audit: load under the upgrade, using the restart suite's load tool, block queries and helpers.
 upgrade_time_sql() { python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f"))'; }
+upgrade_wait_until() { # target_epoch
+  python3 - "$1" <<'PYWAIT'
+import sys, time
+target = float(sys.argv[1])
+while True:
+    left = target - time.time()
+    if left <= 0:
+        break
+    time.sleep(min(left, 0.5))
+PYWAIT
+}
 UPGRADE_LLM_PID=""; UPGRADE_MCP_PID=""; UPGRADE_TOKEN_PID=""; UPGRADE_CONSOLE_PID=""
 upgrade_load_cleanup() {
   local p

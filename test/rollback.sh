@@ -631,7 +631,7 @@ UPGRADE_LOAD_OK=1
 upgrade_load_start "rb${PREFIX}-upgrade" || UPGRADE_LOAD_OK=0
 if [[ "$UPGRADE_LOAD_OK" == 1 ]]; then
   UPGRADE_CMD_EARLIEST=$(python3 -c 'import sys; print(round(float(sys.argv[1])+float(sys.argv[2]),3))' "$UPGRADE_LOAD_EPOCH" "$UPGRADE_BEFORE")
-  while python3 -c 'import sys,time; sys.exit(0 if time.time() >= float(sys.argv[1]) else 1)' "$UPGRADE_CMD_EARLIEST"; do sleep 1; done
+  upgrade_wait_until "$UPGRADE_CMD_EARLIEST"
 else
   echo "  upgrade audit: load did not start; the upgrade audit will be not measured" >&2
 fi
@@ -656,7 +656,7 @@ if [[ "$up_rc" == 0 || "$up_rc" == 3 ]]; then
   upgrade_mcp_session || true
   run_phase_checks after_upgrade "$CHART_VERSION" "$CANDIDATE_IMAGE"
   UPGRADE_AFTER_UNTIL=$(python3 -c 'import sys; print(round(float(sys.argv[1])+float(sys.argv[2]),3))' "$UPGRADE_READY_EPOCH" "$UPGRADE_AFTER")
-  while python3 -c 'import sys,time; sys.exit(0 if time.time() >= float(sys.argv[1]) else 1)' "$UPGRADE_AFTER_UNTIL"; do sleep 1; done
+  upgrade_wait_until "$UPGRADE_AFTER_UNTIL"
   if upgrade_load_stop; then UPGRADE_LOAD_STOPPED=1; else UPGRADE_LOAD_STOPPED=0; fi
   upgrade_audit_collect "$UPGRADE_LOAD_STOPPED"
 else

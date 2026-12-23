@@ -178,6 +178,8 @@ export function BudgetsPage() {
     onSuccess: (res) => { setConfirm(null); qc.invalidateQueries({ queryKey: ["budgets"] }); if (isProposed(res)) setPR(res.pullRequest); },
   });
   const admin = me?.role === "admin";
+  // A second Budget of a group governs it when the first one by name is removed.
+  const otherOf = (b: BudgetView) => q.data?.filter((o) => o.group === b.group && o.name !== b.name).map((o) => o.name).sort()[0];
   return (
     <Shell crumb="Govern / Budgets">
       <section className="max-w-4xl space-y-4 p-5">
@@ -209,7 +211,7 @@ export function BudgetsPage() {
             </div>
             {confirm === b.name && (
               <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-bad p-2" role="alert">
-                <span className="min-w-0 break-all">Remove the budget for {b.group}? The group will have no limit.</span>
+                <span className="min-w-0 break-all">Remove the budget for {b.group}? {otherOf(b) ? `The budget ${otherOf(b)} then takes over.` : "The group will have no limit."}</span>
                 <Button className="w-auto" disabled={remove.isPending} onClick={() => remove.mutate(b.name)}>Remove budget</Button>
                 <Button variant="outline" className="w-auto" onClick={() => setConfirm(null)}>Keep it</Button>
               </div>

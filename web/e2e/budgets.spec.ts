@@ -90,6 +90,17 @@ test("a long group name fits a 390 px screen", async ({ page }) => {
   expect(await fits()).toBe(true);
 });
 
+test("removing one of two Budgets of a group says which one takes over", async ({ page }) => {
+  await setup(page);
+  await list(page, [view("eng"), view("eng-2", { group: "eng" }), view("ops")]);
+  await page.goto("/budgets");
+  const cards = page.getByTestId("budget-eng");
+  await cards.first().getByRole("button", { name: "Delete" }).click();
+  await expect(cards.first().getByRole("alert")).toContainText("Remove the budget for eng? The budget eng-2 then takes over.");
+  await page.getByTestId("budget-ops").getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByTestId("budget-ops").getByRole("alert")).toContainText("Remove the budget for ops? The group will have no limit.");
+});
+
 test("the form counts the 16 places while the admin types, and sends the week and month fields", async ({ page }) => {
   await setup(page);
   await list(page, [eng, ops, view("ml", { places: 5 }), view("dup", { places: 0, limits: ops.limits })]);

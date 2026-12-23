@@ -55,6 +55,7 @@ function summary(s: State, u: URL) {
   };
   const cur = period(days, 2, 3, 1);
   if (s.noCost) delete cur.totals.cost;
+  if (s.withoutCounts) cur.totals.callsWithoutCounts = s.withoutCounts;
   const out: any = { summary: true, days: count, countedSince: s.countedSince, filters: [...q.keys()].filter((k) => !["period", "from", "to", "compare", "format"].includes(k)).map((k) => `${k}=${q.get(k)}`).join("; ") || "none",
     costNote: "Cost is an estimate at the current Model prices.", ...cur };
   if (q.get("compare") === "true") {
@@ -643,3 +644,11 @@ for (const scheme of ["light", "dark"] as const) {
     expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
   });
 }
+
+test("calls without token counts are said, not shown as 0 tokens", async ({ page }) => {
+  await open(page, fresh(), "/usage?period=7d");
+  await expect(tile(page, "cost")).toBeVisible();
+  await expect(page.getByTestId("usage-unknown")).toHaveCount(0);
+  await open(page, { ...fresh(), withoutCounts: 3 }, "/usage?period=7d");
+  await expect(page.getByTestId("usage-unknown")).toHaveText("3 model calls have no token counts: their tokens and cost are not in these figures. A spending limit charges a streamed one an estimate.");
+});

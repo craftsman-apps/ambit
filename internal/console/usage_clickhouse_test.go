@@ -1,16 +1,21 @@
 package console
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 )
 
@@ -518,5 +523,97 @@ func TestUsageTableOfAnOlderConsoleGetsCacheWrites(t *testing.T) {
 	got := aggregateUsageRows(rows, "2026-12-01", "2026-12-01", usagePrices).Totals
 	if got.Cost == nil || fmt.Sprintf("%.6f", *got.Cost) != "0.004000" { // the old row at 1, the new one at 3
 		t.Errorf("cost %+v", got)
+	}
+}
+
+// A model call whose token counts the gateway does not have is not a call with 0 tokens: Usage says how many there are and
+// Audit marks each one.
+func TestUsageAndAuditSayWhenCountsAreNotKnown(t *testing.T) {
+	a := clickhouseTestDB(t, "usage_unknown")
+	ctx := context.Background()
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	d := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	const chat, messages = "/v1/chat/completions", "/v1/messages"
+	in, out, mark := "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "ambit.counts_unknown"
+	for i, c := range []struct {
+		status, path string
+		extra        rec
+		unknown      bool
+	}{
+		{"200", chat, rec{in: "100", out: "10"}, false},
+		{"200", "/v1/embeddings", rec{in: "9"}, false},                 // embeddings have no output
+		{"200", chat, rec{mark: "true"}, true},                         // a stream that ended before its counts
+		{"200", messages, rec{in: "50", out: "1", mark: "true"}, true}, // Anthropic: the first counts only
+		{"200", chat, nil, true},                                       // no counts at all, and no mark (an older configuration)
+		{"403", chat, rec{"error": "model not allowed"}, false},        // refused: it used nothing
+		{"502", chat, rec{"error": "upstream failed"}, false},          // failed
+		{"200", "/v1/models", nil, false},                              // not a model call
+	} {
+		extra := with(rec{"url.path": c.path, "ambit.call_id": fmt.Sprintf("c_%d", i)}, c.extra)
+		insertLog(t, a, d.Add(time.Duration(i)*time.Second), gwLLM("mock/echo", "ana@example.com", c.status, extra))
+	}
+	from, to := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	rows, err := a.UsageRows(ctx, from, from, UsageFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := aggregateUsageRows(rows, "2026-12-03", "2026-12-03", nil).Totals.CallsWithoutCounts; got != 3 {
+		t.Errorf("Usage counts %d calls without counts, want 3", got)
+	}
+	dim, err := a.UsageDimRows(ctx, "model", from, from, UsageFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n uint64
+	for _, r := range dim {
+		n += r.Unknown
+	}
+	if n != 3 {
+		t.Errorf("by model: %d calls without counts, want 3", n)
+	}
+	calls, err := a.Calls(ctx, "", from, to, 100, CallFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marked []string
+	for _, c := range calls {
+		if c.CountsUnknown {
+			marked = append(marked, c.CallID)
+		}
+	}
+	slices.Sort(marked)
+	if fmt.Sprint(marked) != "[c_2 c_3 c_4]" {
+		t.Errorf("Audit marks %v, want [c_2 c_3 c_4]", marked)
+	}
+
+	// The evidence export leaves the two token cells of those calls empty.
+	var buf bytes.Buffer
+	total := int64(0)
+	w := &csvWriter{w: bufio.NewWriter(&buf), total: &total, max: 1000}
+	params := clickhouse.Parameters{"from": chTime(from), "to": chTime(to), "email": "", "subjects": arrayLiteral(nil)}
+	if err := (&Catalog{Audit: a}).writeCalls(ctx, w, evidenceCallsSQL, params, func(k Call) {
+		if k.InputTokens < 0 || k.OutputTokens < 0 {
+			t.Errorf("%s: negative counts in the export's sums", k.CallID)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := csv.NewReader(&buf).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := map[string]string{}
+	for _, l := range lines {
+		tokens[l[slices.Index(callsHeader, "call_id")]] = l[slices.Index(callsHeader, "input_tokens")] + "/" + l[slices.Index(callsHeader, "output_tokens")]
+	}
+	for id, want := range map[string]string{"c_0": "100/10", "c_1": "9/0", "c_2": "/", "c_3": "/", "c_4": "/", "c_5": "0/0"} {
+		if tokens[id] != want {
+			t.Errorf("export %s: tokens %q, want %q", id, tokens[id], want)
+		}
 	}
 }

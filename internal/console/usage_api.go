@@ -169,10 +169,10 @@ func costCell(c *float64) string {
 }
 
 func (u UsageFigures) csvCells() []any {
-	return []any{u.Requests, u.Refused, u.Failed, u.WouldRefuse, u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.DurationMs, u.UnpricedTokens, costCell(u.Cost)}
+	return []any{u.Requests, u.Refused, u.Failed, u.WouldRefuse, u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.DurationMs, u.UnpricedTokens, costCell(u.Cost), u.CallsWithoutCounts}
 }
 
-var usageCSVFigures = []any{"requests", "refused", "failed", "would_refuse", "input_tokens", "output_tokens", "cached_input_tokens", "duration_ms", "unpriced_tokens", "cost_usd"}
+var usageCSVFigures = []any{"requests", "refused", "failed", "would_refuse", "input_tokens", "output_tokens", "cached_input_tokens", "duration_ms", "unpriced_tokens", "cost_usd", "calls_without_counts"}
 
 // storeDown tells a missing table from a store that does not answer: the first is a note, the second a 502.
 func (a *Audit) storeDown(r *http.Request) error {

@@ -266,6 +266,7 @@ function Board({ a, st, set, lookups }: { a: Summary; st: UsageState; set: (s: U
         The period is {days.from === days.to ? days.from : `${days.from} to ${days.to}`} ({n(a.days)} day{a.days === 1 ? "" : "s"}){st.compare && a.previous ? `, compared with ${answerDays(a.previous).from} to ${answerDays(a.previous).to}` : ""}.
       </p>
       <Tiles list={tiles(a.totals, a.previous?.totals)} audit={audit} outcomeFilter={st.filters.outcome} unpricedModels={a.unpricedModels} lookups={lookups} />
+      {!!a.totals.callsWithoutCounts && <WithoutCounts calls={a.totals.callsWithoutCounts} />}
       {empty ? (
         <p className="rounded-md border border-line bg-surface p-4 text-muted" role="status" data-testid="usage-empty">
           {Object.keys(st.filters).length > 0 ? "No calls match these filters in this period. Remove a filter or choose a longer period."
@@ -282,6 +283,15 @@ function Board({ a, st, set, lookups }: { a: Summary; st: UsageState; set: (s: U
         </>
       )}
     </>
+  );
+}
+
+// A model call whose token counts the gateway does not have is not a call with 0 tokens: the figures lack it.
+function WithoutCounts({ calls }: { calls: number }) {
+  return (
+    <p className="text-small text-warn" role="status" data-testid="usage-unknown">
+      {calls === 1 ? "1 model call has no token counts: its tokens and cost are" : `${calls.toLocaleString("en-US")} model calls have no token counts: their tokens and cost are`} not in these figures. A spending limit charges a streamed one an estimate.
+    </p>
   );
 }
 

@@ -676,6 +676,9 @@ tests:
               description: *gap
   # A collector pod's ClickHouse queue that stays non-empty for 15 minutes fires (pod b); a queue that became empty, one in
   # another namespace and the export's own queue do not.
+  # A collector pod's ClickHouse queue that stays non-empty for 15 minutes fires (pod b, from minute 21); a queue that
+  # returns to 0 in between (pod a), one in another namespace (c), the export's own queue (d) and a pod whose queue has just
+  # started (e, at minute 20) do not.
   - interval: 1m
     input_series:
       - series: 'otelcol_exporter_queue_size{namespace="ambit-system",pod="ambit-otel-collector-a",exporter="clickhouse"}'
@@ -686,11 +689,20 @@ tests:
         values: '5x30'
       - series: 'otelcol_exporter_queue_size{namespace="ambit-system",pod="ambit-otel-collector-d",exporter="otlp/export"}'
         values: '5x30'
+      - series: 'otelcol_exporter_queue_size{namespace="ambit-system",pod="ambit-otel-collector-e",exporter="clickhouse"}'
+        values: '_x20 4x10'
     alert_rule_test:
-      - eval_time: 10m
+      - eval_time: 19m
         alertname: AmbitAuditQueueWaiting
         exp_alerts: []
-      - eval_time: 25m
+      - eval_time: 21m
+        alertname: AmbitAuditQueueWaiting
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-b }
+            exp_annotations:
+              summary: "The audit collector pod ambit-otel-collector-b has records waiting for ClickHouse for 15 minutes"
+              description: "ClickHouse is slow, away or refuses writes. Records wait in the collector pod's queue (up to 64 MiB); if the pod stops, they are lost. Check ClickHouse: kubectl -n ambit-system get pods -l app.kubernetes.io/name=ambit-clickhouse; kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
+      - eval_time: 26m
         alertname: AmbitAuditQueueWaiting
         exp_alerts:
           - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-b }

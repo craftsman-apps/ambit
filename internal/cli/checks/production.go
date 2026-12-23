@@ -220,10 +220,11 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 		return out, nil
 	}
 	type collectorTarget struct {
-		uid  string
-		url  string
-		stop func()
-		base float64
+		uid   string
+		url   string
+		stop  func()
+		base  float64
+		based bool // base was set by a scrape that answered
 	}
 	targets := map[string]*collectorTarget{}
 	defer func() {
@@ -263,7 +264,7 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 		if err != nil {
 			return res(Unknown, src, "the collector's metrics endpoint does not answer: %v", err)
 		}
-		t.base = v
+		t.base, t.based = v, true
 	}
 	// sentSinceStart reads every Ready collector pod and returns how many records all of them sent since before the test
 	// call. A pod that went away is skipped. A pod that appeared after the call counts from 0; one that was already there
@@ -278,7 +279,7 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 		}
 		total := 0.0
 		for _, p := range ready {
-			known := targets[p.Name] != nil && targets[p.Name].uid == string(p.UID)
+			known := targets[p.Name] != nil && targets[p.Name].uid == string(p.UID) && targets[p.Name].based
 			t, err := ensure(p)
 			if err != nil {
 				return 0, err
@@ -292,12 +293,13 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 				}
 				return 0, err
 			}
-			if !known {
+			if !known { // its first scrape that answered sets its baseline: the history before the call is not counted
 				if p.CreationTimestamp.Time.After(callAt) {
 					t.base = 0
 				} else {
 					t.base = v
 				}
+				t.based = true
 			}
 			if v < t.base { // the container restarted and its counter began again
 				t.base = 0

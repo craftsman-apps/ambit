@@ -324,6 +324,15 @@ rule=[x for x in r if x['apiGroups']==[''] and set(x['resources'])=={'secrets','
 assert any(set(x['verbs'])=={'get','list','watch','create','update','patch','delete'} for x in rule), r
 l=[x for x in r if x['apiGroups']==['coordination.k8s.io']]
 assert len(l)==1 and l[0]['resources']==['leases'] and set(l[0]['verbs'])=={'get','create','update'}, l" "console Role: key objects and Lease (no Lease delete)"
+# Audit gaps: the console watches the pods of the release namespace, only with the audit trail on, and never cluster-wide.
+check_qs "r=one('Role','ambit-console')['rules']
+assert [x for x in r if 'pods' in x['resources']]==[{'apiGroups':[''],'resources':['pods'],'verbs':['get','list','watch']}], r
+assert not [x for x in r if any(res == '*' or res.startswith('pods/') for res in x['resources'])], r
+assert not any(d['kind']=='ClusterRoleBinding' and any(s['name']=='ambit-console' for s in d['subjects']) and any('pods' in x.get('resources',[]) for x in one('ClusterRole',d['roleRef']['name'])['rules']) for d in docs)" "console Role: pods get, list, watch in the release namespace only, no wildcard and no pods/ subresource"
+helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=false |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+r=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='Role' and x['metadata']['name']=='ambit-console'][0]['rules']
+assert not any('pods' in x['resources'] for x in r), r" || { echo "FAIL chart: without the audit trail the console has no right on pods"; exit 1; }
 # The step-up password check reads the Secret the console made for the bootstrap admin: by name only, never list or watch by name.
 check_qs "r=one('Role','ambit-console')['rules']
 named=[x for x in r if x['apiGroups']==[''] and x.get('resources')==['secrets'] and x.get('resourceNames')]

@@ -6,7 +6,7 @@ import Page from '../site/Page';
 import {Term} from '../terms/Term.ts';
 import growth from '../../data/ambit-growth.json';
 import '../../css/site-proven.css';
-import {EXPLAIN} from './explain';
+import {explainFor} from './explain';
 import {OVERVIEW_DESCRIPTION, OVERVIEW_TITLE} from './meta';
 import {count, currency, notRunText, ownImage, partState, rollbackState, sentence, shownValue} from './logic.ts';
 import type {Check, Group, HistoryItem, Report, Status} from './types';
@@ -34,9 +34,11 @@ const CASES: Record<string, string> = {
 };
 const PARTS: Record<string, string> = {
   gateway: 'Gateway', guard: 'Guard', collector: 'Audit collector', clickhouse: 'ClickHouse', console: 'Console', controller: 'Controller',
-  'container-gateway': 'Gateway container',
+  'collector+clickhouse': 'Collector + ClickHouse', 'clickhouse:12m': 'ClickHouse away for 12 minutes',
+  'container-gateway': 'Gateway container', 'container-collector': 'Collector container',
 };
-const HOW: Record<string, string> = {'delete-pod': 'pod deleted', 'kill-container': 'container killed'};
+const HOW: Record<string, string> = {'delete-pod': 'pod deleted', 'crictl-kill': 'container killed', 'kill-container': 'container killed',
+  rollout: 'both rolled out at once', scale: 'scaled to 0 and back'};
 
 const fmt = (n: number | null | undefined, digits = 1): string => (typeof n === 'number' ? n.toFixed(digits) : '–');
 const cap = (s: string): string => s[0].toUpperCase() + s.slice(1);
@@ -119,7 +121,7 @@ function Result({check, report}: {check: Check; report: Report}): ReactNode {
 }
 
 function Card({check, report}: {check: Check; report: Report}): ReactNode {
-  const ex = EXPLAIN[check.id];
+  const ex = explainFor(check.id, check.detail);
   return (
     <article className={`ck${WIDE.has(check.id) ? ' wide' : ''}`} id={check.id}>
       <header>
@@ -304,9 +306,12 @@ export default function ProvenOverview({data}: {data: OverviewData}): ReactNode 
         ])} />
 
         <h3 className="mh">Pods stopped under load <small>{restarts?.totals?.calls_sent?.toLocaleString('en-US')} calls sent during the test</small></h3>
-        <Box label="Pods stopped under load" head={['Part stopped', 'How', 'Ready again after', 'Failed calls', 'Audit records lost']} rows={stops.map((x) => [
+        <Box label="Pods stopped under load" head={['Part stopped', 'How', 'Ready again after', 'Failed calls', 'Audit records lost', 'Audit-gap', 'Console records lost']} rows={stops.map((x) => [
           PARTS[x.id] ?? x.id, HOW[x.method] ?? x.method, `${fmt(x.readyAfterSeconds, 2)} s`, x.errors ?? '–', x.lostRecords ? <b key="l" style={{color: 'var(--warn)'}}>{x.lostRecords}</b> : (x.lostRecords ?? '–'),
+          'planned' in x ? (x.gapOk === true ? (x.storeAwayGaps ? `allowed (store-away ${x.storeAwayGaps})` : (x.planned === false ? 'verified' : 'none')) : x.gapOk === false ? 'failed' : 'not measured') : 'not measured',
+          typeof x.consoleRecordsLost === 'number' ? x.consoleRecordsLost : ('consoleRecordsLost' in x ? '–' : 'not measured'),
         ])} />
+        <p className="tfoot">Duplicates: {restarts?.duplicateRule ?? 'not measured'}. Console records measured: {restarts?.consoleAuditLossMeasured === true ? 'yes' : 'not measured'}. Kill window: {typeof restarts?.killWindowSeconds === 'number' ? `${restarts.killWindowSeconds} s (${restarts.killEndToleranceSeconds ?? 1} s tolerance)` : 'not measured'}. An upgrade from a previous release is not measured by this suite.</p>
 
         {rollback ? (<>
           <h3 className="mh">Upgrade and rollback</h3>

@@ -217,6 +217,39 @@ func TestAdmissionFencesKeyObjects(t *testing.T) {
 		}
 		return refused(err, msgWriter)
 	})
+	// The audit-gaps ConfigMap by its name: only the console writes it; admin, another account and the controller not.
+	waitUntil("audit-gaps map by name", func() bool {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-audit-gaps", Namespace: admNS}, Data: map[string]string{"state.json": "{}"}}
+		_, err := adm.CoreV1().ConfigMaps(admNS).Create(ctx, cm, metav1.CreateOptions{})
+		if err == nil {
+			_ = nsCtl.CoreV1().ConfigMaps(admNS).Delete(ctx, "ambit-audit-gaps", metav1.DeleteOptions{})
+		}
+		return refused(err, msgWriter)
+	})
+	gapsCM := func() *corev1.ConfigMap {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-audit-gaps", Namespace: admNS}, Data: map[string]string{"state.json": `{"gaps":[]}`}}
+	}
+	if _, err := podA.CoreV1().ConfigMaps(admNS).Create(ctx, gapsCM(), metav1.CreateOptions{}); err != nil {
+		t.Errorf("the console creates the audit-gaps ConfigMap: %v", err)
+	}
+	gcm, err := podA.CoreV1().ConfigMaps(admNS).Get(ctx, "ambit-audit-gaps", metav1.GetOptions{})
+	must(err)
+	gcm.Data["state.json"] = `{"gaps":[{}]}`
+	gcm, err = podA.CoreV1().ConfigMaps(admNS).Update(ctx, gcm, metav1.UpdateOptions{})
+	if err != nil {
+		t.Errorf("the console updates the audit-gaps ConfigMap: %v", err)
+	}
+	for who, c := range map[string]kubernetes.Interface{"an admin": adm, "another account": other, "the controller": ctl} {
+		if _, err := c.CoreV1().ConfigMaps(admNS).Update(ctx, gcm, metav1.UpdateOptions{}); !refused(err, msgWriter) {
+			t.Errorf("%s changes the audit-gaps ConfigMap: %v", who, err)
+		}
+		if err := c.CoreV1().ConfigMaps(admNS).Delete(ctx, "ambit-audit-gaps", metav1.DeleteOptions{}); !refused(err, msgWriter) {
+			t.Errorf("%s deletes the audit-gaps ConfigMap: %v", who, err)
+		}
+	}
+	if err := podA.CoreV1().ConfigMaps(admNS).Delete(ctx, "ambit-audit-gaps", metav1.DeleteOptions{}); err != nil {
+		t.Errorf("the console deletes the audit-gaps ConfigMap: %v", err)
+	}
 	if _, err := sec(other).Create(ctx, keySecret("plain", nil), metav1.CreateOptions{}); err != nil {
 		t.Errorf("unlabelled Secret by any user must succeed: %v", err)
 	}

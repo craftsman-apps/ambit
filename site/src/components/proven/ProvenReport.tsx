@@ -124,8 +124,11 @@ function Detail({check, report}: {check: Check; report: Report}): ReactNode {
     case 'restarts':
       return (
         <>
-          <Table head={['Component stopped', 'How', 'Ready again after (s)', 'Failed calls', 'Audit records lost']}
-            rows={(d.stops ?? []).map((s: any) => [s.id, s.method, s.readyAfterSeconds ?? '–', s.errors ?? '–', s.lostRecords ?? '–'])} />
+          <Table head={['Component stopped', 'How', 'Ready again after (s)', 'Failed calls', 'Audit records lost', 'Audit-gap', 'Console records lost']}
+            rows={(d.stops ?? []).map((s: any) => [s.id, s.method, s.readyAfterSeconds ?? '–', s.errors ?? '–', s.lostRecords ?? '–',
+              'planned' in s ? (s.gapOk === true ? (s.storeAwayGaps ? `allowed (store-away ${s.storeAwayGaps})` : (s.planned === false ? 'verified' : 'none')) : s.gapOk === false ? 'failed' : 'not measured') : 'not measured',
+              typeof s.consoleRecordsLost === 'number' ? s.consoleRecordsLost : ('consoleRecordsLost' in s ? '–' : 'not measured')])} />
+          <p className="note">Duplicates: {d.duplicateRule ?? 'not measured'}. Console records measured: {d.consoleAuditLossMeasured === true ? 'yes' : 'not measured'}. Kill window: {typeof d.killWindowSeconds === 'number' ? `${d.killWindowSeconds} s (${d.killEndToleranceSeconds ?? 1} s tolerance)` : 'not measured'}. An upgrade from a previous release is not measured by this suite.</p>
           {d.passRule ? <p className="note"><b>Rule of the suite.</b> {d.passRule}</p> : null}
         </>
       );

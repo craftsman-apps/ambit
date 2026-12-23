@@ -203,7 +203,8 @@ spec:
   matchResources:
     namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
 ---
-# The stop list by its name too (the console writes it): an unlabelled ConfigMap of this name is fenced like a labelled one.
+# The stop list and the audit gaps ConfigMap by their names too (the console writes them): an unlabelled ConfigMap of
+# these names is fenced like a labelled one.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
@@ -218,7 +219,7 @@ spec:
         apiVersions: [v1]
         operations: [CREATE, UPDATE, DELETE]
         resources: [configmaps]
-        resourceNames: [ambit-agent-stops, ambit-oauth-rotation] # the time of the last signing-key rotation: only the console writes it
+        resourceNames: [ambit-agent-stops, ambit-oauth-rotation, ambit-audit-gaps] # the audit gaps state: only the console writes it
 {{- if (.Values.notifications | default dict).enabled }}
 ---
 # The notifications address (docs/notifications.md): the console mounts the Secret named in notifications.webhook.existingSecret,

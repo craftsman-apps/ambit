@@ -4,12 +4,13 @@ import { linkClass } from "@/components/detail";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
-import { useQuickLook } from "@/components/detail";
+import { Problems, useQuickLook } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { SideLayout } from "@/components/side-layout";
 import { useConfig } from "@/api";
 import { csvRow } from "@/lib/csv";
 import { knownPlatforms } from "@/lib/agents";
+import { gapLines, type AuditGap } from "@/lib/audit-gaps";
 import { isStale, switchCheck, utcMinute, type WouldRefuse } from "@/lib/audit-mode";
 import { callKey, injectionTag, modeHelp, outcome, refusalText, target, utc, what, withheldText, type Call } from "@/lib/audit-call";
 import { AuditCallPanel, OutcomeCell } from "@/routes/audit-call";
@@ -275,6 +276,7 @@ export function AuditPage() {
         </form>
         {droppedKey && <p className="text-bad" role="alert" data-testid="bad-key">Something that looks like a key was removed and not sent: a key in a link or a search box would leak. Pick a key by its name from the Key list.</p>}
         <WouldRefuseSummary />
+        {q && <Gaps from={q.from} to={nextDay(q.to)} />}
         {q?.approvals && apps.isError && !apps.isFetching && <p className="text-bad" role="alert">{apps.error.message}</p>}
         {q?.approvals && apps.data && !apps.isError && <AppEvents events={apps.data.events} limited={apps.data.limited}
           onExport={() => download(`audit-app-approvals-${q.email || "all"}-${q.from}-${q.to}.csv`, appCsv(apps.data.events))} />}
@@ -340,6 +342,13 @@ export function AuditPage() {
       </SideLayout>
     </Shell>
   );
+}
+
+// The times of the searched period in which audit records can be missing, above whatever the search shows.
+function Gaps({ from, to }: { from: string; to: string }) {
+  const r = useQuery({ queryKey: ["audit-gaps", from, to], retry: false, queryFn: () => get<{ gaps?: AuditGap[] }>(`/api/audit/gaps?${new URLSearchParams({ from, to })}`) });
+  if (r.isError) return <p className="text-bad" role="alert">Ambit could not check this period for times with missing records: {r.error.message}</p>;
+  return <Problems items={gapLines(r.data?.gaps ?? [])} />;
 }
 
 // MCP app requests, decisions and refused attempts (the console's records in otel_logs).

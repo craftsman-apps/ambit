@@ -100,7 +100,7 @@ grep -qi '^content-type: application/zip' "$W/zip-headers" || fail "2 not a ZIP:
 sum=$(uv run --no-project python - "$W/audit.zip" "$want" <<'PY'
 import csv, hashlib, io, json, os, sys, zipfile
 path, want = sys.argv[1], int(sys.argv[2])
-EXPECTED = ["calls.csv", "daily-counts.csv", "app-requests.csv", "compression.csv", "guard-records.csv", "injection.csv", "refusals.csv"]
+EXPECTED = ["calls.csv", "daily-counts.csv", "app-requests.csv", "compression.csv", "guard-records.csv", "injection.csv", "audit-gaps.csv", "refusals.csv"]
 def verify(p):
     z = zipfile.ZipFile(p)
     names = z.namelist()

@@ -535,6 +535,9 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("AMBIT_OTLP_ENDPOINT: %w", err)
 		}
 		defer appAudit.Close() // sends what is queued, within 5 seconds
+		_, externalStore := os.LookupEnv("AMBIT_CLICKHOUSE_PASSWORD")
+		// The times in which audit records can be missing.
+		go (&console.AuditGaps{Kube: kube, Client: objects, Namespace: ns, BundledStore: !externalStore, Deliver: appAudit.Deliver}).Run(ctx)
 	}
 	// Expiry and erasure of capture: they need the capture tables, so they run with evidence. A proof record also goes to otel_logs.
 	var captureErase *console.CaptureErase

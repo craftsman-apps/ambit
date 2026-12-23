@@ -641,6 +641,41 @@ tests:
             exp_annotations:
               summary: "The clean-up of Hydra's database has not succeeded for 6 hours"
               description: "kubectl -n ambit-system get cronjob ambit-hydra-janitor; kubectl -n ambit-system get jobs. The database grows until it runs again."
+  # A time with possibly missing records fires once it is counted, also when the console counted it before its first scrape; no gap, no alert.
+  - interval: 1m
+    input_series:
+      - series: 'ambit_audit_gaps_total{namespace="ambit-system",part="gateway",reason="unclean-stop",pod="ambit-console-1"}'
+        values: '0x5 1x30'
+      - series: 'ambit_audit_gaps_total{namespace="ambit-system",part="guard",reason="unclean-stop",pod="ambit-console-1"}'
+        values: '0x35'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AmbitAuditGap
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: AmbitAuditGap
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, part: gateway, reason: unclean-stop }
+            exp_annotations:
+              summary: "Audit records can be missing (gateway, unclean-stop)"
+              description: &gap "A part of the audit path stopped without a clean end, or no audit collector was ready. Nobody can count the lost records. The Audit page shows the times; the console log has them too: kubectl -n ambit-system logs deploy/ambit-console (docs/alerts.md)."
+      - eval_time: 30m
+        alertname: AmbitAuditGap
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'ambit_audit_gaps_total{namespace="ambit-system",part="collector",reason="no-collector",pod="ambit-console-2"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AmbitAuditGap
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, part: collector, reason: no-collector }
+            exp_annotations:
+              summary: "Audit records can be missing (collector, no-collector)"
+              description: *gap
+  # A collector pod's ClickHouse queue that stays non-empty for 15 minutes fires (pod b); a queue that became empty, one in
+  # another namespace and the export's own queue do not.
   # A collector pod's ClickHouse queue that stays non-empty for 15 minutes fires (pod b, from minute 21); a queue that
   # returns to 0 in between (pod a), one in another namespace (c), the export's own queue (d) and a pod whose queue has just
   # started (e, at minute 20) do not.

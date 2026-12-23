@@ -85,10 +85,16 @@ first refusal says the rest of the minute, and the next request after that minut
 midnight. The body is an
 error in the API's format: OpenAI's for `/v1/chat/completions`, `/v1/completions`, `/v1/responses` and
 `/v1/embeddings` (`"type": "insufficient_quota"`, `"code": "budget_exceeded"`), Anthropic's for `/v1/messages`
-(`"type": "rate_limit_error"`). The message says that a request limit or a spending limit was reached; it does not
-say which one, because the gateway does not pass that on. The gateway removes
-`x-ratelimit-*` headers from every response, because their numbers are the rate limit service's internal ones,
-not the Budget's.
+(`"type": "rate_limit_error"`). The message says which window the limit has and when it resets, because many
+coding tools show the message and not the headers:
+
+- "A daily Budget limit was reached (requests or spending, yours or your group's). It resets at 00:00 UTC."
+- "A Budget limit of requests per minute was reached (yours or your group's). It resets at the next full minute."
+
+It does not say whether a daily limit counts requests or dollars, because the gateway does not pass that on; an admin
+sees it in Audit. In the last minute of a UTC day a daily refusal reads as a per-minute one (both reset at 00:00). The
+gateway removes `x-ratelimit-*` headers from every response, because their numbers are the rate limit service's
+internal ones, not the Budget's.
 
 ## Per-minute limits
 

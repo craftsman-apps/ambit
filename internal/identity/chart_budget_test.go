@@ -81,6 +81,7 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 		want    bool
 	}{
 		{"budget refusal", 429, refusal, true},
+		{"budget refusal of a per-minute limit", 429, merge(refusal, map[string]any{"retry-after": "60"}), true},
 		{"provider 429 (has a body and its content type)", 429, merge(refusal, map[string]any{"content-type": "application/json"}), false},
 		{"provider 429 without our headers", 429, map[string]any{"retry-after": "20"}, false},
 		{"answer", 200, map[string]any{"content-type": "application/json", "x-ratelimit-remaining": "0"}, false},
@@ -109,8 +110,15 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 			}
 			b, _ := json.Marshal(body)
 			s := string(b)
-			if !strings.Contains(s, "Budget") || !strings.Contains(s, "request or spending limit") || !strings.Contains(s, "per minute or per day") {
-				t.Fatalf("%s %s: message does not say what was reached: %s", c.name, path, s)
+			// Issue 1200: the message names the window and when it resets; the reader may not see the Retry-After header.
+			say := []string{"daily Budget limit", "requests or spending", "resets at 00:00 UTC"}
+			if c.headers["retry-after"] == "60" {
+				say = []string{"Budget limit of requests per minute", "resets at the next full minute"}
+			}
+			for _, part := range say {
+				if !strings.Contains(s, part) {
+					t.Fatalf("%s %s: message lacks %q: %s", c.name, path, part, s)
+				}
 			}
 			anthropic := strings.Contains(s, `"type":"error"`) && strings.Contains(s, `"type":"rate_limit_error"`)
 			openai := strings.Contains(s, `"code":"budget_exceeded"`) && strings.Contains(s, `"type":"insufficient_quota"`)

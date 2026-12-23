@@ -1,6 +1,7 @@
 package budget
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -134,5 +135,25 @@ func TestHugeRequestLimitIsNotCutShort(t *testing.T) {
 	got := Compile([]v1.Budget{{Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: &n}}})["eng"]
 	if len(got) != 1 || got[0].Number != 4294967295 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// The largest month cap leaves 95 numbers above it. With more Budgets than that, the next ones step down: the number
+// never wraps to a small one, and no two week or month limits share it.
+func TestNumbersStopAtTheLargest(t *testing.T) {
+	var budgets []v1.Budget
+	for i := range 100 {
+		budgets = append(budgets, v1.Budget{Spec: v1.BudgetSpec{Group: fmt.Sprintf("g%03d", i), GroupDollarsPerMonth: "429496.72"}})
+	}
+	seen := map[uint32]bool{}
+	for g, limits := range Compile(budgets) {
+		n := limits[0].Number
+		if n < 4294967196 || seen[n] {
+			t.Errorf("%s: number %d (used before: %v)", g, n, seen[n])
+		}
+		seen[n] = true
+	}
+	if len(seen) != 100 || !seen[4294967295] || !seen[4294967196] {
+		t.Fatalf("%d numbers", len(seen))
 	}
 }

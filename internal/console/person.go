@@ -952,7 +952,8 @@ func (s *KeyService) PeopleAt(ctx context.Context, email string) ([]PersonAt, er
 
 // ClearErasedSubject removes the raw identity provider account IDs (subject) after an erasure (owner decision D6 B): from
 // every identity when person is the current person, and from a held-address dialog when the held account is one of that
-// person's current or previous accounts (the keyed SubjectHash stays, so reuse detection and the dialog still work). It is
+// person's current or previous accounts (the keyed SubjectHash stays, so reuse detection and the dialog still work). Of the
+// current person it also removes the groups and times of their sign-ins; their keys keep their own copy. It is
 // safe to repeat. It does not wait for the key Lease: an erasure may reach any console replica; the owner record write is
 // version-checked and fenced by admission (only the console writes owner records).
 func (s *KeyService) ClearErasedSubject(ctx context.Context, email, person string) error {
@@ -971,8 +972,8 @@ func (s *KeyService) ClearErasedSubject(ctx context.Context, email, person strin
 		}
 		changed := false
 		if o.Person == person {
-			if !o.OAuthSignedIn.IsZero() {
-				o.OAuthGroups, o.OAuthSignedIn, changed = nil, time.Time{}, true
+			if !o.SignedIn.IsZero() || !o.OAuthSignedIn.IsZero() || len(o.Groups) > 0 {
+				o.Groups, o.SignedIn, o.OAuthGroups, o.OAuthSignedIn, changed = nil, time.Time{}, nil, time.Time{}, true
 			}
 			for i := range o.Identities {
 				if o.Identities[i].Subject != "" {

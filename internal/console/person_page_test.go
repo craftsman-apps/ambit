@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -559,5 +560,53 @@ func TestPersonPageSaysWhenARuleChangeIsNotActive(t *testing.T) {
 		if _, p, body := f.personPage(t, f.person[viewerEmail]); !p.RulesNotActive {
 			t.Errorf("%s: %s", reason, body)
 		}
+	}
+}
+
+// An erasure removes the groups of the console sign-in from the record. The person's keys keep what they carry, also after
+// the repair that reads the record; the erasure of an earlier holder of the address changes nothing of the present one.
+func TestErasureRemovesTheSignInGroups(t *testing.T) {
+	f := newViewsFixture(t)
+	ctx := context.Background()
+	f.signedIn(t, viewerEmail, "eng")
+	if _, _, err := f.keys.Create(ctx, Session{Email: viewerEmail, Person: f.person[viewerEmail], Groups: []string{"eng"}, SignedIn: t0.Unix() + 60}, "laptop", ScopeLLM, 30); err != nil {
+		t.Fatal(err)
+	}
+	keys := func() string {
+		l, err := f.keys.list(ctx, viewerEmail)
+		if err != nil || len(l) == 0 {
+			t.Fatal(len(l), err)
+		}
+		var b strings.Builder
+		for _, k := range l {
+			fmt.Fprintln(&b, k.ID, k.Groups, k.SignedIn, k.Until)
+		}
+		return b.String()
+	}
+	record := func() Owner {
+		o, err := f.keys.owner(ctx, viewerEmail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	if err := f.keys.ClearErasedSubject(ctx, viewerEmail, unknownPerson); err != nil {
+		t.Fatal(err)
+	}
+	if o := record(); len(o.Groups) == 0 || o.SignedIn.IsZero() {
+		t.Errorf("the erasure of another holder removed the groups: %v %v", o.Groups, o.SignedIn)
+	}
+	before := keys()
+	if err := f.keys.ClearErasedSubject(ctx, viewerEmail, f.person[viewerEmail]); err != nil {
+		t.Fatal(err)
+	}
+	if o := record(); len(o.Groups) != 0 || !o.SignedIn.IsZero() {
+		t.Errorf("after the erasure: %v %v", o.Groups, o.SignedIn)
+	}
+	if _, err := f.keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := keys(); after != before {
+		t.Errorf("keys changed:\n%s\n%s", before, after)
 	}
 }

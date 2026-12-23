@@ -2,6 +2,18 @@
 # Shared helpers of the AP9 load and reliability suites (test/stress.sh, test/restarts.sh, test/rollback.sh).
 # Source after test/lib.sh (NS, fail, kind_node and on_exit come from there).
 
+# The default stops of the restart suite. A stop id is the stop's id in restarts.json and manifest.tsv; kill:PART
+# has the id container-PART.
+AP9_RESTARTS_DEFAULT_STOPS="gateway guard collector clickhouse clickhouse:12m collector+clickhouse console controller kill:gateway kill:collector"
+
+# ap9_load_tag ID: the tag the restart load uses in its session header value and temporary file names. The gateway
+# records a session id only when it has the characters A-Z a-z 0-9 - _ .; every other character becomes "-".
+ap9_load_tag() {
+  local t=$1
+  LC_ALL=C
+  printf '%s' "${t//[^A-Za-z0-9_-]/-}"
+}
+
 # Refuse a kubeconfig that does not name a local kind cluster of this test, before any change. The selected context
 # must be kind-<name>, the cluster <name> must exist in kind, and the selected API endpoint and CA must match the
 # kubeconfig that kind writes for that cluster (so a kubeconfig whose context name and endpoint belong to two

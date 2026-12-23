@@ -742,3 +742,95 @@ tests:
       - eval_time: 5m
         alertname: AmbitBudgetStorePingFailing
         exp_alerts: []
+  # The controller's passes fail every minute with no completed pass: the alert fires after 15 minutes; another controller
+  # (the agent stop controller) failing alone does not fire it.
+  - interval: 1m
+    input_series:
+      - series: 'controller_runtime_reconcile_errors_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit"}'
+        values: '0+1x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="error"}'
+        values: '0+1x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="requeue_after"}'
+        values: '0x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="requeue"}'
+        values: '0x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="success"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AmbitControllerFailing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: AmbitControllerFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system }
+            exp_annotations:
+              summary: "The Ambit controller is failing: new access rules, budgets and models are not applied"
+              description: "Every pass of the controller has failed for 15 minutes, with no pass that succeeded: changes of access rules, budgets and models stay as they were. Read the error: kubectl -n ambit-system logs deploy/ambit-controller --tail=100 | grep -i error"
+  - interval: 1m
+    input_series:
+      - series: 'controller_runtime_reconcile_errors_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit-agent-stops"}'
+        values: '0+1x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit-agent-stops",result="error"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AmbitControllerFailing
+        exp_alerts: []
+  # One error followed by completed passes, and a conflict that a later pass gets past: no alert.
+  - interval: 1m
+    input_series:
+      - series: 'controller_runtime_reconcile_errors_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit"}'
+        values: '0x5 1x35'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="error"}'
+        values: '0x5 1x35'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="requeue_after"}'
+        values: '0x6 1x34'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AmbitControllerFailing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: AmbitControllerFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AmbitControllerFailing
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'controller_runtime_reconcile_errors_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit"}'
+        values: '0x3 1x1 2x1 2x35'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="error"}'
+        values: '0x3 1x1 2x1 2x35'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="requeue_after"}'
+        values: '0x5 1x35'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: AmbitControllerFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AmbitControllerFailing
+        exp_alerts: []
+  # A restart after failing passes starts the counters again and completes a pass: no alert.
+  - interval: 1m
+    input_series:
+      - series: 'controller_runtime_reconcile_errors_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit"}'
+        values: '0+1x4 stale _x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="error"}'
+        values: '0+1x4 stale _x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-2",controller="ambit",result="error"}'
+        values: '_x5 0x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-2",controller="ambit",result="requeue_after"}'
+        values: '_x5 0x1 1x40'
+      - series: 'controller_runtime_reconcile_errors_total{namespace="ambit-system",pod="ambit-controller-2",controller="ambit"}'
+        values: '_x5 0x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AmbitControllerFailing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: AmbitControllerFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AmbitControllerFailing
+        exp_alerts: []

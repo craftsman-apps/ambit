@@ -49,6 +49,20 @@ spec:
           annotations:
             summary: "{{`{{ $labels.deployment }}{{ $labels.statefulset }}`}} has fewer ready pods than it should for 10 minutes"
             description: "kubectl -n {{ $ns }} get pods; kubectl -n {{ $ns }} get events --sort-by=.lastTimestamp"
+        # The controller's main passes (controller="ambit") fail again and again: errors go up and no pass completes
+        # (controller_runtime_reconcile_total has result success, requeue or requeue_after when no error is returned). One
+        # error followed by a pass, a conflict that a later pass gets past, and a restart (the counters drop and the next
+        # pass completes) stay quiet; 15 minutes of failing passes with no completed pass fires.
+        - alert: AmbitControllerFailing
+          expr: |
+            (sum by (namespace) (increase(controller_runtime_reconcile_errors_total{namespace="{{ $ns }}", controller="ambit"}[15m])) > 0)
+              and on (namespace)
+            (sum by (namespace) (increase(controller_runtime_reconcile_total{namespace="{{ $ns }}", controller="ambit", result!="error"}[15m])) == 0)
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "The Ambit controller is failing: new access rules, budgets and models are not applied"
+            description: "Every pass of the controller has failed for 15 minutes, with no pass that succeeded: changes of access rules, budgets and models stay as they were. Read the error: kubectl -n {{ $ns }} logs deploy/ambit-controller --tail=100 | grep -i error"
         {{- if .Values.limits.enabled }}
         - alert: AmbitBudgetStoreDown
           expr: |

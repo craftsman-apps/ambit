@@ -18,6 +18,7 @@ import (
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -109,14 +110,31 @@ type Exporter struct {
 //
 // The collector accepts only calls with its bearer token. The token is read from the file that AMBIT_OTEL_TOKEN_FILE names, at
 // every batch, because the kubelet replaces the file when the Secret changes. While the file is missing or empty nothing is
-// sent and the batch is kept (the console makes the Secret a few seconds after a fresh install): records queue up behind it, and
-// a full queue drops new ones as usual. A call that the collector refuses for its token (Unauthenticated) is not retried.
+// sent; a batch waits for the token until its retry window is over (RetryWindow, or Close's deadline on a stop), then is
+// dropped and counted, and records queue up behind it (a full queue drops new ones as usual). A call that the collector
+// refuses for its token (Unauthenticated) is not retried.
 func New(endpoint, service string, dropped *prometheus.CounterVec) (*Exporter, error) {
 	return newWithTokenFile(endpoint, service, dropped, os.Getenv(TokenFileEnv))
 }
 
 func newWithTokenFile(endpoint, service string, dropped *prometheus.CounterVec, tokenFile string) (*Exporter, error) {
-	conn, err := grpc.NewClient(endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	return newWithTokenFileOptions(endpoint, service, dropped, tokenFile)
+}
+
+// newWithTokenFileOptions is newWithTokenFile with extra gRPC options (a test observes connection attempts with a
+// dialer). The production options are always first.
+func newWithTokenFileOptions(endpoint, service string, dropped *prometheus.CounterVec, tokenFile string, extra ...grpc.DialOption) (*Exporter, error) {
+	// gRPC's own reconnect wait grows to 120 s and is not reset by a failed call. Keep it at 2 s, and reset it before
+	// every export attempt below, so a batch still reaches a collector that comes back during Close's 5 s window.
+	opts := []grpc.DialOption{
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff:           backoff.Config{BaseDelay: time.Second, Multiplier: 1.6, Jitter: 0.2, MaxDelay: 2 * time.Second},
+			MinConnectTimeout: 20 * time.Second,
+		}),
+	}
+	opts = append(opts, extra...)
+	conn, err := grpc.NewClient(endpoint, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +257,7 @@ func (b *batcher) send(retry bool) {
 	if len(b.batch) > 0 {
 		records, bytes := len(b.batch), b.batchBytes
 		b.e.export(b.batch, retry, b.retryDeadline)
+		clear(b.batch)
 		b.batch = b.batch[:0]
 		b.batchBytes = 0
 		b.e.release(records, bytes)
@@ -383,6 +402,10 @@ func (e *Exporter) export(batch []*logspb.LogRecord, retry bool, deadline time.T
 		ctx, cancel := context.WithTimeout(e.callCtx, timeout)
 		if auth != "" {
 			ctx = metadata.AppendToOutgoingContext(ctx, "authorization", auth)
+		}
+		if e.conn != nil {
+			// gRPC may be waiting in a long reconnect backoff after an outage; make this try dial now.
+			e.conn.ResetConnectBackoff()
 		}
 		resp, callErr := e.logs.Export(ctx, req)
 		cancel()

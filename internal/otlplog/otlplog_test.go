@@ -670,6 +670,77 @@ func TestCloseCountsSeveralQueuedBatchesBeforeReturn(t *testing.T) {
 	}
 }
 
+// A port that stayed closed long enough for gRPC's reconnect wait to pass 5 s: Close starts, the port opens 2 s later,
+// and all records arrive. Without the connect parameters and ResetConnectBackoff, gRPC's next dial is more than Close's
+// 4.9 s window away and the records are dropped.
+func TestCloseAfterLongClosedPortDeliversWhenPortOpens(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	probe.Close()
+	dropped := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_closelong_dropped_total"}, []string{"reason"})
+	attempts := make(chan struct{}, 64)
+	dialer := &net.Dialer{}
+	dial := func(ctx context.Context, address string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, "tcp", address)
+		if err != nil {
+			select {
+			case attempts <- struct{}{}:
+			default:
+			}
+		}
+		return conn, err
+	}
+	e, err := newWithTokenFileOptions(addr, "test", dropped, "", grpc.WithContextDialer(dial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	for range Batch {
+		e.Send(Record(time.Now(), "x"))
+	}
+	// Five failed dials: with gRPC's default backoff the wait after the fifth is at least 5.2 s (longer than Close's
+	// window); the fix keeps it at 2 s and resets it before each export call.
+	timeout := time.After(20 * time.Second)
+	for range 5 {
+		select {
+		case <-attempts:
+		case <-timeout:
+			t.Fatal("gRPC did not make five failed connection attempts")
+		}
+	}
+	done := make(chan struct{})
+	start := time.Now()
+	go func() { e.Close(); close(done) }()
+	time.Sleep(2 * time.Second)
+	c := &countingCollector{}
+	lis, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("cannot open the collector listener again on %s: %v", addr, err)
+	}
+	s := grpc.NewServer()
+	collogs.RegisterLogsServiceServer(s, c)
+	go func() { _ = s.Serve(lis) }()
+	t.Cleanup(s.Stop)
+	select {
+	case <-done:
+	case <-time.After(Timeout + 2*time.Second):
+		s.Stop()
+		t.Fatal("Close did not return")
+	}
+	if took := time.Since(start); took > Timeout {
+		t.Errorf("Close took %v, want at most %v", took, Timeout)
+	}
+	if _, got := c.state(); got != Batch {
+		t.Errorf("collector got %d records, want %d (gRPC reconnect wait was not reset)", got, Batch)
+	}
+	if d := testutil.ToFloat64(dropped.WithLabelValues(DropSendFailed)); d != 0 {
+		t.Errorf("send failures %v, want 0", d)
+	}
+}
+
 // Close does not cancel an export call in progress: a collector that answers after 500 ms gets the batch once and
 // no retry sends it again.
 func TestCloseLetsACallInProgressFinishOnce(t *testing.T) {

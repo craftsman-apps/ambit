@@ -155,6 +155,13 @@ func statsOf(offered, completed, errs []int, lat [][]float64, statuses map[int]i
 	return doc
 }
 
+// sessionLine is one line of -sessions-file: the 16 hex character session hash, the dispatch time (RFC 3339 UTC
+// with milliseconds) and the result, the HTTP status or 0 when no HTTP answer arrived (connection refused, reset or a
+// timeout with no answer). A result 0 request never reached a gateway and is not a lost audit record.
+func sessionLine(hash string, dispatched time.Time, status int) string {
+	return fmt.Sprintf("%s\t%s\t%d", hash, dispatched.UTC().Format("2006-01-02T15:04:05.000Z"), status)
+}
+
 // headers is a repeated -header "Name: value" flag (an MCP session id, an Accept header).
 type headers [][2]string
 
@@ -426,7 +433,7 @@ func main() {
 	sessionHeader := flag.String("session-header", "", "if set, send a unique value <session-prefix>-<n> in this header for each measured request (the warm-up sends none)")
 	sessionPrefix := flag.String("session-prefix", "", "prefix for -session-header")
 	maxInFlight := flag.Int("max-in-flight", 0, "maximum requests in flight; a measured request that arrives while the limit is reached is skipped and counted in sender.skipped (0 = no limit)")
-	sessionsFile := flag.String("sessions-file", "", "optional: write the 16 hex character session hash (SHA-256 prefix) and the dispatch time (RFC 3339 UTC with milliseconds), tab-separated, of each measured request actually dispatched, one per line")
+	sessionsFile := flag.String("sessions-file", "", "optional: write the 16 hex character session hash (SHA-256 prefix), the dispatch time (RFC 3339 UTC with milliseconds) and the HTTP result (0 for no HTTP answer), tab-separated, of each measured request actually dispatched, one per line")
 	var extra headers
 	flag.Var(&extra, "header", "extra request header, Name: value (repeatable)")
 	flag.Parse()
@@ -532,6 +539,8 @@ func main() {
 			}
 		}
 		sessionID := ""
+		sessionHash := ""
+		var sessionTime time.Time
 		if measured {
 			offered[cohort]++
 			if *sessionHeader != "" {
@@ -539,17 +548,17 @@ func main() {
 				sessionSeq++
 				if sessionsW != nil {
 					h := sha256.Sum256([]byte(sessionID))
-					// The dispatch time is the tick time the sender used for this request (the same time the latency is
-					// measured from), written next to the hash so the restart suite can check how long before a killed
-					// container ended a lost request was sent.
-					fmt.Fprintf(sessionsW, "%x\t%s\n", h[:8], sent.UTC().Format("2006-01-02T15:04:05.000Z"))
+					sessionHash = fmt.Sprintf("%x", h[:8])
+					// The dispatch time is the tick time the sender used for this request; the result (HTTP status or
+					// 0 for no answer) is written with it after the request returns.
+					sessionTime = sent
 				}
 			}
 		}
 		spec := requestSpec{url: *url, body: body, tokenFile: *tokenFile, headers: extra, mcp: *mcp,
 			sessionHeader: *sessionHeader, sessionID: sessionID, scheduled: scheduled}
 		wg.Add(1)
-		go func(sent time.Time, cohort int, measured bool, spec requestSpec) {
+		go func(sent time.Time, cohort int, measured bool, sessionHash string, sessionTime time.Time, spec requestSpec) {
 			defer wg.Done()
 			if sem != nil {
 				defer func() { <-sem }()
@@ -559,6 +568,9 @@ func main() {
 			defer mu.Unlock()
 			if !measured {
 				return
+			}
+			if sessionsW != nil && sessionHash != "" {
+				fmt.Fprintln(sessionsW, sessionLine(sessionHash, sessionTime, status))
 			}
 			statuses[status]++
 			if answers != nil {
@@ -571,7 +583,7 @@ func main() {
 				errs[cohort]++
 				causes[cause]++
 			}
-		}(scheduled, cohort, measured, spec)
+		}(scheduled, cohort, measured, sessionHash, sessionTime, spec)
 	})
 	wg.Wait()
 	if n := skipped.Load(); n > 0 {

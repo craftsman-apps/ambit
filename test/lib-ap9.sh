@@ -106,10 +106,17 @@ ap9_epoch() { python3 -c 'import time; print(time.time())'; }
 
 # kind_node from test/kindnode.sh works from the kubectl context of the kubeconfig the script runs with.
 
-# ClickHouse query inside the ClickHouse pod; the password stays in the pod's environment.
+# ClickHouse query inside the ClickHouse pod; the password stays in the pod's environment. For a small query (the
+# query is an argument; never pass a long hash list here).
 ap9_ch() {
   # shellcheck disable=SC2016
   kubectl -n "$NS" exec statefulset/ambit-clickhouse -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1" 2>/dev/null | tr -d '\r'
+}
+# A ClickHouse query script on stdin, with no query text in any command argument: 36,000 hashes (about 1.4 MB) fit
+# neither a Linux argument (128 KiB) nor one ClickHouse query (max_query_size 256 KiB), so match queries are split
+# into blocks and sent here with --multiquery. The password stays in the pod's environment.
+ap9_ch_stdin() {
+  kubectl -n "$NS" exec -i statefulset/ambit-clickhouse -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" --multiquery' 2>/dev/null | tr -d '\r'
 }
 
 ap9_sha16() { printf %s "$1" | shasum -a 256 | cut -c1-16; }
@@ -199,6 +206,25 @@ ap9_crictl_kill() {
   docker exec "$node" sh -c "kill -KILL \$(crictl inspect --output go-template --template '{{.info.pid}}' $cid)" >/dev/null
 }
 
+# ap9_wait_pod_gone POD TIMEOUT: waits until the pod object is NotFound (scaled to 0). A kubectl error other than
+# NotFound is not taken as gone; it is recorded in AP9_POD_GONE_ERROR and retried until the timeout.
+ap9_wait_pod_gone() {
+  local pod=$1 end=$((SECONDS + $2)) out
+  AP9_POD_GONE_ERROR=""
+  while (( SECONDS < end )); do
+    if out=$(kubectl -n "$NS" get pod "$pod" 2>&1); then
+      sleep 1
+      continue
+    fi
+    case "$out" in
+      *NotFound* | *"not found"*) return 0 ;;
+    esac
+    AP9_POD_GONE_ERROR=$(printf '%s' "$out" | head -c 180 | tr '\n\t' '  ')
+    sleep 1
+  done
+  return 1
+}
+
 # ap9_container_ended POD: the finishedAt time (RFC 3339, as Kubernetes writes it) of the last container that ended in
 # the pod, or empty when no end state is visible yet. Used for a killed container to check the 2 s kill window.
 ap9_container_ended() {
@@ -213,54 +239,98 @@ except Exception:
     print("")'
 }
 
-# ap9_collect_extras WID WS WE IS_KILL CONSOLE: after a window's count is confirmed, records what the report writer needs
-# to check the new rules: the audit-gap records overlapping the window (from ClickHouse), and, for a kill, the distinct
-# dispatched hashes that have a record (so each lost hash can be looked up by dispatch time), and, for a console stop
-# with the console load, the console refusal records stored. Appends marker rows to $RAW/gaps.tsv, $RAW/matched.tsv and
-# $RAW/console.tsv: "wid ok", "wid gap ...", "wid hash H", "wid ok records suppressed" or "wid error message". A query
-# error is written as an error row, never as zero. Uses ap9_ch and $W; tests stub ap9_ch.
-ap9_collect_extras() { # wid ws we is_kill(true|false) console(true|false)
-  local wid=$1 ws=$2 we=$3 is_kill=${4:-false} console=${5:-false}
-  local sql out parsed hf
-  if [[ -n "$ws" && -n "$we" ]] && sql=$(python3 test/ap9_report.py restarts-gaps-sql --start "$ws" --end "$we" 2>/dev/null) &&
-    out=$(ap9_ch "$sql" 2>/dev/null); then
-    printf '%s\n' "$out" > "$W/ap9-gaps-row"
-    if parsed=$(python3 test/ap9_report.py restarts-gaps-parse --wid "$wid" --file "$W/ap9-gaps-row" 2>/dev/null); then
-      printf '%s\n' "$parsed" >> "$RAW/gaps.tsv"
-    else
-      printf '%s\terror\tcannot parse the audit-gap query result\n' "$wid" >> "$RAW/gaps.tsv"
-    fi
-  else
-    printf '%s\terror\tthe audit-gap query failed\n' "$wid" >> "$RAW/gaps.tsv"
+# ap9_wait_extras WID WS WE CONSOLE: polls the audit-gap records overlapping the window, the distinct matched hashes of
+# the window, and (for a console stop) the console refusal record count until all three results are unchanged for
+# EXTRAS_STABLE seconds (default 60: a console gap record is sent again only after 60 s, so reading once could make a
+# planned stop pass or a kill fail by chance), bounded by EXTRAS_TIMEOUT (default DRAIN_TIMEOUT + 60). Only then it
+# appends the parsed marker rows to $RAW/gaps.tsv, $RAW/matched.tsv and $RAW/console.tsv: "wid ok", "wid gap ...",
+# "wid hash H", "wid ok records suppressed" or "wid error message". A query error or an unsettled result is written
+# as an error row, never as zero. Uses ap9_ch (small queries), ap9_ch_stdin (matched hashes on stdin) and $W; tests
+# stub those.
+ap9_wait_extras() { # wid ws we console(true|false)
+  local wid=$1 ws=$2 we=$3 console=${4:-false}
+  local poll=${EXTRAS_POLL:-${AP9_WAIT_POLL:-10}}
+  local stable_req=${EXTRAS_STABLE:-60}
+  local timeout=${EXTRAS_TIMEOUT:-$((DRAIN_TIMEOUT + 60))}
+  local end=$((SECONDS + timeout))
+  local hf="$RAW/hashes-$wid.txt"
+  local gap_sql="" matched_sql="" console_sql="" out parsed err="" why=""
+  if [[ -n "$ws" && -n "$we" ]]; then
+    gap_sql=$(python3 test/ap9_report.py restarts-gaps-sql --start "$ws" --end "$we" 2>/dev/null) || gap_sql=""
   fi
-  if [[ "$is_kill" == true ]]; then
-    hf="$RAW/hashes-$wid.txt"
-    if [[ ! -s "$hf" ]]; then
-      printf '%s\tok\n' "$wid" >> "$RAW/matched.tsv"
-    elif sql=$(python3 test/ap9_report.py restarts-matched-sql --dispatched "$hf" --start "$ws" --end "$we" 2>/dev/null) &&
-      out=$(ap9_ch "$sql" 2>/dev/null); then
-      printf '%s\n' "$out" > "$W/ap9-matched-row"
-      if parsed=$(python3 test/ap9_report.py restarts-matched-parse --wid "$wid" --file "$W/ap9-matched-row" 2>/dev/null); then
-        printf '%s\n' "$parsed" >> "$RAW/matched.tsv"
-      else
-        printf '%s\terror\tcannot parse the matched hash query result\n' "$wid" >> "$RAW/matched.tsv"
-      fi
-    else
-      printf '%s\terror\tthe matched hash query failed\n' "$wid" >> "$RAW/matched.tsv"
-    fi
+  if [[ -s "$hf" ]]; then
+    matched_sql=$(python3 test/ap9_report.py restarts-matched-sql --dispatched "$hf" --start "$ws" --end "$we" \
+      --pad-seconds "${MATCH_WINDOW_PAD_SECONDS:-600}" 2>/dev/null) || matched_sql=""
   fi
   if [[ "$console" == true ]]; then
-    if [[ -n "$ws" && -n "$we" ]] && sql=$(python3 test/ap9_report.py restarts-console-sql --start "$ws" --end "$we" 2>/dev/null) &&
-      out=$(ap9_ch "$sql" 2>/dev/null); then
-      printf '%s\n' "$out" > "$W/ap9-console-row"
-      if parsed=$(python3 test/ap9_report.py restarts-console-parse --wid "$wid" --file "$W/ap9-console-row" 2>/dev/null); then
-        printf '%s\n' "$parsed" >> "$RAW/console.tsv"
+    if [[ -n "$ws" && -n "$we" ]]; then
+      console_sql=$(python3 test/ap9_report.py restarts-console-sql --start "$ws" --end "$we" 2>/dev/null) || console_sql=""
+    fi
+  fi
+  local prev_sig="" last_change=0 settled=false cur_gap="" cur_matched="" cur_console="" sig=""
+  while (( SECONDS < end )); do
+    err=""
+    if [[ -n "$gap_sql" ]] && out=$(ap9_ch "$gap_sql" 2>/dev/null); then
+      printf '%s\n' "$out" > "$W/ap9-gaps-row"
+      if parsed=$(python3 test/ap9_report.py restarts-gaps-parse --wid "$wid" --file "$W/ap9-gaps-row" 2>/dev/null); then
+        cur_gap=$parsed
       else
-        printf '%s\terror\tcannot parse the console record query result\n' "$wid" >> "$RAW/console.tsv"
+        cur_gap=""; err="cannot parse the audit-gap query result"
       fi
     else
-      printf '%s\terror\tthe console record query failed\n' "$wid" >> "$RAW/console.tsv"
+      cur_gap=""; err="the audit-gap query failed"
     fi
+    if [[ ! -s "$hf" ]]; then
+      cur_matched="$wid"$'\tok'
+    elif [[ -n "$matched_sql" ]] && out=$(printf '%s\n' "$matched_sql" | ap9_ch_stdin 2>/dev/null) && [[ -n "$out" ]]; then
+      printf '%s\n' "$out" > "$W/ap9-matched-row"
+      if parsed=$(python3 test/ap9_report.py restarts-matched-parse --wid "$wid" --file "$W/ap9-matched-row" 2>/dev/null); then
+        cur_matched=$parsed
+      else
+        cur_matched=""; err="${err:+$err; }cannot parse the matched hash query result"
+      fi
+    else
+      cur_matched=""; err="${err:+$err; }the matched hash query failed"
+    fi
+    cur_console=""
+    if [[ "$console" == true ]]; then
+      if [[ -n "$console_sql" ]] && out=$(ap9_ch "$console_sql" 2>/dev/null); then
+        printf '%s\n' "$out" > "$W/ap9-console-row"
+        if parsed=$(python3 test/ap9_report.py restarts-console-parse --wid "$wid" --file "$W/ap9-console-row" 2>/dev/null); then
+          cur_console=$parsed
+        else
+          cur_console=""; err="${err:+$err; }cannot parse the console record query result"
+        fi
+      else
+        cur_console=""; err="${err:+$err; }the console record query failed"
+      fi
+    fi
+    if [[ -n "$err" ]]; then
+      why=$err
+      prev_sig=""
+    else
+      why=""
+      sig="$cur_gap"$'\n'"$cur_matched"$'\n'"$cur_console"
+      if [[ -n "$prev_sig" && "$sig" == "$prev_sig" ]] && (( SECONDS - last_change >= stable_req )); then
+        settled=true; break
+      fi
+      if (( stable_req == 0 )); then settled=true; break; fi
+      if [[ "$sig" != "$prev_sig" ]]; then prev_sig=$sig; last_change=$SECONDS; fi
+    fi
+    sleep "$poll"
+  done
+  if $settled; then
+    printf '%s\n' "$cur_gap" >> "$RAW/gaps.tsv"
+    printf '%s\n' "$cur_matched" >> "$RAW/matched.tsv"
+    if [[ "$console" == true ]]; then printf '%s\n' "$cur_console" >> "$RAW/console.tsv"; fi
+    echo "  $wid: audit-gap, matched-hash and console results settled"
+  else
+    why=${why:-extras did not settle within ${timeout}s}
+    why=$(printf '%s' "$why" | tr '\n\t' '  ')
+    printf '%s\terror\t%s\n' "$wid" "$why" >> "$RAW/gaps.tsv"
+    printf '%s\terror\t%s\n' "$wid" "$why" >> "$RAW/matched.tsv"
+    if [[ "$console" == true ]]; then printf '%s\terror\t%s\n' "$wid" "$why" >> "$RAW/console.tsv"; fi
+    echo "  $wid: EXTRAS NOT SETTLED: $why"
   fi
 }
 
@@ -372,7 +442,8 @@ helm_rollback_try() {
 # error or a missing collector metric is counted, never turned into 0. A count is confirmed only after the collector's
 # clickhouse exporter queue and in-flight requests are both 0 and the matched counts stay unchanged for DRAIN_STABLE
 # seconds (each poll drained); DRAIN_TIMEOUT bounds the wait. When the deadline is reached the row has confirmed=false
-# (incomplete). Uses ap9_ch and ap9_collector_metrics (defined by test/restarts.sh; tests stub both).
+# (incomplete). The hash list is sent in blocks on stdin to ap9_ch_stdin (never as a command argument). Uses
+# ap9_collector_metrics (defined by test/restarts.sh; tests stub it).
 # shellcheck disable=SC2034
 ap9_wait_records() { # wid hashes_file ws we
   local wid=$1 hf=$2 ws=$3 we=$4
@@ -383,11 +454,12 @@ ap9_wait_records() { # wid hashes_file ws we
   local out parsed drain_json metrics sig okrow
   if [[ -s "$hf" ]]; then dispatched=$(wc -l < "$hf" | tr -d ' '); fi
   if (( dispatched > 0 )); then
-    sql=$(python3 test/ap9_report.py restarts-match-sql --dispatched "$hf" --start "$ws" --end "$we" 2>/dev/null) || sql=""
+    sql=$(python3 test/ap9_report.py restarts-match-sql --dispatched "$hf" --start "$ws" --end "$we" \
+      --pad-seconds "${MATCH_WINDOW_PAD_SECONDS:-600}" 2>/dev/null) || sql=""
   fi
   while (( SECONDS < end )); do
     okrow=false
-    if [[ -n "$sql" ]] && out=$(ap9_ch "$sql" 2>/dev/null) && [[ -n "$out" ]]; then
+    if [[ -n "$sql" ]] && out=$(printf '%s\n' "$sql" | ap9_ch_stdin 2>/dev/null) && [[ -n "$out" ]]; then
       printf '%s\n' "$out" > "$W/ap9-match-row"
       if parsed=$(python3 test/ap9_report.py restarts-match-parse --file "$W/ap9-match-row" 2>/dev/null) && [[ -n "$parsed" ]]; then
         matched_rows=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["matched_rows"])' "$parsed")

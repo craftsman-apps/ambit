@@ -371,12 +371,28 @@ func TestMaxInFlightSlowResponse(t *testing.T) {
 	seen := map[string]bool{}
 	for _, line := range lines {
 		parts := strings.Split(line, "\t")
-		if len(parts) != 2 || len(parts[0]) != 16 || seen[parts[0]] {
-			t.Fatalf("session line %q is not a unique 16 hex hash and a dispatch time", line)
+		if len(parts) != 3 || len(parts[0]) != 16 || seen[parts[0]] {
+			t.Fatalf("session line %q is not a unique 16 hex hash, a dispatch time and an HTTP status", line)
 		}
 		if _, err := time.Parse(time.RFC3339Nano, parts[1]); err != nil {
 			t.Fatalf("session line %q has no RFC 3339 dispatch time: %v", line, err)
 		}
+		if parts[2] != "200" {
+			t.Fatalf("session line %q has result %q, want 200", line, parts[2])
+		}
 		seen[parts[0]] = true
+	}
+}
+
+// A sessions line carries the hash, the dispatch time and the result: the HTTP status, or 0 when no HTTP answer
+// arrived (for example connection refused while a killed gateway is restarting). The restart suite excludes result
+// 0 requests from lost records.
+func TestSessionLineResult(t *testing.T) {
+	ts := time.Date(2026, 12, 23, 10, 0, 8, 100*int(time.Millisecond), time.UTC)
+	if got := sessionLine("aaaaaaaaaaaaaaaa", ts, 0); got != "aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\t0" {
+		t.Fatalf("no-answer session line = %q", got)
+	}
+	if got := sessionLine("bbbbbbbbbbbbbbbb", ts, 502); got != "bbbbbbbbbbbbbbbb\t2026-12-23T10:00:08.100Z\t502" {
+		t.Fatalf("HTTP status session line = %q", got)
 	}
 }

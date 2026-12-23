@@ -6,7 +6,7 @@ import Page from '../site/Page';
 import {Term} from '../terms/Term.ts';
 import growth from '../../data/ambit-growth.json';
 import '../../css/site-proven.css';
-import {EXPLAIN} from './explain';
+import {explainFor} from './explain';
 import {OVERVIEW_DESCRIPTION, OVERVIEW_TITLE} from './meta';
 import {count, currency, notRunText, ownImage, partState, rollbackState, sentence, shownValue} from './logic.ts';
 import type {Check, Group, HistoryItem, Report, Status} from './types';
@@ -121,7 +121,7 @@ function Result({check, report}: {check: Check; report: Report}): ReactNode {
 }
 
 function Card({check, report}: {check: Check; report: Report}): ReactNode {
-  const ex = EXPLAIN[check.id];
+  const ex = explainFor(check.id, check.detail);
   return (
     <article className={`ck${WIDE.has(check.id) ? ' wide' : ''}`} id={check.id}>
       <header>
@@ -306,9 +306,12 @@ export default function ProvenOverview({data}: {data: OverviewData}): ReactNode 
         ])} />
 
         <h3 className="mh">Pods stopped under load <small>{restarts?.totals?.calls_sent?.toLocaleString('en-US')} calls sent during the test</small></h3>
-        <Box label="Pods stopped under load" head={['Part stopped', 'How', 'Ready again after', 'Failed calls', 'Audit records lost']} rows={stops.map((x) => [
+        <Box label="Pods stopped under load" head={['Part stopped', 'How', 'Ready again after', 'Failed calls', 'Audit records lost', 'Audit-gap', 'Console records lost']} rows={stops.map((x) => [
           PARTS[x.id] ?? x.id, HOW[x.method] ?? x.method, `${fmt(x.readyAfterSeconds, 2)} s`, x.errors ?? '–', x.lostRecords ? <b key="l" style={{color: 'var(--warn)'}}>{x.lostRecords}</b> : (x.lostRecords ?? '–'),
+          'planned' in x ? (x.gapOk === true ? (x.storeAwayGaps ? `allowed (store-away ${x.storeAwayGaps})` : 'none') : x.gapOk === false ? 'failed' : 'not measured') : 'not measured',
+          typeof x.consoleRecordsLost === 'number' ? x.consoleRecordsLost : ('consoleRecordsLost' in x ? '–' : 'not measured'),
         ])} />
+        <p className="tfoot">Duplicates: {restarts?.duplicateRule ?? 'not measured'}. Console records measured: {restarts?.consoleAuditLossMeasured === true ? 'yes' : 'not measured'}. Kill window: {typeof restarts?.killWindowSeconds === 'number' ? `${restarts.killWindowSeconds} s (${restarts.killEndToleranceSeconds ?? 1} s tolerance)` : 'not measured'}. An upgrade from a previous release is not measured by this suite.</p>
 
         {rollback ? (<>
           <h3 className="mh">Upgrade and rollback</h3>

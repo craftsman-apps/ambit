@@ -609,6 +609,7 @@ def restarts_check(proof_dir, raw):
         for out_s, s in zip(stops, raw_stops):
             out_s["planned"] = s.get("planned")
             out_s["gapOk"] = s.get("gap_ok")
+            out_s["storeAwayGaps"] = s.get("store_away_gap_records")
             out_s["consoleRecordsLost"] = s.get("console_records_lost")
     ok = doc.get("pass") is True
     lost = [(s["id"], s["lostRecords"]) for s in stops if isinstance(s["lostRecords"], int) and s["lostRecords"] > 0]
@@ -649,7 +650,7 @@ def restarts_check(proof_dir, raw):
                      "gave no audit-gap record and had a confirmed count, and no duplicate when ALLOW_DUPLICATES=0; every kill (gateway, collector) "
                      "lost records only when each lost request was dispatched within 2 s before the container ended and exactly one audit-gap record "
                      "for the part covered every lost record; and a planned console stop stored one record for every console action it answered. "
-                     "Failed calls while a stop runs do not fail the suite; they are shown in the table.")
+                     "Failed calls while a stop runs do not fail the suite; they are shown in the table. An upgrade from a previous release is not measured by this suite.")
     summary = ("Each component is stopped under steady traffic; the suite counts failed calls and lost audit records, and the time until the pod is ready again.")
     if not_measured:
         summary += " Not measured in this report: " + "; ".join(not_measured) + "."
@@ -659,7 +660,9 @@ def restarts_check(proof_dir, raw):
     if not legacy:
         detail.update({"allowDuplicates": doc.get("allow_duplicates"), "duplicateRule": doc.get("duplicate_rule"),
                        "consoleAuditLossMeasured": doc.get("console_audit_loss_measured"),
-                       "killWindowSeconds": doc.get("kill_window_seconds")})
+                       "killWindowSeconds": doc.get("kill_window_seconds"),
+                       "killEndToleranceSeconds": doc.get("kill_end_tolerance_seconds"),
+                       "storeAwayGapRecords": (doc.get("totals") or {}).get("store_away_gap_records")})
     return check("restarts", "reliable", title, status, f"{len(stops)} stops under load", summary, reason, detail,
                  raw=raw.add("restarts.json", path))
 

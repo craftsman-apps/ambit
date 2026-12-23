@@ -204,6 +204,9 @@ default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps V
   kubectl -n <namespace> rollout status deploy/ambit-ratelimit
   ```
 
+  With this step the calls are answered at once. While the store is away they are still not counted (`FailOpen`) or are
+  refused (`FailClosed`).
+
   The new chart sets the same two values, so the upgrade has no conflict with this step. With Argo CD and self-heal, the
   step is undone before the upgrade and does not help.
 - **With Argo CD** and no pruning, the old Deployment `ambit-valkey` stays and the Application shows `OutOfSync`

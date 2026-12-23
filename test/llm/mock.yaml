@@ -78,7 +78,7 @@ data:
                 self.cut(model, flat); return
             if text == "SLOW" and body.get("stream"):  # usage 25 s after the first chunk (a price change in between)
                 self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
-                for chunk, wait in (({"choices": [{"index": 0, "delta": {"content": "pong"}}]}, 25), ({"choices": [], "usage": USAGE}, 0)):
+                for chunk, wait in (({"choices": [{"index": 0, "delta": {"content": "pong"}, "finish_reason": "stop"}]}, 25), ({"choices": [], "usage": USAGE}, 0)):
                     chunk.update({"id": "c1", "object": "chat.completion.chunk", "model": model})
                     self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n"); self.wfile.flush(); time.sleep(wait)
                 self.wfile.write(b"data: [DONE]\n\n")

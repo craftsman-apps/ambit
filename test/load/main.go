@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/signal"
 	"sort"
@@ -121,7 +122,8 @@ type senderStats struct {
 }
 
 // statsDoc is the JSON document of -stats-file: the totals of all cohorts, the status counts of the measured
-// requests (status "0" is a transport error or a timeout with no HTTP answer) and the merged percentiles.
+// requests (status "0" when nothing was written to a connection, "-1" when the request was written and no HTTP
+// answer came) and the merged percentiles.
 // statuses holds every answer of a measured request; completed counts HTTP 200 answers read whole and accepted
 // (also with -mcp, where a JSON-RPC error or a tool result with isError does not count as completed). A status 200
 // whose body was cut short is counted in statuses as 200 and in errors, not in completed.
@@ -156,8 +158,8 @@ func statsOf(offered, completed, errs []int, lat [][]float64, statuses map[int]i
 }
 
 // sessionLine is one line of -sessions-file: the 16 hex character session hash, the dispatch time (RFC 3339 UTC
-// with milliseconds) and the result, the HTTP status or 0 when no HTTP answer arrived (connection refused, reset or a
-// timeout with no answer). A result 0 request never reached a gateway and is not a lost audit record.
+// with milliseconds) and the result: the HTTP status; 0 when nothing of the request was written to a connection
+// (dial refused or failed); -1 when something was written (fully or partly) and no HTTP answer came.
 func sessionLine(hash string, dispatched time.Time, status int) string {
 	return fmt.Sprintf("%s\t%s\t%d", hash, dispatched.UTC().Format("2006-01-02T15:04:05.000Z"), status)
 }
@@ -261,6 +263,13 @@ func doRequest(client *http.Client, spec requestSpec) (ok bool, status int, ms f
 	if err != nil {
 		return false, 0, 0, nil, "request: " + err.Error()
 	}
+	var written atomic.Bool
+	trace := &httptrace.ClientTrace{
+		GotConn:      func(httptrace.GotConnInfo) { written.Store(true) },
+		WroteHeaders: func() { written.Store(true) },
+		WroteRequest: func(httptrace.WroteRequestInfo) { written.Store(true) },
+	}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	if spec.tokenFile != "" {
 		tok, _ := os.ReadFile(spec.tokenFile)
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
@@ -312,6 +321,9 @@ func doRequest(client *http.Client, spec requestSpec) (ok bool, status int, ms f
 		}
 	}
 	if err != nil {
+		if status == 0 && written.Load() {
+			status = -1
+		}
 		return false, status, ms, body, failure(err, status, body)
 	}
 	if status != 200 {

@@ -555,6 +555,47 @@ def test_restarts_rules(tmp):
     s = d["stops"][0]
     check(d["pass"] is False and s["lost_records"] == 1 and "stop gateway lost 1 audit records" in d["reason"],
           f"a missing record with HTTP 200 is still lost: {d['reason']} {s}")
+    # H1: a request written with no HTTP answer (result -1) without a record counts as lost in its own column; a
+    # planned stop fails on it. Only result 0 (nothing written) is not a lost record.
+    d, _ = restarts_case(tmp, "unanswered-lost", dispatched=2, matched_rows=1, matched_distinct=1,
+                         matched_hashes=[h16(1)], results={h16(1): 200, h16(2): -1}, gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is False and s["unanswered_requests"] == 1 and s["unanswered_without_record"] == 1
+          and s["not_connected_requests"] == 0 and s["not_connected_without_record"] == 0
+          and s["lost_records"] == 1 and "stop gateway lost 1 audit records" in d["reason"],
+          f"a result -1 request without a record is lost: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "unanswered-vs-not-connected", dispatched=4, matched_rows=1, matched_distinct=1,
+                         matched_hashes=[h16(1)],
+                         results={h16(1): 200, h16(2): 200, h16(3): -1, h16(4): 0}, gaps=[])
+    s = d["stops"][0]
+    check(s["unanswered_requests"] == 1 and s["unanswered_without_record"] == 1
+          and s["not_connected_requests"] == 1 and s["not_connected_without_record"] == 1
+          and s["lost_records"] == 2 and s["lost_answered_records"] == 1
+          and d["totals"]["unanswered_without_record"] == 1,
+          f"lost answered records are counted by hash: {s}")
+    # A result -1 request lost in a kill lies inside the kill window like every other lost record.
+    end = "2026-12-23T10:00:10.000Z"
+    gap_ok = [{"id": "gap-1", "part": "gateway", "reason": "unclean-stop",
+               "from": "2026-12-23T10:00:08Z", "to": "2026-12-23T10:00:10Z"}]
+    d, _ = restarts_case(tmp, "kill-unanswered-in", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         results={h16(1): 200, h16(2): -1},
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:08.100Z"},
+                         gaps=gap_ok)
+    s = d["stops"][0]
+    check(d["pass"] is True and s["unanswered_without_record"] == 1 and s["lost_records"] == 1
+          and s["kill_recency_measured"] is True and s["lost_records_within_kill_window"] == 1,
+          f"result -1 lost inside the kill window passes: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "kill-unanswered-out", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         results={h16(1): 200, h16(2): -1},
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:06.000Z"},
+                         gaps=gap_ok)
+    s = d["stops"][0]
+    check(d["pass"] is False and s["unanswered_without_record"] == 1
+          and s["lost_records_outside_kill_window"] == 1
+          and "more than 2 s before the container ended" in d["reason"],
+          f"result -1 lost outside the kill window fails: {d['reason']} {s}")
 
     # Rule 3 / point 2: kill window with 1 s tolerance on both sides for whole-second finishedAt.
     end = "2026-12-23T10:00:10.000Z"
@@ -1105,6 +1146,18 @@ def test_restarts_helpers(tmp):
     console_sql = ap9_report.restarts_console_sql(ws, we)
     check("ambit.refusal.route'] = 'GET /api/keys'" in console_sql and "count()" in console_sql,
           f"console SQL counts our refusal records: {console_sql[:200]}")
+    gaps_pad = ap9_report.restarts_gaps_sql(ws, we, pad=600)
+    console_pad = ap9_report.restarts_console_sql(ws, we, pad=600)
+    check("INTERVAL 600 SECOND" in gaps_pad and gaps_pad.count("INTERVAL 600 SECOND") == 2,
+          "gap SQL widens the window by the pad on both sides")
+    check("INTERVAL 600 SECOND" in console_pad and console_pad.count("INTERVAL 600 SECOND") == 2,
+          "console SQL widens the window by the pad on both sides")
+    for fn in (ap9_report.restarts_gaps_sql, ap9_report.restarts_console_sql):
+        try:
+            fn(ws, we, pad=-1)
+            check(False, "negative pad accepted for gap/console SQL")
+        except ValueError:
+            check(True, "negative pad rejected for gap/console SQL")
     matched_sql = ap9_report.restarts_matched_sql(["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"], ws, we)
     check("SELECT 'block'" in matched_sql and "IN ('aaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbb')" in matched_sql
           and "GROUP BY h" in matched_sql and "SELECT 'done'" in matched_sql,

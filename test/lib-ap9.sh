@@ -216,9 +216,7 @@ ap9_wait_pod_gone() {
       sleep 1
       continue
     fi
-    case "$out" in
-      *NotFound* | *"not found"*) return 0 ;;
-    esac
+    if [[ "$out" == "Error from server (NotFound): pods \"$pod\" not found" ]]; then return 0; fi
     AP9_POD_GONE_ERROR=$(printf '%s' "$out" | head -c 180 | tr '\n\t' '  ')
     sleep 1
   done
@@ -240,34 +238,38 @@ except Exception:
 }
 
 # ap9_wait_extras WID WS WE CONSOLE: polls the audit-gap records overlapping the window, the distinct matched hashes of
-# the window, and (for a console stop) the console refusal record count until all three results are unchanged for
-# EXTRAS_STABLE seconds (default 60: a console gap record is sent again only after 60 s, so reading once could make a
-# planned stop pass or a kill fail by chance), bounded by EXTRAS_TIMEOUT (default DRAIN_TIMEOUT + 60). Only then it
-# appends the parsed marker rows to $RAW/gaps.tsv, $RAW/matched.tsv and $RAW/console.tsv: "wid ok", "wid gap ...",
-# "wid hash H", "wid ok records suppressed" or "wid error message". A query error or an unsettled result is written
-# as an error row, never as zero. Uses ap9_ch (small queries), ap9_ch_stdin (matched hashes on stdin) and $W; tests
-# stub those.
+# the window, the call-record counts (rows, distinct and duplicates) and (for a console stop) the console refusal
+# record count until all four results are unchanged for EXTRAS_STABLE seconds (default 90: a console gap record is sent
+# again only after 60 s plus a tick, so reading once could make a planned stop pass or a kill fail by chance), bounded
+# by EXTRAS_TIMEOUT (default DRAIN_TIMEOUT + 60). Only then it appends the parsed marker rows to $RAW/gaps.tsv,
+# $RAW/matched.tsv and $RAW/console.tsv and replaces this window's $RAW/counts.tsv row with the refreshed counts:
+# "wid ok", "wid gap ...", "wid hash H", "wid ok records suppressed" or "wid error message". A query error or an
+# unsettled result is written as an error row, never as zero. Uses ap9_ch (small queries), ap9_ch_stdin (matched hashes
+# and match blocks on stdin) and $W; tests stub those.
 ap9_wait_extras() { # wid ws we console(true|false)
   local wid=$1 ws=$2 we=$3 console=${4:-false}
   local poll=${EXTRAS_POLL:-${AP9_WAIT_POLL:-10}}
-  local stable_req=${EXTRAS_STABLE:-60}
+  local stable_req=${EXTRAS_STABLE:-90}
   local timeout=${EXTRAS_TIMEOUT:-$((DRAIN_TIMEOUT + 60))}
   local end=$((SECONDS + timeout))
   local hf="$RAW/hashes-$wid.txt"
-  local gap_sql="" matched_sql="" console_sql="" out parsed err="" why=""
+  local pad=${MATCH_WINDOW_PAD_SECONDS:-600}
+  local gap_sql="" matched_sql="" counts_sql="" console_sql="" out parsed err="" why=""
   if [[ -n "$ws" && -n "$we" ]]; then
-    gap_sql=$(python3 test/ap9_report.py restarts-gaps-sql --start "$ws" --end "$we" 2>/dev/null) || gap_sql=""
+    gap_sql=$(python3 test/ap9_report.py restarts-gaps-sql --start "$ws" --end "$we" --pad-seconds "$pad" 2>/dev/null) || gap_sql=""
   fi
   if [[ -s "$hf" ]]; then
     matched_sql=$(python3 test/ap9_report.py restarts-matched-sql --dispatched "$hf" --start "$ws" --end "$we" \
-      --pad-seconds "${MATCH_WINDOW_PAD_SECONDS:-600}" 2>/dev/null) || matched_sql=""
+      --pad-seconds "$pad" 2>/dev/null) || matched_sql=""
+    counts_sql=$(python3 test/ap9_report.py restarts-match-sql --dispatched "$hf" --start "$ws" --end "$we" \
+      --pad-seconds "$pad" 2>/dev/null) || counts_sql=""
   fi
   if [[ "$console" == true ]]; then
     if [[ -n "$ws" && -n "$we" ]]; then
-      console_sql=$(python3 test/ap9_report.py restarts-console-sql --start "$ws" --end "$we" 2>/dev/null) || console_sql=""
+      console_sql=$(python3 test/ap9_report.py restarts-console-sql --start "$ws" --end "$we" --pad-seconds "$pad" 2>/dev/null) || console_sql=""
     fi
   fi
-  local prev_sig="" last_change=0 settled=false cur_gap="" cur_matched="" cur_console="" sig=""
+  local prev_sig="" last_change=0 settled=false cur_gap="" cur_matched="" cur_counts="" cur_console="" sig=""
   while (( SECONDS < end )); do
     err=""
     if [[ -n "$gap_sql" ]] && out=$(ap9_ch "$gap_sql" 2>/dev/null); then
@@ -282,15 +284,33 @@ ap9_wait_extras() { # wid ws we console(true|false)
     fi
     if [[ ! -s "$hf" ]]; then
       cur_matched="$wid"$'\tok'
-    elif [[ -n "$matched_sql" ]] && out=$(printf '%s\n' "$matched_sql" | ap9_ch_stdin 2>/dev/null) && [[ -n "$out" ]]; then
-      printf '%s\n' "$out" > "$W/ap9-matched-row"
-      if parsed=$(python3 test/ap9_report.py restarts-matched-parse --wid "$wid" --file "$W/ap9-matched-row" 2>/dev/null); then
-        cur_matched=$parsed
-      else
-        cur_matched=""; err="${err:+$err; }cannot parse the matched hash query result"
-      fi
+      cur_counts=""
     else
-      cur_matched=""; err="${err:+$err; }the matched hash query failed"
+      if [[ -n "$matched_sql" ]] && out=$(printf '%s\n' "$matched_sql" | ap9_ch_stdin 2>/dev/null) && [[ -n "$out" ]]; then
+        printf '%s\n' "$out" > "$W/ap9-matched-row"
+        if parsed=$(python3 test/ap9_report.py restarts-matched-parse --wid "$wid" --file "$W/ap9-matched-row" 2>/dev/null); then
+          cur_matched=$parsed
+        else
+          cur_matched=""; err="${err:+$err; }cannot parse the matched hash query result"
+        fi
+      else
+        cur_matched=""; err="${err:+$err; }the matched hash query failed"
+      fi
+      if [[ -n "$counts_sql" ]] && out=$(printf '%s\n' "$counts_sql" | ap9_ch_stdin 2>/dev/null) && [[ -n "$out" ]]; then
+        printf '%s\n' "$out" > "$W/ap9-match-row"
+        if parsed=$(python3 test/ap9_report.py restarts-match-parse --file "$W/ap9-match-row" 2>/dev/null) && [[ -n "$parsed" ]]; then
+          cur_counts=$(python3 -c '
+import json, sys
+wid, n, d = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])
+print("\t".join([wid, str(n), str(d["matched_rows"]), str(d["matched_distinct"]), str(d["duplicate_rows"]),
+                 str(d["duplicate_hashes"]), str(d["unrelated_rows"]), "true", "true", "0", "0"]))
+' "$wid" "$(wc -l < "$hf" | tr -d ' ')" "$parsed")
+        else
+          cur_counts=""; err="${err:+$err; }cannot parse the count query result"
+        fi
+      else
+        cur_counts=""; err="${err:+$err; }the count query failed"
+      fi
     fi
     cur_console=""
     if [[ "$console" == true ]]; then
@@ -310,7 +330,7 @@ ap9_wait_extras() { # wid ws we console(true|false)
       prev_sig=""
     else
       why=""
-      sig="$cur_gap"$'\n'"$cur_matched"$'\n'"$cur_console"
+      sig="$cur_gap"$'\n'"$cur_matched"$'\n'"$cur_counts"$'\n'"$cur_console"
       if [[ -n "$prev_sig" && "$sig" == "$prev_sig" ]] && (( SECONDS - last_change >= stable_req )); then
         settled=true; break
       fi
@@ -320,10 +340,31 @@ ap9_wait_extras() { # wid ws we console(true|false)
     sleep "$poll"
   done
   if $settled; then
+    if [[ -n "$cur_counts" ]]; then
+      python3 - "$RAW/counts.tsv" "$wid" "$cur_counts" <<'PYCOUNTS'
+import sys
+path, wid, row = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    lines = open(path, encoding="utf-8").read().splitlines()
+except FileNotFoundError:
+    lines = []
+out, found = [], False
+for line in lines:
+    if line.split("\t", 1)[0] == wid:
+        if not found:
+            out.append(row)
+            found = True
+    else:
+        out.append(line)
+if not found:
+    out.append(row)
+open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
+PYCOUNTS
+    fi
     printf '%s\n' "$cur_gap" >> "$RAW/gaps.tsv"
     printf '%s\n' "$cur_matched" >> "$RAW/matched.tsv"
     if [[ "$console" == true ]]; then printf '%s\n' "$cur_console" >> "$RAW/console.tsv"; fi
-    echo "  $wid: audit-gap, matched-hash and console results settled"
+    echo "  $wid: audit-gap, matched-hash, counts and console results settled"
   else
     why=${why:-extras did not settle within ${timeout}s}
     why=$(printf '%s' "$why" | tr '\n\t' '  ')

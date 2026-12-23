@@ -1008,6 +1008,7 @@ def cmd_restarts(args):
               "records_stored": 0, "records_distinct": 0, "missing_records": 0, "duplicate_records": 0,
               "duplicate_hashes": 0, "lost_records": 0, "extra_records": 0,
               "not_connected_requests": 0, "not_connected_without_record": 0,
+              "unanswered_requests": 0, "unanswered_without_record": 0,
               "planned_lost_records": 0, "audit_gap_records": 0, "store_away_gap_records": 0,
               "console_actions_answered": 0, "console_records_stored": 0, "console_records_lost": 0,
               "unrelated_session_rows": 0, "unconfirmed_windows": []}
@@ -1050,17 +1051,16 @@ def cmd_restarts(args):
         results_measured = all(h in w["results"] for h in w["dispatched_hashes"])
         not_connected_requests = (sum(1 for h in w["dispatched_hashes"] if w["results"].get(h) == 0)
                                   if results_measured else None)
+        unanswered_requests = (sum(1 for h in w["dispatched_hashes"] if w["results"].get(h) == -1)
+                               if results_measured else None)
+        answered = sum(v for k, v in w["statuses"].items() if k not in ("0", "-1"))
+        unanswered = sum(v for k, v in w["statuses"].items() if k in ("0", "-1"))
         if confirmed and rows is not None and distinct is not None:
             duplicate = rows - distinct
             missing = dispatched_hashes - distinct
             extra_distinct = 0
-            unanswered = sum(v for k, v in w["statuses"].items() if k == "0")
-            answered = sum(v for k, v in w["statuses"].items() if k != "0")
-            lost_ans = max(0, answered - distinct)
         else:
-            answered = sum(v for k, v in w["statuses"].items() if k != "0")
-            unanswered = int(w["statuses"].get("0", 0))
-            duplicate = missing = extra_distinct = lost_ans = None
+            duplicate = missing = extra_distinct = None
         missing_hashes = None
         if confirmed and missing is not None:
             if matched_ok:
@@ -1068,13 +1068,16 @@ def cmd_restarts(args):
             elif missing == 0:
                 missing_hashes = []
         not_connected_without_record = None
+        unanswered_without_record = None
         lost_records_count = None
         if missing is not None:
             if missing_hashes is not None and results_measured:
                 not_connected_without_record = sum(1 for h in missing_hashes if w["results"].get(h) == 0)
+                unanswered_without_record = sum(1 for h in missing_hashes if w["results"].get(h) == -1)
                 lost_records_count = missing - not_connected_without_record
             elif missing_hashes is not None:
                 not_connected_without_record = 0 if results_measured else None
+                unanswered_without_record = 0 if results_measured else None
                 lost_records_count = missing
             else:
                 lost_records_count = missing
@@ -1084,6 +1087,12 @@ def cmd_restarts(args):
                 lost_hashes = [h for h in missing_hashes if w["results"].get(h) != 0]
             else:
                 lost_hashes = list(missing_hashes)
+        lost_ans = None
+        if confirmed and rows is not None and distinct is not None:
+            if results_measured and missing_hashes is not None:
+                lost_ans = sum(1 for h in missing_hashes if w["results"].get(h, 0) > 0)
+            else:
+                lost_ans = max(0, answered - distinct)
         out = {
             "id": w["id"],
             "kind": w["kind"],
@@ -1114,6 +1123,8 @@ def cmd_restarts(args):
             "lost_records": lost_records_count,
             "not_connected_requests": not_connected_requests,
             "not_connected_without_record": not_connected_without_record,
+            "unanswered_requests": unanswered_requests,
+            "unanswered_without_record": unanswered_without_record,
             "extra_records": extra_distinct,
             "lost_answered_records": lost_ans,
             "unrelated_session_rows": c["unrelated_rows"],
@@ -1506,6 +1517,10 @@ def cmd_restarts(args):
                 totals["not_connected_requests"] += not_connected_requests
             if not_connected_without_record is not None:
                 totals["not_connected_without_record"] += not_connected_without_record
+            if unanswered_requests is not None:
+                totals["unanswered_requests"] += unanswered_requests
+            if unanswered_without_record is not None:
+                totals["unanswered_without_record"] += unanswered_without_record
             if confirmed and rows is not None and distinct is not None:
                 totals["records_stored"] += rows
                 totals["records_distinct"] += distinct
@@ -1542,19 +1557,23 @@ def cmd_restarts(args):
                     "ambit.session.client hash is one of the hashes of the requests this suite dispatched (session "
                     "headers written by the load tool) are counted; rows with any other hash are counted as "
                     "unrelated_session_rows and ignored; missing hashes are dispatched requests without a row "
-                    "(requests whose result was 0, no HTTP answer, are counted as not_connected and not as lost); "
-                    "duplicate rows are rows of a dispatched hash above one per hash; a count is confirmed only after "
-                    "the collector exporter queue and in-flight requests are zero and the matched counts stay "
-                    "unchanged for DRAIN_STABLE")
+                    "(only a request with result 0, nothing written to a connection, is counted as not_connected and "
+                    "not as lost; a request with result -1, written with no HTTP answer, without a row is counted as "
+                    "unanswered_without_record and as lost); duplicate rows are rows of a dispatched hash above one "
+                    "per hash; a count is confirmed only after the collector exporter queue and in-flight requests "
+                    "are zero and the matched counts stay unchanged for DRAIN_STABLE")
     doc["rule"] = {
-        "planned_stops": "a planned stop (delete-pod, rollout, scale) must lose 0 audit records (requests with no "
-                         "HTTP answer are not lost records) and have a confirmed count; a planned stop must give no "
-                         "audit-gap record, except collector+clickhouse where store-away records are allowed and "
-                         "counted; a duplicate in a planned stop fails when ALLOW_DUPLICATES=0",
-        "kills": "a kill (crictl-kill) may lose records only when every lost request got an HTTP answer and was "
-                 "dispatched within 2 s before the container ended (finishedAt is whole seconds, so 1 s tolerance "
-                 "applies on both sides: -1 s to +3 s around finishedAt), and exactly one audit-gap record for the "
-                 "part, reason unclean-stop, with a range from/to near end-2 s/end, covers every lost record",
+        "planned_stops": "a planned stop (delete-pod, rollout, scale) must lose 0 audit records (a request with "
+                         "result 0, nothing written to a connection, is not a lost record; a request with result -1, "
+                         "written with no HTTP answer, without a record counts as lost in unanswered_without_record) "
+                         "and have a confirmed count; a planned stop must give no audit-gap record, except "
+                         "collector+clickhouse where store-away records are allowed and counted; a duplicate in a "
+                         "planned stop fails when ALLOW_DUPLICATES=0",
+        "kills": "a kill (crictl-kill) may lose records only when every lost request, including a request with result "
+                 "-1 written with no HTTP answer, was dispatched within 2 s before the container ended (finishedAt "
+                 "is whole seconds, so 1 s tolerance applies on both sides: -1 s to +3 s around finishedAt), and "
+                 "exactly one audit-gap record for the part, reason unclean-stop, with a range from/to near "
+                 "end-2 s/end, covers every lost record",
         "console_records": "a planned console stop needs answered console requests before and after the stop and "
                            "must store one console audit record for every console action the console answered (401); "
                            "a lost console record fails the suite",
@@ -2282,15 +2301,22 @@ def parse_matched_output(text):
     return sorted(hashes)
 
 
-def restarts_gaps_sql(ws, we):
-    """ClickHouse query for the audit-gap records (one per ambit.gap.id) whose time range overlaps the window."""
+def restarts_gaps_sql(ws, we, pad=0):
+    """ClickHouse query for the audit-gap records (one per ambit.gap.id) whose time range overlaps the window,
+    widened by pad seconds on both sides like the matched-record queries when the host and cluster clocks differ."""
     _check_window_times(ws, we)
+    pad = _check_pad(pad)
+    lo = "toDateTime64('" + ws + "', 9, 'UTC')"
+    hi = "toDateTime64('" + we + "', 9, 'UTC')"
+    if pad:
+        lo += f" - INTERVAL {pad} SECOND"
+        hi += f" + INTERVAL {pad} SECOND"
     return ("SELECT LogAttributes['ambit.gap.id'] AS gap_id, any(LogAttributes['ambit.gap.part']) AS part, "
             "any(LogAttributes['ambit.gap.reason']) AS reason, any(LogAttributes['ambit.gap.from']) AS gap_from, "
             "any(LogAttributes['ambit.gap.to']) AS gap_to, min(Timestamp) AS ts FROM otel.otel_logs "
             "WHERE LogAttributes['ambit.kind'] = 'audit-gap' "
-            "AND Timestamp >= toDateTime64('" + ws + "', 9, 'UTC') "
-            "AND parseDateTime64BestEffortOrZero(LogAttributes['ambit.gap.from']) <= toDateTime64('" + we + "', 9, 'UTC') "
+            "AND Timestamp >= " + lo + " "
+            "AND parseDateTime64BestEffortOrZero(LogAttributes['ambit.gap.from']) <= " + hi + " "
             "GROUP BY LogAttributes['ambit.gap.id'] ORDER BY ts")
 
 
@@ -2314,13 +2340,19 @@ CONSOLE_REFUSAL_WHERE = ("LogAttributes['ambit.kind'] = 'refusal' AND LogAttribu
                          "AND LogAttributes['ambit.refusal.status'] = '401'")
 
 
-def restarts_console_sql(ws, we):
-    """ClickHouse query for the console refusal records our small console load produces (one per answered 401)."""
+def restarts_console_sql(ws, we, pad=0):
+    """ClickHouse query for the console refusal records our small console load produces (one per answered 401),
+    widened by pad seconds on both sides like the other queries when the host and cluster clocks differ."""
     _check_window_times(ws, we)
+    pad = _check_pad(pad)
+    lo = "toDateTime64('" + ws + "', 9, 'UTC')"
+    hi = "toDateTime64('" + we + "', 9, 'UTC')"
+    if pad:
+        lo += f" - INTERVAL {pad} SECOND"
+        hi += f" + INTERVAL {pad} SECOND"
     return ("SELECT count() AS records, sum(toUInt32OrZero(LogAttributes['ambit.refusal.suppressed'])) AS suppressed "
             "FROM otel.otel_logs WHERE " + CONSOLE_REFUSAL_WHERE +
-            " AND Timestamp >= toDateTime64('" + ws + "', 9, 'UTC') "
-            "AND Timestamp <= toDateTime64('" + we + "', 9, 'UTC')")
+            " AND Timestamp >= " + lo + " AND Timestamp <= " + hi)
 
 
 def parse_console_output(text):
@@ -2393,7 +2425,7 @@ def cmd_restarts_matched_parse(args):
 
 def cmd_restarts_gaps_sql(args):
     try:
-        print(restarts_gaps_sql(args.start, args.end))
+        print(restarts_gaps_sql(args.start, args.end, args.pad_seconds))
     except Exception as e:
         print(str(e), file=sys.stderr)
         sys.exit(2)
@@ -2415,7 +2447,7 @@ def cmd_restarts_gaps_parse(args):
 
 def cmd_restarts_console_sql(args):
     try:
-        print(restarts_console_sql(args.start, args.end))
+        print(restarts_console_sql(args.start, args.end, args.pad_seconds))
     except Exception as e:
         print(str(e), file=sys.stderr)
         sys.exit(2)
@@ -2560,6 +2592,7 @@ def main():
     pgs = sub.add_parser("restarts-gaps-sql", help="print the ClickHouse query for audit-gap records overlapping a window")
     pgs.add_argument("--start", required=True)
     pgs.add_argument("--end", required=True)
+    pgs.add_argument("--pad-seconds", type=int, default=0)
     pgs.set_defaults(func=cmd_restarts_gaps_sql)
 
     pgp = sub.add_parser("restarts-gaps-parse", help="parse audit-gap rows into wid ok / wid gap rows")
@@ -2570,6 +2603,7 @@ def main():
     pcs = sub.add_parser("restarts-console-sql", help="print the ClickHouse query for console refusal records of the console load")
     pcs.add_argument("--start", required=True)
     pcs.add_argument("--end", required=True)
+    pcs.add_argument("--pad-seconds", type=int, default=0)
     pcs.set_defaults(func=cmd_restarts_console_sql)
 
     pcp = sub.add_parser("restarts-console-parse", help="parse the console refusal count row into wid ok records suppressed")

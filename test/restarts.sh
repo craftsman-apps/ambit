@@ -5,9 +5,11 @@
 #   mcp-mask tools/call of crm_get_rows through the gateway and the guard at RATE req/s (default 25 + 25 = 50/s)
 # Every measured request carries its own session header value <run_id>-<tag>-<n> (x-claude-code-session-id); the
 # gateway stores the first 16 hex characters of its SHA-256 in ambit.session.client of the call record. The load tool
-# writes the hash, the dispatch time (RFC 3339 UTC, milliseconds) AND the HTTP result (0 for no HTTP answer) of each
-# request it actually dispatched to a sessions file (-sessions-file); a result 0 request never reached a gateway and
-# is counted in not_connected_requests, not in lost_records. Skipped ticks (the MAX_IN_FLIGHT limit) are counted
+# writes the hash, the dispatch time (RFC 3339 UTC, milliseconds) AND the result of each request it actually dispatched
+# to a sessions file (-sessions-file): the HTTP status; 0 only when nothing of the request was written to a connection;
+# -1 when it was written (fully or partly) and no HTTP answer came. A result 0 request is counted in
+# not_connected_requests, not in lost_records; a result -1 request without a record counts as lost in
+# unanswered_without_record. Skipped ticks (the MAX_IN_FLIGHT limit) are counted
 # separately and are not sent requests, not calls_sent and not missing records.
 # A window's records are the call records (no ambit.kind) whose session hash is one of those dispatched hashes, in a
 # wider time window (MATCH_WINDOW_PAD_SECONDS on both sides; the hash set is unique per window and the host clock
@@ -19,15 +21,19 @@
 #   queue and in-flight requests are 0 on every collector pod and the matched counts stay unchanged for DRAIN_STABLE
 #   seconds (longer than the collector batch interval; the exporter's queue and retry state are read from its internal
 #   metrics); DRAIN_TIMEOUT bounds the wait. After that the audit-gap, matched-hash and console results are polled
-#   until stable for EXTRAS_STABLE seconds (60 s: the console retries a gap record after 60 s), bounded by
-#   EXTRAS_TIMEOUT (DRAIN_TIMEOUT + 60). A deadline result is incomplete. The JSON reports:
-#   calls_sent (dispatched requests), calls_skipped, answered, not_answered, statuses{HTTP code or "0" for a transport
-#   error or timeout of a dispatched request}, dispatched_session_hashes, records_stored (matched rows),
-#   records_distinct, missing_records (dispatched hashes without a row), duplicate_records (rows of a dispatched hash
-#   above one per hash), duplicate_hashes, lost_records = missing_records, extra_distinct_records,
-#   lost_answered_records, unrelated_session_rows, count_confirmed, exporter_drained, query_errors, metrics_errors,
-#   load_errors, hash_errors, incomplete_count. A ClickHouse query error or missing collector metric is not a zero
-#   count: it is counted, the count is unconfirmed when no stable drained count was reached, and pass is false.
+#   until stable for EXTRAS_STABLE seconds (90 s: the console retries a gap record only after more than 60 s plus a
+#   tick), bounded by EXTRAS_TIMEOUT (DRAIN_TIMEOUT + 60); the counts (rows, distinct, duplicates) are read again in
+#   that settled poll and replace the window's counts row. A deadline result is incomplete. The JSON reports:
+#   calls_sent (dispatched requests), calls_skipped, answered, not_answered, statuses{HTTP code; "0" when nothing was
+#   written to a connection; "-1" when the request was written and no HTTP answer came}, dispatched_session_hashes,
+#   records_stored (matched rows), records_distinct, missing_records (dispatched hashes without a row),
+#   duplicate_records (rows of a dispatched hash above one per hash), duplicate_hashes, lost_records = missing_records
+#   minus not_connected_without_record (a "0" request is not lost; a "-1" request without a record is lost),
+#   not_connected_requests, not_connected_without_record, unanswered_requests, unanswered_without_record,
+#   extra_distinct_records, lost_answered_records (by hash), unrelated_session_rows, count_confirmed,
+#   exporter_drained, query_errors, metrics_errors, load_errors, hash_errors, incomplete_count. A ClickHouse query
+#   error or missing collector metric is not a zero count: it is counted, the count is unconfirmed when no stable
+#   drained count was reached, and pass is false.
 # A stop failure (pod deletion/rollout/scale error, failed load finalization, no MCP session after readiness, or a pod
 # that does not become Ready within READY_TIMEOUT) is recorded as the stop's error, its running load is finalized, the
 # JSON is written, and the suite exits 0 with pass false. The stop row is recorded in the manifest before the disruptive
@@ -64,7 +70,8 @@
 #   STOPS ("gateway guard collector clickhouse clickhouse:12m collector+clickhouse console controller kill:gateway
 #   kill:collector"), ALLOW_DUPLICATES (1 default; 0 makes a duplicate in a planned stop fail), CONSOLE_INTERVAL
 #   (10 s between the small console actions), JWT_REFRESH_SECONDS (60 s token refresh during clickhouse:12m),
-#   MATCH_WINDOW_PAD_SECONDS (600 s wider hash-join window), EXTRAS_STABLE (60 s), EXTRAS_TIMEOUT (DRAIN_TIMEOUT+60),
+#   MATCH_WINDOW_PAD_SECONDS (600 s wider window for the match, gap and console queries), EXTRAS_STABLE (90 s),
+#   EXTRAS_TIMEOUT (DRAIN_TIMEOUT+60),
 #   CANDIDATE_IMAGE (ambit-console:dev), CANDIDATE_VERSION (the chart version
 #   in charts/ambit/Chart.yaml), OUT ($PWD/results, created when missing). NS must be ambit-system (the test manifests
 #   name it).
@@ -74,7 +81,7 @@
 # kind,planned,method,target,pod,run_id,window_started,window_ended,error,stop_started,ready_after_seconds,
 # container_ended,away_seconds,calls_sent,calls_skipped,completed,errors,answered,not_answered,statuses,
 # dispatched_session_hashes,records_stored,records_distinct,duplicate_records,duplicate_hashes,missing_records,
-# lost_records,not_connected_requests,not_connected_without_record,extra_distinct_records,extra_records,
+# lost_records,not_connected_requests,not_connected_without_record,unanswered_requests,unanswered_without_record,extra_distinct_records,extra_records,
 # lost_answered_records,unrelated_session_rows,count_confirmed,
 # exporter_drained,query_errors,metrics_errors,load_errors,hash_errors,incomplete_count,by_path,phases,
 # duplicate_ok,duplicate_problem,gap_*,kill_recency_*,lost_records_*_kill_window,console_*,problems}, totals{...},
@@ -118,7 +125,7 @@ ALLOW_DUPLICATES=${ALLOW_DUPLICATES:-1}
 CONSOLE_INTERVAL=${CONSOLE_INTERVAL:-10}
 JWT_REFRESH_SECONDS=${JWT_REFRESH_SECONDS:-60}
 MATCH_WINDOW_PAD_SECONDS=${MATCH_WINDOW_PAD_SECONDS:-600}
-EXTRAS_STABLE=${EXTRAS_STABLE:-60}
+EXTRAS_STABLE=${EXTRAS_STABLE:-90}
 EXTRAS_TIMEOUT=${EXTRAS_TIMEOUT:-$((DRAIN_TIMEOUT + 60))}
 CANDIDATE_IMAGE=${CANDIDATE_IMAGE:-ambit-console:dev}
 CANDIDATE_VERSION=${CANDIDATE_VERSION:-$(ap9_chart_version)}
@@ -208,7 +215,8 @@ ACCEPT='Accept: application/json, text/event-stream'
 fresh_token_try() {
   local t; t=$(token "$1" 2>/dev/null || true)
   [[ -n "$t" ]] || return 1
-  printf '%s' "$t" | put jwt
+  printf '%s' "$t" | put jwt.new || return 1
+  in_pod mv /tmp/jwt.new /tmp/jwt >/dev/null 2>&1
 }
 fresh_token() { fresh_token_try "$1" || fail "no token for $1"; }
 # shellcheck disable=SC2016
@@ -238,10 +246,8 @@ mcp_run_session() {
   fail "no working MCP session through the gateway: ${r:0:300}"
 }
 prepare_mcp_try() {
-  local t sid
-  t=$(token user01 2>/dev/null || true)
-  [[ -n "$t" ]] || return 1
-  printf '%s' "$t" | put jwt >/dev/null 2>&1 || return 1
+  local sid
+  fresh_token_try user01 || return 1
   sid=$(mcp_session)
   [[ -n "$sid" ]] || return 1
   SID=$sid
@@ -597,7 +603,8 @@ if [[ -z "$quiet_error" ]]; then
           STOP_ERROR="ClickHouse pod did not go away after scaling to 0 within ${READY_TIMEOUT}s${AP9_POD_GONE_ERROR:+: $AP9_POD_GONE_ERROR}"
         else
           away_started=$(ap9_epoch)
-          away_end=$((SECONDS + away_seconds_spec))
+          # One extra second: the loop wakes on whole seconds, and the reported duration in fractions must not be short.
+          away_end=$((SECONDS + away_seconds_spec + 1))
           while (( SECONDS < away_end )); do
             remaining=$((away_end - SECONDS))
             step=$(( remaining < JWT_REFRESH_SECONDS ? remaining : JWT_REFRESH_SECONDS ))

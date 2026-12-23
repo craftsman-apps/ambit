@@ -647,10 +647,12 @@ def restarts_check(proof_dir, raw):
     else:
         pass_rule = ("The suite passes when the quiet run sent requests, stored every audit record once and had a confirmed count; every planned stop "
                      "(gateway, guard, collector, clickhouse, collector+clickhouse, clickhouse:12m, console, controller) lost no gateway audit record, "
-                     "gave no audit-gap record and had a confirmed count, and no duplicate when ALLOW_DUPLICATES=0; every kill (gateway, collector) "
-                     "lost records only when each lost request was dispatched within 2 s before the container ended and exactly one audit-gap record "
-                     "for the part covered every lost record; and a planned console stop stored one record for every console action it answered. "
-                     "Failed calls while a stop runs do not fail the suite; they are shown in the table. An upgrade from a previous release is not measured by this suite.")
+                     "gave no audit-gap record (except collector+clickhouse, where store-away records are allowed and counted) and had a confirmed "
+                     "count, and no duplicate when ALLOW_DUPLICATES=0; every kill (gateway, collector) lost records only when each lost request, "
+                     "including one written with no HTTP answer, was dispatched within 2 s before the container ended (1 s tolerance for whole-second "
+                     "times) and exactly one audit-gap record for the part covered every lost record; and a planned console stop stored one record for "
+                     "every console action it answered. Failed calls while a stop runs do not fail the suite; they are shown in the table. An upgrade "
+                     "from a previous release is not measured by this suite.")
     summary = ("Each component is stopped under steady traffic; the suite counts failed calls and lost audit records, and the time until the pod is ready again.")
     if not_measured:
         summary += " Not measured in this report: " + "; ".join(not_measured) + "."

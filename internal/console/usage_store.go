@@ -46,8 +46,10 @@ const (
 const callDurationSQL = `toUInt64OrZero(extract(LogAttributes['duration'], '^[0-9]+'))`
 
 // callRowsSQL selects the records that are a call, as Usage and Sessions count them: a gateway record (not a guard's), and a
-// model request or a tool call (not a protocol message).
-const callRowsSQL = `LogAttributes['ambit.kind'] = '' AND LogAttributes['mcp.method.name'] IN ('', 'tools/call')`
+// model request or a tool call (not a protocol message). A request that the gateway refused for its MCP version or for asking
+// for an event stream is a normal step of a client, not a call: Audit and the evidence export keep it with its reason.
+const callRowsSQL = `LogAttributes['ambit.kind'] = '' AND LogAttributes['mcp.method.name'] IN ('', 'tools/call')
+  AND LogAttributes['ambit.refusal'] NOT IN ('mcp-version', 'event-stream')`
 
 // callKindSQL is the kind of a call row (also the kind of a step, steps_store.go); it needs c_method and c_call_model.
 const callKindSQL = `multiIf(c_method = 'tools/call', 'mcp',

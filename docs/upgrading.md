@@ -133,13 +133,18 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 The collector sends synchronous inserts (`async_insert=0`), and the console sets `non_replicated_deduplication_window = 1000` on `otel_logs` and the five summary tables once the collector rollout with that configuration is done and the collector pods' termination grace period has passed. ClickHouse then removes a block of audit records that arrives twice.
 
 - **Your own ClickHouse.** The console's user needs `ALTER MODIFY SETTING` on those six tables (see [the audit trail](install.md#the-audit-trail-is-on-by-default)). A `Replicated...` or `Shared...` table is left alone. An external profile that constrains `async_insert` must allow `async_insert=0` for the collector's user.
-- **Before a rollback to a release with the old collector,** reset the setting on each of the six tables. An older collector sends asynchronous inserts again, and on ClickHouse 26.3 a repeat and a new block in one asynchronous flush of a partitioned table can lose the new block. An older console does not undo the setting. With the bundled ClickHouse:
+- **Before a rollback to a release with the old collector,** first scale `deployment/ambit-console` to 0: a running console could set the window again. Then reset the setting on each of the six tables. An older collector sends asynchronous inserts again, and on ClickHouse 26.3 a repeat and a new block in one asynchronous flush of a partitioned table can lose the new block. An older console does not undo the setting. With the bundled ClickHouse:
 
 ```sh
-kubectl -n <namespace> exec statefulset/ambit-clickhouse -- sh -c 'for t in otel_logs ambit_calls_daily_v3 ambit_steps_v1 ambit_llm_daily_v1 ambit_compress_daily_v1 ambit_classifier_daily_v1; do clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "ALTER TABLE otel.$t RESET SETTING non_replicated_deduplication_window"; done'
+kubectl -n <namespace> scale deployment/ambit-console --replicas=0
+kubectl -n <namespace> exec statefulset/ambit-clickhouse -- sh -c 'for t in otel_logs ambit_calls_daily_v3 ambit_steps_v1 ambit_llm_daily_v1 ambit_compress_daily_v1 ambit_classifier_daily_v1; do clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "ALTER TABLE otel.$t RESET SETTING non_replicated_deduplication_window" || exit 1; done'
 ```
 
-With your own ClickHouse, run `ALTER TABLE otel.<table> RESET SETTING non_replicated_deduplication_window` on each of the same six tables.
+With your own ClickHouse, scale `deployment/ambit-console` to 0 the same way, then reset the setting on each of the same six tables with your connection settings and `<database>.<table>`:
+
+```sh
+for t in otel_logs ambit_calls_daily_v3 ambit_steps_v1 ambit_llm_daily_v1 ambit_compress_daily_v1 ambit_classifier_daily_v1; do clickhouse-client --host <host> --user <user> --password "$CLICKHOUSE_PASSWORD" -q "ALTER TABLE <database>.$t RESET SETTING non_replicated_deduplication_window" || exit 1; done
+```
 
 ## To the release with the updated Go and web libraries (0.10.0)
 

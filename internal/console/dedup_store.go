@@ -129,12 +129,13 @@ func ensureDedupWindows(ctx context.Context, db execer) error {
 			}
 		}
 	}
-	if len(failed) > 0 {
-		return fmt.Errorf("set non_replicated_deduplication_window = %d: %w", dedupWindow, firstErr)
-	}
+	// Name a table refused with 497 even when another table failed: the refused table needs a right that no retry gives.
 	if len(denied) > 0 {
 		slog.Warn("audit duplicates: cannot set non_replicated_deduplication_window = "+strconv.Itoa(dedupWindow)+" on every table; a record written twice stays twice in those tables (the ClickHouse user needs ALTER on them)",
 			"tables", denied, "err", deniedErr)
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("set non_replicated_deduplication_window = %d: %w", dedupWindow, firstErr)
 	}
 	return nil
 }

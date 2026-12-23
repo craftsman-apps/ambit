@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -774,6 +775,17 @@ func TestStepsCheckpointOfAnotherSpan(t *testing.T) {
 func TestStepsBackfillCopyAfterAlterDelete(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" MODIFY SETTING non_replicated_deduplication_window = 1000"); err != nil {
+		t.Fatalf("set non_replicated_deduplication_window on the Sessions table: %v", err)
+	}
+	// On ClickHouse 26.3 the default deduplicate_insert_select = enable_when_possible skips this INSERT SELECT because
+	// its SELECT has no ORDER BY, and deduplicate_insert = enable overrides insert_deduplicate: set both on this test's
+	// connection so the second copy would be removed as a repeat of the first block unless insert_deduplicate = 0
+	// turns deduplication off. (force_enable refuses a SELECT without ORDER BY, and also overrides insert_deduplicate.)
+	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+		"deduplicate_insert_select": "enable_even_for_bad_queries",
+		"deduplicate_insert":        "backward_compatible_choice",
+	}))
 	day := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	mcpStep(t, a, day.Add(time.Hour), "copy@example.com", "github", "copy1", nil)
 	for i := 1; i <= 2; i++ {

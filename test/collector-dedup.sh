@@ -61,7 +61,11 @@ XML
 printf 'dedup-test-token-123456' > "$W/token"
 
 docker network create "$net" >/dev/null
+# The data and log directories live in the temp directory: ClickHouse writes no anonymous Docker volume, and the test
+# also runs on a machine whose Docker disk is nearly full.
+mkdir -p "$W/chdata" "$W/chlog"; chmod 777 "$W/chdata" "$W/chlog"
 docker run -d --name "$ch" --network "$net" --hostname "$ch" -e CLICKHOUSE_SKIP_USER_SETUP=1 \
+  -v "$W/chdata:/var/lib/clickhouse" -v "$W/chlog:/var/log/clickhouse-server" \
   -v "$W/users-async.xml:/etc/clickhouse-server/users.d/zz-async.xml:ro" \
   -v "$W/logs.xml:/etc/clickhouse-server/config.d/zz-logs.xml:ro" \
   "$CH_IMG" >/dev/null
@@ -76,7 +80,7 @@ chq 'ALTER USER ambit_collector SETTINGS async_insert=1, wait_for_async_insert=0
 chq 'CREATE TABLE IF NOT EXISTS otel.dedup_ctl (x UInt8) ENGINE = MergeTree ORDER BY x' >/dev/null
 # Control: a direct asynchronous insert as the collector's user is recorded in asynchronous_insert_log.
 docker exec "$ch" clickhouse-client --user ambit_collector --password pw --database otel \
-  -q 'INSERT INTO dedup_ctl VALUES (1) SETTINGS async_insert=1, wait_for_async_insert=0' >/dev/null
+  -q 'INSERT INTO dedup_ctl SETTINGS async_insert=1, wait_for_async_insert=0 VALUES (1)' >/dev/null
 sleep 2
 chq 'SYSTEM FLUSH LOGS' >/dev/null
 ASYNC_BEFORE=$(chq 'SELECT count() FROM system.asynchronous_insert_log')
@@ -98,12 +102,12 @@ done
 chq 'ALTER TABLE otel.otel_logs MODIFY SETTING non_replicated_deduplication_window = 1000' >/dev/null
 
 RUN="dedup-$(date +%s)"
-uv run --no-project --with grpcio --with opentelemetry-proto python - "$pa" "$pb" "$W/token" "$RUN" <<'PY' || fail "sending the records failed"
-import sys, time, threading, datetime
+uv run --no-project --with grpcio --with opentelemetry-proto python - "$pa" "$pb" "$W/token" "$RUN" "$ch" <<'PY' || fail "sending the records failed"
+import subprocess, sys, time, threading, datetime
 import grpc
 from opentelemetry.proto.collector.logs.v1 import logs_service_pb2 as pb, logs_service_pb2_grpc as rpc
 from opentelemetry.proto.common.v1 import common_pb2
-port_a, port_b, token_file, run = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
+port_a, port_b, token_file, run, ch = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 token = "Bearer " + open(token_file).read().strip()
 a = rpc.LogsServiceStub(grpc.insecure_channel(f"127.0.0.1:{port_a}"))
 b = rpc.LogsServiceStub(grpc.insecure_channel(f"127.0.0.1:{port_b}"))
@@ -131,9 +135,21 @@ def send(stub, recs):
     sl = lr.scope_logs.add()
     for r in recs: sl.log_records.add().CopyFrom(r)
     stub.Export(m, timeout=10, metadata=(("authorization", token),))
+def stored():
+    out = subprocess.check_output(["docker", "exec", ch, "clickhouse-client", "--user", "default", "-q",
+        f"SELECT count() FROM otel.otel_logs WHERE LogAttributes['test.run'] = '{run}'"], text=True)
+    return int(out.strip())
 repeat = block(ts0, "repeat@example.com", "repeat")
 send(a, repeat)
-time.sleep(4)
+# Wait until the first block is stored before sending the repeat and the new block, so both see a stored block.
+n = -1
+for _ in range(60):
+    n = stored()
+    if n == 2:
+        break
+    time.sleep(1)
+if n != 2:
+    raise SystemExit(f"otel_logs holds {n} rows of the first block, want 2")
 fresh = block(ts0 + 60_000_000_000, "new@example.com", "new")
 errs = []
 def go(stub, recs):
@@ -143,7 +159,6 @@ t1 = threading.Thread(target=go, args=(b, block(ts0, "repeat@example.com", "repe
 t2 = threading.Thread(target=go, args=(a, fresh))
 t1.start(); t2.start(); t1.join(); t2.join()
 if errs: raise SystemExit("; ".join(errs))
-time.sleep(4)
 PY
 
 for _ in $(seq 1 30); do

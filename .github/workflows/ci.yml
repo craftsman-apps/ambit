@@ -242,7 +242,14 @@ jobs:
       - name: The release tools resolve - helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with: { version: v4.3.3 }
+      # Two tries: the download from github.com failed two merge-queue runs. The second try fails the job.
       - name: The release tools resolve - syft
+        id: syft
+        continue-on-error: true
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with: { syft-version: v1.57.2 }
+      - name: The release tools resolve - syft, second try
+        if: steps.syft.outcome == 'failure'
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with: { syft-version: v1.57.2 }
       - name: The release tools resolve - goreleaser (prints its version, builds nothing)
@@ -870,8 +877,8 @@ jobs:
       - name: Helm 4 (checked against its published SHA-256)
         run: |
           v=v4.3.0; d="$RUNNER_TEMP/helm4"; mkdir -p "$d"; cd "$d"
-          curl -fsSLO "https://get.helm.sh/helm-$v-linux-amd64.tar.gz"
-          curl -fsSL "https://get.helm.sh/helm-$v-linux-amd64.tar.gz.sha256sum" | sha256sum --check --strict
+          curl -fsSLO --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "https://get.helm.sh/helm-$v-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "https://get.helm.sh/helm-$v-linux-amd64.tar.gz.sha256sum" | sha256sum --check --strict
           tar xzf "helm-$v-linux-amd64.tar.gz" && mv linux-amd64/helm helm && ./helm version --short
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: images, path: "${{ runner.temp }}" }
@@ -964,15 +971,15 @@ jobs:
       - name: Helm 4 (checked against its published SHA-256)
         run: |
           v=v4.3.0; d="$RUNNER_TEMP/helm4"; mkdir -p "$d"; cd "$d"
-          curl -fsSLO "https://get.helm.sh/helm-$v-linux-amd64.tar.gz"
-          curl -fsSL "https://get.helm.sh/helm-$v-linux-amd64.tar.gz.sha256sum" | sha256sum --check --strict
+          curl -fsSLO --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "https://get.helm.sh/helm-$v-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "https://get.helm.sh/helm-$v-linux-amd64.tar.gz.sha256sum" | sha256sum --check --strict
           tar xzf "helm-$v-linux-amd64.tar.gz" && mv linux-amd64/helm helm && ./helm version --short
       - name: k3s (pinned, checked against the release's SHA-256), started on the runner
         shell: bash
         run: |
           v=v1.33.5%2Bk3s1; d="$RUNNER_TEMP/k3s"; mkdir -p "$d"; cd "$d"
-          curl -fsSLO "https://github.com/k3s-io/k3s/releases/download/$v/k3s"
-          curl -fsSL "https://github.com/k3s-io/k3s/releases/download/$v/sha256sum-amd64.txt" | grep -E ' k3s$' | sha256sum --check --strict
+          curl -fsSLO --retry 3 --retry-all-errors --retry-delay 5 --max-time 300 "https://github.com/k3s-io/k3s/releases/download/$v/k3s"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "https://github.com/k3s-io/k3s/releases/download/$v/sha256sum-amd64.txt" | grep -E ' k3s$' | sha256sum --check --strict
           chmod +x k3s && sudo install k3s /usr/local/bin/k3s
           sudo sh -c 'nohup k3s server --disable traefik --write-kubeconfig-mode 644 > /tmp/k3s.log 2>&1 &'
           for _ in $(seq 1 60); do [ -f /etc/rancher/k3s/k3s.yaml ] && nodes=$(k3s kubectl get nodes 2>/dev/null) && [[ "$nodes" == *' Ready'* ]] && break; sleep 3; done
@@ -997,7 +1004,13 @@ jobs:
         run: test/cli-install.sh
       - name: k3s log on failure
         if: failure()
-        run: sudo tail -n 100 /tmp/k3s.log || true
+        # The cause of a crash is far above the end of its stack dump: print it first (at most 200 lines).
+        run: |
+          # shellcheck disable=SC2024  # the file in RUNNER_TEMP belongs to the runner user
+          sudo grep -m 5 -B 20 -A 20 -E 'panic:|fatal error:|level=fatal|SIG' /tmp/k3s.log > "$RUNNER_TEMP/k3s-cause.log" || true
+          head -n 200 "$RUNNER_TEMP/k3s-cause.log" || true
+          echo "--- last 100 lines of k3s.log"
+          sudo tail -n 100 /tmp/k3s.log || true
 
   # Spec 9.2a: an interrupted local up is repaired, and a cluster ambit did not create is refused.
   # Also runs on draft PRs (see cli-local).
@@ -1067,7 +1080,13 @@ jobs:
           tag=$(git describe --tags --abbrev=0 --match 'v*') || { echo "::error::no v* tag is reachable from HEAD"; exit 1; }
           echo "GORELEASER_CURRENT_TAG=$tag" >> "$GITHUB_ENV"
       # The `sboms:` section of .goreleaser.yaml runs syft (the same pinned version as release-build.yml).
+      # Two tries, as in changes-test: the second one fails the job.
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: syft
+        continue-on-error: true
+        with: { syft-version: v1.57.2 }
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        if: steps.syft.outcome == 'failure'
         with: { syft-version: v1.57.2 }
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with: { distribution: goreleaser, version: v2.18.3, args: check }

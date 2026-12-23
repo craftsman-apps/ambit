@@ -40,6 +40,12 @@ rules:
     resources: [deployments, statefulsets]
     resourceNames: [ambit, ambit-dex, ambit-ratelimit, ambit-guard, ambit-otel-collector, ambit-clickhouse, ambit-router]
     verbs: [get]
+{{- if .Values.evidence.enabled }}
+  # Audit gaps: the console watches the pods of the audit path to name the times in which records can be missing.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+{{- end }}
   # Catalog screens: everyone signed in reads; admins change access rules (Direct mode).
   - apiGroups: [ambitproject.dev]
     resources: [models, modelrouters, accessrules, servers, serverrequests, connections, budgets]
@@ -98,6 +104,14 @@ rules:
   - apiGroups: [ambitproject.dev]
     resources: [serverrequests/status]
     verbs: [update]
+{{- if and .Values.limits.enabled (.Values.notifications | default dict).enabled }}
+  # Budget alerts: the console writes the alerts of a group limit into the Budget's status (a patch). The controller
+  # writes the conditions of the same status; both use the resource version they read, so neither removes the other's part.
+  # The admission policy ambit-console-budget-status (console/admission.yaml) refuses any other change of the status by the console.
+  - apiGroups: [ambitproject.dev]
+    resources: [budgets/status]
+    verbs: [patch]
+{{- end }}
   # Personal API keys: key Secrets, owner records (Secrets) and key events (ConfigMaps) in this namespace. RBAC
   # cannot limit by label; the ambit-keys-writer admission policy limits what the console
   # may change. The Lease elects the one console pod that writes keys; it is never deleted by the console.
@@ -108,7 +122,8 @@ rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, create, update]
-  # Approving changed tool definitions (journey A6) writes Server status.
+  # Approving changed tool definitions (journey A6) writes Server status. The admission policy ambit-console-server-status
+  # (console/admission.yaml) limits the console to status.approvedTools.
   - apiGroups: [ambitproject.dev]
     resources: [servers/status]
     verbs: [update]

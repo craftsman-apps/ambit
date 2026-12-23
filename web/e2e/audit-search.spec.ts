@@ -306,3 +306,15 @@ test("the Audit page lists the presses of the test buttons, the refused ones too
   await page.reload(); // the search is in the address: the list is back
   await expect(page.getByTestId("test-presses").locator("tbody tr")).toHaveCount(2);
 });
+
+test("a call without token counts says so, on the page and in the CSV", async ({ page }) => {
+  await setup(page, { calls: () => [call(0, { countsUnknown: true, inputTokens: 0, outputTokens: 0 }), call(1, { countsUnknown: true, inputTokens: 50, outputTokens: 1 }), call(2)] });
+  await page.goto("/audit?from=2026-12-03&to=2026-12-04");
+  await expect(page.getByRole("cell", { name: "tokens not known" })).toHaveCount(2);
+  await expect(page.getByRole("cell", { name: "10 in / 5 out" })).toHaveCount(1);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
+  const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
+  const column = (name: string) => lines[0].split(",").indexOf(name);
+  const cells = (i: number) => lines[i].split(",").slice(column("input_tokens"), column("output_tokens") + 1);
+  expect([cells(1), cells(2), cells(3)]).toEqual([['""', '""'], ['""', '""'], ['"10"', '"5"']]);
+});

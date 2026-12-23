@@ -243,8 +243,8 @@ func TestCallsSelectPromptGuard(t *testing.T) {
 	// attributes (docs/agents.md) and the console-test mark, the next four say why the gateway refused (#564), and the
 	// last one is the person ID (FX8c).
 	sel := callsSQL[strings.Index(callsSQL, "SELECT Timestamp"):strings.Index(callsSQL, "FROM otel_logs")]
-	if n := topLevelCommas(sel) + 1; n != 37 {
-		t.Errorf("callsSQL selects %d columns, Calls scans 37:\n%s", n, sel)
+	if n := topLevelCommas(sel) + 1; n != 38 {
+		t.Errorf("callsSQL selects %d columns, Calls scans 38:\n%s", n, sel)
 	}
 }
 

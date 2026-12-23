@@ -7,7 +7,7 @@
 # the chart (ClickHouse and the collector), twice: first the release FROM (default v0.8.2: the export is on, no CA Secret), then this
 # working tree with the CA Secret. A receiver in the cluster has a certificate of a private CA, so an export without the CA fails the TLS
 # handshake and the receiver logs it. A sender writes a record every half second through the whole upgrade.
-#   KUBECONFIG=<your file> lockf /tmp/ambit-kind.lock test/collector-ca-upgrade.sh
+#   KUBECONFIG=<your file> lockf -k /tmp/ambit-kind.lock test/collector-ca-upgrade.sh
 # Needs docker, go, helm, kubectl, kind, uv, and a network (the collector and ClickHouse images are pulled by the node).
 set -euo pipefail
 cd "$(dirname "$0")/.."

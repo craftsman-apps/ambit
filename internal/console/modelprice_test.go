@@ -1,8 +1,10 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -237,5 +239,36 @@ func TestPriceIsNotLostOnAnOlderModelDefinition(t *testing.T) {
 		map[string]string{"inputPerMillionTokens": "3", "outputPerMillionTokens": "15", "cacheWriteInputPerMillionTokens": "3.75"})
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "ambit-crds") {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+// A price changes what a dollar limit counts, so a change made in the console leaves a record of who made it and of the
+// old and new values of all four prices. A change that is not saved leaves none.
+func TestPriceChangeIsLogged(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	h, _, a, _ := priceFixture(t, false)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	put := func(body any) { do(t, h, "PUT", "/api/models/gpt/price", admin, body) }
+	put(map[string]string{"inputPerMillionTokens": "3", "outputPerMillionTokens": "15", "cachedInputPerMillionTokens": "0.30", "cacheWriteInputPerMillionTokens": "3.75"})
+	logs.Reset()
+	put(map[string]string{"inputPerMillionTokens": "1", "outputPerMillionTokens": "2", "cachedInputPerMillionTokens": ""})
+	for _, part := range []string{`msg="model price changed"`, "model=gpt", "by=user10@example.com",
+		"old.input=3 old.output=15 old.cachedInput=0.30 old.cacheWrite=3.75", `new.input=1 new.output=2 new.cachedInput="" new.cacheWrite=3.75`} {
+		if !strings.Contains(logs.String(), part) {
+			t.Errorf("the log lacks %s: %s", part, logs.String())
+		}
+	}
+	logs.Reset()
+	put(map[string]any{"remove": true})
+	if !strings.Contains(logs.String(), `new.input="" new.output="" new.cachedInput="" new.cacheWrite=""`) {
+		t.Errorf("removal: %s", logs.String())
+	}
+	logs.Reset()
+	put(map[string]string{"inputPerMillionTokens": "-1", "outputPerMillionTokens": "2"})
+	if strings.Contains(logs.String(), "model price changed") {
+		t.Errorf("a refused price was logged as changed: %s", logs.String())
 	}
 }

@@ -4,13 +4,13 @@
 # a clean cluster. After each: the labels and the admission policies are there, each refusal is shown (and the people
 # and tools that must not be refused are not), an MCP server starts, the LLM router scales, and every component restarts.
 # No request goes to any gateway: the test uses the Kubernetes API only, and a port that nothing listens on in the URLs.
-#   lockf /tmp/ambit-kind.lock env WA_LOCAL=yes WA_IMAGE=ambit-console:dev test/workload-accounts.sh
+#   lockf -k /tmp/ambit-kind.lock env WA_LOCAL=yes WA_IMAGE=ambit-console:dev test/workload-accounts.sh
 # Needs: kind, kubectl, helm, the console image (WA_IMAGE, default ambit-console:dev; never pulled), charts/ambit/charts
 # filled (helm dependency build charts/ambit), bin/ambit built with -tags dev (built here when missing), network for the
 # release 0.7.1 (WA_PREVIOUS=0.8.0 starts from that release instead) and the test MCP server image. WA_PART2_RUNS=N repeats the servers and the restart of part 2 N times. WA_ARCHIVES: image archives to load into kind (CI). The cluster is deleted at the end.
 set -euo pipefail
 [[ "${CI:-}" == true || "${WA_LOCAL:-}" == yes ]] || {
-  echo "test/workload-accounts.sh creates a cluster: run it in CI, or set WA_LOCAL=yes under lockf /tmp/ambit-kind.lock" >&2; exit 2; }
+  echo "test/workload-accounts.sh creates a cluster: run it in CI, or set WA_LOCAL=yes under lockf -k /tmp/ambit-kind.lock" >&2; exit 2; }
 cd "$(dirname "$0")/.."
 W=$(mktemp -d)
 NS=ambit-system GRANTS=ambit-system-grants OTHER=wa-other

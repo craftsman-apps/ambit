@@ -90,12 +90,6 @@ export const EXPLAIN: Record<string, Explain> = {
     proves: 'What the gateway handled on this machine before it failed, and which part failed first.',
     not: 'The limit of a production cluster with more gateway replicas and more CPU.',
   },
-  restarts: {
-    tool: 'Ambit\'s measurement, on a GitHub-hosted runner',
-    is: 'While traffic runs, each part is stopped in turn: the gateway, the guard, the audit collector, ClickHouse, the console, the controller and the gateway\'s container. The test counts failed calls, lost audit records, and the time until the part is ready again.',
-    proves: 'Whether each part came back without help, and how long it took. Calls failed only while the gateway, its container or the guard was down.',
-    not: 'That no audit record is lost. Ambit delivers audit records on a best-effort basis, and this test measures the gap.',
-  },
   rollback: {
     tool: <><code>ambit upgrade</code> and Helm, on a GitHub-hosted runner</>,
     is: <>The previous release is installed, upgraded to the new release with <code>ambit upgrade</code>, and then <Term id="rollback">rolled back</Term> to the previous release. The same checks run before the upgrade, after it and after the rollback.</>,
@@ -109,3 +103,38 @@ export const EXPLAIN: Record<string, Explain> = {
     not: 'Parts that are pinned by a name or a commit without a version number cannot be compared.',
   },
 };
+
+// The restart suite grew new measurements over releases: an older report must not read claims about kill windows,
+// audit-gap records, the duplicate setting or console records that it did not measure. Pick the text from the detail
+// of the report and say "not measured" for what is missing.
+export function explainFor(checkId: string, detail?: Record<string, any>): Explain | undefined {
+  if (checkId === 'restarts') return restartsExplain(detail ?? {});
+  return EXPLAIN[checkId];
+}
+
+function restartsExplain(d: Record<string, any>): Explain {
+  const stops: any[] = Array.isArray(d.stops) ? d.stops : [];
+  const legacy = !('allowDuplicates' in d) && typeof d.killWindowSeconds !== 'number' && !stops.some((s) => s && 'planned' in s);
+  const reported: string[] = Array.isArray(d.notMeasured) ? d.notMeasured.map(String) : [];
+  const tools = 'Ambit\'s measurement, on a GitHub-hosted runner';
+  if (legacy) {
+    const missing = reported.length ? reported : [
+      'planned stop lost-record rule: not measured', 'kill window and audit-gap records: not measured',
+      'duplicate policy: not measured', 'console own records: not measured',
+    ];
+    return {
+      tool: tools,
+      is: 'An older version of the restart test: while traffic runs, each part is stopped in turn (the gateway, the guard, the audit collector, ClickHouse, the console, the controller and the gateway container). The test counts failed calls, lost audit records and the time until each part is ready again. It does not measure an upgrade from a previous release.',
+      proves: 'Whether each part came back without help and how long it took, and which failed calls and lost audit records the older suite recorded.',
+      not: `That no audit record is lost. Ambit delivers audit records on a best-effort basis, and this suite measures the gap. It does not measure an upgrade from a previous release. Not measured in this report: ${missing.join('; ')}.`,
+    };
+  }
+  const consoleMeasured = d.consoleAuditLossMeasured === true;
+  const missingText = reported.length ? ` Not measured in this report: ${reported.join('; ')}.` : '';
+  return {
+    tool: tools,
+    is: `While traffic runs, each part is stopped in turn: planned stops of the gateway, the guard, the collector, ClickHouse (including a 12-minute outage and a rollout of collector and ClickHouse together), the console and the controller, and kills of the gateway and collector containers. The test counts failed calls, lost audit records, the console's own records${consoleMeasured ? '' : ' (not measured in this report)'} and the time until each part is ready again, and checks the audit-gap records where measured. It does not measure an upgrade from a previous release.`,
+    proves: 'Whether each part came back without help and how long it took; that planned stops lost no gateway audit records under the steady load and chart defaults of the test; and that a kill lost only records from the last 2 seconds around the container end (with 1 s tolerance for whole-second times), named by one audit-gap record whose time range covers them.',
+    not: `That no audit record is ever lost. A crash can lose the last seconds (which the audit-gap record names), and delivery under memory pressure or a full queue is best effort. The console's own records are measured in a planned console stop only: one short request each 10 s does not run into the 10 s shutdown limit, so the known loss of issue 394 is not exercised. It does not measure an upgrade from a previous release.${missingText}`,
+  };
+}

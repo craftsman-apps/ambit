@@ -2,6 +2,7 @@
 // (components/detail.tsx). The URL holds the key ID, never a key. The console has only a key's hash, so no page or panel
 // shows the key: the steps on the page show a placeholder where the person puts in the key they saved.
 // The page: header, problems, facts, Connect a tool, danger zone. The panel (admins): header, problems, facts, history, danger zone.
+import { PersonLink } from "@/components/person-link";
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
@@ -32,7 +33,7 @@ export function OwnerCell({ k }: { k: KeyView }) {
   const account = accountName(k.owner);
   return (
     <>
-      {account ? <Link to={`/settings/service-accounts/${encodeURIComponent(account)}`} className={linkClass}>{k.owner}</Link> : k.owner}
+      {account ? <Link to={`/settings/service-accounts/${encodeURIComponent(account)}`} className={linkClass}>{k.owner}</Link> : k.owner ? <PersonLink email={k.owner} /> : k.owner}
       {k.consoleTest && <span className="block">Console test key for <span className="font-mono">{k.consoleTest}</span>: made for one press of a test button, deleted after it, and valid 5 minutes at most</span>}
       {k.agent && <span className="block">Agent <Link to={agentPath(k.agent)} className={`font-mono ${linkClass}`}>{k.agent}</Link></span>}
     </>

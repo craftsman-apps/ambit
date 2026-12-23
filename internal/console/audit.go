@@ -47,6 +47,9 @@ type Audit struct {
 	CaptureKeys *CaptureKeys
 	// People returns the persons of an address (oldest first), for the current/former choice of the Audit page; nil: none known.
 	People func(ctx context.Context, email string) ([]PersonAt, error)
+	// DedupAllowed says whether the running collector sends synchronous inserts (async_insert=0) and its rollout has
+	// finished; nil in tests means the deduplication window can be applied at once. Set by the console main.
+	DedupAllowed func(ctx context.Context) (bool, error)
 
 	sumMu sync.Mutex
 	sum   summaryState
@@ -96,6 +99,8 @@ type Call struct {
 	Error        string    `json:"error"`
 	InputTokens  int64     `json:"inputTokens"`
 	OutputTokens int64     `json:"outputTokens"`
+	// CountsUnknown: the gateway does not have the token counts of this model call, so they are not 0.
+	CountsUnknown bool `json:"countsUnknown,omitempty"`
 	// Router is the model name the client asked for when it differs from Model (a ModelRouter such as "auto").
 	Router string `json:"router"`
 	// Label and LabelReason are a classifier's label and why it was or was not set (empty for type Rules).
@@ -197,7 +202,8 @@ type Masking struct {
 }
 
 // Withheld is the guard's withheld record of one call: the reason, as a fixed name (not-json-object, hidden-characters,
-// masking-failed, keys-collide, injection-rejected, injection-too-many, injection-webhook-failed).
+// masking-failed, keys-collide, injection-rejected, injection-too-many, injection-webhook-failed,
+// unchecked-kind).
 type Withheld struct {
 	Reason string `json:"reason"`
 }
@@ -303,7 +309,8 @@ SELECT Timestamp,
        LogAttributes['ambit.router'], LogAttributes['ambit.route'], LogAttributes['ambit.routeReason'],
        LogAttributes['ambit.key_id'], LogAttributes['ambit.identity'], LogAttributes['jwt.sub'],
        LogAttributes['ambit.accessMode'], c_mark, LogAttributes['ambit.rulesVersion'], c_outcome, LogAttributes['url.path'],
-       ` + promptGuardSQL + `, LogAttributes['ambit.call_id'], ` + agentColumns + `, LogAttributes['ambit.person']
+       ` + promptGuardSQL + `, LogAttributes['ambit.call_id'], ` + agentColumns + `, LogAttributes['ambit.person'],
+       ` + unknownCountsSQL + `
 FROM otel_logs
 ` + callsWhere + `
 ORDER BY Timestamp DESC, LogAttributes['ambit.call_id'] DESC -- the second key keeps calls of the same instant in one order from page to page
@@ -442,7 +449,7 @@ func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, lim
 		if err := rows.Scan(&c.Time, &c.Email, &c.Route, &c.Method, &c.Server, &c.Tool, &c.Model, &c.Status, &c.Error, &c.InputTokens, &c.OutputTokens,
 			&requested, &c.Label, &c.LabelReason, &c.KeyID, &c.Identity, &c.Subject, &c.AccessMode, &c.Mark, &c.RulesVersion, &c.Outcome, &c.Path, &c.PromptGuard, &c.CallID,
 			&c.Agent, &c.AgentMode, &c.AgentOwnerAtIssue, &c.PlatformDeclared, &c.GrantID, &c.TokenIssuer, &c.Ingress, &c.ConsoleTest,
-			&c.Refusal, &c.Limit, &c.LimitGroup, &c.KeyPrefix, &c.Person); err != nil {
+			&c.Refusal, &c.Limit, &c.LimitGroup, &c.KeyPrefix, &c.Person, &c.CountsUnknown); err != nil {
 			return nil, err
 		}
 		c.Router = routerOf(requested, c.Model)
@@ -1036,6 +1043,7 @@ func period(r *http.Request) (time.Time, time.Time, error) {
 }
 
 func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc) {
+	mux.HandleFunc("GET /api/audit/gaps", admin(a.gaps))
 	mux.HandleFunc("GET /api/audit", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
 		q := r.URL.Query()
 		email, invalid, approvals, refusals, tests := q.Get("email"), q.Get("invalidKey"), q.Get("approvals"), q.Get("refusals"), q.Get("tests")

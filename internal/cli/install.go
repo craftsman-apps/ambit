@@ -375,7 +375,7 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 				p.Line("    %s", l)
 			}
 			return &out.Error{What: "the workloads did not become ready", Why: fmt.Sprintf("%d not ready after %s", len(nr.Pods), nr.Timeout),
-				Next: fmt.Sprintf("kubectl -n %s get pods; helm rollback ambit <revision> -n %s goes back", ns, ns)}
+				Next: fmt.Sprintf("kubectl -n %s get pods; helm rollback ambit <revision> -n %s goes back; read the rollback steps in docs/upgrading.md first", ns, ns)}
 		}
 		return err
 	}
@@ -412,6 +412,9 @@ func (a *app) checksEnv(c *kube.Clients, h helmx.Client, valuesFile map[string]a
 		CRDBundle: assets.CRDBundle(), HTTP: newCheckHTTP(), Now: time.Now,
 		Forward: func(ctx context.Context, sel string, port int) (int, func(), error) {
 			return kube.Forward(ctx, c, a.g.namespace, sel, port)
+		},
+		ForwardPod: func(ctx context.Context, pod string, port int) (int, func(), error) {
+			return kube.ForwardPod(ctx, c, a.g.namespace, pod, port)
 		},
 		Exec: func(ctx context.Context, sel string, cmd []string) (string, error) {
 			return kube.Exec(ctx, c, a.g.namespace, sel, cmd)

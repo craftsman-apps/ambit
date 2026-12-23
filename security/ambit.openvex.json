@@ -3,8 +3,8 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-23T02:59:28Z",
-  "version": 9,
+  "timestamp": "2026-12-23T15:08:14Z",
+  "version": 14,
   "statements": [
     {
       "vulnerability": {
@@ -1079,8 +1079,9 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex never parses a Content-Type header that a caller of the Gateway chose; gomplate in the same image only fills in Ambit's own config at start and reads no request."
     },
     {
       "vulnerability": {
@@ -1091,8 +1092,9 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex never parses a Content-Type header that a caller of the Gateway chose; gomplate in the same image only fills in Ambit's own config at start and reads no request."
     },
     {
       "vulnerability": {
@@ -1103,8 +1105,9 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex parses no multipart body from a caller of the Gateway; gomplate in the same image only fills in Ambit's own config at start and reads no request."
     },
     {
       "vulnerability": {
@@ -1115,8 +1118,9 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex parses no multipart body from a caller of the Gateway; gomplate in the same image only fills in Ambit's own config at start and reads no request."
     },
     {
       "vulnerability": {
@@ -1127,8 +1131,9 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Only Dex's user info and token introspection paths decode JSON from a request; Ambit's Gateway does not route them and the ambit-dex network policy admits only Ambit's own pods. Ambit moves to the first Dex release built with Go 1.27.5 or later (tracked in https://github.com/craftsman-apps/ambit/issues/1085)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "Dex decodes JSON only from the Kubernetes API, from the sign-in providers that the operator configures, from its own configuration, and from tokens after it has checked that Dex itself signed them."
     },
     {
       "vulnerability": {
@@ -1139,8 +1144,9 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Only Dex's user info and token introspection paths decode JSON from a request; Ambit's Gateway does not route them and the ambit-dex network policy admits only Ambit's own pods. Ambit moves to the first Dex release built with Go 1.27.5 or later (tracked in https://github.com/craftsman-apps/ambit/issues/1085)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "Dex decodes JSON only from the Kubernetes API, from the sign-in providers that the operator configures, from its own configuration, and from tokens after it has checked that Dex itself signed them."
     },
     {
       "vulnerability": {
@@ -1333,8 +1339,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "Hydra accepts a redirect address only when it is exactly a registered address, or the registered loopback address with another port. An address that only the affected parser accepts is never a loopback address, and Ambit's sign-in service checks every address with a fixed parser before it is registered."
     },
     {
       "vulnerability": {
@@ -1345,8 +1352,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "Hydra accepts a redirect address only when it is exactly a registered address, or the registered loopback address with another port. An address that only the affected parser accepts is never a loopback address, and Ambit's sign-in service checks every address with a fixed parser before it is registered."
     },
     {
       "vulnerability": {
@@ -1357,8 +1365,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Only the Markdown helper of a template library calls this HTML parser, and nothing in Hydra runs templates of that library: its database migrations are plain SQL files."
     },
     {
       "vulnerability": {
@@ -1369,8 +1378,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Only the Markdown helper of a template library calls this HTML parser, and nothing in Hydra runs templates of that library: its database migrations are plain SQL files."
     },
     {
       "vulnerability": {
@@ -1381,8 +1391,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Only the Markdown helper of a template library calls this HTML parser, and nothing in Hydra runs templates of that library: its database migrations are plain SQL files."
     },
     {
       "vulnerability": {
@@ -1393,8 +1404,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Only the Markdown helper of a template library calls this HTML parser, and nothing in Hydra runs templates of that library: its database migrations are plain SQL files."
     },
     {
       "vulnerability": {
@@ -1745,7 +1757,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+      "impact_statement": "In Ambit, Hydra looks up only the database host name, the names of Ambit's own services, and the fixed name of its maker (sqa.ory.sh) for one start-up message: the chart sets SQA_OPT_OUT=true, so Hydra looks up no name from a request."
     },
     {
       "vulnerability": {
@@ -1758,7 +1770,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+      "impact_statement": "In Ambit, Hydra looks up only the database host name, the names of Ambit's own services, and the fixed name of its maker (sqa.ory.sh) for one start-up message: the chart sets SQA_OPT_OUT=true, so Hydra looks up no name from a request."
     },
     {
       "vulnerability": {
@@ -1899,8 +1911,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra parses email addresses only for JSON schema fields with the format email. It uses JSON schemas only to check its own configuration, and that schema has no such field."
     },
     {
       "vulnerability": {
@@ -1911,8 +1924,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra parses email addresses only for JSON schema fields with the format email. It uses JSON schemas only to check its own configuration, and that schema has no such field."
     },
     {
       "vulnerability": {
@@ -1925,7 +1939,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -1938,7 +1952,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -2261,8 +2275,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra parses email addresses only for JSON schema fields with the format email. It uses JSON schemas only to check its own configuration, and that schema has no such field."
     },
     {
       "vulnerability": {
@@ -2273,8 +2288,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra parses email addresses only for JSON schema fields with the format email. It uses JSON schemas only to check its own configuration, and that schema has no such field."
     },
     {
       "vulnerability": {
@@ -2417,7 +2433,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+      "impact_statement": "In Ambit, Hydra looks up only the database host name, the names of Ambit's own services, and the fixed name of its maker (sqa.ory.sh) for one start-up message: the chart sets SQA_OPT_OUT=true, so Hydra looks up no name from a request."
     },
     {
       "vulnerability": {
@@ -2430,7 +2446,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+      "impact_statement": "In Ambit, Hydra looks up only the database host name, the names of Ambit's own services, and the fixed name of its maker (sqa.ory.sh) for one start-up message: the chart sets SQA_OPT_OUT=true, so Hydra looks up no name from a request."
     },
     {
       "vulnerability": {
@@ -2441,8 +2457,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra uses this package only to prepare the password of its PostgreSQL connection, with the OpaqueString profile. It never uses the affected Nickname profile."
     },
     {
       "vulnerability": {
@@ -2453,8 +2470,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra uses this package only to prepare the password of its PostgreSQL connection, with the OpaqueString profile. It never uses the affected Nickname profile."
     },
     {
       "vulnerability": {
@@ -2465,8 +2483,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "Hydra uses this code only to prepare the password of its own PostgreSQL connection, which the operator sets."
     },
     {
       "vulnerability": {
@@ -2477,8 +2496,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "Hydra uses this code only to prepare the password of its own PostgreSQL connection, which the operator sets."
     },
     {
       "vulnerability": {
@@ -2541,8 +2561,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "The affected code reads only the text of HTML templates. Hydra's templates are fixed parts of the program and contain no JavaScript regular expression."
     },
     {
       "vulnerability": {
@@ -2553,8 +2574,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "The affected code reads only the text of HTML templates. Hydra's templates are fixed parts of the program and contain no JavaScript regular expression."
     },
     {
       "vulnerability": {
@@ -2565,8 +2587,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra decodes XML only for PostgreSQL columns of the type xml, which its database does not have, and in API client code that Ambit does not use: Hydra's command-line client, and the client for Ory Kratos, which Ambit does not configure."
     },
     {
       "vulnerability": {
@@ -2577,8 +2600,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra decodes XML only for PostgreSQL columns of the type xml, which its database does not have, and in API client code that Ambit does not use: Hydra's command-line client, and the client for Ory Kratos, which Ambit does not configure."
     },
     {
       "vulnerability": {
@@ -2589,8 +2613,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "Hydra resolves relative addresses only inside its built-in configuration schema and for redirects in answers to its own requests. The servers that it calls are fixed by the program and by Ambit's configuration, and no caller can choose them."
     },
     {
       "vulnerability": {
@@ -2601,8 +2626,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "Hydra resolves relative addresses only inside its built-in configuration schema and for redirects in answers to its own requests. The servers that it calls are fixed by the program and by Ambit's configuration, and no caller can choose them."
     },
     {
       "vulnerability": {
@@ -2691,8 +2717,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Only the Markdown helper of a template library calls this HTML parser, and nothing in Hydra runs templates of that library: its database migrations are plain SQL files."
     },
     {
       "vulnerability": {
@@ -2703,8 +2730,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Only the Markdown helper of a template library calls this HTML parser, and nothing in Hydra runs templates of that library: its database migrations are plain SQL files."
     },
     {
       "vulnerability": {
@@ -2767,8 +2795,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra parses phone numbers only for JSON schema fields with the format tel. It uses JSON schemas only to check its own configuration, and that schema has no such field."
     },
     {
       "vulnerability": {
@@ -2779,8 +2808,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for a Hydra image built with the fixed versions; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1055)."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Hydra parses phone numbers only for JSON schema fields with the format tel. It uses JSON schemas only to check its own configuration, and that schema has no such field."
     },
     {
       "vulnerability": {
@@ -2923,7 +2953,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -2936,7 +2966,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -2949,7 +2979,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -2962,7 +2992,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -2973,8 +3003,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Ambit's front for Hydra will pass on a fixed Content-Type header (tracked in https://github.com/craftsman-apps/ambit/issues/1056)."
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's front for Hydra and Ambit's own services send Hydra a fixed Content-Type header or none, never the caller's, and the front passes on only URL-encoded form bodies."
     },
     {
       "vulnerability": {
@@ -2985,8 +3016,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Ambit's front for Hydra will pass on a fixed Content-Type header (tracked in https://github.com/craftsman-apps/ambit/issues/1056)."
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's front for Hydra and Ambit's own services send Hydra a fixed Content-Type header or none, never the caller's, and the front passes on only URL-encoded form bodies."
     },
     {
       "vulnerability": {
@@ -3138,6 +3170,32 @@
       "products": [
         {
           "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
         }
       ],
       "status": "not_affected",

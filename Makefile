@@ -2,7 +2,7 @@ NS ?= ambit-system
 CONTROLLER_GEN_VERSION ?= v0.22.0
 GATEWAY_API_VERSION ?= v1.7.1
 AGENTGATEWAY_VERSION ?= v1.8.1
-TOOLHIVE_VERSION ?= 0.80.0
+TOOLHIVE_VERSION ?= 0.81.0
 ARGOCD_CHART_VERSION ?= 10.9.4
 # API server and etcd binaries for the integration tests (controller-runtime envtest).
 ENVTEST_K8S_VERSION ?= 1.37.0
@@ -125,7 +125,7 @@ install: $(DEPS) install-crds
 PRESIDIO_IMAGE ?= mcr.microsoft.com/presidio-analyzer:2.2.362
 PRESIDIO_PORT ?= 5302
 test-presidio:
-	lockf /tmp/ambit-kind.lock sh -c 'docker rm -f ambit-presidio-test >/dev/null 2>&1; \
+	lockf -k /tmp/ambit-kind.lock sh -c 'docker rm -f ambit-presidio-test >/dev/null 2>&1; \
 	  trap "docker rm -f ambit-presidio-test >/dev/null 2>&1" EXIT; \
 	  docker run -d --name ambit-presidio-test -p 127.0.0.1:$(PRESIDIO_PORT):3000 $(PRESIDIO_IMAGE) >/dev/null && \
 	  for i in $$(seq 1 90); do curl -sf http://127.0.0.1:$(PRESIDIO_PORT)/health >/dev/null && break; sleep 2; done && \

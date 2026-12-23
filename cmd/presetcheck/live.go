@@ -139,7 +139,7 @@ func callTool(ctx context.Context, base *http.Client, endpoint, transport, beare
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "presetcheck", Version: "1"}, nil).Connect(ctx, t, nil)
+	cs, err := controller.ConnectServer(ctx, mcp.NewClient(&mcp.Implementation{Name: "presetcheck", Version: "1"}, nil), t)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}

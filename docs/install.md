@@ -14,7 +14,7 @@ Ambit is installed with two Helm charts. The charts and the console image are pu
 
 - Kubernetes 1.30 or later. The chart refuses to install on an older cluster.
 - Helm 3 (3.14 or later to upgrade with `--reset-then-reuse-values`).
-- A public HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address must be reachable from the internet.
+- An HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address of the LLM gateway must be reachable from the internet for it.
 - An identity provider that Dex can connect to (OIDC, SAML, LDAP, GitHub and others), or one that issues OIDC tokens.
 - A default StorageClass, and about 2 GiB of free memory for the audit trail ([The audit trail is on by default](#the-audit-trail-is-on-by-default)). Without them, set `evidence.enabled: false` or use your own ClickHouse.
 
@@ -32,13 +32,13 @@ It shows the target cluster and asks first, then installs the dependency CRDs, t
 
 ## Install with Helm only
 
-Install the dependency CRDs, the Ambit CRDs, and then Ambit. This page installs 0.9.0. To install another release, replace `0.9.0` with it.
+Install the dependency CRDs, the Ambit CRDs, and then Ambit. This page installs 0.10.0. To install another release, replace `0.10.0` with it.
 
 ```sh
-R=https://github.com/craftsman-apps/ambit/releases/download/v0.9.0
+R=https://github.com/craftsman-apps/ambit/releases/download/v0.10.0
 curl -fsSLO $R/crds.yaml
 kubectl apply --server-side -f crds.yaml
-helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.9.0 -n ambit-system --create-namespace --wait
+helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.10.0 -n ambit-system --create-namespace --wait
 kubectl label namespace ambit-system pod-security.kubernetes.io/enforce=baseline
 ```
 
@@ -69,10 +69,12 @@ protection:
 The chart refuses to render with `llm.enabled` or `mcp.enabled` and no token issuer. Add the settings from [Tokens for the gateways](#tokens-for-the-gateways) to this file before you install.
 
 ```sh
-helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.9.0 -n ambit-system -f values.yaml --wait --timeout 10m
+helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.10.0 -n ambit-system -f values.yaml --wait --timeout 10m
 ```
 
 `console.host` must be the host of `console.url`. Point DNS for the three hosts at the gateway's Service (`kubectl -n ambit-system get service`; with `gateway.service.type: LoadBalancer` it has an external address).
+
+Keep the console host on a private network or behind your VPN; the sign-in and admin pages are there. An identity provider that sends SCIM requests must still reach `/scim/v2/` on it.
 
 The chart `values.yaml` lists every setting with a comment. The sections below cover the ones most installs change.
 
@@ -127,7 +129,7 @@ The xDS port of the agentgateway controller (9978, where the gateways fetch thei
 Ambit reads the `groups` claim of the token. The claim decides two things:
 
 - **Access rules.** An `AccessRule` lists group names in `spec.groups`.
-- **Console roles.** A person in the group `ambit-admins` is an admin. A person in `ambit-approvers` is an approver. Everyone else can only view. Create these two groups in your identity provider and make sure the connector sends groups.
+- **Console roles.** A person in the group `ambit-admins` is an admin. A person in `ambit-approvers` is an approver. Everyone else sees only what is open to them and their own things, and can ask for an MCP server ([What each person sees](console.md#what-each-person-sees)). Create these two groups in your identity provider and make sure the connector sends groups.
 
 Group changes reach the console at the next sign-in; Ambit's SCIM endpoint provisions users only and does not receive group changes. `console.sessionHours` (default 1) is the longest a session lasts, so keep it short. Adding a person to the offboarding list, or SCIM deactivation or deletion, ends their open console sessions and CLI device sign-ins within a few seconds (see [Offboarding](offboarding.md)).
 
@@ -172,17 +174,19 @@ From 0.9.0 the chart's default is `evidence.enabled: true`. A new install record
 
 | What | Default | Notes |
 |---|---|---|
-| ClickHouse memory | limit **2048Mi**, request 512Mi (`evidence.clickhouse.resources`) | The limit of 1536Mi that the chart had before 0.9.0 made ClickHouse stop some queries of the Sessions page and the Audit page (measured: [Performance](performance.md)). Count about 2 GiB more memory on your nodes, with the collector (limit 256Mi). |
+| ClickHouse memory | limit **2048Mi**, request 512Mi (`evidence.clickhouse.resources`) | The limit of 1536Mi that the chart had before 0.9.0 made ClickHouse stop some queries of the Sessions page and the Audit page (measured: [Performance](performance.md)). Count about 2 GiB more memory on your nodes, with the two collector pods (memory limit 512Mi each). |
 | ClickHouse volume | **10Gi** (`evidence.clickhouse.storage`) of the **default StorageClass** | Without a default StorageClass the volume stays pending and ClickHouse does not start. `ambit install` and `ambit upgrade` check it (R4) and say so before they change anything. 10Gi is the start: [ClickHouse disk size](#clickhouse-disk-size) shows what your calls a day and your retention need. |
 | Retention | `evidence.retention: 8760h` (one year) | Set a shorter time if your rules ask for it. |
 
-**To keep the audit trail off**, set `evidence.enabled: false` in your values. Nothing of the above is installed then: no ClickHouse, no collector, no volume. No request is recorded durably, refused requests included; the Audit page and the Usage page have nothing to show, the evidence exports lack their audit data, and `ambit check` warns (H6) and `ambit check --production` fails (P4). Use your own ClickHouse instead of the chart's with `evidence.clickhouse.external.host` ([Your own ClickHouse and Valkey](#your-own-clickhouse-and-valkey)): then the chart installs no ClickHouse and no volume, only the collector (memory limit 256Mi).
+**Collector memory.** The chart runs two collector pods by default (`evidence.collector.replicas`). Measured on a one-node kind cluster with the default values: two collector pods idle used 101.7 MiB of working set together (48.9 and 52.8 MiB); under 50 OTLP records/s for 30 seconds they used up to 119.8 MiB together. One collector pod (measured after that load) used 66.9 MiB. The second pod adds about 35 to 50 MiB at idle. Each pod has its own 512 MiB limit, with or without the export, so the default sets 1024 MiB of limits on the nodes. On a cluster with one node both pods run on that node: the node rules are preferred, not required. A node drain (`kubectl drain`) waits at the second collector pod on a one-node cluster (its replacement cannot start while the node is cordoned), and on a larger cluster when the replacement cannot start (no capacity, or ClickHouse is away); the PodDisruptionBudget allows one pod to be evicted at a time (`maxUnavailable: 1`, also for a pod that is not Ready). Before a maintenance on a one-node cluster, set `evidence.collector.replicas: 1` or drain with `kubectl drain --disable-eviction`.
+
+**To keep the audit trail off**, set `evidence.enabled: false` in your values. Nothing of the above is installed then: no ClickHouse, no collector, no volume. No request is recorded durably, refused requests included; the Audit page and the Usage page have nothing to show, the evidence exports lack their audit data, and `ambit check` warns (H6) and `ambit check --production` fails (P4). Use your own ClickHouse instead of the chart's with `evidence.clickhouse.external.host` ([Your own ClickHouse and Valkey](#your-own-clickhouse-and-valkey)): then the chart installs no ClickHouse and no volume, only the collector pods (memory limit 512Mi each).
 
 `ambit init` writes `evidence.enabled` into your values file, `true` or `false`, from your answer. If you upgrade from a release before 0.9.0 and never set it, the upgrade turns the audit trail on: see [the upgrade note](upgrading.md#to-the-release-with-the-audit-trail-on-by-default-090).
 
 ## Send audit records to your monitoring
 
-With `evidence.enabled: true`, the collector can also send a copy of the audit records, metadata only, to a SIEM or any OTLP receiver. It is off by default. With the export on, the chart raises the collector's memory limit from 256 MiB to 512 MiB (a limit you set yourself is kept; see [Send records to your monitoring](audit.md#send-records-to-your-monitoring)). Create a Secret for the header (for example a token) and, for a receiver behind a private CA, a Secret with `ca.crt`, then set `evidence.export.otlp` (`endpoint`, `protocol`, `headers`, `tls`). See [Send records to your monitoring](audit.md#send-records-to-your-monitoring) for the values, the fields that are sent and what is never sent.
+With `evidence.enabled: true`, the collector can also send a copy of the audit records, metadata only, to a SIEM or any OTLP receiver. It is off by default. With the export on, the collector pod's memory limit stays at the 512 MiB default (a 256 MiB limit from values copied from an older release becomes 512 MiB; a limit you set yourself is kept; see [Send records to your monitoring](audit.md#send-records-to-your-monitoring)). Create a Secret for the header (for example a token) and, for a receiver behind a private CA, a Secret with `ca.crt`, then set `evidence.export.otlp` (`endpoint`, `protocol`, `headers`, `tls`). See [Send records to your monitoring](audit.md#send-records-to-your-monitoring) for the values, the fields that are sent and what is never sent.
 
 ## Your own ClickHouse and Valkey
 
@@ -208,7 +212,9 @@ limits:
       passwordSecret: ambit-valkey-password       # a Secret with the key "password"
 ```
 
-The ClickHouse user needs `CREATE TABLE`, `CREATE VIEW`, `ALTER` (`ALTER MODIFY TTL`, `ALTER DELETE`, `ALTER UPDATE`, `ALTER ADD COLUMN`), `INSERT` and `SELECT` in the database. `DROP TABLE` is not needed for the subject fill or the Sessions erasure (there are no temporary tables any more), only for removing the console's own old tables. The collector writes over the native protocol (`nativePort`, default 9440) and the console reads over HTTPS (`httpPort`, default 8443). Without TLS the ports are 9000 and 8123.
+The ClickHouse user needs `CREATE TABLE`, `CREATE VIEW`, `ALTER` (`ALTER MODIFY TTL`, `ALTER MODIFY SETTING`, `ALTER DELETE`, `ALTER UPDATE`, `ALTER ADD COLUMN`), `INSERT` and `SELECT` in the database. ALTER MODIFY SETTING is needed only on otel_logs, ambit_calls_daily_v3, ambit_steps_v1, ambit_llm_daily_v1, ambit_compress_daily_v1 and ambit_classifier_daily_v1. `DROP TABLE` is not needed for the subject fill or the Sessions erasure (there are no temporary tables any more), only for removing the console's own old tables. The collector writes over the native protocol (`nativePort`, default 9440) and the console reads over HTTPS (`httpPort`, default 8443). Without TLS the ports are 9000 and 8123.
+
+**Duplicates and synchronous inserts.** The collector sends `async_insert=0` on its ClickHouse connection (`connection_params`), so every batch arrives as a synchronous block. At its start the console sets `non_replicated_deduplication_window = 1000` on `otel_logs` and on the five summary tables that the views fill (`ambit_calls_daily_v3`, `ambit_steps_v1`, `ambit_llm_daily_v1`, `ambit_compress_daily_v1`, `ambit_classifier_daily_v1`) after it has read the current value, once the collector rollout with the synchronous configuration is done and the collector pods' termination grace period has passed. A table with a `Replicated...` or `Shared...` engine is left alone: it has its own deduplication window. When the console user may not change a table (`ALTER MODIFY SETTING` is missing), the console starts and logs one warning; duplicate records then stay as they are. An external ClickHouse profile or server setting that forces `async_insert=1` for the collector's user can bring double records, and on ClickHouse 26.3 with a partitioned table it can lose a new block when a repeat and a new block share one asynchronous flush (`Invalid partition key size: 0`). Keep `async_insert=0` for the collector's user. An external ClickHouse profile that constrains `async_insert` and does not allow `0` makes the collector's inserts fail, and the audit trail stops; leave that setting free for the collector's user. Use a database that only Ambit writes to. The console sets the retention and the removal of repeated blocks on otel_logs; another program that writes to the same table can lose records.
 
 **Retention follows `evidence.retention` after a change.** At each start the console sets the retention (TTL) of `otel_logs`, `ambit_calls_daily_v3` and `ambit_steps_v1` to `evidence.retention` (and of the three Savings tables to `evidence.summaryRetention`), and, in the background and after the summary tables are ready, removes the rows that are older than it by more than one day (the last day is left to the TTL). A shorter retention therefore frees the old rows soon after the console starts; nobody runs SQL by hand. It logs `retention: ...` lines and counts `ambit_retention_purge_total{table,action}` on the console's metrics port; a started delete shows in `system.mutations`. It removes only rows older than the retention, and a second run finds nothing to do. Notes:
 
@@ -218,7 +224,15 @@ The ClickHouse user needs `CREATE TABLE`, `CREATE VIEW`, `ALTER` (`ALTER MODIFY 
 - **Large partitions.** ClickHouse refuses `DROP PARTITION` for a partition larger than 50 GB (`max_partition_size_to_drop`). The console then logs the warning for that table and does not remove that day; raise the server setting once, or delete the day by hand.
 - **A delete that failed.** A table with an unfinished mutation (a running one, or one that fails and is retried) gets no new delete. A failed mutation is logged as a warning with ClickHouse's reason; end it with `KILL MUTATION`. **A longer retention cancels a delete that is not done:** when you make `evidence.retention` longer while a delete of an earlier, shorter retention is still running (or failing and being retried), the next start of the console cancels that delete with `KILL MUTATION` before it looks at the table (`retention: cancelled an unfinished delete ...`, `ambit_retention_purge_total{action="killed_mutation"}`). It cancels only deletes that this code started and whose cut-off is later than the new one; rows that such a delete already removed stay removed. The ClickHouse user needs `KILL MUTATION` (it follows `ALTER DELETE`). Without it the console logs `retention: cannot look at the unfinished deletes` and goes on.
 
-Valkey holds the budget counters (see [Budgets](budgets.md)). The Valkey that the chart installs has no persistence: a restart sets today's counters to zero. An external Valkey with persistence keeps them.
+Valkey holds the budget counters (see [Budgets](budgets.md)). The Valkey that the chart installs writes them to an append-only file on a volume (`limits.valkey.persistence.enabled`, on by default; `size` 1Gi) of the default StorageClass, so a restart keeps them. An external Valkey keeps them when it has persistence of its own.
+
+- **Flush to disk.** With `oauth.enabled`, every write is flushed to disk before Valkey answers (`appendfsync always`), because the one-use sign-in tickets are in the same store: a used one must never come back. Else once a second (`everysec`): a node crash can lose the last 1 to 2 seconds of counts.
+- **A full or broken disk.** With `always`, Valkey stops and Kubernetes starts it again; with `everysec` it stays up and refuses writes. In both cases budgets follow `limits.failureMode`.
+- **A restart of the pod** (an upgrade of Valkey, a change of these values): the old pod stops before the new one starts, so the store is away for some seconds. The volume is usually tied to one zone: after the loss of a node the new pod can wait until the volume can be attached.
+- **After the loss of a node** the store does not come back by itself, also with the volume off: a StatefulSet makes no new pod while the old one is on a node that cannot be reached, until the Node object is deleted or the pod is removed by force. Until then budgets follow `limits.failureMode`, the front door refuses every request with 400 and a sign-in step is refused. Only when you know that the node is really off (a pod that still runs could write the same volume): `kubectl -n <namespace> delete pod ambit-valkey-0 --force --grace-period=0`.
+- **What is on the volume:** the counter keys, which hold email addresses and, with the front door, source addresses of requests; the sign-in tickets; the list of registered OAuth client IDs; key IDs, agent IDs and group names. Who can read it: anyone who may create pods in the namespace, anyone who can read snapshots or backups of the volume, and root on the node. Use a StorageClass that encrypts its volumes. The volume needs no backup: a restored copy only sets the counters back. No password: the ACL file with the password's hash is mounted apart from the data. Keys end on their own, and the file keeps their text until it is rewritten. Once a day the console has the chart's own Valkey rewrite its file (`BGREWRITEAOF`), so an address leaves the disk about a day (in a rare case two days) after its last counter ends. To remove it at once, run `BGREWRITEAOF` by hand ([Offboarding](offboarding.md#stored-usage-data-of-the-person)).
+- **To turn it off:** `limits.valkey.persistence.enabled: false`. Helm removes the claim and its data; `helm uninstall` and `ambit uninstall` delete the claim too. Argo CD without pruning keeps the claim until you delete it (`kubectl -n <namespace> delete pvc ambit-valkey-data`). A volume whose reclaim policy is `Retain` keeps the data after the claim is deleted. A larger `size` needs a StorageClass that can grow a volume.
+- **A damaged file or a full disk:** with a damaged file Valkey does not stay up; with a full disk it stops or refuses writes (see "A full or broken disk" above). To start again with empty counters, delete the claim and the pod, then run the same upgrade again, which makes a new claim: `kubectl -n <namespace> delete pvc ambit-valkey-data --wait=false`, `kubectl -n <namespace> delete pod ambit-valkey-0`, then your `helm upgrade` (or `ambit upgrade`).
 
 The bundled Valkey requires a password. The console makes it once at its first start in the Secret `ambit-valkey` (keys `password` and `users.acl`). The Valkey pod mounts only `users.acl`, which holds the SHA-256 hash of the password; the ratelimit service, `ambit-auth` and the console read `password`. To run `valkey-cli` inside the Valkey pod, set `REDISCLI_AUTH` to the value of `password` for that command. With your own Valkey (`limits.valkey.external`), the chart makes no `ambit-valkey` Secret; `limits.valkey.external.passwordSecret` works as before.
 
@@ -343,7 +357,7 @@ jobs:
       - name: ambit validate
         run: |
           docker run --rm -v "$PWD:/repo:ro" --entrypoint /ambit \
-            ghcr.io/craftsman-apps/ambit-console:0.9.0 validate /repo/ambit
+            ghcr.io/craftsman-apps/ambit-console:0.10.0 validate /repo/ambit
 ```
 
 With the example above, the check fails on the merged rule (`set groups, users or allSignedIn: true`) and the merge queue does not merge it. The test `TestMergeResultOfTwoValidChangesIsRefused` in `internal/validate` runs this case with `git merge-file`.
@@ -368,6 +382,14 @@ What changes with `Local`:
 - On some setups (for example a `NodePort` or a kind cluster with a fixed node port) a connection to a node without a Gateway pod fails.
 
 Use `Local` when your load balancer keeps the caller's address and people reach the console from outside the cluster, and you want the real address on the sign-in page and in the records. Keep `Cluster` when you cannot check the load balancer's health checks. The setting has no effect with `gateway.service.type: ClusterIP`. The public front door has the same setting, `frontDoor.service.externalTrafficPolicy` ([Front door](front-door.md)).
+
+## What an install sends outside
+
+Ambit sends what you set up, such as requests to your model providers, MCP servers and identity provider, your notifications and your audit export. About reports from the bundled parts to their makers, with the chart's default values:
+
+- **Ory Hydra** (only with `oauth.enabled`) sends one start-up message to its maker for each start of a Hydra Pod, about six hours after the start.
+- **Switched off by the chart:** Hydra's usage reports, ClickHouse's crash reports, and ToolHive's update check and usage metrics. See [Upgrading](upgrading.md#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).
+- **agentgateway, Dex, Valkey, the rate limit service, the OpenTelemetry Collector and the MCP registry API:** a search of their source found no report to their makers that is on by default. This was a search, not a full review of their code.
 
 ## HTTPS
 
@@ -395,7 +417,7 @@ From 0.7.1 every release carries its software bills of materials (SBOMs, SPDX JS
 ```sh
 gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit \
   --signer-workflow craftsman-apps/ambit/.github/workflows/release-build.yml \
-  --source-ref refs/tags/v0.9.0
+  --source-ref refs/tags/v0.10.0
 sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --check --ignore-missing checksums.txt
 ```
 
@@ -404,8 +426,8 @@ To check the `.sigstore.json` file of the release page instead of GitHub's attes
 **The console image.** The signature is bound to the release workflow. The command fails for an image that the workflow did not build on a `v*` tag:
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/ambit-console:0.9.0 \
-  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.9.0 \
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.10.0 \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.10.0 \
   --certificate-github-workflow-repository craftsman-apps/ambit \
   --certificate-github-workflow-trigger push \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -414,8 +436,8 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.9.0 \
 **A Helm chart.** The charts are signed the same way:
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/charts/ambit:0.9.0 \
-  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.9.0 \
+cosign verify ghcr.io/craftsman-apps/charts/ambit:0.10.0 \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.10.0 \
   --certificate-github-workflow-repository craftsman-apps/ambit \
   --certificate-github-workflow-trigger push \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -429,8 +451,8 @@ cosign verify ghcr.io/craftsman-apps/charts/ambit:0.9.0 \
 The image also carries its SBOM and its build provenance in the registry. The cosign signature covers both, because they are part of the image that it signs:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.9.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.9.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.10.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.10.0 --format '{{ json .Provenance }}'
 ```
 
 The SBOM is not a separate cosign attestation. It is one of the records inside the signed image index, and the index lists it by digest, so any change to it changes the digest that the signature covers. A separate attestation would add no protection. It would also be large: the SPDX document of one platform is 1.8 MB (136 KB compressed), and the Sigstore transparency log (Rekor) stores an attestation body only up to 100 KiB, so the log would record only a hash of the SBOM, and the SBOM itself would be in the registry only. The release check of every release reads the SBOM, the provenance and the signature by the image digest, not by the tag.
@@ -474,7 +496,7 @@ Ambit limits what can run in its namespaces: the release namespace (`ambit-syste
 agentgateway.rbac.gatewayNamespaces is empty or not set: the agentgateway controller could then write in every namespace, ...
 ```
 
-Set the list to the namespaces of your gateways (it must include the release namespace): `--set 'agentgateway.rbac.gatewayNamespaces={ambit-system}'`. If every namespace is what you want, say so on purpose with `agentgateway.rbac.allowAllGatewayNamespaces: true` (default `false`, read only when the list is empty); the notes of `helm install` and `helm upgrade` then warn each time, and `ambit check` (P14) warns. With `agentgateway.rbac.create: false` the chart renders no binding and does not ask for the list. `ambit upgrade` from an older release: [Upgrading](upgrading.md#to-the-release-where-the-chart-refuses-an-empty-gatewaynamespaces-090).
+Set the list to the namespaces of your gateways (it must include the release namespace): `--set 'agentgateway.rbac.gatewayNamespaces={ambit-system}'`. If every namespace is what you want, say so on purpose with `agentgateway.rbac.allowAllGatewayNamespaces: true` (default `false`, read only when the list is empty); the notes of `helm install` and `helm upgrade` then warn each time, and `ambit check` (P14) warns. With `agentgateway.rbac.create: false` the chart renders no binding and does not ask for the list. `ambit upgrade` from an older release: [Upgrading](upgrading.md#to-the-release-where-the-chart-refuses-an-empty-gatewaynamespaces-090). The agentgateway controller's ClusterRole also grants cluster-wide read access (get, list, watch) to namespaces, pods, services, ConfigMaps and Secrets in every namespace, plus nodes, endpoint slices, CRDs and the Gateway API configuration resources, to resolve backend Services, TLS certificates and policy references; the upstream chart has no setting that limits these reads to named namespaces (`gatewayNamespaces` limits only the namespaced writes, and `rbac.create: false` removes all controller permissions and the controller stops working). A cluster that must not allow this cluster-wide read access should give Ambit its own cluster.
 
 **Pod Security level.** `ambit install`, `ambit upgrade` and `ambit local up` set the label `pod-security.kubernetes.io/enforce=baseline` on the release namespace, and the chart sets it on the grants namespace (the level of the value `connections.podSecurityLevel`, `baseline` by default; see below for Argo CD). The level `baseline` refuses privileged containers, host namespaces, host ports and `hostPath` volumes, and it allows only a short list of added capabilities. Every pod of Ambit, ToolHive, agentgateway, Dex, ClickHouse, the collector and the guard passes it, and so does the MCP server pod that ToolHive starts for a `Server`. The chart sets `seccompProfile: RuntimeDefault` on the agentgateway controller and on the gateway pods it starts, and numeric `runAsUser`/`runAsGroup` on Ambit's workloads, so the chart's own pods pass `restricted` (CI checks the pods of the default install against `restricted`); the CLI still sets `baseline` by default. If the namespace already has this label, the CLI leaves it as it is, so a stricter or looser level that you chose stays; it prints the level it found and warns when that level is `privileged`. `ambit check` (P13) reports the level too. With Helm only, set it yourself, as in [Install with Helm only](#install-with-helm-only). Pods that already run are not stopped by a label; a pod that a controller creates later is checked.
 
@@ -612,7 +634,7 @@ These are the Secrets that a `Server` may not take values from ([Presets](preset
 |---|---|
 | `ambit-initial-admin` | The hash of the password of the bootstrap admin (keys `email` and `hash`; never the plain password). To change the password, run `ambit admin reset-password`: it writes a new hash, and the console puts it into Dex within about 10 seconds and ends the open console sessions of the bootstrap admin. The change is recorded in the History of **Admin → Keys** as "Bootstrap admin password changed". Do not put a plain password into the key `hash`: the console does not apply a value that is not a bcrypt hash, or a hash of a bcrypt cost outside 10 to 16 (the range that Dex accepts; `htpasswd -nbB` makes cost 5, so add `-C 12`). The console logs the reason once and starts anyway, but it removes the password from Dex: nobody signs in with the bootstrap admin until the value is fixed or `ambit admin reset-password` makes a new one. The same holds if the Secret has no key `hash`, or if you delete the Secret: within about 10 seconds the old password stops working. The Secret carries the annotation `ambitproject.dev/dex-synced`, the bcrypt salt of the hash that the console applied (the CLI reads it to know that the password works); do not edit it. |
 | `ambit-clickhouse` | The password of the audit store's user `ambit`, made once by the console and read by ClickHouse and the console. (The collector has its own user and Secret, below.) A new value needs the same change in the ClickHouse user. With your own ClickHouse (`evidence.clickhouse.external`), change it at its source and in the Secret that your values name. |
-| `ambit-valkey` | The password of the bundled Valkey, made once by the console (`password`, and `users.acl`, the ACL file that holds its SHA-256 hash) and read by the Valkey pod, the ratelimit service, `ambit-auth` and the console. To change it, delete the Secret and restart the console (it makes a new one), then restart `ambit-valkey`, `ambit-ratelimit` and `ambit-auth`. Do not edit `users.acl` by hand. With your own Valkey (`limits.valkey.external`), change it at its source and in the Secret that your values name. |
+| `ambit-valkey` | The password of the bundled Valkey, made once by the console (`password`, and `users.acl`, the ACL file that holds its SHA-256 hash) and read by the Valkey pod, the ratelimit service, `ambit-auth` and the console. To change it, delete the Secret and restart the console (it makes a new one), then restart `ambit-valkey` (a StatefulSet), `ambit-ratelimit` and `ambit-auth`. Do not edit `users.acl` by hand. With your own Valkey (`limits.valkey.external`), change it at its source and in the Secret that your values name. |
 | `ambit-otel-collector-token` | The token that the collector's receiver asks for from every sender, made once by the console (key `token`). To change it, delete the Secret and restart the console; records sent while the senders and the collector have different tokens (up to about a minute) are refused. See [Audit](audit.md#who-can-write-records-and-with-which-clickhouse-user). |
 | `ambit-otel-collector-clickhouse` | The password of the ClickHouse user `ambit_collector` (key `password`, made once by the console) and the key `ready`, which the console writes after the user exists: the collector starts only then. To change the password, delete the Secret, restart the console (it makes a new password, sets it in ClickHouse and writes `ready`), then restart the collector. Records wait in the collector's queue meanwhile or are refused by ClickHouse, so do it when traffic is low. |
 | `ambit-router-credentials` | The controller copies the key of each classifier `Model` into it. Change the key at the provider and in the Secret of the `Model`; the copy follows. |
@@ -648,11 +670,12 @@ Helm refuses `audit` when `evidence.enabled` is `false`. Only a change of this v
 - `console.url` and all hosts use HTTPS, and `gateway.tls` is set.
 - `evidence.enabled` is `true` (the default since 0.9.0), with a `retention` that fits your rules and a ClickHouse volume that fits the retention ([sizing table](#clickhouse-disk-size); `ambit check` H9 warns). Check that audit records reach ClickHouse. **With `false`, no request is recorded durably, refused requests included**: there is no Audit page, no usage history and no evidence export, and only pod logs remain (lost when a pod restarts). `ambit check` warns about it (H6), and `ambit check --production` fails (P4).
 - `limits.enabled` is `true`, and you decided `limits.failureMode`: `FailOpen` (the default) lets requests pass uncounted when the budget store is down; `FailClosed` refuses them.
-- Budget counters survive a restart only with an external Valkey that has persistence. The Valkey in the chart has none.
+- Budget counters survive a restart: the chart's Valkey keeps them on a volume (`limits.valkey.persistence.enabled`, on by default), and an external Valkey keeps them when it has persistence.
 - `protection.enabled` is `true` if you use MCP servers, for tool pinning and masking of personal data.
+- ToolHive's update check and anonymous usage metrics are off by default in 0.10.0: the chart sets `TOOLHIVE_SKIP_UPDATE_CHECK: "true"` and `TOOLHIVE_USAGE_METRICS_ENABLED: "false"` in `toolhive-operator.operator.env`. In 0.9.0 a normal cluster sent update checks to ToolHive's update service and anonymous usage metrics every 15 minutes: tool-call counts split by client name, a timestamp, two random IDs (one per process, one per installation), the ToolHive version and platform, and a fixed server profile (transport, server kind, registry source, the name of the entry in ToolHive's own catalog or `custom`, runtime, auth mode, authorization on or off, and vMCP backend and tool counts and features). The update check, every 30 minutes, sends the installation ID, the version and the platform. The same two entries switched both off there. To switch them on again, set both entries to `"false"` and `"true"` in your own `toolhive-operator.operator.env`. Helm replaces a list as a whole: if you set `toolhive-operator.operator.env` for any reason, include both entries, or both are on again. `helm upgrade --reuse-values` does not add them. A rollback to 0.9.0 switches both on again, unless your own values set the two entries.
 - Turn on `alerts.enabled` if you run the Prometheus Operator. See [Alerts](alerts.md).
 - Turn on `notifications.enabled` to get a message in a team channel when something waits for an admin. Keep the channel outside the control of the console admins. See [Notifications](notifications.md).
-- Ambit refuses service-account token Secrets (`kubernetes.io/service-account-token`) that a service account creates or changes in its namespaces (two Kubernetes cleanup controllers in kube-system may still change one; the release namespace, the grants namespace, the namespaces in `agentgateway.rbac.gatewayNamespaces` and the ToolHive operator's `allowedNamespaces`), with the admission policy `ambit-sa-token-secrets`. A person with their own Kubernetes access can still create one. The agentgateway controller writes only in the namespaces of `agentgateway.rbac.gatewayNamespaces` (the release namespace by default), and the ToolHive operator only in its `allowedNamespaces`: the chart refuses `toolhive-operator.operator.rbac.scope: cluster` and an empty `gatewayNamespaces` (unless `agentgateway.rbac.allowAllGatewayNamespaces` is true), and `ambit check` (P14) warns about both. The upstream agentgateway controller reads Secrets in every namespace to resolve TLS certificates and policy references; its chart does not limit reads to a namespace. With `-n <namespace>`, `ambit init`, `ambit install` and `ambit upgrade` set both lists to that namespace when your values do not set them.
+- Ambit refuses service-account token Secrets (`kubernetes.io/service-account-token`) that a service account creates or changes in its namespaces (two Kubernetes cleanup controllers in kube-system may still change one; the release namespace, the grants namespace, the namespaces in `agentgateway.rbac.gatewayNamespaces` and the ToolHive operator's `allowedNamespaces`), with the admission policy `ambit-sa-token-secrets`. A person with their own Kubernetes access can still create one. The agentgateway controller writes only in the namespaces of `agentgateway.rbac.gatewayNamespaces` (the release namespace by default), and the ToolHive operator only in its `allowedNamespaces`: the chart refuses `toolhive-operator.operator.rbac.scope: cluster` and an empty `gatewayNamespaces` (unless `agentgateway.rbac.allowAllGatewayNamespaces` is true), and `ambit check` (P14) warns about both. The agentgateway controller's ClusterRole reads namespaces, pods, services, ConfigMaps and Secrets (get, list, watch) in every namespace, plus nodes, endpoint slices, CRDs and the Gateway API resources, to resolve backend Services, TLS certificates and policy references; the upstream chart has no setting that limits these reads to named namespaces (`rbac.gatewayNamespaces` limits only the namespaced writes; `rbac.create: false` removes the controller's permissions and the controller stops working). A cluster that must not allow this cluster-wide read access should give Ambit its own cluster. With `-n <namespace>`, `ambit init`, `ambit install` and `ambit upgrade` set both lists to that namespace when your values do not set them.
 - The release namespace has a Pod Security level (`kubectl get namespace ambit-system --show-labels` shows `pod-security.kubernetes.io/enforce`), and no workload of yours runs there as the service account of an Ambit component ([Pod Security and service accounts](#pod-security-and-service-accounts)).
 - The console runs as one replica (`console.replicas` must be 1). It is briefly unavailable during an upgrade. LLM and MCP requests keep working.
 - Provider credentials are in Secrets. `Model` objects hold only the Secret name, so they are safe in Git.

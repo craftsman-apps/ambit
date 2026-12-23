@@ -61,7 +61,7 @@ Creates a local Ambit on a kind cluster, or repairs one that `ambit local up` cr
 
 Then run `./ambit local up --chart-dir charts --dev-load-archive console.tar`.
 
-When a pod waits for its container to start, the progress line (every 10 seconds) names the image and how long ago the pod was created, for example `waiting for ambit-clickhouse-0 (starting image clickhouse/clickhouse-server:26.3.80.13, pod created 4m10s ago)`. A large image can take minutes to download on a slow connection.
+When a pod waits for its container to start, the progress line (every 10 seconds) names the image and how long ago the pod was created, for example `waiting for ambit-clickhouse-0 (starting image clickhouse/clickhouse-server:26.3.83.10, pod created 4m10s ago)`. A large image can take minutes to download on a slow connection.
 
 The CLI uses only the kubectl context `kind-<name>` and gives back your previous current context after kind creates the cluster. It keeps an existing OpenRouter Secret on a repair unless you give a new key. Proxies: the CLI and the kind node use `HTTPS_PROXY` and `NO_PROXY` from the environment.
 
@@ -245,9 +245,9 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | ID | Group | Check | Source |
 |---|---|---|---|
 | R1 | pre | Kubernetes 1.30 or later | live objects |
-| R2 | pre | you can create what an install creates: CRDs, namespaces (and the right to label the release namespace, asked only when it has no Pod Security label), ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
+| R2 | pre | you can create what an install creates: CRDs, namespaces (and the right to label the release namespace, asked only when it has no Pod Security label), ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, StatefulSets, PersistentVolumeClaims, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
 | R3 | pre | which of the releases `ambit-crds` and `ambit` are installed, and their versions | live objects |
-| R4 | pre | a default StorageClass when the chart's own ClickHouse is on (it is on unless your values say `evidence.enabled: false` or set `evidence.clickhouse.external.host`) | values (`-f`), live objects |
+| R4 | pre | a default StorageClass when the chart's own ClickHouse is on (it is on unless your values say `evidence.enabled: false` or set `evidence.clickhouse.external.host`), and when the chart's own Valkey is on with its volume (`limits.enabled`, no `limits.valkey.external.address`, `limits.valkey.persistence.enabled` not false) | values (`-f`), live objects |
 | R5 | pre | the TLS Secret named in `gateway.tls.certificateSecret` exists | values (`-f`), live objects |
 | R6 | pre | third-party CRDs installed by another tool are not older than this version needs | live objects |
 | L1 | local | Docker is running | docker |
@@ -271,7 +271,7 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | P3 | production | HTTPS: `console.url` uses HTTPS, `gateway.tls` is set, the certificate covers the hosts and is valid for 14 more days | values, Secret (certificate only) |
 | P4 | production | evidence is on and its pods are Ready; with `--deep`, the collector sends a test call's audit record to ClickHouse | values, pods; with `--deep`, collector metrics |
 | P5 | production | limits are on and `limits.failureMode` is set by you | values you supplied |
-| P6 | production | budgets use an external Valkey (warning only) | values |
+| P6 | production | the budget counts survive a restart: the chart's Valkey keeps them on a volume, or an external Valkey is set (warning only) | values; the chart version when the values do not say |
 | P7 | production | protection is on when any MCP Server exists | values, objects |
 | P8 | production | alerts are on when the Prometheus Operator is installed | values, CRDs |
 | P9 | production | one console replica, Ready | values, Deployment |
@@ -293,7 +293,7 @@ Prints what this Ambit is and how it is set, on one screen. It is `ambit check -
 Cluster
   context prod-eu (https://1.2.3.4:6443), namespace ambit-system: reachable
 Versions
-  ambit CLI 0.9.0
+  ambit CLI 0.10.0
   installed: ambit 0.6.0, ambit-crds 0.6.0 (deployed)
   the cluster runs an older version than this CLI: run ambit upgrade
 Components: 7 of 8 ready

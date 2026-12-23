@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
+import { PersonLink } from "@/components/person-link";
+import { linkClass } from "@/components/detail";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
-import { useQuickLook } from "@/components/detail";
+import { Problems, useQuickLook } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { SideLayout } from "@/components/side-layout";
 import { useConfig } from "@/api";
 import { csvRow } from "@/lib/csv";
 import { knownPlatforms } from "@/lib/agents";
+import { gapLines, type AuditGap } from "@/lib/audit-gaps";
 import { isStale, switchCheck, utcMinute, type WouldRefuse } from "@/lib/audit-mode";
 import { callKey, injectionTag, modeHelp, outcome, refusalText, target, utc, what, withheldText, type Call } from "@/lib/audit-call";
 import { AuditCallPanel, OutcomeCell } from "@/routes/audit-call";
@@ -52,7 +55,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 function csv(calls: Call[]) {
   // The compression columns are at the end, so existing spreadsheets keep their positions (#203). Person is appended in 0.9.0.
-  const rows = calls.map((c) => csvRow([utc(c.time), c.email || "no person", what(c), target(c), outcome(c), c.status, c.error, c.inputTokens, c.outputTokens, c.mark ?? "", c.rulesVersion ?? "",
+  const rows = calls.map((c) => csvRow([utc(c.time), c.email || "no person", what(c), target(c), outcome(c), c.status, c.error, c.countsUnknown ? "" : c.inputTokens, c.countsUnknown ? "" : c.outputTokens, c.mark ?? "", c.rulesVersion ?? "",
     c.compression?.bytesIn ?? "", c.compression?.bytesOut ?? "", c.compression?.parts.map((p) => `${c.compression!.mode} ${p.type} ${p.omitted}`).join("; ") ?? "",
     c.injection ? `${c.injection.action}: ${c.injection.rules.join("; ")}` : "",
     c.agent ?? "", c.agentMode ?? "", c.agentOwnerAtIssue ?? "", c.agentOwnerNow ?? "", c.platformDeclared ?? "", c.grantId ?? "", c.tokenIssuer ?? "", c.ingress ?? "", c.callId ?? "", c.masking?.count ?? "", c.withheld?.reason ?? "", c.refusal ?? "", c.limit ?? "", c.limitGroup ?? "", c.keyPrefix ?? "", c.keyAgent ?? "", c.person ?? ""]));
@@ -115,7 +118,7 @@ function toAddress(f: Form, page: number, protocol: boolean): AuditSearch {
   if (f.refusals) return { ...a, mode: "refusals", email: f.email.trim() || undefined };
   if (f.tests) return { ...a, mode: "tests", email: f.email.trim() || undefined };
   for (const k of ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "refusal"] as const) a[k] = f[k].trim() || undefined;
-  if (f.email.trim() && f.person) a.person = f.person;
+  if (f.person) a.person = f.person; // with the email (the choice below) or alone (a link from the person page)
   if (protocol) a.protocol = "true";
   if (page > 1) a.page = String(page);
   return a;
@@ -123,7 +126,7 @@ function toAddress(f: Form, page: number, protocol: boolean): AuditSearch {
 // The request for one page of a search. Protocol messages (tools/list, initialize) are left out unless asked for.
 const callsParams = (q: Form, offset: number, limit: number, protocol: boolean, until?: string) => new URLSearchParams({
   ...(q.invalidKey ? { invalidKey: "true" } : {
-    ...(q.email && { email: q.email }), ...(q.email && q.person && { person: q.person }), ...(q.agent && { agent: q.agent }), ...(q.platform && { platform_declared: q.platform }), ...(q.ingress && { ingress: q.ingress }),
+    ...(q.email && { email: q.email }), ...(q.person && { person: q.person }), ...(q.agent && { agent: q.agent }), ...(q.platform && { platform_declared: q.platform }), ...(q.ingress && { ingress: q.ingress }),
     ...(q.model && { model: q.model }), ...(q.server && { server: q.server }), ...(q.tool && { tool: q.tool }), ...(q.outcome && { outcome: q.outcome }),
     ...(q.key && { key: q.key }), ...(q.identity && { identity: q.identity }), ...(q.refusal && { refusal: q.refusal }), ...(!protocol && { protocol: "false" }), limit: String(limit), offset: String(offset) }),
   from: q.from, to: until ?? nextDay(q.to) });
@@ -132,7 +135,7 @@ type KeyChoice = { id: string; name: string; prefix: string; owner?: string };
 const keyText = (k: KeyChoice, all: KeyChoice[]) => `${k.name || k.prefix}${all.filter((o) => o.name === k.name).length > 1 ? ` (${[k.owner, k.prefix].filter(Boolean).join(", ")})` : ""}`;
 
 // "by a@b, of the agent x, with the model m, ..." for the empty answer.
-const describe = (q: Form, keys: KeyChoice[]) => [q.email && `by ${q.email}`, q.email && q.person && `of person ${q.person}`, q.agent && `of the agent ${q.agent}`, q.platform && `with the declared platform ${q.platform}`,
+const describe = (q: Form, keys: KeyChoice[]) => [q.email && `by ${q.email}`, q.person && `of person ${q.person}`, q.agent && `of the agent ${q.agent}`, q.platform && `with the declared platform ${q.platform}`,
   q.model && `of the model ${q.model}`, q.server && `to the server ${q.server}`, q.tool && `of the tool ${q.tool}`, q.key && `made with the key ${keys.find((k) => k.id === q.key)?.name ?? q.key}`,
   q.identity && `from ${identities.find(([v]) => v === q.identity)?.[1].toLowerCase()}`, q.outcome && `with the outcome ${q.outcome === "would-refuse" ? "would be refused" : outcomes.find(([v]) => v === q.outcome)?.[1]}`,
   q.refusal && `refused for the reason ${q.refusal}`, q.ingress && `through the ${q.ingress} entrance`].filter(Boolean).join(", ");
@@ -244,6 +247,10 @@ export function AuditPage() {
                 {people.map((p) => <option key={p.person} value={p.person}>{p.current ? `Current person (since ${personDate(p.since)})` : `Former person (until ${personDate(p.until)})`}</option>)}
               </select></label>
           )}
+          {!form.invalidKey && !form.approvals && !form.refusals && !form.tests && form.person && !form.email && (
+            <p className="col-span-full" data-testid="audit-one-person">Only calls of the person <span className="font-mono">{form.person}</span>.{" "}
+              <button type="button" className={linkClass} onClick={() => { const next = { ...form, person: "" }; setForm(next); go(next, 1, protocol); }}>Show all people</button></p>
+          )}
           {!form.invalidKey && !form.approvals && !form.refusals && !form.tests && <>
             <label><span className="mb-1 block text-muted">Model (optional)</span><input id="audit-model" className={field} maxLength={200} value={form.model} onChange={set("model")} placeholder="mock/echo" /></label>
             <label><span className="mb-1 block text-muted">MCP server (optional)</span><input id="audit-server" className={field} maxLength={200} value={form.server} onChange={set("server")} placeholder="github" /></label>
@@ -269,6 +276,7 @@ export function AuditPage() {
         </form>
         {droppedKey && <p className="text-bad" role="alert" data-testid="bad-key">Something that looks like a key was removed and not sent: a key in a link or a search box would leak. Pick a key by its name from the Key list.</p>}
         <WouldRefuseSummary />
+        {q && <Gaps from={q.from} to={nextDay(q.to)} />}
         {q?.approvals && apps.isError && !apps.isFetching && <p className="text-bad" role="alert">{apps.error.message}</p>}
         {q?.approvals && apps.data && !apps.isError && <AppEvents events={apps.data.events} limited={apps.data.limited}
           onExport={() => download(`audit-app-approvals-${q.email || "all"}-${q.from}-${q.to}.csv`, appCsv(apps.data.events))} />}
@@ -300,7 +308,7 @@ export function AuditPage() {
                   {shown.map((c, i) => (
                     <tr key={callKey(c) + i} {...ql.rowProps(callKey(c))} {...(shown.findIndex((x) => callKey(x) === callKey(c)) < i ? { tabIndex: -1 } : {})} className={ql.rowClass(callKey(c))} data-testid="audit-row">
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-small">{utc(c.time)}</td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small" data-testid="audit-person">{c.person || <span className="text-muted">—</span>}</td>
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small" data-testid="audit-person">{c.person ? <PersonLink email={c.email} person={c.person}>{c.person}</PersonLink> : <span className="text-muted">—</span>}</td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono">{what(c)}{c.identity === "service account" && (
                         <span data-testid="sa-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={`Called with the service account key ${c.keyId ?? ""}`}>service account</span>)}
                         {c.agent && <span data-testid="agent-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted"
@@ -313,7 +321,7 @@ export function AuditPage() {
                         {c.compression && <span data-testid="compression-tag" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={modeHelp[c.compression.mode]}>{c.compression.mode === "shorten" ? "shortened" : "compressed"}</span>}</td>
                       <td className="max-w-64 truncate px-3 py-2 font-mono text-small" title={target(c)}>{target(c)}</td>
                       <td className="whitespace-nowrap px-3 py-2"><OutcomeCell c={c} /></td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small tabular-nums">{c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : ""}</td>
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small tabular-nums">{c.countsUnknown ? "tokens not known" : c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : ""}</td>
                     </tr>
                   ))}
                   {shown.length === 0 && <tr><td colSpan={6} className="px-3 py-6 text-muted">{q.invalidKey ? "No requests with an invalid key in this period." : `No calls${describe(q, keyList) ? " " + describe(q, keyList) : ""} in this period.`}</td></tr>}
@@ -336,6 +344,13 @@ export function AuditPage() {
   );
 }
 
+// The times of the searched period in which audit records can be missing, above whatever the search shows.
+function Gaps({ from, to }: { from: string; to: string }) {
+  const r = useQuery({ queryKey: ["audit-gaps", from, to], retry: false, queryFn: () => get<{ gaps?: AuditGap[] }>(`/api/audit/gaps?${new URLSearchParams({ from, to })}`) });
+  if (r.isError) return <p className="text-bad" role="alert">Ambit could not check this period for times with missing records: {r.error.message}</p>;
+  return <Problems items={gapLines(r.data?.gaps ?? [])} />;
+}
+
 // MCP app requests, decisions and refused attempts (the console's records in otel_logs).
 function AppEvents({ events, limited, onExport }: { events: AppEvent[]; limited: boolean; onExport: () => void }) {
   return <>
@@ -352,9 +367,9 @@ function AppEvents({ events, limited, onExport }: { events: AppEvent[]; limited:
               <td className="whitespace-nowrap px-3 py-2 font-mono text-small">{utc(e.time)}</td>
               <td className="px-3 py-2">{e.action.endsWith("-refused") ? <Status ready="False" text={actionLabel[e.action] ?? e.action} /> : (actionLabel[e.action] ?? e.action)}
                 {e.pullRequest && <a className="block text-small text-accent underline" href={e.pullRequest} target="_blank" rel="noreferrer">pull request</a>}</td>
-              <td className="px-3 py-2 font-mono text-small">{e.actor || (e.action === "removed" ? <span className="text-muted">not known</span> : "")}{e.role && <span className="block text-muted">{e.role}</span>}</td>
+              <td className="px-3 py-2 font-mono text-small">{e.actor ? <PersonLink email={e.actor} /> : e.action === "removed" ? <span className="text-muted">not known</span> : ""}{e.role && <span className="block text-muted">{e.role}</span>}</td>
               <td className="px-3 py-2 font-mono text-small">{e.server}{e.request && <span className="block text-muted">{e.request}</span>}</td>
-              <td className="px-3 py-2 font-mono text-small">{e.requestedBy}</td>
+              <td className="px-3 py-2 font-mono text-small">{e.requestedBy && <PersonLink email={e.requestedBy} />}</td>
               <td className="break-all px-3 py-2 font-mono text-small">{appWhat(e)}</td>
               <td className="px-3 py-2 text-small">{e.reason || e.comment}</td>
             </tr>
@@ -382,7 +397,7 @@ function RefusalList({ list, limited, onExport }: { list: Refusal[]; limited: bo
               <td className="whitespace-nowrap px-3 py-2 font-mono text-small">{utc(r.time)}</td>
               <td className="px-3 py-2"><Status ready="False" text={areaLabel[r.area] ?? r.area} />{r.status > 0 && <span className="block font-mono text-small text-muted">HTTP {r.status}</span>}</td>
               <td className="px-3 py-2 font-mono text-small">{r.reason}{r.suppressed > 0 && <span className="block text-muted">+{r.suppressed} more</span>}</td>
-              <td className="px-3 py-2 font-mono text-small">{r.actor || <span className="text-muted">not known</span>}{r.role && <span className="block text-muted">{r.role}</span>}</td>
+              <td className="px-3 py-2 font-mono text-small">{r.actor ? <PersonLink email={r.actor} /> : <span className="text-muted">not known</span>}{r.role && <span className="block text-muted">{r.role}</span>}</td>
               <td className="break-all px-3 py-2 font-mono text-small">{refusalWhat(r)}</td>
             </tr>
           ))}

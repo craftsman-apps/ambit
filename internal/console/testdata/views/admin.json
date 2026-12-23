@@ -1,0 +1,870 @@
+{
+  "/api/access-rules": {
+    "body": [
+      {
+        "allSignedIn": true,
+        "createdBy": "",
+        "displayName": "Everyone",
+        "gitManaged": false,
+        "groups": [],
+        "message": "applied",
+        "models": [
+          "gemma"
+        ],
+        "name": "all-rule",
+        "ready": "True",
+        "reason": "Ready",
+        "servers": [],
+        "users": [],
+        "version": "uid-1.0"
+      },
+      {
+        "allSignedIn": false,
+        "createdBy": "private-creator@example.com",
+        "displayName": "Engineering",
+        "gitManaged": false,
+        "groups": [
+          "eng",
+          "private-group"
+        ],
+        "message": "private-rule-message",
+        "models": [
+          "nemotron"
+        ],
+        "name": "eng-rule",
+        "ready": "True",
+        "reason": "Ready",
+        "servers": [
+          {
+            "arguments": [
+              {
+                "max": "10",
+                "name": "id"
+              }
+            ],
+            "name": "crm",
+            "tools": [
+              "get"
+            ]
+          }
+        ],
+        "users": [
+          "private-user@example.com"
+        ],
+        "version": "uid-1.0"
+      },
+      {
+        "allSignedIn": false,
+        "createdBy": "",
+        "displayName": "private-rule-name",
+        "gitManaged": false,
+        "groups": [
+          "private-group"
+        ],
+        "message": "applied",
+        "models": [
+          "secretive"
+        ],
+        "name": "private-rule",
+        "ready": "True",
+        "reason": "Ready",
+        "servers": [
+          {
+            "name": "local"
+          }
+        ],
+        "users": [],
+        "version": "uid-1.0"
+      }
+    ],
+    "status": 200
+  },
+  "/api/access-rules/eng-rule": {
+    "body": {
+      "allSignedIn": false,
+      "createdBy": "private-creator@example.com",
+      "displayName": "Engineering",
+      "effective": [
+        {
+          "cel": "((has(apiKey.keyId) ? apiKey.groups : (has(jwt.groups) ? jwt.groups : [])).exists(g, g in [\"eng\", \"private-group\"]) || (has(apiKey.keyId) ? apiKey.email : ((has(jwt.email) \u0026\u0026 type(jwt.email) == string \u0026\u0026 jwt.email.trim().matches('^[^@\\\\s]+@[^@\\\\s]+$') \u0026\u0026 has(jwt.email_verified) \u0026\u0026 jwt.email_verified == true) ? jwt.email.trim().lowerAscii() : \"\")) in [\"private-user@example.com\"])",
+          "model": "nemotron",
+          "modelName": "vendor/nemotron"
+        }
+      ],
+      "effectiveServers": [
+        {
+          "cel": "mcp.tool.target == \"crm\" \u0026\u0026 mcp.tool.name == \"get\" \u0026\u0026 ((has(apiKey.keyId) ? apiKey.groups : (has(jwt.groups) ? jwt.groups : [])).exists(g, g in [\"eng\", \"private-group\"]) || (has(apiKey.keyId) ? apiKey.email : ((has(jwt.email) \u0026\u0026 type(jwt.email) == string \u0026\u0026 jwt.email.trim().matches('^[^@\\\\s]+@[^@\\\\s]+$') \u0026\u0026 has(jwt.email_verified) \u0026\u0026 jwt.email_verified == true) ? jwt.email.trim().lowerAscii() : \"\")) in [\"private-user@example.com\"])",
+          "server": "crm"
+        }
+      ],
+      "gitManaged": false,
+      "groups": [
+        "eng",
+        "private-group"
+      ],
+      "message": "private-rule-message",
+      "models": [
+        "nemotron"
+      ],
+      "name": "eng-rule",
+      "ready": "True",
+      "reason": "Ready",
+      "servers": [
+        {
+          "arguments": [
+            {
+              "max": "10",
+              "name": "id"
+            }
+          ],
+          "name": "crm",
+          "tools": [
+            "get"
+          ]
+        }
+      ],
+      "users": [
+        "private-user@example.com"
+      ],
+      "version": "uid-1.0"
+    },
+    "status": 200
+  },
+  "/api/access-rules/no-such-rule": {
+    "body": {
+      "error": "no access rule named no-such-rule"
+    },
+    "status": 404
+  },
+  "/api/access-rules/private-rule": {
+    "body": {
+      "allSignedIn": false,
+      "createdBy": "",
+      "displayName": "private-rule-name",
+      "effective": [
+        {
+          "cel": "(has(apiKey.keyId) ? apiKey.groups : (has(jwt.groups) ? jwt.groups : [])).exists(g, g in [\"private-group\"])",
+          "model": "secretive",
+          "modelName": "vendor/secretive"
+        }
+      ],
+      "effectiveServers": [
+        {
+          "cel": "mcp.tool.target == \"local\" \u0026\u0026 (has(apiKey.keyId) ? apiKey.groups : (has(jwt.groups) ? jwt.groups : [])).exists(g, g in [\"private-group\"])",
+          "server": "local"
+        }
+      ],
+      "gitManaged": false,
+      "groups": [
+        "private-group"
+      ],
+      "message": "applied",
+      "models": [
+        "secretive"
+      ],
+      "name": "private-rule",
+      "ready": "True",
+      "reason": "Ready",
+      "servers": [
+        {
+          "name": "local"
+        }
+      ],
+      "users": [],
+      "version": "uid-1.0"
+    },
+    "status": 200
+  },
+  "/api/agents": {
+    "body": {
+      "agents": [],
+      "settings": {
+        "enabled": true,
+        "keyMaxDays": 90,
+        "maxPerPerson": 10,
+        "maxTotal": 2000
+      }
+    },
+    "status": 200
+  },
+  "/api/agents/AGENT": {
+    "body": {
+      "connectionConsent": [],
+      "created": "2026-10-11T09:00:00Z",
+      "createdBy": "owner@example.com",
+      "displayName": "Owner Bot",
+      "keys": [],
+      "manageable": false,
+      "mode": "person",
+      "name": "AGENT",
+      "owner": "owner@example.com",
+      "platform": "grok",
+      "rev": 1,
+      "scope": [
+        "crm/get"
+      ],
+      "state": "active",
+      "version": "VERSION"
+    },
+    "status": 200
+  },
+  "/api/agents/nightly-report": {
+    "body": {
+      "connectionConsent": [],
+      "created": "2026-10-11T09:00:00Z",
+      "createdBy": "admin@example.com",
+      "displayName": "Nightly report",
+      "group": "eng",
+      "identity": "nightly-report@svc.ambit.internal",
+      "keys": [
+        {
+          "agent": "nightly-report",
+          "created": "2026-10-11T09:00:00Z",
+          "expires": "2026-11-10T09:00:00Z",
+          "id": "KEYID",
+          "issuedBy": "admin@example.com",
+          "lastUsed": null,
+          "name": "nightly",
+          "owner": "nightly-report@svc.ambit.internal",
+          "prefix": "PREFIX",
+          "scope": "mcp",
+          "status": "active",
+          "stopsBecause": "end-date",
+          "until": "2026-11-10T09:00:00Z"
+        }
+      ],
+      "manageable": true,
+      "mode": "itself",
+      "name": "nightly-report",
+      "owner": "owner@example.com",
+      "platform": "grok",
+      "rev": 1,
+      "scope": [
+        "crm/get"
+      ],
+      "state": "active",
+      "version": "VERSION"
+    },
+    "status": 200
+  },
+  "/api/agents/no-such-agent": {
+    "body": {
+      "error": "no such agent"
+    },
+    "status": 404
+  },
+  "/api/agents?all=true": {
+    "body": {
+      "agents": [
+        {
+          "connectionConsent": [],
+          "created": "2026-10-11T09:00:00Z",
+          "createdBy": "admin@example.com",
+          "displayName": "Nightly report",
+          "group": "eng",
+          "identity": "nightly-report@svc.ambit.internal",
+          "manageable": true,
+          "mode": "itself",
+          "name": "nightly-report",
+          "owner": "owner@example.com",
+          "platform": "grok",
+          "rev": 1,
+          "scope": [
+            "crm/get"
+          ],
+          "state": "active",
+          "version": "VERSION"
+        },
+        {
+          "connectionConsent": [],
+          "created": "2026-10-11T09:00:00Z",
+          "createdBy": "owner@example.com",
+          "displayName": "Owner Bot",
+          "manageable": false,
+          "mode": "person",
+          "name": "AGENT",
+          "owner": "owner@example.com",
+          "platform": "grok",
+          "rev": 1,
+          "scope": [
+            "crm/get"
+          ],
+          "state": "active",
+          "version": "VERSION"
+        }
+      ],
+      "settings": {
+        "enabled": true,
+        "keyMaxDays": 90,
+        "maxPerPerson": 10,
+        "maxTotal": 2000
+      }
+    },
+    "status": 200
+  },
+  "/api/apps/jira/page": {
+    "body": {
+      "authorizationURL": "https://jira.example/authorize",
+      "bindTo": "https://private-host.example/mcp",
+      "bound": false,
+      "callbackURL": "/connections/callback",
+      "clientID": "private-client",
+      "clientSecretSet": true,
+      "createdBy": "",
+      "displayName": "Jira",
+      "gitManaged": false,
+      "message": "",
+      "name": "jira",
+      "people": [
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "admin@example.com",
+          "person": "PERSON-admin@example.com",
+          "state": "broken"
+        },
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "approver@example.com",
+          "person": "PERSON-approver@example.com",
+          "state": "broken"
+        },
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "owner@example.com",
+          "person": "PERSON-owner@example.com",
+          "state": "broken"
+        },
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "viewer@example.com",
+          "person": "PERSON-viewer@example.com",
+          "state": "broken"
+        }
+      ],
+      "ready": "Unknown",
+      "revocationURL": "http://127.0.0.1:1/private-revoke",
+      "scopes": [],
+      "servers": [
+        {
+          "displayName": "CRM",
+          "name": "crm"
+        }
+      ],
+      "tokenURL": "https://private-token-host.example/token"
+    },
+    "status": 200
+  },
+  "/api/apps/no-such-app/page": {
+    "body": {
+      "error": "no app named no-such-app"
+    },
+    "status": 404
+  },
+  "/api/changes": {
+    "body": [
+      {
+        "author": "private-pr-author",
+        "branch": "ambit/add-server-billing-1700000000",
+        "number": 7,
+        "title": "Ambit: add server billing",
+        "url": "https://git.example/acme/config/pull/7"
+      },
+      {
+        "author": "private-pr-author",
+        "branch": "ambit/update-accessrule-private-rule-1700000000",
+        "number": 8,
+        "title": "Ambit: update access rule private-rule",
+        "url": "https://git.example/acme/config/pull/8"
+      }
+    ],
+    "status": 200
+  },
+  "/api/changes/7": {
+    "body": {
+      "author": "private-pr-author",
+      "branch": "ambit/add-server-billing-1700000000",
+      "closed": false,
+      "kind": "server",
+      "merged": false,
+      "name": "billing",
+      "number": 7,
+      "steps": [
+        {
+          "detail": "#7",
+          "name": "Pull request opened",
+          "state": "done"
+        },
+        {
+          "detail": "waiting for a reviewer",
+          "name": "Merged",
+          "state": "waiting"
+        }
+      ],
+      "title": "Ambit: add server billing",
+      "url": "https://git.example/acme/config/pull/7",
+      "verb": "add"
+    },
+    "status": 200
+  },
+  "/api/changes/8": {
+    "body": {
+      "author": "private-pr-author",
+      "branch": "ambit/update-accessrule-private-rule-1700000000",
+      "closed": false,
+      "kind": "accessrule",
+      "merged": false,
+      "name": "private-rule",
+      "number": 8,
+      "steps": [
+        {
+          "detail": "#8",
+          "name": "Pull request opened",
+          "state": "done"
+        },
+        {
+          "detail": "waiting for a reviewer",
+          "name": "Merged",
+          "state": "waiting"
+        }
+      ],
+      "title": "Ambit: update access rule private-rule",
+      "url": "https://git.example/acme/config/pull/8",
+      "verb": "update"
+    },
+    "status": 200
+  },
+  "/api/config": {
+    "body": {
+      "accessMode": "enforce",
+      "branch": "private-branch",
+      "mode": "gitops",
+      "namespace": "ambit-system",
+      "repository": "private-org/config",
+      "version": "v0"
+    },
+    "status": 200
+  },
+  "/api/connections": {
+    "body": [
+      {
+        "checkedAt": "2026-10-11T09:00:00Z",
+        "connectURL": "https://console.example.com/connections/jira/connect",
+        "connectedAt": "2026-10-11T09:00:00Z",
+        "displayName": "Jira",
+        "error": "the provider refused to renew access: Post \"http://private-token-host.svc/token\": connection refused",
+        "name": "jira",
+        "revocable": true,
+        "servers": [
+          "crm"
+        ],
+        "state": "broken"
+      }
+    ],
+    "status": 200
+  },
+  "/api/keys": {
+    "body": {
+      "keys": [],
+      "settings": {
+        "enabled": true,
+        "inactivityDays": 30,
+        "lastUsedAvailable": false,
+        "maxDays": 365
+      },
+      "urls": {
+        "llm": "http://llm.localtest.me:8080",
+        "mcp": "http://mcp.localtest.me:8080/mcp"
+      }
+    },
+    "status": 200
+  },
+  "/api/keys?lastUsed=false": {
+    "body": {
+      "keys": [],
+      "settings": {
+        "enabled": true,
+        "inactivityDays": 30,
+        "lastUsedAvailable": false,
+        "maxDays": 365
+      },
+      "urls": {
+        "llm": "http://llm.localtest.me:8080",
+        "mcp": "http://mcp.localtest.me:8080/mcp"
+      }
+    },
+    "status": 200
+  },
+  "/api/login-options": {
+    "body": {
+      "bootstrap": false,
+      "namespace": "",
+      "sso": null
+    },
+    "status": 200
+  },
+  "/api/me": {
+    "body": {
+      "bootstrap": false,
+      "email": "admin@example.com",
+      "exp": "EXP",
+      "groups": [
+        "ambit-admins"
+      ],
+      "id": "ID",
+      "name": "admin",
+      "person": "PERSON-admin@example.com",
+      "role": "admin",
+      "signedIn": 1791709200,
+      "sub": "sub-admin"
+    },
+    "status": 200
+  },
+  "/api/me/access": {
+    "body": {
+      "groups": [
+        "ambit-admins"
+      ],
+      "models": [
+        "gemma"
+      ],
+      "servers": []
+    },
+    "status": 200
+  },
+  "/api/models": {
+    "body": [
+      {
+        "allSignedIn": true,
+        "allowedGroups": [],
+        "allowedUsers": [],
+        "consoleKey": false,
+        "displayName": "gemma display",
+        "keySecret": "private-secret-gemma",
+        "message": "private-model-message",
+        "model": "vendor/gemma",
+        "name": "gemma",
+        "price": {
+          "inputPerMillionTokens": "1",
+          "outputPerMillionTokens": "2"
+        },
+        "provider": "Openrouter",
+        "ready": "True"
+      },
+      {
+        "allSignedIn": false,
+        "allowedGroups": [
+          "eng",
+          "private-group"
+        ],
+        "allowedUsers": [
+          "viewer@example.com",
+          "private-user@example.com"
+        ],
+        "consoleKey": false,
+        "displayName": "nemotron display",
+        "keySecret": "private-secret-nemotron",
+        "message": "private-model-message",
+        "model": "vendor/nemotron",
+        "name": "nemotron",
+        "price": {
+          "inputPerMillionTokens": "1",
+          "outputPerMillionTokens": "2"
+        },
+        "provider": "Openrouter",
+        "ready": "True"
+      },
+      {
+        "allSignedIn": false,
+        "allowedGroups": [
+          "private-group"
+        ],
+        "allowedUsers": [],
+        "consoleKey": false,
+        "displayName": "secretive display",
+        "keySecret": "private-secret-secretive",
+        "message": "private-model-message",
+        "model": "vendor/secretive",
+        "name": "secretive",
+        "price": {
+          "inputPerMillionTokens": "1",
+          "outputPerMillionTokens": "2"
+        },
+        "provider": "Openrouter",
+        "ready": "True"
+      }
+    ],
+    "status": 200
+  },
+  "/api/people/PERSON-viewer@example.com": {
+    "body": {
+      "accessMode": "enforce",
+      "agents": [],
+      "budgets": [],
+      "connections": [
+        {
+          "app": "jira",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "displayName": "Jira",
+          "state": "broken"
+        }
+      ],
+      "earlierAgentGroups": false,
+      "email": "viewer@example.com",
+      "grantDays": 0,
+      "groups": [],
+      "groupsAsOf": null,
+      "keys": [],
+      "models": [
+        {
+          "displayName": "gemma display",
+          "grants": [
+            {
+              "rule": "all-rule",
+              "via": "everyone"
+            }
+          ],
+          "name": "gemma",
+          "router": false
+        }
+      ],
+      "oauthGroups": [],
+      "oauthGroupsAsOf": null,
+      "offboarding": [],
+      "person": "PERSON-viewer@example.com",
+      "rulesNotActive": false,
+      "servers": [],
+      "state": "active"
+    },
+    "status": 200
+  },
+  "/api/people/p-zzzzzzzzzzzzzzzzzzzzzzzz": {
+    "body": {
+      "error": "Ambit has no page for this ID or address. Either it is not known, or the data of the person was erased. An erased person who is not offboarded can still use Ambit: check Settings → Offboarding."
+    },
+    "status": 404
+  },
+  "/api/prices/licence": {
+    "body": "(not JSON)",
+    "status": 200
+  },
+  "/api/server-requests": {
+    "body": [
+      {
+        "approvingBy": "",
+        "comment": "private-comment",
+        "connection": "",
+        "decidedAt": "2026-10-11T08:00:00Z",
+        "decidedBy": "private-decider@example.com",
+        "decision": "Denied",
+        "displayName": "private-billing-name",
+        "image": "",
+        "name": "billing-fghij",
+        "note": "",
+        "pullRequest": "https://git.example/acme/config/pull/7",
+        "reason": "private-reason",
+        "requestedAt": "2026-10-11T08:00:00Z",
+        "requestedBy": "private-asker@example.com",
+        "serverName": "billing",
+        "state": "",
+        "transport": "streamable-http",
+        "url": "https://private-billing.example/mcp"
+      },
+      {
+        "approvingBy": "",
+        "comment": "",
+        "connection": "",
+        "decidedAt": null,
+        "decidedBy": "",
+        "decision": "",
+        "displayName": "tickets display",
+        "image": "",
+        "name": "tickets-abcde",
+        "note": "",
+        "pullRequest": "",
+        "reason": "reason of tickets-abcde",
+        "requestedAt": "2026-10-11T08:00:00Z",
+        "requestedBy": "viewer@example.com",
+        "serverName": "tickets",
+        "settings": {
+          "args": [
+            "--private-argument"
+          ],
+          "env": [
+            {
+              "name": "MODE",
+              "value": "private-mode"
+            },
+            {
+              "name": "TOKEN",
+              "secretKeyRef": {
+                "key": "token",
+                "name": "private-env-secret"
+              }
+            }
+          ],
+          "mcpPort": 9000
+        },
+        "state": "PullRequestUnknown",
+        "transport": "streamable-http",
+        "url": "https://tickets.example/mcp"
+      }
+    ],
+    "status": 200
+  },
+  "/api/server-requests/approvers": {
+    "body": {
+      "approvers": []
+    },
+    "status": 200
+  },
+  "/api/servers": {
+    "body": [
+      {
+        "addedBy": "",
+        "approvedBy": "private-approver@example.com",
+        "changedTools": [
+          "update",
+          "private-new-tool"
+        ],
+        "connection": "jira",
+        "displayName": "CRM",
+        "frontDoor": false,
+        "gitManaged": false,
+        "image": "",
+        "message": "served from https://private-host.example/mcp through the gateway",
+        "name": "crm",
+        "ready": "True",
+        "requestedBy": "private-requester@example.com",
+        "rules": [
+          "eng-rule"
+        ],
+        "toolChanges": [
+          {
+            "fields": [
+              {
+                "changed": true,
+                "name": "description",
+                "now": "\"private-changed-description\""
+              }
+            ],
+            "kind": "changed",
+            "name": "update",
+            "noEarlier": true
+          },
+          {
+            "fields": [],
+            "kind": "new",
+            "name": "private-new-tool",
+            "notRecorded": true
+          }
+        ],
+        "toolPinningOff": false,
+        "tools": [
+          {
+            "description": "Read a customer",
+            "fingerprint": "fp-get",
+            "name": "get",
+            "readOnlyHint": true
+          },
+          {
+            "description": "private-changed-description",
+            "fingerprint": "fp-new",
+            "name": "update",
+            "readOnlyHint": true
+          },
+          {
+            "description": "private-new-description",
+            "destructiveHint": true,
+            "fingerprint": "fp-x",
+            "name": "private-new-tool"
+          }
+        ],
+        "toolsRead": "False",
+        "toolsReadAt": "2026-10-11T08:00:00Z",
+        "toolsReadMessage": "private-read-message",
+        "toolsReadReason": "ReadFailed",
+        "toolsVersion": "5f782eed9a6d80ac139e4579483876037756c1dcfe56e2e9349c540d527b63c3",
+        "transport": "streamable-http",
+        "url": "https://private-host.example/mcp"
+      },
+      {
+        "addedBy": "private-adder@example.com",
+        "approvedBy": "",
+        "changedTools": [],
+        "connection": "",
+        "displayName": "Local",
+        "frontDoor": false,
+        "gitManaged": false,
+        "image": "private-registry.example/x/y@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "message": "private-server-message",
+        "name": "local",
+        "ready": "True",
+        "requestedBy": "",
+        "rules": [
+          "private-rule"
+        ],
+        "toolChanges": [],
+        "toolPinningOff": false,
+        "tools": [
+          {
+            "description": "private-never-approved",
+            "name": "echo"
+          }
+        ],
+        "toolsVersion": "f335c78727e18eb7847133f61d209d7bfa68e18bdd2a5df8d08b76cff00d08d2",
+        "transport": "stdio",
+        "url": ""
+      }
+    ],
+    "status": 200
+  },
+  "/api/settings/keys": {
+    "body": {
+      "enabled": true,
+      "inactivityDays": 30,
+      "lastUsedAvailable": false,
+      "maxDays": 365
+    },
+    "status": 200
+  },
+  "/api/usage/agents": {
+    "body": {
+      "agents": [],
+      "available": false,
+      "countedSince": "",
+      "days": 30,
+      "summary": false
+    },
+    "status": 200
+  },
+  "/api/usage/agents?agent=AGENT": {
+    "body": {
+      "agents": [],
+      "available": false,
+      "countedSince": "",
+      "days": 30,
+      "summary": false
+    },
+    "status": 200
+  },
+  "/api/usage/agents?agent=no-such-agent": {
+    "body": {
+      "error": "no such agent"
+    },
+    "status": 404
+  },
+  "/api/usage/agents?all=true": {
+    "body": {
+      "agents": [],
+      "available": false,
+      "countedSince": "",
+      "days": 30,
+      "summary": false
+    },
+    "status": 200
+  }
+}

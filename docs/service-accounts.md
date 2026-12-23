@@ -151,8 +151,8 @@ The account counts as one person of its group:
 
 | Budget field | Effect on a service account in group `eng-ci` |
 |---|---|
-| `userRequestsPerDay`, `userDollarsPerDay`, `userRequestsPerMinute` | apply to the account alone, with its own counter |
-| `groupRequestsPerDay`, `groupDollarsPerDay`, `groupRequestsPerMinute` | the account shares the group's counter with the people in the group |
+| `userRequestsPerDay`, `userDollarsPerDay`, `userDollarsPerWeek`, `userDollarsPerMonth`, `userRequestsPerMinute` | apply to the account alone, with its own counter |
+| `groupRequestsPerDay`, `groupDollarsPerDay`, `groupDollarsPerWeek`, `groupDollarsPerMonth`, `groupRequestsPerMinute` | the account shares the group's counter with the people in the group |
 
 **A runaway job can use up its group's limit.** If the account is in `eng`, a job in a loop can use `eng`'s group
 limit and refuse the people in `eng` for the rest of the minute or day. Give jobs a group of their own (`eng-ci`) with

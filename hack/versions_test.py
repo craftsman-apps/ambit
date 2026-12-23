@@ -173,6 +173,7 @@ class ParsingTests(unittest.TestCase):
 
     def test_discover_parts_covers_all_sources(self):
         parts = v.discover_parts(FIXED_ROOT, chart_files=CHART_FILES)
+        self.assertEqual(len(parts), len({p.id for p in parts}), "each part must appear once")
         ids = {p.id: p for p in parts}
         self.assertIn("chart:agentgateway", ids)
         self.assertIn("chart:toolhive-operator", ids)
@@ -232,6 +233,33 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(part.pinned_date, "2026-09-29")
         self.assertEqual(part.same_line["version"], "26.3.77.6")
         self.assertEqual(part.newest["version"], "26.11.21.36")
+
+
+class OverrideTests(unittest.TestCase):
+    def test_parent_values_override_the_subchart_image(self):
+        import shutil, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            shutil.copytree(FIXED_ROOT, root)
+            values = root / "charts/ambit/values.yaml"
+            text = values.read_text()
+            old = "toolhive-operator:\n  operator:\n    features:\n"
+            new = ("toolhive-operator:\n  operator:\n"
+                   "    image: ghcr.io/stacklok/toolhive/operator:v0.80.0\n"
+                   "    features:\n")
+            self.assertIn(old, text)
+            text = text.replace(old, new, 1)
+            anchor = "      allowedNamespaces: [ambit-system]\n\n# Passed to the agentgateway subchart"
+            self.assertIn(anchor, text)
+            text = text.replace(anchor, "      allowedNamespaces: [ambit-system]\n  registryAPI:\n    image: ghcr.io/stacklok/thv-registry-api:v1.9.0\n\n# Passed to the agentgateway subchart", 1)
+            values.write_text(text)
+            parts = v.discover_parts(root, chart_files=CHART_FILES)
+            self.assertEqual(len(parts), len({p.id for p in parts}), "each part must appear once")
+            by_id = {p.id: p for p in parts}
+            self.assertEqual(by_id["image:ghcr.io/stacklok/thv-registry-api"].pinned, "v1.9.0")
+            self.assertTrue(by_id["image:ghcr.io/stacklok/thv-registry-api"].source.startswith("charts/ambit/values.yaml:"))
+            self.assertEqual(by_id["image:ghcr.io/stacklok/toolhive/operator"].pinned, "v0.80.0")
+            self.assertTrue(by_id["image:ghcr.io/stacklok/toolhive/operator"].source.startswith("charts/ambit/values.yaml:"))
 
 
 class AdvisoryTests(unittest.TestCase):
@@ -383,6 +411,10 @@ class LiveRepositoryTests(unittest.TestCase):
         for dep in ("agentgateway", "toolhive-operator"):
             self.assertIn(f"chart:{dep}", {p.id for p in parts})
         ids = {p.id for p in parts}
+        self.assertEqual(len(parts), len(ids), "each part must appear once")
+        reg = [p for p in parts if p.id == "image:ghcr.io/stacklok/thv-registry-api"]
+        self.assertEqual(len(reg), 1, "the registry API image must appear once")
+        self.assertTrue(reg[0].source.startswith("charts/ambit/values.yaml:"), reg[0].source)
         for crd in ("crds:gateway-api", "crds:agentgateway", "crds:toolhive"):
             self.assertIn(crd, ids)
         # No pinned image line of the live values.yaml is dropped.

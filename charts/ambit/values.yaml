@@ -404,7 +404,7 @@ evidence:
     maxRows: 5000000  # an export with more rows is refused (413): split the period
     maxDays: 366      # the longest period of one export
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3.80.13@sha256:d7081fb8a7aac97313b678696f5b88eb3a7f598c7520297992ac2eced6726577
+    image: clickhouse/clickhouse-server:26.3.83.10@sha256:14fd78f6c843ad07e4c889829590e0ce4f9f9cf29ddb92d74452d5d2450e0e91
     # One call takes about 256 bytes on disk for `retention` (measured: docs/performance.md). 10Gi fits one year only up to about
     # 75,000 calls a day with 1.5x headroom (1,000,000 calls a day needs about 130Gi). Sizing table: docs/install.md, "ClickHouse disk size";
     # `ambit check` (H9) warns when the volume will fill before the retention ends.
@@ -458,7 +458,13 @@ evidence:
       queueBytes: 8388608  # 8 MiB
   collector:
     image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
-    resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+    # Collector pods. Two keep one collector ready while the other restarts or its node drains; a cluster with one node
+    # still runs both (the node rules are preferred, not required). The memory limit below is for each pod. A full 64 MiB
+    # export queue needs about 260 to 285 MiB of heap (calculated from two runs), about the memory limiter's 55% line
+    # (about 282 MiB at 512Mi); a completely full queue was not measured, so near the end records can be refused (counted,
+    # AmbitAuditLogsDropped). For a longer ClickHouse outage set a higher limit; at 256Mi records were refused earlier.
+    replicas: 2
+    resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 512Mi } }
 
 notifications:
   # A short message to one channel when something waits for an admin or capture starts, stops or is read (docs/notifications.md).
@@ -471,7 +477,8 @@ notifications:
     existingSecret: ""
     key: url
   # Which events are sent. An empty list sends none. Names: server_request_waiting, server_tools_changed, capture_started,
-  # capture_stopped, capture_ended, capture_viewed, capture_downloaded, capture_bulk_limit_reached.
+  # capture_stopped, capture_ended, capture_viewed, capture_downloaded, capture_bulk_limit_reached, budget_warning,
+  # budget_reached.
   events:
     - server_request_waiting
     - server_tools_changed
@@ -481,6 +488,8 @@ notifications:
     - capture_viewed
     - capture_downloaded
     - capture_bulk_limit_reached
+    - budget_warning
+    - budget_reached
   # Messages per "Needs you" kind per hour (server_request_waiting, server_tools_changed). Further triggers of the kind in
   # that hour are sent as one message at the end of the hour, with their count. It does not apply to capture events.
   rateLimitPerHour: 1
@@ -536,8 +545,9 @@ alerts:
 protection:
   # MCP guardrails (ambit-guard): tool pinning and masking of personal data in tool results.
   enabled: false
-  # How often each server's tools are read again; a changed definition is hidden at once, and calls to it
-  # are refused from the next read.
+  # How often each server's tools are read again. The guard uses the newest tool list when it decides on a
+  # call: a changed definition that a tool list showed is hidden and refused at once, any other from the
+  # next read. A shared server's tool works again after the next read of its tools and a new tool list (docs/concepts.md).
   toolsRefresh: 10m
   # Records of compressed tool results (Server spec.resultCompression; written only with evidence.enabled).
   compressionAudit:
@@ -596,14 +606,22 @@ limits:
   ratelimit:
     image: envoyproxy/ratelimit:1a27121a@sha256:2eaa3f1e1d01f22352fc058624a6e98637f708e8bd6d53d6ef74a857afe8d6c2
   valkey:
-    image: valkey/valkey:9.1.5-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee
-    # The memory the bundled Valkey may use (below its container limit of 128Mi, so that it is never stopped for memory) and what it does
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+    # The memory the bundled Valkey may use (below its container limit, 256Mi with a volume and 128Mi without, so that it is never stopped
+    # for memory) and what it does
     # when it is full. volatile-ttl removes the keys that expire soonest: OAuth sign-in tickets (11 minutes) and minute rate-limit
-    # counters go before the day budget counters, and the gateways keep working. noeviction keeps every key and refuses new writes,
+    # counters end first and go first, budget counters last, and the gateways keep working. noeviction keeps every key and refuses new writes,
     # which stops every request that needs a counter (docs/front-door.md, "Rate limits"). docs/oauth.md, "Each sign-in step is decided once".
     # maxMemory must be below 128mb; maxMemoryPolicy must be volatile-ttl or noeviction (the chart refuses other values).
     maxMemory: 96mb
     maxMemoryPolicy: volatile-ttl
+    # The counters are kept in an append-only file on a volume of the default StorageClass, so a restart does not set them to
+    # zero. It holds email addresses and, with the front door, source addresses. With oauth.enabled every write is flushed to
+    # disk before Valkey answers (the sign-in tickets); else once a second. enabled false: no volume, as before 0.10.0.
+    persistence:
+      enabled: true
+      # Not below 512Mi: Valkey rewrites its file only above 64 MiB and needs room for a second copy.
+      size: 1Gi
     # Use an existing Valkey or Redis (e.g. Amazon ElastiCache) instead of installing one: set address
     # (host:port). Every gateway replica's budget counts go there, so budgets survive restarts.
     external:
@@ -625,9 +643,13 @@ connections:
 # Passed to the ToolHive operator subchart (installed when mcp.enabled). Its CRDs are in deploy/crds.
 toolhive-operator:
   operator:
-    image: ghcr.io/stacklok/toolhive/operator:v0.80.0@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a
-    toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.80.0@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4
-    vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.80.0@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa
+    image: ghcr.io/stacklok/toolhive/operator:v0.81.0@sha256:3e27d8c87aff9e0cbea34a5cf32ed5013722892289ff4e1b2d764b33ae201a4e
+    toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.81.0@sha256:16fcae330cd239261e5edfc9072079cb14967b0534f1df46df646cd5d8ccb688
+    vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.81.0@sha256:a9474721624185a9a72bd30338ac823978400e2bdce152440d037553166c123d
+    env:
+      # Helm replaces a list as a whole: a values file that sets operator.env must repeat these two entries or they are lost without notice.
+      - { name: TOOLHIVE_SKIP_UPDATE_CHECK, value: "true" }      # Ambit pins ToolHive, so the update check gives no value.
+      - { name: TOOLHIVE_USAGE_METRICS_ENABLED, value: "false" } # No anonymous usage metrics are sent to ToolHive.
     features:
       # Needs cluster-wide RBAC; Ambit keeps the operator inside its own namespace.
       storageVersionMigrator: false
@@ -636,7 +658,7 @@ toolhive-operator:
       # Must be the namespace Ambit is installed in; the chart refuses to render otherwise.
       allowedNamespaces: [ambit-system]
   registryAPI:
-    image: ghcr.io/stacklok/thv-registry-api:v1.5.4@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9
+    image: ghcr.io/stacklok/thv-registry-api:v1.9.0@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c
 
 # Passed to the agentgateway subchart. Set agentgateway.image.registry for a private registry.
 agentgateway:

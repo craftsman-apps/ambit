@@ -284,11 +284,14 @@ func WithoutArgumentLimits(rules []v1.AccessRule) ([]v1.AccessRule, map[string][
 	return out, dropped
 }
 
+// reasonArgumentLimits is the Ready reason of a rule whose limited grants were removed.
+const reasonArgumentLimits = "ArgumentLimitsNeedProtection"
+
 // ApplyDropped marks the rules whose limited grants were removed.
 func ApplyDropped(res *Result, dropped map[string][]string) {
 	for name, servers := range dropped {
 		c := res.RuleConditions[name]
-		c.Status, c.Reason = metav1.ConditionFalse, "ArgumentLimitsNeedProtection"
+		c.Status, c.Reason = metav1.ConditionFalse, reasonArgumentLimits
 		c.Message = "argument limits on " + strings.Join(servers, ", ") + " need protection (ambit-guard) to be enforced, so those grants are not applied; the rest of the rule is"
 		res.RuleConditions[name] = c
 	}

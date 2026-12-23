@@ -18,7 +18,14 @@ async function switchTo(page: Page, person: { email: string; role: string }, key
     if (p === "/api/keys") return json(route, { settings: { enabled: true, inactivityDays: 14, maxDays: 365, lastUsedAvailable: true }, keys, urls: { llm: "http://llm.localtest.me:8080", mcp: "http://mcp.localtest.me:8080/mcp" } });
     return route.fallback();
   });
-  await page.evaluate(() => (event === "focus" ? window.dispatchEvent(new Event("focus")) : document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))));
+  // A read that the first page still has open would get the new person's 403 and make the console ask /api/me without any
+  // event, so the page finishes its reads first.
+  await page.waitForLoadState("networkidle");
+  // The event is only scheduled here, because the page loads again when it sees the other person, and that ends an evaluate
+  // that still runs in it. A page that has found the other person by itself and is loading already is no error either.
+  await page.evaluate((name) => {
+    setTimeout(() => (name === "focus" ? window.dispatchEvent(new Event("focus")) : document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))));
+  }, event).catch((err: Error) => { if (!err.message.includes("Execution context was destroyed")) throw err; });
 }
 
 test("the admin tables go when a non-admin signs in in another tab", async ({ page }) => {

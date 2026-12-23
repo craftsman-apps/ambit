@@ -71,6 +71,7 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 - [A part or a stack: LiteLLM, agentgateway, ToolHive and Ambit](https://ambitproject.dev/blog/a-part-or-a-stack): which projects are parts and which are stacks, where each is stronger, with dated sources.
 - [Five checks between an AI agent and an MCP server](https://ambitproject.dev/blog/five-checks-mcp-server): the five checks Ambit makes for each MCP server, one attack test for each with its 0.9.0 result, and what is not covered.
 - [Ambit 0.9.0: Ambit Proven and the audit trail on by default](https://ambitproject.dev/blog/ambit-0-9-0): the 0.9.0 release post.
+- [Ambit 0.10.0: one MCP version, week and month budgets](https://ambitproject.dev/blog/ambit-0-10-0): the 0.10.0 release post.
 - [Ambit 0.8.2: security fixes and what changes on upgrade](https://ambitproject.dev/blog/ambit-0-8-2): the 0.8.2 release post.
 - [Ambit 0.8.0: sessions, content capture and upgrade changes](https://ambitproject.dev/blog/ambit-0-8-0): the 0.8.0 release post.
 - [Ambit 0.7.1: what changes when you upgrade from 0.7.0](https://ambitproject.dev/blog/ambit-0-7-1): the 0.7.1 release post.

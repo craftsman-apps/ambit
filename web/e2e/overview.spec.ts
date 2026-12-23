@@ -21,7 +21,10 @@ const rule = (name: string, o: object = {}) => ({ name, displayName: name, group
 const request = (name: string) => ({ name: `req-${name}`, serverName: name, displayName: name, image: "", url: "https://mcp.example.com", connection: "", transport: "streamable-http", reason: "Needed.", requestedBy: "user08@example.com", requestedAt: iso(60), decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: "" });
 const key = (id: string, o: object = {}) => ({ id, name: id, prefix: "ambit_ab", scope: "both", created: iso(9999), expires: iso(-9999), until: iso(-9999), owner: "user05@example.com", lastUsed: null, status: "active", stopsBecause: "end-date", ...o });
 const agent = (name: string, o: object = {}) => ({ name, displayName: name, owner: "user10@example.com", mode: "person", platform: "other", scope: [], connectionConsent: [], state: "active", rev: 1, version: "u1.1", created: iso(9999), createdBy: "user10@example.com", manageable: true, ...o });
-const budget = (group: string, used: number) => ({ name: group, group, groupLimit: 100, userLimit: null, groupUsed: used, users: [], groupDollarLimit: "", groupSpent: 0, ready: "True", message: "", resetsAt: iso(-600), gitManaged: false });
+const limit = (window: string, kind: string, per: string, cap: number, used: number, percent: number) =>
+  ({ window, kind, per, limit: cap, used, percent, resetsAt: iso(-600) });
+const budget = (group: string, used: number, o: object = {}, limits?: object[]) => ({ name: group, group, groupLimit: 100, userLimit: null, groupUsed: used, users: [],
+  groupDollarLimit: "", groupSpent: 0, limits: limits ?? [limit("day", "requests", "group", 100, used, used)], ready: "True", message: "", resetsAt: iso(-600), gitManaged: false, ...o });
 const dep = (name: string, healthy: boolean) => ({ name, purpose: "p", mode: "required", whenDown: "w", healthy, detail: healthy ? "answers" : "no answer" });
 const call = (n: number) => ({ time: iso(n * 7), email: `user0${n}@example.com`, method: "tools/call", server: "jira", tool: "create_issue", model: "", status: "403", error: "authorization failed", agent: "" });
 
@@ -110,7 +113,7 @@ const sources: Source[] = [
   ["an agent key that stops soon", "key-agent", "soon", "Stops soon", (s) => { s.adminKeys = [key("k1", { agent: "bot", status: "stops-soon" })]; }, (s) => { s.adminKeys = [key("k1", { agent: "bot" })]; }, /An agent key stops within 7 days: bot/, "/agents", "agents"],
   ["a service account key that stops soon", "key-service", "soon", "Stops soon", (s) => { s.adminKeys = [key("ci", { owner: "ci@svc.ambit.internal", status: "stops-soon" })]; }, (s) => { s.adminKeys = []; }, /A service account key stops within 7 days: ci/, "/settings/service-accounts", "agents"],
   ["the person's own key that stops soon", "key-own", "soon", "Stops soon", (s) => { s.ownKeys = [key("laptop", { owner: "user10@example.com", status: "stops-soon" })]; }, (s) => { s.ownKeys = []; }, /One of your keys stops within 7 days: laptop/, "/keys", "agents"],
-  ["a budget near its limit", "budget", "near", "Near limit", (s) => { s.budgets = [budget("eng", 85)]; }, (s) => { s.budgets = [budget("eng", 10)]; }, /A budget is at 80% or more of today's limit: eng/, "/budgets", "budgets"],
+  ["a budget near its limit", "budget", "near", "Near limit", (s) => { s.budgets = [budget("eng", 85)]; }, (s) => { s.budgets = [budget("eng", 10)]; }, /A budget is at 80% or more of its daily limit: eng/, "/budgets", "budgets"],
   ["a budget the gateway has no room for", "budget-left-out", "fails", "Fails now", (s) => { s.budgets = [{ ...budget("eng", 10), ready: "False", reason: "TooManyLimits" }]; }, (s) => { s.budgets = [budget("eng", 10)]; }, /A budget is not enforced: the gateway has no room for its limits: eng/, "/budgets", "budgets"],
   ["an access change that is not active", "change", "waits", "Waits for you", (s) => { s.config = { ...s.config, pending: { mode: "enforce", rulesVersion: "v2", step: "authorization" } }; }, (s) => { s.config = { mode: "direct", accessMode: "enforce" }; }, /An access change is not active yet: authorization/, "/access-rules"],
   ["an access rule that is not applied", "rule", "fails", "Fails now", (s) => { s.rules = [rule("eng", { ready: "False" })]; }, (s) => { s.rules = [rule("eng")]; }, /An access rule is not applied: eng/, "/access-rules"],
@@ -305,11 +308,17 @@ test("an approver's own request is not theirs to decide; a viewer is warned abou
   await expect(strip(page).getByTestId("need-key-agent")).toContainText("An agent key stops within 7 days: bot");
 });
 
-test("a budget counts as near its limit by a person's dollars too", async ({ page }) => {
+test("a budget counts as near its limit by a week group limit; a low person limit does not count", async ({ page }) => {
   const s = fresh();
-  s.budgets = [{ ...budget("eng", 1), userDollarLimit: "10", users: [{ email: "a@example.com", used: 1, spent: 9 }] }];
+  s.budgets = [budget("eng", 1, {}, [
+    limit("day", "requests", "group", 100, 1, 1),
+    limit("week", "dollars", "group", 100, 85, 85),
+    { ...limit("month", "dollars", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 1, percent: 10 }] },
+  ])];
   await open(page, s);
-  await expect(strip(page).getByTestId("need-budget")).toContainText("eng");
+  const line = strip(page).getByTestId("need-budget");
+  await expect(line).toContainText("A budget is at 80% or more of its weekly limit: eng");
+  await expect(line).not.toContainText("monthly");
 });
 
 test("the menu does not ask for every list again at each click: a second page asks only for its own", async ({ page }) => {
@@ -350,6 +359,36 @@ test("a list that cannot be read is not an all-clear: the strip names it and Ret
   await strip(page).getByRole("button", { name: "Retry" }).click();
   await expect(strip(page).getByTestId("needs-you-calm")).toBeVisible();
   await expect(strip(page).getByTestId("needs-you-failed")).toHaveCount(0);
+});
+
+test("a budget counts as near its limit by a person's dollars too", async ({ page }) => {
+  const s = fresh();
+  s.budgets = [{ ...budget("eng", 1), userDollarLimit: "10", users: [{ email: "a@example.com", used: 1, spent: 9 }] }];
+  await open(page, s);
+  await expect(strip(page).getByTestId("need-budget")).toContainText("eng");
+});
+
+for (const [window, word] of [["day", "daily"], ["week", "weekly"], ["month", "monthly"]] as const) {
+  test(`a budget counts as near its limit by a person's ${window} limit from the limits list at 80%`, async ({ page }) => {
+    const s = fresh();
+    s.budgets = [budget("eng", 1, {}, [
+      { ...limit(window, "requests", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 8, percent: 80 }] },
+    ])];
+    await open(page, s);
+    await expect(strip(page).getByTestId("need-budget")).toContainText(`A budget is at 80% or more of its ${word} limit: eng`);
+  });
+}
+
+test("a person below 80% of a personal day, week or month limit, or near a per-minute limit, does not count", async ({ page }) => {
+  const s = fresh();
+  s.budgets = [budget("eng", 1, {}, [
+    { ...limit("day", "requests", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 7, percent: 79 }] },
+    { ...limit("week", "dollars", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 7.9, percent: 79 }] },
+    { ...limit("month", "dollars", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 7.9, percent: 79 }] },
+    { ...limit("minute", "requests", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 9, percent: 90 }] },
+  ])];
+  await open(page, s);
+  await expect(strip(page).getByTestId("need-budget")).toHaveCount(0);
 });
 
 test("a budget near its limit is 'near' in the menu, not 'soon'", async ({ page }) => {
@@ -393,6 +432,19 @@ test("the chart's last day is the day before the answer's `to`, not the browser'
   await open(page, s);
   await expect(page.getByTestId(`chart-day-${day(1)}`)).toContainText("so far");
   await expect(page.getByTestId(`chart-day-${TODAY}`)).toHaveCount(0);
+});
+
+test("390 px dark: a budget near its monthly limit names the window, stays readable and has no sideways scroll", async ({ page }) => {
+  const s = fresh();
+  s.budgets = [budget("eng", 10, {}, [limit("month", "dollars", "group", 500, 450, 90)])];
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await open(page, s, PHONE);
+  const line = strip(page).getByTestId("need-budget");
+  await expect(line).toContainText("A budget is at 80% or more of its monthly limit: eng");
+  await expect(line).toHaveAttribute("data-severity", "near");
+  expect(await noSideways(page)).toBe(true);
+  const [fg, bg] = await line.evaluate((e) => [getComputedStyle(e).color, getComputedStyle(document.body).backgroundColor]);
+  expect(fg).not.toBe(bg);
 });
 
 // ---- Menu badges read the same list ----

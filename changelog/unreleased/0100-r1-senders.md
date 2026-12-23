@@ -1,1 +1,0 @@
-- Ambit's own senders (the guard, controller, console, `ambit-auth` and the Hydra front) try to send audit records to the collector for 60 seconds (waits 1, 2, 4, 8 seconds, then every 8 seconds) and keep up to 5,000 records and 16 MiB in memory. A clean stop tries again for up to 5 seconds. Records a sender still cannot deliver are dropped and counted, as before.

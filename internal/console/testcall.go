@@ -49,6 +49,8 @@ type TestResult struct {
 	Text    string `json:"text"`
 	MS      int64  `json:"ms"`
 	KeyID   string `json:"keyId,omitempty"`
+	// plain replaces Text for everyone but an admin, when Text holds what the server or the provider said about an error.
+	plain string
 }
 
 // TestCalls is the part of the console that calls the gateway for a test; nil on the Catalog switches the buttons off.
@@ -358,6 +360,9 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 		msg := "This server marks no tool as read-only, so the console does not test it. Use the test snippet."
 		if w := waitingTools(&srv, true); len(w) > 0 {
 			msg = "The read-only tools of this server wait for approval: " + strings.Join(w, ", ") + ". The gateway hides them until an admin approves them on the server page."
+			if !seesAll(s) { // the names of tools that wait are not approved text
+				msg = "The read-only tools of this server wait for approval. The gateway hides them until an admin approves them."
+			}
 		}
 		writeErr(w, http.StatusConflict, msg)
 		return
@@ -394,13 +399,25 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	start := time.Now()
 	res := c.TestCalls.Gateway.runServerTest(ctx, key, srv.Name, kind, in.Tool)
 	if w := waitingTools(&srv, false); kind == "tools" && (res.Outcome == "answered" || res.Outcome == "refused") && len(w) > 0 {
-		res.Text += " Waiting for approval, hidden by the gateway until an admin approves them: " + strings.Join(w, ", ") + "."
+		if seesAll(s) {
+			res.Text += " Waiting for approval, hidden by the gateway until an admin approves them: " + strings.Join(w, ", ") + "."
+		} else {
+			res.Text += " Some tools wait for approval. The gateway hides them until an admin approves them."
+		}
 	}
+	res.forReader(s)
 	res.MS, res.KeyID = time.Since(start).Milliseconds(), key.Key().ID
 	closeErr := key.Close(r.Context())
 	closed = true
 	c.recordTest(r.Context(), s, "server", srv.Name, kind, toolOf(kind, in.Tool), key.Key(), res, closeErr)
 	writeJSON(w, http.StatusOK, res)
+}
+
+// forReader takes out of the answer what only an admin may read.
+func (res *TestResult) forReader(s Session) {
+	if !seesAll(s) && res.plain != "" {
+		res.Text = res.plain
+	}
 }
 
 // runServerTest opens a session, lists the tools or calls one, and closes the session. Every text that comes from the gateway
@@ -520,6 +537,7 @@ func (g *GatewayClient) callTool(ctx context.Context, hc *http.Client, key *Test
 	}
 	if c.IsError {
 		res.Text = tool + " returned an error: " + first + " (The test sends no arguments.)"
+		res.plain = tool + " returned an error. (The test sends no arguments.) An admin can see the error text."
 		return res
 	}
 	res.Outcome = "answered"

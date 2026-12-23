@@ -229,7 +229,7 @@ func TestNoFieldCanAddressACapturedPerson(t *testing.T) {
 	if got, want := fields(CaptureEvent{}), []string{"Event", "Actor", "ScopeKind", "Window", "Items"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("CaptureEvent fields %v; adding one is a public API change and must not name a captured person, content or a key", got)
 	}
-	if got, want := fields(Message{}), []string{"Text", "Event", "Time", "Count", "Link", "Actor", "Scope", "Window"}; !reflect.DeepEqual(got, want) {
+	if got, want := fields(Message{}), []string{"Text", "Event", "Time", "Count", "Link", "Actor", "Scope", "Window", "Budget", "Percent", "Limit"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("Message fields %v", got)
 	}
 	// and no code of the package names a recipient: the only address is the one URL
@@ -832,7 +832,7 @@ func TestFromEnvReadsTheSettingsAndRefusesBadOnes(t *testing.T) {
 }
 
 func TestEventNames(t *testing.T) {
-	want := []string{"server_request_waiting", "server_tools_changed", "address_held", "capture_started", "capture_stopped", "capture_ended", "capture_viewed", "capture_downloaded", "capture_bulk_limit_reached"}
+	want := []string{"server_request_waiting", "server_tools_changed", "address_held", "capture_started", "capture_stopped", "capture_ended", "capture_viewed", "capture_downloaded", "capture_bulk_limit_reached", "budget_warning", "budget_reached"}
 	var got []string
 	for _, e := range AllEvents() {
 		got = append(got, string(e))

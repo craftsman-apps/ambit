@@ -601,28 +601,71 @@ def restarts_check(proof_dir, raw):
     doc, problem = read_json(path, "release-proof folder")
     if doc is None:
         return not_run("restarts", "reliable", title, problem)
+    raw_stops = [s for s in (doc.get("stops") or []) if isinstance(s, dict)]
+    legacy = "allow_duplicates" not in doc and not any("planned" in s for s in raw_stops)
     stops = [{"id": s.get("id"), "method": s.get("method"), "readyAfterSeconds": s.get("ready_after_seconds"), "errors": s.get("errors"),
-              "lostRecords": s.get("lost_records"), "notAnswered": s.get("not_answered")} for s in doc.get("stops") or []]
+              "lostRecords": s.get("lost_records"), "notAnswered": s.get("not_answered")} for s in raw_stops]
+    if not legacy:
+        for out_s, s in zip(stops, raw_stops):
+            out_s["planned"] = s.get("planned")
+            out_s["gapOk"] = s.get("gap_ok")
+            out_s["storeAwayGaps"] = s.get("store_away_gap_records")
+            out_s["consoleRecordsLost"] = s.get("console_records_lost")
     ok = doc.get("pass") is True
     lost = [(s["id"], s["lostRecords"]) for s in stops if isinstance(s["lostRecords"], int) and s["lostRecords"] > 0]
     failed_calls = [(s["id"], s["errors"]) for s in stops if isinstance(s["errors"], int) and s["errors"] > 0]
-    # The suite passes when every stop was recorded and the quiet run lost nothing. Records lost while a pod is stopped do not fail the
-    # suite, but Ambit claims that every call is recorded, so a lost record makes this check a warning that names where.
-    status = "fail" if not ok else ("warn" if lost else "pass")
+    # Old reports (before 0.10.0) allowed lost records in planned stops and warned about any lost record. A new report
+    # fails by itself when a planned stop lost a record or a kill lost a record outside the last 2 s or without its
+    # audit-gap record; kill records inside that window are allowed and are not a warning.
+    planned_lost = [(s["id"], s["lostRecords"]) for s in stops
+                    if not legacy and s.get("planned") is True and isinstance(s["lostRecords"], int) and s["lostRecords"] > 0]
     if not ok:
+        status = "fail"
         reason = str(doc.get("reason") or "the restart suite failed")
-    elif lost:
+    elif legacy and lost:
+        status = "warn"
         reason = "; ".join(f"{n} audit {plural(n, 'record')} lost while {c} was stopped" for c, n in lost)
+    elif planned_lost:
+        status = "warn"
+        reason = "; ".join(f"{n} audit {plural(n, 'record')} lost while {c} was stopped" for c, n in planned_lost)
     else:
+        status = "pass"
         reason = ""
-    return check("restarts", "reliable", title, status, f"{len(stops)} stops under load",
-                 "Each component is stopped under steady traffic; the suite counts failed calls and lost audit records, and the time until the pod is ready again.",
-                 reason, {"stops": stops, "totals": doc.get("totals"), "lost": [{"stop": c, "records": n} for c, n in lost],
-                          "failedCalls": [{"stop": c, "calls": n} for c, n in failed_calls],
-                          "passRule": "The suite passes when every stop recorded the time until the pod was ready again and ended without an error, and a quiet run "
-                                      "(no pod stopped) sent requests, stored every audit record once, and the number of stored records was confirmed. "
-                                      "It does not fail for failed calls or lost audit records while a pod is stopped. Failed calls while a pod is stopped are shown in the "
-                                      "table. This check warns for a lost audit record, because Ambit claims that every call is recorded."},
+    raw_not = doc.get("not_measured")
+    if isinstance(raw_not, list) and raw_not:
+        not_measured = [str(x) for x in raw_not]
+    elif legacy:
+        not_measured = ["duplicate policy: not measured", "kill window and audit-gap record: not measured",
+                        "console records: not measured"]
+    else:
+        not_measured = []
+    if legacy:
+        pass_rule = ("The suite passes when every stop recorded the time until the pod was ready again and ended without an error, and a quiet run "
+                     "(no pod stopped) sent requests, stored every audit record once, and the number of stored records was confirmed. "
+                     "It does not fail for failed calls or lost audit records while a pod is stopped. Failed calls while a pod is stopped are shown in the "
+                     "table. This check warns for a lost audit record, because Ambit claims that every call is recorded.")
+    else:
+        pass_rule = ("The suite passes when the quiet run sent requests, stored every audit record once and had a confirmed count; every planned stop "
+                     "(gateway, guard, collector, clickhouse, collector+clickhouse, clickhouse:12m, console, controller) lost no gateway audit record, "
+                     "gave no audit-gap record (except collector+clickhouse, where store-away records are allowed and counted) and had a confirmed "
+                     "count, and no duplicate when ALLOW_DUPLICATES=0; every kill (gateway, collector) lost records only when each lost request, "
+                     "including one written with no HTTP answer, was dispatched within 2 s before the container ended (1 s tolerance for whole-second "
+                     "times) and exactly one audit-gap record for the part covered every lost record; and a planned console stop stored one record for "
+                     "every console action it answered. Failed calls while a stop runs do not fail the suite; they are shown in the table. An upgrade "
+                     "from a previous release is not measured by this suite.")
+    summary = ("Each component is stopped under steady traffic; the suite counts failed calls and lost audit records, and the time until the pod is ready again.")
+    if not_measured:
+        summary += " Not measured in this report: " + "; ".join(not_measured) + "."
+    detail = {"stops": stops, "totals": doc.get("totals"), "lost": [{"stop": c, "records": n} for c, n in lost],
+              "failedCalls": [{"stop": c, "calls": n} for c, n in failed_calls],
+              "passRule": pass_rule, "notMeasured": not_measured}
+    if not legacy:
+        detail.update({"allowDuplicates": doc.get("allow_duplicates"), "duplicateRule": doc.get("duplicate_rule"),
+                       "consoleAuditLossMeasured": doc.get("console_audit_loss_measured"),
+                       "killWindowSeconds": doc.get("kill_window_seconds"),
+                       "killEndToleranceSeconds": doc.get("kill_end_tolerance_seconds"),
+                       "storeAwayGapRecords": (doc.get("totals") or {}).get("store_away_gap_records")})
+    return check("restarts", "reliable", title, status, f"{len(stops)} stops under load", summary, reason, detail,
                  raw=raw.add("restarts.json", path))
 
 
@@ -634,9 +677,50 @@ def rollback_check(proof_dir, summary, raw):
         return not_run("rollback", "reliable", title, problem)
     ok = doc.get("pass") is True
     phases = {k: bool((v or {}).get("passed")) for k, v in (doc.get("phases") or {}).items()}
-    return check("rollback", "reliable", title, "pass" if ok else "fail", "Upgrade and rollback checked" if ok else "A check failed",
-                 "The previous release is installed, upgraded to this release with ambit upgrade, and rolled back; the same checks run before, after the upgrade and after the rollback.",
-                 "" if ok else str(doc.get("reason") or "a rollback check failed"), {"phases": phases, "checks": len(doc.get("checks") or []), "previous": (doc.get("previous") or {}).get("chart_version")},
+    raw_ua = doc.get("upgrade_audit")
+    if isinstance(raw_ua, dict) and raw_ua.get("measured") is True:
+        ua = {"measured": True, "pass": raw_ua.get("pass") is True,
+              "previousVersion": raw_ua.get("previous_version"), "candidateVersion": raw_ua.get("candidate_version"),
+              "started": raw_ua.get("started"), "ended": raw_ua.get("ended"),
+              "sent": raw_ua.get("calls_sent"), "answered": raw_ua.get("answered"),
+              "recordsStored": raw_ua.get("records_stored"), "lostRecords": raw_ua.get("lost_records"),
+              "lostByPart": raw_ua.get("lost_by_part"), "duplicates": raw_ua.get("duplicate_records"),
+              "duplicateRule": raw_ua.get("duplicate_rule"),
+              "notRestarted": raw_ua.get("not_restarted") or [],
+              "notConnected": raw_ua.get("not_connected_requests"),
+              "unanswered": raw_ua.get("unanswered_requests"),
+              "unansweredWithoutRecord": raw_ua.get("unanswered_without_record"),
+              "noAnswer": (raw_ua.get("not_connected_requests") or 0) + (raw_ua.get("unanswered_requests") or 0),
+              "auditGapRecords": raw_ua.get("audit_gap_records"), "auditGapOk": raw_ua.get("audit_gap_ok"),
+              "storeAwayGapRecords": raw_ua.get("store_away_gap_records"),
+              "reason": raw_ua.get("reason") or ""}
+    elif isinstance(raw_ua, dict):
+        ua = {"measured": False, "reason": raw_ua.get("reason") or "not measured"}
+    else:
+        ua = {"measured": False, "reason": "not measured in this report (the report has no upgrade_audit)"}
+    lb = ua.get("lostByPart") or {}
+    note = ("Upgrade audit: " + f"{ua.get('sent')} requests sent, {ua.get('answered')} answered, {ua.get('recordsStored')} records stored, "
+            f"lost: gateway {lb.get('gateway')}, guard {lb.get('guard')}, console {lb.get('console')}; "
+            f"{ua.get('duplicates')} duplicates, no answer: {ua.get('notConnected')} not connected, "
+            f"{ua.get('unanswered')} written without answer ({ua.get('unansweredWithoutRecord')} without a record), "
+            f"audit-gap {ua.get('auditGapOk')} ({ua.get('storeAwayGapRecords')} store-away). "
+            + (f"Not restarted by this upgrade: {', '.join(ua['notRestarted'])}. " if ua.get("notRestarted") else "")
+            + ("Upgrade audit passed." if ua.get("pass") else "Upgrade audit failed.")) if ua["measured"] else (
+            "Upgrade audit: not measured in this report" + (": " + ua["reason"] if ua.get("reason") and "not measured" not in ua["reason"] else "") + ".")
+    detail = {"phases": phases, "checks": len(doc.get("checks") or []),
+              "previous": (doc.get("previous") or {}).get("chart_version"),
+              "upgradeAudit": ua, "notMeasured": ([] if ua["measured"] else ["upgrade audit: not measured"])}
+    if not ok:
+        status = "fail"
+    elif not ua["measured"]:
+        status = "warn"
+    elif ua.get("pass") is not True:
+        status = "fail"
+    else:
+        status = "pass"
+    return check("rollback", "reliable", title, status, "Upgrade and rollback checked" if status == "pass" else ("Upgrade audit not measured" if status == "warn" else "A check failed"),
+                 "The previous release is installed, upgraded to this release with ambit upgrade, and rolled back; the same checks run before, after the upgrade and after the rollback. " + note,
+                 "" if ok and status == "pass" else (str(doc.get("reason") or note if not ok else note)), detail,
                  raw=raw.add("rollback.json", path))
 
 

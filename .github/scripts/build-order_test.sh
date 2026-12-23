@@ -21,6 +21,7 @@ quick=(
   "Helm lint and deterministic render"
   "Alert rules (promtool unit tests)"
   "Collector hashes the session IDs (the chart's collector config, in its pinned image)"
+  "Collector sends synchronous inserts and ClickHouse removes a repeated block (the chart's collector config, in its pinned image)"
   "Result compression saves tokens (offline tokenizer)"
 )
 slow=(
@@ -93,6 +94,7 @@ cmd "Versions script tests (recorded API answers, no network)" "hack/versions_te
 cmd "Helm lint and deterministic render" "make lint"
 cmd "Alert rules (promtool unit tests)" "test/alerts.sh"
 cmd "Collector hashes the session IDs (the chart's collector config, in its pinned image)" "test/collector-session.sh"
+cmd "Collector sends synchronous inserts and ClickHouse removes a repeated block (the chart's collector config, in its pinned image)" "test/collector-dedup.sh"
 cmd "Result compression saves tokens (offline tokenizer)" "TestTokenRatios"
 cmd "Go vet, unit and integration tests (envtest API server)" "go test -count=1 ./..."
 cmd "Go tests on a real ClickHouse (Audit filters, outcome table, refusal reasons, capture counters, the collector's user)" "TestAuditFiltersAgainstClickHouse"

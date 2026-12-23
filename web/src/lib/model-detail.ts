@@ -5,14 +5,14 @@ import { ruleWho, shellUrl, sq, type RuleUse } from "./detail.ts"; // relative w
 export const rulesNamingModel = (rules: RuleView[], model: string): RuleUse[] =>
   rules.filter((r) => r.models.includes(model)).map((r) => ({ rule: r.name, what: "this model", who: ruleWho(r) }));
 
-export const modelProblems = (m: { ready: string; message: string }): string[] =>
+export const modelProblems = (m: { ready: string; message?: string }): string[] =>
   m.ready === "False" ? [`Degraded: ${m.message || "the model is not ready"}`] : [];
 
 // The one-line reason the Models list shows under a Degraded status (a pure string, so the table stays short).
-export const degradedReason = (m: { ready: string; message: string }) => m.ready === "False" ? m.message || "not ready" : "";
+export const degradedReason = (m: { ready: string; message?: string }) => m.ready === "False" ? m.message || "not ready" : "";
 
 // Where the key of a model comes from; the value is never shown.
-export const keySource = (m: { keySecret: string; consoleKey: boolean }) =>
+export const keySource = (m: { keySecret?: string; consoleKey?: boolean }) =>
   m.keySecret ? (m.consoleKey ? `Secret ${m.keySecret}, created by the console` : `Secret ${m.keySecret}, managed outside the console`) : "The gateway's cloud identity";
 
 // The test call under "Test this model". The key is typed hidden, never put in the text; the model is the name clients

@@ -25,12 +25,19 @@ exporters:
     logs_table_name: otel_logs
     ttl: {{ include "ambit.evidence.retention" . }}
     create_schema: true
+    # Synchronous inserts, sent on the connection so it also overrides a server default or a user profile that turns
+    # asynchronous inserts on. With ClickHouse 26.3's block deduplication window, a repeat and a new asynchronous insert
+    # in one flush of a partitioned table can lose the new block (Invalid partition key size: 0); synchronous inserts
+    # are separate blocks, so the window drops only the repeat.
+    async_insert: false
+    connection_params: { async_insert: "0" }
     # While ClickHouse refuses writes, failed batches wait here for a retry. Capped in bytes: unbounded,
     # this queue grew until the collector was killed at its memory limit (24-hour soak, 2026-10-01).
     # Batching stays in the batch processor (2 s): the exporter's own queue batching (on by default since collector 0.167.0)
     # is off, so that one queue entry stays one batch and the queue size above keeps its meaning.
     sending_queue: { enabled: true, sizer: bytes, queue_size: 67108864, batch: { enabled: false } }
-    retry_on_failure: { enabled: true }
+    # Retry until the batch is written or the queue is full (max_elapsed_time 0 disables the default 5-minute limit).
+    retry_on_failure: { enabled: true, max_elapsed_time: 0 }
   {{- if include "ambit.export.enabled" . }}
   {{- with .Values.evidence.export.otlp }}
   # evidence.export.otlp (docs/audit.md): a copy of every record to the customer's own receiver, from its own pipeline (logs/export).

@@ -147,6 +147,8 @@ jobs:
         run: test/lib-kindnode_test.sh
       - name: test/upgrade.sh refuses the steps that cannot run inside it, before any cluster call
         run: test/upgrade-steps_test.sh
+      - name: The traffic of test/upgrade.sh counts only a complete JSON-RPC result as a good answer
+        run: test/upgrade-traffic_test.sh
       - name: The step scripts wait for ToolHive's restart of the MCP proxies, with a bound, and count the failed requests of an upgrade
         run: test/lib-toolhive_test.sh
       - name: The step scripts leave out pods that are being deleted when they list pods after a restart
@@ -276,7 +278,7 @@ jobs:
     # may connect from any address: this container lives only for this job.
     services:
       clickhouse:
-        image: clickhouse/clickhouse-server:26.3.80.13@sha256:d7081fb8a7aac97313b678696f5b88eb3a7f598c7520297992ac2eced6726577
+        image: clickhouse/clickhouse-server:26.3.83.10@sha256:14fd78f6c843ad07e4c889829590e0ce4f9f9cf29ddb92d74452d5d2450e0e91
         env: { CLICKHOUSE_SKIP_USER_SETUP: "1" }
         ports: ["8123:8123"]
         options: >-
@@ -348,6 +350,8 @@ jobs:
         run: test/alerts.sh
       - name: Collector hashes the session IDs (the chart's collector config, in its pinned image)
         run: test/collector-session.sh
+      - name: Collector sends synchronous inserts and ClickHouse removes a repeated block (the chart's collector config, in its pinned image)
+        run: test/collector-dedup.sh
       - name: Result compression saves tokens (offline tokenizer)
         run: go test -count=1 -tags tokencheck -run TestTokenRatios ./internal/guard
       - name: govulncheck (reachable findings fail; module-only findings are listed)
@@ -383,7 +387,7 @@ jobs:
           curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS capture_counters_test'
           curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS steps_test'
           curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS tool_health'
-          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse TestCaptureStoreOnClickHouse TestCaptureEraseOnClickHouse TestCaptureEraseStepsDeletesBySubject TestCaptureErasureFollowUpsOnClickHouse TestCaptureDeleteRowsOverTheDropLimitOnClickHouse TestStepsTableOfThe081DDLGetsSubject TestStepsTableOfAnOlderConsoleGetsTheNewColumns TestStepsSubjectFillPersonRowsOnly TestStepsSubjectFillCoversWholeTable TestStepsSubjectFillFillsRowsWrittenLater TestStepsSubjectFillRunsTwiceAtOnce TestStepsSubjectFillWithLateViewRecord TestStepsSubjectFillTombstones TestStepsSubjectFillTombstoneDeleteRunsAfterUpdateFailure TestStepsTombstonesNeedStateTable TestStepsFindErasedSubjectsWithoutSessionsTable TestStepsTombstonesSaltChanged TestStepsSubjectFillPersonFromActorWithoutRaw TestStepsSubjectFillNoSensitiveInQueryLog TestStepsBackfillCopyErasedDuringResume TestStepsBackfillPersonScopedErasure TestStepsEraseLegacySubjectOnlyAgentRow TestStepsErasePersonPeriod TestStepsEraseSinglePersonRecordSubjects TestStepsEraseSubjectMatchOnlyWithoutEmail TestStepsEraseRowWithoutIssuerMatched TestStepsErasePersonActorIssuer TestStepsEraseLegacyRawKeyIssuer TestStepsEraseAmbiguousRawKey TestStepsEraseAmbiguousKeyTwoPeople TestStepsEraseUnicodeEmail TestStepsEraseSubjectOnlyPersonActor TestStepsEraseEmptyIssuerMatchesAnyIssuer TestStepsEraseManySubjectsInBatches TestCardsCountPeopleByOneRule TestCollectorUserOnClickHouse TestInsertWithoutSQLSecurityIsHalfDone TestViewsFollowTheConsoleUserOnClickHouse"
+          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestProtocolRefusalsAreNotCalls TestAuditPeriodOfOneNanosecondAgainstClickHouse TestDedupWithoutAlterWarnsOnClickHouse TestDedupOnClickHouse TestCaptureCountersOnClickHouse TestCaptureStoreOnClickHouse TestCaptureEraseOnClickHouse TestCaptureEraseStepsDeletesBySubject TestCaptureErasureFollowUpsOnClickHouse TestCaptureDeleteRowsOverTheDropLimitOnClickHouse TestEraseStatementsEmptyAnAddressInASearchedURL TestStepsTableOfThe081DDLGetsSubject TestStepsTableOfAnOlderConsoleGetsTheNewColumns TestStepsSubjectFillPersonRowsOnly TestStepsSubjectFillCoversWholeTable TestStepsSubjectFillFillsRowsWrittenLater TestStepsSubjectFillRunsTwiceAtOnce TestStepsSubjectFillWithLateViewRecord TestStepsSubjectFillTombstones TestStepsSubjectFillTombstoneDeleteRunsAfterUpdateFailure TestStepsTombstonesNeedStateTable TestStepsFindErasedSubjectsWithoutSessionsTable TestStepsTombstonesSaltChanged TestStepsSubjectFillPersonFromActorWithoutRaw TestStepsSubjectFillNoSensitiveInQueryLog TestStepsBackfillCopyAfterAlterDelete TestStepsBackfillDroppedCopyIsAnError TestStepsBackfillCopyErasedDuringResume TestStepsBackfillPersonScopedErasure TestStepsEraseLegacySubjectOnlyAgentRow TestStepsErasePersonPeriod TestStepsEraseSinglePersonRecordSubjects TestStepsEraseSubjectMatchOnlyWithoutEmail TestStepsEraseRowWithoutIssuerMatched TestStepsErasePersonActorIssuer TestStepsEraseLegacyRawKeyIssuer TestStepsEraseAmbiguousRawKey TestStepsEraseAmbiguousKeyTwoPeople TestStepsEraseUnicodeEmail TestStepsEraseSubjectOnlyPersonActor TestStepsEraseEmptyIssuerMatchesAnyIssuer TestStepsEraseManySubjectsInBatches TestCardsCountPeopleByOneRule TestCollectorUserOnClickHouse TestInsertWithoutSQLSecurityIsHalfDone TestViewsFollowTheConsoleUserOnClickHouse"
           go test -count=1 -v -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/console | tee /tmp/clickhouse-tests.log
           for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
       - name: Chart rules (ambit-router shape and RBAC)

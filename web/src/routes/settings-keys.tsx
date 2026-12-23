@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PersonLink } from "@/components/person-link";
 import { Link } from "@tanstack/react-router";
 import { useConfig } from "@/api";
 import { Button } from "@/components/ui/button";
@@ -124,7 +125,7 @@ function KeyCell({ r, live }: { r: HistoryRow; live: Set<string> }) {
 }
 function OwnerText({ owner }: { owner: string }) {
   const account = accountName(owner);
-  return account ? <Link to={`/settings/service-accounts/${encodeURIComponent(account)}`} className={linkClass}>{owner}</Link> : <>{owner || <span className="text-muted">–</span>}</>;
+  return account ? <Link to={`/settings/service-accounts/${encodeURIComponent(account)}`} className={linkClass}>{owner}</Link> : owner ? <PersonLink email={owner} /> : <span className="text-muted">–</span>;
 }
 
 function History() {

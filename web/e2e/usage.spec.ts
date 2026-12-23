@@ -2,6 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { signInIfLive } from "./detail-mock";
 
+const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+
 // The Usage page (issue #494, "Overview board"): period and compare, filters in the address, six tiles, the chart stacked
 // by model, the breakdown cards, CSV, and every state. Every /api call is answered here with made-up data (people at
 // example.com), so these tests send nothing to a cluster and run against any console build:
@@ -55,6 +57,7 @@ function summary(s: State, u: URL) {
   };
   const cur = period(days, 2, 3, 1);
   if (s.noCost) delete cur.totals.cost;
+  if (s.withoutCounts) cur.totals.callsWithoutCounts = s.withoutCounts;
   const out: any = { summary: true, days: count, countedSince: s.countedSince, filters: [...q.keys()].filter((k) => !["period", "from", "to", "compare", "format"].includes(k)).map((k) => `${k}=${q.get(k)}`).join("; ") || "none",
     costNote: "Cost is an estimate at the current Model prices.", ...cur };
   if (q.get("compare") === "true") {
@@ -105,7 +108,8 @@ async function mock(page: Page, s: State): Promise<string[]> {
         if (u.searchParams.get("format") === "csv") return route.fulfill({ status: 200, contentType: "text/csv; charset=utf-8", headers: { "Content-Disposition": `attachment; filename="usage-by-${by}.csv"` }, body: "x\r\n" });
         const bad = s.breakdownStatus[by];
         if (bad) return json(route, { error: "The audit store did not answer." }, bad);
-        const rows = by === "model" && s.keyModel ? [{ name: "ambit_abcdefghijklmnopqrstu", ...fig({ requests: 1, refused: 1 }) }, ...names[by]] : names[by];
+        const listed = by === "person" && s.withoutCounts ? names.person.map((r, i) => i ? r : { ...r, callsWithoutCounts: s.withoutCounts }) : names[by];
+        const rows = by === "model" && s.keyModel ? [{ name: "ambit_abcdefghijklmnopqrstu", ...fig({ requests: 1, refused: 1 }) }, ...names[by]] : listed;
         return json(route, { by, from: "", to: "", countedSince: s.countedSince, filters: "none", top: by === "model" ? 2 : 10, names: by === "model" ? 5 : rows.length, rows: s.empty ? [] : rows, costNote: "" });
       }
       default: return json(route, p.startsWith("/api/") ? [] : {});
@@ -433,8 +437,11 @@ test("CSV: every table has a download link with the same period and filters, and
   await expect(page.getByTestId("csv-model")).toHaveAttribute("href", "/api/usage/breakdown?period=7d&model=gpt&by=model&format=csv");
   await expect(page.getByTestId("csv-server")).toHaveAttribute("href", /by=server&format=csv/);
   await expect(page.getByTestId("csv-person")).toHaveAttribute("href", /by=person&format=csv/);
+  // A download started by the link is not seen by page.route: against the local Vite server /api/usage/breakdown answers
+  // index.html, so only the live console can prove its Content-Disposition file name (AMBIT_ADMIN_PASSWORD set).
+  test.skip(!password, "needs a live console: the mock server cannot answer the download, so the console's Content-Disposition file name is checked there (AMBIT_ADMIN_PASSWORD not set)");
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("csv-model").click()]);
-  expect(download.suggestedFilename()).toMatch(/\.(csv|txt)$/); // the console names the file in Content-Disposition; the mock's header is not used by Chrome
+  expect(download.suggestedFilename()).toMatch(/\.(csv|txt)$/); // the console names the file in Content-Disposition
 });
 
 test("the retention of email and key ID is said in the Who card", async ({ page }) => {
@@ -554,7 +561,7 @@ test("a long custom period (400 days) draws one bar a day, with names for every 
   await expect(page.getByTestId("usage-bars").getByRole("listitem")).toHaveCount(400);
   expect(await noSideways(page)).toBe(true);
   await page.setViewportSize(PHONE);
-  expect(await noSideways(page)).toBe(true);
+  await expect.poll(() => noSideways(page)).toBe(true);
   // dense bars keep a visible top line on the MCP segment and no side border (the outline is the 3:1 distinction)
   const mcp = page.getByTestId("usage-bars").getByRole("listitem").last().locator("span.border-accent-text");
   expect(await mcp.first().evaluate((e) => { const c = getComputedStyle(e); return [c.borderTopWidth, c.borderLeftWidth, c.borderBottomWidth]; })).toEqual(["2px", "0px", "0px"]);
@@ -643,3 +650,14 @@ for (const scheme of ["light", "dark"] as const) {
     expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
   });
 }
+
+test("calls without token counts are said, not shown as 0 tokens", async ({ page }) => {
+  await open(page, fresh(), "/usage?period=7d");
+  await expect(tile(page, "cost")).toBeVisible();
+  await expect(page.getByTestId("usage-unknown")).toHaveCount(0);
+  await open(page, { ...fresh(), withoutCounts: 3 }, "/usage?period=7d");
+  await expect(page.getByTestId("usage-unknown")).toHaveText("3 model calls have no token counts: their tokens and cost are not in these figures. A spending limit charges a streamed one an estimate.");
+  // The table by person says whose calls those are.
+  await expect(page.getByTestId("row-person").filter({ hasText: "user01@example.com" })).toContainText("3 without counts");
+  await expect(page.getByTestId("table-person")).not.toContainText("0 without counts");
+});

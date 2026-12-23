@@ -6,6 +6,7 @@ import (
 	"errors"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"google.golang.org/protobuf/types/known/structpb"
+	"k8s.io/apimachinery/pkg/types"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,9 +25,20 @@ var legacy = controller.LegacyFingerprint("get_customer", "Look up a customer", 
 
 type fakePins map[string][2]map[string]string
 
-func (f fakePins) Pins(_ context.Context, s string) (map[string]string, map[string]string, bool) {
+// "github" stands for a server with a connection.
+func (f fakePins) Pins(_ context.Context, s string) ServerPins {
 	p, ok := f[s]
-	return p[0], p[1], ok
+	sp := ServerPins{UID: types.UID(s), Approved: p[0], Current: p[1], Pinned: ok}
+	if s == "github" {
+		sp.Connection = "github"
+	}
+	return sp
+}
+
+// pinMaps is what most tests look at of a Server's pins.
+func pinMaps(ctx context.Context, p Pins, server string) (approved, current map[string]string, pinned bool) {
+	s := p.Pins(ctx, server)
+	return s.Approved, s.Current, s.Pinned
 }
 
 var pins = fakePins{"crm": {{"get_customer": good}, {"get_customer": good}}}
@@ -125,8 +137,8 @@ func TestResultThatIsNotAnObjectIsWithheld(t *testing.T) {
 			t.Errorf("%s: want the result withheld, got %v", body, res)
 		}
 	}
-	// An empty result object still passes.
-	if res, _ := g.CheckResponse(t.Context(), &extmcp.McpResponse{ServiceNames: []string{"crm"}, Method: "tools/call", McpResponse: []byte(`{}`)}); res.GetPass() == nil {
+	// A result with nothing in it still passes.
+	if res, _ := g.CheckResponse(t.Context(), &extmcp.McpResponse{ServiceNames: []string{"crm"}, Method: "tools/call", McpResponse: []byte(`{"content":[]}`)}); res.GetPass() == nil {
 		t.Fatalf("empty result: %v", res)
 	}
 }

@@ -70,7 +70,7 @@ export const GROUPS: Group[] = [
     {id: 'platforms', q: 'Does Ambit work with Claude.ai, Copilot Studio or Grok Bot?', a: [
       'The docs have setups for Grok Bot, Copilot Studio, AWS AgentCore, Cloudflare Agents and a shared Claude.ai team key, through the public front door, which is experimental; they are tested with the requests the platforms send, not yet with live accounts. See [How to connect hosted agents to your MCP gateway](/docs/front-door).']},
     {id: 'spend', q: 'How do I set spending limits per team?', a: [
-      'When budgets are on (`limits.enabled`, off until you set it), create a Budget for an identity-provider group. It limits what the whole group and each person in it may use per day of model requests, in requests or in estimated dollars, and refuses further requests with HTTP 429 until midnight UTC; a request already in progress can take a dollar limit over its cap. The dollar figure is an estimate from token counts and a price list. See [How to set per-team LLM spending limits](/docs/guides/spending-limits).']},
+      'When budgets are on (`limits.enabled`, off until you set it), create a Budget for an identity-provider group. It limits what the whole group and each person in it may use per day of model requests, in requests or in estimated dollars, and refuses further requests with HTTP 429 until midnight UTC; a request already in progress can take a dollar limit over its cap. The dollar figure is an estimate from token counts and a price list; a streamed answer that ends without token counts is charged an estimate of them. Set a per-minute limit next to a dollar limit. See [How to set per-team LLM spending limits](/docs/guides/spending-limits).']},
   ]},
   {id: 'compare', title: 'How Ambit compares', items: [
     {id: 'vs-agentgateway', q: 'How is it different from agentgateway?', a: [
@@ -84,7 +84,7 @@ export const GROUPS: Group[] = [
   ]},
   {id: 'limits', title: 'Limits and status', items: [
     {id: 'experimental', q: 'What is experimental?', a: [
-      'In 0.9.x: agents, the public front door for hosted platforms, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.8.x. The rest of Ambit is alpha: the API is `v1alpha1`.']},
+      'In 0.10.x: agents, the public front door for hosted platforms, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.8.x. The rest of Ambit is alpha: the API is `v1alpha1`.']},
     {id: 'latency', q: 'Does Ambit slow down calls?', a: [
       'A little. In the Ambit Proven report of 0.9.0, measured on a GitHub-hosted runner, Ambit added 0.8 to 1.5 ms at the median to a model call, and 2.1 to 3.1 ms at the median to an MCP tool call through the guard. Real clusters differ: [the method](/docs/performance) shows how to measure it on yours.']},
     {id: 'not-use', q: 'When should I not use Ambit?', a: [

@@ -35,7 +35,7 @@ func modeFixture(t *testing.T, accessModeFlag string, data map[string]string) (h
 func TestConfigReportsPublishedAccessMode(t *testing.T) {
 	h, a := modeFixture(t, "audit", map[string]string{"mode": "audit", "modeSince": "2026-10-12T10:00:00Z",
 		"rulesVersion": "3f9a1c2b7d10", "rulesSince": "2026-10-14T16:20:00Z"})
-	cfg := decodeAs[Config](t, do(t, h, "GET", "/api/config", user(a, "x@example.com", RoleViewer), nil).Body.String())
+	cfg := decodeAs[Config](t, do(t, h, "GET", "/api/config", user(a, "x@example.com", RoleAdmin), nil).Body.String())
 	if cfg.AccessMode != "audit" || cfg.ModeSince != "2026-10-12T10:00:00Z" || cfg.RulesVersion != "3f9a1c2b7d10" || cfg.RulesSince != "2026-10-14T16:20:00Z" || cfg.Pending != nil {
 		t.Fatalf("%+v", cfg)
 	}

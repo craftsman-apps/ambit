@@ -199,7 +199,8 @@ type Masking struct {
 }
 
 // Withheld is the guard's withheld record of one call: the reason, as a fixed name (not-json-object, hidden-characters,
-// masking-failed, keys-collide, injection-rejected, injection-too-many, injection-webhook-failed).
+// masking-failed, keys-collide, injection-rejected, injection-too-many, injection-webhook-failed,
+// unchecked-kind).
 type Withheld struct {
 	Reason string `json:"reason"`
 }

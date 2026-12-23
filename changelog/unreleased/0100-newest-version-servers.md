@@ -1,0 +1,1 @@
+- A server from an image that also speaks a newer MCP version is asked in 2025-11-25. One that was locked to the newer version is restarted once; one that accepts only the newer version shows `Ready=False`, reason `NewestVersionOnly`.

@@ -125,3 +125,13 @@ apiKeyAuthentication:
     expression: '"x-api-key" in request.headers ? request.headers["x-api-key"] : request.headers["authorization"].replace("Bearer ", "")'
 {{- end }}
 {{- end -}}
+
+{{/* identity.PersonAttr: the person the gateway tells the token broker (x-ambit-person): a valid key's person, an Ambit token's
+ambit_person, "external" for a token of another issuer. Takes the root context. */}}
+{{- define "ambit.identity.brokerPerson" -}}
+{{- $iss := include "ambit.agents.tokenIssuer" . -}}
+{{- $other := `((has(jwt.sub)) ? "external" : "")` -}}
+{{- $jwt := $other -}}
+{{- if $iss -}}{{- $jwt = printf `((has(jwt.iss) && jwt.iss == %s) ? ((has(jwt.ambit_person) && type(jwt.ambit_person) == string) ? jwt.ambit_person : "") : %s)` ($iss | toJson) $other -}}{{- end -}}
+(({{ include "ambit.identity.validKey" . }}) ? ((has(apiKey.person) && type(apiKey.person) == string) ? apiKey.person : "") : {{ $jwt }})
+{{- end -}}

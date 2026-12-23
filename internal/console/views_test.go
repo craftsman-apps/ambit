@@ -66,10 +66,11 @@ type viewsFixture struct {
 	cat     *Catalog
 	cookies map[string]*http.Cookie // viewer, owner, approver, admin
 	agent   string                  // the owner's agent
+	person  map[string]string       // by email
 }
 
 func (f *viewsFixture) cookie(email, role string, groups ...string) *http.Cookie {
-	s := Session{ID: randomString(), Sub: "sub-" + role, Email: email, Name: role, Role: role, Groups: groups, Person: "p-" + email,
+	s := Session{ID: randomString(), Sub: "sub-" + role, Email: email, Name: role, Role: role, Groups: groups, Person: f.person[email],
 		Exp: time.Now().Add(time.Hour).Unix(), SignedIn: t0.Unix()}
 	f.auth.Sessions.AddSession(s)
 	return &http.Cookie{Name: SessionCookie, Value: f.auth.codec.Encode(s)}
@@ -165,6 +166,16 @@ func newViewsFixture(t *testing.T) *viewsFixture {
 		LLMURL: "http://llm.localtest.me:8080", MCPURL: "http://mcp.localtest.me:8080/mcp",
 		GitOps: &GitOps{Repo: &viewsRepo{}, Repository: "private-org/config", Branch: "private-branch", Dir: "ambit"}}
 	f := &viewsFixture{h: NewServer(auth, testSPA, LoginOptions{}, cat), c: c, auth: auth, keys: keys, cat: cat}
+	// Each reader holds their address, so that they can own agents and grants.
+	person := map[string]string{}
+	for _, email := range []string{viewerEmail, ownerEmail, approverEmail, rootEmail} {
+		id, err := keys.BindPerson(context.Background(), email, signIn1(srcAcme, "views-"+email), ViaConsole)
+		if err != nil {
+			t.Fatal(err)
+		}
+		person[email] = id
+	}
+	f.person = person
 	f.cookies = map[string]*http.Cookie{
 		"viewer":   f.cookie(viewerEmail, RoleViewer, "eng"),
 		"owner":    f.cookie(ownerEmail, RoleViewer, "eng"),
@@ -173,8 +184,8 @@ func newViewsFixture(t *testing.T) *viewsFixture {
 	}
 	// Every reader has a broken grant whose error text names an address inside the installation.
 	for _, email := range []string{viewerEmail, ownerEmail, approverEmail, rootEmail} {
-		if err := grants.Put(context.Background(), &Grant{Email: email, Person: "p-" + email, Connection: "jira", State: grantBrokenState,
-			AccessToken: "t", ConnectedAt: t0, CheckedAt: t0,
+		if err := grants.Put(context.Background(), &Grant{Email: email, Person: person[email], Connection: "jira", State: grantBrokenState,
+			AccessToken: "access-token-value", ConnectedAt: t0, CheckedAt: t0,
 			Error: `the provider refused to renew access: Post "http://private-token-host.svc/token": connection refused`}); err != nil {
 			t.Fatal(err)
 		}
@@ -270,6 +281,8 @@ func TestAdminRoutesRefuseEveryoneElse(t *testing.T) {
 	}
 }
 
+var zonedTimeRE = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d`)
+
 // answers asks every compared route as one reader and returns the answers by path, with the values that change from run to
 // run replaced.
 func (f *viewsFixture) answers(t *testing.T, who string) map[string]any {
@@ -295,7 +308,18 @@ func (f *viewsFixture) answers(t *testing.T, who string) map[string]any {
 			}
 			raw, _ := json.Marshal(map[string]any{"status": r.Code, "body": body})
 			var clean any
-			_ = json.Unmarshal([]byte(strings.ReplaceAll(string(raw), f.agent, "AGENT")), &clean)
+			text := strings.ReplaceAll(string(raw), f.agent, "AGENT")
+			for email, id := range f.person { // a new random ID in every run
+				text = strings.ReplaceAll(text, id, "PERSON-"+email)
+			}
+			text = zonedTimeRE.ReplaceAllStringFunc(text, func(v string) string { // the machine's time zone
+				at, err := time.Parse(time.RFC3339, v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return at.UTC().Format(time.RFC3339)
+			})
+			_ = json.Unmarshal([]byte(text), &clean)
 			out[strings.ReplaceAll(path, f.agent, "AGENT")] = clean
 		}
 	}
@@ -357,7 +381,8 @@ func TestViewsHoldNothingPrivate(t *testing.T) {
 	for _, who := range []string{"viewer", "owner", "approver"} {
 		for path, answer := range f.answers(t, who) {
 			raw, _ := json.Marshal(answer)
-			text := string(raw)
+			// A refusal repeats the name that the reader asked for, which is theirs to know.
+			text := strings.ReplaceAll(string(raw), "no access rule named private-rule", "")
 			// An approver reads every server request to decide on it, the pull request of a request, and the repository it is in.
 			if who == "approver" && (path == "/api/server-requests" || path == "/api/changes/7" || path == "/api/config") {
 				continue

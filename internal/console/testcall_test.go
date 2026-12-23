@@ -748,7 +748,7 @@ func TestAToolThatNeedsArgumentsIsReachedNotFailed(t *testing.T) {
 	if res.Outcome != "failed" || res.Text != "echo returned an error. (The test sends no arguments.) An admin can see the error text." {
 		t.Errorf("another tool error, viewer: %+v", res)
 	}
-	res = decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", f.cookie("admin@acme.com", RoleAdmin), map[string]any{"tool": "echo"}))
+	res = decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", f.cookie("user01@acme.com", RoleAdmin), map[string]any{"tool": "echo"}))
 	if res.Outcome != "failed" || !strings.Contains(res.Text, "echo returned an error: database is down") {
 		t.Errorf("another tool error, admin: %+v", res)
 	}

@@ -335,7 +335,7 @@ func TestRemoteServerRequest(t *testing.T) {
 		t.Fatalf("server %+v %v", srv.Spec, err)
 	}
 	var list []ServerView
-	list = decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user01, nil).Body.String())
+	list = decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user(a, "admin@ambit.local", RoleAdmin), nil).Body.String())
 	for _, s := range list {
 		if s.Name == "jira" && (s.URL != req.URL || s.Connection != "jira") {
 			t.Fatalf("server view %+v", s)

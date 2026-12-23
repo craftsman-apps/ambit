@@ -62,6 +62,19 @@ An MCP call to a server name that does not exist (`tools/call`, `prompts/get`, `
 
 Ambit does not support MCP tasks yet: a `tools/call` that carries the `task` parameter runs normally without a task, and the task methods `tasks/get`, `tasks/result`, `tasks/cancel` and `tasks/list` (and `tasks/update`) are refused in every access mode.
 
+## MCP versions and server restarts
+
+Ambit speaks MCP 2025-11-25 and older with servers. A server that also speaks a newer version works as long as Ambit's request is the first one after its start, so the controller asks in 2025-11-25.
+
+A server that runs from an image can have been locked to a newer version already (a server over `stdio` keeps the version of its first request). Ambit restarts its pod once for each change of the `Server` that meets such a refusal, and `Ready` says `Restarting` meanwhile. The `Server`'s tools and approvals stay. When the server still refuses, `Ready` is `False`, reason `NewestVersionOnly`: use a version of the server that also accepts 2025-11-25. A remote server is not restarted and shows the same reason at once. A `Server` that sets the environment variable `AMBIT_SERVER_RESTART` itself is not restarted by Ambit; the message gives the command.
+
+A server that answered before and does not answer now shows `ToolsRead=False`, reason `ReadFailed`; Ambit notices it at its next read of the server's tools.
+
+After the pod of a server restarts:
+
+- A client may need a new session. A `stdio` server (for example the time or Terraform server) needs a new `initialize` from the client; TypeScript servers over HTTP recover by themselves.
+- While a server is not up, a tool list can leave out its tools without an error. List again, or open a new session.
+
 ## Where Ambit does not fit
 
 - You need a hosted service. Ambit runs only in your Kubernetes cluster.

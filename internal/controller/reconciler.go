@@ -75,6 +75,7 @@ type Reconciler struct {
 
 	toolsRead   map[types.UID]time.Time // when the last successful read of each Server's tools began (single worker, no lock)
 	toolsFailed map[types.UID]time.Time // when a Server's tools last failed to be read
+	restarts    restartState            // servers that refuse ServerProtocolVersion and their one restart (restart.go)
 	admitAt     map[types.UID]time.Time // when to ask a server that has not answered its MCP introduction again
 	admitWait   map[types.UID]time.Duration
 	// ArgumentLimits is true when ambit-guard runs (protection on) and enforces argument limits.
@@ -495,6 +496,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			res.Objects = append(res.Objects, serverNetworkPolicy(*unmarked), mcpServer(*unmarked))
 		}
 	}
+	if err := r.addRestartEnv(res.Objects, servers.Items); err != nil {
+		return reconcile.Result{}, err
+	}
 	SetBrokerPaths(res.Objects, boundServers, conns.Items)
 	ApplyDropped(&res, dropped)
 	var budgets v1.BudgetList
@@ -890,12 +894,14 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		if s.Spec.URL == "" && c.Status == metav1.ConditionTrue && !meta.IsStatusConditionTrue(s.Status.Conditions, "Serving") {
 			c = cond(metav1.ConditionUnknown, "Starting", "running in ToolHive; its tools appear once its MCP server answers")
 		}
-		setReady(&next.Status.Conditions, c, s.Generation)
 		admitted := s.Spec.URL != "" || meta.IsStatusConditionTrue(s.Status.Conditions, "Serving")
 		if c.Status == metav1.ConditionTrue && r.ListTools != nil && admitted { // admission reads the others' tools
 			var tc *metav1.Condition
 			var chosen bool
 			next.Status.Tools, next.Status.ClashingTools, tc, chosen = r.readTools(ctx, *s)
+			if r.restarts.wanted[s.UID] != "" && r.restarts.wanted[s.UID] != r.restarts.done[s.UID] {
+				due(r.now()) // the objects of this pass are applied already
+			}
 			if tc != nil {
 				if tc.Reason == "ReaderUnavailable" {
 					noReader = append(noReader, *s.DeepCopy())
@@ -926,6 +932,17 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		} else {
 			meta.RemoveStatusCondition(&next.Status.Conditions, "ToolsRead")
 		}
+		// A server that refuses the version Ambit asks in: the gateway cannot open a session with it, whatever ToolHive says.
+		var until time.Time
+		c, until = r.restartCondition(*s, r.Namespace, c)
+		if !until.IsZero() {
+			due(until)
+		}
+		// markRunning set ToolHive's verdict in memory: start from the stored condition, so that an unchanged one keeps its time.
+		if old, now := meta.FindStatusCondition(saved.Items[i].Status.Conditions, "Ready"), meta.FindStatusCondition(next.Status.Conditions, "Ready"); old != nil && now != nil {
+			*now = *old
+		}
+		setReady(&next.Status.Conditions, c, s.Generation)
 		if err := r.updateStatus(ctx, saved.Items[i].Status, next.Status, next); err != nil {
 			// The tools just read (and any approvals moved to the new fingerprint) were not saved: read them again
 			// on the retry instead of reusing the stored list until the next refresh.
@@ -1256,6 +1273,7 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, []s
 	}
 	began := r.now().Truncate(time.Microsecond) // the precision of status.toolsReadAt
 	tools, err := r.ListTools(ctx, s)
+	r.noteVersion(s, err)
 	if r.toolsFailed == nil {
 		r.toolsFailed = map[types.UID]time.Time{}
 	}
@@ -1315,11 +1333,10 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, []s
 }
 
 func readFailedMessage(s v1.Server) string {
-	msg := "the last attempt to read this server's tools failed"
 	if len(s.Status.Tools) > 0 {
-		msg += "; the list shown is from an earlier read"
+		return "the server answered before and the last attempt to read its tools failed, so calls to its tools can fail until it answers; the list shown is from an earlier read"
 	}
-	return msg
+	return "the last attempt to read this server's tools failed"
 }
 
 // cannotReadMessage is the ToolsRead message when the chosen reader cannot be used: the console's reason (bounded: it crosses a service
@@ -1407,6 +1424,7 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 	}
 	verdict := map[string]metav1.Condition{}
 	owner := map[string]types.UID{}
+	r.restarts.done = map[types.UID]string{}
 	for i := range list.Items {
 		o := &list.Items[i]
 		if o.GetDeletionTimestamp() != nil { // a deleted Server's object, still being removed: its pod is not ours
@@ -1416,6 +1434,7 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 		for _, ref := range o.GetOwnerReferences() {
 			if ref.Kind == "Server" {
 				owner[o.GetName()] = ref.UID
+				r.restarts.done[ref.UID] = readRestartEnv(o)
 			}
 		}
 	}
@@ -1480,6 +1499,9 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 	}
 	for k, i := range ask {
 		s := &servers[i]
+		if s.Spec.Connection == "" { // the others were only probed
+			r.noteVersion(*s, answers[k].err)
+		}
 		if err := answers[k].err; err != nil {
 			w := min(max(2*r.admitWait[s.UID], admissionRetry), admissionRetryMax)
 			r.admitWait[s.UID], r.admitAt[s.UID] = w, now.Add(w)

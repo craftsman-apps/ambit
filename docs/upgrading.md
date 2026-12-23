@@ -232,6 +232,12 @@ No Helm value changes. This section completes [the release that binds each email
 - **Erasure.** `POST /api/capture/erase` takes an optional `person` (the current person ID or one from `previous`). When the address had more than one person the API requires it and answers `400` without it; the console dialog asks "the current person (since …)" or "the former person (until …)". The Sessions rows and the two printed statements are then limited to that person's period and records; the captured content is keyed by the email address, so erasing either person erases the captured content of the address and marks it as never captured again. After erasing the current person, the owner record keeps only `subjectHash` for each identity (`subject` is cleared), so reuse detection still works and the held-address dialog shows "an earlier account": "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash." Rows before the upgrade keep their meaning; no table is changed.
 - **Rollback.** The 0.8.x gateway policy simply ignores `ambit.person`; the old console and exports ignore the new `person` fields and columns. The erasure API's `person` field is ignored by an older console, which erases by address only.
 
+## To the release that asks servers in MCP 2025-11-25 (0.10.0)
+
+No Helm value changes. `ambit-controller` now reads the tools of a server in MCP 2025-11-25. A server from an image that
+0.9.0 locked to a newer version restarts once after the upgrade, and calls that are in progress on it end. See
+[MCP versions and server restarts](mcp-gateway.md#mcp-versions-and-server-restarts).
+
 ## To the release where the guard uses the newest tool list (0.10.0)
 
 No Helm value changes. Upgrade `ambit-crds` first, then `ambit`, as always (`ambit upgrade` does both in this order):

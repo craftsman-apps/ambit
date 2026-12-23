@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestToolReadPlanAndFailure(t *testing.T) {
 	failed := func() {
 		t.Helper()
 		c := toolsReadOf(t, s)
-		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "ReadFailed" || c.Message != "the last attempt to read this server's tools failed; the list shown is from an earlier read" {
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "ReadFailed" || c.Message != "the server answered before and the last attempt to read its tools failed, so calls to its tools can fail until it answers; the list shown is from an earlier read" {
 			t.Fatalf("ToolsRead %+v", c)
 		}
 		if len(s.Status.Tools) != 1 || !meta.IsStatusConditionTrue(s.Status.Conditions, "ToolsPinned") {
@@ -142,5 +143,56 @@ func TestToolReadTimeIsOneWritePerRead(t *testing.T) {
 	p, w, n := live.passes.Load()-passes, c.writes.Load()-writes, reads.Load()-before
 	if n < 2 || n > 4 || w != n || p != n {
 		t.Fatalf("in 9 s: %d reads, %d passes, %d writes: %v", n, p, w, c.written)
+	}
+}
+
+// A server that refuses the version Ambit asks in is not Ready, and says why without a write on every pass.
+func TestNewestVersionOnlyServer(t *testing.T) {
+	needEnv(t)
+	ns := fmt.Sprintf("ambit-newest-%d", time.Now().UnixNano())
+	namespace(t, ns)
+	ctx := t.Context()
+	f := &fakeServer{speaks: []string{"2026-07-28"}}
+	hs := httptest.NewServer(f)
+	defer hs.Close()
+	s := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "new", Namespace: ns}, Spec: v1.ServerSpec{URL: "https://mcp.new.test/mcp", Transport: "streamable-http"}}
+	if err := envClient.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	c := &counting{Client: envClient}
+	r := &Reconciler{Client: c, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, Now: func() time.Time { return now },
+		ListTools: func(ctx context.Context, sv v1.Server) ([]v1.Tool, error) {
+			sv.Spec.URL = hs.URL
+			return ListTools(ctx, sv)
+		}}
+	pass := func() *metav1.Condition {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := envClient.Get(ctx, client.ObjectKeyFromObject(s), s); err != nil {
+			t.Fatal(err)
+		}
+		return meta.FindStatusCondition(s.Status.Conditions, "Ready")
+	}
+	want := func() {
+		t.Helper()
+		if ready := pass(); ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "NewestVersionOnly" || ready.Message != newestVersionOnlyMessage {
+			t.Fatalf("Ready %+v", ready)
+		}
+	}
+	want()
+	writes := c.writes.Load()
+	want()
+	if c.writes.Load() != writes {
+		t.Fatalf("a pass with nothing new wrote: %v", c.written)
+	}
+	f.mu.Lock()
+	f.speaks = []string{"2025-11-25"}
+	f.mu.Unlock()
+	now = now.Add(toolsRetry)
+	if ready := pass(); ready == nil || ready.Status != metav1.ConditionTrue {
+		t.Fatalf("Ready after the server answers: %+v", ready)
 	}
 }

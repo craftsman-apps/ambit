@@ -425,7 +425,7 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	c := mcp.NewClient(&mcp.Implementation{Name: "ambit-controller", Version: v1.GroupVersion.Version}, nil)
-	cs, err := c.Connect(ctx, t, nil)
+	cs, err := ConnectServer(ctx, c, t)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}

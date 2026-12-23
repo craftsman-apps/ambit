@@ -218,11 +218,19 @@ test.describe("MCP server page", () => {
   });
 
   test("a shared server whose tools could not be read says so and keeps the list", async ({ page }) => {
-    const msg = "the last attempt to read this server's tools failed; the list shown is from an earlier read";
+    const msg = "the server answered before and the last attempt to read its tools failed, so calls to its tools can fail until it answers; the list shown is from an earlier read";
     await setup(page, { servers: [{ ...wiki, toolsRead: "False", toolsReadReason: "ReadFailed", toolsReadMessage: msg }, timeSrv] });
     await page.goto("/servers/wiki");
     await expect(page.getByTestId("tools-read-failed")).toHaveText(msg);
     await expect(page.getByTestId("section-tools").getByRole("listitem").first()).toBeVisible();
+  });
+
+  test("a server that accepts only the newest MCP version, or is being restarted for it, says so", async ({ page }) => {
+    for (const message of ["This server accepts only MCP 2026-07-28. Ambit speaks 2025-11-25 and older with servers. Use a version of the server that also accepts 2025-11-25.", "Restarting once, because the server was locked to a newer MCP version"]) {
+      await setup(page, { servers: [{ ...wiki, ready: "False", message }, timeSrv] });
+      await page.goto("/servers/wiki");
+      await expect(page.getByTestId("problems")).toContainText(message);
+    }
   });
 
   test("a server whose chosen reader cannot read it says why and what to do, and does not say that pinning is off", async ({ page }) => {

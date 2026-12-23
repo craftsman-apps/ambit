@@ -151,6 +151,10 @@ cli-*) run as usual. A manual run is not the required check for merging; it is f
 Use `hack/wait-pr.sh` for every wait on a pull request. Do not write your own loop that checks `state != OPEN`: it
 misses a pull request that leaves the queue or becomes unmergeable, and then it waits for ever.
 
+With `--checks`, green needs `merge-gate` with the result success. While `merge-gate` is not there or not finished, the
+script keeps waiting. A cancelled `cli-unit macos, first try` is accepted when the second try and `cli-unit (macos-latest)`
+of the same run are green (no macOS runner was free for the first one).
+
 ```
 hack/wait-pr.sh <number>                 # after `gh pr merge --auto`: wait for the merge
 hack/wait-pr.sh <number> --checks        # wait only until the pull request's own checks are finished

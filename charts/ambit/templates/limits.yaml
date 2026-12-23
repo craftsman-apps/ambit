@@ -131,7 +131,7 @@ spec:
             {{- end }}
             - { name: USE_STATSD, value: "false" }
             # While Valkey is away, a call gets an answer at once, so that limits.failureMode applies (#1268). The default
-            # makes it wait 20 s for a connection. ERROR: an error when there is no connection at all; connections that are
+            # makes it wait 10 to 20 s for a connection. ERROR: an error when there is no connection at all; connections that are
             # busy still count, so load alone does not cause it. 3s: the longest wait for a reply (6 s for a whole command),
             # for a connection that stops answering without closing; a slow disk can hold a write back for 1 to 2 s, and
             # a call that waits is better than one that is not counted. docs/upgrading.md gives the same two values.

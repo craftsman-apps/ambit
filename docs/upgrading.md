@@ -123,7 +123,7 @@ This is the short list for an upgrade from 0.9.0 to 0.10.0. Each point names the
 
 **Before the upgrade**
 
-1. **With Budgets and the bundled Valkey** (`limits.enabled: true`), have a default StorageClass for a volume of 1Gi, or set `limits.valkey.persistence.enabled: false`; `ambit check --pre -f values.yaml` looks for it ([the counter volume](#to-the-release-where-the-bundled-valkey-keeps-its-counters-on-a-volume-0100)). The budget counts of the current minute and day start again, once. Model calls of people with a Budget can wait about 20 seconds while the store moves; two commands in the same section, run before the upgrade, avoid this.
+1. **With Budgets and the bundled Valkey** (`limits.enabled: true`), have a default StorageClass for a volume of 1Gi, or set `limits.valkey.persistence.enabled: false`; `ambit check --pre -f values.yaml` looks for it ([the counter volume](#to-the-release-where-the-bundled-valkey-keeps-its-counters-on-a-volume-0100)). The budget counts of the current minute and day start again, once. Model calls of people with a Budget can wait 10 to 20 seconds while the store moves; two commands in the same section, run before the upgrade, avoid this.
 2. **Choose a time with little traffic.** Open MCP sessions end, because the proxy of every image MCP server restarts. The bundled Valkey, ClickHouse and the audit collector restart too, and sign-ins in progress start again ([ToolHive 0.81.0](#to-the-release-with-toolhive-0810-valkey-922-alpine-and-the-updated-go-and-web-libraries-0100)).
 3. **Look at your clients and scripts.** A client that is set to only a newer MCP version stops working ([one MCP version](#to-the-release-where-the-gateway-speaks-one-mcp-version-0100)). A script changes if it looks for the text "unknown resource" after a tool call ([refused tool](#to-the-release-where-a-refused-tool-has-a-clear-text-0100)) or for the old text of a Budget refusal ([spending limits](#to-the-release-with-cache-prices-in-spending-limits-0100)), reads the console API as a person who is not an admin ([catalogue](#to-the-release-where-normal-users-see-a-catalogue-without-private-fields-0100)), or reads the admin password from its Secret ([admin password](#to-the-release-that-keeps-only-a-hash-of-the-first-admin-password-0100)).
 4. **Look for server addresses that contain a user name or password,** with the command in [catalogue](#to-the-release-where-normal-users-see-a-catalogue-without-private-fields-0100).
@@ -222,7 +222,7 @@ default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps V
   there is no store: requests are not counted (`FailOpen`) or are refused (`FailClosed`), the front door refuses every
   request with 400, and a sign-in step can be refused. The Service selects only the new pod, so the two never count side
   by side.
-- **Model calls of people with a Budget can wait about 20 seconds** while the store moves to its volume, and then pass
+- **Model calls of people with a Budget can wait 10 to 20 seconds** while the store moves to its volume, and then pass
   uncounted (`FailOpen`) or are refused (`FailClosed`). A client with a shorter time limit sees a failed call. The
   rate limit service of the earlier release, which answers until the new store is ready, waits for a store that is away.
   To avoid this, run these two commands before the upgrade; they restart `ambit-ratelimit` while the store is there:

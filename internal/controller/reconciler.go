@@ -16,6 +16,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/pricing"
+	"github.com/craftsman-apps/ambit/internal/routerconfig"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
 var (
@@ -107,6 +109,12 @@ type Reconciler struct {
 	captureAttach    captureAttachState          // how long agentgateway has had to attach the TLS policy of ambit-capture (single worker, no lock)
 	captureReport    *capture.State              // which windows in force are in the filter, as the last captureBlockFor saw it; nil: not computed
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
+	applied          map[string]applied          // the last apply of each object, so that an unchanged one is not applied again (apply.go)
+
+	// ReaderPoll is how often the console is asked whether a server that waits for a tool reader has one now (0: 30 s).
+	ReaderPoll    time.Duration
+	waitingMu     sync.Mutex
+	waitingReader []v1.Server // the servers whose tools this pass found no reader for (readers.go)
 
 	lastHeld              []string          // the last readable key held of ambit-offboarded (L-7: a broken list does not stop the reconcile)
 	lastHeldKnown         bool              // a readable held list was seen (even an empty one)
@@ -286,18 +294,45 @@ func toolNamesMessage(names []string) string {
 	return strings.Join(out, ", ")
 }
 
+// approvalChanged passes an update that changes a Server's approved tools.
+var approvalChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	old, ok := e.ObjectOld.(*v1.Server)
+	now, ok2 := e.ObjectNew.(*v1.Server)
+	return ok && ok2 && !equality.Semantic.DeepEqual(old.Status.ApprovedTools, now.Status.ApprovedTools)
+}}
+
+// watchedConfigMaps passes the inputs, and the ConfigMaps the controller writes, so that a change or deletion by hand is
+// put back. ambit-access-mode and ambit-capture-state pass only when deleted: a stalled change writes the first on every
+// try, so its updates would start the next try at once, and admission policies refuse writes to both by anybody else.
+func watchedConfigMaps() predicate.Funcs {
+	changed := []string{OffboardedConfigMap, AccessLogBase, StopsConfigMap, RateLimitConfigMap, routerconfig.ConfigMapName}
+	deleted := append(slices.Clone(changed), AccessModeConfigMap, capture.StateConfigMap)
+	named := func(o client.Object) bool { return slices.Contains(changed, o.GetName()) }
+	return predicate.Funcs{
+		CreateFunc:  func(e event.CreateEvent) bool { return named(e.Object) },
+		UpdateFunc:  func(e event.UpdateEvent) bool { return named(e.ObjectNew) },
+		GenericFunc: func(e event.GenericEvent) bool { return named(e.Object) },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return slices.Contains(deleted, e.Object.GetName()) },
+	}
+}
+
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	all := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: r.Namespace, Name: "all"}}}
 	})
-	offboarded := predicate.NewPredicateFuncs(func(o client.Object) bool {
-		return o.GetName() == OffboardedConfigMap || o.GetName() == AccessLogBase || o.GetName() == StopsConfigMap
-	})
+	readers := make(chan event.GenericEvent, 1)
+	if r.ListTools != nil {
+		if err := mgr.Add(r.watchReaders(readers)); err != nil {
+			return err
+		}
+	}
 	b := ctrl.NewControllerManagedBy(mgr).Named("ambit").
-		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(offboarded)).
+		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(watchedConfigMaps())).
 		// Only spec changes of Ambit objects: our own status writes must not trigger another pass.
 		Watches(&v1.Model{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&v1.Server{}, r.recordServerRemoval(all), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// An approval of tools is a status write of the console; the ToolsPinned condition follows it.
+		Watches(&v1.Server{}, r.recordServerRemoval(all), builder.WithPredicates(predicate.Or(predicate.TypedPredicate[client.Object](predicate.GenerationChangedPredicate{}), approvalChanged))).
+		WatchesRawSource(source.Channel(readers, all)).
 		Watches(&v1.AccessRule{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&v1.Budget{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&v1.ModelRouter{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -355,21 +390,49 @@ func (r *Reconciler) pruneServers(ctx context.Context, servers []v1.Server, refu
 	}
 	// An image Server that became a remote Server (url), or is refused: its MCPServer (and so its pods) and its network
 	// policy go (#834). The policy is the only way in to its pods, and the Server no longer runs from its image.
+	// Most of these never had either object (a Server reached by url from the start): one list of each kind says which
+	// exist, so that no pass asks for them one by one.
+	var mcpExists, netpolExists func(string) bool
 	for _, s := range servers {
 		_, refused := refusedServers[s.Name]
 		_, refusedSecret := secretRefused[s.Name]
 		if !refused && !refusedSecret && s.Spec.URL == "" {
 			continue
 		}
-		// An install without ToolHive has no MCPServer kind: then there is nothing to remove.
-		if err := r.deleteOwned(ctx, MCPServerGVK, s.Name); err != nil && !meta.IsNoMatchError(err) {
-			errs = append(errs, err)
+		if mcpExists == nil {
+			mcpExists, netpolExists = r.existing(ctx, MCPServerGVK), r.existing(ctx, NetworkPolicyGVK)
 		}
-		if err := r.deleteOwned(ctx, NetworkPolicyGVK, NetworkPolicyPrefix+s.Name); err != nil {
-			errs = append(errs, err)
+		// An install without ToolHive has no MCPServer kind: then there is nothing to remove.
+		if mcpExists(s.Name) {
+			if err := r.deleteOwned(ctx, MCPServerGVK, s.Name); err != nil && !meta.IsNoMatchError(err) {
+				errs = append(errs, err)
+			}
+		}
+		if netpolExists(NetworkPolicyPrefix + s.Name) {
+			if err := r.deleteOwned(ctx, NetworkPolicyGVK, NetworkPolicyPrefix+s.Name); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// existing says whether an object of gvk with a given name exists now. When the list fails, every name may: the caller
+// then reads each one, so that a removal is never held back by the list.
+func (r *Reconciler) existing(ctx context.Context, gvk schema.GroupVersionKind) func(string) bool {
+	var l unstructured.UnstructuredList
+	l.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+	switch err := r.Live.List(ctx, &l, client.InNamespace(r.Namespace)); {
+	case meta.IsNoMatchError(err):
+		return func(string) bool { return false }
+	case err != nil:
+		return func(string) bool { return true }
+	}
+	names := map[string]bool{}
+	for i := range l.Items {
+		names[l.Items[i].GetName()] = true
+	}
+	return func(name string) bool { return names[name] }
 }
 
 func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
@@ -796,6 +859,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		}
 	}
 	seen := map[types.UID]bool{}
+	var noReader []v1.Server
 	for i := range servers.Items {
 		s := &servers.Items[i]
 		seen[s.UID] = true
@@ -822,6 +886,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			var chosen bool
 			next.Status.Tools, next.Status.ClashingTools, tc, chosen = r.readTools(ctx, *s)
 			if tc != nil {
+				if tc.Reason == "ReaderUnavailable" {
+					noReader = append(noReader, *s.DeepCopy())
+				}
 				tc.ObservedGeneration = s.Generation
 				meta.SetStatusCondition(&next.Status.Conditions, *tc)
 			} else {
@@ -848,6 +915,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			statusErrs = append(statusErrs, err)
 		}
 	}
+	r.setWaitingReader(noReader)
 	for uid, t := range r.toolsFailed { // a failed tool read is tried again after toolsRetry, not at the next refresh
 		if w := t.Add(toolsRetry).Sub(r.now()); w > 0 && (admitRetry == 0 || w < admitRetry) && seen[uid] {
 			admitRetry = w
@@ -878,7 +946,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			statusErrs = append(statusErrs, err)
 		}
 	}
-	if classify && (result.RequeueAfter == 0 || result.RequeueAfter > time.Minute) {
+	llmRouter := slices.ContainsFunc(routers.Items, func(mr v1.ModelRouter) bool { return mr.Spec.Classifier.Type == "LLM" })
+	// Not classify: that is false exactly while the classifier's key is missing, and Secrets are not watched.
+	if dep != nil && llmRouter && (result.RequeueAfter == 0 || result.RequeueAfter > time.Minute) {
 		// ponytail: re-reads the classifier Models' Secrets every minute instead of watching all Secrets; also
 		// notices a start that never finishes.
 		result.RequeueAfter = time.Minute
@@ -1026,7 +1096,7 @@ func (r *Reconciler) applyAll(ctx context.Context, objs []*unstructured.Unstruct
 			return applyFailed, written, err
 		}
 		// Server-side apply keeps the generated object exactly as compiled; a manual edit is overwritten.
-		if err := r.Patch(ctx, desired, client.Apply, fieldOwner, client.ForceOwnership); err != nil {
+		if err := r.apply(ctx, current, desired); err != nil {
 			log.FromContext(ctx).Error(err, "apply generated object", "kind", kind, "name", name)
 			if owner == "" {
 				return applyFailed, written, err

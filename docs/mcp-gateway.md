@@ -92,8 +92,16 @@ A server that answered before and does not answer now shows `ToolsRead=False`, r
 
 After the pod of a server restarts:
 
-- A client may need a new session. Some servers (for example the time and the Terraform server) need a new `initialize` from the client; others (for example the memory server) go on without one.
+- A client may need a new session; some servers (for example the memory server) go on without one.
 - While a server is not up, a tool list can leave out its tools without an error. List again, or open a new session.
+
+**A `stdio` server after its pod or container restarts.** When the pod of a `stdio` server is replaced, or only its container ends and starts again (a crash, or too little memory), some servers (for example the time and the Terraform server) do not answer requests until the server's proxy is restarted too: the new server process has received no `initialize`. The `Server` stays `Ready=True` and its tools stay listed, but calls fail with JSON-RPC error `-32602` "Received request before initialization was complete", also in a new session. At its next read of the server's tools (`protection.toolsRefresh`, 10 minutes by default) Ambit reports `ToolsRead=False`, reason `ReadFailed`, on the `Server` and on its page in the console. Restart the proxy of the server; the server's pod is not replaced, and on a healthy server the command does no harm:
+
+```sh
+kubectl -n <namespace> rollout restart deployment/<server name>
+```
+
+`ToolsRead` goes away at the next read of the server's tools, and a new session can call the tools again.
 
 ## Where Ambit does not fit
 

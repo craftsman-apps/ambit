@@ -269,10 +269,10 @@ pass "12 price change: earlier spend kept (${s0:-0}), the next answer charged at
 # 12b · cache prices (issue 1193): of 1000 input tokens 600 are cache reads and 300 cache writes. At $1 input, $0.10
 #       read, $1.25 write and $4 output: 100 x 0.1 + 600 x 0.01 + 300 x 0.125 + 3 x 0.4 units, rounded up = 55.
 cache_prices() { kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p "{\"spec\":{\"price\":{\"cachedInputPerMillionTokens\":$1,\"cacheWriteInputPerMillionTokens\":$2}}}" >/dev/null; }
-cache_prices '"0.10"' '"1.25"'; wait_policy '"mock/echo": [1000000u, 100000u, 1250000u,'
+cache_prices '"0.10"' '"1.25"'; wait_policy '"mock/echo": [1000000u, 4000000u, 100000u, 1250000u]'
 s0=$(spent)
 ask "$M" mock/echo CACHED >/dev/null; wait_spent $(( ${s0:-0} + 55 )) "12b answer with cache reads and writes (earlier spend ${s0:-0} + 55)"
-cache_prices null null; wait_policy '"mock/echo": [1000000u, 1000000u, 1000000u,'
+cache_prices null null; wait_policy '"mock/echo": [1000000u, 4000000u]'
 s0=$(spent)
 ask "$M" mock/echo CACHED >/dev/null; wait_spent $(( s0 + 102 )) "12b the same answer without cache prices: every input token at the input price"
 pass "12b cache prices: 55 units with them, 102 without"

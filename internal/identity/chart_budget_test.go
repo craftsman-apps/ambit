@@ -82,6 +82,7 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 	}{
 		{"budget refusal", 429, refusal, true},
 		{"budget refusal of a per-minute limit", 429, merge(refusal, map[string]any{"retry-after": "60"}), true},
+		{"budget refusal with a Retry-After that is not a number", 429, merge(refusal, map[string]any{"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}), true},
 		{"provider 429 (has a body and its content type)", 429, merge(refusal, map[string]any{"content-type": "application/json"}), false},
 		{"provider 429 without our headers", 429, map[string]any{"retry-after": "20"}, false},
 		{"answer", 200, map[string]any{"content-type": "application/json", "x-ratelimit-remaining": "0"}, false},

@@ -101,11 +101,11 @@ var testPrices = map[string]v1.ModelPrice{
 }
 
 func TestCostCEL(t *testing.T) {
-	want := `[{"gpt-4.1": [150000u, 150000u, 150000u, 600000u], "mock/echo": [1000000u, 1000000u, 1000000u, 4000000u]}[llm.requestModel]].map(p, ` +
+	want := `[{"gpt-4.1": [150000u, 600000u], "mock/echo": [1000000u, 4000000u]}[llm.requestModel]].map(p, ` +
 		`[uint(llm.inputTokens)].map(i, ` +
 		`[has(llm.cachedInputTokens) ? math.least(uint(llm.cachedInputTokens), i) : 0u].map(r, ` +
 		`[has(llm.cacheCreationInputTokens) ? math.least(uint(llm.cacheCreationInputTokens), i - r) : 0u].map(w, ` +
-		`((i - r - w) * p[0] + r * p[1] + w * p[2] + uint(llm.outputTokens) * p[3] + 9999999u) / 10000000u)[0])[0])[0])[0]`
+		`((i - r - w) * p[0] + r * p[size(p) > 2 ? 2 : 0] + w * p[size(p) > 2 ? 3 : 0] + uint(llm.outputTokens) * p[1] + 9999999u) / 10000000u)[0])[0])[0])[0]`
 	if got := costCEL(testPrices); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}

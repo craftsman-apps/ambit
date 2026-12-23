@@ -120,8 +120,8 @@ func TestCostWithCachePrices(t *testing.T) {
 	}
 }
 
-// The policy's cost field takes at most 16384 characters (agentgateway CRD): the expression must not grow more with each
-// model than it did before cache prices.
+// The policy's cost field takes at most 16384 characters (agentgateway CRD). A model without cache prices must not take
+// more of them than it did before cache prices, so an install with many models keeps its spending limits.
 func TestCostCELLength(t *testing.T) {
 	p := map[string]v1.ModelPrice{}
 	for i := range 200 {
@@ -130,5 +130,13 @@ func TestCostCELLength(t *testing.T) {
 	}
 	if n := len(costCEL(p)); n > 16384 {
 		t.Errorf("200 models: %d characters", n)
+	}
+	// 350 models with short names and no cache prices took 13413 characters before cache prices.
+	plain := map[string]v1.ModelPrice{}
+	for i := range 350 {
+		plain[fmt.Sprintf("m-%03d", i)] = v1.ModelPrice{InputPerMillionTokens: "3.00", OutputPerMillionTokens: "15.00"}
+	}
+	if n := len(costCEL(plain)); n > 13413 {
+		t.Errorf("350 models without cache prices: %d characters", n)
 	}
 }

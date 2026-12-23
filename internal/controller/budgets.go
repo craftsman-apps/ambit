@@ -107,8 +107,8 @@ func DollarGroups(budgets []v1.Budget) []string {
 // units = (tokens x micros) / 10^7, rounded up. A model missing from the map makes the expression fail, and agentgateway
 // then skips the charge; refusing unpriced models (unpriced.go) keeps that from happening for capped groups.
 //
-// The policy's cost field takes at most 16384 characters, so each model appears once, as [input, cache read, cache write,
-// output]. CEL has no "let": [x].map(v, ...)[0] names a value.
+// The policy's cost field takes at most 16384 characters, so each model appears once, as [input, output], with [cache read,
+// cache write] added only when it has a cache price. CEL has no "let": [x].map(v, ...)[0] names a value.
 func costCEL(prices map[string]v1.ModelPrice) string {
 	names := make([]string, 0, len(prices))
 	for n := range prices {
@@ -120,6 +120,10 @@ func costCEL(prices map[string]v1.ModelPrice) string {
 		p := prices[n]
 		in, _ := pricing.Micros(p.InputPerMillionTokens) // CRD pattern guarantees at most 6 decimals
 		out, _ := pricing.Micros(p.OutputPerMillionTokens)
+		if p.CachedInputPerMillionTokens == "" && p.CacheWriteInputPerMillionTokens == "" {
+			entries = append(entries, fmt.Sprintf("%s: [%du, %du]", strconv.Quote(n), in, out))
+			continue
+		}
 		read, write := in, in
 		if p.CachedInputPerMillionTokens != "" {
 			read, _ = pricing.Micros(p.CachedInputPerMillionTokens)
@@ -127,14 +131,14 @@ func costCEL(prices map[string]v1.ModelPrice) string {
 		if p.CacheWriteInputPerMillionTokens != "" {
 			write, _ = pricing.Micros(p.CacheWriteInputPerMillionTokens)
 		}
-		entries = append(entries, fmt.Sprintf("%s: [%du, %du, %du, %du]", strconv.Quote(n), in, read, write, out))
+		entries = append(entries, fmt.Sprintf("%s: [%du, %du, %du, %du]", strconv.Quote(n), in, out, read, write))
 	}
 	// Reads and writes are parts of llm.inputTokens (for every provider); neither is cut below zero.
 	return let("p", "{"+strings.Join(entries, ", ")+"}[llm.requestModel]",
 		let("i", "uint(llm.inputTokens)",
 			let("r", "has(llm.cachedInputTokens) ? math.least(uint(llm.cachedInputTokens), i) : 0u",
 				let("w", "has(llm.cacheCreationInputTokens) ? math.least(uint(llm.cacheCreationInputTokens), i - r) : 0u",
-					"((i - r - w) * p[0] + r * p[1] + w * p[2] + uint(llm.outputTokens) * p[3] + 9999999u) / 10000000u"))))
+					"((i - r - w) * p[0] + r * p[size(p) > 2 ? 2 : 0] + w * p[size(p) > 2 ? 3 : 0] + uint(llm.outputTokens) * p[1] + 9999999u) / 10000000u"))))
 }
 
 // let is CEL for: expr, with name standing for value.

@@ -91,6 +91,9 @@ func TestGatewayKeepsRequestFieldsForTheEstimate(t *testing.T) {
 		{"an image by address, chat", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"detail":"low","url":"HTTPS://example.com/a.png"}}]}]}`},
 		{"an image by address, responses", `{"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/a.png"}]}]}`},
 		{"an image by address, messages", `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.com/a.png"}}]}]}`},
+		{"a video by address", `{"messages":[{"role":"user","content":[{"type":"video_url","video_url":{"url":"https://example.com/a.mp4"}}]}]}`},
+		{"audio by address", `{"messages":[{"role":"user","content":[{"type":"audio_url","audio_url":{"url":"https://example.com/a.mp3"}}]}]}`},
+		{"an address in file_data", `{"messages":[{"role":"user","content":[{"type":"file","file":{"filename":"a.pdf","file_data":"https://example.com/a.pdf"}}]}]}`},
 		{"an uploaded file, messages", `{"messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"file_1"}}]}]}`},
 	}
 	for _, c := range stored {
@@ -102,6 +105,8 @@ func TestGatewayKeepsRequestFieldsForTheEstimate(t *testing.T) {
 		{"text only", `{"messages":[{"role":"user","content":"hi"}]}`},
 		{"no earlier response", `{"previous_response_id":null,"conversation":null,"prompt":null,"input":"hi"}`},
 		{"an image in the body", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]}`},
+		{"a file in the body", `{"messages":[{"role":"user","content":[{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,AAAA"}}]}]}`},
+		{"a video in the body", `{"messages":[{"role":"user","content":[{"type":"video_url","video_url":{"url":"data:video/mp4;base64,AAAA"}}]}]}`},
 		{"the words in a text", `{"messages":[{"role":"user","content":"set \"file_id\":\"1\" and \"image_url\":\"https://example.com\""}]}`},
 		{"a tool with a parameter called prompt and url", `{"tools":[{"type":"function","function":{"name":"draw","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"url":{"type":"string"},"file_id":{"type":"string"}}}}}]}`},
 		{"an address in a tool call", `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"fetch","input":{"url":"https://example.com"}}]}]}`},

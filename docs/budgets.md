@@ -107,7 +107,7 @@ the provider sends none. It is then charged an estimate:
 - **Input:** the provider's count if it already sent one, else the request's `Content-Length` in bytes divided by 4. A
   request without a `Content-Length`, or with a compressed body, gets a fixed, high number, so a proxy that sends
   requests on in chunks leads to higher estimates. A request that refers to input that is not in its body (an earlier
-  response, a conversation, a stored prompt, or a file or image by ID or address) gets at least that high number.
+  response, a conversation, a stored prompt, or a file, image, video or audio by ID or address) gets at least that high number.
 - **Output:** an estimate from the longest answer the request allows (`max_tokens`, `max_completion_tokens` or
   `max_output_tokens`), a fixed number when the request names none, and never less than a count the provider sent.
   An estimate counts at most 8,192 output tokens, unless the provider already sent a higher count or the answer reached

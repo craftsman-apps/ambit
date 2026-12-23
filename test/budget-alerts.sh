@@ -160,7 +160,7 @@ assert m["count"] == 1 and m["link"].endswith("/budgets") and m["text"].startswi
 assert "window" not in m, m' || fail "2 the 80 % message is wrong: $(messages)"
 kubectl -n "$NS" get "budgets.$G" alerts-ml -o json | uv run --no-project python -c 'import json,sys
 b = json.load(sys.stdin); a = b.get("status", {}).get("alerts", [])
-assert len(a) == 1 and a[0]["percent"] == 80 and a[0]["limit"] == "group:requests:day" and a[0]["cap"] == "10" and a[0]["windowStart"].endswith("T00:00:00Z"), a' || fail "2 the 80 % entry is not in status.alerts"
+assert len(a) == 1 and a[0]["group"] == "ml-research" and a[0]["percent"] == 80 and a[0]["limit"] == "group:requests:day" and a[0]["cap"] == "10" and a[0]["windowStart"].endswith("T00:00:00Z"), a' || fail "2 the 80 % entry is not in status.alerts"
 pass "2 one message at 80 %: budget_warning, no person or amount, and its entry in status.alerts"
 
 for i in 9 10; do ask "3 call $i"; done
@@ -172,8 +172,13 @@ assert m["event"] == "budget_reached" and m["budget"] == "alerts-ml" and m["limi
 assert m["count"] == 1 and m["text"].startswith("Budget alerts-ml: 100% of the group\x27s request limit for today is used."), m' || fail "3 the 100 % message is wrong: $(messages)"
 kubectl -n "$NS" get "budgets.$G" alerts-ml -o json | uv run --no-project python -c 'import json,sys
 a = json.load(sys.stdin).get("status", {}).get("alerts", [])
-assert len(a) == 2 and sorted(x["percent"] for x in a) == [80, 100], a' || fail "3 status.alerts does not hold both entries"
-pass "3 one message at 100 %: budget_reached, separate from the warning; both entries stay in status.alerts"
+assert len(a) == 2 and sorted(x["percent"] for x in a) == [80, 100] and all(x["group"] == "ml-research" for x in a), a' || fail "3 status.alerts does not hold both entries"
+# The request after the 100 % message is refused by the gateway (the counter is above the compiled number 9).
+c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+  -d '{"model":"mock/echo","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}' "$LLM")
+[[ "$c" == 429 ]] || fail "3 the request after 100 % was not refused: $c $(head -c 300 "$W/llm")"
+grep -q '"code":"budget_exceeded"' "$W/llm" || fail "3 the refusal after 100 % is not a Budget refusal: $(head -c 300 "$W/llm")"
+pass "3 one message at 100 %: budget_reached, separate from the warning; both entries stay in status.alerts, and the next request is refused with 429"
 
 # 4 · restart the console: the entries in the Budget status keep it from sending again.
 kubectl -n "$NS" rollout restart deploy/ambit-console >/dev/null

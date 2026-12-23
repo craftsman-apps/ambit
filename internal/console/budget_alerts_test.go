@@ -41,10 +41,12 @@ type alertStore struct {
 	refuseInfo  bool
 	down        bool
 	password    string
-	pingMode    string // "", "error", "loading" or "hang"
+	pingMode    string // "", "error", "loading", "noperm" or "hang"
+	mgetMode    string // "", "error" or "noperm"
 	unblock     chan struct{}
 	connections int
 	mgets       int
+	infos       int
 	keysPerMget []int
 	scans       int
 	address     string
@@ -134,6 +136,8 @@ func (s *alertStore) serve(c net.Conn) {
 				c.Write([]byte("-MISCONF Errors writing to the AOF file: No space left on device\r\n"))
 			case "loading":
 				c.Write([]byte("-LOADING Redis is loading the dataset in memory\r\n"))
+			case "noperm":
+				c.Write([]byte("-NOPERM this user has no permissions to run the 'ping' command\r\n"))
 			case "hang":
 				<-unblock
 				return
@@ -148,6 +152,17 @@ func (s *alertStore) serve(c net.Conn) {
 			s.mu.Lock()
 			s.mgets++
 			s.keysPerMget = append(s.keysPerMget, len(args)-1)
+			mode := s.mgetMode
+			if mode == "error" {
+				s.mu.Unlock()
+				c.Write([]byte("-ERR MGET failed\r\n"))
+				continue
+			}
+			if mode == "noperm" {
+				s.mu.Unlock()
+				c.Write([]byte("-NOPERM this user has no permissions to run the 'mget' command\r\n"))
+				continue
+			}
 			var sb strings.Builder
 			sb.WriteString("*" + strconv.Itoa(len(args)-1) + "\r\n")
 			for _, k := range args[1:] {
@@ -165,6 +180,7 @@ func (s *alertStore) serve(c net.Conn) {
 				continue
 			}
 			s.mu.Lock()
+			s.infos++
 			refuse, info := s.refuseInfo, s.info
 			s.mu.Unlock()
 			if refuse {
@@ -186,6 +202,18 @@ func (s *alertStore) setPing(mode string) {
 	s.mu.Lock()
 	s.pingMode = mode
 	s.mu.Unlock()
+}
+
+func (s *alertStore) setMget(mode string) {
+	s.mu.Lock()
+	s.mgetMode = mode
+	s.mu.Unlock()
+}
+
+func (s *alertStore) infoCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.infos
 }
 
 func (s *alertStore) clear() {
@@ -345,7 +373,7 @@ func TestBudgetAlertMessageExampleAndState(t *testing.T) {
 		t.Fatalf("status alerts %+v", stored.Status.Alerts)
 	}
 	e := stored.Status.Alerts[0]
-	if e.Limit != "group:dollars:month" || e.Percent != 80 || e.Cap != "500" ||
+	if e.Group != "eng" || e.Limit != "group:dollars:month" || e.Percent != 80 || e.Cap != "500" ||
 		!e.WindowStart.Time.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) || !e.Time.Time.Equal(now) {
 		t.Fatalf("entry %+v", e)
 	}
@@ -429,9 +457,9 @@ func TestBudgetAlertAtMostSixteenKeys(t *testing.T) {
 	_ = budgets
 }
 
-// A test that the alert and the refusal use the same number: at 100 percent the message goes out exactly when the
-// counter is above the compiled number, which is when the gateway refuses the next request (a daily request limit of
-// 100 is compiled as 99).
+// A test that the alert and the refusal use the same number: at 100 percent the message goes out when the counter is
+// above the compiled number (a daily request limit of 100 is compiled as 99). The cluster test test/budget-alerts.sh
+// sends the request after the 100 % message and expects 429.
 func TestBudgetAlert100PercentMatchesRefusal(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
 	for _, tc := range []struct {
@@ -439,8 +467,8 @@ func TestBudgetAlert100PercentMatchesRefusal(t *testing.T) {
 		counter int64
 		want    int
 	}{
-		{"99 requests: not refused, no message", 99, 0},
-		{"100 requests: next request refused, one message", 100, 1},
+		{"99 requests: no 100 % message yet", 99, 0},
+		{"100 requests: 100 % message, the last request the gateway allows", 100, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
@@ -448,11 +476,6 @@ func TestBudgetAlert100PercentMatchesRefusal(t *testing.T) {
 			number := alertNumber(t, b, "group:requests:day")
 			if number != 99 {
 				t.Fatalf("compiled number %d, want 99", number)
-			}
-			// The refusal's own test: the counter is above the compiled number.
-			refused := tc.counter > int64(number)
-			if refused != (tc.want == 1) {
-				t.Fatalf("counter %d: refused %v, want %v", tc.counter, refused, tc.want == 1)
 			}
 			store := newAlertStore(t)
 			store.set(alertKey(t, b, "group:requests:day", now), tc.counter)
@@ -524,10 +547,11 @@ func TestBudgetAlertLimitRaisedOrLowered(t *testing.T) {
 func TestBudgetAlertThresholdAddedAlreadyPassed(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
 	b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
-		Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}}
+		Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100), AlertAtPercent: []int32{80}}}
 	store := newAlertStore(t)
 	key := alertKey(t, b, "group:requests:day", now)
-	store.set(key, alertAtNumber(t, b, "group:requests:day", 80, now))
+	// 90 answers pass 90 %, which is not a threshold yet; only 80 is set, so only 80 is sent.
+	store.set(key, alertAtNumber(t, b, "group:requests:day", 90, now))
 	c := newAlertClient(t, nil, &b)
 	w, n := alertNotifier(t)
 	nowVar := now
@@ -536,13 +560,12 @@ func TestBudgetAlertThresholdAddedAlreadyPassed(t *testing.T) {
 	if got := alertMessagesNow(w, 1); len(got) != 1 || got[0].Percent != 80 {
 		t.Fatalf("first %+v", got)
 	}
-	// Add 90 (already passed) and 100 (not passed): one message at the next look, for 90.
+	// Add 90 (already passed) and 100 (not passed): one message at the next look, for 90, with the counter unchanged.
 	b = alertGet(t, c, "eng")
 	b.Spec.AlertAtPercent = []int32{80, 90, 100}
 	if err := c.Update(t.Context(), &b); err != nil {
 		t.Fatal(err)
 	}
-	store.set(key, alertAtNumber(t, b, "group:requests:day", 90, now))
 	nowVar = nowVar.Add(time.Minute)
 	alertLook(t, a)
 	got := alertMessagesNow(w, 2)
@@ -612,19 +635,27 @@ func TestBudgetAlertThresholdRemoved(t *testing.T) {
 	nowVar := now
 	a := &BudgetAlerts{Client: c, Namespace: testNS, Valkey: Valkey{Addr: store.address}, Notify: n, Now: func() time.Time { return nowVar }}
 	alertLook(t, a)
-	if got := alertMessagesNow(w, 1); len(got) != 1 {
+	if got := alertMessagesNow(w, 1); len(got) != 1 || got[0].Percent != 80 {
 		t.Fatalf("first %+v", got)
 	}
 	before := alertGet(t, c, "eng").Status.Alerts
-	alertSetSpec(t, c, "eng", v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100), AlertAtPercent: []int32{100}})
+	// Remove 100, which was configured but not yet passed or sent; then pass it: nothing is sent.
+	alertSetSpec(t, c, "eng", v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100), AlertAtPercent: []int32{80}})
 	nowVar = nowVar.Add(time.Hour)
 	alertLook(t, a)
 	time.Sleep(30 * time.Millisecond)
 	if got := alertMessagesNow(w, 1); len(got) != 1 {
-		t.Fatalf("removed threshold sent %+v", got)
+		t.Fatalf("removing an unsent threshold sent %+v", got)
+	}
+	store.set(key, alertAtNumber(t, b, "group:requests:day", 100, now))
+	nowVar = nowVar.Add(time.Hour)
+	alertLook(t, a)
+	time.Sleep(30 * time.Millisecond)
+	if got := alertMessagesNow(w, 1); len(got) != 1 || got[0].Percent != 80 {
+		t.Fatalf("passing a removed threshold sent %+v", got)
 	}
 	after := alertGet(t, c, "eng").Status.Alerts
-	if len(after) != len(before) || after[0].Percent != 80 {
+	if len(after) != len(before) || len(after) != 1 || after[0].Percent != 80 {
 		t.Fatalf("removed threshold changed alerts: %+v -> %+v", before, after)
 	}
 }
@@ -945,6 +976,155 @@ func TestBudgetAlertBudgetNameIsClean(t *testing.T) {
 	}
 	if m.Link != "https://console.example.com/budgets" || !strings.HasPrefix(m.Text, "Budget eng??channel?") {
 		t.Errorf("text %q link %q", m.Text, m.Link)
+	}
+}
+
+func TestBudgetAlertStorePingNOPERMIsUnknown(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(old)
+	store := newAlertStore(t)
+	store.setPing("noperm")
+	b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
+		Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}}
+	store.set(alertKey(t, b, "group:requests:day", now), alertAtNumber(t, b, "group:requests:day", 80, now))
+	c := newAlertClient(t, nil, &b)
+	w, n := alertNotifier(t)
+	a := &BudgetAlerts{Client: c, Namespace: testNS, Valkey: Valkey{Addr: store.address}, Notify: n, Now: func() time.Time { return now }}
+	alertLook(t, a)
+	alertLook(t, a)
+	if got, has := gaugeMetric("ambit_budget_store_ping_ok", nil); has {
+		t.Fatalf("PING NOPERM published ping_ok %v, want no value", got)
+	}
+	if n := strings.Count(logs.String(), "refused PING"); n != 1 {
+		t.Fatalf("NOPERM log lines %d, want 1: %s", n, logs.String())
+	}
+	// Counting still works: the warning is sent and the write metric is published.
+	if got := alertMessagesNow(w, 1); len(got) != 1 || got[0].Percent != 80 {
+		t.Fatalf("messages %+v", got)
+	}
+	if got, has := gaugeMetric("ambit_budget_store_write_ok", nil); !has || got != 1 {
+		t.Fatalf("write metric %v present %v, want 1", got, has)
+	}
+	// Once PING is allowed, the metric has a value again and the log is not repeated.
+	store.setPing("")
+	alertLook(t, a)
+	if got, has := gaugeMetric("ambit_budget_store_ping_ok", nil); !has || got != 1 {
+		t.Fatalf("ping metric %v present %v, want 1", got, has)
+	}
+	if n := strings.Count(logs.String(), "refused PING"); n != 1 {
+		t.Fatalf("NOPERM log lines after recovery %d, want 1", n)
+	}
+}
+
+func TestBudgetAlertStoreInfoAskedAfterMGETError(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(old)
+	store := newAlertStore(t)
+	store.setMget("error")
+	store.mu.Lock()
+	store.info = "# Persistence\r\naof_enabled:1\r\naof_last_write_status:err\r\naof_last_bgrewrite_status:ok\r\n"
+	store.mu.Unlock()
+	c := newAlertClient(t, nil, &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
+		Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}})
+	w, n := alertNotifier(t)
+	a := &BudgetAlerts{Client: c, Namespace: testNS, Valkey: Valkey{Addr: store.address}, Notify: n, Now: func() time.Time { return now }}
+	alertLook(t, a)
+	alertLook(t, a)
+	if got, has := gaugeMetric("ambit_budget_store_ping_ok", nil); !has || got != 1 {
+		t.Fatalf("ping metric %v present %v, want 1", got, has)
+	}
+	if got, has := gaugeMetric("ambit_budget_store_write_ok", nil); !has || got != 0 {
+		t.Fatalf("write metric %v present %v, want 0 from INFO persistence", got, has)
+	}
+	if store.infoCount() != 2 {
+		t.Fatalf("INFO asked %d times after MGET errors, want 2", store.infoCount())
+	}
+	if n := strings.Count(logs.String(), "counter store is not reachable"); n != 1 {
+		t.Fatalf("outage log lines %d, want 1: %s", n, logs.String())
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got := w.messages(); len(got) != 0 {
+		t.Fatalf("MGET error sent %+v", got)
+	}
+}
+
+func TestBudgetAlertDailyLimitOne(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
+	b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
+		Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](1)}}
+	if n := alertNumber(t, b, "group:requests:day"); n != 0 {
+		t.Fatalf("compiled number %d, want 0", n)
+	}
+	if !thresholdPassed(1, 0, 100) || !thresholdPassed(1, 0, 80) {
+		t.Fatal("a daily limit of 1 (compiled 0) must be passed at counter 1")
+	}
+	if thresholdPassed(0, 0, 100) {
+		t.Fatal("a daily limit of 1 is not passed at counter 0")
+	}
+	if got := usedRatio(0, 0); got != 0 {
+		t.Fatalf("usedRatio(0, 0) = %v, want 0", got)
+	}
+	if got := usedRatio(1, 0); got != 1 {
+		t.Fatalf("usedRatio(1, 0) = %v, want 1", got)
+	}
+	store := newAlertStore(t)
+	store.set(alertKey(t, b, "group:requests:day", now), 1)
+	c := newAlertClient(t, nil, &b)
+	w, n := alertNotifier(t)
+	a := &BudgetAlerts{Client: c, Namespace: testNS, Valkey: Valkey{Addr: store.address}, Notify: n, Now: func() time.Time { return now }}
+	alertLook(t, a)
+	got := alertMessagesNow(w, 1)
+	time.Sleep(30 * time.Millisecond)
+	if len(got) != 1 || got[0].Event != notify.BudgetReached || got[0].Percent != 100 {
+		t.Fatalf("daily limit 1 messages %+v", got)
+	}
+	stored := alertGet(t, c, "eng")
+	if len(stored.Status.Alerts) != 2 || stored.Status.Alerts[0].Percent != 80 || stored.Status.Alerts[1].Percent != 100 {
+		t.Fatalf("daily limit 1 alerts %+v", stored.Status.Alerts)
+	}
+	v, found := gaugeMetric("ambit_budget_used_ratio", func(m *dto.Metric) bool {
+		return metricLabel(m, "budget") == "eng" && metricLabel(m, "limit") == "group:requests:day"
+	})
+	if !found || v != 1 {
+		t.Fatalf("daily limit 1 ratio = %v found %v, want 1", v, found)
+	}
+}
+
+func TestBudgetAlertGroupChangeSendsAgain(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
+	spec := func(group string) v1.BudgetSpec {
+		return v1.BudgetSpec{Group: group, GroupDollarsPerMonth: "500"}
+	}
+	b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS}, Spec: spec("eng")}
+	store := newAlertStore(t)
+	store.set(alertKey(t, b, "group:dollars:month", now), alertAtNumber(t, b, "group:dollars:month", 80, now))
+	c := newAlertClient(t, nil, &b)
+	w, n := alertNotifier(t)
+	nowVar := now
+	a := &BudgetAlerts{Client: c, Namespace: testNS, Valkey: Valkey{Addr: store.address}, Notify: n, Now: func() time.Time { return nowVar }}
+	alertLook(t, a)
+	if got := alertMessagesNow(w, 1); len(got) != 1 || got[0].Percent != 80 {
+		t.Fatalf("first %+v", got)
+	}
+	// The group changes with kubectl; the cap stays the same. The new group's counter is at 80 % too.
+	alertSetSpec(t, c, "eng", spec("ml"))
+	b2 := v1.Budget{ObjectMeta: b.ObjectMeta, Spec: spec("ml")}
+	store.set(alertKey(t, b2, "group:dollars:month", now), alertAtNumber(t, b2, "group:dollars:month", 80, now))
+	nowVar = nowVar.Add(time.Minute)
+	alertLook(t, a)
+	got := alertMessagesNow(w, 2)
+	if len(got) != 2 || got[1].Event != notify.BudgetWarning || got[1].Percent != 80 {
+		t.Fatalf("group change %+v", got)
+	}
+	stored := alertGet(t, c, "eng")
+	if len(stored.Status.Alerts) != 1 || stored.Status.Alerts[0].Group != "ml" || stored.Status.Alerts[0].Percent != 80 {
+		t.Fatalf("alerts after group change %+v", stored.Status.Alerts)
 	}
 }
 

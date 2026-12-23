@@ -687,8 +687,8 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, namespace: ambit-system }
             exp_annotations:
-              summary: "The budget counter store cannot write its append file: budgets still work, but a restart loses their counters"
-              description: "The counter store answered INFO persistence with a failed append write or rewrite. Budgets stay enforced from memory, so nothing is refused now; a restart of the store starts the day, week and month counters again. Check its disk and memory: kubectl -n ambit-system logs deploy/ambit-valkey (or the external store when limits.valkey.external.address is set)."
+              summary: "The budget counter store cannot write its append file: budgets still work, but a restart can lose their counters"
+              description: "The counter store answered INFO persistence with a failed append write or rewrite. Budgets stay enforced from memory, so nothing is refused now; a restart of the store can lose the day, week and month counters. Check its disk and memory: kubectl -n ambit-system logs deploy/ambit-valkey (or the external store when limits.valkey.external.address is set)."
   # No value from the counter store (persistence off or an external store that refuses INFO) is quiet.
   - interval: 1m
     input_series:

@@ -21,7 +21,6 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	limitlist "github.com/craftsman-apps/ambit/internal/budget"
-	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/pricing"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -335,7 +334,7 @@ func (b *Budgets) views(ctx context.Context) ([]BudgetView, error) {
 		slog.Warn("budget counts not read", "err", err)
 	}
 	effective := map[string]bool{}
-	for _, bu := range controller.EffectiveBudgets(l.Items) {
+	for _, bu := range limitlist.EffectiveBudgets(l.Items) {
 		effective[bu.Name] = true
 	}
 	for _, bu := range l.Items {
@@ -661,7 +660,7 @@ func (c *Catalog) checkBudget(r *http.Request, in BudgetInput, self string) (int
 		}
 	}
 	others := 0
-	for _, b := range controller.EffectiveBudgets(l.Items) {
+	for _, b := range limitlist.EffectiveBudgets(l.Items) {
 		if b.Name != self {
 			others += placesOf(b.Spec)
 		}

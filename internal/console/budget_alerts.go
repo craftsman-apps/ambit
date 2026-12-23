@@ -13,7 +13,6 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/budget"
 	"github.com/craftsman-apps/ambit/internal/console/notify"
-	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -48,9 +47,11 @@ type BudgetAlerts struct {
 	Notify    *notify.Notifier // nil: notifications are off; no entry is written and no message is sent
 	Now       func() time.Time
 
-	listOutage  bool
-	storeOutage bool
-	infoOutage  bool
+	listOutage      bool
+	storeOutage     bool
+	infoOutage      bool
+	pingNotAllowed  bool
+	alertsNotStored bool
 }
 
 // Run looks once at start and then once a minute until ctx ends.
@@ -105,15 +106,16 @@ func (a *BudgetAlerts) Look(ctx context.Context) error {
 	for i, w := range watched {
 		keys[i] = w.key
 	}
-	counters, persistence, pingOK, err := a.Valkey.mgetPersistence(ctx, keys)
-	a.publishStorePing(pingOK)
+	counters, persistence, ping, err := a.Valkey.mgetPersistence(ctx, keys)
+	a.publishStorePing(ping)
 	if err != nil {
+		// A reply error from MGET still asked INFO persistence: publish what INFO said before reporting the outage.
+		a.publishStoreWrite(persistence)
 		if !a.storeOutage {
 			a.storeOutage = true
 			slog.Warn("budget alerts: the counter store is not reachable", "err", err)
 		}
 		mBudgetUsedRatio.Reset()
-		mBudgetStoreWriteOK.Reset()
 		return nil
 	}
 	a.storeOutage = false
@@ -121,7 +123,7 @@ func (a *BudgetAlerts) Look(ctx context.Context) error {
 
 	mBudgetUsedRatio.Reset()
 	for i, w := range watched {
-		mBudgetUsedRatio.WithLabelValues(w.budget.Name, w.limit.Label()).Set(float64(counters[i]) / float64(w.limit.Number))
+		mBudgetUsedRatio.WithLabelValues(w.budget.Name, w.limit.Label()).Set(usedRatio(counters[i], w.limit.Number))
 	}
 	if len(watched) == 0 {
 		return nil
@@ -148,7 +150,7 @@ func (a *BudgetAlerts) Look(ctx context.Context) error {
 		// counter does not, because the entry stays in the status for the whole window.
 		have := map[int32]bool{}
 		for _, e := range w.budget.Status.Alerts {
-			if e.Limit == w.limit.Label() && e.WindowStart.Time.Equal(w.windowStart) && e.Cap == w.limit.Cap {
+			if alertEntryMatches(e, w) {
 				have[e.Percent] = true
 			}
 		}
@@ -161,7 +163,7 @@ func (a *BudgetAlerts) Look(ctx context.Context) error {
 			if pct > highest {
 				highest = pct
 			}
-			p.adds = append(p.adds, v1.BudgetAlert{Limit: w.limit.Label(), WindowStart: metav1.NewTime(w.windowStart),
+			p.adds = append(p.adds, v1.BudgetAlert{Group: w.budget.Spec.Group, Limit: w.limit.Label(), WindowStart: metav1.NewTime(w.windowStart),
 				Percent: pct, Cap: w.limit.Cap, Time: stamp})
 		}
 		if highest > 0 {
@@ -182,6 +184,22 @@ func (a *BudgetAlerts) Look(ctx context.Context) error {
 			}
 			continue // a conflict sends nothing; the next look reads the status again
 		}
+		var stored v1.Budget
+		if err := a.Client.Get(ctx, client.ObjectKeyFromObject(p.budget), &stored); err != nil {
+			if !a.alertsNotStored {
+				a.alertsNotStored = true
+				slog.Warn("budget alerts: cannot read the Budget after writing its alerts", "budget", p.budget.Name, "err", err)
+			}
+			continue
+		}
+		if !alertsKept(stored.Status.Alerts, p.adds) {
+			if !a.alertsNotStored {
+				a.alertsNotStored = true
+				slog.Warn("budget alerts: the Budget status did not keep the alerts; is ambit-crds upgraded?", "budget", p.budget.Name)
+			}
+			continue
+		}
+		a.alertsNotStored = false
 		for _, m := range p.msgs {
 			a.Notify.Budget(m)
 		}
@@ -210,10 +228,20 @@ func alertPercents(spec v1.BudgetSpec) []int32 {
 // is counter > number, the point at which the gateway refuses the next request. A daily request limit is compiled as
 // the Budget's number minus one.
 func thresholdPassed(counter int64, number uint32, percent int32) bool {
-	if counter <= 0 || number == 0 || percent <= 0 {
+	if counter <= 0 || percent <= 0 {
 		return false
 	}
 	return counter > int64(number)*int64(percent)/100
+}
+
+// usedRatio is the counter divided by the compiled limit number. A daily request limit of 1 is compiled as 0:
+// the ratio is counter / 1 there, so it has a defined value (0 at 0, 1 at the one answer it allows).
+func usedRatio(counter int64, number uint32) float64 {
+	denom := number
+	if denom == 0 {
+		denom = 1
+	}
+	return float64(counter) / float64(denom)
 }
 
 func passedThresholds(spec v1.BudgetSpec, number uint32, counter int64) []int32 {
@@ -233,8 +261,15 @@ func eventFor(percent int32) notify.Event {
 	return notify.BudgetWarning
 }
 
+// alertEntryMatches says whether an entry was sent for this limit of this Budget as it is now: the same group, limit,
+// window, threshold and cap. Entries written before the group field existed (group "") still match.
+func alertEntryMatches(e v1.BudgetAlert, w watchedLimit) bool {
+	return (e.Group == "" || e.Group == w.budget.Spec.Group) && e.Limit == w.limit.Label() &&
+		e.WindowStart.Time.Equal(w.windowStart) && e.Cap == w.limit.Cap
+}
+
 // cleanupAlerts keeps the entries that still belong to this Budget's current group limits and windows: entries of an
-// old window or of another cap are removed at the next write.
+// old window, of another cap or of another group are removed at the next write.
 func cleanupAlerts(alerts []v1.BudgetAlert, watched []watchedLimit) []v1.BudgetAlert {
 	byLabel := map[string]watchedLimit{}
 	for _, w := range watched {
@@ -243,11 +278,30 @@ func cleanupAlerts(alerts []v1.BudgetAlert, watched []watchedLimit) []v1.BudgetA
 	out := make([]v1.BudgetAlert, 0, len(alerts))
 	for _, e := range alerts {
 		w, ok := byLabel[e.Limit]
-		if ok && e.WindowStart.Time.Equal(w.windowStart) && e.Cap == w.limit.Cap {
+		if ok && alertEntryMatches(e, w) {
 			out = append(out, e)
 		}
 	}
 	return out
+}
+
+// alertsKept reports whether every entry written is in the Budget status after the patch. An older Budget CRD without
+// status.alerts drops the field and answers the patch with success; no message may go out then.
+func alertsKept(stored, want []v1.BudgetAlert) bool {
+	for _, w := range want {
+		found := false
+		for _, s := range stored {
+			if s.Group == w.Group && s.Limit == w.Limit && s.WindowStart.Time.Equal(w.WindowStart.Time) &&
+				s.Percent == w.Percent && s.Cap == w.Cap {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *BudgetAlerts) writeAlerts(ctx context.Context, b *v1.Budget, alerts []v1.BudgetAlert) error {
@@ -264,26 +318,9 @@ func (a *BudgetAlerts) watchedLimits(items []v1.Budget, now time.Time) []watched
 	if len(items) == 0 {
 		return nil
 	}
-	eff := controller.EffectiveBudgets(items)
+	eff := budget.EffectiveBudgets(items)
 	limits := budget.Compile(eff)
-	order := append([]v1.Budget(nil), eff...)
-	sort.SliceStable(order, func(i, j int) bool {
-		x, y := order[i], order[j]
-		if !x.CreationTimestamp.Equal(&y.CreationTimestamp) {
-			return x.CreationTimestamp.Before(&y.CreationTimestamp)
-		}
-		return x.Name < y.Name
-	})
-	enforced := map[string]bool{}
-	used := 0
-	for _, b := range order {
-		n := len(limits[b.Spec.Group])
-		if used+n > budget.GatewayLimits {
-			continue
-		}
-		used += n
-		enforced[b.Name] = true
-	}
+	enforced := budget.EnforcedBudgets(eff, limits)
 	sort.SliceStable(eff, func(i, j int) bool { return eff[i].Name < eff[j].Name })
 	var out []watchedLimit
 	for i := range eff {
@@ -311,10 +348,29 @@ type persistence struct {
 	Err error
 }
 
-func (a *BudgetAlerts) publishStorePing(ok bool) {
+// storePing is what PING said: PONG, a failed or timed-out PING, or NOPERM (the store's ACL does not allow PING,
+// which is unknown, not a failure: counting still works).
+type storePing int
+
+const (
+	pingFailed storePing = iota
+	pingSucceeded
+	pingNotAllowed
+)
+
+func (a *BudgetAlerts) publishStorePing(p storePing) {
+	if p == pingNotAllowed {
+		if !a.pingNotAllowed {
+			a.pingNotAllowed = true
+			slog.Warn("budget alerts: the counter store refused PING; no ping status metric; grant PING in its ACL", "err", "NOPERM")
+		}
+		mBudgetStorePingOK.Reset()
+		return
+	}
+	a.pingNotAllowed = false
 	mBudgetStorePingOK.Reset()
 	v := 0.0
-	if ok {
+	if p == pingSucceeded {
 		v = 1
 	}
 	mBudgetStorePingOK.WithLabelValues().Set(v)
@@ -342,63 +398,72 @@ func (a *BudgetAlerts) publishStoreWrite(p persistence) {
 
 // mgetPersistence sends PING, reads the counters with one MGET and asks INFO persistence, on one connection. PING
 // catches a store that looks Ready but cannot serve (a full disk, a file that is still loading, a hanging volume);
-// pingOK is false when PING fails, times out or answers with an error. When keys is empty no MGET is sent.
-func (v Valkey) mgetPersistence(ctx context.Context, keys []string) ([]int64, persistence, bool, error) {
+// NOPERM for PING is unknown (no value), not a failure. A reply error from MGET keeps the connection usable, so INFO
+// persistence is still asked and its answer published. When keys is empty no MGET is sent.
+func (v Valkey) mgetPersistence(ctx context.Context, keys []string) ([]int64, persistence, storePing, error) {
 	if len(keys) > budget.GatewayLimits {
-		return nil, persistence{}, false, fmt.Errorf("valkey: %d keys, at most %d", len(keys), budget.GatewayLimits)
+		return nil, persistence{}, pingFailed, fmt.Errorf("valkey: %d keys, at most %d", len(keys), budget.GatewayLimits)
 	}
 	conn, err := v.dial(ctx)
 	if err != nil {
-		return nil, persistence{}, false, err
+		return nil, persistence{}, pingFailed, err
 	}
 	defer conn.Close()
-	pingOK := false
+	ping := pingFailed
 	raw, perr := conn.send("PING")
-	if perr == nil {
+	switch {
+	case perr == nil:
 		if s, ok := raw.(string); ok && s == "PONG" {
-			pingOK = true
+			ping = pingSucceeded
 		}
-	} else if !strings.HasPrefix(perr.Error(), "valkey: ") {
+	case strings.HasPrefix(perr.Error(), "valkey: NOPERM"):
+		ping = pingNotAllowed
+	case !strings.HasPrefix(perr.Error(), "valkey: "):
 		// A network error or the 3 second deadline: the store did not answer PING; do not wait again for MGET.
-		return nil, persistence{}, false, perr
+		return nil, persistence{}, pingFailed, perr
 	}
 	// A RESP error from PING (for example MISCONF on a full disk or LOADING) leaves the connection usable: read the
 	// counters and INFO persistence too, and publish ping_ok = 0.
 	counters := make([]int64, len(keys))
+	var mgetErr error
 	if len(keys) > 0 {
 		raw, err := conn.send(append([]string{"MGET"}, keys...)...)
 		if err != nil {
-			return nil, persistence{}, pingOK, err
-		}
-		arr, ok := raw.([]any)
-		if !ok || len(arr) != len(keys) {
-			return nil, persistence{}, pingOK, errors.New("valkey: unexpected MGET reply")
-		}
-		for i, x := range arr {
-			if x == nil {
-				continue
+			if !strings.HasPrefix(err.Error(), "valkey: ") {
+				return nil, persistence{}, ping, err
 			}
-			s, ok := x.(string)
-			if !ok {
-				return nil, persistence{}, pingOK, fmt.Errorf("valkey: unexpected MGET value %T", x)
+			mgetErr = err // a reply error: ask INFO persistence below
+		} else if arr, ok := raw.([]any); !ok || len(arr) != len(keys) {
+			mgetErr = errors.New("valkey: unexpected MGET reply")
+		} else {
+			for i, x := range arr {
+				if x == nil {
+					continue
+				}
+				s, ok := x.(string)
+				if !ok {
+					mgetErr = fmt.Errorf("valkey: unexpected MGET value %T", x)
+					break
+				}
+				n, err := strconv.ParseInt(s, 10, 64)
+				if err != nil {
+					mgetErr = fmt.Errorf("valkey: counter is not a number: %w", err)
+					break
+				}
+				counters[i] = n
 			}
-			n, err := strconv.ParseInt(s, 10, 64)
-			if err != nil {
-				return nil, persistence{}, pingOK, fmt.Errorf("valkey: counter is not a number: %w", err)
-			}
-			counters[i] = n
 		}
 	}
 	p := persistence{}
 	raw, err = conn.send("INFO", "persistence")
 	if err != nil {
 		p.Err = err
-		return counters, p, pingOK, nil
+		return counters, p, ping, mgetErr
 	}
 	text, ok := raw.(string)
 	if !ok {
 		p.Err = errors.New("valkey: unexpected INFO reply")
-		return counters, p, pingOK, nil
+		return counters, p, ping, mgetErr
 	}
 	vals := map[string]string{}
 	for _, line := range strings.Split(text, "\n") {
@@ -411,5 +476,8 @@ func (v Valkey) mgetPersistence(ctx context.Context, keys []string) ([]int64, pe
 		p.On = true
 		p.OK = vals["aof_last_write_status"] == "ok" && vals["aof_last_bgrewrite_status"] == "ok"
 	}
-	return counters, p, pingOK, nil
+	if mgetErr != nil {
+		return nil, p, ping, mgetErr
+	}
+	return counters, p, ping, nil
 }

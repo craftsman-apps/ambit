@@ -657,6 +657,9 @@ type BudgetSpec struct {
 
 // BudgetAlert is one threshold that was sent for one group limit in one window.
 type BudgetAlert struct {
+	// Group is the Budget's group when the message was sent: an entry counts only for the same group.
+	// +optional
+	Group string `json:"group,omitempty"`
 	// Limit is the kind of limit, for example group:dollars:month or group:requests:day.
 	Limit string `json:"limit"`
 	// WindowStart is the start of the window, in UTC.

@@ -55,20 +55,7 @@ const minutePaths = `request.path in ["/v1/chat/completions", "/v1/messages", "/
 
 // EffectiveBudgets returns the Budget that governs each group: the first by name. The reconciler reports
 // the others as DuplicateGroup.
-func EffectiveBudgets(budgets []v1.Budget) []v1.Budget {
-	sorted := append([]v1.Budget(nil), budgets...)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Spec.Group < sorted[j].Spec.Group })
-	var out []v1.Budget
-	seen := map[string]bool{}
-	for _, b := range sorted {
-		if !seen[b.Spec.Group] {
-			seen[b.Spec.Group] = true
-			out = append(out, b)
-		}
-	}
-	return out
-}
+func EffectiveBudgets(budgets []v1.Budget) []v1.Budget { return limitlist.EffectiveBudgets(budgets) }
 
 // DollarGroups lists the groups whose effective Budget has a dollar limit, sorted.
 func DollarGroups(budgets []v1.Budget) []string {
@@ -194,26 +181,11 @@ func compileBudgets(budgets []v1.Budget, prices map[string]v1.ModelPrice, ns str
 		c, g := budgetDescriptors(b.Spec.Group, limits[b.Spec.Group], costs)
 		byName[b.Name] = parts{c, g}
 	}
-	oldestFirst := append([]v1.Budget(nil), eff...)
-	sort.SliceStable(oldestFirst, func(i, j int) bool {
-		a, b := oldestFirst[i], oldestFirst[j]
-		if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
-			return a.CreationTimestamp.Before(&b.CreationTimestamp)
-		}
-		return a.Name < b.Name
-	})
-	left, used := map[string]bool{}, 0
-	for _, b := range oldestFirst {
-		if used+len(byName[b.Name].gw) > maxGatewayDescriptors {
-			left[b.Name] = true
-		} else {
-			used += len(byName[b.Name].gw)
-		}
-	}
+	fits := limitlist.EnforcedBudgets(eff, limits)
 	var cfgDescriptors, gwDescriptors []any
 	var notEnforced []string
 	for _, b := range eff { // in the order of the groups, as the policy has always been written
-		if left[b.Name] {
+		if !fits[b.Name] {
 			notEnforced = append(notEnforced, b.Name)
 			continue
 		}

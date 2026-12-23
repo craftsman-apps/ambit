@@ -149,12 +149,12 @@ spec:
   as the Budget's number minus one.
 - The console looks at the counters once a minute, so a message comes up to about a minute after the threshold is
   passed. Answers that are already running can still go over the limit and are charged.
-- What was sent is kept in `Budget.status.alerts`: `{ limit, windowStart, percent, cap, time }`. For example:
-  `{ "limit": "group:dollars:month", "windowStart": "2026-12-01T00:00:00Z", "percent": 80, "cap": "500", "time": "2026-12-19T10:02:11Z" }`.
+- What was sent is kept in `Budget.status.alerts`: `{ group, limit, windowStart, percent, cap, time }`. For example:
+  `{ "group": "eng", "limit": "group:dollars:month", "windowStart": "2026-12-01T00:00:00Z", "percent": 80, "cap": "500", "time": "2026-12-19T10:02:11Z" }`.
   The entry is written before the message is sent. A restart of the console or two consoles do not send the same
   threshold again in the same window. A console that stops between the write and the send loses that message; this is
   accepted, and the entry stays.
-- A changed limit (`cap`) or a new window can send again. A threshold added later and already passed sends one message
+- A changed limit (`cap`), a changed group or a new window can send again. A threshold added later and already passed sends one message
   at the next look. Several thresholds passed at one look send one message, for the highest, and all are written as
   sent. A threshold removed sends nothing. A lost counter (the store started empty) does not send a second message in
   that window; old windows' entries are removed at the next write.
@@ -236,7 +236,9 @@ and in your own time. A limit for each person has one line per person who used s
   line. The console keeps this time in the key `ambit:counters-since`.
 - The form counts the [16 limits](#how-many-limits-fit) while you type and refuses a change that raises the number
   above 16. In GitOps mode the console checks this before it opens the pull request.
-- An external Valkey needs `GET`, `MGET`, `SCAN` and `SET` for the console's user.
+- An external Valkey needs `GET`, `MGET`, `SCAN`, `SET` and `PING` for the console's user. `INFO` is optional: without it
+  there is no `ambit_budget_store_write_ok` value. Without `PING` (`NOPERM`) counting still works; there is no
+  `ambit_budget_store_ping_ok` value and the console logs the refusal once.
 - Once a day the console sends `BGREWRITEAOF` to the Valkey that the chart installs, when that Valkey keeps a file. The
   file then no longer holds the keys of ended windows, so an email address leaves the disk at most one day after its last
   counter ends. The console never sends it to an external Valkey.

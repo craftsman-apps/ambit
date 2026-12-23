@@ -209,6 +209,9 @@ spec:
                     cap:
                       description: Cap is the Budget's cap of that limit when the message was sent.
                       type: string
+                    group:
+                      description: 'Group is the Budget''s group when the message was sent: an entry counts only for the same group.'
+                      type: string
                     limit:
                       description: Limit is the kind of limit, for example group:dollars:month or group:requests:day.
                       type: string

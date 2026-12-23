@@ -1,7 +1,9 @@
 package console
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/yaml"
 )
 
 // pauseBudgetStatusClient pauses the real controller's status Update of one Budget after it has read the old status,
@@ -245,4 +248,91 @@ func TestBudgetAlertsEnvtest(t *testing.T) {
 			}
 		}
 	})
+}
+
+// An ambit-crds chart that was not upgraded has a Budget CRD without status.alerts: the API server drops the field
+// and answers the patch with success. The loop must not send a message every minute; it reads the Budget back, logs
+// once and sends nothing until the CRD has status.alerts.
+func TestBudgetAlertsEnvtestOldCRDWithoutAlerts(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS not set (run make test-go)")
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "charts", "ambit-crds", "templates", "ambit", "ambitproject.dev_budgets.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd map[string]any
+	if err := yaml.Unmarshal(raw, &crd); err != nil {
+		t.Fatal(err)
+	}
+	versions := crd["spec"].(map[string]any)["versions"].([]any)
+	schema := versions[0].(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)
+	statusProps := schema["properties"].(map[string]any)["status"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := statusProps["alerts"]; !ok {
+		t.Fatal("the Budget CRD has no status.alerts to remove")
+	}
+	delete(statusProps, "alerts")
+	out, err := yaml.Marshal(crd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "budget-old.yaml"), out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := &envtest.Environment{CRDDirectoryPaths: []string{dir}, ErrorIfCRDPathMissing: true}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	ns := "budget-old-crd"
+	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
+	b := &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: ns},
+		Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}}
+	if err := c.Create(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	store := newAlertStore(t)
+	store.set(alertKey(t, *b, "group:requests:day", now), alertAtNumber(t, *b, "group:requests:day", 80, now))
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(old)
+	w, n := alertNotifier(t)
+	a := &BudgetAlerts{Client: c, Namespace: ns, Valkey: Valkey{Addr: store.address}, Notify: n, Now: func() time.Time { return now }}
+	for range 2 {
+		if err := a.Look(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := w.messages(); len(got) != 0 {
+		t.Fatalf("old CRD sent messages %+v", got)
+	}
+	var stored v1.Budget
+	if err := c.Get(ctx, client.ObjectKeyFromObject(b), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Status.Alerts) != 0 {
+		t.Fatalf("old CRD kept alerts %+v", stored.Status.Alerts)
+	}
+	if count := strings.Count(logs.String(), "did not keep the alerts"); count != 1 {
+		t.Fatalf("missing-CRD log lines %d, want 1: %s", count, logs.String())
+	}
 }

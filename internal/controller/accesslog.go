@@ -275,7 +275,7 @@ func (r *Reconciler) writeAccessLogOnly(ctx context.Context, mode, rulesVersion 
 		if err := r.Get(ctx, client.ObjectKeyFromObject(p), current); err != nil && !apierrors.IsNotFound(err) {
 			return nil, err
 		}
-		if err := r.Patch(ctx, p, client.Apply, fieldOwner, client.ForceOwnership); err != nil {
+		if err := r.apply(ctx, current, p); err != nil {
 			r.captureNotWritten(ctx, cb)
 			return nil, err
 		}

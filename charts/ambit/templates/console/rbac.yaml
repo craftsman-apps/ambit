@@ -98,6 +98,13 @@ rules:
   - apiGroups: [ambitproject.dev]
     resources: [serverrequests/status]
     verbs: [update]
+{{- if .Values.limits.enabled }}
+  # Budget alerts: the console writes the alerts of a group limit into the Budget's status (a patch). The controller
+  # writes the conditions of the same status; both use the resource version they read, so neither removes the other's part.
+  - apiGroups: [ambitproject.dev]
+    resources: [budgets/status]
+    verbs: [patch]
+{{- end }}
   # Personal API keys: key Secrets, owner records (Secrets) and key events (ConfigMaps) in this namespace. RBAC
   # cannot limit by label; the ambit-keys-writer admission policy limits what the console
   # may change. The Lease elects the one console pod that writes keys; it is never deleted by the console.

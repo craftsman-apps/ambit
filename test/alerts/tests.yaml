@@ -649,3 +649,52 @@ tests:
             exp_annotations:
               summary: "The clean-up of Hydra's database has not succeeded for 6 hours"
               description: "kubectl -n ambit-system get cronjob ambit-hydra-janitor; kubectl -n ambit-system get jobs. The database grows until it runs again."
+  # Budgets: used_ratio above 1 fires; exactly 1 does not. The alert names the Budget and the limit label.
+  - interval: 1m
+    input_series:
+      - series: 'ambit_budget_used_ratio{namespace="ambit-system",budget="eng",limit="group:dollars:month"}'
+        values: '0.9x5 1.1x10'
+      - series: 'ambit_budget_used_ratio{namespace="ambit-system",budget="ml",limit="group:requests:day"}'
+        values: '1x20'
+      - series: 'ambit_budget_used_ratio{namespace="other",budget="eng",limit="group:dollars:month"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AmbitBudgetReached
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: AmbitBudgetReached
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, budget: eng, limit: "group:dollars:month" }
+            exp_annotations:
+              summary: "Budget eng is over its group:dollars:month limit"
+              description: "New requests of the group are refused until the window starts again. Raise the limit, or wait; see the Budget and its use on the Budgets page (docs/budgets.md)."
+  # A failed append write or rewrite in the counter store fires: budgets still work from memory, but a restart loses the counters.
+  - interval: 1m
+    input_series:
+      - series: 'ambit_budget_store_write_ok{namespace="ambit-system",pod="ambit-console-1"}'
+        values: '1x3 0x10'
+      - series: 'ambit_budget_store_write_ok{namespace="ambit-system",pod="ambit-console-2"}'
+        values: '1x20'
+      - series: 'ambit_budget_store_write_ok{namespace="other",pod="ambit-console-1"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AmbitBudgetStoreWriteFailing
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: AmbitBudgetStoreWriteFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system }
+            exp_annotations:
+              summary: "The budget counter store cannot write its append file: budgets still work, but a restart loses their counters"
+              description: "The counter store answered INFO persistence with a failed append write or rewrite. Budgets stay enforced from memory, so nothing is refused now; a restart of the store starts the day, week and month counters again. Check its disk and memory: kubectl -n ambit-system logs deploy/ambit-valkey (or the external store when limits.valkey.external.address is set)."
+  # No value from the counter store (persistence off or an external store that refuses INFO) is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'ambit_budget_store_write_ok{namespace="ambit-system",pod="ambit-console-1"}'
+        values: '_x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AmbitBudgetStoreWriteFailing
+        exp_alerts: []

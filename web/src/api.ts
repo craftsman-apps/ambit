@@ -172,7 +172,7 @@ export const useRules = (o?: Fresh) => useQuery({ queryKey: ["rules"], ...o, que
 export type UserUse = { email: string; used: number; spent: number };
 export type BudgetView = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: UserUse[];
   groupDollarLimit: string; userDollarLimit: string; groupSpent: number; groupMinuteLimit?: number | null; userMinuteLimit?: number | null;
-  ready: string; reason?: string; message: string; resetsAt: string; countsMissing?: boolean; gitManaged: boolean; version: string };
+  ready: string; reason?: string; message: string; resetsAt: string; countsMissing?: boolean; gitManaged: boolean; version: string; alertAtPercent?: number[] };
 export const useBudgets = (o?: Fresh) => useQuery({ queryKey: ["budgets"], ...o, queryFn: () => getJSON<BudgetView[]>("/api/budgets") });
 // The gateway addresses for the setup steps and test calls (null when the console does not know them). It is the same request as
 // the person's key list without last use (the menu's banner asks it too, so it is one request): same query key, only the addresses are read.

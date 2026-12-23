@@ -6,7 +6,7 @@ import { PullRequestNotice } from "@/components/pull-request";
 import { Shell, Status } from "@/components/shell";
 
 type BudgetInput = { name?: string; group: string; groupRequestsPerDay: number | null; userRequestsPerDay: number | null;
-  groupDollarsPerDay: string; userDollarsPerDay: string; groupRequestsPerMinute: number | null; userRequestsPerMinute: number | null; version?: string };
+  groupDollarsPerDay: string; userDollarsPerDay: string; groupRequestsPerMinute: number | null; userRequestsPerMinute: number | null; version?: string; alertAtPercent?: number[] };
 
 const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-body outline-none focus:border-accent";
 // A Kubernetes name from a group name: "ML Research/EU" -> "ml-research-eu".
@@ -54,14 +54,17 @@ function BudgetForm({ editing, onDone }: { editing?: BudgetView; onDone: () => v
   const [userDollars, setUserDollars] = useState(editing?.userDollarLimit ?? "");
   const [groupMinute, setGroupMinute] = useState(editing?.groupMinuteLimit?.toString() ?? "");
   const [userMinute, setUserMinute] = useState(editing?.userMinuteLimit?.toString() ?? "");
+  const [alertAt, setAlertAt] = useState(editing?.alertAtPercent?.join(", ") ?? "");
   const [pr, setPR] = useState<PullRequest | null>(null);
   const [openedOn] = useState(editing?.version); // the budget's version when this form was opened; the server refuses a save after a change (409)
   const num = (v: string) => (v.trim() === "" ? null : Number(v));
   const save = useMutation({
     mutationFn: () => {
+      const alerts = alertAt.split(",").map((x) => x.trim()).filter(Boolean).map(Number);
       const body: BudgetInput = { group: group.trim(), groupRequestsPerDay: num(groupLimit), userRequestsPerDay: num(userLimit),
         groupDollarsPerDay: groupDollars.trim(), userDollarsPerDay: userDollars.trim(),
-        groupRequestsPerMinute: num(groupMinute), userRequestsPerMinute: num(userMinute), ...(editing ? { version: openedOn } : {}) };
+        groupRequestsPerMinute: num(groupMinute), userRequestsPerMinute: num(userMinute), ...(editing ? { version: openedOn } : {}),
+        ...(alerts.length ? { alertAtPercent: alerts } : {}) };
       return editing ? sendJSON("PUT", `/api/budgets/${encodeURIComponent(editing.name)}`, body)
         : sendJSON("POST", "/api/budgets", { ...body, name: nameFor(group) });
     },
@@ -91,6 +94,8 @@ function BudgetForm({ editing, onDone }: { editing?: BudgetView; onDone: () => v
         <label className="block"><span className="mb-1 block text-muted">Each person, requests per minute</span>
           <input id="budget-user-minute" type="number" min={1} max={1000000} className={field} value={userMinute} onChange={(e) => setUserMinute(e.target.value)} placeholder="no limit" /></label>
       </div>
+      <label className="block"><span className="mb-1 block text-muted">Alert at percent of a group day, week or month limit (1 to 3 whole numbers, comma separated; empty means 80, 100)</span>
+        <input id="budget-alert-percent" className={field} value={alertAt} onChange={(e) => setAlertAt(e.target.value)} placeholder="80, 100" /></label>
       <p className="text-small text-muted">Set at least one. Days and minutes are UTC. Over a limit the gateway answers 429; every replica shares the same count.
         A daily request counts after its answer; a request per minute counts when it arrives, also when it is then refused.
         Dollars are estimated from model prices. Once spending is above a limit, new requests are refused; answers already started still finish and are charged. Embeddings count as requests but are not charged, and models without a price are refused to the group.</p>

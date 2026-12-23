@@ -94,6 +94,21 @@ spec:
 
               budgeted groups is counted against each of them.'
             properties:
+              alertAtPercent:
+                description: 'AlertAtPercent lists the percentages of a group limit of the day, week or month window at which a notification
+
+                  is sent: 1 to 3 different whole numbers from 1 to 100. Without it 80 and 100 are used. 100 sends
+
+                  budget_reached; a lower number sends budget_warning. Person limits and requests per minute are not watched.'
+                items:
+                  format: int32
+                  maximum: 100
+                  minimum: 1
+                  type: integer
+                maxItems: 3
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
               group:
                 description: Group from the identity provider's "groups" claim.
                 pattern: ^[A-Za-z0-9][A-Za-z0-9._@/-]*$
@@ -184,6 +199,39 @@ spec:
               rule: '!has(self.userDollarsPerMonth) || double(self.userDollarsPerMonth) <= 429496.72'
           status:
             properties:
+              alerts:
+                description: 'Alerts records the thresholds of group limits already sent in the current window. The console writes it; the
+
+                  controller keeps it when it writes the conditions.'
+                items:
+                  description: BudgetAlert is one threshold that was sent for one group limit in one window.
+                  properties:
+                    cap:
+                      description: Cap is the Budget's cap of that limit when the message was sent.
+                      type: string
+                    limit:
+                      description: Limit is the kind of limit, for example group:dollars:month or group:requests:day.
+                      type: string
+                    percent:
+                      description: Percent is the threshold that was sent.
+                      format: int32
+                      type: integer
+                    time:
+                      description: Time is when the entry was written, before the message was sent.
+                      format: date-time
+                      type: string
+                    windowStart:
+                      description: WindowStart is the start of the window, in UTC.
+                      format: date-time
+                      type: string
+                  required:
+                  - cap
+                  - limit
+                  - percent
+                  - time
+                  - windowStart
+                  type: object
+                type: array
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current state of this API Resource.

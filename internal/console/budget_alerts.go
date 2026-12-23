@@ -1,0 +1,421 @@
+package console
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/budget"
+	"github.com/craftsman-apps/ambit/internal/console/notify"
+	"github.com/craftsman-apps/ambit/internal/controller"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+var (
+	mBudgetUsedRatio = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "ambit_budget_used_ratio",
+		Help: "Use of a Budget group limit in its day, week or month window: the counter divided by the compiled limit number. Above 1 the gateway refuses new requests.",
+	}, []string{"budget", "limit"})
+	mBudgetStoreWriteOK = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "ambit_budget_store_write_ok",
+		Help: "1 when the last append-file write and rewrite of the budget counter store succeeded, 0 when one failed; no value when persistence is off or unknown.",
+	}, []string{})
+)
+
+// BudgetAlerts watches the group limits of the Budgets of the day, week and month windows and sends one notification
+// when a threshold of alertAtPercent is passed (80 and 100 without it): budget_warning below 100 and budget_reached
+// at 100. It reads the counters in one MGET on one connection, with INFO persistence for the store write metric.
+// What was sent is recorded in Budget.status.alerts before the message is queued, so a restart and two consoles do not
+// send it again. Person limits and per-minute limits are not watched.
+type BudgetAlerts struct {
+	Client    client.Client
+	Namespace string
+	Valkey    Valkey
+	Notify    *notify.Notifier // nil: notifications are off; no entry is written and no message is sent
+	Now       func() time.Time
+
+	listOutage  bool
+	storeOutage bool
+	infoOutage  bool
+}
+
+// Run looks once at start and then once a minute until ctx ends.
+func (a *BudgetAlerts) Run(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		_ = a.Look(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// watchedLimit is a group limit of the day, week or month window with the key of its current window.
+type watchedLimit struct {
+	budget      *v1.Budget
+	limit       budget.Limit
+	key         string
+	windowStart time.Time
+	windowEnd   time.Time
+}
+
+type budgetAlertPlan struct {
+	budget  *v1.Budget
+	watched []watchedLimit
+	adds    []v1.BudgetAlert
+	msgs    []notify.BudgetEvent
+}
+
+// Look makes one pass: list the Budgets, read the counters of the effective group limits, write the entries of the
+// thresholds that passed and then send one message for each limit whose threshold passed.
+func (a *BudgetAlerts) Look(ctx context.Context) error {
+	now := time.Now().UTC()
+	if a.Now != nil {
+		now = a.Now().UTC()
+	}
+	var list v1.BudgetList
+	if err := a.Client.List(ctx, &list, client.InNamespace(a.Namespace)); err != nil {
+		if !a.listOutage {
+			a.listOutage = true
+			slog.Warn("budget alerts: cannot read budgets", "err", err)
+		}
+		return err
+	}
+	a.listOutage = false
+
+	watched := a.watchedLimits(list.Items, now)
+	keys := make([]string, len(watched))
+	for i, w := range watched {
+		keys[i] = w.key
+	}
+	counters, persistence, err := a.Valkey.mgetPersistence(ctx, keys)
+	if err != nil {
+		if !a.storeOutage {
+			a.storeOutage = true
+			slog.Warn("budget alerts: the counter store is not reachable", "err", err)
+		}
+		mBudgetUsedRatio.Reset()
+		mBudgetStoreWriteOK.Reset()
+		return nil
+	}
+	a.storeOutage = false
+	a.publishStoreWrite(persistence)
+
+	mBudgetUsedRatio.Reset()
+	for i, w := range watched {
+		mBudgetUsedRatio.WithLabelValues(w.budget.Name, w.limit.Label()).Set(float64(counters[i]) / float64(w.limit.Number))
+	}
+	if len(watched) == 0 {
+		return nil
+	}
+
+	// One plan for each Budget: all passed thresholds (with an enabled event) are written in one status patch; only
+	// after the patch succeeds are the messages (one for each limit, for the highest passed threshold) queued.
+	var plans []*budgetAlertPlan
+	byBudget := map[string]*budgetAlertPlan{}
+	for i, w := range watched {
+		p := byBudget[w.budget.Name]
+		if p == nil {
+			p = &budgetAlertPlan{budget: w.budget}
+			byBudget[w.budget.Name] = p
+			plans = append(plans, p)
+		}
+		p.watched = append(p.watched, w)
+
+		passed := passedThresholds(w.budget.Spec, w.limit.Number, counters[i])
+		if len(passed) == 0 {
+			continue
+		}
+		// An entry counts only for the same limit, window, threshold and cap: a changed limit sends again, and a lost
+		// counter does not, because the entry stays in the status for the whole window.
+		have := map[int32]bool{}
+		for _, e := range w.budget.Status.Alerts {
+			if e.Limit == w.limit.Label() && e.WindowStart.Time.Equal(w.windowStart) && e.Cap == w.limit.Cap {
+				have[e.Percent] = true
+			}
+		}
+		stamp := metav1.NewTime(now.Truncate(time.Second))
+		highest := int32(0)
+		for _, pct := range passed {
+			if have[pct] || !a.Notify.Sends(eventFor(pct)) {
+				continue
+			}
+			if pct > highest {
+				highest = pct
+			}
+			p.adds = append(p.adds, v1.BudgetAlert{Limit: w.limit.Label(), WindowStart: metav1.NewTime(w.windowStart),
+				Percent: pct, Cap: w.limit.Cap, Time: stamp})
+		}
+		if highest > 0 {
+			p.msgs = append(p.msgs, notify.BudgetEvent{Event: eventFor(highest), Budget: w.budget.Name, Limit: w.limit.Label(),
+				Window: w.limit.Window, What: w.limit.What, Percent: int(highest), Ends: w.windowEnd})
+		}
+	}
+
+	for _, p := range plans {
+		if len(p.adds) == 0 {
+			continue
+		}
+		alerts := cleanupAlerts(p.budget.Status.Alerts, p.watched)
+		alerts = append(alerts, p.adds...)
+		if err := a.writeAlerts(ctx, p.budget, alerts); err != nil {
+			if !apierrors.IsConflict(err) {
+				slog.Warn("budget alerts: cannot write the alerts of a Budget", "budget", p.budget.Name, "err", err)
+			}
+			continue // a conflict sends nothing; the next look reads the status again
+		}
+		for _, m := range p.msgs {
+			a.Notify.Budget(m)
+		}
+	}
+	return nil
+}
+
+// alertPercents returns the thresholds of a Budget, sorted and without repeats: 80 and 100 when none are set.
+func alertPercents(spec v1.BudgetSpec) []int32 {
+	if len(spec.AlertAtPercent) == 0 {
+		return []int32{80, 100}
+	}
+	seen := map[int32]bool{}
+	out := make([]int32, 0, len(spec.AlertAtPercent))
+	for _, p := range spec.AlertAtPercent {
+		if p >= 1 && p <= 100 && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// thresholdPassed is the refusal's own test: the counter is above percent of the compiled number. At 100 percent it
+// is counter > number, the point at which the gateway refuses the next request. A daily request limit is compiled as
+// the Budget's number minus one.
+func thresholdPassed(counter int64, number uint32, percent int32) bool {
+	if counter <= 0 || number == 0 || percent <= 0 {
+		return false
+	}
+	return counter > int64(number)*int64(percent)/100
+}
+
+func passedThresholds(spec v1.BudgetSpec, number uint32, counter int64) []int32 {
+	var out []int32
+	for _, pct := range alertPercents(spec) {
+		if thresholdPassed(counter, number, pct) {
+			out = append(out, pct)
+		}
+	}
+	return out
+}
+
+func eventFor(percent int32) notify.Event {
+	if percent >= 100 {
+		return notify.BudgetReached
+	}
+	return notify.BudgetWarning
+}
+
+// cleanupAlerts keeps the entries that still belong to this Budget's current group limits and windows: entries of an
+// old window or of another cap are removed at the next write.
+func cleanupAlerts(alerts []v1.BudgetAlert, watched []watchedLimit) []v1.BudgetAlert {
+	byLabel := map[string]watchedLimit{}
+	for _, w := range watched {
+		byLabel[w.limit.Label()] = w
+	}
+	out := make([]v1.BudgetAlert, 0, len(alerts))
+	for _, e := range alerts {
+		w, ok := byLabel[e.Limit]
+		if ok && e.WindowStart.Time.Equal(w.windowStart) && e.Cap == w.limit.Cap {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (a *BudgetAlerts) writeAlerts(ctx context.Context, b *v1.Budget, alerts []v1.BudgetAlert) error {
+	old := b.DeepCopy()
+	cur := b.DeepCopy()
+	cur.Status.Alerts = alerts
+	return a.Client.Status().Patch(ctx, cur, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
+}
+
+// watchedLimits lists the group limits of the day, week and month windows of the Budgets the gateway enforces, in a
+// stable order, with their keys for the current window. A Budget that does not fit the gateway's 16 limits is not
+// enforced and is not watched; the enforced limits never exceed 16 in all.
+func (a *BudgetAlerts) watchedLimits(items []v1.Budget, now time.Time) []watchedLimit {
+	if len(items) == 0 {
+		return nil
+	}
+	eff := controller.EffectiveBudgets(items)
+	limits := budget.Compile(eff)
+	order := append([]v1.Budget(nil), eff...)
+	sort.SliceStable(order, func(i, j int) bool {
+		x, y := order[i], order[j]
+		if !x.CreationTimestamp.Equal(&y.CreationTimestamp) {
+			return x.CreationTimestamp.Before(&y.CreationTimestamp)
+		}
+		return x.Name < y.Name
+	})
+	enforced := map[string]bool{}
+	used := 0
+	for _, b := range order {
+		n := len(limits[b.Spec.Group])
+		if used+n > budget.GatewayLimits {
+			continue
+		}
+		used += n
+		enforced[b.Name] = true
+	}
+	sort.SliceStable(eff, func(i, j int) bool { return eff[i].Name < eff[j].Name })
+	var out []watchedLimit
+	for i := range eff {
+		b := &eff[i]
+		if !enforced[b.Name] {
+			continue
+		}
+		for _, l := range limits[b.Spec.Group] {
+			if l.Scope != "group" || (l.Window != budget.Day && l.Window != budget.Week && l.Window != budget.Month) {
+				continue
+			}
+			start := budget.WindowStart(l.Window, now)
+			out = append(out, watchedLimit{budget: b, limit: l, key: l.Key(budgetDomain, b.Spec.Group, "", now),
+				windowStart: start, windowEnd: windowEnd(l.Window, start)})
+		}
+	}
+	return out
+}
+
+// windowEnd is when a window that began at start ends: the next day, the next Monday or the next 1st, in UTC.
+func windowEnd(window string, start time.Time) time.Time {
+	switch window {
+	case budget.Week:
+		return start.AddDate(0, 0, 7)
+	case budget.Month:
+		return start.AddDate(0, 1, 0)
+	}
+	return start.AddDate(0, 0, 1)
+}
+
+// persistence is what INFO persistence says about the append file: On is aof_enabled, OK is true only when the last
+// append write and the last rewrite both succeeded. Err is set when INFO itself failed (some external stores refuse it).
+type persistence struct {
+	On  bool
+	OK  bool
+	Err error
+}
+
+func (a *BudgetAlerts) publishStoreWrite(p persistence) {
+	if p.Err != nil {
+		if !a.infoOutage {
+			a.infoOutage = true
+			slog.Warn("budget alerts: the counter store did not answer INFO persistence; no write status metric", "err", p.Err)
+		}
+		mBudgetStoreWriteOK.Reset()
+		return
+	}
+	a.infoOutage = false
+	mBudgetStoreWriteOK.Reset()
+	if p.On {
+		v := 0.0
+		if p.OK {
+			v = 1
+		}
+		mBudgetStoreWriteOK.WithLabelValues().Set(v)
+	}
+}
+
+// mgetPersistence reads the counters with one MGET and then asks INFO persistence, on one connection. When keys is
+// empty no MGET is sent, only INFO persistence.
+func (v Valkey) mgetPersistence(ctx context.Context, keys []string) ([]int64, persistence, error) {
+	if len(keys) > budget.GatewayLimits {
+		return nil, persistence{}, fmt.Errorf("valkey: %d keys, at most %d", len(keys), budget.GatewayLimits)
+	}
+	d := net.Dialer{Timeout: 2 * time.Second}
+	var conn net.Conn
+	var err error
+	if v.TLS != nil {
+		conn, err = (&tls.Dialer{NetDialer: &d, Config: v.TLS}).DialContext(ctx, "tcp", v.Addr)
+	} else {
+		conn, err = d.DialContext(ctx, "tcp", v.Addr)
+	}
+	if err != nil {
+		return nil, persistence{}, err
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	r := bufio.NewReader(conn)
+	if v.Password != "" {
+		auth := []string{"AUTH", v.Password}
+		if v.Username != "" {
+			auth = []string{"AUTH", v.Username, v.Password}
+		}
+		if _, err := respSend(conn, r, auth...); err != nil {
+			return nil, persistence{}, fmt.Errorf("valkey AUTH: %w", err)
+		}
+	}
+	counters := make([]int64, len(keys))
+	if len(keys) > 0 {
+		args := append([]string{"MGET"}, keys...)
+		raw, err := respSend(conn, r, args...)
+		if err != nil {
+			return nil, persistence{}, err
+		}
+		arr, ok := raw.([]any)
+		if !ok || len(arr) != len(keys) {
+			return nil, persistence{}, errors.New("valkey: unexpected MGET reply")
+		}
+		for i, x := range arr {
+			if x == nil {
+				continue
+			}
+			s, ok := x.(string)
+			if !ok {
+				return nil, persistence{}, fmt.Errorf("valkey: unexpected MGET value %T", x)
+			}
+			n, err := strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				return nil, persistence{}, fmt.Errorf("valkey: counter is not a number: %w", err)
+			}
+			counters[i] = n
+		}
+	}
+	p := persistence{}
+	raw, err := respSend(conn, r, "INFO", "persistence")
+	if err != nil {
+		p.Err = err
+		return counters, p, nil
+	}
+	text, ok := raw.(string)
+	if !ok {
+		p.Err = errors.New("valkey: unexpected INFO reply")
+		return counters, p, nil
+	}
+	vals := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if k, v, ok := strings.Cut(line, ":"); ok {
+			vals[k] = v
+		}
+	}
+	if vals["aof_enabled"] == "1" {
+		p.On = true
+		p.OK = vals["aof_last_write_status"] == "ok" && vals["aof_last_bgrewrite_status"] == "ok"
+	}
+	return counters, p, nil
+}

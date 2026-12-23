@@ -61,6 +61,20 @@ spec:
             {{- else }}
             description: "limits.failureMode is FailOpen: requests pass uncounted until it is back."
             {{- end }}
+        - alert: AmbitBudgetReached
+          expr: max by (namespace, budget, limit) (ambit_budget_used_ratio{namespace="{{ $ns }}"}) > 1
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "Budget {{`{{ $labels.budget }}`}} is over its {{`{{ $labels.limit }}`}} limit"
+            description: "New requests of the group are refused until the window starts again. Raise the limit, or wait; see the Budget and its use on the Budgets page (docs/budgets.md)."
+        - alert: AmbitBudgetStoreWriteFailing
+          expr: min by (namespace) (ambit_budget_store_write_ok{namespace="{{ $ns }}"}) == 0
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "The budget counter store cannot write its append file: budgets still work, but a restart loses their counters"
+            description: "The counter store answered INFO persistence with a failed append write or rewrite. Budgets stay enforced from memory, so nothing is refused now; a restart of the store starts the day, week and month counters again. Check its disk and memory: kubectl -n {{ $ns }} logs deploy/ambit-valkey (or the external store when limits.valkey.external.address is set)."
         {{- end }}
         {{- if (.Values.capture | default dict).enabled }}
         - alert: AmbitCaptureWindowNearLimit
@@ -340,9 +354,9 @@ spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-guard } }
   podMetricsEndpoints: [{ port: health }]
 {{- end }}
-{{- if and (.Values.notifications | default dict).enabled (not .Values.evidence.enabled) }}
+{{- if and (or .Values.limits.enabled (.Values.notifications | default dict).enabled) (not .Values.evidence.enabled) }}
 ---
-# The console's /metrics (ambit_console_notify_total), on its metrics port.
+# The console's /metrics (ambit_budget_used_ratio, ambit_budget_store_write_ok, ambit_console_notify_total), on its metrics port.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -356,7 +370,7 @@ spec:
 {{- end }}
 {{- if .Values.evidence.enabled }}
 ---
-# The console's /metrics (ambit_console_audit_send_failures_total), on its metrics port.
+# The console's /metrics (ambit_console_audit_send_failures_total, and the budget and notification metrics), on its metrics port.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:

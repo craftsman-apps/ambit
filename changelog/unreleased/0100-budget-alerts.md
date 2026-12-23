@@ -1,0 +1,3 @@
+- Budgets send a webhook message at 80 % and 100 % of a group's day, week or month limit by default (`alertAtPercent` changes the thresholds; events `budget_warning` and `budget_reached`), kept in `Budget.status.alerts` so a restart sends no duplicate. Do not put a person's name in a Budget's name: the message shows it.
+- The console has `patch` on `budgets/status` (only with `limits.enabled`) and publishes `ambit_budget_used_ratio{budget,limit}` and `ambit_budget_store_write_ok`; new alerts `AmbitBudgetReached` and `AmbitBudgetStoreWriteFailing`.
+- The Overview's "near its limit" item covers the week and month limits too, and no longer says "today's limit".

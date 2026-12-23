@@ -63,6 +63,7 @@ type BudgetView struct {
 	CountsMissing    bool      `json:"countsMissing,omitempty"` // Valkey unreachable
 	GitManaged       bool      `json:"gitManaged"`
 	Version          string    `json:"version"` // the edit form sends it back (BudgetInput.Version)
+	AlertAtPercent   []int32   `json:"alertAtPercent,omitempty"`
 }
 
 func (b *Budgets) register(mux *http.ServeMux, admin func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc) {
@@ -92,7 +93,7 @@ func (b *Budgets) views(ctx context.Context) ([]BudgetView, error) {
 		v := BudgetView{Name: bu.Name, Group: bu.Spec.Group, GroupLimit: bu.Spec.GroupRequestsPerDay, UserLimit: bu.Spec.UserRequestsPerDay,
 			Users: []UserUse{}, Ready: "Unknown", ResetsAt: day.Add(24 * time.Hour), GitManaged: gitManaged(bu.Annotations), Version: objectVersion(&bu),
 			GroupDollarLimit: bu.Spec.GroupDollarsPerDay, UserDollarLimit: bu.Spec.UserDollarsPerDay,
-			GroupMinuteLimit: bu.Spec.GroupRequestsPerMinute, UserMinuteLimit: bu.Spec.UserRequestsPerMinute}
+			GroupMinuteLimit: bu.Spec.GroupRequestsPerMinute, UserMinuteLimit: bu.Spec.UserRequestsPerMinute, AlertAtPercent: bu.Spec.AlertAtPercent}
 		if c := meta.FindStatusCondition(bu.Status.Conditions, "Ready"); c != nil {
 			v.Ready, v.Reason, v.Message = string(c.Status), c.Reason, c.Message
 		}
@@ -298,7 +299,8 @@ type BudgetInput struct {
 	UserRequestsPerMinute  *int64 `json:"userRequestsPerMinute"`
 	// Version (an update only): the version of the budget that the form was opened on (BudgetView.Version). When the budget has
 	// changed since, the update is refused with 409, so an out-of-date form cannot write back old limits. Required: an update without it is refused with 400.
-	Version string `json:"version,omitempty"`
+	Version        string  `json:"version,omitempty"`
+	AlertAtPercent []int32 `json:"alertAtPercent,omitempty"`
 	// kept (an update only) is the Budget as it is: the form has no week or month fields, so a save keeps those.
 	kept v1.BudgetSpec
 }
@@ -308,7 +310,8 @@ func (in BudgetInput) spec() v1.BudgetSpec {
 		GroupDollarsPerWeek: in.kept.GroupDollarsPerWeek, UserDollarsPerWeek: in.kept.UserDollarsPerWeek,
 		GroupDollarsPerMonth: in.kept.GroupDollarsPerMonth, UserDollarsPerMonth: in.kept.UserDollarsPerMonth, GroupRequestsPerDay: in.GroupRequestsPerDay, UserRequestsPerDay: in.UserRequestsPerDay,
 		GroupDollarsPerDay: in.GroupDollarsPerDay, UserDollarsPerDay: in.UserDollarsPerDay,
-		GroupRequestsPerMinute: in.GroupRequestsPerMinute, UserRequestsPerMinute: in.UserRequestsPerMinute}
+		GroupRequestsPerMinute: in.GroupRequestsPerMinute, UserRequestsPerMinute: in.UserRequestsPerMinute,
+		AlertAtPercent: in.AlertAtPercent}
 }
 
 // perMinuteOK: a per-minute limit is absent or 1 to 1,000,000 (the CRD's bounds).
@@ -328,6 +331,16 @@ func (c *Catalog) checkBudget(r *http.Request, in BudgetInput, self string) (int
 		return http.StatusBadRequest, errors.New("a limit must be at least 1 request per day")
 	case !perMinuteOK(in.GroupRequestsPerMinute) || !perMinuteOK(in.UserRequestsPerMinute):
 		return http.StatusBadRequest, errors.New("a limit per minute must be from 1 to 1,000,000 requests")
+	}
+	if len(in.AlertAtPercent) > 3 {
+		return http.StatusBadRequest, errors.New("alertAtPercent needs 1 to 3 different whole numbers from 1 to 100")
+	}
+	seenAlert := map[int32]bool{}
+	for _, p := range in.AlertAtPercent {
+		if p < 1 || p > 100 || seenAlert[p] {
+			return http.StatusBadRequest, errors.New("alertAtPercent needs 1 to 3 different whole numbers from 1 to 100")
+		}
+		seenAlert[p] = true
 	}
 	for _, d := range []string{in.GroupDollarsPerDay, in.UserDollarsPerDay} {
 		if d == "" {

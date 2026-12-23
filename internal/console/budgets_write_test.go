@@ -162,3 +162,28 @@ func TestBudgetFormKeepsWeekAndMonthLimits(t *testing.T) {
 		t.Fatalf("a budget with no limit: %d %s", r.Code, r.Body)
 	}
 }
+
+// alertAtPercent of the Budgets form: 1 to 3 different whole numbers from 1 to 100; stored on the Budget and returned in the list.
+func TestBudgetAlertAtPercentWriteAndView(t *testing.T) {
+	h, c, auth := catalogFixture(t)
+	admin := as(auth, RoleAdmin)
+	in := BudgetInput{Name: "eng", Group: "eng", GroupRequestsPerDay: ptr.To[int64](10), AlertAtPercent: []int32{50, 90}}
+	if r := do(t, h, "POST", "/api/budgets", admin, in); r.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", r.Code, r.Body)
+	}
+	var b v1.Budget
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "eng"}, &b); err != nil || !reflect.DeepEqual(b.Spec.AlertAtPercent, []int32{50, 90}) {
+		t.Fatalf("created: %+v %v", b.Spec, err)
+	}
+	bv := &Budgets{Client: c, Namespace: testNS, Valkey: Valkey{Addr: fakeValkey(t, map[string]string{})}}
+	if views, err := bv.views(t.Context()); err != nil || len(views) != 1 || !reflect.DeepEqual(views[0].AlertAtPercent, []int32{50, 90}) {
+		t.Fatalf("view: %+v %v", views, err)
+	}
+	if r := do(t, h, "PUT", "/api/budgets/eng", admin, BudgetInput{Version: budgetV(t, c, "eng"), Group: "eng", GroupRequestsPerDay: ptr.To[int64](10)}); r.Code != http.StatusOK {
+		t.Fatalf("update clearing thresholds: %d %s", r.Code, r.Body)
+	}
+	b = v1.Budget{}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "eng"}, &b); err != nil || b.Spec.AlertAtPercent != nil {
+		t.Fatalf("cleared thresholds: %+v %v", b.Spec.AlertAtPercent, err)
+	}
+}

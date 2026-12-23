@@ -102,6 +102,9 @@ The same holds for every other value that the old chart set and the new chart ch
   brings the fields. They need a counter store that keeps its data.
 - **The message of a Budget refusal changed**: one text for every limit, which points to the `Retry-After` header. Change
   anything that looks for "A daily Budget limit was reached".
+- **Budgets send threshold messages** (`alertAtPercent`, default 80 and 100; events `budget_warning` and `budget_reached`),
+  with a new right on `budgets/status` for the console: the new `ambit-crds` chart brings the field. An install that sets
+  its own `notifications.events` list gets the new messages only after it adds the two names.
 - Before a rollback to 0.9.0 or older, check every Budget that has a week or month limit: the older version ignores
   them, and a save in its console removes them. Set daily limits that keep the spend you want.
 

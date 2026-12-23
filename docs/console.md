@@ -23,7 +23,7 @@ The top of the page lists what needs you. One line is one kind of problem, with 
 | **Fails now** | Something is not working. | A part of Ambit does not answer; a model or an MCP server is not ready; an access rule is not applied; an agent's stop is not confirmed by every gateway; one of your connections is broken |
 | **Waits for you** | Something waits for a decision. | MCP server requests (for admins and approvers); an MCP server whose tools changed; held email addresses; a model or app that was not added completely; an agent that lost its owner; an access change that is not active yet |
 | **Stops soon** | A key stops within 7 days. | An agent key; a service account key; one of your own keys |
-| **Near limit** | A limit is almost reached. | A budget at 80% or more of today's limit |
+| **Near limit** | A limit is almost reached. | A budget at 80% or more of a limit (day, week or month) |
 
 Lines are in this order: Fails now, Waits for you, Stops soon, Near limit. Several problems of one kind share one line, with up to three names (`4 MCP server requests wait for an approver: jira, linear, notion and 1 more`) and one button (`Review 4`). A single problem has its own line and the button **Open**. The button opens the page that has the problem.
 
@@ -48,7 +48,7 @@ Every card has the same parts: a title and one status word, one number with its 
 | **MCP servers** | Servers, and requests that wait | Servers that are not ready, changed tools, requests |
 | **Refusals and guard** | Calls refused in the last 24 hours | The newest refusals, and how many calls the prompt guard acted on |
 | **Agents and keys** | Agents | Agent stops, owners, keys and connections that need you |
-| **Budgets** | Budgets | Budgets at 80% or more of today's limit |
+| **Budgets** | Budgets | Budgets at 80% or more of a limit (day, week or month) |
 
 The status word is **OK**, **Check**, **Fails** or **Empty** (nothing exists yet). It is the worst problem in the card's area: **Fails** if any problem is "Fails now", **Check** for any other. Refusals and guard says **Check** when refused calls in the last 7 days are more than 25% (and at least 5) above the 7 days before. Colour is only a second sign: the word is always written. If a card cannot read its data, it shows the reason and **Retry**; the other cards stay.
 

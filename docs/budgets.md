@@ -21,6 +21,7 @@ spec:
   groupDollarsPerDay: "50"      # the whole group
   userDollarsPerDay: "5"        # each person
   userRequestsPerDay: 500       # optional: also cap requests
+  alertAtPercent: [80, 100]     # optional: messages at 80 % and 100 % (the default)
 ```
 
 Admins can set the same fields on the console's Budgets page, which shows today's spend. Per-person dollar
@@ -128,6 +129,51 @@ spending limit only, so Usage can show less than the limit has counted.
 
 Set a [per-minute limit](#per-minute-limits) next to every dollar limit: a dollar limit counts an answer after it ends,
 and a per-minute limit bounds how many requests can start before that.
+
+## Alerts when a limit is reached
+
+A Budget can send a message through the [notifications](notifications.md) webhook before people see refusals. It
+watches the **group** limits of the day, week and month windows, requests and dollars; person limits and per-minute
+limits are not watched.
+
+```yaml
+spec:
+  group: eng
+  groupDollarsPerMonth: "500"
+  alertAtPercent: [50, 80, 100]   # one to three different whole numbers from 1 to 100
+```
+
+- `alertAtPercent` holds 1 to 3 different whole numbers from 1 to 100. Without it the thresholds are 80 and 100. The
+  console's Budgets form edits it.
+- A threshold below 100 sends the event `budget_warning`; 100 sends `budget_reached`. The two are never merged.
+- "Passed" uses the same number as the refusal: the counter is above that percentage of the compiled limit, and at 100
+  it is above the compiled number, which is when the gateway refuses the next request. A daily request limit is compiled
+  as the Budget's number minus one.
+- The console looks at the counters once a minute, so a message comes up to about a minute after the threshold is
+  passed. Answers that are already running can still go over the limit and are charged.
+- What was sent is kept in `Budget.status.alerts`: `{ limit, windowStart, percent, cap, time }`. For example:
+  `{ "limit": "group:dollars:month", "windowStart": "2026-12-01T00:00:00Z", "percent": 80, "cap": "500", "time": "2026-12-19T10:02:11Z" }`.
+  The entry is written before the message is sent. A restart of the console or two consoles do not send the same
+  threshold again in the same window. A console that stops between the write and the send loses that message; this is
+  accepted, and the entry stays.
+- A changed limit (`cap`) or a new window can send again. A threshold added later and already passed sends one message
+  at the next look. Several thresholds passed at one look send one message, for the highest, and all are written as
+  sent. A threshold removed sends nothing. A lost counter (the store started empty) does not send a second message in
+  that window; old windows' entries are removed at the next write.
+- With notifications off (or the event not in `notifications.events`) no entry is written. After they are turned on,
+  thresholds already passed are sent once.
+- When the counter store is not reachable, no message and no entry are written; the console logs one warning for the
+  outage, not one a minute. An external store that refuses `INFO` gives no `ambit_budget_store_write_ok` value and one
+  warning.
+- **Do not put a person's name in the name of a Budget.** The Budget's name is in the message on a channel other people
+  read. The message holds no person, no email and no amount; the Budget name is cleaned like other names in
+  [Notifications](notifications.md#the-format).
+
+The console publishes `ambit_budget_used_ratio{budget,limit}` (the counter divided by the compiled limit) and
+`ambit_budget_store_write_ok` (from one `INFO persistence` call in the same loop: 1 when the last append-file write and
+rewrite succeeded, 0 when one failed, no value when persistence is off). The chart's [alerts](alerts.md) fire
+`AmbitBudgetReached` above 1 and `AmbitBudgetStoreWriteFailing` at 0: a full or broken disk of the counter store does not
+stop the budgets by itself, so an admin must hear of it.
 
 ## When a cap is passed
 

@@ -7,6 +7,7 @@ import { ApiError, getJSON, useMe, type PersonGrant, type PersonPageData } from 
 import { DetailHeader, DetailPage, DetailSkeleton, Empty, ErrorWithRetry, Facts, linkClass, Problems, Section, TitleHeading } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { agentPath } from "@/lib/agent-detail";
+import { personBudgetsNote } from "@/lib/budgets";
 import { BudgetNotes, Limit } from "@/routes/budgets";
 import { day, scopeName, statusText } from "@/routes/keys";
 
@@ -83,6 +84,7 @@ function Access({ p }: { p: PersonPageData }) {
 
 function Body({ p }: { p: PersonPageData }) {
   const active = p.state === "active";
+  const note = personBudgetsNote(p.budgetCountsMissing, p.budgets.length);
   return (
     <>
       <DetailHeader name={p.email} status={<Status ready={stateTone[p.state]} text={stateText[p.state]} />}
@@ -147,7 +149,8 @@ function Body({ p }: { p: PersonPageData }) {
         )}
       </Section>
       <Section id="budgets" title="Budgets">
-        {p.budgets.length === 0 ? <Empty>No budget counts this person.</Empty> : p.budgets.map((b) => (
+        {note && <Empty>{note}</Empty>}
+        {p.budgets.map((b) => (
           <div key={b.name} className="mb-4" data-testid={`budget-${b.name}`}>
             <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
               <h3 className="min-w-0 break-all font-semibold"><Link to="/budgets" className={linkClass}>{b.name}</Link> <span className="text-small font-normal text-muted">group {b.group}</span></h3>

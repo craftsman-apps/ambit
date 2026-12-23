@@ -51,14 +51,16 @@ type PersonPage struct {
 	OAuthGroups     []string   `json:"oauthGroups"`
 	OAuthGroupsAsOf *time.Time `json:"oauthGroupsAsOf"`
 	// RulesNotActive: the last rule change is not active at the gateway, so the lists below may not be what it allows.
-	RulesNotActive bool                `json:"rulesNotActive"`
-	Models         []PersonModel       `json:"models"`
-	Servers        []PersonServerView  `json:"servers"`
-	Keys           []KeyView           `json:"keys"` // never the key itself or its hash
-	Agents         []PersonAgent       `json:"agents"`
-	Connections    []PersonConnection  `json:"connections"`
-	Budgets        []PersonBudget      `json:"budgets"`
-	Offboarding    []PersonOffboarding `json:"offboarding"`
+	RulesNotActive bool               `json:"rulesNotActive"`
+	Models         []PersonModel      `json:"models"`
+	Servers        []PersonServerView `json:"servers"`
+	Keys           []KeyView          `json:"keys"` // never the key itself or its hash
+	Agents         []PersonAgent      `json:"agents"`
+	Connections    []PersonConnection `json:"connections"`
+	Budgets        []PersonBudget     `json:"budgets"`
+	// BudgetCountsMissing: the counts were not read, so a Budget of another group that counted the person can be missing.
+	BudgetCountsMissing bool                `json:"budgetCountsMissing,omitempty"`
+	Offboarding         []PersonOffboarding `json:"offboarding"`
 	// EarlierAgentGroups: an agent of the person can still have the groups of an earlier sign-in, for up to GrantDays (0: until
 	// its grant ends), so the person may be able to use more than Models and Servers list.
 	EarlierAgentGroups bool   `json:"earlierAgentGroups"`
@@ -492,15 +494,16 @@ func (c *Catalog) personBudgets(ctx context.Context, email string, h holder, gro
 	if c.Budgets == nil {
 		return nil
 	}
+	now := c.Budgets.now() // before the counters are read: a window that ends in between then hides too much, not too little
 	views, err := c.Budgets.views(ctx)
 	if err != nil {
 		return err
 	}
-	now := c.Budgets.now()
 	for _, b := range views {
 		if b.Places == 0 { // another Budget of the group is the one in force
 			continue
 		}
+		p.BudgetCountsMissing = p.BudgetCountsMissing || b.CountsMissing
 		counted := false
 		for i := range b.Limits {
 			l := &b.Limits[i]

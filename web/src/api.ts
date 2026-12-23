@@ -241,6 +241,7 @@ export type PersonPageData = {
   connections: { app: string; displayName: string; connectedAt: string; state: string }[];
   // A limit for each person holds this person's use; no other person is in the answer.
   budgets: (Pick<BudgetView, "name" | "group" | "ready" | "message" | "countsMissing"> & { limits: BudgetLimit[] })[];
+  budgetCountsMissing?: boolean; // a budget of another group can be missing
   offboarding: { at: string; trigger: string; keysDeleted: number; sessionsEnded: number; gatewayBlocked: boolean; agentsStopRequested: number;
     grants: { connection: string; revokedAtProvider: boolean; error?: string }[] }[];
 };

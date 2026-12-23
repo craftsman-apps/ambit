@@ -137,3 +137,37 @@ func TestPersonPageListsABudgetThatCountedThePersonThisWeek(t *testing.T) {
 		t.Fatalf("%s", body)
 	}
 }
+
+// The time of the page is taken before the counters are read. A page that is opened while a window ends then says "not
+// known" once too often, and never shows what an earlier holder used.
+func TestPersonPageOpenedWhileAWindowEnds(t *testing.T) {
+	f := newViewsFixture(t)
+	budgetPage(t, f, 4, 120, aBudget("eng", v1.BudgetSpec{Group: "eng", UserRequestsPerDay: ptr.To[int64](500)}))
+	f.move(t, viewerEmail, time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC))
+	calls := 0
+	f.cat.Budgets.Now = func() time.Time { // before midnight at the first call, after it at every later one
+		if calls++; calls == 1 {
+			return time.Date(2026, 12, 23, 23, 59, 59, 0, time.UTC)
+		}
+		return time.Date(2026, 12, 24, 0, 0, 1, 0, time.UTC)
+	}
+	_, p, body := f.personPage(t, nextPerson)
+	if len(p.Budgets) != 1 || p.Budgets[0].Limits[0].Used != nil {
+		t.Fatalf("%s", body)
+	}
+}
+
+// Without the store a Budget of a group that the person is not in cannot be found by its counts: the answer says so.
+func TestPersonPageSaysThatBudgetCountsAreMissing(t *testing.T) {
+	f := newViewsFixture(t)
+	budgetPage(t, f, 4, 120, aBudget("sales", v1.BudgetSpec{Group: "sales", UserDollarsPerWeek: "50"}))
+	_, p, body := f.personPage(t, f.person[viewerEmail])
+	if len(p.Budgets) != 1 || p.BudgetCountsMissing {
+		t.Fatalf("with the store: %s", body)
+	}
+	f.cat.Budgets.Valkey.Addr = "127.0.0.1:1"
+	_, p, body = f.personPage(t, f.person[viewerEmail])
+	if len(p.Budgets) != 0 || !p.BudgetCountsMissing || strings.Contains(body, "sales") {
+		t.Fatalf("without the store: %s", body)
+	}
+}

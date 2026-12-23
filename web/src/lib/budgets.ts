@@ -12,3 +12,8 @@ export const limitTitle = (l: BudgetLimit) => `${l.per === "group" ? "Whole grou
 export const limitText = (l: BudgetLimit) => `Limit ${l.kind === "dollars" ? `$${cap(l.limit)}` : `${l.limit} requests`}`;
 export const useText = (l: BudgetLimit, used: number) =>
   l.kind === "dollars" ? `$${dollars(used)} of $${cap(l.limit)} (estimated)` : `${used} of ${l.limit} requests`;
+// What the page of a person says above their budgets. Without the counts, a Budget of a group that the person is not in
+// cannot be found, so the page does not say that no budget counts them.
+export const personBudgetsNote = (countsMissing: boolean | undefined, listed: number) =>
+  countsMissing ? "The counts are not known now (the counter store did not answer), so a budget of another group can be missing here."
+    : listed === 0 ? "No budget counts this person." : "";

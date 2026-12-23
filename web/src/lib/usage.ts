@@ -7,7 +7,7 @@ import { usd } from "./savings.ts";
 // ---- What the API answers ----
 
 export type Totals = {
-  requests: number; refused: number; failed: number; wouldRefuse: number; inputTokens: number; outputTokens: number; cachedInputTokens: number;
+  requests: number; refused: number; failed: number; wouldRefuse: number; inputTokens: number; outputTokens: number; cachedInputTokens: number; callsWithoutCounts?: number;
   durationMs: number; unpricedTokens: number; cost?: number;
 };
 export type DayRow = Totals & { day: string; kind: string };

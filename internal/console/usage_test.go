@@ -196,7 +196,7 @@ func TestTokenCostWithCachedInput(t *testing.T) {
 		{"model without a cached price: every input token at the input price", plain, 1_000_000, 1_000_000, 400_000, 3 + 15},
 		{"zero input with cached tokens", p, 0, 1_000_000, 100, 15},
 	} {
-		got := tokenCost(c.p, c.in, c.out, c.cached)
+		got := tokenCost(c.p, c.in, c.out, c.cached, 0)
 		if got < 0 || math.Abs(got-c.want) > 1e-9 {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
@@ -206,5 +206,34 @@ func TestTokenCostWithCachedInput(t *testing.T) {
 	res := aggregateUsageRows(rows, "2026-12-01", "2026-12-01", map[string]v1.ModelPrice{"m": p})
 	if res.Totals.Cost == nil || math.Abs(*res.Totals.Cost-0.3) > 1e-9 {
 		t.Errorf("total cost %v, want 0.3", res.Totals.Cost)
+	}
+}
+
+// Issue 1193: cache writes are a part of the input tokens with their own price, as in the Budget's formula.
+func TestTokenCostWithCacheWrites(t *testing.T) {
+	both := v1.ModelPrice{InputPerMillionTokens: "2", OutputPerMillionTokens: "10", CachedInputPerMillionTokens: "0.1", CacheWriteInputPerMillionTokens: "2.5"}
+	write := v1.ModelPrice{InputPerMillionTokens: "2", OutputPerMillionTokens: "10", CacheWriteInputPerMillionTokens: "2.5"}
+	plain := v1.ModelPrice{InputPerMillionTokens: "2", OutputPerMillionTokens: "10"}
+	const m = 1_000_000
+	for _, c := range []struct {
+		name                     string
+		p                        v1.ModelPrice
+		in, out, cached, written int64
+		want                     float64
+	}{
+		{"reads and writes", both, m, 0, 600_000, 300_000, 0.1*2 + 0.6*0.1 + 0.3*2.5},
+		{"no cached-input price: reads at the input price", write, m, 0, 600_000, 300_000, 0.7*2 + 0.3*2.5},
+		{"model without cache prices: as before", plain, m, m, 600_000, 300_000, 2 + 10},
+		{"writes are cut to what the reads leave", both, m, 0, 600_000, 5 * m, 0.6*0.1 + 0.4*2.5},
+		{"negative write count counts as none", both, m, 0, 0, -50, 2},
+	} {
+		if got := tokenCost(c.p, c.in, c.out, c.cached, c.written); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	rows := []callRow{{Day: "2026-12-01", Kind: "llm", Model: "m", Outcome: "ok", Calls: 1, In: m, CacheWrite: m}}
+	res := aggregateUsageRows(rows, "2026-12-01", "2026-12-01", map[string]v1.ModelPrice{"m": both})
+	if res.Totals.Cost == nil || math.Abs(*res.Totals.Cost-2.5) > 1e-9 {
+		t.Errorf("total cost %v, want 2.5", res.Totals.Cost)
 	}
 }

@@ -12,7 +12,7 @@ description: Set a daily limit for each team and each person, in requests or est
 ## What you do
 
 1. **Turn budgets on.** Set `limits.enabled: true` and upgrade. Budget counters are kept in Valkey, inside the cluster or your own.
-2. **Set a price on each model.** The dollar figure is `input tokens × input price + output tokens × output price`, from the price of the `Model`. It is an estimate from list prices: cache discounts, batch prices and contract prices are not applied, so it is usually a little higher than the invoice.
+2. **Set a price on each model.** The dollar figure is `input tokens × input price + output tokens × output price`, from the price of the `Model`; cache reads and cache writes use the Model's prices for them, when it has them. It is an estimate from list prices: batch prices and contract prices are not applied.
 3. **Create a Budget for a group.** In the console, open **Budgets** and choose **New budget**. Enter the group and a limit for the whole group and for each person. You can also limit requests per minute, to stop bursts.
 4. **Look at the use.** **Evidence → Usage** shows requests, tokens, estimated cost, refused calls and errors by day, model, person, group, key and agent. It reads the audit store, so it needs audit on (the default since 0.9.0).
 

@@ -65,7 +65,7 @@ The same through the API (an admin's console session):
 | Method and path | Body | Answer |
 |---|---|---|
 | `GET /api/admin/service-accounts` | | `{settings, accounts: [{name, displayName, identity, group, groupSeen, description, created, createdBy, keys, warnings}]}`; `groupSeen` is the day a person last signed in with the group, `""` if never, `null` if the console cannot read the sign-in records |
-| `POST /api/admin/service-accounts` | `{displayName, group, description}`; `name` is optional and, when given, is used as it is | `201 {account}` |
+| `POST /api/admin/service-accounts` | `{displayName, group, description}`; `name` is optional: without `name`, the account name is made from `displayName` (which is required); with `name`, it is used as it is and `displayName` is optional. A `displayName` that is sent is kept | `201 {account}` |
 | `POST /api/admin/service-accounts/{name}/keys` | `{name, scope, days}` | `201 {key, view, urls}`; the key is in this answer only |
 | `DELETE /api/admin/keys/{id}` | | `204`: revoke one key (the same endpoint as for personal keys) |
 | `DELETE /api/admin/service-accounts/{name}` | | `204`: delete every key, then the account |
@@ -151,8 +151,8 @@ The account counts as one person of its group:
 
 | Budget field | Effect on a service account in group `eng-ci` |
 |---|---|
-| `userRequestsPerDay`, `userDollarsPerDay`, `userRequestsPerMinute` | apply to the account alone, with its own counter |
-| `groupRequestsPerDay`, `groupDollarsPerDay`, `groupRequestsPerMinute` | the account shares the group's counter with the people in the group |
+| `userRequestsPerDay`, `userDollarsPerDay`, `userDollarsPerWeek`, `userDollarsPerMonth`, `userRequestsPerMinute` | apply to the account alone, with its own counter |
+| `groupRequestsPerDay`, `groupDollarsPerDay`, `groupDollarsPerWeek`, `groupDollarsPerMonth`, `groupRequestsPerMinute` | the account shares the group's counter with the people in the group |
 
 **A runaway job can use up its group's limit.** If the account is in `eng`, a job in a loop can use `eng`'s group
 limit and refuse the people in `eng` for the rest of the minute or day. Give jobs a group of their own (`eng-ci`) with

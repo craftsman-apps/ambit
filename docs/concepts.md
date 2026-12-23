@@ -66,7 +66,7 @@ A `Server` is either a remote MCP server (`url`) or a container image that ToolH
 
 ### Budget
 
-A group has one `Budget`. Limits count requests, estimated dollars, or both, per day in UTC. A request over a limit gets HTTP 429. Dollars come from the `price` of the `Model`. See [Budgets](budgets.md).
+A group has one `Budget`. Limits count requests (per day or per minute), estimated dollars (per day, week or month), or both, in UTC. A request over a limit gets HTTP 429. Dollars come from the `price` of the `Model`. See [Budgets](budgets.md).
 
 ### ModelRouter
 
@@ -203,7 +203,7 @@ llm:
 - **A pattern filter, not a prompt-injection detector.** It finds the text its patterns describe and nothing else. A pattern such as "ignore previous instructions" stops that exact phrase, not the many other ways to say it.
 - **Audit records.** Each guarded request's record says what the guard did, as `phase:guard:action` (for example `request:regex:reject`), never the matched text. The Audit page shows **Refused by prompt guard**, **Prompt guard would refuse** (audit mode) and **Masked by prompt guard**, apart from a refusal by an access rule (also a 403).
 - **One guard for every model.** The guard is one `AgentgatewayPolicy` (`ambit-llm-guard`) on the LLM route, so it covers every `Model`, `ModelRouter` and fallback. Ambit sets no guard on a single model: agentgateway would use a model's own guard instead of the route's, not both.
-- **Order of the checks** (tested on kind). The access rule runs first: a person who may not use a model gets the access rule's 403, and the guard does not read the prompt. A prompt the guard refuses is **not charged** to the daily request and dollar limits of a `Budget` (they are charged after the answer, and there is none), but it **is counted** by the per-minute limits (`userRequestsPerMinute`, `groupRequestsPerMinute`), which count a request when it arrives.
+- **Order of the checks** (tested on kind). The access rule runs first: a person who may not use a model gets the access rule's 403, and the guard does not read the prompt. A prompt the guard refuses is **not charged** to the daily request limits and the dollar limits of a `Budget` (they are charged after the answer, and there is none), but it **is counted** by the per-minute limits (`userRequestsPerMinute`, `groupRequestsPerMinute`), which count a request when it arrives.
 - **A `ModelRouter` of type `LLM`: the classifier model gets only what passed the guard** (tested on kind). The gateway asks `ambit-router` for the label before it picks the model, and it runs the guard only when it calls the chosen model (agentgateway v1.7.0). So `ambit-router` applies the same rules itself, from the same Helm values, to the messages before it sends the last user message to the classifier, in the same order: your patterns, the built-in patterns, then the webhook (which gets the messages, as from the gateway).
   - `reject`: when any message matches, nothing is sent to the classifier. The request gets no label (reason `guard`), and the gateway then refuses it with the guard's 403.
   - `mask`: the classifier gets the masked text (`<CREDIT_CARD>`, `<masked>` and the like), and the webhook's masked text.

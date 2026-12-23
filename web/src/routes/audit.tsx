@@ -54,7 +54,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 function csv(calls: Call[]) {
   // The compression columns are at the end, so existing spreadsheets keep their positions (#203). Person is appended in 0.9.0.
-  const rows = calls.map((c) => csvRow([utc(c.time), c.email || "no person", what(c), target(c), outcome(c), c.status, c.error, c.inputTokens, c.outputTokens, c.mark ?? "", c.rulesVersion ?? "",
+  const rows = calls.map((c) => csvRow([utc(c.time), c.email || "no person", what(c), target(c), outcome(c), c.status, c.error, c.countsUnknown ? "" : c.inputTokens, c.countsUnknown ? "" : c.outputTokens, c.mark ?? "", c.rulesVersion ?? "",
     c.compression?.bytesIn ?? "", c.compression?.bytesOut ?? "", c.compression?.parts.map((p) => `${c.compression!.mode} ${p.type} ${p.omitted}`).join("; ") ?? "",
     c.injection ? `${c.injection.action}: ${c.injection.rules.join("; ")}` : "",
     c.agent ?? "", c.agentMode ?? "", c.agentOwnerAtIssue ?? "", c.agentOwnerNow ?? "", c.platformDeclared ?? "", c.grantId ?? "", c.tokenIssuer ?? "", c.ingress ?? "", c.callId ?? "", c.masking?.count ?? "", c.withheld?.reason ?? "", c.refusal ?? "", c.limit ?? "", c.limitGroup ?? "", c.keyPrefix ?? "", c.keyAgent ?? "", c.person ?? ""]));
@@ -319,7 +319,7 @@ export function AuditPage() {
                         {c.compression && <span data-testid="compression-tag" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={modeHelp[c.compression.mode]}>{c.compression.mode === "shorten" ? "shortened" : "compressed"}</span>}</td>
                       <td className="max-w-64 truncate px-3 py-2 font-mono text-small" title={target(c)}>{target(c)}</td>
                       <td className="whitespace-nowrap px-3 py-2"><OutcomeCell c={c} /></td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small tabular-nums">{c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : ""}</td>
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small tabular-nums">{c.countsUnknown ? "tokens not known" : c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : ""}</td>
                     </tr>
                   ))}
                   {shown.length === 0 && <tr><td colSpan={6} className="px-3 py-6 text-muted">{q.invalidKey ? "No requests with an invalid key in this period." : `No calls${describe(q, keyList) ? " " + describe(q, keyList) : ""} in this period.`}</td></tr>}

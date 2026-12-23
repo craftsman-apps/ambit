@@ -55,6 +55,7 @@ function summary(s: State, u: URL) {
   };
   const cur = period(days, 2, 3, 1);
   if (s.noCost) delete cur.totals.cost;
+  if (s.withoutCounts) cur.totals.callsWithoutCounts = s.withoutCounts;
   const out: any = { summary: true, days: count, countedSince: s.countedSince, filters: [...q.keys()].filter((k) => !["period", "from", "to", "compare", "format"].includes(k)).map((k) => `${k}=${q.get(k)}`).join("; ") || "none",
     costNote: "Cost is an estimate at the current Model prices.", ...cur };
   if (q.get("compare") === "true") {
@@ -105,7 +106,8 @@ async function mock(page: Page, s: State): Promise<string[]> {
         if (u.searchParams.get("format") === "csv") return route.fulfill({ status: 200, contentType: "text/csv; charset=utf-8", headers: { "Content-Disposition": `attachment; filename="usage-by-${by}.csv"` }, body: "x\r\n" });
         const bad = s.breakdownStatus[by];
         if (bad) return json(route, { error: "The audit store did not answer." }, bad);
-        const rows = by === "model" && s.keyModel ? [{ name: "ambit_abcdefghijklmnopqrstu", ...fig({ requests: 1, refused: 1 }) }, ...names[by]] : names[by];
+        const listed = by === "person" && s.withoutCounts ? names.person.map((r, i) => i ? r : { ...r, callsWithoutCounts: s.withoutCounts }) : names[by];
+        const rows = by === "model" && s.keyModel ? [{ name: "ambit_abcdefghijklmnopqrstu", ...fig({ requests: 1, refused: 1 }) }, ...names[by]] : listed;
         return json(route, { by, from: "", to: "", countedSince: s.countedSince, filters: "none", top: by === "model" ? 2 : 10, names: by === "model" ? 5 : rows.length, rows: s.empty ? [] : rows, costNote: "" });
       }
       default: return json(route, p.startsWith("/api/") ? [] : {});
@@ -554,7 +556,7 @@ test("a long custom period (400 days) draws one bar a day, with names for every 
   await expect(page.getByTestId("usage-bars").getByRole("listitem")).toHaveCount(400);
   expect(await noSideways(page)).toBe(true);
   await page.setViewportSize(PHONE);
-  expect(await noSideways(page)).toBe(true);
+  await expect.poll(() => noSideways(page)).toBe(true);
   // dense bars keep a visible top line on the MCP segment and no side border (the outline is the 3:1 distinction)
   const mcp = page.getByTestId("usage-bars").getByRole("listitem").last().locator("span.border-accent-text");
   expect(await mcp.first().evaluate((e) => { const c = getComputedStyle(e); return [c.borderTopWidth, c.borderLeftWidth, c.borderBottomWidth]; })).toEqual(["2px", "0px", "0px"]);
@@ -643,3 +645,14 @@ for (const scheme of ["light", "dark"] as const) {
     expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
   });
 }
+
+test("calls without token counts are said, not shown as 0 tokens", async ({ page }) => {
+  await open(page, fresh(), "/usage?period=7d");
+  await expect(tile(page, "cost")).toBeVisible();
+  await expect(page.getByTestId("usage-unknown")).toHaveCount(0);
+  await open(page, { ...fresh(), withoutCounts: 3 }, "/usage?period=7d");
+  await expect(page.getByTestId("usage-unknown")).toHaveText("3 model calls have no token counts: their tokens and cost are not in these figures. A spending limit charges a streamed one an estimate.");
+  // The table by person says whose calls those are.
+  await expect(page.getByTestId("row-person").filter({ hasText: "user01@example.com" })).toContainText("3 without counts");
+  await expect(page.getByTestId("table-person")).not.toContainText("0 without counts");
+});

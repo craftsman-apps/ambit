@@ -111,11 +111,16 @@ type ModelPrice struct {
 	InputPerMillionTokens string `json:"inputPerMillionTokens"`
 	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,6})?$`
 	OutputPerMillionTokens string `json:"outputPerMillionTokens"`
-	// CachedInputPerMillionTokens is the price of input tokens that the provider served from its cache. Without it, every
-	// input token is priced at InputPerMillionTokens. Usage uses it for cost; spending limits do not.
+	// CachedInputPerMillionTokens is the price of input tokens that the provider served from its cache. Without it, they are
+	// priced at InputPerMillionTokens. Usage and spending limits use it.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,6})?$`
 	CachedInputPerMillionTokens string `json:"cachedInputPerMillionTokens,omitempty"`
+	// CacheWriteInputPerMillionTokens is the price of input tokens that the provider wrote to its cache. Without it, they
+	// are priced at InputPerMillionTokens. Usage and spending limits use it.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,6})?$`
+	CacheWriteInputPerMillionTokens string `json:"cacheWriteInputPerMillionTokens,omitempty"`
 }
 
 // AzureSettings name the Azure resource; agentgateway builds the endpoint from them.
@@ -594,14 +599,22 @@ type ConnectionList struct {
 	Items           []Connection `json:"items"`
 }
 
-// BudgetSpec limits LLM use for one group from the identity provider: requests per day, estimated dollars per day
-// (from Model prices), requests per minute, or any of them. Limits are shared across every gateway replica. A member of several
+// BudgetSpec limits LLM use for one group from the identity provider: requests per day, estimated dollars per day, week or
+// month (from Model prices), requests per minute, or any of them. Limits are shared across every gateway replica. A member of several
 // budgeted groups is counted against each of them.
-// +kubebuilder:validation:XValidation:rule="has(self.groupRequestsPerDay) || has(self.userRequestsPerDay) || has(self.groupDollarsPerDay) || has(self.userDollarsPerDay) || has(self.groupRequestsPerMinute) || has(self.userRequestsPerMinute)",message="set at least one limit"
+// +kubebuilder:validation:XValidation:rule="has(self.groupRequestsPerDay) || has(self.userRequestsPerDay) || has(self.groupDollarsPerDay) || has(self.userDollarsPerDay) || has(self.groupRequestsPerMinute) || has(self.userRequestsPerMinute) || has(self.groupDollarsPerWeek) || has(self.userDollarsPerWeek) || has(self.groupDollarsPerMonth) || has(self.userDollarsPerMonth)",message="set at least one limit"
 // +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerDay) || double(self.groupDollarsPerDay) > 0.0",message="groupDollarsPerDay must be greater than 0"
 // +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerDay) || double(self.userDollarsPerDay) > 0.0",message="userDollarsPerDay must be greater than 0"
 // +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerDay) || double(self.groupDollarsPerDay) <= 42949.67",message="groupDollarsPerDay must be at most 42949.67"
 // +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerDay) || double(self.userDollarsPerDay) <= 42949.67",message="userDollarsPerDay must be at most 42949.67"
+// +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerWeek) || double(self.groupDollarsPerWeek) > 0.0",message="groupDollarsPerWeek must be greater than 0"
+// +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerWeek) || double(self.groupDollarsPerWeek) <= 42949.67",message="groupDollarsPerWeek must be at most 42949.67"
+// +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerWeek) || double(self.userDollarsPerWeek) > 0.0",message="userDollarsPerWeek must be greater than 0"
+// +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerWeek) || double(self.userDollarsPerWeek) <= 42949.67",message="userDollarsPerWeek must be at most 42949.67"
+// +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerMonth) || double(self.groupDollarsPerMonth) > 0.0",message="groupDollarsPerMonth must be greater than 0"
+// +kubebuilder:validation:XValidation:rule="!has(self.groupDollarsPerMonth) || double(self.groupDollarsPerMonth) <= 429496.72",message="groupDollarsPerMonth must be at most 429496.72"
+// +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerMonth) || double(self.userDollarsPerMonth) > 0.0",message="userDollarsPerMonth must be greater than 0"
+// +kubebuilder:validation:XValidation:rule="!has(self.userDollarsPerMonth) || double(self.userDollarsPerMonth) <= 429496.72",message="userDollarsPerMonth must be at most 429496.72"
 type BudgetSpec struct {
 	// Group from the identity provider's "groups" claim.
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._@/-]*$`
@@ -623,6 +636,23 @@ type BudgetSpec struct {
 	// +kubebuilder:validation:Pattern=`^[0-9]{1,5}(\.[0-9]{1,5})?$`
 	// +optional
 	UserDollarsPerDay string `json:"userDollarsPerDay,omitempty"`
+	// GroupDollarsPerWeek is like GroupDollarsPerDay for a week from Monday 00:00 UTC.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,5}(\.[0-9]{1,5})?$`
+	// +optional
+	GroupDollarsPerWeek string `json:"groupDollarsPerWeek,omitempty"`
+	// UserDollarsPerWeek applies to each member separately.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,5}(\.[0-9]{1,5})?$`
+	// +optional
+	UserDollarsPerWeek string `json:"userDollarsPerWeek,omitempty"`
+	// GroupDollarsPerMonth is like GroupDollarsPerDay for a calendar month (UTC). It counts in units of $0.0001, so each
+	// answer is rounded up to the next $0.0001.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,4})?$`
+	// +optional
+	GroupDollarsPerMonth string `json:"groupDollarsPerMonth,omitempty"`
+	// UserDollarsPerMonth applies to each member separately.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,4})?$`
+	// +optional
+	UserDollarsPerMonth string `json:"userDollarsPerMonth,omitempty"`
 	// GroupRequestsPerMinute is shared by everyone in the group, per clock minute (UTC). Unlike the daily limits, a
 	// request counts when it arrives, also when it is then refused, so a burst cannot get past it.
 	// +kubebuilder:validation:Minimum=1
@@ -645,15 +675,19 @@ type BudgetStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Group",type=string,JSONPath=`.spec.group`
-// +kubebuilder:printcolumn:name="Group/day",type=integer,JSONPath=`.spec.groupRequestsPerDay`
-// +kubebuilder:printcolumn:name="User/day",type=integer,JSONPath=`.spec.userRequestsPerDay`
-// +kubebuilder:printcolumn:name="Group $/day",type=string,JSONPath=`.spec.groupDollarsPerDay`
-// +kubebuilder:printcolumn:name="User $/day",type=string,JSONPath=`.spec.userDollarsPerDay`
+// +kubebuilder:printcolumn:name="Group $/month",type=string,JSONPath=`.spec.groupDollarsPerMonth`
+// +kubebuilder:printcolumn:name="Group/day",type=integer,JSONPath=`.spec.groupRequestsPerDay`,priority=1
+// +kubebuilder:printcolumn:name="User/day",type=integer,JSONPath=`.spec.userRequestsPerDay`,priority=1
+// +kubebuilder:printcolumn:name="Group $/day",type=string,JSONPath=`.spec.groupDollarsPerDay`,priority=1
+// +kubebuilder:printcolumn:name="User $/day",type=string,JSONPath=`.spec.userDollarsPerDay`,priority=1
+// +kubebuilder:printcolumn:name="Group $/week",type=string,JSONPath=`.spec.groupDollarsPerWeek`,priority=1
+// +kubebuilder:printcolumn:name="User $/week",type=string,JSONPath=`.spec.userDollarsPerWeek`,priority=1
+// +kubebuilder:printcolumn:name="User $/month",type=string,JSONPath=`.spec.userDollarsPerMonth`,priority=1
 // +kubebuilder:printcolumn:name="User/min",type=integer,JSONPath=`.spec.userRequestsPerMinute`,priority=1
 // +kubebuilder:printcolumn:name="Group/min",type=integer,JSONPath=`.spec.groupRequestsPerMinute`,priority=1
 
-// Budget caps a group's LLM requests per day and per minute, and its estimated spend per day. Over a limit the
-// gateway answers 429.
+// Budget caps a group's LLM requests per day and per minute, and its estimated spend per day, week and month. Over a
+// limit the gateway answers 429.
 type Budget struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

@@ -696,7 +696,7 @@ assert m=={"tools/list":"Response","tools/call":"Full","resources/read":"Respons
 check_qs 'assert not [x for x in docs if x["kind"]=="AgentgatewayPolicy" and x["metadata"]["name"]=="ambit-access-log"]
 s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])
 assert s["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit"}], s
-assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.person","ambit.key_id","ambit.console_test","ambit.identity","ambit.key_prefix","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.session.client","ambit.session.mcp","ambit.session.program","ambit.request_bytes","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
+assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.person","ambit.key_id","ambit.console_test","ambit.identity","ambit.key_prefix","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.session.client","ambit.session.mcp","ambit.session.program","ambit.request_bytes","ambit.counts_unknown","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
 assert len(s["frontend"]["accessLog"]["attributes"]["add"]) <= 64, len(s["frontend"]["accessLog"]["attributes"]["add"])
 assert s["frontend"]["accessLog"]["attributes"]["remove"]==["mcp.error.message","mcp.session.id","agentgateway.session"], s
 ex={x["name"]:x["expression"] for x in s["frontend"]["accessLog"]["attributes"]["add"]}
@@ -1268,12 +1268,12 @@ grep -q 'AMBIT_AUTH_SIGNIN_STARTS_PER_MINUTE, value: "40"' <<<"$starts_old" || {
 grep -q 'AMBIT_AUTH_SIGNIN_STARTS_PER_MINUTE, value: "7"' <<<"$(oat --set oauth.rateLimit.signInStartsPerMinute=7)" || { echo "FAIL chart: oauth.rateLimit.signInStartsPerMinute must reach ambit-auth"; exit 1; }
 MSG='oauth.rateLimit.signInStartsPerMinute must be a whole number' refuse "no sign-in start limit" --set oauth.rateLimit.signInStartsPerMinute=0
 MSG='oauth.rateLimit.signInStartsPerMinute must be a whole number' refuse "a fractional sign-in start limit" --set oauth.rateLimit.signInStartsPerMinute=40.5
-vk_args() { grep -o 'args: \[--save, "", --appendonly, "no", --maxmemory, [^]]*\]' <<<"$1"; }
-[ "$(vk_args "$(oat)")" = 'args: [--save, "", --appendonly, "no", --maxmemory, "96mb", --maxmemory-policy, "volatile-ttl", --aclfile, /etc/valkey/users.acl]' ] || { echo "FAIL chart: the bundled Valkey must default to 96mb and volatile-ttl and load its ACL file: $(vk_args "$(oat)")"; exit 1; }
-[ "$(vk_args "$(oat --set limits.valkey.maxMemory=127mb --set limits.valkey.maxMemoryPolicy=noeviction)")" = 'args: [--save, "", --appendonly, "no", --maxmemory, "127mb", --maxmemory-policy, "noeviction", --aclfile, /etc/valkey/users.acl]' ] || { echo "FAIL chart: limits.valkey.maxMemory 127mb and maxMemoryPolicy noeviction must reach Valkey"; exit 1; }
+vk_args() { grep -o 'args: \[--save, "", --appendonly, [^]]*\]' <<<"$1"; }
+[ "$(vk_args "$(oat)")" = 'args: [--save, "", --appendonly, "yes", --appendfsync, always, --dir, /data, --maxmemory, "96mb", --maxmemory-policy, "volatile-ttl", --aclfile, /etc/valkey/users.acl]' ] || { echo "FAIL chart: the bundled Valkey must default to 96mb and volatile-ttl and load its ACL file: $(vk_args "$(oat)")"; exit 1; }
+[ "$(vk_args "$(oat --set limits.valkey.maxMemory=127mb --set limits.valkey.maxMemoryPolicy=noeviction)")" = 'args: [--save, "", --appendonly, "yes", --appendfsync, always, --dir, /data, --maxmemory, "127mb", --maxmemory-policy, "noeviction", --aclfile, /etc/valkey/users.acl]' ] || { echo "FAIL chart: limits.valkey.maxMemory 127mb and maxMemoryPolicy noeviction must reach Valkey"; exit 1; }
 # The bundled Valkey requires a password: its pod holds only the users.acl file from Secret ambit-valkey (no password in args or env);
 # ratelimit and ambit-auth take the password from that Secret; the console makes the Secret when the Valkey is bundled.
-check_oa 'vk=one("Deployment","ambit-valkey")["spec"]["template"]["spec"]; c=vk["containers"][0]
+check_oa 'vk=one("StatefulSet","ambit-valkey")["spec"]["template"]["spec"]; c=vk["containers"][0]
 a=c["args"]; assert "--aclfile" in a and a[a.index("--aclfile")+1]=="/etc/valkey/users.acl", a
 assert "password" not in " ".join(a).lower() and not c.get("env"), c
 assert any(m["mountPath"]=="/etc/valkey" and m["readOnly"] for m in c.get("volumeMounts",[])), c.get("volumeMounts")
@@ -1914,5 +1914,52 @@ def walk(x, route=None):
 walk(docs)
 assert len(removed)>=5 and len(public_old)==2 and not bad, (len(removed),len(public_old),bad)' "C2: X-Ambit-Person is removed where X-Ambit-User is removed (except the 0.8.x public route list)"
 out=$out_orig
+# The bundled Valkey keeps its counters on a volume (0.10.0). It is a StatefulSet of one, so an update stops the old pod before it
+# starts the new one; the Service selects a label that the Deployment of earlier releases does not have, so that pod gets no
+# traffic while the upgrade replaces it. The volume never holds the password: users.acl is mounted outside /data.
+vkcheck() { # vkcheck WANT(volume fsync | none | absent) DESCRIPTION SET...
+  local want=$1 what=$2; shift 2
+  helm template ambit charts/ambit -n ambit-system "$@" | uv run --no-project --with pyyaml python -c '
+import sys, yaml
+want = sys.argv[1]
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+named = {(d["kind"], d["metadata"]["name"]): d for d in docs}
+assert ("Deployment", "ambit-valkey") not in named
+if want == "absent":
+    assert not [n for k, n in named if n.startswith("ambit-valkey")], [k for k in named if k[1].startswith("ambit-valkey")]
+    assert not [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "ambit-ratelimit" and d["spec"]["template"]["metadata"].get("annotations")]
+    sys.exit()
+sts = named["StatefulSet", "ambit-valkey"]["spec"]; pod = sts["template"]["spec"]; c = pod["containers"][0]
+labels = sts["template"]["metadata"]["labels"]; selector = named["Service", "ambit-valkey"]["spec"]["selector"]
+assert sts["podManagementPolicy"] == "Parallel"
+assert sts["replicas"] == 1 and sts.get("updateStrategy", {}).get("type", "RollingUpdate") == "RollingUpdate" and "volumeClaimTemplates" not in sts
+assert selector.items() <= labels.items() and not selector.items() <= {"app.kubernetes.io/name": "ambit-valkey"}.items(), selector
+assert named["Deployment", "ambit-ratelimit"]["spec"]["template"]["metadata"]["annotations"] == {"ambitproject.dev/store": "statefulset"}
+mounts = {m["name"]: m["mountPath"] for m in c["volumeMounts"]}
+assert mounts["acl"] == "/etc/valkey" and pod["securityContext"]["fsGroup"] == 999
+claims = [n for k, n in named if k == "PersistentVolumeClaim" and n.startswith("ambit-valkey")]
+args = c["args"]
+if want == "none":
+    assert not claims and "data" not in mounts and args[args.index("--appendonly") + 1] == "no" and "--dir" not in args, (claims, args)
+    assert c["resources"]["limits"]["memory"] == "128Mi"
+    sys.exit()
+claim = named["PersistentVolumeClaim", "ambit-valkey-data"]["spec"]
+size, fsync = want.split()
+assert claim["accessModes"] == ["ReadWriteOnce"] and claim["resources"]["requests"]["storage"] == size and "storageClassName" not in claim, claim
+assert mounts["data"] == "/data" and [v for v in pod["volumes"] if v["name"] == "data"][0]["persistentVolumeClaim"] == {"claimName": "ambit-valkey-data"}
+assert args[args.index("--appendonly") + 1] == "yes" and args[args.index("--appendfsync") + 1] == fsync and args[args.index("--dir") + 1] == "/data", args
+assert c["resources"]["limits"]["memory"] == "256Mi"' "$want" || { echo "FAIL chart: bundled Valkey, $what"; exit 1; }
+}
+vkcheck absent "limits off" --set limits.enabled=false
+vkcheck absent "external Valkey" --set limits.enabled=true --set limits.valkey.external.address=vk.example:6379
+vkcheck "1Gi everysec" "volume on, OAuth off" --set limits.enabled=true
+vkcheck "2Gi everysec" "volume size from the values" --set limits.enabled=true --set limits.valkey.persistence.size=2Gi
+vkcheck "1Gi always" "volume on, OAuth on" "${oav[@]}"
+vkcheck "1Gi always" "OAuth on as a text value" "${oav[@]}" --set-string oauth.enabled=True
+vkcheck none "volume off" --set limits.enabled=true --set limits.valkey.persistence.enabled=false
+vkcheck none "volume off, OAuth on" "${oav[@]}" --set limits.valkey.persistence.enabled=false
+# helm upgrade --reuse-values from 0.9.0 has no limits.valkey.persistence: the volume is on.
+vkcheck "1Gi everysec" "values of 0.9.0" --set limits.enabled=true --set limits.valkey.persistence=null
+
 rm -f "$W2"
 echo "PASS chart"

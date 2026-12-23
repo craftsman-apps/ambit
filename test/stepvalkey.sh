@@ -261,7 +261,7 @@ pass "0 $PREV installed with limits and OAuth on: the bundled Valkey (pod $valke
 # --- 1 · one helm upgrade: the console makes ambit-valkey, the Valkey pod restarts once and requires the password
 helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml "${VALS[@]}" ${PORT[@]+"${PORT[@]}"} --wait --timeout 15m >/dev/null ||
   fail "1 helm upgrade to this chart"
-wait_ready deploy/ambit-console deploy/ambit-dex deploy/ambit-controller deploy/ambit-guard deploy/ambit-ratelimit deploy/ambit-valkey deploy/ambit-auth deploy/ambit-public \
+wait_ready deploy/ambit-console deploy/ambit-dex deploy/ambit-controller deploy/ambit-guard deploy/ambit-ratelimit statefulset/ambit-valkey deploy/ambit-auth deploy/ambit-public \
   statefulset/ambit-clickhouse statefulset/ambit-hydra deploy/ambit-otel-collector deploy/ambit-oauth-idp deploy/ambit-oauth-console
 keys=$(kubectl -n "$NS" get secret ambit-initial-admin -o go-template='{{range $k, $v := .data}}{{$k}} {{end}}')
 [[ "$keys" == "email hash " ]] || fail "1 after the upgrade the Secret ambit-initial-admin should hold email and hash only, it holds: $keys"
@@ -275,7 +275,7 @@ hash=$(printf %s "$pwv" | shasum -a 256 | awk '{print $1}')
 [[ "$acl" == "user default on #$hash ~* &* +@all"* ]] || fail "1 users.acl does not hold the default user with the SHA-256 of the password: $acl"
 # The documented command in docs/upgrading.md (password on standard input) works and answers INFO server.
 docout=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d |
-  kubectl -n "$NS" exec -i deploy/ambit-valkey -- valkey-cli --askpass INFO server 2>&1 || true)
+  kubectl -n "$NS" exec -i statefulset/ambit-valkey -- valkey-cli --askpass INFO server 2>&1 || true)
 grep -qE 'redis_version|valkey_version' <<<"$docout" || fail "1 the documented valkey-cli --askpass command failed: $(head -c 200 <<<"$docout")"
 valkey_new=$(valkey_uid)
 [[ -n "$valkey_new" && "$valkey_new" != "$valkey_old" ]] || fail "1 the bundled Valkey pod did not restart at the upgrade ($valkey_old -> $valkey_new)"
@@ -287,10 +287,10 @@ p = ps[0]
 assert p["status"]["phase"] == "Running" and not p["metadata"].get("deletionTimestamp"), p["status"]["phase"]
 assert all(s["ready"] and s["restartCount"] == 0 for s in p["status"]["containerStatuses"]), p["status"]["containerStatuses"]
 ' || fail "1 the bundled Valkey pod is not one running pod without restarts after the upgrade"
-args=$(kubectl -n "$NS" get deploy ambit-valkey -o jsonpath='{.spec.template.spec.containers[0].args}')
-envs=$(kubectl -n "$NS" get deploy ambit-valkey -o jsonpath='{.spec.template.spec.containers[0].env}')
+args=$(kubectl -n "$NS" get statefulset ambit-valkey -o jsonpath='{.spec.template.spec.containers[0].args}')
+envs=$(kubectl -n "$NS" get statefulset ambit-valkey -o jsonpath='{.spec.template.spec.containers[0].env}')
 ! grep -qF "$pwv" <<<"$args $envs" || fail "1 the plain Valkey password is in the Valkey Deployment's args or env"
-out=$(kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; valkey-cli PING' 2>&1 || true)
+out=$(kubectl -n "$NS" exec statefulset/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; valkey-cli PING' 2>&1 || true)
 [[ "$out" == *NOAUTH* ]] || fail "1 a client without the password was not refused with NOAUTH: $out"
 [[ "$(valkey_cli EXISTS e2e:before-upgrade 2>/dev/null | tr -d '\r')" == 0 ]] || fail "1 the marker key survived the Valkey restart: counters should start again"
 hold_for_midnight 300
@@ -333,7 +333,7 @@ pass "2 rollback to $PREV: the Valkey pod restarted again to $valkey_rolled with
 # --- 3 · upgrade again after deleting Secret ambit-valkey: the console makes a new password
 helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml "${VALS[@]}" ${PORT[@]+"${PORT[@]}"} --wait --timeout 15m >/dev/null ||
   fail "3 helm upgrade to this chart after deleting the Secret"
-wait_ready deploy/ambit-console deploy/ambit-dex deploy/ambit-controller deploy/ambit-guard deploy/ambit-ratelimit deploy/ambit-valkey deploy/ambit-auth deploy/ambit-public \
+wait_ready deploy/ambit-console deploy/ambit-dex deploy/ambit-controller deploy/ambit-guard deploy/ambit-ratelimit statefulset/ambit-valkey deploy/ambit-auth deploy/ambit-public \
   statefulset/ambit-clickhouse statefulset/ambit-hydra deploy/ambit-otel-collector deploy/ambit-oauth-idp deploy/ambit-oauth-console
 kubectl -n "$NS" get secret ambit-valkey >/dev/null 2>&1 || fail "3 the console did not make a new Secret ambit-valkey"
 new_pw=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d)
@@ -344,4 +344,68 @@ new_hash=$(printf %s "$new_pw" | shasum -a 256 | awk '{print $1}')
 out=$(valkey_cli PING 2>/dev/null | tr -d '\r' || true)
 [[ "$out" == PONG ]] || fail "3 the bundled Valkey does not answer PING with the new password"
 pass "3 upgraded again after deleting Secret ambit-valkey: the console made a new password (the SHA-256 differs from step 1's) and users.acl matches it; valkey-cli PING answers PONG"
+# --- 4 · the counters are on a volume (0.10.0): they survive a deleted pod and a stopped process, and a used sign-in ticket stays used
+kubectl -n "$NS" get pvc ambit-valkey-data -o jsonpath='{.status.phase}' | grep -x Bound >/dev/null || fail "4 the claim ambit-valkey-data is not Bound"
+args=$(kubectl -n "$NS" get statefulset ambit-valkey -o jsonpath='{.spec.template.spec.containers[0].args}')
+[[ "$args" == *'"--appendfsync","always"'* ]] || fail "4 with OAuth on, appendfsync should be always: $args"
+valkey_cli SET e2e:counter 5 EX 3600 >/dev/null
+valkey_cli SET e2e:ticket 1 EX 660 >/dev/null
+valkey_cli DEL e2e:ticket >/dev/null # used up
+kept() { # kept WHEN
+  local c t
+  c=$(valkey_cli GET e2e:counter 2>/dev/null | tr -d '\r'); t=$(valkey_cli EXISTS e2e:ticket 2>/dev/null | tr -d '\r')
+  [[ "$c" == 5 && "$t" == 0 ]] || fail "4 $1: the counter is '$c' (want 5), the used ticket exists '$t' (want 0)"
+}
+old=$(valkey_uid)
+kubectl -n "$NS" delete pod ambit-valkey-0 >/dev/null
+wait_ready statefulset/ambit-valkey
+[[ "$(valkey_uid)" != "$old" ]] || fail "4 the pod was not replaced"
+kept "after a deleted pod"
+kubectl -n "$NS" exec statefulset/ambit-valkey -- sh -c 'kill -TERM 1' >/dev/null 2>&1 || true
+wait_for 60 "[[ \$(kubectl -n '$NS' get pod ambit-valkey-0 -o jsonpath='{.status.containerStatuses[0].restartCount}') -ge 1 ]]" || fail "4 the container did not restart"
+wait_ready statefulset/ambit-valkey
+kept "after a stopped process"
+leaked=$(kubectl -n "$NS" exec statefulset/ambit-valkey -- sh -c 'grep -rl -e "user default" -e "$0" /data 2>/dev/null || true' "$new_hash")
+[[ -z "$leaked" ]] || fail "4 the volume holds the ACL or the password hash: $leaked"
+pass "4 the counter and the used ticket are the same after a deleted pod and a stopped process; /data holds no ACL or password hash"
+
+# --- 5 · (E2) how long the store is away at a restart of the pod
+gone=0
+kubectl -n "$NS" rollout restart statefulset/ambit-valkey >/dev/null
+end=$((SECONDS + 90)); start=
+while (( SECONDS < end )); do
+  if [[ "$(valkey_cli PING 2>/dev/null | tr -d '\r')" != PONG ]]; then start=${start:-$(date +%s)}
+  elif [[ -n "$start" ]]; then gone=$(($(date +%s) - start)); break; fi
+  sleep 0.5
+done
+wait_ready statefulset/ambit-valkey
+pass "5 (E2) the bundled Valkey did not answer for about $gone s at a restart"
+
+# --- 6 · (E3) a full Valkey removes the keys that end soonest, whatever they count, and stays within its memory limit
+valkey_info() { valkey_cli INFO "$1" | tr -d '\r' | awk -F: -v k="$2" '$1==k{print $2}'; }
+restarts=$(kubectl -n "$NS" get pod ambit-valkey-0 -o jsonpath='{.status.containerStatuses[0].restartCount}')
+valkey_sh 'for i in 1 2 3; do valkey-cli SET e2e:month:soon:$i 1 EX 300; valkey-cli SET e2e:month:late:$i 1 EX 72000; done
+i=0; while [ $i -lt 200 ]; do valkey-cli SETRANGE e2e:minute:$i 1048575 x; valkey-cli EXPIRE e2e:minute:$i 360; i=$((i+1)); done' >/dev/null
+soon=$(valkey_cli EXISTS e2e:month:soon:1 e2e:month:soon:2 e2e:month:soon:3 | tr -d '\r')
+late=$(valkey_cli EXISTS e2e:month:late:1 e2e:month:late:2 e2e:month:late:3 | tr -d '\r')
+[[ "$late" == 3 ]] || fail "6 counters that end in 20 hours were removed before minute keys: $late of 3 left"
+[[ "$(kubectl -n "$NS" get pod ambit-valkey-0 -o jsonpath='{.status.containerStatuses[0].restartCount}')" == "$restarts" ]] || fail "6 the Valkey container restarted while 200 MiB were written (memory limit or OOM?): $(kubectl -n "$NS" get pod ambit-valkey-0 -o jsonpath='{.status.containerStatuses[0].lastState}')"
+[[ "$(kubectl -n "$NS" get pod ambit-valkey-0 -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}')" != "OOMKilled" ]] || fail "6 the Valkey container was OOMKilled while 200 MiB were written"
+rewrote=$(valkey_info persistence aof_last_bgrewrite_status); size=$(valkey_info persistence aof_current_size)
+if [[ "$rewrote" != ok || -z "$size" || "$size" -ge 209715200 ]]; then
+  valkey_cli BGREWRITEAOF >/dev/null
+  for _ in $(seq 1 30); do [[ "$(valkey_info persistence aof_rewrite_in_progress)" == 0 ]] && break; sleep 1; done
+  rewrote=$(valkey_info persistence aof_last_bgrewrite_status); size=$(valkey_info persistence aof_current_size)
+fi
+[[ "$rewrote" == ok && -n "$size" && "$size" -lt 209715200 ]] || fail "6 no rewrite of the append-only file above 64 MiB: status $rewrote, file $size bytes after 200 MiB were written"
+pass "6 (E3) after 200 MiB of minute keys: $late of 3 counters ending in 20 h are left, $soon of 3 ending in 5 minutes; no restart, no OOMKill, file rewritten to $size bytes ($rewrote)"
+
+# --- 7 · (E1) what appendfsync always costs inside the pod; the measurement through the gateway is done by hand
+for mode in always everysec; do
+  valkey_cli CONFIG SET appendfsync "$mode" >/dev/null
+  out=$(valkey_sh 'valkey-benchmark -a "$REDISCLI_AUTH" -t incr -n 20000 -c 10 --csv' | tail -1)
+  pass "7 (E1) appendfsync $mode: $out"
+done
+valkey_cli CONFIG SET appendfsync always >/dev/null
+valkey_cli FLUSHDB >/dev/null
 done_step valkey

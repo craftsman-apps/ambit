@@ -11,12 +11,17 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 )
 
-const UnitsPerDollar = 100000
+// The ratelimit service counts a day or week cap in units of $0.00001 and a month cap in units of $0.0001.
+const (
+	UnitsPerDollar      = 100000
+	MonthUnitsPerDollar = 10000
+)
 
 // ByModel maps the model name clients send to its price. A name that several Models share with different
 // prices, or where one of them has no price, has no price: it is never charged from the wrong Model. A
-// wildcard name ("gpt-*") has no price either. The cached-input price is optional and not part of that comparison: Models
-// that share a name and the input and output prices but differ in it have no cached-input price (every input token at the input price).
+// wildcard name ("gpt-*") has no price either. The two cache prices are optional and not part of that comparison: Models
+// that share a name and the input and output prices but differ in the cached-input price have none (those tokens are at the
+// input price), and Models that differ in the cache-write price take the highest of theirs, so no write is undercounted.
 func ByModel(models []v1.Model) map[string]v1.ModelPrice {
 	byName := map[string][]*v1.ModelPrice{}
 	for _, m := range models {
@@ -28,15 +33,19 @@ func ByModel(models []v1.Model) map[string]v1.ModelPrice {
 	out := map[string]v1.ModelPrice{}
 	for name, ps := range byName {
 		same := ps[0] != nil
-		cached := same
+		cached, written := same, same
 		for _, p := range ps[1:] {
 			same = same && p != nil && p.InputPerMillionTokens == ps[0].InputPerMillionTokens && p.OutputPerMillionTokens == ps[0].OutputPerMillionTokens
 			cached = cached && same && p.CachedInputPerMillionTokens == ps[0].CachedInputPerMillionTokens
+			written = written && same && p.CacheWriteInputPerMillionTokens == ps[0].CacheWriteInputPerMillionTokens
 		}
 		if same {
 			price := *ps[0]
 			if !cached {
 				price.CachedInputPerMillionTokens = ""
+			}
+			if !written {
+				price.CacheWriteInputPerMillionTokens = highestCacheWrite(ps)
 			}
 			out[name] = price
 		}
@@ -44,24 +53,51 @@ func ByModel(models []v1.Model) map[string]v1.ModelPrice {
 	return out
 }
 
-// Units converts a dollar amount ("50", "0.00005") to whole units, exactly.
-var dollarRE = regexp.MustCompile(`^[0-9]{1,5}(\.[0-9]{1,5})?$`) // the CRD's pattern
+// highestCacheWrite is the highest price at which one of these Models counts a cache write: its own, else its input price.
+func highestCacheWrite(ps []*v1.ModelPrice) (highest string) {
+	var top uint64
+	for _, p := range ps {
+		price := p.CacheWriteInputPerMillionTokens
+		if price == "" {
+			price = p.InputPerMillionTokens
+		}
+		if m, err := Micros(price); err == nil && (highest == "" || m > top) {
+			highest, top = price, m
+		}
+	}
+	return highest
+}
 
-const maxUnits = 4_294_967_000 // $42,949.67
+// Units converts a day or week cap ("50", "0.00005") to whole units, exactly; MonthUnits does it for a month cap.
+var dollarRE = regexp.MustCompile(`^[0-9]{1,5}(\.[0-9]{1,5})?$`)      // the CRD's pattern for a day or week
+var monthDollarRE = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,4})?$`) // and for a month
+
+const (
+	maxUnits      = 4_294_967_000 // $42,949.67
+	maxMonthUnits = 4_294_967_200 // $429,496.72
+)
 
 func Units(dollars string) (uint32, error) {
+	return units(dollars, UnitsPerDollar, maxUnits, dollarRE, 5, "42949.67")
+}
+
+func MonthUnits(dollars string) (uint32, error) {
+	return units(dollars, MonthUnitsPerDollar, maxMonthUnits, monthDollarRE, 4, "429496.72")
+}
+
+func units(dollars string, perDollar, max int64, pattern *regexp.Regexp, decimals int, largest string) (uint32, error) {
 	r, ok := new(big.Rat).SetString(dollars)
 	if !ok || r.Sign() <= 0 {
 		return 0, fmt.Errorf("%q is not a positive dollar amount", dollars)
 	}
-	r.Mul(r, big.NewRat(UnitsPerDollar, 1))
+	r.Mul(r, big.NewRat(perDollar, 1))
 	if !r.IsInt() {
-		return 0, fmt.Errorf("%q has more than 5 decimals", dollars)
+		return 0, fmt.Errorf("%q has more than %d decimals", dollars, decimals)
 	}
-	if r.Num().Cmp(big.NewInt(maxUnits)) > 0 {
-		return 0, fmt.Errorf("%q is above the largest cap, 42949.67", dollars)
+	if r.Num().Cmp(big.NewInt(max)) > 0 {
+		return 0, fmt.Errorf("%q is above the largest cap, %s", dollars, largest)
 	}
-	if !dollarRE.MatchString(dollars) { // e.g. "1e3" or ".5": not how the Budget writes amounts
+	if !pattern.MatchString(dollars) { // e.g. "1e3" or ".5": not how the Budget writes amounts
 		return 0, fmt.Errorf("%q is not a positive dollar amount like 50 or 0.5", dollars)
 	}
 	return uint32(r.Num().Uint64()), nil

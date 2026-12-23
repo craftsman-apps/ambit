@@ -28,7 +28,7 @@ cleanup() {
   kubectl -n "$NS" delete httproute fd-evil fd-other --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" scale deploy/ambit-ratelimit --replicas=1 >/dev/null 2>&1 || true
   drop_forged_keys
-  kubectl -n "$NS" scale deploy/ambit-valkey --replicas=1 >/dev/null 2>&1 || true
+  kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=1 >/dev/null 2>&1 || true
   for id in ${KEYIDS[@]+"${KEYIDS[@]}"}; do api DELETE "/api/keys/$id" >/dev/null 2>&1 || true; done
 }
 trap 'rc=$?; cleanup; on_exit "$rc"' EXIT
@@ -269,11 +269,11 @@ pass "7 FailClosed with the ratelimit service down: an unknown path got HTTP $FC
 
 # Valkey down while the ratelimit service runs: the service reports its error as HTTP 400 on /json, so the source check
 # refuses every request, whatever frontDoor.rateLimit.failureMode says (it applies when the service cannot be reached).
-kubectl -n "$NS" scale deploy/ambit-valkey --replicas=0 >/dev/null
+kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=0 >/dev/null
 kubectl -n "$NS" wait --for=delete pod -l app.kubernetes.io/name=ambit-valkey --timeout=60s >/dev/null
 wait_for 60 '[[ $(pubk "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K3") == other:400 ]]' || fail "7 Valkey down (FailOpen): want HTTP 400 from the source check, got $(pubk "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K3")"
-kubectl -n "$NS" scale deploy/ambit-valkey --replicas=1 >/dev/null
-kubectl -n "$NS" rollout status deploy/ambit-valkey --timeout=120s >/dev/null
+kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=1 >/dev/null
+kubectl -n "$NS" rollout status statefulset/ambit-valkey --timeout=120s >/dev/null
 # The ratelimit service reconnects to Valkey one connection at a time: right after one good answer another request can still
 # get 400 (seen in the merge queue, 2026-11-26). Ask for 15 good answers in a row, on both pods.
 valkey_back() { local p i; for p in "$PA" "$PB"; do for i in $(seq 1 15); do [[ $(pub "$p" /nothing) == 404 ]] || return 1; done; done; }

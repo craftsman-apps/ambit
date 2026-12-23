@@ -1,14 +1,14 @@
 ---
-title: "Budgets: daily request and dollar limits per group and person"
-sidebar_label: "Budgets: requests and dollars per day, requests per minute"
-description: A Budget limits what a group and each person in it may use per day, in requests or estimated dollars, and per minute if you want. A refusal is HTTP 429.
+title: "Budgets: request and dollar limits per group and person"
+sidebar_label: "Budgets: requests and dollars"
+description: A Budget limits what a group and each person may use, in estimated dollars per day, week or month and in requests per day or minute. A refusal is HTTP 429.
 ---
 
-# Budgets: requests and dollars per day, requests per minute
+# Budgets: requests and dollars
 
 A `Budget` limits what one identity-provider group uses per day (UTC), for the whole group and for each
 person in it. It can count **requests**, **estimated dollars**, or both; whichever runs out first refuses the
-request (HTTP 429) until midnight UTC. It can also limit **requests per minute**, to stop bursts (see
+request (HTTP 429) until midnight UTC. Dollars can also be limited per [week and per month](#week-and-month-limits). It can also limit **requests per minute**, to stop bursts (see
 [Per-minute limits](#per-minute-limits)). Every gateway replica shares the same counters (envoy ratelimit and
 Valkey). A group has one Budget; a second one for the same group is reported and ignored.
 
@@ -23,8 +23,44 @@ spec:
   userRequestsPerDay: 500       # optional: also cap requests
 ```
 
-Admins can set the same fields on the console's Budgets page, which shows today's spend. Per-person dollar
+Admins can set the same fields on the console's [Budgets page](#the-budgets-page), which shows what is used of each limit. Per-person dollar
 limits count by the token's email, or by its subject (`sub`) when it has no email.
+
+## Week and month limits
+
+```yaml
+spec:
+  group: eng
+  groupDollarsPerMonth: "5000"  # the whole group, per calendar month
+  userDollarsPerWeek: "50"      # each person, per week
+```
+
+| Field | Window (UTC) | Largest value |
+|---|---|---|
+| `groupDollarsPerWeek`, `userDollarsPerWeek` | from Monday 00:00 to the next Monday 00:00 | $42,949.67 |
+| `groupDollarsPerMonth`, `userDollarsPerMonth` | from the 1st 00:00 to the next 1st 00:00 | $429,496.72 |
+
+- A month counts in steps of $0.0001, so each answer is rounded up to the next $0.0001. An answer that costs $0.00002
+  counts as $0.0001 for the month and as $0.00002 for the day and the week.
+- **Week and month limits need a counter store that keeps its data.** The Valkey that the chart installs keeps it on a
+  volume (`limits.valkey.persistence.enabled`, on by default). With the volume turned off, or with an external Valkey
+  without persistence, a restart of Valkey starts the week and the month again at 0.
+- Day, week and month limits all apply: any limit that is over refuses the request.
+- Before a rollback to 0.9.0 or older, check every Budget that has a week or month limit: the older version ignores
+  them, and a save in its console removes them. Set daily limits that keep the spend you want. The older version
+  still shows these Budgets as Ready. A rollback of `ambit-crds` also removes the fields from a stored Budget at its next
+  write, so they can be missing after you upgrade again. Save the Budgets before the rollback
+  (`kubectl -n <namespace> get budgets -o yaml`), and set the week and month limits again after the next upgrade.
+- Ambit tells limits apart by their number. So a week or month cap can be a few units higher (at the largest value:
+  lower) than you set, one unit for each other limit that would have the same number: $0.00001 for a week, $0.0001 for a
+  month. For each unit, at most one more answer passes.
+- A new limit counts from the moment it is in force. What was spent earlier in the same week or month is not in the
+  count, so use a lower value for the first, partial month. The same holds for a limit that you remove and set again, and
+  for the time in which a Budget was not enforced. A changed value keeps the count.
+- A limit for each person keeps the person's email address in the name of its counter: for a day limit until 24 hours
+  after the last request, for a week limit until 7 days after it, for a month limit until the end of the month (each up
+  to 5 minutes longer). Offboarding does not remove it. A new person who gets the same address in that time continues
+  the count.
 
 ## How requests are counted
 
@@ -42,25 +78,68 @@ limit (403), or a Budget limit already reached (429).
 ## How spending is counted
 
 Each answer costs `input tokens × input price + output tokens × output price`, from the model's price
-(`Model.spec.price`, dollars per million tokens), rounded up to $0.00001. That step is also the counting unit,
-so a cap can be at most **$42,949.67** a day. Amounts are **estimates from list prices**: cache discounts, batch
-prices and contract prices are not applied, so spend is usually a little higher than the invoice.
+(`Model.spec.price`, dollars per million tokens), rounded up to $0.00001 (to $0.0001 for a month limit). That step
+is also the counting unit, so a cap can be at most **$42,949.67** a day or a week, and **$429,496.72** a month. Some input tokens can have a price of their own:
+
+| Input tokens | Price | Without that price on the Model |
+|---|---|---|
+| read from the provider's cache | `cachedInputPerMillionTokens` | the input price |
+| written to the provider's cache | `cacheWriteInputPerMillionTokens` | the input price |
+
+[Usage](usage.md) uses the same formula. Amounts are **estimates from list prices, not a bill**: batch prices,
+contract prices, prices that depend on the cache's lifetime or the length of the prompt, and the different prices of
+the hosts behind a router such as OpenRouter are not applied. The estimate can be higher or lower than the invoice.
 A price change applies to requests that start after it; an answer still running when the price changes is
 charged at the price from when it started.
-A charge is added to the day (UTC) in which the answer's token counts arrive: a streamed answer that starts before midnight UTC and ends after it is counted for the new day, and the old day does not get it.
+A charge is added to the day, week and month (UTC) in which the answer's token counts arrive, or in which a streamed answer without them
+ends: a streamed answer that starts before midnight UTC and ends after it is counted for the new day, and the old day
+does not get it.
 
 | Request | Charged? |
 |---|---|
-| `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, streamed or not | Yes, when the answer reports token counts |
-| A stream cut off part-way | For the token counts received before it stopped |
+| `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, streamed or not | Yes, by the answer's token counts |
+| A streamed answer that ends without its token counts | An [estimate](#streamed-answers-without-token-counts) |
 | `/v1/embeddings` | **No**: an embeddings answer has an input token count but no output token count, and the charge needs both |
-| An answer without token counts | **No** |
-| A streamed request that turns usage reporting off (`stream_options: {"include_usage": false}`) | Yes: the gateway turns usage reporting back on for every streamed request, so the stream ends with one extra chunk carrying the token counts (standard OpenAI behavior) |
+| An answer that is not streamed and has no token counts | **No** |
 | A refused or failed request | No (no tokens) |
+
+For a streamed `/v1/chat/completions` request the gateway always sends the model
+`stream_options: {"include_usage": true}`, so the stream ends with one extra chunk that carries the token counts
+(standard OpenAI behavior). Other `stream_options` that the client sent are not forwarded.
+
+Ambit answers `/v1/responses` requests directly; `background` is not supported.
+
+### Streamed answers without token counts
+
+A streamed answer can end before the provider has sent its token counts: the connection breaks, the client stops it, or
+the provider sends none. It is then charged an estimate:
+
+- **Input:** the provider's count if it already sent one, else the request's `Content-Length` in bytes divided by 4. A
+  request without a `Content-Length`, or with a compressed body, gets a fixed, high number, so a proxy that sends
+  requests on in chunks leads to higher estimates. A request that refers to input that is not in its body (an earlier
+  response, a conversation, a stored prompt, or a file, image, video or audio by ID or address) gets at least that high number.
+- **Output:** an estimate from the longest answer the request allows (`max_tokens`, `max_completion_tokens` or
+  `max_output_tokens`), a fixed number when the request names none, and never less than a count the provider sent.
+  An estimate counts at most 8,192 output tokens, unless the provider already sent a higher count or the answer reached
+  the request's maximum (then at most 131,072). Several answers in one request (`n`) are counted together.
+
+The estimate can be far from what the provider charges. For example, a stopped request with images can be charged much
+more, because an image has many bytes and fewer tokens. Set `userDollarsPerDay` next to `groupDollarsPerDay`, so that
+the estimates of one person do not use up the limit of the group.
+
+A provider that never sends token counts in a stream is charged an estimate on **every** streamed answer. Dollar limits
+need a server that sends the counts once, at the end of a streamed answer: a server option that sends them in every
+chunk (vLLM's `--enable-force-include-usage`) also makes the charge an estimate.
+
+[Usage](usage.md) and [Audit](audit.md) show the token counts of such a call as not known. The estimate is in the
+spending limit only, so Usage can show less than the limit has counted.
+
+Set a [per-minute limit](#per-minute-limits) next to every dollar limit: a dollar limit counts an answer after it ends,
+and a per-minute limit bounds how many requests can start before that.
 
 ## When a cap is passed
 
-For daily limits, the gateway checks the total before each request and adds the cost (or the one request) after
+For daily, weekly and monthly limits, the gateway checks the total before each request and adds the cost (or the one request) after
 the answer. So a
 cap can be exceeded: every request that started while the total was not yet above the cap finishes and is charged
 (for example several requests sent at the same moment), and a charge reaches the counter a moment after its
@@ -69,18 +148,21 @@ answer. Once the total is above the cap, new requests are refused.
 Requests that run at the same time can go over a request limit by the number of requests in flight: each one was
 checked before the others were counted. Dollar limits behave the same.
 
-The refusal says which limit it hit, in the access log (`ambit.limit`: `group` or `user`, `requests` or `dollars`, `minute` or `day`; `ambit.limit_group`: the group of a group limit). The [Audit](audit.md#why-a-call-was-refused) call panel shows it as "Which limit". The gateway reads it from the `x-ratelimit-limit` number of the refusal and tells the limits apart by their values; when two limits have the same value, both are listed.
+The refusal says which limit it hit, in the access log (`ambit.limit`: `group` or `user`, `requests` or `dollars`, `minute`, `day`, `week` or `month`; `ambit.limit_group`: the group of a group limit). The [Audit](audit.md#why-a-call-was-refused) call panel shows it as "Which limit". The gateway reads it from the `x-ratelimit-limit` number of the refusal and tells the limits apart by their values; when two daily or per-minute limits have the same value, both are listed.
 
-A refused request gets HTTP 429 and a `Retry-After` header: the seconds until midnight UTC for a daily limit,
-until the next minute for a per-minute limit. A per-minute limit is checked first, so when both are used up the
-first refusal says the rest of the minute, and the next request after that minute is refused with the seconds to
-midnight. The body is an
+A refused request gets HTTP 429 and a `Retry-After` header: the seconds until the window of the limit ends
+(midnight UTC, the next Monday, the next 1st, or the next full minute), so it can be up to 31 days. When several day, week or month
+limits are used up, the header has the longest of these times. A per-minute limit is checked earlier, so its refusal says
+only the rest of the minute, and the next request after that minute is refused with the longer time. The body is an
 error in the API's format: OpenAI's for `/v1/chat/completions`, `/v1/completions`, `/v1/responses` and
 `/v1/embeddings` (`"type": "insufficient_quota"`, `"code": "budget_exceeded"`), Anthropic's for `/v1/messages`
-(`"type": "rate_limit_error"`). The message says that a request limit or a spending limit was reached; it does not
-say which one, because the gateway does not pass that on. The gateway removes
-`x-ratelimit-*` headers from every response, because their numbers are the rate limit service's internal ones,
-not the Budget's.
+(`"type": "rate_limit_error"`). The message is the same for every limit:
+
+- "A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group. Try again after the number of seconds in the Retry-After header."
+
+It does not say which limit it was, because the gateway does not pass that on; an admin sees it in Audit. The
+gateway removes `x-ratelimit-*` headers from every response, because their numbers are the rate limit service's
+internal ones, not the Budget's.
 
 ## Per-minute limits
 
@@ -100,9 +182,26 @@ spec:
   Not counted: `/v1/models` and MCP tool calls.
 - Each field is from 1 to 1,000,000. A Budget may have only per-minute limits. Daily and per-minute limits both
   apply: any limit that is over refuses the request.
-- The counts are kept in Valkey, which the chart installs without persistence. If Valkey restarts, the counts of the
-  current minute (and of the current day) are lost.
-- The console's Budgets page shows the per-minute limits but not their use: a minute's count is gone a minute later.
+- The counts are kept in Valkey. The one the chart installs keeps them on a volume, so a restart does not set them to
+  zero ([Install](install.md#your-own-clickhouse-and-valkey)). While Valkey is away, requests are not counted
+  (`limits.failureMode: FailOpen`) or are refused (`FailClosed`), and the cost of an answer that ends then is lost.
+- The console's Budgets page shows the use of the current minute. The count starts again at the next minute.
+
+## The Budgets page
+
+The page shows one line for each limit: what is used, the limit, the percent and the time when the limit resets, in UTC
+and in your own time. A limit for each person has one line per person who used some of it.
+
+- A line says **Counted since** a time when the counter store has counted only since then, after the window began: the
+  store lost its counts (a restart without a volume, or a new store), or Ambit was upgraded from a release without this
+  line. The console keeps this time in the key `ambit:counters-since`.
+- The form counts the [16 limits](#how-many-limits-fit) while you type and refuses a change that raises the number
+  above 16. In GitOps mode the console checks this before it opens the pull request.
+- An external Valkey needs `GET`, `MGET`, `SCAN` and `SET` for the console's user.
+- Once a day the console sends `BGREWRITEAOF` to the Valkey that the chart installs, when that Valkey keeps a file. The
+  file then no longer holds the keys of ended windows, so an email address leaves the disk about a day (in a rare case two
+  days) after its last counter ends. `BGREWRITEAOF` by hand removes it at once ([Offboarding](offboarding.md#stored-usage-data-of-the-person)).
+  The console never sends it to an external Valkey.
 
 ## Service accounts
 
@@ -118,10 +217,14 @@ ConfigMap, which Kubernetes refreshes on the kubelet's sync cycle (1 minute by d
 
 ## How many limits fit
 
-The gateway takes at most 16 limits in all. Each daily limit of a group and each daily limit of a person counts as one, and
-so does each per-minute limit and each dollar limit. A Budget with a group limit and a person limit uses two.
+The gateway takes at most 16 limits in all. Each field that is set counts as one: a daily request
+limit, a per-minute limit, or a dollar limit of a day, a week or a month, each for the group or for a person. A Budget with a group limit and a person
+limit uses two.
 
-Budgets are taken oldest first (by creation time), so a new Budget never takes the limits of an older one. A Budget whose
+Budgets are taken oldest first (by creation time), so a new Budget never takes the limits of an older one.
+The opposite can happen: a limit that you add to an older Budget can push a newer Budget out. Look at the Budgets after
+such a change. When more than 16 limits are configured already, removing or lowering an older Budget can also change
+which newer Budget is enforced. A Budget whose
 limits do not fit in what is left is **not enforced**. Calls of that group go through **without its limits**, so the group can
 spend without a cap until you make room. Ambit tells admins in two places:
 
@@ -138,7 +241,7 @@ A model without a price cannot be counted, so it is **refused (403) to every gro
 (so is a Model whose name has a wildcard, such as `gpt-*`, because requests name the real model);
 other groups can still use it. The Models page says which groups it is refused to. A price of `0` is a price:
 a free in-house model can be priced at `0` and used. If several Models share one model name with different
-prices, that name counts as having no price.
+prices, that name counts as having no price. If they differ only in the cached-input price, cache reads are counted at the input price; if only in the cache-write price, cache writes are counted at the highest of their prices.
 
 ## Prices
 

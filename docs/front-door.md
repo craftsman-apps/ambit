@@ -152,8 +152,8 @@ proxy, where the real address is known, and raise the limits of this chart so th
 all callers share one address: the limits count them together. With `proxyProtocol` and a balancer that does not send the header, every
 connection is refused. Check once after install.
 
-**Check the address once.** Call the front door from a machine whose public address you know, then read the record in Audit (`client.address`) or in
-ClickHouse (`LogAttributes['client.address']`). For the sign-in host, open a sign-in from that machine, and read `ambit-auth`'s log:
+**Check the address once.** Call the front door from a machine whose public address you know, then read the stored record in
+ClickHouse (`LogAttributes['client.address']`). Audit does not show that address for a gateway call with a valid credential. For the sign-in host, open a sign-in from that machine, and read `ambit-auth`'s log:
 `kubectl -n ambit-system logs deploy/ambit-auth | grep "no client address"` must print nothing (the line appears when a request reaches it without
 the Gateway's header: then the limits count every caller together).
 
@@ -242,9 +242,9 @@ an MCP request that way). The first two limits are per minute (a fixed window th
   400, and the front door refuses every request with 400 until Valkey is back (and for a few seconds after, while the service reconnects), whatever `failureMode` says. If Valkey is slow
   instead of failed, the check waits 2 seconds and then follows `failureMode`.
 - **A full Valkey.** The bundled Valkey may use `limits.valkey.maxMemory` (96mb) and then removes the keys that expire soonest
-  (`limits.valkey.maxMemoryPolicy: volatile-ttl`): the minute counters and the OAuth sign-in tickets go before the day budget
-  counters. **During a flood that fills Valkey, the minute rate limits can restart early**: a caller whose counter for the
-  current minute was removed gets a full minute's limit again. The day budgets keep their counts. With `noeviction`, Valkey
+  (`limits.valkey.maxMemoryPolicy: volatile-ttl`): keys go in the order in which they end, so the minute counters and the
+  OAuth sign-in tickets go before the budget counters. **During a flood that fills Valkey, the minute rate limits can restart early**: a caller whose counter for the
+  current minute was removed gets a full minute's limit again. The day budgets keep their counts, because a flood is made of keys that end sooner. With `noeviction`, Valkey
   refuses new writes when it is full, and the front door refuses every request with 400, as when Valkey is down.
 - **A flood is still read by the limiter.** Every request, also one that is already over its limit, costs one call to the
   ratelimit service and one operation in Valkey. The limit makes a flood cheap for the gateway pods and for the MCP servers,

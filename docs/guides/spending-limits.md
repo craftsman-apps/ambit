@@ -129,14 +129,14 @@ HTTP/1.1 429 Too Many Requests
 retry-after: 56493
 content-type: application/json
 
-{"error":{"code":"budget_exceeded","message":"A Budget limit was reached: a request or spending limit per minute or per day, for you or for your group. Try again after the number of seconds in the Retry-After header.","type":"insufficient_quota"}}
+{"error":{"code":"budget_exceeded","message":"A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group. Try again after the number of seconds in the Retry-After header.","type":"insufficient_quota"}}
 ```
 
-Use `retry-after` to know when the limit ends: the seconds to midnight UTC for a daily limit, to the next minute for a per-minute limit alone. The gateway sends no `x-ratelimit-*` headers.
+Use `retry-after` to know when the limit ends: the seconds to midnight UTC for a daily limit, to the next minute for a per-minute limit alone, to the next Monday or the next 1st for a [week or month limit](../budgets.md#week-and-month-limits). The gateway sends no `x-ratelimit-*` headers.
 
 ## See the use in the console
 
-Open **Budgets** as an admin. Each budget shows today's requests or dollars, for the group and for each person, and the time the counters restart. A refused request is recorded in **Audit** like any other call.
+Open **Budgets** as an admin. Each budget shows one line for each limit: what is used, the percent and the time when the limit resets, for the group and for each person ([The Budgets page](../budgets.md#the-budgets-page)). A refused request is recorded in **Audit** like any other call.
 
 You can also see the same numbers with the console API, signed in as an admin: `GET /api/budgets`.
 

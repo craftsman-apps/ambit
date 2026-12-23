@@ -22,10 +22,17 @@ the `Model` only names it, so the `Model` is safe to keep in Git.
 A Model without a price shows tokens only in Usage, and a group with a dollar budget is refused it. Set the price
 in the console (Models) or in `spec.price`.
 
-`spec.price` has `inputPerMillionTokens` and `outputPerMillionTokens` (both required) and an optional
-`cachedInputPerMillionTokens`: the price of input tokens that the provider served from its cache. With it, Usage prices
-the cached input tokens of this model at that price; without it, every input token is at the input price. Spending limits
-(budgets) count every input token at the input price in both cases.
+`spec.price` has `inputPerMillionTokens` and `outputPerMillionTokens` (both required) and two optional prices:
+
+- `cachedInputPerMillionTokens`: input tokens that the provider served from its cache.
+- `cacheWriteInputPerMillionTokens`: input tokens that the provider wrote to its cache (Anthropic charges more for them
+  than for other input).
+
+Usage and spending limits (budgets) use these prices. Without one, those tokens are at the input price.
+
+Dollar limits need a server that sends the token counts once, at the end of a streamed answer. A self-hosted server
+option that sends them in every chunk (vLLM's `--enable-force-include-usage`) makes the charge an
+[estimate](budgets.md#streamed-answers-without-token-counts).
 
 ## Secrets
 

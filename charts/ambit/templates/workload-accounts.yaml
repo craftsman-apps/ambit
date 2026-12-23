@@ -40,8 +40,9 @@ kube-system controllers are never refused by these policies. Reads are never ref
 {{- $gatewayCreators := list (printf "system:serviceaccount:%s:%s" $ns $agwAccount) }}
 ---
 # 1. An MCPServer (ToolHive) that names its own service account, pod template or host volumes. Ambit's controller writes
-# MCPServer objects and sets none of these (internal/controller/compile_mcp.go, mcpServer). A change that leaves them as they are
-# stays possible: the ToolHive operator updates MCPServer objects too.
+# MCPServer objects and sets none of these, except the pod template of a Server's temporaryFolder: one emptyDir with a size limit of
+# at most 1024Mi, mounted into the container "mcp", and nothing else (internal/controller/compile_mcp.go, mcpServer). A change that
+# leaves them as they are stays possible: the ToolHive operator updates MCPServer objects too.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -57,10 +58,35 @@ spec:
   variables:
     - name: ambitSA
       expression: {{ $inAmbitNs | quote }}
+    - name: controller
+      expression: {{ printf "request.userInfo.username == %q" (printf "system:serviceaccount:%s:ambit-controller" $ns) | quote }}
+    - name: template
+      expression: >-
+        object.spec.podTemplateSpec
+    # Every key is named, so a setting that is not listed here is refused. has() keeps an incomplete shape a plain refusal
+    # with the message below, not an evaluation error.
+    - name: temporaryFolderOnly
+      expression: >-
+        has(variables.template.spec) && variables.template.all(k, k == "spec") &&
+        variables.template.spec.all(k, k in ["volumes", "containers"]) &&
+        has(variables.template.spec.volumes) && size(variables.template.spec.volumes) == 1 && variables.template.spec.volumes.all(v,
+        v.all(k, k in ["name", "emptyDir"]) && has(v.name) && v.name == "ambit-tmp" && has(v.emptyDir) &&
+        v.emptyDir.all(k, k == "sizeLimit") && has(v.emptyDir.sizeLimit) &&
+        v.emptyDir.sizeLimit.matches("^([1-9][0-9]{0,2}|10[01][0-9]|102[0-4])Mi$")) &&
+        has(variables.template.spec.containers) && size(variables.template.spec.containers) == 1 &&
+        variables.template.spec.containers.all(c, c.all(k, k in ["name", "volumeMounts"]) && has(c.name) && c.name == "mcp" &&
+        has(c.volumeMounts) && size(c.volumeMounts) == 1 && c.volumeMounts.all(m,
+        m.all(k, k in ["name", "mountPath"]) && has(m.name) && m.name == "ambit-tmp" && has(m.mountPath) &&
+        size(m.mountPath) <= 256 && m.mountPath.matches("^(/[A-Za-z0-9._-]+)+$") &&
+        !m.mountPath.split("/").exists(e, e == "." || e == "..") &&
+        !(m.mountPath.split("/")[1] in ["bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "libx32", "proc", "run", "sbin", "sys", "usr"]) &&
+        m.mountPath != "/var" && m.mountPath != "/var/run" && !m.mountPath.startsWith("/var/run/")))
   validations:
     - expression: >-
         !variables.ambitSA ||
         (!object.?spec.?serviceAccount.hasValue() && !object.?spec.?podTemplateSpec.hasValue() && !object.?spec.?volumes.hasValue()) ||
+        (variables.controller && !object.?spec.?serviceAccount.hasValue() && !object.?spec.?volumes.hasValue() &&
+        variables.temporaryFolderOnly) ||
         (request.operation == "UPDATE" &&
         object.?spec.?serviceAccount == oldObject.?spec.?serviceAccount &&
         object.?spec.?podTemplateSpec == oldObject.?spec.?podTemplateSpec &&
@@ -385,7 +411,7 @@ spec:
       message: "the StatefulSet of an MCP server may not use a Secret that Ambit uses itself"
     # An allow list of volume types, so that a type that Kubernetes adds later is refused without a change of the chart. The types that hand a
     # Secret to a node plugin or a storage driver (csi, flexVolume, cephfs, rbd, iscsi, azureFile, cinder, scaleIO, storageos) are not in it.
-    # Ambit-made MCP servers use no volume; policy 6 limits the servers whose MCPServer exists to emptyDir, configMap, downwardAPI and projected.
+    # Ambit-made MCP servers use no volume except the emptyDir of a temporary folder; policy 6 limits the servers whose MCPServer exists to emptyDir, configMap, downwardAPI and projected.
     - expression: >-
         !variables.proxy || request.kind.kind != "StatefulSet" || request.operation == "DELETE" ||
         variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) || has(v.projected) || has(v.secret))

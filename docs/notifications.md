@@ -79,7 +79,9 @@ watched.
   passed. Answers that are already running can still go over the limit.
 - What was sent is recorded in `Budget.status.alerts` before the message is put in the queue. A restart of the console
   and two consoles do not send the same threshold again in the same window. A console that stops between the write and
-  the send loses that message; this is accepted, and the entry stays in the status.
+  the send loses that message; this is accepted, and the entry stays in the status. A message that the channel does not
+  take is lost too (see [Delivery](#delivery)): it is not sent again in the same window. The alert
+  `AmbitConsoleNotifyFailing` fires when the channel does not take messages.
 - A changed limit (another `cap`) or a new window can send again. A threshold added later that is already passed sends
   once at the next look. Several thresholds passed at one look send one message, for the highest, and all are recorded
   as sent. A lost counter (the store started empty) does not send a second message in that window.
@@ -90,7 +92,8 @@ watched.
   warning.
 - Do not put a person's name in the name of a Budget: the Budget's name is in the message, and other people read the
   channel. The message holds no person, no email and no amount. The Budget name passes the same cleaning as admin and
-  window names (see [The format](#the-format)).
+  window names (see [The format](#the-format)). The console makes the name of a Budget from the name of its group. For a
+  group that is named after a person, create the Budget with `kubectl` or in Git and give it a neutral name.
 
 ```json
 {"text":"Budget eng: 80% of the group's dollar limit for this month is used. The month ends 2027-01-01 00:00 UTC.","event":"budget_warning","time":"2026-12-19T10:02:11Z","count":1,"link":"https://console.example.com/budgets","budget":"eng","percent":80,"limit":"group:dollars:month"}

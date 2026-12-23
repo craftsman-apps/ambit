@@ -103,9 +103,13 @@ The same holds for every other value that the old chart set and the new chart ch
 - **The message of a Budget refusal changed**: one text for every limit, which points to the `Retry-After` header. Change
   anything that looks for "A daily Budget limit was reached".
 - **Budgets send threshold messages** (`alertAtPercent`, default 80 and 100; events `budget_warning` and `budget_reached`),
-  with a new right on `budgets/status` for the console: the new `ambit-crds` chart brings the field and must be upgraded
-  first (with an older CRD the API server drops `status.alerts`; the console then sends no budget message and logs it
-  once). An install that sets its own `notifications.events` list gets the new messages only after it adds the two names.
+  with a new right on `budgets/status` for the console, granted only with `limits.enabled` and `notifications.enabled`: the
+  new `ambit-crds` chart brings the field and must be upgraded first (with an older CRD the API server drops
+  `status.alerts`; the console then sends no budget message and logs it once). An install that sets its own
+  `notifications.events` list gets the new messages only after it adds the two names.
+- The console's metrics port (8084) is open to the whole cluster, now also when only `limits.enabled` is on.
+  `ambit_budget_used_ratio` shows the names of the Budgets and how much of each group limit is used, without amounts and
+  without persons.
 - **An external Valkey user of the console now needs `PING`** for `ambit_budget_store_ping_ok`; without it (NOPERM) the
   metric has no value and the console logs it once, while counting still works. `INFO` stays optional (no
   `ambit_budget_store_write_ok` value when it is refused).

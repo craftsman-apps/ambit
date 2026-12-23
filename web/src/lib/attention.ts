@@ -14,7 +14,7 @@ export type { AttentionItem, Area, Kind, SectionId, Severity } from "@/lib/overv
 //   fails  a model, server, part of Ambit, agent stop, connection or access rule that is not working
 //   waits  a server request, changed tools, an unfinished add, an agent without an owner, a change that is not applied
 //   soon   a key (agent, service account or the person's own) that stops within 7 days
-//   near   a budget at 80% or more of a group limit for the day, week or month (a budget the gateway has no room for is in "fails")
+//   near   a budget at 80% or more of a group limit for the day, week or month, or of a personal daily limit (a budget the gateway has no room for is in "fails")
 
 type Text = [one: string, many: string]; // "{n}" is the count
 const KIND: Record<Kind, { area: Area; severity: Severity; path: string; text: Text; words: Text }> = {
@@ -129,14 +129,21 @@ export function useAttentionState(): AttentionState {
   }
   add("key-own", ownKeys.filter((k) => k.status === "stops-soon" && !k.agent).map((k) => k.name));
   if (!admin) add("key-agent", ownKeys.filter((k) => k.status === "stops-soon" && k.agent).map((k) => k.agent!)); // an admin has them in the list of all keys
-  // Near its limit: a group limit of the day, week or month window at 80% or more, from the Budget's limits list.
+  // Near its limit: a group limit of the day, week or month window, or a personal daily limit, at 80% or more. The
+  // personal daily case also reads the older day fields for the shapes that carry no limits list.
   const near = new Map<string, Set<string>>();
+  const addNear = (group: string, window: string) => {
+    if (!near.has(group)) near.set(group, new Set());
+    near.get(group)!.add(window);
+  };
   for (const b of budgets) {
     for (const l of b.limits ?? []) {
-      if (l.per !== "group" || (l.window !== "day" && l.window !== "week" && l.window !== "month") || l.percent == null || l.percent < 80) continue;
-      if (!near.has(b.group)) near.set(b.group, new Set());
-      near.get(b.group)!.add(l.window);
+      if (l.per === "group" && (l.window === "day" || l.window === "week" || l.window === "month") && l.percent != null && l.percent >= 80) addNear(b.group, l.window);
+      if (l.per === "person" && l.window === "day" && (l.users ?? []).some((u) => u.percent != null && u.percent >= 80)) addNear(b.group, "day");
     }
+    const users = b.users ?? [];
+    if ((b.userLimit && users.some((u) => u.used >= 0.8 * b.userLimit!))
+      || (Number(b.userDollarLimit) > 0 && users.some((u) => u.spent >= 0.8 * Number(b.userDollarLimit)))) addNear(b.group, "day");
   }
   add("budget-left-out", budgets.filter((b) => b.ready === "False" && b.reason === "TooManyLimits").map((b) => b.group));
   if (near.size > 0) {

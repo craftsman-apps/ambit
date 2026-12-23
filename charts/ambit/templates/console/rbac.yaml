@@ -98,7 +98,7 @@ rules:
   - apiGroups: [ambitproject.dev]
     resources: [serverrequests/status]
     verbs: [update]
-{{- if .Values.limits.enabled }}
+{{- if and .Values.limits.enabled (.Values.notifications | default dict).enabled }}
   # Budget alerts: the console writes the alerts of a group limit into the Budget's status (a patch). The controller
   # writes the conditions of the same status; both use the resource version they read, so neither removes the other's part.
   - apiGroups: [ambitproject.dev]

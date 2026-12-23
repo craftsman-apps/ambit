@@ -248,6 +248,33 @@ func TestBudgetAlertsEnvtest(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("the CRD refuses dates with small letters", func(t *testing.T) {
+		ns := "budget-alerts-dates"
+		mkns(ns)
+		b := &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "dates", Namespace: ns},
+			Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](10)}}
+		if err := c.Create(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct{ name, start, stamp string }{
+			{"small t and z in windowStart", "2026-12-01t00:00:00z", "2026-12-19T10:00:00Z"},
+			{"small t and z in time", "2026-12-01T00:00:00Z", "2026-12-19t10:00:00z"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var cur v1.Budget
+				if err := c.Get(ctx, client.ObjectKeyFromObject(b), &cur); err != nil {
+					t.Fatal(err)
+				}
+				cur.Status.Alerts = []v1.BudgetAlert{{Group: "eng", Limit: "group:requests:day", WindowStart: tc.start,
+					Percent: 80, Cap: "10", Time: tc.stamp}}
+				err := c.Status().Update(ctx, &cur)
+				if err == nil || !strings.Contains(err.Error(), "windowStart") && !strings.Contains(err.Error(), "time") {
+					t.Fatalf("small letters accepted: %v", err)
+				}
+			})
+		}
+	})
 }
 
 // An ambit-crds chart that was not upgraded has a Budget CRD without status.alerts: the API server drops the field

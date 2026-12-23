@@ -53,6 +53,7 @@ type BudgetAlerts struct {
 	infoOutage      bool
 	pingNotAllowed  bool
 	alertsNotStored bool
+	badTimes        map[string]bool
 }
 
 // Run looks once at start and then once a minute until ctx ends.
@@ -101,6 +102,7 @@ func (a *BudgetAlerts) Look(ctx context.Context) error {
 		return err
 	}
 	a.listOutage = false
+	a.warnBadAlertDates(list.Items)
 
 	watched := a.watchedLimits(list.Items, now)
 	keys := make([]string, len(watched))
@@ -155,7 +157,7 @@ func (a *BudgetAlerts) Look(ctx context.Context) error {
 				have[e.Percent] = true
 			}
 		}
-		stamp := metav1.NewTime(now.Truncate(time.Second))
+		stamp := now.UTC().Truncate(time.Second).Format(time.RFC3339)
 		highest := int32(0)
 		for _, pct := range passed {
 			if have[pct] || !a.Notify.Sends(eventFor(pct)) {
@@ -164,8 +166,8 @@ func (a *BudgetAlerts) Look(ctx context.Context) error {
 			if pct > highest {
 				highest = pct
 			}
-			p.adds = append(p.adds, v1.BudgetAlert{Group: w.budget.Spec.Group, Limit: w.limit.Label(), WindowStart: metav1.NewTime(w.windowStart),
-				Percent: pct, Cap: w.limit.Cap, Time: stamp})
+			p.adds = append(p.adds, v1.BudgetAlert{Group: w.budget.Spec.Group, Limit: w.limit.Label(),
+				WindowStart: w.windowStart.UTC().Format(time.RFC3339), Percent: pct, Cap: w.limit.Cap, Time: stamp})
 		}
 		if highest > 0 {
 			p.msgs = append(p.msgs, notify.BudgetEvent{Event: eventFor(highest), Budget: w.budget.Name, Limit: w.limit.Label(),
@@ -258,11 +260,46 @@ func eventFor(percent int32) notify.Event {
 	return notify.BudgetWarning
 }
 
+// alertTimesOK reads the two dates of an entry with time.Parse. A date the console cannot read makes that entry count
+// as not sent; the controller does not read these fields.
+func alertTimesOK(e v1.BudgetAlert) (time.Time, bool) {
+	start, err := time.Parse(time.RFC3339, e.WindowStart)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if _, err := time.Parse(time.RFC3339, e.Time); err != nil {
+		return time.Time{}, false
+	}
+	return start.UTC(), true
+}
+
+// warnBadAlertDates logs once for each entry date the console cannot read; the entry still counts as no entry.
+func (a *BudgetAlerts) warnBadAlertDates(items []v1.Budget) {
+	for _, b := range items {
+		for i, e := range b.Status.Alerts {
+			for _, f := range []struct{ name, value string }{{"windowStart", e.WindowStart}, {"time", e.Time}} {
+				if _, err := time.Parse(time.RFC3339, f.value); err != nil {
+					key := b.Name + "|" + strconv.Itoa(i) + "|" + f.name + "|" + f.value
+					if a.badTimes == nil {
+						a.badTimes = map[string]bool{}
+					}
+					if !a.badTimes[key] {
+						a.badTimes[key] = true
+						slog.Warn("budget alerts: cannot read a date in Budget status; the entry counts as not sent",
+							"budget", b.Name, "field", f.name, "value", f.value, "err", err)
+					}
+				}
+			}
+		}
+	}
+}
+
 // alertEntryMatches says whether an entry was sent for this limit of this Budget as it is now: the same group, limit,
-// window, threshold and cap.
+// window, threshold and cap, with dates the console can read.
 func alertEntryMatches(e v1.BudgetAlert, w watchedLimit) bool {
-	return e.Group == w.budget.Spec.Group && e.Limit == w.limit.Label() &&
-		e.WindowStart.Time.Equal(w.windowStart) && e.Cap == w.limit.Cap
+	start, ok := alertTimesOK(e)
+	return ok && e.Group == w.budget.Spec.Group && e.Limit == w.limit.Label() &&
+		start.Equal(w.windowStart) && e.Cap == w.limit.Cap
 }
 
 // cleanupAlerts keeps the entries that still belong to this Budget's current group limits and windows: entries of an
@@ -288,7 +325,7 @@ func alertsKept(stored, want []v1.BudgetAlert) bool {
 	for _, w := range want {
 		found := false
 		for _, s := range stored {
-			if s.Group == w.Group && s.Limit == w.Limit && s.WindowStart.Time.Equal(w.WindowStart.Time) &&
+			if s.Group == w.Group && s.Limit == w.Limit && s.WindowStart == w.WindowStart && s.Time == w.Time &&
 				s.Percent == w.Percent && s.Cap == w.Cap {
 				found = true
 				break

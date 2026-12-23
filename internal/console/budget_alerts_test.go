@@ -374,7 +374,7 @@ func TestBudgetAlertMessageExampleAndState(t *testing.T) {
 	}
 	e := stored.Status.Alerts[0]
 	if e.Group != "eng" || e.Limit != "group:dollars:month" || e.Percent != 80 || e.Cap != "500" ||
-		!e.WindowStart.Time.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) || !e.Time.Time.Equal(now) {
+		e.WindowStart != "2026-12-01T00:00:00Z" || e.Time != "2026-12-19T10:02:11Z" {
 		t.Fatalf("entry %+v", e)
 	}
 
@@ -463,28 +463,37 @@ func TestBudgetAlertAtMostSixteenKeys(t *testing.T) {
 func TestBudgetAlert100PercentMatchesRefusal(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
 	for _, tc := range []struct {
-		name    string
-		counter int64
-		want    int
+		name, label string
+		spec        v1.BudgetSpec
+		counter     int64
+		want        int
 	}{
-		{"99 requests: no 100 % message yet", 99, 0},
-		{"100 requests: 100 % message, the last request the gateway allows", 100, 1},
+		{"99 requests: no 100 % message yet", "group:requests:day", v1.BudgetSpec{GroupRequestsPerDay: ptr.To[int64](100)}, 99, 0},
+		{"100 requests: 100 % message, the last request the gateway allows", "group:requests:day", v1.BudgetSpec{GroupRequestsPerDay: ptr.To[int64](100)}, 100, 1},
+		{"month dollars equal to the compiled number: no 100 % message yet", "group:dollars:month", v1.BudgetSpec{GroupDollarsPerMonth: "500"}, 5_000_000, 0},
+		{"month dollars one above the compiled number: 100 % message", "group:dollars:month", v1.BudgetSpec{GroupDollarsPerMonth: "500"}, 5_000_001, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
-				Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100), AlertAtPercent: []int32{100}}}
-			number := alertNumber(t, b, "group:requests:day")
-			if number != 99 {
-				t.Fatalf("compiled number %d, want 99", number)
+			spec := tc.spec
+			spec.Group = "eng"
+			spec.AlertAtPercent = []int32{100}
+			b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS}, Spec: spec}
+			number := alertNumber(t, b, tc.label)
+			if tc.label == "group:requests:day" && number != 99 || tc.label == "group:dollars:month" && number != 5_000_000 {
+				t.Fatalf("compiled number %d for %s", number, tc.label)
 			}
 			store := newAlertStore(t)
-			store.set(alertKey(t, b, "group:requests:day", now), tc.counter)
+			store.set(alertKey(t, b, tc.label, now), tc.counter)
 			c := newAlertClient(t, nil, &b)
 			w, n := alertNotifier(t)
 			a := &BudgetAlerts{Client: c, Namespace: testNS, Valkey: Valkey{Addr: store.address}, Notify: n, Now: func() time.Time { return now }}
 			alertLook(t, a)
-			got := alertMessagesNow(w, tc.want)
-			time.Sleep(20 * time.Millisecond)
+			alertMessagesNow(w, tc.want)
+			time.Sleep(100 * time.Millisecond)
+			got := w.messages()
+			if stored := alertGet(t, c, "eng"); len(stored.Status.Alerts) != tc.want {
+				t.Fatalf("alerts %+v", stored.Status.Alerts)
+			}
 			if len(got) != tc.want {
 				t.Fatalf("messages %d, want %d: %+v", len(got), tc.want, got)
 			}
@@ -708,8 +717,8 @@ func TestBudgetAlertNewWindowRemovesOldEntries(t *testing.T) {
 	if got := alertMessagesNow(w, 1); len(got) != 1 {
 		t.Fatalf("first %+v", got)
 	}
-	firstStart := bl.WindowStart(bl.Day, now)
-	if stored := alertGet(t, c, "eng"); len(stored.Status.Alerts) != 1 || !stored.Status.Alerts[0].WindowStart.Time.Equal(firstStart) {
+	firstStart := bl.WindowStart(bl.Day, now).Format(time.RFC3339)
+	if stored := alertGet(t, c, "eng"); len(stored.Status.Alerts) != 1 || stored.Status.Alerts[0].WindowStart != firstStart {
 		t.Fatalf("first alerts %+v", stored.Status.Alerts)
 	}
 	// Next day: the old entry does not count, and the next write removes it.
@@ -721,7 +730,7 @@ func TestBudgetAlertNewWindowRemovesOldEntries(t *testing.T) {
 		t.Fatalf("new window %+v", got)
 	}
 	stored := alertGet(t, c, "eng")
-	if len(stored.Status.Alerts) != 1 || !stored.Status.Alerts[0].WindowStart.Time.Equal(nowVar) {
+	if len(stored.Status.Alerts) != 1 || stored.Status.Alerts[0].WindowStart != nowVar.Format(time.RFC3339) {
 		t.Fatalf("new window alerts %+v", stored.Status.Alerts)
 	}
 }
@@ -771,9 +780,8 @@ func TestBudgetAlertWindowStartsAndEnds(t *testing.T) {
 			if len(stored.Status.Alerts) != 1 {
 				t.Fatalf("alerts %+v", stored.Status.Alerts)
 			}
-			wantStart, _ := time.Parse(time.RFC3339, tc.wantStart)
-			if !stored.Status.Alerts[0].WindowStart.Time.Equal(wantStart) {
-				t.Errorf("windowStart %s, want %s", stored.Status.Alerts[0].WindowStart.Time.Format(time.RFC3339), tc.wantStart)
+			if stored.Status.Alerts[0].WindowStart != tc.wantStart {
+				t.Errorf("windowStart %s, want %s", stored.Status.Alerts[0].WindowStart, tc.wantStart)
 			}
 		})
 	}
@@ -1133,8 +1141,8 @@ func TestBudgetAlertEntryWithoutGroupDoesNotCount(t *testing.T) {
 	b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
 		Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}}
 	// An entry without a group (as round 1 wrote it) must not suppress the message for the group now.
-	b.Status.Alerts = []v1.BudgetAlert{{Limit: "group:requests:day", WindowStart: metav1.NewTime(time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)),
-		Percent: 80, Cap: "100", Time: metav1.NewTime(now)}}
+	b.Status.Alerts = []v1.BudgetAlert{{Limit: "group:requests:day", WindowStart: "2026-12-19T00:00:00Z",
+		Percent: 80, Cap: "100", Time: "2026-12-19T10:00:00Z"}}
 	store := newAlertStore(t)
 	store.set(alertKey(t, b, "group:requests:day", now), alertAtNumber(t, b, "group:requests:day", 80, now))
 	c := newAlertClient(t, nil, &b)
@@ -1201,6 +1209,50 @@ func TestBudgetAlertSendsWhenGetFailsAfterPatch(t *testing.T) {
 	stored := alertGet(t, c, "eng")
 	if len(stored.Status.Alerts) != 1 || stored.Status.Alerts[0].Percent != 80 || stored.Status.Alerts[0].Group != "eng" {
 		t.Fatalf("alerts %+v", stored.Status.Alerts)
+	}
+}
+
+func TestBudgetAlertUnreadableDateCountsAsNoEntry(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
+	for _, tc := range []struct{ name, start, stamp string }{
+		{"windowStart month 13", "2026-13-01T00:00:00Z", "2026-12-19T10:00:00Z"},
+		{"time month 13", "2026-12-19T00:00:00Z", "2026-13-19T10:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			defer slog.SetDefault(old)
+			b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
+				Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100), AlertAtPercent: []int32{80, 90}}}
+			b.Status.Alerts = []v1.BudgetAlert{
+				{Group: "eng", Limit: "group:requests:day", WindowStart: "2026-12-19T00:00:00Z", Percent: 80, Cap: "100", Time: "2026-12-19T10:00:00Z"},
+				{Group: "eng", Limit: "group:requests:day", WindowStart: tc.start, Percent: 90, Cap: "100", Time: tc.stamp},
+			}
+			store := newAlertStore(t)
+			store.set(alertKey(t, b, "group:requests:day", now), alertAtNumber(t, b, "group:requests:day", 90, now))
+			c := newAlertClient(t, nil, &b)
+			w, n := alertNotifier(t)
+			a := &BudgetAlerts{Client: c, Namespace: testNS, Valkey: Valkey{Addr: store.address}, Notify: n, Now: func() time.Time { return now }}
+			alertLook(t, a)
+			got := alertMessagesNow(w, 1)
+			if len(got) != 1 || got[0].Percent != 90 {
+				t.Fatalf("unreadable entry suppressed 90 %%: %+v", got)
+			}
+			stored := alertGet(t, c, "eng")
+			if len(stored.Status.Alerts) != 2 || stored.Status.Alerts[0].Percent != 80 || stored.Status.Alerts[1].Percent != 90 ||
+				stored.Status.Alerts[1].WindowStart != "2026-12-19T00:00:00Z" {
+				t.Fatalf("alerts %+v", stored.Status.Alerts)
+			}
+			if count := strings.Count(logs.String(), "cannot read a date in Budget status"); count != 1 {
+				t.Fatalf("unreadable date log lines %d, want 1: %s", count, logs.String())
+			}
+			alertLook(t, a)
+			time.Sleep(30 * time.Millisecond)
+			if got := w.messages(); len(got) != 1 {
+				t.Fatalf("second look sent %+v", got)
+			}
+		})
 	}
 }
 

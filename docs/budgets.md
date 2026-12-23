@@ -163,7 +163,9 @@ spec:
   `{ "group": "eng", "limit": "group:dollars:month", "windowStart": "2026-12-01T00:00:00Z", "percent": 80, "cap": "500", "time": "2026-12-19T10:02:11Z" }`.
   The entry is written before the message is sent. A restart of the console or two consoles do not send the same
   threshold again in the same window. A console that stops between the write and the send loses that message; this is
-  accepted, and the entry stays.
+  accepted, and the entry stays. A message that the channel does not take is lost too (see
+  [Delivery](notifications.md#delivery)): it is not sent again in the same window. The alert `AmbitConsoleNotifyFailing`
+  fires when the channel does not take messages.
 - A changed limit (`cap`), a changed group or a new window can send again. A threshold added later and already passed sends one message
   at the next look. Several thresholds passed at one look send one message, for the highest, and all are written as
   sent. A threshold removed sends nothing. A lost counter (the store started empty) does not send a second message in
@@ -175,7 +177,8 @@ spec:
   warning.
 - **Do not put a person's name in the name of a Budget.** The Budget's name is in the message on a channel other people
   read. The message holds no person, no email and no amount; the Budget name is cleaned like other names in
-  [Notifications](notifications.md#the-format).
+  [Notifications](notifications.md#the-format). The console makes the name of a Budget from the name of its group. For a
+  group that is named after a person, create the Budget with `kubectl` or in Git and give it a neutral name.
 
 The console publishes `ambit_budget_used_ratio{budget,limit}` (the counter divided by the compiled limit),
 `ambit_budget_store_write_ok` (from one `INFO persistence` call in the same loop: 1 when the last append-file write and

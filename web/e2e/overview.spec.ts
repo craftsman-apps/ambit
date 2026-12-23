@@ -361,6 +361,23 @@ test("a list that cannot be read is not an all-clear: the strip names it and Ret
   await expect(strip(page).getByTestId("needs-you-failed")).toHaveCount(0);
 });
 
+test("a budget counts as near its limit by a person's dollars too", async ({ page }) => {
+  const s = fresh();
+  s.budgets = [{ ...budget("eng", 1), userDollarLimit: "10", users: [{ email: "a@example.com", used: 1, spent: 9 }] }];
+  await open(page, s);
+  await expect(strip(page).getByTestId("need-budget")).toContainText("eng");
+});
+
+test("a budget counts as near its limit by a person's request limit from the limits list", async ({ page }) => {
+  const s = fresh();
+  s.budgets = [budget("eng", 1, {}, [
+    limit("day", "requests", "person", 10, 0, 0),
+  ])];
+  s.budgets[0].limits = [{ ...limit("day", "requests", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 9, percent: 90 }] }];
+  await open(page, s);
+  await expect(strip(page).getByTestId("need-budget")).toContainText("eng");
+});
+
 test("a budget near its limit is 'near' in the menu, not 'soon'", async ({ page }) => {
   const s = fresh();
   s.budgets = [budget("eng", 85)];

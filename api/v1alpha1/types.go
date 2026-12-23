@@ -662,14 +662,16 @@ type BudgetAlert struct {
 	Group string `json:"group,omitempty"`
 	// Limit is the kind of limit, for example group:dollars:month or group:requests:day.
 	Limit string `json:"limit"`
-	// WindowStart is the start of the window, in UTC.
-	WindowStart metav1.Time `json:"windowStart"`
+	// WindowStart is the start of the window, in UTC: an RFC 3339 time with a capital T and Z and whole seconds.
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`
+	WindowStart string `json:"windowStart"`
 	// Percent is the threshold that was sent.
 	Percent int32 `json:"percent"`
 	// Cap is the Budget's cap of that limit when the message was sent.
 	Cap string `json:"cap"`
-	// Time is when the entry was written, before the message was sent.
-	Time metav1.Time `json:"time"`
+	// Time is when the entry was written, before the message was sent, in UTC in the same format as WindowStart.
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`
+	Time string `json:"time"`
 }
 
 type BudgetStatus struct {

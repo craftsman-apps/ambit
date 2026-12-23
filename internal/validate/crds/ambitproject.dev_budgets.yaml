@@ -220,12 +220,12 @@ spec:
                       format: int32
                       type: integer
                     time:
-                      description: Time is when the entry was written, before the message was sent.
-                      format: date-time
+                      description: Time is when the entry was written, before the message was sent, in UTC in the same format as WindowStart.
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$
                       type: string
                     windowStart:
-                      description: WindowStart is the start of the window, in UTC.
-                      format: date-time
+                      description: 'WindowStart is the start of the window, in UTC: an RFC 3339 time with a capital T and Z and whole seconds.'
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$
                       type: string
                   required:
                   - cap

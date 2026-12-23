@@ -303,12 +303,15 @@ assert {n for x in named for n in x['resourceNames']}=={'ambit-console-keys','am
 verbs={n:set(x['verbs']) for x in named for n in x['resourceNames']}
 assert verbs['ambit-otel-collector-token']=={'get'} and verbs['ambit-otel-collector-clickhouse']=={'get','update'}, verbs  # the token is read, the gate key is written
 assert all(not {'list','watch','create'}&set(x['verbs']) for x in named), named" "console Role: the rule for the bootstrap admin Secret names it (get, update, delete; no list or watch)"
-# Budget alerts: the console gets patch on budgets/status and nothing else on it; only where budgets are on.
-check 'r=one("Role","ambit-console")["rules"]
+# Budget alerts: the console gets patch on budgets/status and nothing else on it; only when budgets and notifications are on.
+role_bs() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set notifications.webhook.existingSecret=x "$@" --show-only templates/console/rbac.yaml | uv run --no-project --with pyyaml python -c 'import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+r=[d for d in docs if d["kind"]=="Role" and d["metadata"]["name"]=="ambit-console"][0]["rules"]
 bs=[x for x in r if "budgets/status" in (x.get("resources") or [])]
-assert bs==[{"apiGroups":["ambitproject.dev"],"resources":["budgets/status"],"verbs":["patch"]}], bs' "console Role: patch on budgets/status only (budget alerts)"
-nolim=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set limits.enabled=false --show-only templates/console/rbac.yaml)
-! grep -q 'budgets/status' <<<"$nolim" || { echo "FAIL chart: limits.enabled=false renders the console budgets/status rule"; exit 1; }
+print(bs)'; }
+[[ "$(role_bs --set limits.enabled=true --set notifications.enabled=true)" == "[{'apiGroups': ['ambitproject.dev'], 'resources': ['budgets/status'], 'verbs': ['patch']}]" ]] || { echo "FAIL chart: budgets and notifications on must render exactly the budgets/status patch rule: $(role_bs --set limits.enabled=true --set notifications.enabled=true)"; exit 1; }
+[[ "$(role_bs --set limits.enabled=true --set notifications.enabled=false)" == "[]" ]] || { echo "FAIL chart: only budgets on must render no budgets/status rule: $(role_bs --set limits.enabled=true --set notifications.enabled=false)"; exit 1; }
+[[ "$(role_bs --set limits.enabled=false --set notifications.enabled=true)" == "[]" ]] || { echo "FAIL chart: only notifications on must render no budgets/status rule: $(role_bs --set limits.enabled=false --set notifications.enabled=true)"; exit 1; }
 check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}

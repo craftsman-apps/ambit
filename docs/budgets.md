@@ -61,8 +61,8 @@ spec:
   for the time in which a Budget was not enforced. A changed value keeps the count.
 - A limit for each person keeps the person's email address in the name of its counter: for a day limit until 24 hours
   after the last request, for a week limit until 7 days after it, for a month limit until the end of the month (each up
-  to 5 minutes longer). Offboarding does not remove it. A new person who gets the same address in that time continues
-  the count.
+  to 5 minutes longer). Offboarding does not remove it. The file on the volume can keep the text longer: see
+  [Offboarding](offboarding.md). A new person who gets the same address in that time continues the count.
 
 ## How requests are counted
 

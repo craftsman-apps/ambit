@@ -1,0 +1,382 @@
+package console
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"slices"
+	"sort"
+	"strconv"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/controller"
+	"github.com/craftsman-apps/ambit/internal/identity"
+	"github.com/craftsman-apps/ambit/internal/otlplog"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// The person page (issue 488), admins only: who a person is, what the rules let them use, and what is theirs. An address can
+// move to another person: the page shows the present holder only.
+
+// noSuchPerson is the one answer for an address that Ambit does not know, an erased person and a service account.
+const noSuchPerson = "Ambit knows no person with this address."
+
+// personViewedKind marks the record of one opening of a person page in otel_logs (LogAttributes['ambit.kind']).
+const personViewedKind = "person-viewed"
+
+// PersonPage is the answer of GET /api/people/{email}.
+type PersonPage struct {
+	Email       string              `json:"email"`
+	Person      string              `json:"person"` // the person ID of the present holder, for the Audit filter; "" when none
+	State       string              `json:"state"`  // active, held or offboarded
+	Groups      []string            `json:"groups"`
+	GroupsAsOf  *time.Time          `json:"groupsAsOf"` // the sign-in the groups are from; null: Ambit has not read them
+	Models      []PersonModel       `json:"models"`
+	Servers     []PersonServerView  `json:"servers"`
+	Keys        []KeyView           `json:"keys"` // never the key itself or its hash
+	Agents      []PersonAgent       `json:"agents"`
+	Connections []PersonConnection  `json:"connections"`
+	Budgets     []PersonBudget      `json:"budgets"`
+	Offboarding []PersonOffboarding `json:"offboarding"`
+}
+
+type PersonModel struct {
+	Name        string                   `json:"name"`
+	DisplayName string                   `json:"displayName"`
+	Router      bool                     `json:"router"`
+	Grants      []controller.PersonGrant `json:"grants"`
+}
+
+type PersonServerView struct {
+	Name        string                   `json:"name"`
+	DisplayName string                   `json:"displayName"`
+	All         []controller.PersonGrant `json:"all"`   // the grants of every tool
+	Tools       []PersonTool             `json:"tools"` // the tools that a rule names
+}
+
+type PersonTool struct {
+	Name   string                   `json:"name"`
+	Grants []controller.PersonGrant `json:"grants"`
+}
+
+type PersonAgent struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	Mode        string `json:"mode"`
+	State       string `json:"state"`
+}
+
+type PersonConnection struct {
+	App         string    `json:"app"`
+	DisplayName string    `json:"displayName"`
+	ConnectedAt time.Time `json:"connectedAt"`
+	State       string    `json:"state"`
+}
+
+// PersonBudget is a Budget that counts the person, with each of its limits. Used is null when the count is not known.
+type PersonBudget struct {
+	Name   string        `json:"name"`
+	Group  string        `json:"group"`
+	Limits []PersonLimit `json:"limits"`
+}
+
+type PersonLimit struct {
+	Window string   `json:"window"` // "day"
+	Kind   string   `json:"kind"`   // "requests" or "dollars"
+	Per    string   `json:"per"`    // "person" or "group"
+	Limit  float64  `json:"limit"`
+	Used   *float64 `json:"used"`
+}
+
+type PersonOffboarding struct {
+	At                  time.Time     `json:"at"`
+	Trigger             string        `json:"trigger"`
+	KeysDeleted         int           `json:"keysDeleted"`
+	SessionsEnded       int           `json:"sessionsEnded"`
+	GatewayBlocked      bool          `json:"gatewayBlocked"`
+	AgentsStopRequested int           `json:"agentsStopRequested"`
+	Grants              []GrantResult `json:"grants"`
+}
+
+// holder is the present holder of an address.
+type holder struct {
+	Owner
+	earlier bool      // another person held the address before
+	since   time.Time // when the present holder got it, if earlier
+}
+
+// is says whether a thing marked with a person ID is the present holder's. A thing without one is theirs by the address,
+// when nobody held the address before.
+func (h holder) is(person string) bool {
+	return person == h.Person && person != "" || person == "" && !h.earlier
+}
+
+// errNoPerson is an address that has no person page.
+var errNoPerson = errors.New(noSuchPerson)
+
+func (c *Catalog) holder(ctx context.Context, email string) (holder, error) {
+	o, err := c.Keys.owner(ctx, email)
+	switch {
+	case apierrors.IsNotFound(err):
+		return holder{}, errNoPerson
+	case err != nil:
+		return holder{}, err
+	case o.Kind != "" || o.service():
+		return holder{}, errNoPerson
+	}
+	h := holder{Owner: o}
+	if people := personsOf(o); len(people) > 1 {
+		h.earlier, h.since = true, people[len(people)-1].Since
+	}
+	if o.Released { // the address was provisioned again and its next person has not signed in: nothing of the record is theirs
+		h.earlier, h.Person, h.Groups, h.SignedIn = true, "", nil, time.Time{}
+	}
+	erased, err := erasedHolder(ctx, c.Erased, email, h.since)
+	if err != nil {
+		return holder{}, err
+	}
+	if erased {
+		return holder{}, errNoPerson
+	}
+	return h, nil
+}
+
+// erasedHolder says whether the person who holds the address since then was erased (POST /api/capture/erase). The mark of
+// an earlier holder's erasure ends at or before since.
+func erasedHolder(ctx context.Context, k *CaptureKeys, email string, since time.Time) (bool, error) {
+	if k == nil {
+		return false, nil
+	}
+	hash, err := k.SubjectHash(ctx, email)
+	if errors.Is(err, ErrCaptureNoSalt) {
+		return false, nil // capture was never on
+	}
+	if err != nil {
+		return false, err
+	}
+	marks, err := k.ErasedMarkScopes(ctx)
+	if err != nil {
+		return false, err
+	}
+	periods, marked := marks[hash]
+	if !marked || periods == nil {
+		return marked, nil
+	}
+	return slices.ContainsFunc(periods, func(p erasePeriod) bool { return p.To.IsZero() || p.To.After(since) }), nil
+}
+
+func (c *Catalog) personPage(w http.ResponseWriter, r *http.Request, s Session) {
+	w.Header().Set("Cache-Control", "no-store")
+	email, ok := identity.CanonicalEmail(r.PathValue("email"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, noSuchPerson)
+		return
+	}
+	h, err := c.holder(r.Context(), email)
+	if errors.Is(err, errNoPerson) {
+		writeErr(w, http.StatusNotFound, noSuchPerson)
+		return
+	}
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	p, err := c.describePerson(r, email, h)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	c.recordPersonViewed(s, h.Person)
+	writeJSON(w, http.StatusOK, p)
+}
+
+// recordPersonViewed records one opening of a person page: who looked, at whom, when. It names the person by their ID, never
+// by their address, so that it stays after an erasure without naming them. Like every other admin read it does not wait for
+// the audit store: a record that cannot be delivered is counted (appSendFailures).
+func (c *Catalog) recordPersonViewed(s Session, person string) {
+	slog.Info("person page opened", "by", s.Email, "person", person)
+	if c.AppAudit == nil {
+		return
+	}
+	c.AppAudit.SendRecord(otlplog.Record(time.Now().UTC(), personViewedKind, otlplog.Str("ambit.kind", personViewedKind),
+		otlplog.Str("ambit.actor", s.Email), otlplog.Str("ambit.actor.role", s.Role), otlplog.Str("ambit.viewed.person", person)))
+}
+
+func (c *Catalog) describePerson(r *http.Request, email string, h holder) (PersonPage, error) {
+	ctx := r.Context()
+	p := PersonPage{Email: email, Person: h.Person, State: "active", Groups: nonNil(h.Groups), Models: []PersonModel{},
+		Servers: []PersonServerView{}, Keys: []KeyView{}, Agents: []PersonAgent{}, Connections: []PersonConnection{},
+		Budgets: []PersonBudget{}, Offboarding: []PersonOffboarding{}}
+	if !h.SignedIn.IsZero() {
+		p.GroupsAsOf = &h.SignedIn
+	}
+	switch {
+	case h.Offboarded && !h.Released:
+		p.State = "offboarded"
+	case h.Held != nil:
+		p.State = "held"
+	}
+	if p.State == "active" {
+		if err := c.personAccess(r, email, h.Groups, &p); err != nil {
+			return p, err
+		}
+	}
+	keys, err := c.Keys.ListFor(ctx, Session{Email: email, Person: h.Person})
+	if err != nil {
+		return p, err
+	}
+	p.Keys = c.views(ctx, slices.DeleteFunc(keys, func(k Key) bool { return !h.is(k.Person) }), false, true)
+	agents, err := c.Keys.agentsOwnedBy(ctx, email)
+	if err != nil {
+		return p, err
+	}
+	for _, a := range agents {
+		if h.is(a.OwnerPerson) {
+			v := c.agentView(ctx, a, Session{Email: email, Person: h.Person})
+			p.Agents = append(p.Agents, PersonAgent{Name: v.Name, DisplayName: v.DisplayName, Mode: v.Mode, State: v.State})
+		}
+	}
+	if err := c.personConnections(ctx, email, h, &p); err != nil {
+		return p, err
+	}
+	if err := c.personBudgets(ctx, email, h, &p); err != nil {
+		return p, err
+	}
+	if c.SCIM != nil {
+		records, err := c.SCIM.Records(ctx)
+		if err != nil {
+			return p, err
+		}
+		for _, x := range records {
+			if x.Email == email && h.is(x.Person) {
+				p.Offboarding = append(p.Offboarding, PersonOffboarding{At: x.At, Trigger: x.Trigger, KeysDeleted: x.KeysDeleted,
+					SessionsEnded: x.SessionsEnded, GatewayBlocked: x.GatewayBlocked, AgentsStopRequested: x.AgentsStopRequested, Grants: x.Grants})
+			}
+		}
+	}
+	return p, nil
+}
+
+// personAccess fills Models and Servers with controller.PersonAccessOf, which reads the rules as the gateway policy does.
+func (c *Catalog) personAccess(r *http.Request, email string, groups []string, p *PersonPage) error {
+	models, rules, err := c.load(r)
+	if err != nil {
+		return err
+	}
+	servers, err := c.servers(r)
+	if err != nil {
+		return err
+	}
+	var routers v1.ModelRouterList
+	var conns v1.ConnectionList
+	if err := c.Client.List(r.Context(), &routers, client.InNamespace(c.Namespace)); err != nil {
+		return err
+	}
+	if err := c.Client.List(r.Context(), &conns, client.InNamespace(c.Namespace)); err != nil {
+		return err
+	}
+	names, display := []string{}, map[string]string{}
+	for _, m := range routers.Items {
+		names = append(names, m.Name)
+	}
+	for _, m := range models {
+		display[m.Name] = m.Spec.DisplayName
+	}
+	access := controller.PersonAccessOf(models, names, servers, conns.Items, rules, email, groups)
+	for name, grants := range access.Models {
+		p.Models = append(p.Models, PersonModel{Name: name, DisplayName: display[name], Router: slices.Contains(names, name), Grants: grants})
+	}
+	sort.Slice(p.Models, func(i, j int) bool { return p.Models[i].Name < p.Models[j].Name })
+	for _, s := range servers {
+		a, ok := access.Servers[s.Name]
+		if !ok {
+			continue
+		}
+		v := PersonServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, All: append([]controller.PersonGrant{}, a.All...), Tools: []PersonTool{}}
+		for tool, grants := range a.Tools {
+			v.Tools = append(v.Tools, PersonTool{Name: tool, Grants: grants})
+		}
+		sort.Slice(v.Tools, func(i, j int) bool { return v.Tools[i].Name < v.Tools[j].Name })
+		p.Servers = append(p.Servers, v)
+	}
+	return nil
+}
+
+func (c *Catalog) personConnections(ctx context.Context, email string, h holder, p *PersonPage) error {
+	if c.Conns == nil {
+		return nil
+	}
+	grants, err := c.Conns.Store.ListAny(ctx, email)
+	if err != nil {
+		return err
+	}
+	var conns v1.ConnectionList
+	if err := c.Client.List(ctx, &conns, client.InNamespace(c.Namespace)); err != nil {
+		return err
+	}
+	display := map[string]string{}
+	for _, x := range conns.Items {
+		display[x.Name] = x.Spec.DisplayName
+	}
+	for _, g := range grants {
+		if h.is(g.Person) {
+			p.Connections = append(p.Connections, PersonConnection{App: g.Connection, DisplayName: display[g.Connection], ConnectedAt: g.ConnectedAt, State: g.State})
+		}
+	}
+	sort.Slice(p.Connections, func(i, j int) bool { return p.Connections[i].App < p.Connections[j].App })
+	return nil
+}
+
+// personBudgets lists the Budgets of the person's groups, and those that counted a call of theirs today. The counters are
+// kept per address: on the day the address moved, the person's own count is not shown.
+func (c *Catalog) personBudgets(ctx context.Context, email string, h holder, p *PersonPage) error {
+	if c.Budgets == nil {
+		return nil
+	}
+	views, err := c.Budgets.views(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if c.Budgets.Now != nil {
+		now = c.Budgets.Now().UTC()
+	}
+	movedToday := h.earlier && !h.since.Before(now.Truncate(24*time.Hour))
+	for _, b := range views {
+		use := UserUse{}
+		i := slices.IndexFunc(b.Users, func(u UserUse) bool { return u.Email == email })
+		if i >= 0 {
+			use = b.Users[i]
+		}
+		if !slices.Contains(h.Groups, b.Group) && (i < 0 || movedToday) {
+			continue
+		}
+		known := func(v float64, own bool) *float64 {
+			if b.CountsMissing || own && movedToday {
+				return nil
+			}
+			return &v
+		}
+		out := PersonBudget{Name: b.Name, Group: b.Group, Limits: []PersonLimit{}}
+		add := func(kind, per string, limit float64, used *float64) {
+			out.Limits = append(out.Limits, PersonLimit{Window: "day", Kind: kind, Per: per, Limit: limit, Used: used})
+		}
+		if b.UserLimit != nil {
+			add("requests", "person", float64(*b.UserLimit), known(float64(use.Used), true))
+		}
+		if d, err := strconv.ParseFloat(b.UserDollarLimit, 64); err == nil {
+			add("dollars", "person", d, known(use.Spent, true))
+		}
+		if b.GroupLimit != nil {
+			add("requests", "group", float64(*b.GroupLimit), known(float64(b.GroupUsed), false))
+		}
+		if d, err := strconv.ParseFloat(b.GroupDollarLimit, 64); err == nil {
+			add("dollars", "group", d, known(b.GroupSpent, false))
+		}
+		p.Budgets = append(p.Budgets, out)
+	}
+	return nil
+}

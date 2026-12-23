@@ -242,6 +242,8 @@ func viewRoutes(agent string) map[string][]string {
 		"/api/agents/{name}":             {"/api/agents/" + agent, "/api/agents/nightly-report", "/api/agents/no-such-agent"},
 		"/api/usage/agents":              {"/api/usage/agents", "/api/usage/agents?all=true", "/api/usage/agents?agent=" + agent, "/api/usage/agents?agent=no-such-agent"},
 		"/api/prices/licence":            {"/api/prices/licence"},
+		"/api/people/{email}":            {"/api/people/" + viewerEmail, "/api/people/nobody@example.com"},
+		"/api/apps/{name}":               {"/api/apps/jira", "/api/apps/no-such-app"},
 	}
 }
 

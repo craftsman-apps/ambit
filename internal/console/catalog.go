@@ -74,6 +74,8 @@ type Catalog struct {
 	Groups *GroupStore
 	// Approvers remembers who signed in as an approver or admin, for the request form's warning; nil means nobody is known.
 	Approvers *ApproverStore
+	// Erased reads who was erased from capture: the person and App pages leave them out. It holds with capture off too.
+	Erased *CaptureKeys
 	// Conns serves "My connections" and the connect flow; nil when no grants namespace is configured.
 	Conns *Connections
 	// SCIM receives users from the identity provider and offboards deactivated ones; nil without Conns.
@@ -328,6 +330,8 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 		mux.HandleFunc("GET /api/apps", adminRead(c.listApps))
 		mux.HandleFunc("GET /api/presets", adminRead(c.listPresets))
 		mux.HandleFunc("GET /api/apps/unfinished", adminRead(c.unfinished))
+		// ponytail: an app named "unfinished" has no page of its own; refuse the name if somebody uses it.
+		mux.HandleFunc("GET /api/apps/{name}", adminRead(c.appPage))
 		mux.HandleFunc("GET /api/servers/{name}/access", adminRead(c.serverAccess))
 		mux.HandleFunc("POST /api/apps/from-preset", apps(c.addFromPreset))
 		mux.HandleFunc("POST /api/apps/unfinished/{op}/finish", apps(c.finishUnfinished))
@@ -346,6 +350,9 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 		})
 	}
 	mux.HandleFunc("GET /api/groups", admin(c.listGroups))
+	if c.Keys != nil { // the person records are kept with the personal keys
+		mux.HandleFunc("GET /api/people/{email}", admin(c.personPage))
+	}
 	if c.Tools != nil {
 		mux.HandleFunc("PUT /api/servers/{name}/tool-reader", allow("only admins can choose a tool reader", func(w http.ResponseWriter, r *http.Request, s Session) {
 			if err := c.Tools.SetReader(r.Context(), s, r.PathValue("name")); err != nil {

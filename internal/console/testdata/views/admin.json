@@ -302,6 +302,64 @@
     },
     "status": 200
   },
+  "/api/apps/jira": {
+    "body": {
+      "authorizationURL": "https://jira.example/authorize",
+      "bindTo": "https://private-host.example/mcp",
+      "bound": false,
+      "callbackURL": "/connections/callback",
+      "clientID": "private-client",
+      "clientSecretSet": true,
+      "createdBy": "",
+      "displayName": "Jira",
+      "gitManaged": false,
+      "message": "",
+      "name": "jira",
+      "people": [
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "admin@example.com",
+          "state": "broken"
+        },
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "approver@example.com",
+          "state": "broken"
+        },
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "owner@example.com",
+          "state": "broken"
+        },
+        {
+          "checkedAt": "2026-10-11T09:00:00Z",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "email": "viewer@example.com",
+          "state": "broken"
+        }
+      ],
+      "ready": "Unknown",
+      "revocationURL": "http://127.0.0.1:1/private-revoke",
+      "scopes": [],
+      "servers": [
+        {
+          "displayName": "CRM",
+          "name": "crm"
+        }
+      ],
+      "tokenURL": "https://private-token-host.example/token"
+    },
+    "status": 200
+  },
+  "/api/apps/no-such-app": {
+    "body": {
+      "error": "no app named no-such-app"
+    },
+    "status": 404
+  },
   "/api/changes": {
     "body": [
       {
@@ -535,6 +593,48 @@
         "ready": "True"
       }
     ],
+    "status": 200
+  },
+  "/api/people/nobody@example.com": {
+    "body": {
+      "error": "Ambit knows no person with this address."
+    },
+    "status": 404
+  },
+  "/api/people/viewer@example.com": {
+    "body": {
+      "agents": [],
+      "budgets": [],
+      "connections": [
+        {
+          "app": "jira",
+          "connectedAt": "2026-10-11T09:00:00Z",
+          "displayName": "Jira",
+          "state": "broken"
+        }
+      ],
+      "email": "viewer@example.com",
+      "groups": [],
+      "groupsAsOf": null,
+      "keys": [],
+      "models": [
+        {
+          "displayName": "gemma display",
+          "grants": [
+            {
+              "rule": "all-rule",
+              "via": "everyone"
+            }
+          ],
+          "name": "gemma",
+          "router": false
+        }
+      ],
+      "offboarding": [],
+      "person": "PERSON-viewer@example.com",
+      "servers": [],
+      "state": "active"
+    },
     "status": 200
   },
   "/api/prices/licence": {

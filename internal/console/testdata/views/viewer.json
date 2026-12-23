@@ -127,6 +127,18 @@
     },
     "status": 403
   },
+  "/api/apps/jira": {
+    "body": {
+      "error": "only admins can manage apps"
+    },
+    "status": 403
+  },
+  "/api/apps/no-such-app": {
+    "body": {
+      "error": "only admins can manage apps"
+    },
+    "status": 403
+  },
   "/api/changes": {
     "body": {
       "error": "only admins can see the open configuration changes"
@@ -303,6 +315,18 @@
       }
     ],
     "status": 200
+  },
+  "/api/people/nobody@example.com": {
+    "body": {
+      "error": "only admins can see this"
+    },
+    "status": 403
+  },
+  "/api/people/viewer@example.com": {
+    "body": {
+      "error": "only admins can see this"
+    },
+    "status": 403
   },
   "/api/prices/licence": {
     "body": "(not JSON)",

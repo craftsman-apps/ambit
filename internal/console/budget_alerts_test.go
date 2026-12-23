@@ -41,6 +41,8 @@ type alertStore struct {
 	refuseInfo  bool
 	down        bool
 	password    string
+	pingMode    string // "", "error", "loading" or "hang"
+	unblock     chan struct{}
 	connections int
 	mgets       int
 	keysPerMget []int
@@ -54,9 +56,9 @@ func newAlertStore(t *testing.T) *alertStore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &alertStore{data: map[string]string{}, address: ln.Addr().String(),
+	s := &alertStore{data: map[string]string{}, address: ln.Addr().String(), unblock: make(chan struct{}),
 		info: "# Persistence\r\naof_enabled:1\r\naof_last_write_status:ok\r\naof_last_bgrewrite_status:ok\r\n"}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { ln.Close(); close(s.unblock) })
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -117,6 +119,27 @@ func (s *alertStore) serve(c net.Conn) {
 			cnt := fmt.Sprint(len(s.data))
 			s.mu.Unlock()
 			c.Write([]byte("*2\r\n$1\r\n0\r\n*" + cnt + "\r\n"))
+		case "PING":
+			if !authed {
+				c.Write([]byte("-NOAUTH Authentication required.\r\n"))
+				continue
+			}
+			s.mu.Lock()
+			mode := s.pingMode
+			unblock := s.unblock
+			s.mu.Unlock()
+			switch mode {
+			case "error":
+				// What Valkey answers while appendfsync everysec cannot write to a full disk.
+				c.Write([]byte("-MISCONF Errors writing to the AOF file: No space left on device\r\n"))
+			case "loading":
+				c.Write([]byte("-LOADING Redis is loading the dataset in memory\r\n"))
+			case "hang":
+				<-unblock
+				return
+			default:
+				c.Write([]byte("+PONG\r\n"))
+			}
 		case "MGET":
 			if !authed {
 				c.Write([]byte("-NOAUTH Authentication required.\r\n"))
@@ -156,6 +179,12 @@ func (s *alertStore) serve(c net.Conn) {
 func (s *alertStore) set(key string, n int64) {
 	s.mu.Lock()
 	s.data[key] = strconv.FormatInt(n, 10)
+	s.mu.Unlock()
+}
+
+func (s *alertStore) setPing(mode string) {
+	s.mu.Lock()
+	s.pingMode = mode
 	s.mu.Unlock()
 }
 
@@ -959,6 +988,53 @@ func TestBudgetAlertStoreWriteMetric(t *testing.T) {
 				t.Fatalf("metric %v present %v, want %v present %v", got, has, tc.want, tc.has)
 			}
 			if tc.refuse {
+				if n := strings.Count(logs.String(), "INFO persistence"); n != 1 {
+					t.Fatalf("INFO refusal log lines %d, want 1: %s", n, logs.String())
+				}
+			}
+		})
+	}
+}
+
+func TestBudgetAlertStorePingMetric(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
+	value := func() (float64, bool) { return gaugeMetric("ambit_budget_store_ping_ok", nil) }
+	for _, tc := range []struct {
+		name       string
+		mode       string
+		refuseInfo bool
+		want       float64
+	}{
+		{"PONG", "", false, 1},
+		{"full disk with everysec (MISCONF)", "error", false, 0},
+		{"file that is still loading (LOADING)", "loading", false, 0},
+		{"volume that hangs (3 second limit)", "hang", false, 0},
+		{"PING works when INFO is refused", "", true, 1},
+		{"disk full and INFO refused still reports PING 0", "error", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			defer slog.SetDefault(old)
+			store := newAlertStore(t)
+			store.setPing(tc.mode)
+			store.mu.Lock()
+			store.refuseInfo = tc.refuseInfo
+			store.mu.Unlock()
+			c := newAlertClient(t, nil, &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
+				Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}})
+			a := &BudgetAlerts{Client: c, Namespace: testNS, Valkey: Valkey{Addr: store.address}, Now: func() time.Time { return now }}
+			start := time.Now()
+			alertLook(t, a)
+			if tc.mode == "hang" && time.Since(start) < 2500*time.Millisecond {
+				t.Fatalf("PING returned after %v, want the 3 second limit", time.Since(start))
+			}
+			got, has := value()
+			if !has || got != tc.want {
+				t.Fatalf("ambit_budget_store_ping_ok = %v present %v, want %v present", got, has, tc.want)
+			}
+			if tc.refuseInfo {
 				if n := strings.Count(logs.String(), "INFO persistence"); n != 1 {
 					t.Fatalf("INFO refusal log lines %d, want 1: %s", n, logs.String())
 				}

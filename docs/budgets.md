@@ -167,11 +167,15 @@ spec:
   read. The message holds no person, no email and no amount; the Budget name is cleaned like other names in
   [Notifications](notifications.md#the-format).
 
-The console publishes `ambit_budget_used_ratio{budget,limit}` (the counter divided by the compiled limit) and
+The console publishes `ambit_budget_used_ratio{budget,limit}` (the counter divided by the compiled limit),
 `ambit_budget_store_write_ok` (from one `INFO persistence` call in the same loop: 1 when the last append-file write and
-rewrite succeeded, 0 when one failed, no value when persistence is off). The chart's [alerts](alerts.md) fire
-`AmbitBudgetReached` above 1 and `AmbitBudgetStoreWriteFailing` at 0: a full or broken disk of the counter store does not
-stop the budgets by itself, so an admin must hear of it.
+rewrite succeeded, 0 when one failed, no value when persistence is off) and `ambit_budget_store_ping_ok` (1 when the
+store answers `PING` with `PONG` within 3 seconds, 0 when `PING` fails, times out or answers with an error, for example
+a full disk with `appendfsync everysec`, a hanging volume or a file that is still loading). The chart's
+[alerts](alerts.md) fire `AmbitBudgetReached` above 1, `AmbitBudgetStoreWriteFailing` when the write metric is 0, and
+`AmbitBudgetStorePingFailing` when the ping metric is 0: a store that looks Ready can fail these ways, also when it is
+external or refuses `INFO`, so an admin must hear of it. A full or broken disk of the counter store does not stop the
+budgets by itself; a restart of the store can lose the day, week and month counters.
 
 ## When a cap is passed
 

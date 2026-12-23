@@ -30,6 +30,10 @@ var (
 		Name: "ambit_budget_store_write_ok",
 		Help: "1 when the last append-file write and rewrite of the budget counter store succeeded, 0 when one failed; no value when persistence is off or unknown.",
 	}, []string{})
+	mBudgetStorePingOK = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "ambit_budget_store_ping_ok",
+		Help: "1 when the budget counter store answered PING with PONG within 3 seconds, 0 when PING failed, timed out or answered with an error (for example a full disk or a file that is still loading).",
+	}, []string{})
 )
 
 // BudgetAlerts watches the group limits of the Budgets of the day, week and month windows and sends one notification
@@ -101,7 +105,8 @@ func (a *BudgetAlerts) Look(ctx context.Context) error {
 	for i, w := range watched {
 		keys[i] = w.key
 	}
-	counters, persistence, err := a.Valkey.mgetPersistence(ctx, keys)
+	counters, persistence, pingOK, err := a.Valkey.mgetPersistence(ctx, keys)
+	a.publishStorePing(pingOK)
 	if err != nil {
 		if !a.storeOutage {
 			a.storeOutage = true
@@ -306,6 +311,15 @@ type persistence struct {
 	Err error
 }
 
+func (a *BudgetAlerts) publishStorePing(ok bool) {
+	mBudgetStorePingOK.Reset()
+	v := 0.0
+	if ok {
+		v = 1
+	}
+	mBudgetStorePingOK.WithLabelValues().Set(v)
+}
+
 func (a *BudgetAlerts) publishStoreWrite(p persistence) {
 	if p.Err != nil {
 		if !a.infoOutage {
@@ -326,26 +340,39 @@ func (a *BudgetAlerts) publishStoreWrite(p persistence) {
 	}
 }
 
-// mgetPersistence reads the counters with one MGET and then asks INFO persistence, on one connection. When keys is
-// empty no MGET is sent, only INFO persistence.
-func (v Valkey) mgetPersistence(ctx context.Context, keys []string) ([]int64, persistence, error) {
+// mgetPersistence sends PING, reads the counters with one MGET and asks INFO persistence, on one connection. PING
+// catches a store that looks Ready but cannot serve (a full disk, a file that is still loading, a hanging volume);
+// pingOK is false when PING fails, times out or answers with an error. When keys is empty no MGET is sent.
+func (v Valkey) mgetPersistence(ctx context.Context, keys []string) ([]int64, persistence, bool, error) {
 	if len(keys) > budget.GatewayLimits {
-		return nil, persistence{}, fmt.Errorf("valkey: %d keys, at most %d", len(keys), budget.GatewayLimits)
+		return nil, persistence{}, false, fmt.Errorf("valkey: %d keys, at most %d", len(keys), budget.GatewayLimits)
 	}
 	conn, err := v.dial(ctx)
 	if err != nil {
-		return nil, persistence{}, err
+		return nil, persistence{}, false, err
 	}
 	defer conn.Close()
+	pingOK := false
+	raw, perr := conn.send("PING")
+	if perr == nil {
+		if s, ok := raw.(string); ok && s == "PONG" {
+			pingOK = true
+		}
+	} else if !strings.HasPrefix(perr.Error(), "valkey: ") {
+		// A network error or the 3 second deadline: the store did not answer PING; do not wait again for MGET.
+		return nil, persistence{}, false, perr
+	}
+	// A RESP error from PING (for example MISCONF on a full disk or LOADING) leaves the connection usable: read the
+	// counters and INFO persistence too, and publish ping_ok = 0.
 	counters := make([]int64, len(keys))
 	if len(keys) > 0 {
 		raw, err := conn.send(append([]string{"MGET"}, keys...)...)
 		if err != nil {
-			return nil, persistence{}, err
+			return nil, persistence{}, pingOK, err
 		}
 		arr, ok := raw.([]any)
 		if !ok || len(arr) != len(keys) {
-			return nil, persistence{}, errors.New("valkey: unexpected MGET reply")
+			return nil, persistence{}, pingOK, errors.New("valkey: unexpected MGET reply")
 		}
 		for i, x := range arr {
 			if x == nil {
@@ -353,25 +380,25 @@ func (v Valkey) mgetPersistence(ctx context.Context, keys []string) ([]int64, pe
 			}
 			s, ok := x.(string)
 			if !ok {
-				return nil, persistence{}, fmt.Errorf("valkey: unexpected MGET value %T", x)
+				return nil, persistence{}, pingOK, fmt.Errorf("valkey: unexpected MGET value %T", x)
 			}
 			n, err := strconv.ParseInt(s, 10, 64)
 			if err != nil {
-				return nil, persistence{}, fmt.Errorf("valkey: counter is not a number: %w", err)
+				return nil, persistence{}, pingOK, fmt.Errorf("valkey: counter is not a number: %w", err)
 			}
 			counters[i] = n
 		}
 	}
 	p := persistence{}
-	raw, err := conn.send("INFO", "persistence")
+	raw, err = conn.send("INFO", "persistence")
 	if err != nil {
 		p.Err = err
-		return counters, p, nil
+		return counters, p, pingOK, nil
 	}
 	text, ok := raw.(string)
 	if !ok {
 		p.Err = errors.New("valkey: unexpected INFO reply")
-		return counters, p, nil
+		return counters, p, pingOK, nil
 	}
 	vals := map[string]string{}
 	for _, line := range strings.Split(text, "\n") {
@@ -384,5 +411,5 @@ func (v Valkey) mgetPersistence(ctx context.Context, keys []string) ([]int64, pe
 		p.On = true
 		p.OK = vals["aof_last_write_status"] == "ok" && vals["aof_last_bgrewrite_status"] == "ok"
 	}
-	return counters, p, nil
+	return counters, p, pingOK, nil
 }

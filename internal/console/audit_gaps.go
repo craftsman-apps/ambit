@@ -56,15 +56,16 @@ const (
 var gapStrength = []string{gapNoCollector, gapPodLost, gapUnclean, gapStoreAway}
 
 const (
-	gapStateMap  = "ambit-audit-gaps" // the ConfigMap that holds what the console knows
-	gapStateKey  = "state.json"
-	gapKept      = 200              // gaps kept in it, sent ones included (they stop a second record)
-	gapDownIDs   = 100              // ends kept with one time without a ready collector
-	gapBefore    = 2 * time.Second  // a stopped process can have lost what it took in this long before its end
-	gapClaim     = time.Minute      // one console has this long to deliver a record before another may try
-	gapObserved  = 1000             // observations waiting while the Kubernetes API does not answer
-	gapTick      = 5 * time.Second  // how often the state is written and records are sent
-	gapWriteTime = 10 * time.Second // one write of the state
+	gapStateMap   = "ambit-audit-gaps"            // the ConfigMap that holds what the console knows
+	gapStateLabel = "ambitproject.dev/audit-gaps" // fences it for the console only by name and by collection (admission policy)
+	gapStateKey   = "state.json"
+	gapKept       = 200              // gaps kept in it, sent ones included (they stop a second record)
+	gapDownIDs    = 100              // ends kept with one time without a ready collector
+	gapBefore     = 2 * time.Second  // a stopped process can have lost what it took in this long before its end
+	gapClaim      = time.Minute      // one console has this long to deliver a record before another may try
+	gapObserved   = 1000             // observations waiting while the Kubernetes API does not answer
+	gapTick       = 5 * time.Second  // how often the state is written and records are sent
+	gapWriteTime  = 10 * time.Second // one write of the state
 )
 
 var auditGaps = promauto.NewCounterVec(prometheus.CounterOpts{Name: "ambit_audit_gaps_total",
@@ -467,11 +468,17 @@ func (w *AuditGaps) update(ctx context.Context, f func(*gapState)) error {
 		if string(before) == string(after) {
 			return nil
 		}
-		cm.Data = map[string]string{gapStateKey: string(after)}
-		if exists {
+		data := map[string]string{gapStateKey: string(after)}
+		if exists { // an object of an older console without the label gets it here, at its next write
+			if cm.Labels == nil {
+				cm.Labels = map[string]string{}
+			}
+			cm.Labels[gapStateLabel] = "true"
+			cm.Data = data
 			err = w.Client.Update(ctx, &cm)
 		} else {
-			cm.ObjectMeta = metav1.ObjectMeta{Name: gapStateMap, Namespace: w.Namespace}
+			cm.ObjectMeta = metav1.ObjectMeta{Name: gapStateMap, Namespace: w.Namespace, Labels: map[string]string{gapStateLabel: "true"}}
+			cm.Data = data
 			err = w.Client.Create(ctx, &cm)
 		}
 		if !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) {

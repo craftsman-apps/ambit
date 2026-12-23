@@ -558,3 +558,34 @@ func TestAuditGapTrimPod(t *testing.T) {
 		t.Errorf("plain pod kept too much: %+v", q2)
 	}
 }
+
+// The state ConfigMap carries the label that fences it by name and by collection; an unlabelled one from an older console
+// gets the label at its next write.
+func TestAuditGapStateMapHasLabel(t *testing.T) {
+	ctx := context.Background()
+	c := fake.NewClientBuilder().Build()
+	w := &AuditGaps{Client: c, Namespace: "ambit-system"}
+	if err := w.update(ctx, func(s *gapState) { s.Floor = gapAt(1) }); err != nil {
+		t.Fatal(err)
+	}
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "ambit-system", Name: gapStateMap}, cm); err != nil {
+		t.Fatal(err)
+	}
+	if cm.Labels["ambitproject.dev/audit-gaps"] != "true" {
+		t.Errorf("created ConfigMap labels %v", cm.Labels)
+	}
+	cm.Labels = nil
+	if err := c.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.update(ctx, func(s *gapState) { s.Floor = gapAt(2) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "ambit-system", Name: gapStateMap}, cm); err != nil {
+		t.Fatal(err)
+	}
+	if cm.Labels["ambitproject.dev/audit-gaps"] != "true" {
+		t.Errorf("updated ConfigMap labels %v", cm.Labels)
+	}
+}

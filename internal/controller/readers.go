@@ -11,8 +11,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 )
 
-// readerPoll is how often the console is asked about a server that waits for a tool reader.
-const readerPoll = 5 * time.Second
+// readerPoll is how often the console is asked about a server that waits for a tool reader, and readerTimeout how long
+// one answer may take: the console waits up to 10 s for the server, and a call cut short starts again with the reader's
+// account.
+const (
+	readerPoll    = 30 * time.Second
+	readerTimeout = 20 * time.Second
+)
 
 func (r *Reconciler) setWaitingReader(servers []v1.Server) {
 	r.waitingMu.Lock()
@@ -21,8 +26,8 @@ func (r *Reconciler) setWaitingReader(servers []v1.Server) {
 }
 
 // watchReaders starts a pass when an admin has chosen a reader for a server that had none. The choice is kept in a grant
-// Secret of the console, which the controller may not read, so no watch reports it. Asking the console costs the API
-// server nothing from the controller; a whole pass on a timer would.
+// Secret of the console, which the controller may not read, so no watch reports it. Each question makes the console read
+// from the API server (the grant Secrets among it), so it is not asked often; a whole pass on a timer would cost more.
 func (r *Reconciler) watchReaders(out chan<- event.GenericEvent) manager.RunnableFunc {
 	every := r.ReaderPoll
 	if every == 0 {
@@ -41,7 +46,7 @@ func (r *Reconciler) watchReaders(out chan<- event.GenericEvent) manager.Runnabl
 			waiting := slices.Clone(r.waitingReader)
 			r.waitingMu.Unlock()
 			for _, s := range waiting {
-				actx, cancel := context.WithTimeout(ctx, admissionTimeout)
+				actx, cancel := context.WithTimeout(ctx, readerTimeout)
 				_, err := r.ListTools(actx, s)
 				cancel()
 				var chosen *ReaderChosenError

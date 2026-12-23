@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -14,6 +15,8 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
@@ -21,7 +24,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // counting counts what the controller sends to the API server: its passes (each one lists the Models once) and its writes,
@@ -129,12 +134,14 @@ func TestIdleControllerIsQuietAndRepairs(t *testing.T) {
 	c := &counting{Client: mgr.GetClient()}
 	live := &counting{Client: envClient}
 	r := &Reconciler{Client: c, Live: live, Namespace: ns, Route: RouteRef{Name: "ambit-llm"},
-		RateLimit: RateLimit{Service: "ambit-ratelimit", Port: 8081, FailureMode: "FailOpen"},
-		ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) { return []v1.Tool{{Name: "get_current_time"}}, nil }}
+		RateLimit:  RateLimit{Service: "ambit-ratelimit", Port: 8081, FailureMode: "FailOpen"},
+		Activation: &Activation{Timeout: 10 * time.Second, Poll: 100 * time.Millisecond}, // as the shipped controller
+		ListTools:  func(context.Context, v1.Server) ([]v1.Tool, error) { return []v1.Tool{{Name: "get_current_time"}}, nil }}
 	if err := r.SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = mgr.Start(ctx) }()
+	go answerAsAgentgateway(ctx, ns)
 
 	for _, o := range []client.Object{
 		&v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gemma", Namespace: ns},
@@ -159,7 +166,6 @@ func TestIdleControllerIsQuietAndRepairs(t *testing.T) {
 		return mcpServerOf(ctx, ns, "time")
 	})
 	setMCPServerReady(t, ns, "time", true)
-	playAgentgateway(t, ns, "AgentgatewayModel", "gemma")
 	eventually(t, "the MCP backend", func() error {
 		_, err := generated("AgentgatewayBackend", MCPBackendName)
 		return err
@@ -245,7 +251,6 @@ func TestIdleControllerIsQuietAndRepairs(t *testing.T) {
 		_, err := generated("AgentgatewayModel", "gemma")
 		return err
 	})
-	playAgentgateway(t, ns, "AgentgatewayModel", "gemma")
 	c.quiet(t, live)
 }
 
@@ -304,4 +309,291 @@ func TestChosenToolReaderIsSeenWithoutAPass(t *testing.T) {
 		return nil
 	})
 	c.quiet(t, live)
+}
+
+// A change the gateway refuses is tried again at the planned time only: the controller's own writes of ambit-access-mode
+// during a try must not start the next one.
+func TestStalledChangeWaitsForItsRetryTime(t *testing.T) {
+	needEnv(t)
+	ns := fmt.Sprintf("ambit-idle-stalled-%d", time.Now().UnixNano())
+	gateFixture(t, ns)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c, live := startCounted(ctx, t, ns, &Reconciler{Activation: &Activation{Timeout: 2 * time.Second, Poll: 100 * time.Millisecond}})
+	eventually(t, "the model", func() error { _, err := genGet(ctx, ns, "AgentgatewayModel", "gemma"); return err })
+	m, err := genGet(ctx, ns, "AgentgatewayModel", "gemma")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedSlice(m.Object, []any{map[string]any{"controllerName": agentgatewayController,
+		"parentRef": map[string]any{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "ambit-llm"},
+		"conditions": []any{map[string]any{"type": "Accepted", "status": "False", "reason": "Invalid", "message": "no",
+			"observedGeneration": m.GetGeneration(), "lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}}}}, "status", "parents")
+	if err := envClient.Status().Update(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "RulesNotActive", func() error {
+		if c := ruleReady(t, ns, "eng"); c.Reason != "RulesNotActive" {
+			return fmt.Errorf("condition %+v", c)
+		}
+		return nil
+	})
+	time.Sleep(3 * time.Second)
+	passes, writes := live.passes.Load(), c.writes.Load()
+	time.Sleep(3 * time.Second) // the retry time is 10 s at least
+	if p, w := live.passes.Load()-passes, c.writes.Load()-writes; p != 0 || w != 0 {
+		t.Fatalf("while the change waits for its retry: %d passes and %d writes in 3 s", p, w)
+	}
+}
+
+// The console may take longer than a server's MCP introduction to answer: the chosen reader is still seen.
+func TestSlowConsoleStillShowsTheChosenReader(t *testing.T) {
+	r := &Reconciler{ReaderPoll: 50 * time.Millisecond, ListTools: func(ctx context.Context, _ v1.Server) ([]v1.Tool, error) {
+		select {
+		case <-time.After(4 * time.Second):
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	r.setWaitingReader([]v1.Server{{ObjectMeta: metav1.ObjectMeta{Name: "crm"}}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := make(chan event.GenericEvent, 1)
+	go func() { _ = r.watchReaders(out)(ctx) }()
+	select {
+	case <-out:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no pass asked for")
+	}
+}
+
+// The classifier's key Secret is not watched: a router of type LLM without it is looked at again within a minute.
+func TestMissingClassifierKeyIsReadAgain(t *testing.T) {
+	ns := fmt.Sprintf("ambit-idle-classifier-%d", time.Now().UnixNano())
+	classifierSetup(t, ns)
+	setLLM(t, ns, "auto", "local", "coding")
+	if err := envClient.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ambit-llm-local", Namespace: ns}}); err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, Classifier: Classifier{Deployment: "ambit-router", Replicas: 2}}
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	// agentgateway accepts every model, so that nothing else asks for another pass.
+	var models unstructured.UnstructuredList
+	models.SetGroupVersionKind(AgentgatewayModelGVK.GroupVersion().WithKind("AgentgatewayModelList"))
+	if err := envClient.List(t.Context(), &models, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range models.Items {
+		playAgentgateway(t, ns, "AgentgatewayModel", m.GetName())
+	}
+	res, err := r.Reconcile(t.Context(), reconcile.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RequeueAfter <= 0 || res.RequeueAfter > time.Minute {
+		t.Fatalf("RequeueAfter %v, want at most 1 minute", res.RequeueAfter)
+	}
+}
+
+// startCounted runs r in a manager over ns, with counted clients.
+func startCounted(ctx context.Context, t *testing.T, ns string, r *Reconciler) (c, live *counting) {
+	t.Helper()
+	mgr, err := ctrl.NewManager(envCfg.Config, ctrl.Options{Scheme: envScheme,
+		Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{ns: {}}}, Metrics: metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, live = &counting{Client: mgr.GetClient()}, &counting{Client: envClient}
+	r.Client, r.Live, r.Namespace, r.Route = c, live, ns, RouteRef{Name: "ambit-llm"}
+	if err := r.SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = mgr.Start(ctx) }()
+	return c, live
+}
+
+// answerAsAgentgateway accepts every Model and Policy of ns, once for each generation, until ctx ends.
+func answerAsAgentgateway(ctx context.Context, ns string) {
+	for ; ctx.Err() == nil; time.Sleep(50 * time.Millisecond) {
+		for _, kind := range []string{"AgentgatewayModel", "AgentgatewayPolicy"} {
+			var l unstructured.UnstructuredList
+			l.SetGroupVersionKind(AgentgatewayModelGVK.GroupVersion().WithKind(kind + "List"))
+			if err := envClient.List(ctx, &l, client.InNamespace(ns)); err != nil {
+				continue
+			}
+			for _, o := range l.Items {
+				field, ref := "ancestors", "ancestorRef"
+				if kind == "AgentgatewayModel" {
+					field, ref = "parents", "parentRef"
+				}
+				if seen, _, _ := unstructured.NestedInt64(o.Object, "status", "answered"); seen == o.GetGeneration() {
+					continue
+				}
+				if entries, _, _ := unstructured.NestedSlice(o.Object, "status", field); len(entries) > 0 {
+					conds, _ := entries[0].(map[string]any)["conditions"].([]any)
+					if c := findCond(conds, "Accepted"); c != nil && observed(c) == o.GetGeneration() {
+						continue
+					}
+				}
+				var conds []any
+				for _, typ := range []string{"Accepted", "Attached"} {
+					reason := typ
+					if typ == "Accepted" && kind == "AgentgatewayPolicy" {
+						reason = "Valid"
+					}
+					conds = append(conds, map[string]any{"type": typ, "status": "True", "reason": reason, "message": "ok",
+						"observedGeneration": o.GetGeneration(), "lastTransitionTime": time.Now().UTC().Format(time.RFC3339)})
+				}
+				_ = unstructured.SetNestedSlice(o.Object, []any{map[string]any{"controllerName": agentgatewayController,
+					ref: map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "ambit"}, "conditions": conds}}, "status", field)
+				_ = envClient.Status().Update(ctx, &o) // a conflict is answered in the next round
+			}
+		}
+	}
+}
+
+// An apply is left out only when it would send the same to the same object.
+func TestApplyIsLeftOutOnlyWhenNothingWouldChange(t *testing.T) {
+	needEnv(t)
+	ns := fmt.Sprintf("ambit-idle-apply-%d", time.Now().UnixNano())
+	namespace(t, ns)
+	ctx := t.Context()
+	c := &counting{Client: envClient}
+	r := &Reconciler{Client: c, Namespace: ns}
+	apply := func(spec string, want int64) { // -1: the patch is refused
+		t.Helper()
+		desired := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"match": map[string]any{"model": spec},
+			"parentRefs": []any{map[string]any{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "ambit-llm"}},
+			"provider":   "Openrouter"}}}
+		desired.SetGroupVersionKind(AgentgatewayModelGVK)
+		desired.SetName("m")
+		desired.SetNamespace(ns)
+		current := &unstructured.Unstructured{}
+		current.SetGroupVersionKind(AgentgatewayModelGVK)
+		if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "m"}, current); client.IgnoreNotFound(err) != nil {
+			t.Fatal(err)
+		}
+		before := c.writes.Load()
+		if err := r.apply(ctx, current, desired); (err != nil) != (want < 0) {
+			t.Fatalf("apply of %q: %v", spec, err)
+		}
+		if got := c.writes.Load() - before; got != max(want, 0) {
+			t.Fatalf("apply of %q: %d writes, want %d", spec, got, max(want, 0))
+		}
+		if want >= 0 {
+			if got, _, _ := unstructured.NestedString(desired.Object, "spec", "match", "model"); got != spec || desired.GetUID() == "" {
+				t.Fatalf("desired after the apply of %q: %v", spec, desired.Object)
+			}
+		}
+	}
+	apply("a", 1)
+	apply("a", 0)
+	apply("b", 1)
+	apply("a", 1) // back again: the object holds b
+	apply("a", 0)
+	// A refused patch (-1) is not remembered.
+	r.Client = refuse{c, "m"}
+	apply("b", -1)
+	r.Client = c
+	apply("b", 1)
+	apply("b", 0)
+	// Somebody else writes the status: another resourceVersion.
+	playAgentgateway(t, ns, "AgentgatewayModel", "m")
+	apply("b", 1)
+	apply("b", 0)
+	// Objects that are no longer applied are forgotten.
+	r.forgetApplied()
+	r.forgetApplied()
+	if len(r.applied) != 0 {
+		t.Fatalf("remembered %v", r.applied)
+	}
+}
+
+// noList fails every list of unstructured objects.
+type noList struct{ client.Client }
+
+func (n noList) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := l.(*unstructured.UnstructuredList); ok {
+		return errors.New("the list failed")
+	}
+	return n.Client.List(ctx, l, opts...)
+}
+
+// A removal is not held back by the list that only spares the reads.
+func TestFailedListStillRemovesTheObjects(t *testing.T) {
+	needEnv(t)
+	ns := fmt.Sprintf("ambit-idle-list-%d", time.Now().UnixNano())
+	namespace(t, ns)
+	ctx := t.Context()
+	s := imageServer(ns, "crm")
+	if err := envClient.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := netpolOf(ctx, ns, "crm"); err != nil {
+		t.Fatal(err)
+	}
+	moved := *s
+	moved.Spec = v1.ServerSpec{URL: "https://crm.example.com/mcp"}
+	r.Live = noList{envClient}
+	if err := r.pruneServers(ctx, []v1.Server{moved}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := netpolOf(ctx, ns, "crm"); !apierrors.IsNotFound(err) {
+		t.Fatalf("the network policy stays: %v", err)
+	}
+	if err := mcpServerOf(ctx, ns, "crm"); !apierrors.IsNotFound(err) {
+		t.Fatalf("the MCPServer stays: %v", err)
+	}
+}
+
+// An approval of tools is a status write: ToolsPinned follows it with no other event.
+func TestApprovalOfToolsUpdatesToolsPinned(t *testing.T) {
+	needEnv(t)
+	ns := fmt.Sprintf("ambit-idle-approve-%d", time.Now().UnixNano())
+	namespace(t, ns)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c, live := startCounted(ctx, t, ns, &Reconciler{ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) {
+		return []v1.Tool{{Name: "search", Fingerprint: "one"}}, nil
+	}})
+	if err := envClient.Create(ctx, &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: ns},
+		Spec: v1.ServerSpec{URL: "https://mcp.example.com/mcp", Transport: "streamable-http"}}); err != nil {
+		t.Fatal(err)
+	}
+	var server v1.Server
+	pinned := func(want metav1.ConditionStatus) func() error {
+		return func() error {
+			if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "docs"}, &server); err != nil {
+				return err
+			}
+			if cd := meta.FindStatusCondition(server.Status.Conditions, "ToolsPinned"); cd == nil || cd.Status != want {
+				return fmt.Errorf("conditions %v", server.Status.Conditions)
+			}
+			return nil
+		}
+	}
+	eventually(t, "pinned", pinned(metav1.ConditionTrue))
+	c.quiet(t, live)
+	for _, a := range []struct {
+		fingerprint string
+		want        metav1.ConditionStatus
+	}{{"other", metav1.ConditionFalse}, {"one", metav1.ConditionTrue}} {
+		eventually(t, "the approval", func() error {
+			if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "docs"}, &server); err != nil {
+				return err
+			}
+			server.Status.ApprovedTools = []v1.ToolPin{{Name: "search", Fingerprint: a.fingerprint}}
+			return envClient.Status().Update(ctx, &server)
+		})
+		eventually(t, "ToolsPinned "+string(a.want), pinned(a.want))
+		c.quiet(t, live)
+	}
 }

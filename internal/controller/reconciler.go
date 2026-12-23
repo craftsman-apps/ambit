@@ -111,7 +111,7 @@ type Reconciler struct {
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
 	applied          map[string]applied          // the last apply of each object, so that an unchanged one is not applied again (apply.go)
 
-	// ReaderPoll is how often the console is asked whether a server that waits for a tool reader has one now (0: 5 s).
+	// ReaderPoll is how often the console is asked whether a server that waits for a tool reader has one now (0: 30 s).
 	ReaderPoll    time.Duration
 	waitingMu     sync.Mutex
 	waitingReader []v1.Server // the servers whose tools this pass found no reader for (readers.go)
@@ -301,14 +301,24 @@ var approvalChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool
 	return ok && ok2 && !equality.Semantic.DeepEqual(old.Status.ApprovedTools, now.Status.ApprovedTools)
 }}
 
+// watchedConfigMaps passes the inputs, and the ConfigMaps the controller writes, so that a change or deletion by hand is
+// put back. ambit-access-mode and ambit-capture-state pass only when deleted: a stalled change writes the first on every
+// try, so its updates would start the next try at once, and admission policies refuse writes to both by anybody else.
+func watchedConfigMaps() predicate.Funcs {
+	changed := []string{OffboardedConfigMap, AccessLogBase, StopsConfigMap, RateLimitConfigMap, routerconfig.ConfigMapName}
+	deleted := append(slices.Clone(changed), AccessModeConfigMap, capture.StateConfigMap)
+	named := func(o client.Object) bool { return slices.Contains(changed, o.GetName()) }
+	return predicate.Funcs{
+		CreateFunc:  func(e event.CreateEvent) bool { return named(e.Object) },
+		UpdateFunc:  func(e event.UpdateEvent) bool { return named(e.ObjectNew) },
+		GenericFunc: func(e event.GenericEvent) bool { return named(e.Object) },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return slices.Contains(deleted, e.Object.GetName()) },
+	}
+}
+
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	all := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: r.Namespace, Name: "all"}}}
-	})
-	// The inputs, and the ConfigMaps the controller writes itself: those are put back when changed or deleted by hand.
-	configMaps := predicate.NewPredicateFuncs(func(o client.Object) bool {
-		return slices.Contains([]string{OffboardedConfigMap, AccessLogBase, StopsConfigMap,
-			AccessModeConfigMap, RateLimitConfigMap, routerconfig.ConfigMapName, capture.StateConfigMap}, o.GetName())
 	})
 	readers := make(chan event.GenericEvent, 1)
 	if r.ListTools != nil {
@@ -317,7 +327,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 	}
 	b := ctrl.NewControllerManagedBy(mgr).Named("ambit").
-		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(configMaps)).
+		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(watchedConfigMaps())).
 		// Only spec changes of Ambit objects: our own status writes must not trigger another pass.
 		Watches(&v1.Model{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// An approval of tools is a status write of the console; the ToolsPinned condition follows it.
@@ -936,7 +946,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			statusErrs = append(statusErrs, err)
 		}
 	}
-	if classify && (result.RequeueAfter == 0 || result.RequeueAfter > time.Minute) {
+	llmRouter := slices.ContainsFunc(routers.Items, func(mr v1.ModelRouter) bool { return mr.Spec.Classifier.Type == "LLM" })
+	// Not classify: that is false exactly while the classifier's key is missing, and Secrets are not watched.
+	if dep != nil && llmRouter && (result.RequeueAfter == 0 || result.RequeueAfter > time.Minute) {
 		// ponytail: re-reads the classifier Models' Secrets every minute instead of watching all Secrets; also
 		// notices a start that never finishes.
 		result.RequeueAfter = time.Minute

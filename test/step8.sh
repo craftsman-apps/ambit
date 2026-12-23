@@ -34,14 +34,14 @@ store_back() {
   kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=1 >/dev/null &&
     kubectl -n "$NS" rollout status statefulset/ambit-valkey --timeout=180s >/dev/null
 }
-# quick TOKEN WANT: 12 calls in a row, each answered within 5 s with an outcome that matches WANT. 12 are more than the
+# quick TOKEN WANT [BAD]: 12 calls in a row, each answered within 5 s with an outcome that matches WANT and not the regex BAD. 12 are more than the
 # ratelimit service's 10 connections, so some of them find none. Says which call did not.
 quick() {
-  local i t o
+  local i t o bad=${3:-^$}
   for i in $(seq 1 12); do
     t=$SECONDS; o=$(outcome "$1")
     # shellcheck disable=SC2053 # WANT is a pattern
-    [[ "$o" == $2 ]] && (( SECONDS - t <= 5 )) || { echo "call $i: $o after $((SECONDS - t)) s"; return 1; }
+    [[ "$o" == $2 && ! "$o" =~ $bad ]] && (( SECONDS - t <= 5 )) || { echo "call $i: $o after $((SECONDS - t)) s"; return 1; }
   done
 }
 restore() {
@@ -127,9 +127,10 @@ for _ in $(seq 1 20); do [[ $(outcome "$A") == blocked ]] && break; sleep 2; don
 [[ $(outcome "$A") == blocked ]] || fail "3 user01 not blocked again after the ratelimit service came back"
 pass "3 FailOpen: ratelimit down -> user01 passes ($down); back up -> blocked again (counts kept in Valkey)"
 # 3b · #1268: the counter store away. A call of a person with a Budget is answered at once, not after a wait for a
-#      connection; the count goes on when the store is back.
+#      connection; the count goes on when the store is back. Any status of the upstream counts as answered (401 without
+#      a provider key), as in checks 1 to 3; 429, 500 and no answer (000) fail.
 store_away
-slow=$(quick "$A" 'passed:200') || fail "3b FailOpen, store away: $slow (want 12 times passed:200 within 5 s)"
+slow=$(quick "$A" 'passed:[1-5]??' ':(429|500)$') || fail "3b FailOpen, store away: $slow (want 12 answers within 5 s, none 429 or 500)"
 store_back
 for _ in $(seq 1 20); do [[ $(outcome "$A") == blocked ]] && break; sleep 2; done
 [[ $(outcome "$A") == blocked ]] || fail "3b user01 not blocked again after the store came back"

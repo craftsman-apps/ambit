@@ -107,7 +107,26 @@ func TestMonthCostRoundsUp(t *testing.T) {
 			t.Errorf("in=%d out=%d: %d %v, want %d", c.in, c.out, got, err, c.want)
 		}
 	}
-	if !strings.HasSuffix(strings.Split(month, ")[0]")[0], "+ 99999999u) / 100000000u") {
+	// The smallest and the largest price a Model can have.
+	ends := costIn(map[string]v1.ModelPrice{"tiny": {InputPerMillionTokens: "0.000001", OutputPerMillionTokens: "0"},
+		"big": {InputPerMillionTokens: "999999.999999", OutputPerMillionTokens: "999999.999999"}}, 10000)
+	for _, c := range []struct {
+		model         string
+		in, out, want uint64
+	}{
+		{"tiny", 1, 0, 1},
+		{"tiny", 100_000_000, 0, 1},
+		{"tiny", 100_000_001, 0, 2},
+		{"big", 1_000_000, 0, 10_000_000_000}, // $999,999.999999, rounded up
+		{"big", 1_048_576, 131_072, 11_796_480_000},
+	} {
+		got, err := evalExpression(t, ends, map[string]any{"inputTokens": c.in, "outputTokens": c.out, "requestModel": c.model, "streaming": false},
+			map[string]any{"code": 200}, map[string]any{})
+		if err != nil || got != c.want {
+			t.Errorf("%s in=%d out=%d: %d %v, want %d", c.model, c.in, c.out, got, err, c.want)
+		}
+	}
+	if !strings.Contains(month, "+ 99999999u) / 100000000u)[0]") {
 		t.Errorf("month formula %s", month)
 	}
 }

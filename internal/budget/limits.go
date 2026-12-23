@@ -13,6 +13,10 @@ import (
 	"github.com/craftsman-apps/ambit/internal/pricing"
 )
 
+// GatewayLimits is the most limits the gateway takes in all: the rate limit descriptors of one AgentgatewayPolicy
+// (agentgateway CRD, maxItems). Each field that a Budget sets is one.
+const GatewayLimits = 16
+
 const (
 	Requests = "requests"
 	Dollars  = "dollars"
@@ -101,8 +105,8 @@ func of(s v1.BudgetSpec) []Limit {
 }
 
 // Compile lists the limits of the effective Budgets (one for each group) by group. Audit finds the limit that refused by
-// its number, so a week or month limit gets 1 added until no other limit has its number. The number is not part of the
-// counter's key: a change of it restarts nothing.
+// its number, so a week or month limit gets 1 added until no other limit has its number, and past the largest number 1
+// taken away. The number is not part of the counter's key: a change of it restarts nothing.
 func Compile(effective []v1.Budget) map[string][]Limit {
 	sorted := slices.Clone(effective)
 	slices.SortFunc(sorted, func(a, b v1.Budget) int { return strings.Compare(a.Spec.Group, b.Spec.Group) })
@@ -122,8 +126,11 @@ func Compile(effective []v1.Budget) map[string][]Limit {
 			if !long(l) {
 				continue
 			}
-			for taken[l.Number] {
+			for taken[l.Number] && l.Number < math.MaxUint32 {
 				l.Number++
+			}
+			for taken[l.Number] {
+				l.Number--
 			}
 			taken[l.Number] = true
 			out[b.Spec.Group][i] = l

@@ -41,10 +41,6 @@ type Budgets struct {
 
 const budgetDomain = "ambit-llm" // matches controller.RateLimitDomain
 
-// gatewayLimits is the most limits the gateway takes in all (the controller's maxGatewayDescriptors). Each limit of each
-// Budget takes one place.
-const gatewayLimits = 16
-
 const (
 	countersSinceKey = "ambit:counters-since" // unix time; without a lifetime, so it is missing only after the store was emptied
 	rewriteKey       = "ambit:aof-rewrite"    // lives one day: one console sends the rewrite
@@ -653,12 +649,12 @@ func (c *Catalog) checkBudget(r *http.Request, in BudgetInput, self string) (int
 		}
 	}
 	// Above the gateway's number, only a save that does not raise it goes through.
-	if needs := others + placesOf(spec); needs > gatewayLimits && needs > others+placesOf(in.kept) {
-		remove, word := needs-gatewayLimits, "limits"
+	if needs := others + placesOf(spec); needs > limitlist.GatewayLimits && needs > others+placesOf(in.kept) {
+		remove, word := needs-limitlist.GatewayLimits, "limits"
 		if remove == 1 {
 			word = "limit"
 		}
-		msg := fmt.Sprintf("The gateway takes %d limits in all. This change needs %d. Remove %d %s first.", gatewayLimits, needs, remove, word)
+		msg := fmt.Sprintf("The gateway takes %d limits in all. This change needs %d. Remove %d %s first.", limitlist.GatewayLimits, needs, remove, word)
 		return http.StatusBadRequest, errors.New(msg)
 	}
 	return 0, nil

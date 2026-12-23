@@ -19,9 +19,13 @@ const person = {
   keys: [{ id: "k1", name: "laptop", prefix: "ambit_3f9a", scope: "llm+mcp", status: "active", lastUsed: "2026-12-22T10:00:00Z", created: "2026-11-01T10:00:00Z", expires: "2027-01-30T10:00:00Z", groups: ["eng"] }],
   agents: [{ name: "grok-bot-x7k2pq", displayName: "Grok Bot for sales", mode: "person", state: "stopped", useKnown: true, lastUsed: null }],
   connections: [{ app: "github", displayName: "GitHub", connectedAt: "2026-11-15T10:00:00Z", state: "broken" }],
-  budgets: [{ name: "eng", group: "eng", limits: [
-    { window: "day", kind: "requests", per: "person", limit: 5, used: 2 },
-    { window: "day", kind: "dollars", per: "group", limit: 200, used: null }] }],
+  budgets: [{ name: "eng", group: "eng", ready: "True", message: "", limits: [
+    { window: "month", kind: "dollars", per: "group", limit: 5000, used: 2100, percent: 42, resetsAt: "2027-01-01T00:00:00Z" },
+    { window: "week", kind: "dollars", per: "person", limit: 50, used: 41, percent: 82, resetsAt: "2026-12-28T00:00:00Z" },
+    { window: "day", kind: "requests", per: "person", limit: 5, used: 2, percent: 40, resetsAt: "2026-12-24T00:00:00Z" },
+    { window: "day", kind: "dollars", per: "group", limit: 200, used: null, percent: null, resetsAt: "2026-12-24T00:00:00Z" }] },
+  { name: "ops", group: "ops", ready: "False", message: "Not enforced: the gateway takes 16 limits in all.", countsMissing: true, limits: [
+    { window: "week", kind: "requests", per: "person", limit: 90, used: null, percent: null, resetsAt: "2026-12-28T00:00:00Z" }] }],
   offboarding: [],
 };
 const offboarded = { ...person, state: "offboarded", models: [], servers: [], keys: [], agents: [], connections: [], budgets: [],
@@ -101,8 +105,24 @@ test.describe("person page", () => {
     await expect(page.getByTestId("section-agents")).toContainText("Grok Bot for sales");
     await expect(page.getByTestId("section-agents")).toContainText("no call in the records");
     await expect(page.getByTestId("section-connections")).toContainText("Needs a new connection");
-    await expect(page.getByTestId("budget-eng-requests-person")).toContainText("5 requests a day, for this person");
-    await expect(page.getByTestId("budget-eng-dollars-group")).toContainText("not known");
+    // Every window of a Budget, in the words of the Budgets page; the person's own use of a limit for each person.
+    const limits = page.getByTestId("budget-eng").getByTestId("limit");
+    await expect(limits).toHaveCount(4);
+    await expect(limits.nth(0)).toContainText("Whole group, dollars this month");
+    await expect(limits.nth(0)).toContainText("42%$2100.00 of $5000 (estimated)");
+    await expect(limits.nth(0)).toContainText("Resets 2027-01-01 00:00 UTC");
+    await expect(limits.nth(1)).toContainText("Each person, dollars this week: $50");
+    await expect(limits.nth(1)).toContainText("82%$41.00 of $50 (estimated)");
+    await expect(limits.nth(2)).toContainText("40%2 of 5 requests");
+    await expect(limits.nth(3)).toContainText("Limit $200, use not known");
+    await expect(page.getByTestId("budget-eng")).toContainText("Enforced");
+    const ops = page.getByTestId("budget-ops");
+    await expect(ops).toContainText("Not enforced: the gateway takes 16 limits in all.");
+    await expect(ops).toContainText("Use is unavailable (the counter store is not reachable).");
+    await expect(ops).toContainText("Limit 90 requests, use not known");
+    await expect(ops).not.toContainText("Nobody has used it");
+    await expect(ops.getByRole("meter")).toHaveCount(0);
+    await expect(page.getByTestId("section-budgets")).not.toContainText("today against");
     await expect(page.getByTestId("section-offboarding")).toHaveCount(0);
     const audit = new URL((await page.getByRole("link", { name: "Audit of this person" }).getAttribute("href"))!, "http://x");
     expect(audit.pathname).toBe("/audit");

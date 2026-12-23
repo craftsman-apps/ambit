@@ -1,0 +1,1 @@
+- While the counter store is away, a model call that a Budget limit applies to is answered at once (passed and not counted with `FailOpen`, refused with `FailClosed`) instead of after about 20 seconds (#1268).

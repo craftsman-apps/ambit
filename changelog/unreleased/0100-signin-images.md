@@ -1,0 +1,1 @@
+- Dex always gets the form content type from the Gateway.

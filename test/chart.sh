@@ -192,7 +192,7 @@ check 'e=one("Deployment","ambit-console")["spec"]["template"]["spec"]["containe
 assert {"name":"AMBIT_TEST_HOOKS","value":"true"} in e' "kind values enable the test hooks"
 check 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
 assert "passwordConnector" not in c["oauth2"] and "staticClients" not in c, c' "no password grant or ambit-cli without jwt.dex"
-# Dex on the console host: an allowlist of the paths that browsers and the CLI use, no Range header, only the grants Ambit uses,
+# Dex on the console host: an allowlist of the paths that browsers and the CLI use, no Range header, one content type set by the Gateway, only the grants Ambit uses,
 # and port 5556 only for the pods that need it.
 check 'r=one("HTTPRoute","ambit-console")["spec"]
 assert len(r["rules"])==2, r["rules"]
@@ -200,7 +200,7 @@ dex,rest=r["rules"]
 m=sorted((x.get("method",""),x["path"]["type"],x["path"]["value"]) for x in dex["matches"])
 assert m==[("","Exact","/dex/.well-known/openid-configuration"),("","Exact","/dex/approval"),("","Exact","/dex/keys"),("","PathPrefix","/dex/auth"),
   ("","PathPrefix","/dex/callback"),("","PathPrefix","/dex/static"),("","PathPrefix","/dex/theme"),("POST","Exact","/dex/token")], m
-assert dex["filters"]==[{"type":"RequestHeaderModifier","requestHeaderModifier":{"remove":["Range"]}}], dex["filters"]
+assert dex["filters"]==[{"type":"RequestHeaderModifier","requestHeaderModifier":{"remove":["Range"],"set":[{"name":"Content-Type","value":"application/x-www-form-urlencoded"}]}}], dex["filters"]
 assert dex["backendRefs"]==[{"name":"ambit-dex","port":5556}], dex["backendRefs"]
 # nothing else of Dex is routed: no path of the other rule is under /dex, and the console rule is the catch-all
 assert rest["matches"]==[{"path":{"type":"PathPrefix","value":"/"}}] and rest["backendRefs"]==[{"name":"ambit-console","port":8080}], rest
@@ -214,7 +214,7 @@ def routed(path):
 for bad in ("/dex","/dex/","/dex/userinfo","/dex/userinfo/","/dex/token/introspect","/dex/token/","/dex/device","/dex/device/code","/dex/device/token","/dex/authx","/dex/callbackx","/dex/keys/x","/dex//userinfo","//dex/userinfo","/dex/healthz","/dex/logout"):
     assert not routed(bad), bad
 for good in ("/dex/auth","/dex/auth/local","/dex/auth/local/login","/dex/callback","/dex/callback/oidc","/dex/approval","/dex/static/main.css","/dex/theme/styles.css","/dex/keys","/dex/token","/dex/.well-known/openid-configuration"):
-    assert routed(good), good' "Dex on the console host: the paths that browsers and the CLI use, no Range header, nothing else routed"
+    assert routed(good), good' "Dex on the console host: the paths that browsers and the CLI use, no Range header, the form content type, nothing else routed"
 check 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
 assert c["oauth2"]["grantTypes"]==["authorization_code","refresh_token"], c["oauth2"]' "Dex: no password, token exchange or device code grant without gateway tokens"
 check 'n=one("NetworkPolicy","ambit-dex")["spec"]
@@ -819,6 +819,14 @@ names={n for _,n in found}
 assert {"CLICKHOUSE_PASSWORD","AMBIT_CAPTURE_CLICKHOUSE_PASSWORD","AMBIT_COLLECTOR_CLICKHOUSE_READY"}<=names, found' "every ClickHouse password variable (the three users) is not optional"
 # every Go sender has the token file: the guard, the controller, the console, ambit-auth and the front of the Hydra pods (an optional Secret volume: no sender waits for the console to start)
 snd=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/frontdoor/values.yaml -f test/oauth/values.yaml --set evidence.enabled=true,protection.enabled=true,mcp.enabled=true)
+# Every route rule that reaches Dex, with every Gateway and sign-in setup, has the two header rules.
+for c in out qs snd bothgw; do
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+rules=[(d['metadata']['name'],ru) for d in yaml.safe_load_all(sys.stdin) if d and d['kind'].endswith('Route') for ru in d['spec'].get('rules',[]) if any(b['name']=='ambit-dex' for b in ru.get('backendRefs',[]))]
+assert rules
+for n,ru in rules:
+    assert ru.get('filters')==[{'type':'RequestHeaderModifier','requestHeaderModifier':{'remove':['Range'],'set':[{'name':'Content-Type','value':'application/x-www-form-urlencoded'}]}}], (n,ru.get('filters'))" <<<"${!c}" || { echo "FAIL chart: every route to Dex removes Range and sets the form content type ($c)"; exit 1; }
+done
 out=$snd check 'want={"ambit-guard","ambit-controller","ambit-console","ambit-auth","ambit-hydra"}
 got=set()
 for d in docs:

@@ -434,8 +434,8 @@ if [[ -z "$quiet_error" ]]; then
     fi
     if [[ -z "$STOP_ERROR" ]]; then
       old_uid=$(ap9_pod_uid "$pod" || true)
-      old_uids=$(ap9_pod_uids "$comp" || true)
-      [[ -n "$old_uids" ]] || old_uids=$old_uid
+      old_uids=$(ap9_pod_uids "$comp" | tr '\n' ' ' || true)
+      [[ -n "${old_uids// /}" ]] || old_uids=$old_uid
       [[ "$method" == crictl-kill ]] && old_restarts=$(ap9_restarts "$pod" || echo 0)
       window_started=$(ap9_time_sql)
       if ! start_load_tag llm "$id-during-llm" "$runid"; then STOP_ERROR="could not start the during load for $id ($comp)"; fi

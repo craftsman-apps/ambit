@@ -170,18 +170,22 @@ ap9_restarts() { # pod name -> sum of the restart counts of its containers
 }
 
 # ap9_wait_new_pod COMPONENT OLD_NAME OLD_UIDS TIMEOUT_SECONDS: waits until a Running pod of the component whose UID is
-# not in OLD_UIDS (the space-separated UIDs of the Running pods before the stop, as ap9_pod_uids prints them; one UID also
-# works) is Ready. With two collector pods the surviving pod, whose UID is in OLD_UIDS, cannot pass for the replacement.
-# OLD_NAME is the deleted pod (the same name with a new UID is accepted for the ClickHouse StatefulSet); a Deployment
-# pod gets a new name. Sets AP9_READY_POD to the pod name. Returns 1 on timeout.
+# not in OLD_UIDS is Ready. OLD_UIDS holds the UIDs of the Running pods before the stop, one per line as ap9_pod_uids
+# prints them (spaces work too). With two collector pods the surviving pod, whose UID is in OLD_UIDS, cannot pass for the
+# replacement. OLD_NAME is the deleted pod (the same name with a new UID is accepted for the ClickHouse StatefulSet); a
+# Deployment pod gets a new name. Sets AP9_READY_POD to the pod name. Returns 1 on timeout.
 ap9_wait_new_pod() {
-  local comp=$1 old_name=$2 old_uids=$3 end=$((SECONDS + $4)) name uid
+  local comp=$1 old_name=$2 old_uids=$3 end=$((SECONDS + $4)) name uid old known
   AP9_READY_POD=""
   while (( SECONDS < end )); do
     name=$(ap9_pod_for "$comp" || true)
     if [[ -n "$name" ]]; then
       uid=$(ap9_pod_uid "$name")
-      if [[ -n "$uid" && " $old_uids " != *" $uid "* ]] && { [[ "$name" != "$old_name" ]] || [[ "$comp" == clickhouse ]]; } && ap9_pod_is_ready "$name"; then
+      known=0
+      for old in $old_uids; do
+        [[ "$old" == "$uid" ]] && { known=1; break; }
+      done
+      if [[ -n "$uid" && "$known" == 0 ]] && { [[ "$name" != "$old_name" ]] || [[ "$comp" == clickhouse ]]; } && ap9_pod_is_ready "$name"; then
         # shellcheck disable=SC2034
         AP9_READY_POD=$name
         return 0

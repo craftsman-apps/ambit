@@ -189,7 +189,8 @@ spec:
           # A collector pod's ClickHouse queue has not been empty for 15 minutes: ClickHouse is slow, away or refuses writes.
           # The queue holds up to 64 MiB per pod; a stop of that pod loses what waits in it. Records dropped by a full queue or
           # refused near the memory limit fire AmbitAuditLogsDropped; this warning fires while records only wait.
-          expr: max by (namespace, pod) (min_over_time(otelcol_exporter_queue_size{namespace="{{ $ns }}", exporter="clickhouse"}[15m])) > 0
+          expr: max by (namespace, pod) (otelcol_exporter_queue_size{namespace="{{ $ns }}", exporter="clickhouse"}) > 0
+          for: 15m
           labels: { severity: warning }
           annotations:
             summary: "The audit collector pod {{`{{ $labels.pod }}`}} has records waiting for ClickHouse for 15 minutes"

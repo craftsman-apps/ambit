@@ -513,22 +513,28 @@ def test_shell_helpers(tmp):
     p = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True)
     check(p.returncode == 0 and "timeout" in p.stdout, f"ap9_wait_new_pod timeout: rc={p.returncode} out={p.stdout!r} err={p.stderr!r}")
     # With two collector pods, a surviving Ready pod that was there before the stop must not pass for the replacement:
-    # its UID is in OLD_UIDS, so the wait does not end at once and times out with no Ready pod set.
+    # OLD_UIDS is the output of ap9_pod_uids with two pods (one UID per line), so its newline-separated list must be read
+    # as ids; the wait does not end at once and times out with no Ready pod set.
     stub2 = os.path.join(tmp, "stub2")
     os.makedirs(stub2)
     k2 = os.path.join(stub2, "kubectl")
     open(k2, "w", encoding="utf-8").write("""#!/bin/sh
 case "$*" in
-  *"get pods -l"*) echo '{"items":[{"metadata":{"name":"collector-survivor","uid":"u-survivor","creationTimestamp":"2026-01-01T00:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}' ;;
+  *"get pods -l"*) echo '{"items":[
+    {"metadata":{"name":"collector-survivor","uid":"u-survivor","creationTimestamp":"2026-01-02T00:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+    {"metadata":{"name":"collector-deleted","uid":"u-deleted","creationTimestamp":"2026-01-01T00:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}' ;;
   *"get pod collector-survivor"*"metadata.uid"*) echo u-survivor ;;
   *"get pod collector-survivor"*) echo True ;;
+  *"get pod collector-deleted"*"metadata.uid"*) echo u-deleted ;;
+  *"get pod collector-deleted"*) echo True ;;
 esac
 exit 0
 """)
     os.chmod(k2, 0o755)
     env2 = dict(os.environ, PATH=stub2 + os.pathsep + os.environ["PATH"], NS="ambit-system", OUT=os.path.join(tmp, "out"))
-    script = ("set -euo pipefail; source test/lib-ap9.sh; "
-              "if ap9_wait_new_pod collector collector-old 'u-survivor u-gone' 1; then echo ready:$AP9_READY_POD; exit 1; else echo timeout:${AP9_READY_POD:-none}; fi")
+    script = ("set -euo pipefail; source test/lib-ap9.sh; old_uids=$(ap9_pod_uids collector); "
+              "[[ $(printf '%s\\n' \"$old_uids\" | wc -l | tr -d ' ') == 2 ]] || { echo bad-uids; exit 2; }; "
+              "if ap9_wait_new_pod collector collector-deleted \"$old_uids\" 1; then echo ready:$AP9_READY_POD; exit 1; else echo timeout:${AP9_READY_POD:-none}; fi")
     p = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env2, capture_output=True, text=True)
     check(p.returncode == 0 and "timeout:none" in p.stdout, f"ap9_wait_new_pod skips a surviving pod: rc={p.returncode} out={p.stdout!r} err={p.stderr!r}")
     check(not os.path.exists(old), "ap9_out_init removes an old suite JSON before the run")

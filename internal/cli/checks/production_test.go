@@ -471,3 +471,39 @@ func TestP4DeepSkipsACollectorThatGoesAway(t *testing.T) {
 		}}
 	want(t, one(t, "P4", f), Pass, pinnedP4Line)
 }
+
+// P4 --deep does not count the old history of a collector pod whose first scrape fails: its baseline is set only after a
+// scrape that answers.
+func TestP4DeepDoesNotCountHistoryOfNewCollector(t *testing.T) {
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+	}))
+	t.Cleanup(gw.Close)
+	labels := map[string]string{"app.kubernetes.io/name": "ambit-otel-collector"}
+	var cs *fake.Clientset
+	f := fx{helm: vals(map[string]any{"console": map[string]any{"url": gw.URL}, "llm": map[string]any{"host": "127.0.0.1"},
+		"evidence": map[string]any{"enabled": true, "clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}),
+		kubeObjs: []runtime.Object{readyPod("collector-a", labels)},
+		ctrlObjs: []runtime.Object{model("local-test", "OpenAI", "ambit-llm-local", true)}, deep: true, token: "t", deepWait: 200 * time.Millisecond,
+		kubeSetup: func(c *fake.Clientset) { cs = c },
+		forwardPod: func(pod string) http.HandlerFunc {
+			if pod == "collector-a" {
+				var n atomic.Int32
+				return func(w http.ResponseWriter, _ *http.Request) {
+					if n.Add(1) == 1 { // after the before-scrape, a second collector comes up with old history
+						_, _ = cs.CoreV1().Pods(ns).Create(context.Background(), readyPod("collector-b", labels), metav1.CreateOptions{})
+					}
+					fmt.Fprintln(w, `otelcol_exporter_sent_log_records_total{exporter="clickhouse"} 10`)
+				}
+			}
+			var m atomic.Int32
+			return func(w http.ResponseWriter, _ *http.Request) {
+				if m.Add(1) == 1 { // its first scrape fails
+					w.WriteHeader(503)
+					return
+				}
+				fmt.Fprintln(w, `otelcol_exporter_sent_log_records_total{exporter="clickhouse"} 99`)
+			}
+		}}
+	want(t, one(t, "P4", f), Fail, "sent no record to ClickHouse within 200ms of a test call")
+}

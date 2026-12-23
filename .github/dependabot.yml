@@ -18,6 +18,10 @@ updates:
   - package-ecosystem: docker
     directory: /charts/ambit
     schedule: { interval: weekly }
+    # ClickHouse stays on the 26.3 LTS line: only 26.3 patches are proposed.
+    ignore:
+      - dependency-name: "clickhouse/clickhouse-server"
+        versions: [">= 26.4.0"]
   - package-ecosystem: github-actions
     directories: [/, /.github/actions/go]  # the workflows, and the Go setup action they share
     schedule: { interval: weekly }

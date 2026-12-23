@@ -240,6 +240,9 @@ data:
                 (default(request.headers["x-opencode-session-id"], "") == request.agent.session || default(request.headers["x-session-id"], "") == request.agent.session) ? "opencode" :
                 (default(request.headers["session-id"], "") == request.agent.session || default(request.headers["session_id"], "") == request.agent.session || default(request.headers["thread-id"], "") == request.agent.session || default(request.headers["conversation_id"], "") == request.agent.session) ? "codex" : ""
             - { name: ambit.request_bytes, expression: 'request.headers["content-length"]' }
+            # A streamed answer that ended without both token counts and a finish reason: Usage and Audit show its counts as not
+            # known, and a spending limit charges it an estimate (budgets.go).
+            - { name: ambit.counts_unknown, expression: 'has(llm.streaming) && llm.streaming && response.code == 200 && !(has(llm.inputTokens) && uint(llm.inputTokens) > 0u && has(llm.outputTokens) && has(llm.finishReasons)) ? "true" : ""' }
             # A classifier's label and its reason (set by ambit-router, PR 2); empty for type Rules. These four fields are read only for a
             # request that was routed to a backend, which is after the Gateway's own header removal: a request refused before
             # routing is recorded as it came in, so its headers are not trusted.

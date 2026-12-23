@@ -35,7 +35,9 @@ const evidenceCallsColumns = `Timestamp, LogAttributes['jwt.email'], LogAttribut
        LogAttributes['gen_ai.tool.name'],
        if(LogAttributes['gen_ai.request.model'] != '', LogAttributes['gen_ai.request.model'], LogAttributes['agw.ai.original_model']),
        {status}, ` + callErrorSQL + `,
-       toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens']),
+       -- -1: the counts of a model call are not known (writeCalls leaves the two cells empty)
+       if(` + unknownCountsSQL + `, -1, toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens'])),
+       if(` + unknownCountsSQL + `, -1, toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens'])),
        LogAttributes['ambit.router'], LogAttributes['ambit.route'], LogAttributes['ambit.routeReason'],
        LogAttributes['ambit.key_id'], LogAttributes['ambit.identity'], LogAttributes['jwt.sub'],
        LogAttributes['ambit.accessMode'], c_mark, LogAttributes['ambit.rulesVersion'], c_outcome, LogAttributes['url.path'],
@@ -408,8 +410,12 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 		if k.Identity == "invalid key" {
 			k.KeyAgent = keyAgentOf(k.KeyPrefix, k.Time)
 		}
+		in, out := any(k.InputTokens), any(k.OutputTokens)
+		if k.InputTokens < 0 { // not known: an empty cell, not 0
+			in, out, k.InputTokens, k.OutputTokens, k.CountsUnknown = "", "", 0, 0, true
+		}
 		seen(k)
-		if err := w.Row(append(prefix, csvTime(k.Time), k.Email, callWhat(k), callTarget(k), callOutcome(k), k.Status, k.Error, k.InputTokens, k.OutputTokens,
+		if err := w.Row(append(prefix, csvTime(k.Time), k.Email, callWhat(k), callTarget(k), callOutcome(k), k.Status, k.Error, in, out,
 			k.Mark, cmp.Or(k.RulesVersion, "unknown"), k.Identity, k.KeyID, k.Subject, k.Route, k.Method, k.Server, k.Tool, k.Model, k.Router,
 			k.Path, k.AccessMode, k.ClientAddress, k.PromptGuard, k.CallID,
 			k.Agent, k.AgentMode, k.AgentOwnerAtIssue, k.AgentOwnerNow, k.PlatformDeclared, k.GrantID, k.TokenIssuer, k.Ingress, k.ConsoleTest,

@@ -120,8 +120,8 @@ func TestUnknownToolLogLineHoldsNoArguments(t *testing.T) {
 }
 
 // Issue 1088: when no AccessRule grants the tool to the caller, a pin failure of any kind (changed, unapproved,
-// once-approved or both pin maps empty) is deferred like an unknown name, so the caller gets "unknown resource" and
-// not the pin text. A caller whose rule grants the tool or the whole server keeps the pin text.
+// once-approved or both pin maps empty) is deferred like an unknown name, so the caller gets the answer of a
+// denied tool and not the pin text. A caller whose rule grants the tool or the whole server keeps the pin text.
 func TestPinFailuresNoRuleGrantsAreDeferred(t *testing.T) {
 	call := func(pins fakePins, rules Rules, md *structpb.Struct, tool string) *extmcp.McpRequestResult {
 		g := &Guard{Pins: pins, Rules: rules, Masker: Builtin{}}

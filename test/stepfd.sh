@@ -28,7 +28,7 @@ cleanup() {
   kubectl -n "$NS" delete httproute fd-evil fd-other --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" scale deploy/ambit-ratelimit --replicas=1 >/dev/null 2>&1 || true
   drop_forged_keys
-  kubectl -n "$NS" scale deploy/ambit-valkey --replicas=1 >/dev/null 2>&1 || true
+  kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=1 >/dev/null 2>&1 || true
   for id in ${KEYIDS[@]+"${KEYIDS[@]}"}; do api DELETE "/api/keys/$id" >/dev/null 2>&1 || true; done
 }
 trap 'rc=$?; cleanup; on_exit "$rc"' EXIT
@@ -121,6 +121,14 @@ TOK=$(command curl -s "$BASE/dex/token" -d grant_type=password -d client_id=ambi
 [[ $(command curl -s -o /dev/null -w '%{http_code}' -X POST "$MCP" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "Authorization: Bearer $TOK" -d "$INIT") == 200 ]] || fail "2 the company token no longer works on the private route"
 [[ $(command curl -s -o /dev/null -w '%{http_code}' -X POST "$MCP" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "x-api-key: $K" -d "$INIT") == 200 ]] || fail "2 the key no longer works on the private route"
 pass "2 no key, wrong keys, an LLM-scoped key and a company token: 403; a valid MCP key in either header: tools listed; the private route still takes both"
+# 2b · one MCP version and no event stream, on both Gateways (docs/mcp-gateway.md, "MCP versions"). Who passes is decided first.
+NEW='{"jsonrpc":"2.0","id":3,"method":"server/discover","params":{}}'
+[[ $(pub "$PA" /mcp) == 403 ]] || fail "2b a GET without a key on the public Gateway is not refused as before: $(head -c 200 "$W/pub")"
+[[ $(pub "$PA" /mcp "${KH[@]}") == 405 ]] || fail "2b a GET with a key on the public Gateway: want 405: $(head -c 200 "$W/pub")"
+grep -qi '^allow: POST, DELETE' "$W/pubh" || fail "2b the 405 has no Allow header: $(cat "$W/pubh")"
+[[ $(pub "$PA" /mcp -X POST "${MCPH[@]}" "${KH[@]}" -H 'MCP-Protocol-Version: 2026-07-28' -d "$NEW") == 400 ]] && grep -q -- '-32022' "$W/pub" || fail "2b the newest version on the public Gateway: want 400 -32022: $(head -c 300 "$W/pub")"
+[[ $(command curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H "x-api-key: $K" -H 'Accept: text/event-stream' "$MCP") == 405 ]] || fail "2b a GET with a key on the private Gateway: want 405"
+pass "2b GET: 403 without a key, 405 with one, on the public and private Gateway; the newest version: 400 -32022"
 
 # --- 3 · the key expires and the owner is offboarded: refused on the public Gateway like on the private one
 [[ $(api POST "/api/test/keys/$KID_K/expire" "{\"until\":\"$(past)\"}") == 204 ]] || fail "3 expire hook: $(cat "$W/api")"
@@ -269,11 +277,11 @@ pass "7 FailClosed with the ratelimit service down: an unknown path got HTTP $FC
 
 # Valkey down while the ratelimit service runs: the service reports its error as HTTP 400 on /json, so the source check
 # refuses every request, whatever frontDoor.rateLimit.failureMode says (it applies when the service cannot be reached).
-kubectl -n "$NS" scale deploy/ambit-valkey --replicas=0 >/dev/null
+kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=0 >/dev/null
 kubectl -n "$NS" wait --for=delete pod -l app.kubernetes.io/name=ambit-valkey --timeout=60s >/dev/null
 wait_for 60 '[[ $(pubk "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K3") == other:400 ]]' || fail "7 Valkey down (FailOpen): want HTTP 400 from the source check, got $(pubk "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K3")"
-kubectl -n "$NS" scale deploy/ambit-valkey --replicas=1 >/dev/null
-kubectl -n "$NS" rollout status deploy/ambit-valkey --timeout=120s >/dev/null
+kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=1 >/dev/null
+kubectl -n "$NS" rollout status statefulset/ambit-valkey --timeout=120s >/dev/null
 # The ratelimit service reconnects to Valkey one connection at a time: right after one good answer another request can still
 # get 400 (seen in the merge queue, 2026-11-26). Ask for 15 good answers in a row, on both pods.
 valkey_back() { local p i; for p in "$PA" "$PB"; do for i in $(seq 1 15); do [[ $(pub "$p" /nothing) == 404 ]] || return 1; done; done; }
@@ -546,8 +554,8 @@ T14=$(ch "SELECT now64(3)")
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":64,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH14[@]}")
 call_body=$(cat "$W/pubj")
 if [[ "$c" == 403 ]]; then :
-elif [[ "$c" == 400 && "$call_body" == *'unknown resource'* && "$call_body" == *'"error"'* ]]; then :
-else fail "14 the call to the removed server's tool was not refused as the unknown-name answer or 403: HTTP $c $(head -c 300 "$W/pub")"; fi
+elif [[ "$c" == 400 && "$call_body" == *'This tool is not available to you, or it does not exist.'* && "$call_body" == *'"error"'* ]]; then :
+else fail "14 the call to the removed server's tool was not refused with the refused-tool text or 403: HTTP $c $(head -c 300 "$W/pub")"; fi
 S14H=$(printf %s "$NEW14" | shasum -a 256 | cut -c1-16)
 Q14="SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T14', 3) AND LogAttributes['ambit.key_id'] = '$KID14' AND LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.session.mcp'] = '$S14H' AND LogAttributes['ambit.refusal'] != ''"
 wait_for 90 '[[ $(ch "$Q14") -ge 1 ]]' || fail "14 no public refusal record of the new-session call after the server was taken off the front door: $(ch "$Q14")"

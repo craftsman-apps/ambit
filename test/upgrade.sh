@@ -55,6 +55,7 @@ note() { local l; l=$(redact <<<"$1"); results+=("$l"); echo "$l"; }
 crds() { kubectl apply --server-side --force-conflicts -f "$1" >/dev/null; }
 ch() { kubectl -n "$NS" exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 proxy_image() { kubectl -n "$NS" get deploy -l gateway.networking.k8s.io/gateway-name=ambit -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null || true; }
+registry_image() { kubectl -n "$NS" get deploy -l app.kubernetes.io/name=toolhive-operator -o jsonpath='{.items[0].spec.template.spec.containers[0].env[?(@.name=="TOOLHIVE_REGISTRY_API_IMAGE")].value}' 2>/dev/null || true; }
 image_tag_is() { # image_tag_is IMAGE TAG: TAG at the end of the image, or followed by @sha256:<digest> when pinned by digest
   [[ "$1" == *":$2" || "$1" == *":$2@"* ]]
 }
@@ -87,7 +88,7 @@ pinned_ok() { # the pinned version of the component under test is what runs
     clickhouse) [[ $(kubectl -n "$NS" get statefulset ambit-clickhouse -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
     collector) [[ $(kubectl -n "$NS" get deploy ambit-otel-collector -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
     ratelimit) [[ $(kubectl -n "$NS" get deploy ambit-ratelimit -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
-    valkey) [[ $(kubectl -n "$NS" get deploy ambit-valkey -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
+    valkey) [[ $(kubectl -n "$NS" get statefulset ambit-valkey -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
     dex) image_tag_is "$(kubectl -n "$NS" get deploy ambit-dex -o jsonpath='{.spec.template.spec.containers[0].image}')" "$FROM" ;;
   esac
 }
@@ -197,6 +198,8 @@ ensure_llm_setup "$NS"
 kubectl -n "$NS" apply -f test/mcp/objects.yaml >/dev/null
 for _ in $(seq 1 60); do pinned_ok && break; sleep 3; done
 pinned_ok || fail "baseline: the pinned $COMP ($FROM) is not what runs"
+REG_BEFORE=$(registry_image)
+[[ -n "$REG_BEFORE" ]] || fail "baseline: the ToolHive operator has no TOOLHIVE_REGISTRY_API_IMAGE"
 gateway_ready
 out=$(./test/contracts.sh "$NS" 2>&1) || fail "baseline: the pinned install does not pass the contracts: $(grep '^FAIL' <<<"$out" | head -1 | redact)"
 note "baseline      PASS  pinned versions healthy, 2 gateway replicas"
@@ -242,6 +245,14 @@ if [[ "$COMP" == agentgateway ]]; then
 fi
 for d in $(kubectl -n "$NS" get deploy -o name); do kubectl -n "$NS" rollout status "$d" --timeout=300s >/dev/null; done
 toolhive_settled "$NS" 300 || fail "upgrade: the ToolHive proxies did not finish restarting"
+if [[ "$COMP" == toolhive ]]; then
+  REG_EXPECT=$(uv run --no-project --with pyyaml python -c "import yaml;print(yaml.safe_load(open('$CAND/toolhive-values.yaml'))['toolhive-operator']['registryAPI']['image'])")
+else
+  REG_EXPECT="$REG_BEFORE"
+fi
+REG_AFTER=$(registry_image)
+[[ "$REG_AFTER" == "$REG_EXPECT" ]] || fail "upgrade: the ToolHive registry API image is $REG_AFTER, want $REG_EXPECT"
+note "registry      PASS  the operator's ToolHive registry API image is $REG_AFTER (was $REG_BEFORE)"
 up1=$(date -u +%s)
 gateway_ready  # a new session lists the tools five times in a row, after the restart
 sleep 5; touch "$CAND/stop"; wait "$traffic"; traffic=""
@@ -292,7 +303,12 @@ else
   [[ "$r" == *'"tools"'* ]] || state+=("user09's open MCP session no longer answers: ${r:-no response}")
 fi
 now=$(valkey_cli GET "$key" 2>/dev/null || true)
-[[ -n "$now" && "$now" -ge "$count" ]] || state+=("budget count went from $count to '${now}'")
+if [[ "$COMP" == valkey ]]; then
+  # The bundled Valkey keeps nothing on disk, so its own upgrade starts with an empty store: the counter resets.
+  [[ -z "$now" || "$now" -lt "$count" ]] || state+=("the Valkey upgrade did not reset the budget count ($count -> $now)")
+else
+  [[ -n "$now" && "$now" -ge "$count" ]] || state+=("budget count went from $count to '${now}'")
+fi
 pins_now=$(kubectl -n "$NS" get "servers.$G" -o jsonpath='{range .items[*]}{.metadata.name}={range .status.conditions[?(@.type=="ToolsPinned")]}{.status}{end} {end}')
 [[ "$pins_now" == "$pins" ]] || state+=("tool pins changed: $pins → $pins_now")
 sign_in keycloak user10 user10-test-pass
@@ -321,8 +337,38 @@ PY
 done
 if [[ "$code" != 200 ]]; then state+=("audit search failed: $code $(head -c 150 "$W/api")")
 elif [[ "$kept" -lt 1 ]]; then state+=("the audit has no record of user01's call made at $t0 after 2 minutes"); fi
+if [[ "$COMP" == valkey ]]; then
+  # After the restart a new request counts again, and the budget refuses again.
+  kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1alpha1
+kind: Budget
+metadata: { name: upgrade-eng }
+spec: { group: eng, userRequestsPerDay: 1 }
+YAML
+  kubectl -n "$NS" wait "budgets.$G" upgrade-eng --for=condition=Ready --timeout=60s >/dev/null || state+=("the budget upgrade-eng is not Ready after the Valkey upgrade")
+  wait_rl "$NS" "ambit-llm.group_eng.user: unit=DAY requests_per_unit=0,"
+  A=$(token user01)
+  llm_call() {
+    command curl -s -o "$W/llm" -w '%{http_code}' --max-time 120 -H "Authorization: Bearer $A" -H 'Content-Type: application/json' \
+      -d '{"model":"google/gemma-4-31b-it:free","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}' "http://llm.localtest.me:$HOST_PORT/v1/chat/completions" || true
+  }
+  first=$(llm_call)
+  if [[ "$first" == 429 ]] && grep -q 'budget_exceeded' "$W/llm"; then
+    state+=("after the Valkey upgrade the first new request was refused by the budget")
+  else
+    newcount=""
+    for _ in $(seq 1 30); do newcount=$(valkey_cli GET "$key" 2>/dev/null | tr -d '\r' || true); [[ "$newcount" == 1 ]] && break; sleep 1; done
+    [[ "$newcount" == 1 ]] || state+=("after the Valkey upgrade a new request did not count (budget count '$newcount', want 1)")
+    second=$(llm_call)
+    if ! { [[ "$second" == 429 ]] && grep -q 'budget_exceeded' "$W/llm"; }; then
+      state+=("after the Valkey upgrade the budget did not refuse the second request (HTTP $second)")
+    fi
+  fi
+fi
 kubectl -n "$NS" delete "budgets.$G" upgrade-eng --ignore-not-found >/dev/null
-if (( ${#state[@]} == 0 )); then note "state         PASS  $session_note, budget count ($now), tool pins and user01's audited call survived"
+if (( ${#state[@]} == 0 )); then
+  if [[ "$COMP" == valkey ]]; then note "state         PASS  $session_note, the budget counter reset with the Valkey restart, a new request counted and the budget refused again, tool pins and user01's audited call survived"
+  else note "state         PASS  $session_note, budget count ($now), tool pins and user01's audited call survived"; fi
 else failed=$((failed + 1)); note "state         FAIL  ${state[*]}"; fi
 
 # 4 · contracts, 5 · acceptance steps and UI — all on the candidate; failures are collected, not fatal
@@ -344,7 +390,11 @@ done
 # 6 · roll back to the pinned versions (verified), then the contracts again
 if restore; then
   candidate_applied=""
-  if out=$(./test/contracts.sh "$NS" 2>&1); then note "rollback      PASS  back on $COMP $FROM; contracts hold"
+  REG_ROLLBACK=$(registry_image)
+  if [[ "$REG_ROLLBACK" != "$REG_BEFORE" ]]; then
+    failed=$((failed + 1)); note "rollback      FAIL  the ToolHive registry API image is $REG_ROLLBACK after the rollback, want $REG_BEFORE"
+  fi
+  if out=$(./test/contracts.sh "$NS" 2>&1); then note "rollback      PASS  back on $COMP $FROM; registry API image $REG_ROLLBACK; contracts hold"
   else failed=$((failed + 1)); note "rollback      FAIL  $(grep '^FAIL' <<<"$out" | head -1)"; fi
 else failed=$((failed + 1)); note "rollback      FAIL  the pinned $COMP $FROM is not running after the rollback"; fi
 if (( failed == 0 )); then note "verdict       READY: $COMP $VER passed every check"; FINISHED=1

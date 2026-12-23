@@ -303,7 +303,7 @@ func p5Limits(_ context.Context, e *Env) Result {
 	return res(Pass, src, "limits are on, failureMode %s", str(all, "limits.failureMode"))
 }
 
-// P6: the budget store is an external Valkey (the chart's has no persistence). A warning, not a failure.
+// P6: where the budget store is. The chart's Valkey keeps the counters on a volume unless persistence is turned off.
 func p6Valkey(_ context.Context, e *Env) Result {
 	_, all, err := e.values()
 	if err != nil {
@@ -315,8 +315,19 @@ func p6Valkey(_ context.Context, e *Env) Result {
 	if a := str(all, "limits.valkey.external.address"); a != "" {
 		return res(Pass, "values", "budgets are kept in the external Valkey %s", a)
 	}
+	v, set := get(all, "limits.valkey.persistence.enabled")
+	if !set { // the values of a release before 0.10.0 do not have it, and that chart has no volume
+		app, err := e.Helm.Get("ambit")
+		if err != nil {
+			return releaseErr(err, e.Namespace)
+		}
+		set = app != nil && semverLess(app.ChartVersion, "0.10.0")
+	}
+	if !(set && (v == false || v == nil)) {
+		return res(Pass, "values", "budgets are kept in the chart's Valkey, one pod with one volume (%s); while it is away, budgets follow limits.failureMode", str(all, "limits.failureMode"))
+	}
 	return res(Warn, "values", "budgets are kept in the chart's Valkey, which loses the counts on a restart").
-		next("set limits.valkey.external.address to a Valkey or Redis with persistence")
+		next("set limits.valkey.persistence.enabled to true, or limits.valkey.external.address to a Valkey or Redis with persistence")
 }
 
 // P7: protection is on when any MCP Server exists.

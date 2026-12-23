@@ -2102,6 +2102,15 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
             problems.append("no console request was answered during the upgrade audit")
         with open(console_records_path, encoding="utf-8") as f:
             cr = parse_console_record_rows(f.read())
+        # Rows equal in every column are one record delivered twice (delivery is at least once, like the gateway
+        # duplicates allowed by default): count them once, so a duplicate is not left over as an extra record.
+        seen_rows, unique = set(), []
+        for r in cr:
+            key = tuple(sorted(r.items()))
+            if key not in seen_rows:
+                seen_rows.add(key)
+                unique.append(r)
+        cr = unique
         console["stored"] = len(cr)
         console["suppressed"] = sum(r["suppressed"] for r in cr)
         clock = console["clock"] = read_clock(clock_path)

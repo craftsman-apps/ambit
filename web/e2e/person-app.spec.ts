@@ -189,7 +189,7 @@ test.describe("person page", () => {
     await expect(page.getByTestId("person-groups")).toBeVisible();
     await noSidewaysScroll(page);
     for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
       expect(await violations(page)).toEqual([]);
     }
     const calls: string[] = [];
@@ -291,7 +291,7 @@ test.describe("app page", () => {
     await expect(page.getByTestId("app-secret")).toBeVisible();
     await noSidewaysScroll(page);
     for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
       expect(await violations(page)).toEqual([]);
     }
     await page.getByTestId("section-people").getByRole("link", { name: dana }).focus();

@@ -181,3 +181,41 @@ func TestCachedInputPrice(t *testing.T) {
 		t.Fatalf("an empty value must clear it: %d, cached %q", code, cached())
 	}
 }
+
+func TestCacheWritePrice(t *testing.T) {
+	h, c, a, _ := priceFixture(t, false)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	put := func(body map[string]string) int {
+		return do(t, h, "PUT", "/api/models/gpt/price", admin, body).Code
+	}
+	price := func() v1.ModelPrice {
+		var m v1.Model
+		_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "gpt"}, &m)
+		if m.Spec.Price == nil {
+			return v1.ModelPrice{}
+		}
+		return *m.Spec.Price
+	}
+	base := map[string]string{"inputPerMillionTokens": "3", "outputPerMillionTokens": "15"}
+	with := func(k, v string) map[string]string {
+		m := map[string]string{k: v}
+		for k, v := range base {
+			m[k] = v
+		}
+		return m
+	}
+	if code := put(with("cacheWriteInputPerMillionTokens", "3.75")); code != http.StatusOK || price().CacheWriteInputPerMillionTokens != "3.75" {
+		t.Fatalf("set: %d, %+v", code, price())
+	}
+	if code := put(base); code != http.StatusOK || price().CacheWriteInputPerMillionTokens != "3.75" {
+		t.Fatalf("a request without the field must keep it: %d, %+v", code, price())
+	}
+	for _, bad := range []string{"-0.3", "abc", "1234567", "0.1234567"} {
+		if code := put(with("cacheWriteInputPerMillionTokens", bad)); code != http.StatusBadRequest {
+			t.Errorf("cache-write price %q: %d, want 400", bad, code)
+		}
+	}
+	if code := put(with("cacheWriteInputPerMillionTokens", "")); code != http.StatusOK || price().CacheWriteInputPerMillionTokens != "" {
+		t.Fatalf("an empty value must clear it: %d, %+v", code, price())
+	}
+}

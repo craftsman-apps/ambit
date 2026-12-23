@@ -30,7 +30,7 @@ restore() {
   idp up
   kubectl -n "$NS" delete "budgets.$G" eng --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "budgets.$G" ml --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p '{"spec":{"price":{"inputPerMillionTokens":"1.00","outputPerMillionTokens":"4.00"}}}' >/dev/null 2>&1 || true
+  kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p '{"spec":{"price":{"inputPerMillionTokens":"1.00","outputPerMillionTokens":"4.00","cachedInputPerMillionTokens":null,"cacheWriteInputPerMillionTokens":null}}}' >/dev/null 2>&1 || true
   flush
 }
 trap 'rc=$?; restore; on_exit $rc' EXIT
@@ -261,10 +261,21 @@ pass "11 not charged: no token counts, a stream cut off before them, embeddings 
 fresh
 # 12 · a price change applies to new answers only (10 / 40 per million: 12 + 12 = 24 units an answer)
 s0=$(spent)   # 3 from check 11, or none when fresh moved to a new UTC day (#427)
-set_price 10 40; wait_policy '"mock/echo": 10000000u'
+set_price 10 40; wait_policy '"mock/echo": [10000000u'
 ask "$M" mock/echo >/dev/null; wait_spent $(( ${s0:-0} + 24 )) "12 answer at the new price (earlier spend ${s0:-0} + 24)"
-set_price 1.00 4.00; wait_policy '"mock/echo": 1000000u'
+set_price 1.00 4.00; wait_policy '"mock/echo": [1000000u'
 pass "12 price change: earlier spend kept (${s0:-0}), the next answer charged at the new price (24)"
+
+# 12b · cache prices (issue 1193): of 1000 input tokens 600 are cache reads and 300 cache writes. At $1 input, $0.10
+#       read, $1.25 write and $4 output: 100 x 0.1 + 600 x 0.01 + 300 x 0.125 + 3 x 0.4 units, rounded up = 55.
+cache_prices() { kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p "{\"spec\":{\"price\":{\"cachedInputPerMillionTokens\":$1,\"cacheWriteInputPerMillionTokens\":$2}}}" >/dev/null; }
+cache_prices '"0.10"' '"1.25"'; wait_policy '"mock/echo": [1000000u, 100000u, 1250000u,'
+s0=$(spent)
+ask "$M" mock/echo CACHED >/dev/null; wait_spent $(( ${s0:-0} + 55 )) "12b answer with cache reads and writes (earlier spend ${s0:-0} + 55)"
+cache_prices null null; wait_policy '"mock/echo": [1000000u, 1000000u, 1000000u,'
+s0=$(spent)
+ask "$M" mock/echo CACHED >/dev/null; wait_spent $(( s0 + 102 )) "12b the same answer without cache prices: every input token at the input price"
+pass "12b cache prices: 55 units with them, 102 without"
 
 fresh
 # 14 · the price changes while a streamed answer is still running (its usage arrives 25 s after it starts):
@@ -273,11 +284,11 @@ s0=$(spent)
 ( ask "$M" mock/echo SLOW true >"$W/slow" ) &
 slow=$!
 sleep 2
-set_price 10 40; wait_policy '"mock/echo": 10000000u'
+set_price 10 40; wait_policy '"mock/echo": [10000000u'
 wait $slow
 for _ in $(seq 1 30); do [[ "$(spent)" != "$s0" ]] && break; sleep 1; done
 d=$(( $(spent) - ${s0:-0} ))
-set_price 1.00 4.00; wait_policy '"mock/echo": 1000000u'
+set_price 1.00 4.00; wait_policy '"mock/echo": [1000000u'
 [[ "$(cat "$W/slow")" == 200 && "$d" == 3 ]] || fail "14 price change during a stream: status $(cat "$W/slow"), charged $d units (want 3)"
 pass "14 price changed while a streamed answer ran: charged 3 units, the price when it started"
 

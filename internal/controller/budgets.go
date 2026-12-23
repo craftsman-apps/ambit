@@ -101,27 +101,45 @@ func DollarGroups(budgets []v1.Budget) []string {
 	return out
 }
 
-// costCEL is the cost of one answer in units: input and output tokens times each model's price, rounded
-// up. Integer arithmetic keeps it exact (in floating point, 2 x 0.1 + 7 x 0.4 rounded up to 4 units, not 3):
-// prices are in micros (pricing.Micros), and units = (tokens x micros) / 10^7, rounded up. A model missing
-// from the maps makes the expression fail, and agentgateway then skips the charge; refusing unpriced
-// models (unpriced.go) keeps that from happening for capped groups.
+// costCEL is the cost of one answer in units: the input tokens at their price (cache reads and cache writes at their
+// own prices, when the Model has them) plus the output tokens at theirs, rounded up. Integer arithmetic keeps it exact
+// (in floating point, 2 x 0.1 + 7 x 0.4 rounded up to 4 units, not 3): prices are in micros (pricing.Micros), and
+// units = (tokens x micros) / 10^7, rounded up. A model missing from the map makes the expression fail, and agentgateway
+// then skips the charge; refusing unpriced models (unpriced.go) keeps that from happening for capped groups.
+//
+// The policy's cost field takes at most 16384 characters, so each model appears once, as [input, cache read, cache write,
+// output]. CEL has no "let": [x].map(v, ...)[0] names a value.
 func costCEL(prices map[string]v1.ModelPrice) string {
 	names := make([]string, 0, len(prices))
 	for n := range prices {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	in, out := make([]string, 0, len(names)), make([]string, 0, len(names))
+	entries := make([]string, 0, len(names))
 	for _, n := range names {
-		pi, _ := pricing.Micros(prices[n].InputPerMillionTokens) // CRD pattern guarantees at most 6 decimals
-		po, _ := pricing.Micros(prices[n].OutputPerMillionTokens)
-		q := strconv.Quote(n)
-		in = append(in, fmt.Sprintf("%s: %du", q, pi))
-		out = append(out, fmt.Sprintf("%s: %du", q, po))
+		p := prices[n]
+		in, _ := pricing.Micros(p.InputPerMillionTokens) // CRD pattern guarantees at most 6 decimals
+		out, _ := pricing.Micros(p.OutputPerMillionTokens)
+		read, write := in, in
+		if p.CachedInputPerMillionTokens != "" {
+			read, _ = pricing.Micros(p.CachedInputPerMillionTokens)
+		}
+		if p.CacheWriteInputPerMillionTokens != "" {
+			write, _ = pricing.Micros(p.CacheWriteInputPerMillionTokens)
+		}
+		entries = append(entries, fmt.Sprintf("%s: [%du, %du, %du, %du]", strconv.Quote(n), in, read, write, out))
 	}
-	return "(uint(llm.inputTokens) * {" + strings.Join(in, ", ") + "}[llm.requestModel] + uint(llm.outputTokens) * {" +
-		strings.Join(out, ", ") + "}[llm.requestModel] + 9999999u) / 10000000u"
+	// Reads and writes are parts of llm.inputTokens (for every provider); neither is cut below zero.
+	return let("p", "{"+strings.Join(entries, ", ")+"}[llm.requestModel]",
+		let("i", "uint(llm.inputTokens)",
+			let("r", "has(llm.cachedInputTokens) ? math.least(uint(llm.cachedInputTokens), i) : 0u",
+				let("w", "has(llm.cacheCreationInputTokens) ? math.least(uint(llm.cacheCreationInputTokens), i - r) : 0u",
+					"((i - r - w) * p[0] + r * p[1] + w * p[2] + uint(llm.outputTokens) * p[3] + 9999999u) / 10000000u"))))
+}
+
+// let is CEL for: expr, with name standing for value.
+func let(name, value, expr string) string {
+	return "[" + value + "].map(" + name + ", " + expr + ")[0]"
 }
 
 // maxGatewayDescriptors is the most descriptors one AgentgatewayPolicy's rate limit takes (agentgateway CRD, maxItems).

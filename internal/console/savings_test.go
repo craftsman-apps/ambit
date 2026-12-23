@@ -246,7 +246,7 @@ func TestEnsureSummaries(t *testing.T) {
 	if err := EnsureSummaries(context.Background(), b, 365, 400); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.stmts) != 17 { // three tables and views, three TTL statements, then the usage table, its view and its TTL, then the steps table, the ALTER that adds the 0.8.0 columns, its state table, its view and its TTL
+	if len(a.stmts) != 18 { // three tables and views, three TTL statements, then the usage table, its added column, its view and its TTL, then the steps table, the ALTER that adds the 0.8.0 columns, its state table, its view and its TTL
 		t.Fatalf("%d statements", len(a.stmts))
 	}
 	for _, q := range a.stmts[:6] {
@@ -263,15 +263,16 @@ func TestEnsureSummaries(t *testing.T) {
 	}
 	// ambit_calls_daily_v3 follows the raw retention (the second number), not the summary retention.
 	if !strings.Contains(a.stmts[9], callsTable) || !strings.Contains(a.stmts[9], "TTL day + INTERVAL 365 DAY") || !strings.Contains(b.stmts[9], "TTL day + INTERVAL 400 DAY") ||
-		!strings.Contains(a.stmts[11], "MODIFY TTL day + INTERVAL 365 DAY") {
-		t.Errorf("usage table TTL: %q / %q", a.stmts[9], a.stmts[11])
+		!strings.Contains(a.stmts[12], "MODIFY TTL day + INTERVAL 365 DAY") ||
+		!strings.Contains(a.stmts[10], "ADD COLUMN IF NOT EXISTS cache_write_input_tokens") {
+		t.Errorf("usage table statements: %q / %q / %q", a.stmts[9], a.stmts[10], a.stmts[12])
 	}
-	// ambit_steps_v1 follows the raw retention too (steps_store.go): the statements 12 to 16 are its table, the ALTER for the 0.8.0 columns, state table, view and TTL.
-	if !strings.Contains(a.stmts[12], stepsTable) || !strings.Contains(a.stmts[12], "TTL toDateTime(ts) + INTERVAL 365 DAY") || !strings.Contains(b.stmts[12], "INTERVAL 400 DAY") ||
-		!strings.Contains(a.stmts[14], stepsState) || !strings.Contains(a.stmts[13], "ADD COLUMN IF NOT EXISTS client_program") ||
-		!strings.Contains(a.stmts[15], "CREATE MATERIALIZED VIEW IF NOT EXISTS "+stepsView) || !strings.Contains(a.stmts[15], "Timestamp >= toDateTime64(") ||
-		!strings.Contains(a.stmts[16], "MODIFY TTL toDateTime(ts) + INTERVAL 365 DAY") {
-		t.Errorf("steps statements: %.80q / %.80q / %.80q / %.80q / %.80q", a.stmts[12], a.stmts[13], a.stmts[14], a.stmts[15], a.stmts[16])
+	// ambit_steps_v1 follows the raw retention too (steps_store.go): the statements 13 to 17 are its table, the ALTER for the 0.8.0 columns, state table, view and TTL.
+	if !strings.Contains(a.stmts[13], stepsTable) || !strings.Contains(a.stmts[13], "TTL toDateTime(ts) + INTERVAL 365 DAY") || !strings.Contains(b.stmts[13], "INTERVAL 400 DAY") ||
+		!strings.Contains(a.stmts[15], stepsState) || !strings.Contains(a.stmts[14], "ADD COLUMN IF NOT EXISTS client_program") ||
+		!strings.Contains(a.stmts[16], "CREATE MATERIALIZED VIEW IF NOT EXISTS "+stepsView) || !strings.Contains(a.stmts[16], "Timestamp >= toDateTime64(") ||
+		!strings.Contains(a.stmts[17], "MODIFY TTL toDateTime(ts) + INTERVAL 365 DAY") {
+		t.Errorf("steps statements: %.80q / %.80q / %.80q / %.80q / %.80q", a.stmts[13], a.stmts[14], a.stmts[15], a.stmts[16], a.stmts[17])
 	}
 	for _, q := range a.stmts {
 		if strings.Contains(q, "{days}") {

@@ -43,8 +43,16 @@ limit (403), or a Budget limit already reached (429).
 
 Each answer costs `input tokens × input price + output tokens × output price`, from the model's price
 (`Model.spec.price`, dollars per million tokens), rounded up to $0.00001. That step is also the counting unit,
-so a cap can be at most **$42,949.67** a day. Amounts are **estimates from list prices**: cache discounts, batch
-prices and contract prices are not applied, so spend is usually a little higher than the invoice.
+so a cap can be at most **$42,949.67** a day. Some input tokens can have a price of their own:
+
+| Input tokens | Price | Without that price on the Model |
+|---|---|---|
+| read from the provider's cache | `cachedInputPerMillionTokens` | the input price |
+| written to the provider's cache | `cacheWriteInputPerMillionTokens` | the input price |
+
+[Usage](usage.md) uses the same formula. Amounts are **estimates from list prices, not a bill**: batch prices,
+contract prices, prices that depend on the cache's lifetime or the length of the prompt, and the different prices of
+the hosts behind a router such as OpenRouter are not applied. The estimate can be higher or lower than the invoice.
 A price change applies to requests that start after it; an answer still running when the price changes is
 charged at the price from when it started.
 A charge is added to the day (UTC) in which the answer's token counts arrive: a streamed answer that starts before midnight UTC and ends after it is counted for the new day, and the old day does not get it.

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"testing"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
@@ -10,6 +11,12 @@ import (
 
 // evalCost runs the cost expression the way agentgateway does: llm.* are unsigned token counts.
 func evalCost(t *testing.T, prices map[string]v1.ModelPrice, model string, in, out uint64) uint64 {
+	t.Helper()
+	return evalUnits(t, prices, map[string]any{"inputTokens": in, "outputTokens": out, "requestModel": model})
+}
+
+// evalUnits is the cost of one answer with these llm.* fields. A field the gateway has no value for is absent.
+func evalUnits(t *testing.T, prices map[string]v1.ModelPrice, llm map[string]any) uint64 {
 	t.Helper()
 	env, err := cel.NewEnv(cel.Variable("llm", cel.MapType(cel.StringType, cel.DynType)), ext.Math())
 	if err != nil {
@@ -23,7 +30,7 @@ func evalCost(t *testing.T, prices map[string]v1.ModelPrice, model string, in, o
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, _, err := prg.Eval(map[string]any{"llm": map[string]any{"inputTokens": in, "outputTokens": out, "requestModel": model}})
+	v, _, err := prg.Eval(map[string]any{"llm": llm})
 	if err != nil {
 		t.Fatalf("%s: %v", costCEL(prices), err)
 	}
@@ -62,5 +69,66 @@ func TestCostIsExactAndRoundsUp(t *testing.T) {
 		if got := evalCost(t, p, c.model, c.in, c.out); got != c.want {
 			t.Errorf("%s in=%d out=%d: cost %d units, want %d", c.model, c.in, c.out, got, c.want)
 		}
+	}
+}
+
+// Issue 1193: cache reads and cache writes are part of the input tokens and have their own prices, when the Model has them.
+func TestCostWithCachePrices(t *testing.T) {
+	p := map[string]v1.ModelPrice{ // 0.2 input, 1 output, 0.01 cache read, 0.25 cache write units a token
+		"both":  {InputPerMillionTokens: "2", OutputPerMillionTokens: "10", CachedInputPerMillionTokens: "0.1", CacheWriteInputPerMillionTokens: "2.5"},
+		"read":  {InputPerMillionTokens: "2", OutputPerMillionTokens: "10", CachedInputPerMillionTokens: "0.1"},
+		"write": {InputPerMillionTokens: "2", OutputPerMillionTokens: "10", CacheWriteInputPerMillionTokens: "2.5"},
+		"plain": {InputPerMillionTokens: "2", OutputPerMillionTokens: "10"},
+		"zero":  {InputPerMillionTokens: "2", OutputPerMillionTokens: "10", CachedInputPerMillionTokens: "0", CacheWriteInputPerMillionTokens: "0"},
+	}
+	// 10000 input tokens, of them 6000 cache reads and 3000 cache writes, and 100 output tokens (100 units).
+	for model, want := range map[string]uint64{
+		"both":  200 + 60 + 750 + 100, // 1000 plain, 6000 read, 3000 write
+		"read":  800 + 60 + 100,       // the writes are at the input price
+		"write": 1400 + 750 + 100,     // the reads are at the input price
+		"plain": 2000 + 100,           // as before this change
+		"zero":  200 + 100,            // a price of 0 is a price
+	} {
+		llm := map[string]any{"requestModel": model, "inputTokens": uint64(10000), "outputTokens": uint64(100),
+			"cachedInputTokens": uint64(6000), "cacheCreationInputTokens": uint64(3000)}
+		if got := evalUnits(t, p, llm); got != want {
+			t.Errorf("%s: %d units, want %d", model, got, want)
+		}
+	}
+	// More cache tokens than input tokens never makes a part negative: reads are cut to the input, writes to the rest.
+	for _, c := range []struct {
+		in, read, write, want uint64
+	}{
+		{1000, 5000, 0, 10},    // all read
+		{1000, 600, 5000, 106}, // 600 read (6), 400 write (100)
+		{0, 100, 100, 0},
+	} {
+		llm := map[string]any{"requestModel": "both", "inputTokens": c.in, "outputTokens": uint64(0),
+			"cachedInputTokens": c.read, "cacheCreationInputTokens": c.write}
+		if got := evalUnits(t, p, llm); got != c.want {
+			t.Errorf("in=%d read=%d write=%d: %d units, want %d", c.in, c.read, c.write, got, c.want)
+		}
+	}
+	// Only one of the two counts is reported.
+	llm := map[string]any{"requestModel": "both", "inputTokens": uint64(10000), "outputTokens": uint64(0), "cachedInputTokens": uint64(6000)}
+	if got := evalUnits(t, p, llm); got != 800+60 {
+		t.Errorf("reads only: %d units", got)
+	}
+	llm = map[string]any{"requestModel": "both", "inputTokens": uint64(10000), "outputTokens": uint64(0), "cacheCreationInputTokens": uint64(3000)}
+	if got := evalUnits(t, p, llm); got != 1400+750 {
+		t.Errorf("writes only: %d units", got)
+	}
+}
+
+// The policy's cost field takes at most 16384 characters (agentgateway CRD): the expression must not grow more with each
+// model than it did before cache prices.
+func TestCostCELLength(t *testing.T) {
+	p := map[string]v1.ModelPrice{}
+	for i := range 200 {
+		p[fmt.Sprintf("provider/model-name-of-thirty-%03d", i)] = v1.ModelPrice{InputPerMillionTokens: "3.00", OutputPerMillionTokens: "15.00",
+			CachedInputPerMillionTokens: "0.30", CacheWriteInputPerMillionTokens: "3.75"}
+	}
+	if n := len(costCEL(p)); n > 16384 {
+		t.Errorf("200 models: %d characters", n)
 	}
 }

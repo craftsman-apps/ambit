@@ -68,7 +68,7 @@ Clients and servers of the newest MCP version work through Ambit, on version 202
 
 The MCP gateway speaks **2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05** with clients, on the private gateway and on the [public front door](front-door.md). A request says its version in the header `MCP-Protocol-Version`; without the header, the gateway reads `_meta` in the body; a request that names no version is accepted, as from an older client. The first request of a client, `initialize`, names the version it would like, and the answer names the version that is used.
 
-**What a client of a newer version sees.** A request in a version outside the list gets HTTP 400 with the JSON-RPC error `-32022`, the list of these versions (`data.supported`) and the version it asked for (`data.requested`). The client libraries that can also speak an older version then start again with `initialize` in 2025-11-25, without a change on your side. A client that is set to **only** a newer version gets the error and cannot connect: change its setting so that it may use 2025-11-25. A request whose header and body name different versions is refused.
+**What a client of a newer version sees.** A request in a version outside the list gets HTTP 400 with the JSON-RPC error `-32022`, the list of these versions (`data.supported`) and the version it asked for (`data.requested`). The client libraries that can also speak an older version then start again with `initialize` in 2025-11-25, without a change on your side. A client that is set to **only** a newer version gets the error and cannot connect: change its setting so that it may use 2025-11-25. A request whose header and body name different versions is refused. `server/discover` belongs to the newest version and gets this answer in every version.
 
 **No open event streams.** A `GET` on the MCP address is answered with HTTP 405, and `subscriptions/listen` is refused. MCP allows both, and clients keep working. A client does not get the message "the tool list changed" by itself: it sees a new or removed tool at its next `tools/list`, or in a new session. A tool call and its progress messages arrive on the answer of the call itself, so they are not affected.
 
@@ -78,7 +78,9 @@ The MCP gateway speaks **2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05** wit
 kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'
 ```
 
-**In Audit** these refusals have the reason `mcp-version` or `event-stream` ([Why a call was refused](audit.md#why-a-call-was-refused)). Both are normal for clients that try the newest version first, or that ask for an event stream after they connect: such a client leaves one record of each when it connects, and then works.
+A pod that stops lets running requests finish for up to about a minute.
+
+**In Audit** these refusals have the reason `mcp-version` or `event-stream` ([Why a call was refused](audit.md#why-a-call-was-refused)). Both are normal for clients that try the newest version first, or that ask for an event stream after they connect: such a client leaves one or a few records of each when it connects, and then works.
 
 ## Where Ambit does not fit
 

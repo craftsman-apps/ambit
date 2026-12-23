@@ -163,6 +163,8 @@ a_old = open_session(A, "2024-11-05")
 
 denied = {"name": "time_convert_time", "arguments": CONVERT}
 ref = legacy(A, a, 41, "tools/call", denied, "denied tool")
+# A served call stays as the server answered it: the response rule runs on every tools/call (on the public Gateway,
+# test/stepfd.sh check 9 calls a tool).
 raw_ok(M, m, {"jsonrpc": "2.0", "id": 42, "method": "tools/call",
               "params": {"name": "time_convert_time", "arguments": CONVERT}}, "allowed tool")
 prompt_ref = legacy(A, a, 41, "prompts/get", {"name": "time_someprompt", "arguments": {}}, "denied prompt on a configured server")
@@ -224,6 +226,10 @@ for method, params in (("server/discover", {}), ("tools/call", real_params), ("s
     refused(send(M, {"MCP-Protocol-Version": PV, "MCP-Method": method}, modern(method, params)), "req-9", PV, f"{PV} {method}")
     refused(send(M, {}, modern(method, params)), "req-9", PV, f"{method}, version in _meta only")
     refused(send(M, {"MCP-Protocol-Version": PV}, {"jsonrpc": "2.0", "id": "req-9", "method": method, "params": params}), "req-9", PV, f"{method}, version in the header only")
+# server/discover is refused in every version (issue 1196): no version declared, or an older one.
+discover = {"jsonrpc": "2.0", "id": "req-9", "method": "server/discover", "params": {}}
+for headers, requested in (({}, ""), (m, ""), ({**m, "MCP-Protocol-Version": "2025-11-25"}, "2025-11-25")):
+    refused(send(M, headers, discover), "req-9", requested, f"server/discover, {requested or 'no version'}")
 # The id comes back as sent; a notification and a DELETE have none.
 for rid in (0, LARGE_ID):
     refused(send(M, {"MCP-Protocol-Version": PV}, {**real_call, "id": rid}), rid, PV, f"id {rid}")

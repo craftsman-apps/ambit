@@ -94,7 +94,8 @@ assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute"
 c=p["traffic"]["transformation"]["conditional"]
 assert len(c)==2, c
 names="proxy.error.message == \"mcp: failed to send message: invalid request: invalid resource name\" || proxy.error.message.startsWith(\"mcp: failed to send message: invalid request: unknown service \") || proxy.error.message == \"mcp: invalid request parameters: invalid resource name\" || proxy.error.message.startsWith(\"mcp: invalid request parameters: unknown service \")"
-seen="has(metadata.ambit_unknown_id) && proxy.error != null && ("
+# has(), not != null: a served call has no proxy.error, and reading it fails the answer with 503
+seen="has(metadata.ambit_unknown_id) && has(proxy.error) && has(proxy.error.message) && ("
 rid="(type(metadata.ambit_unknown_id) == double ? int(metadata.ambit_unknown_id) : metadata.ambit_unknown_id)"
 assert c[0]["condition"]=="mcp.methodName == \"tools/call\"", c[0]
 assert c[1]["condition"]=="mcp.methodName in [\"prompts/get\", \"resources/read\", \"resources/subscribe\", \"resources/unsubscribe\", \"tasks/get\", \"tasks/update\", \"tasks/cancel\", \"completion/complete\", \"skills/get\", \"resources/directory/read\", \"subscriptions/listen\"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource) && !has(mcp.task)", c[1]
@@ -119,14 +120,15 @@ declared="request.headers[\"mcp-protocol-version\"], json(request.body).params._
 assert c[0]["condition"]=="request.method == \"GET\" && !request.path.startsWith(\"/.well-known/\")", c[0]
 init="coalesce(json(request.body).params.protocolVersion, \"\")"
 newer="type("+init+") == string && "+init+" >= \"2026-07-28\""
-assert c[1]["condition"]=="!(coalesce("+declared+", \"2025-11-25\") in "+V+") || ("+newer+")", c[1]
+discover="coalesce(json(request.body).method, \"\") == \"server/discover\""
+assert c[1]["condition"]=="!(coalesce("+declared+", \"2025-11-25\") in "+V+") || ("+newer+") || "+discover, c[1]
 assert c[2]["condition"]=="coalesce(json(request.body).method, \"\") == \"subscriptions/listen\"", c[2]
 h=[{x["name"]:x["value"] for x in e["policy"]["headers"]} for e in c]
 assert h[0]=={"allow":"\"POST, DELETE\"","x-ambit-refusal":"\"event-stream\""}, h
 assert h[1]=={"content-type":"\"application/json\"","x-ambit-refusal":"\"mcp-version\""}, h
 assert h[2]=={"content-type":"\"application/json\"","x-ambit-refusal":"\"event-stream\""}, h
 rid="\"id\": coalesce(json(request.body).id, null)"
-assert c[1]["policy"]["bodyExpression"]=="{\"jsonrpc\": \"2.0\", "+rid+", \"error\": {\"code\": -32022, \"message\": \"Unsupported protocol version. This gateway speaks MCP 2025-11-25 and older.\", \"data\": {\"supported\": "+V+", \"requested\": ("+newer+") ? "+init+" : coalesce("+declared+")}}}", c[1]
+assert c[1]["policy"]["bodyExpression"]=="{\"jsonrpc\": \"2.0\", "+rid+", \"error\": {\"code\": -32022, \"message\": \"Unsupported protocol version. This gateway speaks MCP 2025-11-25 and older.\", \"data\": {\"supported\": "+V+", \"requested\": ("+newer+") ? "+init+" : coalesce("+declared+", \"\")}}}", c[1]
 assert c[2]["policy"]["bodyExpression"]=="{\"jsonrpc\": \"2.0\", "+rid+", \"error\": {\"code\": -32601, \"message\": \"Method not found: subscriptions/listen. This gateway does not offer an event stream.\"}}", c[2]' "one MCP version: GET gets 405, a version outside the list gets 400 -32022 with the list, subscriptions/listen is refused"
 ! grep -q 'name: ambit-mcp-version' <<<"$mcp_off" || { echo "FAIL chart: mcp.enabled=false renders ambit-mcp-version"; exit 1; }
 check 's=one("Service","ambit-router")["spec"]["ports"][0]

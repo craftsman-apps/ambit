@@ -351,6 +351,8 @@ func TestRefusalOfAVersionOrAnEventStream(t *testing.T) {
 		{"a model provider cannot set the reason", in, req{host: "llm.example.com", code: 400, key: key, answerHeaders: mark("mcp-version")}, ""},
 		{"another value of the mark is no reason", in, req{host: "mcp.example.com", code: 400, key: key, answerHeaders: mark("no-rule")}, ""},
 		{"the mark on a served answer is no reason", in, req{host: "mcp.example.com", code: 200, key: key, answerHeaders: mark("mcp-version")}, ""},
+		{"an MCP server cannot set the reason", in, req{host: "mcp.example.com", code: 400, key: key, tool: []string{"time", "now"}, proxyError: "mcp: upstream error: 400 Bad Request", answerHeaders: mark("mcp-version")}, ""},
+		{"an MCP server cannot set the reason with 405", in, req{host: "mcp.example.com", code: 405, key: key, tool: []string{"time", "now"}, proxyError: "mcp: upstream error: 405 Method Not Allowed", answerHeaders: mark("event-stream")}, ""},
 	} {
 		expr, _ := RefusalExpr(c.in)
 		if got := c.r.eval(t, expr); got != c.want {

@@ -224,10 +224,10 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 		}
 	}
 	add(refused+" && "+mcp+" && !("+identity.SourceRanges+")", "source-range")
-	// The chart's policy ambit-mcp-version answers these itself and names the reason in a header of its answer; no MCP server
-	// gets the request, so no answer of a server carries it.
+	// The chart's policy ambit-mcp-version answers these itself and names the reason in a header of its answer. Only an answer
+	// of the chart's policy counts: it has no proxy.error, and an error answer of an MCP server has one.
 	for _, code := range []string{"mcp-version", "event-stream"} {
-		add("response.code in [400, 405] && "+mcp+` && "x-ambit-refusal" in response.headers && response.headers["x-ambit-refusal"] == `+strconv.Quote(code), code)
+		add("response.code in [400, 405] && "+mcp+` && !(proxy != null && has(proxy.error) && proxy.error != null) && "x-ambit-refusal" in response.headers && response.headers["x-ambit-refusal"] == `+strconv.Quote(code), code)
 	}
 	if in.Hosts.ServicesOff {
 		// A valid key of a service account is refused because service accounts are off: not an AccessRule decision.

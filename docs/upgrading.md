@@ -123,7 +123,7 @@ This is the short list for an upgrade from 0.9.0 to 0.10.0. Each point names the
 
 **Before the upgrade**
 
-1. **With Budgets and the bundled Valkey** (`limits.enabled: true`), have a default StorageClass for a volume of 1Gi, or set `limits.valkey.persistence.enabled: false`; `ambit check --pre -f values.yaml` looks for it ([the counter volume](#to-the-release-where-the-bundled-valkey-keeps-its-counters-on-a-volume-0100)). The budget counts of the current minute and day start again, once.
+1. **With Budgets and the bundled Valkey** (`limits.enabled: true`), have a default StorageClass for a volume of 1Gi, or set `limits.valkey.persistence.enabled: false`; `ambit check --pre -f values.yaml` looks for it ([the counter volume](#to-the-release-where-the-bundled-valkey-keeps-its-counters-on-a-volume-0100)). The budget counts of the current minute and day start again, once. Model calls of people with a Budget can wait about 20 seconds while the store moves; two commands in the same section, run before the upgrade, avoid this.
 2. **Choose a time with little traffic.** Open MCP sessions end, because the proxy of every image MCP server restarts. The bundled Valkey, ClickHouse and the audit collector restart too, and sign-ins in progress start again ([ToolHive 0.81.0](#to-the-release-with-toolhive-0810-valkey-922-alpine-and-the-updated-go-and-web-libraries-0100)).
 3. **Look at your clients and scripts.** A client that is set to only a newer MCP version stops working ([one MCP version](#to-the-release-where-the-gateway-speaks-one-mcp-version-0100)). A script changes if it looks for the text "unknown resource" after a tool call ([refused tool](#to-the-release-where-a-refused-tool-has-a-clear-text-0100)) or for the old text of a Budget refusal ([spending limits](#to-the-release-with-cache-prices-in-spending-limits-0100)), reads the console API as a person who is not an admin ([catalogue](#to-the-release-where-normal-users-see-a-catalogue-without-private-fields-0100)), or reads the admin password from its Secret ([admin password](#to-the-release-that-keeps-only-a-hash-of-the-first-admin-password-0100)).
 4. **Look for server addresses that contain a user name or password,** with the command in [catalogue](#to-the-release-where-normal-users-see-a-catalogue-without-private-fields-0100).
@@ -222,6 +222,21 @@ default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps V
   there is no store: requests are not counted (`FailOpen`) or are refused (`FailClosed`), the front door refuses every
   request with 400, and a sign-in step can be refused. The Service selects only the new pod, so the two never count side
   by side.
+- **Model calls of people with a Budget can wait about 20 seconds** while the store moves to its volume, and then pass
+  uncounted (`FailOpen`) or are refused (`FailClosed`). A client with a shorter time limit sees a failed call. The
+  rate limit service of the earlier release, which answers until the new store is ready, waits for a store that is away.
+  To avoid this, run these two commands before the upgrade; they restart `ambit-ratelimit` while the store is there:
+
+  ```sh
+  kubectl -n <namespace> set env deploy/ambit-ratelimit REDIS_POOL_ON_EMPTY_BEHAVIOR=ERROR REDIS_TIMEOUT=3s
+  kubectl -n <namespace> rollout status deploy/ambit-ratelimit
+  ```
+
+  With this step the calls are answered at once. While the store is away they are still not counted (`FailOpen`) or are
+  refused (`FailClosed`).
+
+  The new chart sets the same two values, so the upgrade has no conflict with this step. With Argo CD and self-heal, the
+  step is undone before the upgrade and does not help.
 - **With Argo CD** and no pruning, the old Deployment `ambit-valkey` stays and the Application shows `OutOfSync`
   (requires pruning). Its pod gets no traffic. Delete it: `kubectl -n <namespace> delete deployment ambit-valkey`.
 - **Rollback** to an earlier chart with Helm removes the volume claim with its data, and counts start again.
@@ -250,6 +265,7 @@ After a rollback to 0.9.0, a server with `temporaryFolder` loses its folder and 
 | Kubernetes libraries | v0.37.4, from v0.37.3 (stays on the 0.37 line; see [Upstream updates and the upstream fix rule](https://github.com/craftsman-apps/ambit/blob/main/docs/maintainers/upstream-updates.md)) |
 | golang.org/x/crypto, x/net, x/sys, x/term, x/text | v0.62.0, v0.65.0, v0.51.0, v0.49.0, v0.45.0 |
 | MCP Go SDK | v1.9.1 |
+| Helm Go library (in the CLI) | v4.3.3, from v4.3.2 |
 | Web packages | updated |
 | Bundled ClickHouse | 26.3.83.10, pinned by its digest, from 26.3.80.13 |
 | Unchanged | agentgateway v1.8.1, Gateway API CRDs v1.7.1, OpenTelemetry Collector 0.167.0 |

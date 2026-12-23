@@ -287,6 +287,46 @@ func stoppedReady(p *corev1.Pod, c corev1.ContainerStatus, now time.Time) time.T
 	return t
 }
 
+// initializedAt is the LastTransitionTime of Initialized=True, or zero when the pod has no such condition.
+func initializedAt(p *corev1.Pod) time.Time {
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodInitialized && c.Status == corev1.ConditionTrue {
+			return c.LastTransitionTime.Time
+		}
+	}
+	return time.Time{}
+}
+
+// podNeverReady is true when the pod was never Ready: its Ready condition is False and its LastTransitionTime is not
+// later than that of Initialized=True. The kubelet writes Ready=False when it first writes the pod status (the first
+// status has Initialized=True too, for a pod without init containers as well), and every later change to False comes
+// after the pod was Ready and so after Initialized. If either condition or time is missing, it is not sure: false.
+func podNeverReady(p *corev1.Pod) bool {
+	readyFalse := readyChanged(p, corev1.ConditionFalse)
+	init := initializedAt(p)
+	return !readyFalse.IsZero() && !init.IsZero() && !readyFalse.After(init)
+}
+
+// terminationSeen says whether prev already showed this end of the container (a pod update repeats the terminated state,
+// and a restarted container keeps it in LastTerminationState). A clean stop is looked at again: it is a loss only once
+// the store is known to have been away.
+func terminationSeen(prev *corev1.Pod, name string, end *corev1.ContainerStateTerminated) bool {
+	if prev == nil || end.FinishedAt.IsZero() || end.ExitCode == 0 {
+		return false
+	}
+	for _, c := range prev.Status.ContainerStatuses {
+		if c.Name != name {
+			continue
+		}
+		for _, t := range []*corev1.ContainerStateTerminated{c.State.Terminated, c.LastTerminationState.Terminated} {
+			if t != nil && t.ExitCode == end.ExitCode && t.FinishedAt.Equal(&end.FinishedAt) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // podEnds lists the ends that p shows; prev is the pod as it was seen before (nil: not seen).
 func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 	part := auditPart(p)
@@ -306,8 +346,16 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 				lost = lost || ran(c.Name)
 			default:
 				at := t.FinishedAt.Time
+				if terminationSeen(prev, c.Name, t) {
+					continue
+				}
 				if at.IsZero() {
 					at = now
+				}
+				// A collector that ended before its pod was ever ready never received a record (the new pod starts while
+				// ClickHouse restarts and exits at start): no record. When the console cannot be sure it records it.
+				if part == partCollector && t.ExitCode != 0 && podNeverReady(p) && (prev == nil || !podReady(prev)) {
+					continue
 				}
 				since := at
 				if t.Reason == "Unknown" { // containerd did not see the end (the node restarted): FinishedAt is when it came back

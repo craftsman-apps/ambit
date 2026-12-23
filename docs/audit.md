@@ -142,7 +142,7 @@ While no collector is ready the console keeps the record in the ConfigMap `ambit
 
 - A pod that was deleted while the console was not running is not seen. After its own restart the console reads the last end state of the containers that still exist, and nothing else. A deletion that the console saw but had not yet written to the ConfigMap `ambit-audit-gaps` when the console stopped is lost too.
 - A time without a ready collector, or without ClickHouse, that begins and ends while the console is not running is not seen.
-- A collector that was never ready gives no record: a first install has no gap before the first ready collector.
+- A collector that was never ready gives no record: a first install has no gap before the first ready collector. A collector container that ends before its pod was ever Ready gives no record either (it had no record to lose); when the console cannot be sure, it writes the record.
 - A pod on a dead node shows only when its pod is removed: until then the console sees it as not ready, not gone.
 - The time in a record can be shorter than the real one. It is 2 seconds because a part normally hands its records on within 2 seconds. When a collector crashes while ClickHouse is slow, refuses inserts, or is an external one that is away, all records in that collector's queue are lost, and they can be many minutes old. When the guard, the controller or `ambit-auth` crashes while the collector refuses records, up to 60 seconds can be lost.
 - With an external ClickHouse, a collector that stops cleanly while the database is away gives no record.

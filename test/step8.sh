@@ -25,8 +25,27 @@ idp() {
   kubectl -n "$NS" patch svc keycloak -p "{\"spec\":{\"selector\":{\"app.kubernetes.io/name\":\"$sel\"}}}" >/dev/null 2>&1 || true
 }
 flush() { valkey_sh "valkey-cli --scan --pattern 'ambit-llm*' | xargs -r valkey-cli del" >/dev/null 2>&1 || true; }
+# store_away / store_back: the counter store without a pod, and back with its volume.
+store_away() {
+  kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=0 >/dev/null
+  kubectl -n "$NS" wait pod ambit-valkey-0 --for=delete --timeout=120s >/dev/null 2>&1 || true
+}
+store_back() {
+  kubectl -n "$NS" scale statefulset/ambit-valkey --replicas=1 >/dev/null &&
+    kubectl -n "$NS" rollout status statefulset/ambit-valkey --timeout=180s >/dev/null
+}
+# quick TOKEN WANT: 12 calls in a row, each answered within 5 s with an outcome that matches WANT. 12 are more than the
+# ratelimit service's 10 connections, so some of them find none. Says which call did not.
+quick() {
+  local i t o
+  for i in $(seq 1 12); do
+    t=$SECONDS; o=$(outcome "$1")
+    # shellcheck disable=SC2053 # WANT is a pattern
+    [[ "$o" == $2 ]] && (( SECONDS - t <= 5 )) || { echo "call $i: $o after $((SECONDS - t)) s"; return 1; }
+  done
+}
 restore() {
-  kubectl -n "$NS" scale deploy/ambit-ratelimit statefulset/ambit-clickhouse --replicas=1 >/dev/null 2>&1 || true
+  kubectl -n "$NS" scale deploy/ambit-ratelimit statefulset/ambit-clickhouse statefulset/ambit-valkey --replicas=1 >/dev/null 2>&1 || true
   idp up
   kubectl -n "$NS" delete "budgets.$G" eng --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "budgets.$G" ml --ignore-not-found >/dev/null 2>&1 || true
@@ -107,6 +126,14 @@ kubectl -n "$NS" scale deploy/ambit-ratelimit --replicas=1 >/dev/null && kubectl
 for _ in $(seq 1 20); do [[ $(outcome "$A") == blocked ]] && break; sleep 2; done
 [[ $(outcome "$A") == blocked ]] || fail "3 user01 not blocked again after the ratelimit service came back"
 pass "3 FailOpen: ratelimit down -> user01 passes ($down); back up -> blocked again (counts kept in Valkey)"
+# 3b · #1268: the counter store away. A call of a person with a Budget is answered at once, not after a wait for a
+#      connection; the count goes on when the store is back.
+store_away
+slow=$(quick "$A" 'passed:200') || fail "3b FailOpen, store away: $slow (want 12 times passed:200 within 5 s)"
+store_back
+for _ in $(seq 1 20); do [[ $(outcome "$A") == blocked ]] && break; sleep 2; done
+[[ $(outcome "$A") == blocked ]] || fail "3b user01 not blocked again after the store came back"
+pass "3b FailOpen: store away -> 12 calls of user01 pass, each within 5 s; back -> blocked again"
 
 # 4 · S4, FailClosed: the same outage refuses requests
 helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set limits.failureMode=FailClosed --wait --timeout 5m >/dev/null
@@ -119,6 +146,10 @@ kubectl -n "$NS" wait pod -l app.kubernetes.io/name=ambit-ratelimit --for=delete
 closed=$(outcome "$M")
 [[ "$closed" == passed:5* ]] || fail "4 FailClosed: user09's request with the ratelimit service down: $closed (want a 5xx refusal)"
 kubectl -n "$NS" scale deploy/ambit-ratelimit --replicas=1 >/dev/null && kubectl -n "$NS" rollout status deploy/ambit-ratelimit --timeout=120s >/dev/null
+store_away
+slow=$(quick "$A" 'passed:5*') || fail "4 FailClosed, store away: $slow (want 12 refusals, each within 5 s)"
+store_back
+pass "4 FailClosed: store away -> 12 calls of user01 are refused, each within 5 s"
 helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 5m >/dev/null
 pass "4 FailClosed: ratelimit down -> refused ($closed); FailOpen restored"
 

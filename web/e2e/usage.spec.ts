@@ -2,6 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { signInIfLive } from "./detail-mock";
 
+const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+
 // The Usage page (issue #494, "Overview board"): period and compare, filters in the address, six tiles, the chart stacked
 // by model, the breakdown cards, CSV, and every state. Every /api call is answered here with made-up data (people at
 // example.com), so these tests send nothing to a cluster and run against any console build:
@@ -435,8 +437,11 @@ test("CSV: every table has a download link with the same period and filters, and
   await expect(page.getByTestId("csv-model")).toHaveAttribute("href", "/api/usage/breakdown?period=7d&model=gpt&by=model&format=csv");
   await expect(page.getByTestId("csv-server")).toHaveAttribute("href", /by=server&format=csv/);
   await expect(page.getByTestId("csv-person")).toHaveAttribute("href", /by=person&format=csv/);
+  // A download started by the link is not seen by page.route: against the local Vite server /api/usage/breakdown answers
+  // index.html, so only the live console can prove its Content-Disposition file name (AMBIT_ADMIN_PASSWORD set).
+  test.skip(!password, "needs a live console: the mock server cannot answer the download, so the console's Content-Disposition file name is checked there (AMBIT_ADMIN_PASSWORD not set)");
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("csv-model").click()]);
-  expect(download.suggestedFilename()).toMatch(/\.(csv|txt)$/); // the console names the file in Content-Disposition; the mock's header is not used by Chrome
+  expect(download.suggestedFilename()).toMatch(/\.(csv|txt)$/); // the console names the file in Content-Disposition
 });
 
 test("the retention of email and key ID is said in the Who card", async ({ page }) => {

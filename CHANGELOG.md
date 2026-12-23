@@ -47,7 +47,7 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
 
 **Upstream updates**
 
-- ToolHive 0.81.0, the ToolHive registry API v1.9.0, ClickHouse 26.3.83.10 and Valkey 9.2.2.
+- ToolHive 0.81.0, the ToolHive registry API v1.9.0, ClickHouse 26.3.83.10, Valkey 9.2.2 and, in the CLI, the Helm library v4.3.3.
 
 ### Upgrade notes
 
@@ -173,11 +173,13 @@ Every release file has a `.sigstore.json` file and a build provenance that `gh a
 - **Ambit answers `/v1/responses` requests directly; `background` is not supported** (the gateway sends `background: false`).
 - **A price change made in the console is written to the console's log** with the admin, the Model and the old and new prices.
 - A provider's `429` with a date in `Retry-After` is no longer shown as a Budget refusal.
+- While the counter store is away, a model call that a Budget limit applies to is answered at once (passed and not counted with `FailOpen`, refused with `FailClosed`) instead of after about 20 seconds (#1268).
 - The rollback test now also measures audit records across the upgrade from the previous release under load (50 requests per second): it reports gateway, guard and console losses in rollback.json, requires 0 lost records and shows the upgrade audit as not measured for old reports.
 - **ToolHive 0.81.0** (operator, proxy runner, vMCP and CRDs) and the **ToolHive registry API v1.9.0**. The proxy of every image MCP server restarts once and open MCP sessions end; the `VirtualMCPServer` CRD gains the optional field `incomingAuth.scopeAuthorization`. Ambit now switches ToolHive's update check and anonymous usage metrics off by default; if you set `toolhive-operator.operator.env` yourself, include both entries. To switch them on again, set both entries there, `TOOLHIVE_SKIP_UPDATE_CHECK: "false"` and `TOOLHIVE_USAGE_METRICS_ENABLED: "true"`.
 - **Valkey 9.2.2-alpine** (it was 9.1.5-alpine), pinned by its digest. The bundled Valkey restarts once and loses the budget counts of the current minute and day; it contains the same security fixes as 9.1.5.
 - **ClickHouse 26.3.83.10** (it was 26.3.80.13), pinned by its digest: a newer patch on the 26.3 LTS line with upstream fixes. The bundled ClickHouse restarts once.
 - **agentgateway** stays at v1.8.1; there is no newer patch on the 1.8 line.
+- The CLI is built with the Helm library v4.3.3 (was v4.3.2), an upstream security release.
 - The first admin password is now stored only as a hash. `ambit install` and `ambit local up` show the password once and send only its hash to the cluster. An install from an earlier release keeps working: the console replaces the stored password with its hash at the upgrade. A lost password is replaced with the new command `ambit admin reset-password`; `ambit local password` now sets a new password and prints it, because the old one can no longer be read. Deleting the Secret `ambit-initial-admin` now removes the password from Dex, and a new password ends the open console sessions of the bootstrap admin. A value in the Secret that Dex cannot use (not a bcrypt hash, or a cost outside 10 to 16) no longer stops the console from starting, and removes the password until it is fixed.
 - The Ambit Proven report no longer calls a part "behind" when it is on the newest upstream version and only waits for an upstream security fix. It shows "Waiting on upstream" instead.
 - Patch releases cut from main after a minor release with a published Ambit Proven report no longer run the release proof; their notes link to that report. Signing, SBOM, provenance and scans still run on every release.

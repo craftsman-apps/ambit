@@ -14,7 +14,7 @@ Ambit is installed with two Helm charts. The charts and the console image are pu
 
 - Kubernetes 1.30 or later. The chart refuses to install on an older cluster.
 - Helm 3 (3.14 or later to upgrade with `--reset-then-reuse-values`).
-- A public HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address must be reachable from the internet.
+- An HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address of the LLM gateway must be reachable from the internet for it.
 - An identity provider that Dex can connect to (OIDC, SAML, LDAP, GitHub and others), or one that issues OIDC tokens.
 - A default StorageClass, and about 2 GiB of free memory for the audit trail ([The audit trail is on by default](#the-audit-trail-is-on-by-default)). Without them, set `evidence.enabled: false` or use your own ClickHouse.
 
@@ -73,6 +73,8 @@ helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.9.0 -n 
 ```
 
 `console.host` must be the host of `console.url`. Point DNS for the three hosts at the gateway's Service (`kubectl -n ambit-system get service`; with `gateway.service.type: LoadBalancer` it has an external address).
+
+Keep the console host on a private network or behind your VPN; the sign-in and admin pages are there. An identity provider that sends SCIM requests must still reach `/scim/v2/` on it.
 
 The chart `values.yaml` lists every setting with a comment. The sections below cover the ones most installs change.
 

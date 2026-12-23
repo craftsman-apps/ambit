@@ -415,7 +415,9 @@ func run(ctx context.Context) error {
 			}()
 			go func() { <-ctx.Done(); bsrv.Close() }()
 			slog.Info("token broker ready", "grants", gns)
-			reader = &console.ToolReader{Conns: conns, Namespace: ns, Keys: keySvc, List: controller.ListToolsAt, TTL: 10 * time.Minute}
+			reader = &console.ToolReader{Conns: conns, Namespace: ns, Keys: keySvc, List: controller.ListToolsAt,
+				// Less than the controller's refresh time, which counts from the start of a read: the next read must not get this answer again.
+				TTL: 9 * time.Minute}
 			tsrv := &http.Server{Addr: ":8083", Handler: reader.Handler(), ReadHeaderTimeout: 10 * time.Second}
 			go func() {
 				if err := tsrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -533,6 +535,9 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("AMBIT_OTLP_ENDPOINT: %w", err)
 		}
 		defer appAudit.Close() // sends what is queued, within 5 seconds
+		_, externalStore := os.LookupEnv("AMBIT_CLICKHOUSE_PASSWORD")
+		// The times in which audit records can be missing.
+		go (&console.AuditGaps{Kube: kube, Client: objects, Namespace: ns, BundledStore: !externalStore, Deliver: appAudit.Deliver}).Run(ctx)
 	}
 	// Expiry and erasure of capture: they need the capture tables, so they run with evidence. A proof record also goes to otel_logs.
 	var captureErase *console.CaptureErase
@@ -705,7 +710,7 @@ func run(ctx context.Context) error {
 		testCalls = &console.TestCalls{Gateway: gw}
 	}
 	srv := &http.Server{Addr: ":8080", Handler: console.NewServer(auth, web.FS(), loginOpts,
-		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, OwnSecrets: v1.ParseOwnSecrets(os.Getenv("AMBIT_OWN_SECRETS")), Erase: captureErase, Capture: captureConsole, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, People: people, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
+		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), OAuthGrantDays: envInt("AMBIT_OAUTH_MAX_GRANT_DAYS", 0), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, OwnSecrets: v1.ParseOwnSecrets(os.Getenv("AMBIT_OWN_SECRETS")), Erase: captureErase, Capture: captureConsole, Erased: captureKeys, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, People: people, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
 			Groups: groupStore, Approvers: approverStore, Keys: keySvc, TestCalls: testCalls, LLMURL: os.Getenv("AMBIT_LLM_URL"), MCPURL: os.Getenv("AMBIT_MCP_URL")}), ReadHeaderTimeout: 10 * time.Second}
 	shutDone := make(chan struct{})
 	go func() {

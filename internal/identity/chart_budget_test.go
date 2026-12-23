@@ -115,9 +115,9 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 			}
 			b, _ := json.Marshal(body)
 			s := string(b)
-			// Issue 1200: the message says what was reached. The gateway passes on a number only, so one text names every
-			// kind of limit and window, and Retry-After says when to try again.
-			for _, part := range []string{"A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group.", "Retry-After header"} {
+			// Issue 1200: the message says what was reached and how long to wait. The gateway passes on a number only, so one
+			// text names every kind of limit and window. A coding tool that shows no headers shows the message.
+			for _, part := range []string{"A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group.", "Try again in "} {
 				if !strings.Contains(s, part) {
 					t.Fatalf("%s %s: message lacks %q: %s", c.name, path, part, s)
 				}
@@ -126,6 +126,37 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 			openai := strings.Contains(s, `"code":"budget_exceeded"`) && strings.Contains(s, `"type":"insufficient_quota"`)
 			if (path == "/v1/messages") != anthropic || anthropic == openai {
 				t.Fatalf("%s %s: not in the API's error format: %s", c.name, path, s)
+			}
+		}
+	}
+	// The wait in the message is the Retry-After number, with a unit a person can read, rounded up so that nobody tries too
+	// early. No value of digits may fail the expression: agentgateway would answer 500.
+	for _, w := range []struct{ after, want string }{
+		{"0", "Try again in 0 seconds."},
+		{"1", "Try again in 1 second."},
+		{"40", "Try again in 40 seconds."},
+		{"60", "Try again in 60 seconds."},
+		{"61", "Try again in about 2 minutes (61 seconds)."},
+		{"7200", "Try again in about 120 minutes (7200 seconds)."},
+		{"7201", "Try again in about 3 hours (7201 seconds)."},
+		{"18000", "Try again in about 5 hours (18000 seconds)."},
+		{"86400", "Try again in about 24 hours (86400 seconds)."},
+		{"172801", "Try again in about 3 days (172801 seconds)."},
+		{"2160000", "Try again in about 25 days (2160000 seconds)."},
+		{"2678400", "Try again in about 31 days (2678400 seconds)."},
+		{"999999999", "Try again in about 11575 days (999999999 seconds)."},
+		{"1234567890123456789012345", "Try again in 1234567890123456789012345 seconds."},
+	} {
+		for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+			in := map[string]any{"request": map[string]any{"path": path}, "response": map[string]any{"code": int64(429), "headers": merge(refusal, map[string]any{"retry-after": w.after})}}
+			in["metadata"] = map[string]any{"ambitBudgetRefusal": eval(flagExpr, in), "ambitUnknownPath": false}
+			var body struct{ Error struct{ Message string } }
+			raw, _ := json.Marshal(eval(bodyExpr, in))
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatalf("Retry-After %s %s: body %s: %v", w.after, path, raw, err)
+			}
+			if want := "A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group. " + w.want; body.Error.Message != want {
+				t.Errorf("Retry-After %s %s: message %q, want %q", w.after, path, body.Error.Message, want)
 			}
 		}
 	}

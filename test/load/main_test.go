@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -56,6 +58,38 @@ func TestHeaderFlag(t *testing.T) {
 	}
 	if h.Set("no colon") == nil || h.Set(": empty name") == nil {
 		t.Fatal("a header without a name was accepted")
+	}
+}
+
+// -mcp-session-file is read for each request, so a caller can replace the MCP session ID during a long run (for
+// example after an upgrade restarted the gateway).
+func TestMCPSessionFileReadPerRequest(t *testing.T) {
+	got := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Get("Mcp-Session-Id")
+		w.WriteHeader(200)
+		w.Write([]byte(`{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+	}))
+	defer srv.Close()
+	f := filepath.Join(t.TempDir(), "sid")
+	if err := os.WriteFile(f, []byte("sid-one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec := requestSpec{url: srv.URL, body: []byte(`{}`), mcp: true, mcpSessionFile: f}
+	if ok, status, _, _, cause := doRequest(srv.Client(), spec); !ok || status != 200 {
+		t.Fatalf("first request: ok=%v status=%d cause=%q", ok, status, cause)
+	}
+	if sid := <-got; sid != "sid-one" {
+		t.Fatalf("first Mcp-Session-Id = %q, want sid-one", sid)
+	}
+	if err := os.WriteFile(f, []byte("sid-two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ok, status, _, _, cause := doRequest(srv.Client(), spec); !ok || status != 200 {
+		t.Fatalf("second request: ok=%v status=%d cause=%q", ok, status, cause)
+	}
+	if sid := <-got; sid != "sid-two" {
+		t.Fatalf("second Mcp-Session-Id = %q, want sid-two", sid)
 	}
 }
 
@@ -370,9 +404,73 @@ func TestMaxInFlightSlowResponse(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, line := range lines {
-		if len(line) != 16 || seen[line] {
-			t.Fatalf("session hash %q is not a unique 16 hex string", line)
+		parts := strings.Split(line, "\t")
+		if len(parts) != 4 || len(parts[0]) != 16 || seen[parts[0]] {
+			t.Fatalf("session line %q is not a unique 16 hex hash, a dispatch time, an HTTP status and a success mark", line)
 		}
-		seen[line] = true
+		if _, err := time.Parse(time.RFC3339Nano, parts[1]); err != nil {
+			t.Fatalf("session line %q has no RFC 3339 dispatch time: %v", line, err)
+		}
+		if parts[2] != "200" {
+			t.Fatalf("session line %q has result %q, want 200", line, parts[2])
+		}
+		seen[parts[0]] = true
+	}
+}
+
+// A sessions line carries the hash, the dispatch time and the result: the HTTP status, 0 when nothing was written
+// to a connection, or -1 when the request was written and no HTTP answer came. The restart suite excludes only
+// result 0 requests from lost records; a -1 request without a record counts as lost.
+func TestSessionLineResult(t *testing.T) {
+	ts := time.Date(2026, 12, 23, 10, 0, 8, 100*int(time.Millisecond), time.UTC)
+	if got := sessionLine("aaaaaaaaaaaaaaaa", ts, 0, false); got != "aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\t0\t0" {
+		t.Fatalf("not-written session line = %q", got)
+	}
+	if got := sessionLine("cccccccccccccccc", ts, -1, false); got != "cccccccccccccccc\t2026-12-23T10:00:08.100Z\t-1\t0" {
+		t.Fatalf("written-no-answer session line = %q", got)
+	}
+	if got := sessionLine("bbbbbbbbbbbbbbbb", ts, 502, false); got != "bbbbbbbbbbbbbbbb\t2026-12-23T10:00:08.100Z\t502\t0" {
+		t.Fatalf("HTTP status session line = %q", got)
+	}
+	// The last column is the tool's own success: a 200 with an MCP error is 200 and 0.
+	if got := sessionLine("dddddddddddddddd", ts, 200, true); got != "dddddddddddddddd\t2026-12-23T10:00:08.100Z\t200\t1" {
+		t.Fatalf("successful session line = %q", got)
+	}
+}
+
+// A connection that refuses the request gives result 0 (nothing written); a server that reads the request and
+// closes the connection before the response headers gives -1 (written, no answer).
+func TestDoRequestWrittenResult(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	probe.Close()
+	client := &http.Client{Timeout: 2 * time.Second}
+	ok, status, _, _, cause := doRequest(client, requestSpec{url: "http://" + addr + "/", body: []byte(`{}`)})
+	if ok || status != 0 || cause == "" {
+		t.Fatalf("refused connection: ok=%v status=%d cause=%q, want status 0", ok, status, cause)
+	}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := lis.Accept()
+		if err != nil {
+			return
+		}
+		buf := make([]byte, 4096)
+		_, _ = conn.Read(buf)
+		_ = conn.Close()
+		_ = lis.Close()
+	}()
+	ok, status, _, _, cause = doRequest(client, requestSpec{url: "http://" + lis.Addr().String() + "/", body: []byte(`{}`)})
+	<-done
+	if ok || status != -1 || cause == "" {
+		t.Fatalf("request read then connection closed: ok=%v status=%d cause=%q, want status -1", ok, status, cause)
 	}
 }

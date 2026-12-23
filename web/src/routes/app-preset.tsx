@@ -15,7 +15,7 @@ async function get<T>(url: string): Promise<T> {
   return r.json();
 }
 
-function CopyLine({ text }: { text: string }) {
+export function CopyLine({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-center gap-2">
@@ -25,6 +25,12 @@ function CopyLine({ text }: { text: string }) {
       })}>{copied ? "Copied" : "Copy"}</Button>
     </div>
   );
+}
+
+// What the preset says to do at the provider, one numbered step each.
+export function SetupSteps({ setup }: { setup?: string }) {
+  const steps = (setup ?? "").split(/\n(?=\d+\.\s)/).map((s) => s.replace(/^\d+\.\s*/, ""));
+  return <ol className="list-decimal space-y-1 pl-5">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>;
 }
 
 function SetupForm({ p, onAdded }: { p: PresetView; onAdded: (app: string) => void }) {
@@ -55,13 +61,12 @@ function SetupForm({ p, onAdded }: { p: PresetView; onAdded: (app: string) => vo
     send: () => add.mutate(), fields: ["displayName", "name"] });
   if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={() => onAdded(name)} />;
   const e = form.errors;
-  const steps = (p.setup ?? "").split(/\n(?=\d+\.\s)/).map((s) => s.replace(/^\d+\.\s*/, ""));
   const callback = p.setup.match(/https?:\/\/\S+\/connections\/callback/)?.[0] ?? "";
   return (
     <form {...form.form} className="space-y-4" aria-label={`Add ${p.displayName}`}>
       <section className="space-y-2 rounded-md border border-line p-4">
         <h2 className="font-semibold">At {p.displayName}</h2>
-        <ol className="list-decimal space-y-1 pl-5">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
+        <SetupSteps setup={p.setup} />
         {callback && <CopyLine text={callback} />}
       </section>
       <section className="space-y-3 rounded-md border border-line p-4">

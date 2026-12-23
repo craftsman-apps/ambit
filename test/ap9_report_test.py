@@ -214,7 +214,14 @@ def test_restarts_writer(tmp):
         "--meta", f"{FIX}/meta-restarts.json", "--out", out)
     d = load(out)
     common(d, "restarts")
-    check(d["pass"] is True and d["reason"] == "", "restarts pass true")
+    # This fixture is an old report's raw input: its planned stop lost 1030 records, which the new rule fails, and
+    # the new fields (ALLOW_DUPLICATES, audit-gap records, kill window, console records) are marked not measured.
+    check(d["pass"] is False and "stop ambit-gateway lost 1030 audit records (a planned stop must lose none)" in d["reason"],
+          f"old planned stop lost records fails under the new rule: {d['reason']}")
+    check(d["allow_duplicates"] is None and "not measured" in d["duplicate_rule"]
+          and "not measured" in d["stops"][0]["gap_problem"]
+          and any("not measured" in x for x in d["not_measured"]),
+          f"an old report without the new fields says not measured: {d.get('not_measured')}")
     q = d["quiet"]
     check(q["calls_sent"] == 200 and q["records_stored"] == 200 and q["records_distinct"] == 200
           and q["missing_records"] == 0 and q["duplicate_records"] == 0 and q["lost_records"] == 0
@@ -319,6 +326,821 @@ def test_restarts_writer(tmp):
           and d5["stops"][0]["ready_after_seconds"] is None, f"never Ready stop: {d5['reason']}")
 
 
+def h16(i):
+    return "%016x" % i
+
+
+def restarts_case(tmp, name, *, method="delete-pod", target="gateway", stop_id=None, dispatched=2,
+                  matched_rows=2, matched_distinct=2, confirmed=True, container_ended="",
+                  times=None, results="default", matched_hashes="default", gaps="default",
+                  console_sent=None, console_answered=None, console_stored=None, console_suppressed=0,
+                  console_before=None, console_after=None, allow_duplicates="1", away_seconds="",
+                  current=True, llm_statuses=None, mcp_statuses=None, llm_completed=None, mcp_completed=None,
+                  empty_numbers_confirmed=False, omit_times=False):
+    """Build the raw inputs of a two-window run (one quiet run and one stop) in tmp/name. Current-format reports
+    carry format_version 2 and complete measurements by default (both paths, dispatch times and results, matched
+    hashes, audit-gap result); pass None for individual measurements to test that a missing one fails. gaps=[] /
+    matched_hashes=[] mean the query ran and found none; None means no result was recorded (not measured)."""
+    sid = stop_id or ("container-" + target if method == "crictl-kill" else target)
+    d = os.path.join(tmp, name)
+    os.makedirs(d, exist_ok=True)
+    ws, we = "2026-12-23 10:00:00.000000", "2026-12-23 10:00:40.000000"
+
+    def value_for(spec, hashes, default):
+        if spec == "default":
+            return {h: default for h in hashes}
+        if isinstance(spec, dict):
+            return {h: spec.get(h, default) for h in hashes}
+        if isinstance(spec, (list, tuple)):
+            return {h: spec[i] if i < len(spec) else default for i, h in enumerate(hashes)}
+        return {h: spec for h in hashes}
+
+    def stats_file(tag, path, hashes, ts, res, statuses=None, completed=None):
+        n = len(hashes)
+        pj = os.path.join(d, "%s-%s.json" % (tag, path))
+        st = {"offered": n, "skipped": 0, "completed": n if completed is None else completed,
+              "errors": 0 if completed is None else max(0, n - completed), "p50_ms": 5.0, "p95_ms": 6.0,
+              "p99_ms": 7.0, "statuses": statuses if statuses is not None else ({"200": n} if n else {}),
+              "sender": {"planned": n, "offered": n, "skipped": 0, "dispatched": n, "achieved_rate": 1,
+                         "max_lag_ms": 1, "p99_lag_ms": 1, "sustained": True}}
+        with open(pj, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        with open(os.path.join(d, "%s-%s.hashes" % (tag, path)), "w", encoding="utf-8") as f:
+            for hsh in hashes:
+                parts = [hsh]
+                t = ts.get(hsh)
+                r = res.get(hsh) if res is not None else None
+                if t is not None:
+                    parts.append(t)
+                    if r is not None:
+                        parts.append(str(r))
+                elif r is not None and not omit_times:
+                    parts.append("")
+                    parts.append(str(r))
+                f.write("\t".join(x for x in parts if x != "") + "\n")
+        return pj
+
+    # Quiet run: one request on each path.
+    qh_llm, qh_mcp = h16(2001), h16(2002)
+    qtimes = {qh_llm: "2026-12-23T09:59:05.000Z", qh_mcp: "2026-12-23T09:59:06.000Z"}
+    if omit_times:
+        qtimes = {}
+    qres = value_for(results, [qh_llm, qh_mcp], 200) if results is not None else None
+    quiet_llm = stats_file("quiet", "llm", [qh_llm], qtimes, qres)
+    quiet_mcp = stats_file("quiet", "mcp", [qh_mcp], qtimes, qres)
+
+    stop_hashes = [h16(i + 1) for i in range(dispatched)]
+    stop_times_map = value_for(times if times is not None else "default", stop_hashes, "2026-12-23T10:00:05.000Z")
+    if omit_times:
+        stop_times_map = {h: None for h in stop_hashes}
+    stop_res_map = value_for(results, stop_hashes, 200) if results is not None else None
+    llm_n = max(1, dispatched // 2)
+    if dispatched < 2:
+        raise AssertionError("restarts_case needs at least 2 dispatched requests so both paths have a call")
+    llm_hashes = stop_hashes[:llm_n]
+    mcp_hashes = stop_hashes[llm_n:]
+    stop_llm = stats_file("stop", "llm", llm_hashes, stop_times_map, stop_res_map,
+                          llm_statuses, llm_completed)
+    stop_mcp = stats_file("stop", "mcp", mcp_hashes, stop_times_map, stop_res_map,
+                          mcp_statuses, mcp_completed)
+    stats = os.path.join(d, "stats.tsv")
+    with open(stats, "w", encoding="utf-8") as f:
+        f.write("quiet\tbase\tllm-key\t%s\n" % quiet_llm)
+        f.write("quiet\tbase\tmcp-mask\t%s\n" % quiet_mcp)
+        f.write("%s\tduring\tllm-key\t%s\n" % (sid, stop_llm))
+        f.write("%s\tduring\tmcp-mask\t%s\n" % (sid, stop_mcp))
+    counts = os.path.join(d, "counts.tsv")
+    dup_rows = max(0, matched_rows - matched_distinct) if confirmed else ""
+    dup_hashes = (1 if matched_rows > matched_distinct else 0) if confirmed else ""
+    with open(counts, "w", encoding="utf-8") as f:
+        f.write("quiet\t2\t2\t2\t0\t0\t0\ttrue\ttrue\t0\t0\n")
+        if confirmed:
+            f.write("%s\t%d\t%d\t%d\t%s\t%s\t0\ttrue\ttrue\t0\t0\n" % (
+                sid, dispatched, matched_rows, matched_distinct, dup_rows, dup_hashes))
+        elif empty_numbers_confirmed:
+            f.write("%s\t%d\t\t\t\t\t\ttrue\ttrue\t0\t0\n" % (sid, dispatched))
+        else:
+            f.write("%s\t%d\t\t\t\t\t\tfalse\tfalse\t0\t0\n" % (sid, dispatched))
+    manifest = os.path.join(d, "manifest.tsv")
+    c_sent = c_ans = c_before = c_after = ""
+    if console_answered is not None:
+        c_sent = str(console_sent if console_sent is not None else console_answered)
+        c_ans = str(console_answered)
+        if console_answered > 0:
+            c_before = str(console_before if console_before is not None else max(1, console_answered // 2))
+            c_after = str(console_after if console_after is not None else console_answered - int(c_before))
+        else:
+            c_before = str(console_before if console_before is not None else 0)
+            c_after = str(console_after if console_after is not None else 0)
+    elif console_before is not None or console_after is not None:
+        c_before = str(console_before or 0)
+        c_after = str(console_after or 0)
+    with open(manifest, "w", encoding="utf-8") as f:
+        f.write("\t".join(["quiet", "quiet", "none", "", "quietrun", "", "", "",
+                           "2026-12-23 09:59:00.000000", "2026-12-23 09:59:10.000000", "", "", "", "", "", "", ""]) + "\n")
+        f.write("\t".join([sid, "stop", method, target, "stoprun", "2026-12-23T10:00:15Z", "3.0", "pod", ws, we,
+                           "", container_ended, away_seconds, c_sent, c_ans, c_before, c_after]) + "\n")
+    meta = load(f"{FIX}/meta-restarts.json")
+    meta["settings"] = {"recorded": True}
+    if current:
+        meta["settings"]["format_version"] = 2
+    if allow_duplicates is not None:
+        meta["settings"]["allow_duplicates"] = allow_duplicates
+    meta_path = os.path.join(d, "meta.json")
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+    args = ["restarts", "--manifest", manifest, "--stats", stats, "--counts", counts, "--meta", meta_path]
+
+    # Matched hashes: quiet always needs its two hashes in a current report; the stop needs its matched hashes.
+    if current or matched_hashes is not None:
+        mp = os.path.join(d, "matched.tsv")
+        with open(mp, "w", encoding="utf-8") as f:
+            f.write("quiet\tok\n")
+            for hsh in (qh_llm, qh_mcp):
+                f.write("quiet\thash\t%s\n" % hsh)
+            if matched_hashes is None:
+                pass
+            elif matched_hashes == "default":
+                mh = stop_hashes[:matched_distinct]
+                f.write("%s\tok\n" % sid)
+                for hsh in mh:
+                    f.write("%s\thash\t%s\n" % (sid, hsh))
+            elif isinstance(matched_hashes, str):
+                f.write("%s\terror\t%s\n" % (sid, matched_hashes))
+            else:
+                if isinstance(matched_hashes, dict):
+                    mh = [h for h, ok in matched_hashes.items() if ok]
+                else:
+                    mh = list(matched_hashes)
+                f.write("%s\tok\n" % sid)
+                for hsh in mh:
+                    f.write("%s\thash\t%s\n" % (sid, hsh))
+        args += ["--matched", mp]
+    # Audit-gap records: quiet ok; stop ok with rows (or error). None means no gap result (not measured).
+    if gaps is not None:
+        gp = os.path.join(d, "gaps.tsv")
+        with open(gp, "w", encoding="utf-8") as f:
+            f.write("quiet\tok\n")
+            if isinstance(gaps, str):
+                f.write("%s\terror\t%s\n" % (sid, gaps))
+            else:
+                f.write("%s\tok\n" % sid)
+                rows = [] if gaps == "default" else gaps
+                for i, g in enumerate(rows):
+                    if isinstance(g, dict):
+                        gid, part, reason, gf, gt = (g.get("id", "gap-%d" % i), g.get("part"), g.get("reason"),
+                                                     g.get("from"), g.get("to"))
+                    else:
+                        gid, part, reason, gf, gt = g
+                    f.write("%s\tgap\t%s\t%s\t%s\t%s\t%s\t2026-12-23 10:00:10.000000\n" % (sid, gid, part, reason, gf, gt))
+        args += ["--gaps", gp]
+    if console_answered is not None:
+        cp = os.path.join(d, "console.tsv")
+        with open(cp, "w", encoding="utf-8") as f:
+            if console_stored is not None and console_stored < 0:
+                f.write("%s\terror\tthe console record query failed\n" % sid)
+            else:
+                stored = console_answered if console_stored is None else console_stored
+                f.write("%s\tok\t%d\t%d\n" % (sid, stored, console_suppressed))
+        args += ["--console", cp]
+    out = os.path.join(d, "restarts.json")
+    args += ["--out", out]
+    run(*args)
+    return load(out), os.path.join(d, "restarts.json")
+
+
+def test_restarts_rules(tmp):
+    # Rule 1: a planned stop must lose 0 records (pass and fail), and an unconfirmed count fails.
+    d, _ = restarts_case(tmp, "planned-pass", dispatched=2, matched_rows=2, matched_distinct=2, gaps=[])
+    check(d["pass"] is True and d["reason"] == "" and d["stops"][0]["planned"] is True
+          and d["stops"][0]["lost_records"] == 0 and d["stops"][0]["gap_ok"] is True,
+          f"planned stop with 0 lost records passes: {d['reason']}")
+    d, _ = restarts_case(tmp, "planned-lost", dispatched=2, matched_rows=1, matched_distinct=1, gaps=[])
+    check(d["pass"] is False and "stop gateway lost 1 audit records (a planned stop must lose none)" in d["reason"]
+          and d["totals"]["planned_lost_records"] == 1, f"planned stop with a lost record fails: {d['reason']}")
+    d, _ = restarts_case(tmp, "planned-unconfirmed", confirmed=False, gaps=[])
+    check(d["pass"] is False and "gateway: audit record count was not confirmed" in d["reason"]
+          and d["stops"][0]["count_confirmed"] is False and d["stops"][0]["incomplete_count"] is True,
+          f"planned stop with an unconfirmed count fails: {d['reason']}")
+    # Point 16: a confirmed count with empty numbers is not a number; it fails as unconfirmed.
+    d, _ = restarts_case(tmp, "empty-numbers", confirmed=False, empty_numbers_confirmed=True, gaps=[])
+    check(d["pass"] is False and "audit record count was not confirmed" in d["reason"]
+          and d["stops"][0]["count_confirmed"] is False,
+          f"a confirmed count with no numbers fails: {d['reason']} {d['stops'][0].get('count_error')}")
+
+    # Rule 2: duplicates in a planned stop with both settings (ALLOW_DUPLICATES=1 allows, 0 fails), recorded in JSON.
+    d, _ = restarts_case(tmp, "dup-allowed", dispatched=2, matched_rows=3, matched_distinct=2,
+                         allow_duplicates="1", gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is True and s["duplicate_records"] == 1 and s["duplicate_ok"] is True
+          and d["allow_duplicates"] is True and "ALLOW_DUPLICATES=1" in d["duplicate_rule"],
+          f"duplicate allowed with ALLOW_DUPLICATES=1: {d['reason']}")
+    d, _ = restarts_case(tmp, "dup-fail", dispatched=2, matched_rows=3, matched_distinct=2,
+                         allow_duplicates="0", gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is False and s["duplicate_records"] == 1 and s["duplicate_ok"] is False
+          and "gateway stored 1 duplicate audit records with ALLOW_DUPLICATES=0" in d["reason"]
+          and d["allow_duplicates"] is False and "ALLOW_DUPLICATES=0" in d["duplicate_rule"],
+          f"duplicate fails with ALLOW_DUPLICATES=0: {d['reason']}")
+
+    # Point 3: a request that got no HTTP answer (result 0) is not a lost record; a result 200 is.
+    d, _ = restarts_case(tmp, "not-connected", dispatched=2, matched_rows=1, matched_distinct=1,
+                         matched_hashes=[h16(1)], results={h16(1): 200, h16(2): 0}, gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is True and s["not_connected_requests"] == 1 and s["not_connected_without_record"] == 1
+          and s["lost_records"] == 0 and s["missing_records"] == 1,
+          f"a request with no connection is not a lost record: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "not-connected-200", dispatched=2, matched_rows=1, matched_distinct=1,
+                         matched_hashes=[h16(1)], results={h16(1): 200, h16(2): 200}, gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is False and s["lost_records"] == 1 and "stop gateway lost 1 audit records" in d["reason"],
+          f"a missing record with HTTP 200 is still lost: {d['reason']} {s}")
+    # H1: a request written with no HTTP answer (result -1) without a record counts as lost in its own column; a
+    # planned stop fails on it. Only result 0 (nothing written) is not a lost record.
+    d, _ = restarts_case(tmp, "unanswered-lost", dispatched=2, matched_rows=1, matched_distinct=1,
+                         matched_hashes=[h16(1)], results={h16(1): 200, h16(2): -1}, gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is False and s["unanswered_requests"] == 1 and s["unanswered_without_record"] == 1
+          and s["not_connected_requests"] == 0 and s["not_connected_without_record"] == 0
+          and s["lost_records"] == 1 and "stop gateway lost 1 audit records" in d["reason"],
+          f"a result -1 request without a record is lost: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "unanswered-vs-not-connected", dispatched=4, matched_rows=1, matched_distinct=1,
+                         matched_hashes=[h16(1)],
+                         results={h16(1): 200, h16(2): 200, h16(3): -1, h16(4): 0}, gaps=[])
+    s = d["stops"][0]
+    check(s["unanswered_requests"] == 1 and s["unanswered_without_record"] == 1
+          and s["not_connected_requests"] == 1 and s["not_connected_without_record"] == 1
+          and s["lost_records"] == 2 and s["lost_answered_records"] == 1
+          and d["totals"]["unanswered_without_record"] == 1,
+          f"lost answered records are counted by hash: {s}")
+    # A result -1 request lost in a kill lies inside the kill window like every other lost record.
+    end = "2026-12-23T10:00:10.000Z"
+    gap_ok = [{"id": "gap-1", "part": "gateway", "reason": "unclean-stop",
+               "from": "2026-12-23T10:00:08Z", "to": "2026-12-23T10:00:10Z"}]
+    d, _ = restarts_case(tmp, "kill-unanswered-in", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         results={h16(1): 200, h16(2): -1},
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:08.100Z"},
+                         gaps=gap_ok)
+    s = d["stops"][0]
+    check(d["pass"] is True and s["unanswered_without_record"] == 1 and s["lost_records"] == 1
+          and s["kill_recency_measured"] is True and s["lost_records_within_kill_window"] == 1,
+          f"result -1 lost inside the kill window passes: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "kill-unanswered-out", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         results={h16(1): 200, h16(2): -1},
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:06.000Z"},
+                         gaps=gap_ok)
+    s = d["stops"][0]
+    check(d["pass"] is False and s["unanswered_without_record"] == 1
+          and s["lost_records_outside_kill_window"] == 1
+          and "more than 2 s before the container ended" in d["reason"],
+          f"result -1 lost outside the kill window fails: {d['reason']} {s}")
+
+    # Rule 3 / point 2: kill window with 1 s tolerance on both sides for whole-second finishedAt.
+    end = "2026-12-23T10:00:10.000Z"
+    gap_ok = [{"id": "gap-1", "part": "gateway", "reason": "unclean-stop",
+               "from": "2026-12-23T10:00:08Z", "to": "2026-12-23T10:00:10Z"}]
+    d, _ = restarts_case(tmp, "kill-19", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:08.100Z"},
+                         gaps=gap_ok)
+    s = d["stops"][0]
+    check(d["pass"] is True and s["planned"] is False and s["kill_recency_measured"] is True
+          and s["kill_recency_ok"] is True and s["lost_records_within_kill_window"] == 1
+          and s["lost_records_outside_kill_window"] == 0 and s["gap_ok"] is True
+          and s["gap_covers_lost_records"] is True and s["container_ended"] == end,
+          f"lost record 1.9 s before the kill passes: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "kill-104", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:10.400Z"},
+                         gaps=gap_ok)
+    s = d["stops"][0]
+    check(d["pass"] is True and s["kill_recency_ok"] is True and s["lost_records_within_kill_window"] == 1,
+          f"lost record 0.4 s after finishedAt passes with the 1 s tolerance: {d['reason']} {s}")
+    gap_wide = [{"id": "gap-1", "part": "gateway", "reason": "unclean-stop",
+                 "from": "2026-12-23T10:00:07Z", "to": "2026-12-23T10:00:10Z"}]
+    d, _ = restarts_case(tmp, "kill-21", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:07.900Z"},
+                         gaps=gap_wide)
+    s = d["stops"][0]
+    check(d["pass"] is True and s["kill_recency_ok"] is True, f"lost record 2.1 s before passes with tolerance: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "kill-31", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:06.900Z"},
+                         gaps=gap_ok)
+    s = d["stops"][0]
+    check(d["pass"] is False and s["kill_recency_measured"] is True and s["kill_recency_ok"] is False
+          and s["lost_records_outside_kill_window"] == 1
+          and "more than 2 s before the container ended" in d["reason"],
+          f"lost record 3.1 s before the kill fails: {d['reason']} {s}")
+
+    # Rule 3 / point 7: the audit-gap record must cover every lost record and have a valid range near the end.
+    gap_miss = [{"id": "gap-1", "part": "gateway", "reason": "unclean-stop",
+                 "from": "2026-12-23T10:00:09Z", "to": "2026-12-23T10:00:10Z"}]
+    d, _ = restarts_case(tmp, "gap-miss", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:08.100Z"},
+                         gaps=gap_miss)
+    s = d["stops"][0]
+    check(d["pass"] is False and s["gap_ok"] is False and s["gap_covers_lost_records"] is False
+          and s["gap_uncovered_lost_records"] == 1 and "does not cover 1 lost record(s)" in d["reason"],
+          f"an audit-gap record that misses a lost record fails: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "kill-no-gap", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:08.100Z"},
+                         gaps=[])
+    check(d["pass"] is False and "a kill stop gave 0 audit-gap record(s), want exactly 1 for part 'gateway'"
+          in d["reason"], f"a kill without an audit-gap record fails: {d['reason']}")
+    reversed_gap = [{"id": "gap-1", "part": "gateway", "reason": "unclean-stop",
+                     "from": "2026-12-23T10:00:10Z", "to": "2026-12-23T10:00:08Z"}]
+    d, _ = restarts_case(tmp, "gap-reversed", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=2, matched_distinct=2, gaps=reversed_gap)
+    s = d["stops"][0]
+    check(d["pass"] is False and s["gap_ok"] is False and s["gap_range_ok"] is False,
+          f"a reversed audit-gap range fails even with 0 lost records: {d['reason']} {s}")
+    far_gap = [{"id": "gap-1", "part": "gateway", "reason": "unclean-stop",
+                "from": "2026-12-23T10:00:05Z", "to": "2026-12-23T10:00:10Z"}]
+    d, _ = restarts_case(tmp, "gap-far", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=2, matched_distinct=2, gaps=far_gap)
+    s = d["stops"][0]
+    check(d["pass"] is False and s["gap_ok"] is False and s["gap_range_ok"] is False,
+          f"an audit-gap range far from the 2 s window fails: {d['reason']} {s}")
+
+    # Rule 3: two audit-gap records for one kill stop fail.
+    two = [gap_ok[0], {"id": "gap-2", "part": "gateway", "reason": "unclean-stop",
+                       "from": "2026-12-23T10:00:08Z", "to": "2026-12-23T10:00:10Z"}]
+    d, _ = restarts_case(tmp, "two-gaps", method="crictl-kill", target="gateway", container_ended=end,
+                         dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:08.100Z"},
+                         gaps=two)
+    s = d["stops"][0]
+    check(d["pass"] is False and s["gap_ok"] is False and s["gap_records_count"] == 2
+          and "gave 2 audit-gap record(s), want exactly 1" in d["reason"],
+          f"two audit-gap records fail: {d['reason']} {s}")
+
+    # Rule 3/1: an audit-gap record at a planned stop fails, except store-away at collector+clickhouse (point 9).
+    d, _ = restarts_case(tmp, "planned-gap", dispatched=2, matched_rows=2, matched_distinct=2, gaps=gap_ok)
+    s = d["stops"][0]
+    check(d["pass"] is False and s["gap_ok"] is False and s["gap_expected"] is False
+          and "a planned stop gave 1 audit-gap record(s) (gateway/unclean-stop)" in d["reason"],
+          f"an audit-gap record at a planned stop fails: {d['reason']} {s}")
+    store_away = [{"id": "gap-sa", "part": "collector", "reason": "store-away",
+                   "from": "2026-12-23T10:00:09Z", "to": "2026-12-23T10:00:10Z"}]
+    d, _ = restarts_case(tmp, "co-store-away", method="rollout", target="collector+clickhouse",
+                         stop_id="collector+clickhouse", dispatched=2, matched_rows=2, matched_distinct=2,
+                         gaps=store_away)
+    s = d["stops"][0]
+    check(d["pass"] is True and s["gap_ok"] is True and s["store_away_gap_records"] == 1
+          and d["totals"]["store_away_gap_records"] == 1,
+          f"store-away at collector+clickhouse is allowed and counted: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "co-store-away-lost", method="rollout", target="collector+clickhouse",
+                         stop_id="collector+clickhouse", dispatched=2, matched_rows=1, matched_distinct=1,
+                         gaps=store_away)
+    check(d["pass"] is False and "stop collector+clickhouse lost 1 audit records" in d["reason"],
+          f"store-away does not allow a lost record at collector+clickhouse: {d['reason']}")
+    d, _ = restarts_case(tmp, "co-other-gap", method="rollout", target="collector+clickhouse",
+                         stop_id="collector+clickhouse", dispatched=2, matched_rows=2, matched_distinct=2,
+                         gaps=gap_ok)
+    check(d["pass"] is False and "collector+clickhouse" in d["reason"] and "gateway/unclean-stop" in d["reason"],
+          f"another gap reason at collector+clickhouse fails: {d['reason']}")
+    d, _ = restarts_case(tmp, "gw-store-away", dispatched=2, matched_rows=2, matched_distinct=2, gaps=store_away)
+    check(d["pass"] is False and "a planned stop gave 1 audit-gap record(s) (collector/store-away)" in d["reason"],
+          f"store-away at another planned stop fails: {d['reason']}")
+
+    # Rule 5 / point 5: console stop needs answered requests before and after the stop, else not measured and fail.
+    d, _ = restarts_case(tmp, "console-ok", target="console", dispatched=2, matched_rows=2, matched_distinct=2,
+                         console_answered=5, console_stored=5, gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is True and s["console_measured"] is True and s["console_records_lost"] == 0
+          and s["console_records_stored"] == 5 and s["console_actions_before_answered"] == 2
+          and s["console_actions_after_answered"] == 3 and d["console_audit_loss_measured"] is True
+          and "MEASURED" in d["explanations"]["console_shutdown_issue_394"],
+          f"console stop with all records passes: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "console-lost", target="console", dispatched=2, matched_rows=2, matched_distinct=2,
+                         console_answered=5, console_stored=4, gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is False and s["console_measured"] is True and s["console_records_lost"] == 1
+          and "lost 1 console audit record(s)" in d["reason"],
+          f"a lost console record fails and is said: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "console-no-before", target="console", dispatched=2, matched_rows=2,
+                         matched_distinct=2, console_answered=5, console_stored=5, console_before=0,
+                         console_after=5, gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is False and s["console_measured"] is False
+          and "no console request was answered before and after the stop" in d["reason"],
+          f"console stop without answered requests before the stop is not measured and fails: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "console-none", target="console", dispatched=2, matched_rows=2,
+                         matched_distinct=2, console_answered=0, console_stored=0, gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is False and s["console_measured"] is False and "console" in d["reason"],
+          f"console stop with no answered requests is not measured and fails: {d['reason']} {s}")
+
+    # Point 6: current-format reports need every applicable measurement; old reports keep not measured.
+    d, _ = restarts_case(tmp, "current-no-gaps", dispatched=2, matched_rows=2, matched_distinct=2, gaps=None)
+    check(d["pass"] is False and "not measured" in d["reason"] and "audit-gap" in d["reason"],
+          f"current report without a gap result fails: {d['reason']}")
+    d, _ = restarts_case(tmp, "current-no-matched", dispatched=2, matched_rows=1, matched_distinct=1,
+                         matched_hashes=None, gaps=[])
+    check(d["pass"] is False and "matched" in d["reason"],
+          f"current report without matched hashes fails: {d['reason']}")
+    d, _ = restarts_case(tmp, "current-no-console", target="console", dispatched=2, matched_rows=2,
+                         matched_distinct=2, console_answered=None, gaps=[])
+    check(d["pass"] is False and "not measured" in d["reason"] and "console" in d["reason"],
+          f"current report without a console result fails: {d['reason']}")
+    d, _ = restarts_case(tmp, "current-no-times", omit_times=True, dispatched=2, matched_rows=2,
+                         matched_distinct=2, gaps=[])
+    check(d["pass"] is False and "dispatch time" in d["reason"],
+          f"current report without dispatch times fails: {d['reason']}")
+    d, _ = restarts_case(tmp, "current-no-results", results=None, dispatched=2, matched_rows=2,
+                         matched_distinct=2, gaps=[])
+    check(d["pass"] is False and "result" in d["reason"],
+          f"current report without request results fails: {d['reason']}")
+    d, _ = restarts_case(tmp, "old-no-gaps", current=False, dispatched=2, matched_rows=2,
+                         matched_distinct=2, gaps=None)
+    check(d["pass"] is False or d["pass"] is True, "old report still reads")
+    check(any("not measured" in x for x in d["not_measured"]), f"old report says not measured: {d['not_measured']}")
+
+    # Point 10: both paths need successful calls and no 401.
+    d, _ = restarts_case(tmp, "path-ok", dispatched=2, matched_rows=2, matched_distinct=2, gaps=[])
+    check(d["pass"] is True, f"both paths successful passes: {d['reason']}")
+    d, _ = restarts_case(tmp, "path-401", dispatched=2, matched_rows=2, matched_distinct=2, gaps=[],
+                         mcp_statuses={"401": 1}, mcp_completed=0)
+    check(d["pass"] is False and "401" in d["reason"],
+          f"a path with 401 (expired token) fails: {d['reason']}")
+    d, _ = restarts_case(tmp, "path-none", dispatched=2, matched_rows=2, matched_distinct=2, gaps=[],
+                         llm_completed=0, llm_statuses={"0": 1})
+    check(d["pass"] is False and "no successful calls on path llm-key" in d["reason"],
+          f"a path without a successful call fails: {d['reason']}")
+
+    # Point 15: clickhouse:12m records its away time and the report requires at least the asked duration.
+    d, _ = restarts_case(tmp, "away-ok", method="scale", target="clickhouse", stop_id="clickhouse:12m",
+                         dispatched=2, matched_rows=2, matched_distinct=2, away_seconds="720.0", gaps=[])
+    s = d["stops"][0]
+    check(d["pass"] is True and s["away_seconds"] == 720.0 and s["away_seconds_expected"] == 720,
+          f"clickhouse:12m with 720 s away passes: {d['reason']} {s}")
+    d, _ = restarts_case(tmp, "away-short", method="scale", target="clickhouse", stop_id="clickhouse:12m",
+                         dispatched=2, matched_rows=2, matched_distinct=2, away_seconds="719.0", gaps=[])
+    check(d["pass"] is False and "away 719.0 s" in d["reason"] and "720" in d["reason"],
+          f"clickhouse:12m away too short fails: {d['reason']}")
+    d, _ = restarts_case(tmp, "away-missing", method="scale", target="clickhouse", stop_id="clickhouse:12m",
+                         dispatched=2, matched_rows=2, matched_distinct=2, gaps=[])
+    check(d["pass"] is False and "away" in d["reason"], f"clickhouse:12m without away time fails: {d['reason']}")
+
+    # Audit-gap and console query errors are failures, not zero counts.
+    d, _ = restarts_case(tmp, "gap-error", dispatched=2, matched_rows=2, matched_distinct=2, gaps="ClickHouse did not answer")
+    check(d["pass"] is False and "the audit-gap query failed: ClickHouse did not answer" in d["reason"]
+          and d["stops"][0]["gap_measured"] is False, f"a gap query error fails: {d['reason']}")
+    d, _ = restarts_case(tmp, "console-error", target="console", dispatched=2, matched_rows=2, matched_distinct=2,
+                         console_answered=3, console_stored=-1, gaps=[])
+    check(d["pass"] is False and "the console record query failed" in d["reason"],
+          f"a console query error fails: {d['reason']}")
+
+
+def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", confirmed=True,
+                       matched_rows=None, matched_distinct=None, gaps=None, masking=(2, 2),
+                       gateway_calls=None, masking_ids=None,
+                       console_actions=None, console_records=None,
+                       allow_duplicates="1", session_times=None, restarts=None, skipped=0, mcp_sessions=None,
+                       per_path=3, mcp_completed=None, llm_completed=None, not_measured=None, claim_failed="",
+                       ok=None, clock=(0, 100), parts_missing=()):
+    """Build the raw files of one upgrade audit and run ap9_report.py upgrade-audit. Six requests by default
+    (3 llm-key h16(1-3), 3 mcp-mask h16(4-6)), all matched and stored once, one masking record per successful MCP
+    call. guard, collector and console restart (stop +2 s, ready +5 s) with calls before, during and after; the
+    console actions are (start_ms, end_ms, code), relative to the base time."""
+    d = os.path.join(tmp, name)
+    os.makedirs(d, exist_ok=True)
+    llm = [h16(1 + i) for i in range(per_path)]
+    mcp = [h16(1 + per_path + i) for i in range(per_path)]
+    all_hashes = llm + mcp
+    if llm_completed is None:
+        llm_completed = per_path
+    if mcp_completed is None:
+        mcp_completed = per_path
+
+    def stats_file(path, hs, completed):
+        n = len(hs)
+        p = os.path.join(d, path + ".json")
+        st = {"offered": n, "skipped": skipped, "completed": completed, "errors": n - completed, "p50_ms": 5.0,
+              "p95_ms": 6.0, "p99_ms": 7.0,
+              "statuses": {"200": completed, **({"0": n - completed} if n - completed > 0 else {})},
+              "sender": {"planned": n, "offered": n, "skipped": skipped, "dispatched": n, "achieved_rate": 25,
+                         "max_lag_ms": 1, "p99_lag_ms": 1, "sustained": True}}
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        return p
+
+    stats = os.path.join(d, "stats.tsv")
+    with open(stats, "w", encoding="utf-8") as f:
+        f.write("llm-key\t%s\n" % stats_file("llm", llm, llm_completed))
+        f.write("mcp-mask\t%s\n" % stats_file("mcp", mcp, mcp_completed))
+    sessions = os.path.join(d, "sessions.txt")
+    if results == "default":
+        res = {h: 200 for h in all_hashes}
+    elif isinstance(results, dict):
+        res = {h: results.get(h, 200) for h in all_hashes}
+    else:
+        res = results
+    path_sessions = os.path.join(d, "path-sessions.tsv")
+    import datetime
+    base_ms = int(datetime.datetime(2026, 12, 23, 10, 0, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+    default_offsets = [1000, 3000, 7000] if per_path == 3 else [i * 1000 for i in range(per_path)]
+    times_ms = session_times if session_times is not None else (
+        [base_ms + t for t in default_offsets] + [base_ms + t + 200 for t in default_offsets])
+    okd = {h: (1 if (res[h] if isinstance(res, dict) else 200) == 200 else 0) for h in all_hashes}
+    okd.update(ok or {})
+    def rfc(ms):
+        return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (ms % 1000)
+    with open(sessions, "w", encoding="utf-8") as f:
+        for i, h in enumerate(all_hashes):
+            f.write("%s\t%s\t%d\t%d\n" % (h, rfc(times_ms[i]), res[h] if isinstance(res, dict) else 200, okd[h]))
+    with open(path_sessions, "w", encoding="utf-8") as f:
+        for i, h in enumerate(all_hashes):
+            f.write("%s\t%s\t%s\t%d\t%d\n" % (
+                "llm-key" if h in llm else "mcp-mask", h, rfc(times_ms[i]), res[h] if isinstance(res, dict) else 200,
+                okd[h]))
+    # Part snapshots before, after and samples: every part has one stable pod unless restarts says otherwise.
+    def part_row(part, ms, uid, start, ready=1, deleting=0):
+        return "%d\t%s\t%s-pod\t%s\t%d\t%d\tc=%s\n" % (ms, part, part, uid, ready, deleting, start)
+    parts = {"gateway": "gw", "guard": "gu", "collector": "co", "console": "cn", "clickhouse": "ch"}
+    window = {"stop_ms": base_ms + 2000, "ready_ms": base_ms + 5000}
+    given = restarts or {}
+    restarts = {part: given.get(part, window) for part in ("guard", "collector", "console")}
+    restarts.update({k: v for k, v in given.items() if v})
+    restarts = {k: v for k, v in restarts.items() if v}
+    parts = {k: v for k, v in parts.items() if k not in parts_missing}
+    before_f = os.path.join(d, "parts-before.tsv")
+    after_f = os.path.join(d, "parts-after.tsv")
+    samples_f = os.path.join(d, "parts-samples.tsv")
+    with open(before_f, "w", encoding="utf-8") as f:
+        for part, uid in parts.items():
+            f.write(part_row(part, base_ms - 1000, uid + "-old", "2026-12-23T09:00:00Z"))
+    with open(after_f, "w", encoding="utf-8") as f:
+        for part, uid in parts.items():
+            r = restarts.get(part)
+            f.write(part_row(part, (r["ready_ms"] if r else base_ms + 5000), (uid + "-new") if r else (uid + "-old"),
+                             "2026-12-23T10:00:02Z" if r else "2026-12-23T09:00:00Z",
+                             ready=0 if r and r.get("never_ready") else 1))
+    with open(samples_f, "w", encoding="utf-8") as f:
+        for part, uid in parts.items():
+            r = restarts.get(part)
+            if not r:
+                continue
+            stop_ms, ready_ms = r["stop_ms"], r["ready_ms"]
+            f.write(part_row(part, stop_ms - 500, uid + "-old", "2026-12-23T09:00:00Z"))
+            f.write(part_row(part, stop_ms, uid + "-old", "2026-12-23T09:00:00Z", ready=0, deleting=1))
+            f.write(part_row(part, ready_ms - 500, uid + "-new", "2026-12-23T10:00:02Z", ready=0))
+            f.write(part_row(part, ready_ms, uid + "-new", "2026-12-23T10:00:02Z", ready=0 if r.get("never_ready") else 1))
+    sess_f = os.path.join(d, "mcp-sessions.tsv")
+    with open(sess_f, "w", encoding="utf-8") as f:
+        for ms in (mcp_sessions if mcp_sessions is not None else [base_ms - 2000]):
+            f.write("%d\tok\n" % ms)
+    part_args = ["--parts-before", before_f, "--parts-after", after_f, "--part-samples", samples_f,
+                 "--mcp-sessions", sess_f]
+    gc = {h: ("call-" + h[-2:]) for h in mcp} if gateway_calls is None else gateway_calls
+    gw_f = os.path.join(d, "gateway-calls.txt")
+    with open(gw_f, "w", encoding="utf-8") as f:
+        for h, cid in gc.items():
+            f.write("block\t%s\t%s\t1\n" % (h, cid))
+        f.write("done\t\t\t0\n")
+    mi = {("call-" + h[-2:]): 1 for h in mcp} if masking_ids is None else masking_ids
+    mi_f = os.path.join(d, "masking-ids.txt")
+    with open(mi_f, "w", encoding="utf-8") as f:
+        for cid, n in mi.items():
+            f.write("row\t%s\t%d\n" % (cid, n))
+        f.write("done\t\t0\n")
+    mh = all_hashes if matched_hashes == "all" else list(matched_hashes)
+    if matched_rows is None:
+        matched_rows = len(all_hashes)
+    if matched_distinct is None:
+        matched_distinct = len(mh)
+    counts = os.path.join(d, "counts.tsv")
+    with open(counts, "w", encoding="utf-8") as f:
+        if confirmed:
+            f.write("upgrade\t%d\t%d\t%d\t%d\t0\t0\ttrue\ttrue\t0\t0\n" % (
+                len(all_hashes), matched_rows, matched_distinct, max(0, matched_rows - matched_distinct)))
+        else:
+            f.write("upgrade\t%d\t\t\t\t\t\tfalse\tfalse\t1\t0\n" % len(all_hashes))
+    matched = os.path.join(d, "matched.tsv")
+    with open(matched, "w", encoding="utf-8") as f:
+        f.write("upgrade\tok\n")
+        for h in mh:
+            f.write("upgrade\thash\t%s\n" % h)
+    gaps_f = os.path.join(d, "gaps.tsv")
+    with open(gaps_f, "w", encoding="utf-8") as f:
+        f.write("upgrade\tok\n")
+        for i, g in enumerate(gaps or []):
+            f.write("upgrade\tgap\t%s\t%s\t%s\t%s\t%s\t2026-12-23 10:01:00.000000\n" % (
+                g.get("id", "gap-%d" % i), g.get("part"), g.get("reason"), g.get("from"), g.get("to")))
+    masking_f = os.path.join(d, "masking.txt")
+    with open(masking_f, "w", encoding="utf-8") as f:
+        f.write("%d\t%d\n" % masking if masking is not None else "error\n")
+    actions = os.path.join(d, "console-actions.tsv")
+    acts = console_actions if console_actions is not None else (
+        [(500, 600, 401), (3000, 3100, 503), (8000, 8100, 401)])
+    with open(actions, "w", encoding="utf-8") as f:
+        for start, end, code in acts:
+            f.write("%d\t%d\t%s\n" % (base_ms + start, base_ms + end, code))
+    rec = os.path.join(d, "console-records.tsv")
+    times = console_records if console_records is not None else [start + 50 for start, _, code in acts if code == 401]
+    with open(rec, "w", encoding="utf-8") as f:
+        for ms in times:
+            f.write("row\t%d\t0\n" % (base_ms + ms + (clock[0] if clock else 0)))
+        f.write("done\t\t0\n")
+    clock_f = os.path.join(d, "clock.tsv")
+    if clock is not None:
+        with open(clock_f, "w", encoding="utf-8") as f:
+            f.write("%d\t%d\n" % clock)
+    out = os.path.join(d, "upgrade-audit.json")
+    args = ["upgrade-audit", "--stats", stats, "--sessions", sessions, "--path-sessions", path_sessions,
+            "--counts", counts, "--matched", matched, "--gaps", gaps_f, "--masking", masking_f,
+            "--gateway-calls", gw_f, "--masking-ids", mi_f, "--console-actions", actions,
+            "--console-records", rec, "--clock", clock_f, "--allow-duplicates", str(allow_duplicates), *part_args,
+            "--previous-version", "0.9.0", "--candidate-version", "0.10.0",
+            "--started", "2026-12-23T10:00:00Z", "--ended", "2026-12-23T10:05:00Z",
+            "--out", out]
+    if claim_failed:
+        args += ["--claim-failed", claim_failed]
+    if not_measured is not None:
+        args = ["upgrade-audit", "--not-measured", not_measured, "--previous-version", "0.9.0",
+                "--candidate-version", "0.10.0", "--started", "2026-12-23T10:00:00Z",
+                "--ended", "2026-12-23T10:05:00Z", "--out", out]
+    run(*args)
+    return load(out), stats, out
+
+
+def test_upgrade_audit(tmp):
+    # 0 lost: all good, measured, versions and times present.
+    d, _, _ = upgrade_audit_case(tmp, "ua-ok")
+    check(d["measured"] is True and d["pass"] is True and d["reason"] == "", f"upgrade audit 0 lost passes: {d['reason']}")
+    check(d["previous_version"] == "0.9.0" and d["candidate_version"] == "0.10.0"
+          and d["started"] == "2026-12-23T10:00:00Z" and d["ended"] == "2026-12-23T10:05:00Z",
+          "upgrade audit records versions and start/end")
+    check(d["calls_sent"] == 6 and d["answered"] == 6 and d["records_stored"] == 6 and d["lost_records"] == 0
+          and d["duplicate_records"] == 0 and d["lost_by_part"] == {"gateway": 0, "guard": 0, "console": 0},
+          f"upgrade audit counts: {d.get('lost_by_part')}")
+    # 1 lost gateway record fails with a clear reason naming gateway.
+    d, _, _ = upgrade_audit_case(tmp, "ua-lost", matched_hashes=[h16(i) for i in (1, 2, 3, 4, 5)],
+                                 matched_rows=5, matched_distinct=5)
+    check(d["pass"] is False and d["lost_records"] == 1 and d["lost_by_part"]["gateway"] == 1
+          and "1 gateway audit record(s) lost during the upgrade" in d["reason"],
+          f"upgrade audit 1 lost record fails: {d['reason']}")
+    # A failed upgrade still writes the measured counts, with measured=false for the claim.
+    d, _, _ = upgrade_audit_case(tmp, "ua-claim-failed", claim_failed="ambit upgrade exited 1")
+    check(d["measured"] is False and d["pass"] is False and d["calls_sent"] == 6 and d["records_stored"] == 6
+          and d["lost_records"] == 0 and "not measured: ambit upgrade exited 1" in d["reason"],
+          f"a failed upgrade still carries the counts: {d}")
+    # Guard records are matched per call by ambit.call_id; another call's record cannot cover a lost one.
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-missing-id", masking_ids={"call-04": 1, "call-05": 1})
+    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and "1 guard audit record(s) lost" in d["reason"],
+          f"missing masking record for a call ID fails: {d['reason']} {d['parts']['guard']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-other-call", masking_ids={"call-04": 2, "call-05": 1})
+    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and d["parts"]["guard"]["duplicate_records"] == 1,
+          f"another call's masking record does not cover a lost call: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-empty-id",
+                                 gateway_calls={h16(4): "call-04", h16(5): "", h16(6): "call-06"})
+    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and "empty" in d["reason"], f"an empty ambit.call_id fails: {d['reason']}")
+    dup = {"call-04": 2, "call-05": 1, "call-06": 1}
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-dup-ok", masking_ids=dup, allow_duplicates="1")
+    check(d["pass"] is True and d["duplicate_ok"] is True and d["parts"]["guard"]["duplicate_records"] == 1,
+          f"guard duplicate allowed with ALLOW_DUPLICATES=1: {d['reason']} {d['parts']['guard']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-dup-fail", masking_ids=dup, allow_duplicates="0")
+    check(d["pass"] is False and "duplicate" in d["reason"], f"guard duplicate fails with ALLOW_DUPLICATES=0: {d['reason']}")
+    # A 200 that is an MCP error (success 0) asks for no masking record and proves no coverage.
+    d, _, _ = upgrade_audit_case(tmp, "ua-mcp-error", ok={h16(6): 0}, masking_ids={"call-04": 1, "call-05": 1})
+    check(d["parts"]["guard"]["expected"] == 2 and d["lost_by_part"]["guard"] == 0
+          and d["parts"]["guard"]["phases"]["mcp-mask"]["after"] == 0 and d["pass"] is False
+          and "no successful mcp-mask call after" in d["reason"],
+          f"a 200 with an MCP error is not a successful call: {d['reason']} {d['parts']['guard']}")
+    # No answer (result 0) is counted and shown, not a lost record. (h16(3) is the llm call after the restart, so a
+    # fourth call keeps the coverage: use an llm call that is not the only one of its phase.)
+    five = [h16(i) for i in (1, 2, 3, 4, 5, 6, 7)]
+    times4 = [1798020000000 + t for t in (1000, 3000, 7000, 7500, 1200, 3200, 7200, 7700)]
+    d, _, _ = upgrade_audit_case(tmp, "ua-noanswer", per_path=4, session_times=times4,
+                                 matched_hashes=five, matched_rows=7, matched_distinct=7, results={h16(8): 0})
+    check(d["pass"] is True and d["lost_records"] == 0 and d["missing_records"] == 1
+          and d["not_connected_requests"] == 1 and d["not_connected_without_record"] == 1,
+          f"requests without an HTTP answer are shown and not lost: {d['reason']} {d}")
+    # A request written with no HTTP answer (result -1) without a record is counted in its own column and lost.
+    d, _, _ = upgrade_audit_case(tmp, "ua-written-no-answer", per_path=4, session_times=times4,
+                                 matched_hashes=five, matched_rows=7, matched_distinct=7, results={h16(8): -1})
+    check(d["pass"] is False and d["lost_records"] == 1 and d["lost_by_part"]["gateway"] == 1
+          and d["unanswered_requests"] == 1 and d["unanswered_without_record"] == 1
+          and d["not_connected_requests"] == 0 and d["not_connected_without_record"] == 0
+          and "1 gateway audit record(s) lost during the upgrade" in d["reason"],
+          f"a result -1 request without a record is lost in the upgrade audit: {d['reason']} {d}")
+    # A cut MCP call (-1) with a gateway record and no masking record is not verified; it fails in a guard restart.
+    d, _, _ = upgrade_audit_case(tmp, "ua-cut-outside", per_path=4, results={h16(8): -1}, session_times=[
+        1798020000000 + t for t in (1000, 3000, 7000, 7500, 1200, 3200, 7200, 30000)],
+        masking_ids={"call-05": 1, "call-06": 1, "call-07": 1})
+    check(d["pass"] is True and [c["hash"] for c in d["parts"]["guard"]["not_verified"]] == [h16(8)],
+          f"a cut MCP call outside a guard restart is listed as not verified: {d['reason']} {d['parts']['guard']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-cut-inside", per_path=4, results={h16(8): -1}, session_times=[
+        1798020000000 + t for t in (1000, 3000, 7000, 7500, 1200, 3200, 7200, 4000)],
+        masking_ids={"call-05": 1, "call-06": 1, "call-07": 1})
+    check(d["pass"] is False and "not verified" in d["reason"],
+          f"a cut MCP call in a guard restart fails: {d['reason']}")
+    # No measurement fails with not measured.
+    d, _, _ = upgrade_audit_case(tmp, "ua-not-measured", not_measured="ambit upgrade exited 1")
+    check(d["measured"] is False and d["pass"] is False and "not measured: ambit upgrade exited 1" in d["reason"]
+          and "not measured" in d["reason"], f"upgrade audit not measured: {d['reason']}")
+    # Unconfirmed count fails.
+    d, _, _ = upgrade_audit_case(tmp, "ua-unconfirmed", confirmed=False)
+    check(d["pass"] is False and d["count_confirmed"] is False and "count was not confirmed" in d["reason"],
+          f"upgrade audit unconfirmed count fails: {d['reason']}")
+    # Audit-gap record: unclean-stop is shown with part and reason and fails; store-away is allowed and counted.
+    bad_gap = [{"part": "gateway", "reason": "unclean-stop", "from": "2026-12-23T10:00:00Z", "to": "2026-12-23T10:00:02Z"}]
+    d, _, _ = upgrade_audit_case(tmp, "ua-gap-bad", gaps=bad_gap)
+    check(d["pass"] is False and d["audit_gap_ok"] is False and len(d["audit_gap_records"]) == 1
+          and d["audit_gap_records"][0]["part"] == "gateway" and d["audit_gap_records"][0]["reason"] == "unclean-stop"
+          and "part=gateway reason=unclean-stop" in d["reason"],
+          f"an audit-gap record during the upgrade fails and shows part/reason: {d['reason']}")
+    sa_gap = [{"part": "collector", "reason": "store-away", "from": "2026-12-23T10:00:00Z", "to": "2026-12-23T10:00:02Z"}]
+    d, _, _ = upgrade_audit_case(tmp, "ua-gap-store-away", gaps=sa_gap)
+    check(d["pass"] is True and d["audit_gap_ok"] is True and d["store_away_gap_records"] == 1
+          and len(d["audit_gap_records"]) == 1, f"store-away gap during the upgrade is allowed and shown: {d['reason']}")
+    # Duplicates with ALLOW_DUPLICATES 1 and 0.
+    d, _, _ = upgrade_audit_case(tmp, "ua-dup-allowed", matched_rows=7, matched_distinct=6, allow_duplicates="1")
+    check(d["pass"] is True and d["duplicate_records"] == 1 and d["duplicate_ok"] is True
+          and d["allow_duplicates"] is True and "ALLOW_DUPLICATES=1" in d["duplicate_rule"],
+          f"upgrade audit duplicate allowed with 1: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-dup-fail", matched_rows=7, matched_distinct=6, allow_duplicates="0")
+    check(d["pass"] is False and d["duplicate_ok"] is False
+          and "1 duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0" in d["reason"],
+          f"upgrade audit duplicate fails with 0: {d['reason']}")
+    # Console: only a 401 asks for a record; 502, 503 and 000 are listed as no console answer.
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-noanswer", console_actions=[
+        (500, 600, 401), (2500, 2600, 502), (3000, 3100, 503), (4000, 4100, "000"), (8000, 8100, 401)])
+    con = d["parts"]["console"]
+    check(d["pass"] is True and [a["code"] for a in con["not_answered"]] == ["502", "503", "000"] and con["lost"] == 0,
+          f"502, 503 and 000 ask for no record: {d['reason']} {con}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-cut-record", console_actions=[
+        (500, 600, 401), (3000, 8000, "000"), (10000, 10100, 401)], console_records=[550, 3500, 10050])
+    check(d["pass"] is True, f"the record of a cut request belongs to that request: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-lost", console_records=[550])
+    check(d["pass"] is False and d["lost_by_part"]["console"] == 1 and "1 console audit record(s) lost" in d["reason"],
+          f"console record loss is shown by part and fails: {d['reason']}")
+    # A record of another moment does not cover a lost one: it is left over and the 401 stays without a record.
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-elsewhere", console_records=[550, 20000])
+    con = d["parts"]["console"]
+    check(d["pass"] is False and con["lost"] == 1 and con["extra"] == 1, f"a left-over record covers nothing: {con}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-double", console_records=[550, 560, 8050])
+    check(d["pass"] is False and d["parts"]["console"]["extra"] == 1, f"a second record of a request fails: {d['reason']}")
+    # The measured clock difference moves the records; the tolerance is the only slack.
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-clock", clock=(-90000, 100))
+    check(d["pass"] is True and d["parts"]["console"]["clock"] == {"offset_ms": -90000, "tolerance_ms": 100},
+          f"records are matched with the measured clock difference: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-outside-tolerance", console_records=[750, 8050])
+    check(d["pass"] is False and d["parts"]["console"]["lost"] == 1, f"150 ms after the request is outside 100 ms: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-ambiguous", clock=(0, 1500))
+    check(d["pass"] is False and "not measured" in d["reason"] and "clock" in d["reason"],
+          f"a tolerance wider than the request spacing is not measured: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-noclock", clock=None)
+    check(d["pass"] is False and "clock" in d["reason"], f"no clock measurement fails: {d['reason']}")
+    # The console needs a 401 before and after its replacement and an attempt during it.
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-no-attempt", console_actions=[(500, 600, 401), (8000, 8100, 401)])
+    check(d["pass"] is False and "console" in d["reason"] and "during" in d["reason"], f"no attempt during: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-no-after", console_actions=[(500, 600, 401), (3000, 3100, 503)])
+    check(d["pass"] is False and "after" in d["reason"], f"no 401 after: {d['reason']}")
+    # Parts: guard, collector and console must restart; gateway and ClickHouse must be there and are named.
+    d, _, _ = upgrade_audit_case(tmp, "ua-parts-ok")
+    check(d["pass"] is True and d["not_restarted"] == ["gateway", "clickhouse"],
+          f"parts that did not restart are named: {d['reason']} {d.get('not_restarted')}")
+    for part in ("guard", "collector", "console"):
+        d, _, _ = upgrade_audit_case(tmp, "ua-norestart-" + part, restarts={part: False})
+        check(d["pass"] is False and f"not measured: part {part} did not restart" in d["reason"],
+              f"{part} without a restart fails: {d['reason']}")
+    for part in ("gateway", "clickhouse", "guard"):
+        d, _, _ = upgrade_audit_case(tmp, "ua-missing-" + part, parts_missing=(part,))
+        check(d["pass"] is False and f"part {part} was not found" in d["reason"], f"missing {part} fails: {d['reason']}")
+    base = 1798020000000
+    d, _, _ = upgrade_audit_case(tmp, "ua-restart-gateway", restarts={"gateway": {"stop_ms": base + 2000, "ready_ms": base + 5000}})
+    check(d["pass"] is True and d["not_restarted"] == ["clickhouse"]
+          and d["parts"]["gateway"]["phases"]["llm-key"] == {"before": 1, "during": 1, "after": 1},
+          f"restarted parts with load in all phases pass: {d['reason']} {d['parts']['gateway']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-restart-missing-phase",
+                                 restarts={"gateway": {"stop_ms": base + 1000, "ready_ms": base + 9000}})
+    check(d["pass"] is False and d["parts"]["gateway"]["phases"]["llm-key"]["after"] == 0
+          and "not measured" in d["reason"], f"a restarted part with no call after ready fails: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-restart-skipped", skipped=1)
+    check(d["pass"] is False and "skipped" in d["reason"], f"skipped requests fail the limit: {d['reason']}")
+    # Each lost record lists its part, path, dispatch time and the part that restarted then.
+    d, _, _ = upgrade_audit_case(tmp, "ua-lost-detail", matched_hashes=[h16(i) for i in (1, 2, 3, 4, 6)],
+                                 matched_rows=5, matched_distinct=5, masking_ids={"call-04": 1, "call-05": 1, "call-06": 1},
+                                 restarts={"gateway": {"stop_ms": base + 2000, "ready_ms": base + 5000}})
+    entries = d["lost_records_list"]
+    check(len(entries) == 1 and entries[0]["part"] == "gateway" and entries[0]["path"] == "mcp-mask"
+          and entries[0]["time"] == "2026-12-23T10:00:03.200Z" and "gateway" in entries[0]["restarted_part"],
+          f"a lost record lists part, path, time and restarted part: {entries}")
+    # A part whose ready time was not recorded must not stop the report from being written.
+    d, _, _ = upgrade_audit_case(tmp, "ua-lost-no-ready", matched_hashes=[h16(i) for i in (1, 2, 3, 4, 6)],
+                                 matched_rows=5, matched_distinct=5,
+                                 restarts={"gateway": {"stop_ms": base + 2000, "ready_ms": base + 5000, "never_ready": True}})
+    check(d["pass"] is False and d["lost_records_list"][0]["restarted_part"] is not None
+          and "stop/ready time was not recorded" in d["reason"], f"a missing ready time still writes the report: {d['reason']}")
+
+
 def test_rollback_writer(tmp):
     out = os.path.join(tmp, "rollback.json")
     run("rollback", "--checks", f"{FIX}/rollback-checks-ok.tsv", "--meta", f"{FIX}/meta-rollback.json",
@@ -418,6 +1240,22 @@ def test_rollback_writer(tmp):
           and d6["rollback"]["helm"]["forced_retry"]["ambit"]["outcome"] == "failed"
           and d6["pass"] is False, "failed forced retry recorded as attempted, not needed")
 
+    # The upgrade audit of the extra fields fails the rollback suite with its reason; not measured fails too.
+    for tag, ua, want in (
+            ("ua-fail", {"measured": True, "pass": False, "reason": "1 gateway audit record(s) lost during the upgrade"},
+             "upgrade_audit: 1 gateway audit record(s) lost during the upgrade"),
+            ("ua-none", {"measured": False, "pass": False, "reason": "not measured: ambit upgrade exited 1"},
+             "upgrade_audit: not measured: ambit upgrade exited 1")):
+        ex = load(f"{FIX}/rollback-extra.json")
+        ex["upgrade_audit"] = ua
+        exf = os.path.join(tmp, "extra-%s.json" % tag)
+        open(exf, "w", encoding="utf-8").write(json.dumps(ex))
+        out = os.path.join(tmp, "rollback-%s.json" % tag)
+        run("rollback", "--checks", f"{FIX}/rollback-checks-ok.tsv", "--meta", f"{FIX}/meta-rollback.json",
+            "--extra", exf, "--out", out)
+        dd = load(out)
+        check(dd["pass"] is False and want in dd["reason"], f"rollback fails on upgrade audit ({tag}): {dd['reason']}")
+
 
 def test_controller_fields(tmp):
     out = os.path.join(tmp, "ctrl-ok.json")
@@ -512,6 +1350,31 @@ def test_shell_helpers(tmp):
               "if ap9_wait_new_pod gateway old uid 1; then echo ready; exit 1; else echo timeout; fi")
     p = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True)
     check(p.returncode == 0 and "timeout" in p.stdout, f"ap9_wait_new_pod timeout: rc={p.returncode} out={p.stdout!r} err={p.stderr!r}")
+    # With two collector pods, a surviving Ready pod that was there before the stop must not pass for the replacement:
+    # OLD_UIDS is the output of ap9_pod_uids with two pods (one UID per line), so its newline-separated list must be read
+    # as ids; the wait does not end at once and times out with no Ready pod set.
+    stub2 = os.path.join(tmp, "stub2")
+    os.makedirs(stub2)
+    k2 = os.path.join(stub2, "kubectl")
+    open(k2, "w", encoding="utf-8").write("""#!/bin/sh
+case "$*" in
+  *"get pods -l"*) echo '{"items":[
+    {"metadata":{"name":"collector-survivor","uid":"u-survivor","creationTimestamp":"2026-01-02T00:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+    {"metadata":{"name":"collector-deleted","uid":"u-deleted","creationTimestamp":"2026-01-01T00:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}' ;;
+  *"get pod collector-survivor"*"metadata.uid"*) echo u-survivor ;;
+  *"get pod collector-survivor"*) echo True ;;
+  *"get pod collector-deleted"*"metadata.uid"*) echo u-deleted ;;
+  *"get pod collector-deleted"*) echo True ;;
+esac
+exit 0
+""")
+    os.chmod(k2, 0o755)
+    env2 = dict(os.environ, PATH=stub2 + os.pathsep + os.environ["PATH"], NS="ambit-system", OUT=os.path.join(tmp, "out"))
+    script = ("set -euo pipefail; source test/lib-ap9.sh; old_uids=$(ap9_pod_uids collector); "
+              "[[ $(printf '%s\\n' \"$old_uids\" | wc -l | tr -d ' ') == 2 ]] || { echo bad-uids; exit 2; }; "
+              "if ap9_wait_new_pod collector collector-deleted \"$old_uids\" 1; then echo ready:$AP9_READY_POD; exit 1; else echo timeout:${AP9_READY_POD:-none}; fi")
+    p = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env2, capture_output=True, text=True)
+    check(p.returncode == 0 and "timeout:none" in p.stdout, f"ap9_wait_new_pod skips a surviving pod: rc={p.returncode} out={p.stdout!r} err={p.stderr!r}")
     check(not os.path.exists(old), "ap9_out_init removes an old suite JSON before the run")
     check(os.path.isdir(os.path.join(tmp, "out", "raw", "stress")), "ap9_out_init creates the raw directory")
     # A kubeconfig context that is not a local kind cluster is refused before any change.
@@ -748,9 +1611,9 @@ def test_crds_validation_rules(tmp):
 def test_restarts_helpers(tmp):
     sql = ap9_report.restarts_match_sql(["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"],
                                         "2026-12-16 00:00:00.000000", "2026-12-16 00:00:20.000000")
-    check("'aaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbb'" in sql and "unrelated_rows" in sql
-          and "duplicate_hashes" in sql and "cccccccccccccccc" not in sql and "GROUP BY h" in sql,
-          f"match SQL joins only the dispatched hashes: {sql[:300]}")
+    check("'aaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbb'" in sql and "SELECT 'block'" in sql and "SELECT 'total'" in sql
+          and "cccccccccccccccc" not in sql and "GROUP BY h" in sql,
+          f"match SQL joins only the dispatched hashes in block and total statements: {sql[:300]}")
     try:
         ap9_report.restarts_match_sql(["not-a-hash"], "2026-12-16 00:00:00.000000", "2026-12-16 00:00:20.000000")
         check(False, "invalid hash accepted in match SQL")
@@ -758,7 +1621,37 @@ def test_restarts_helpers(tmp):
         check(True, "invalid hash rejected in match SQL")
     parsed = ap9_report.parse_match_line("3\t2\t1\t1\t4\n")
     check(parsed == {"matched_rows": 3, "matched_distinct": 2, "duplicate_rows": 1, "duplicate_hashes": 1,
-                     "unrelated_rows": 4}, f"match row parsed: {parsed}")
+                     "unrelated_rows": 4}, f"old single match row parsed: {parsed}")
+    parsed = ap9_report.parse_match_rows("block\t2\t2\t0\t0\t0\nblock\t1\t1\t0\t0\t0\ntotal\t0\t0\t0\t0\t7\n")
+    check(parsed["matched_rows"] == 3 and parsed["matched_distinct"] == 3 and parsed["unrelated_rows"] == 4
+          and parsed["total_nonempty_rows"] == 7 and parsed["blocks"] == 2, f"block/total rows aggregated: {parsed}")
+    try:
+        ap9_report.parse_match_rows("block\t1\t1\t0\t0\t0\n")
+        check(False, "match rows without total accepted")
+    except ValueError:
+        check(True, "match rows without total rejected")
+    # Point 1: 36,000 hashes (720 s at 50/s) produce blocks below the 128 KiB argument limit and the query-size limit,
+    # and the block/total rows add up. No hash is in a command argument: the script goes to stdin.
+    big = ["%016x" % (i + 1) for i in range(36000)]
+    big_sql = ap9_report.restarts_match_sql(big, "2026-12-16 00:00:00.000000", "2026-12-16 00:00:20.000000", pad=600)
+    blocks = [x for x in big_sql.split(";\n") if x.startswith("SELECT 'block'")]
+    check(len(blocks) == 9 and len(big_sql) > 600000
+          and max(len(x.encode()) for x in big_sql.split(";\n")) < 128 * 1024,
+          f"36,000 hashes split into {len(blocks)} blocks below 128 KiB, script {len(big_sql)} bytes")
+    check("INTERVAL 600 SECOND" in big_sql, "match SQL widens the window by the pad on both sides")
+    try:
+        ap9_report.restarts_match_sql(big[:10], "2026-12-16 00:00:00.000000", "2026-12-16 00:00:20.000000", pad=-1)
+        check(False, "negative pad accepted")
+    except ValueError:
+        check(True, "negative pad rejected")
+    big_out = "".join("block\t4000\t4000\t0\t0\t0\n" for _ in blocks) + "total\t0\t0\t0\t0\t36000\n"
+    agg = ap9_report.parse_match_rows(big_out)
+    check(agg["matched_rows"] == 36000 and agg["matched_distinct"] == 36000 and agg["unrelated_rows"] == 0
+          and agg["blocks"] == 9, f"36,000-hash block rows add up: {agg}")
+    big_matched = ap9_report.restarts_matched_sql(big, "2026-12-16 00:00:00.000000", "2026-12-16 00:00:20.000000", pad=600)
+    mblocks = [x for x in big_matched.split(";\n") if x.startswith("SELECT 'block'")]
+    check(len(mblocks) == 9 and max(len(x.encode()) for x in big_matched.split(";\n")) < 128 * 1024
+          and "SELECT 'done', ''" in big_matched, "36,000 hashes in matched SQL are blocked and end with done")
     metrics = 'otelcol_exporter_queue_size{exporter="clickhouse"} 0\notelcol_exporter_in_flight_requests{exporter="clickhouse"} 0\n'
     d = ap9_report.collector_drained(metrics)
     check(d["available"] is True and d["drained"] is True, f"drained metrics: {d}")
@@ -766,6 +1659,64 @@ def test_restarts_helpers(tmp):
     check(d["available"] is True and d["drained"] is False, f"queue not empty: {d}")
     d = ap9_report.collector_drained('otelcol_exporter_queue_size{exporter="otlp"} 0\notelcol_exporter_in_flight_requests{exporter="otlp"} 0\n')
     check(d["available"] is False and d["drained"] is False, f"other exporter does not drain clickhouse: {d}")
+    # The new queries validate their inputs and stay readable; the dispatch time next to a hash does not reach the IN list.
+    ws, we = "2026-12-23 10:00:00.000000", "2026-12-23 10:00:40.000000"
+    gaps_sql = ap9_report.restarts_gaps_sql(ws, we)
+    check("ambit.kind'] = 'audit-gap'" in gaps_sql and "ambit.gap.id" in gaps_sql and "GROUP BY" in gaps_sql,
+          f"gaps SQL reads audit-gap records: {gaps_sql[:200]}")
+    console_sql = ap9_report.restarts_console_sql(ws, we)
+    check("ambit.refusal.route'] = 'GET /api/keys'" in console_sql and "count()" in console_sql,
+          f"console SQL counts our refusal records: {console_sql[:200]}")
+    gaps_pad = ap9_report.restarts_gaps_sql(ws, we, pad=600)
+    console_pad = ap9_report.restarts_console_sql(ws, we, pad=600)
+    check("INTERVAL 600 SECOND" in gaps_pad and gaps_pad.count("INTERVAL 600 SECOND") == 2,
+          "gap SQL widens the window by the pad on both sides")
+    check("INTERVAL 600 SECOND" in console_pad and console_pad.count("INTERVAL 600 SECOND") == 2,
+          "console SQL widens the window by the pad on both sides")
+    for fn in (ap9_report.restarts_gaps_sql, ap9_report.restarts_console_sql):
+        try:
+            fn(ws, we, pad=-1)
+            check(False, "negative pad accepted for gap/console SQL")
+        except ValueError:
+            check(True, "negative pad rejected for gap/console SQL")
+    matched_sql = ap9_report.restarts_matched_sql(["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"], ws, we)
+    check("SELECT 'block'" in matched_sql and "IN ('aaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbb')" in matched_sql
+          and "GROUP BY h" in matched_sql and "SELECT 'done'" in matched_sql,
+          f"matched SQL returns the distinct hashes of the dispatched set: {matched_sql[:200]}")
+    open(os.path.join(tmp, "dispatched-times.txt"), "w", encoding="utf-8").write(
+        "aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\nbbbbbbbbbbbbbbbb 2026-12-23T10:00:09.000Z\n")
+    check(ap9_report.read_dispatched(os.path.join(tmp, "dispatched-times.txt")) == ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"],
+          "a sessions file with dispatch times gives the hashes to the match queries")
+    gaps = ap9_report.parse_gaps_output("g1\tgateway\tunclean-stop\t2026-12-23T10:00:08Z\t2026-12-23T10:00:10Z\t2026-12-23 10:00:10.000000000\n")
+    check(len(gaps) == 1 and gaps[0]["id"] == "g1" and gaps[0]["part"] == "gateway"
+          and gaps[0]["reason"] == "unclean-stop", f"gap row parsed: {gaps}")
+    check(ap9_report.parse_matched_output("block\taaaaaaaaaaaaaaaa\nblock\tbbbbbbbbbbbbbbbb\ndone\t\n") == ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"],
+          "matched hash block/done lines parsed")
+    try:
+        ap9_report.parse_matched_output("block\taaaaaaaaaaaaaaaa\n")
+        check(False, "matched rows without done accepted")
+    except ValueError:
+        check(True, "matched rows without done rejected")
+    check(ap9_report.parse_console_output("5\t1\n") == {"records": 5, "suppressed": 1}, "console row parsed")
+    try:
+        ap9_report.parse_matched_output("not-a-hash\n")
+        check(False, "invalid matched hash accepted")
+    except ValueError:
+        check(True, "invalid matched hash rejected")
+    # Two collector pods: every pod must be drained; the one with the work decides (in any order).
+    two = ('otelcol_exporter_queue_size{exporter="clickhouse",pod="a"} 0\n'
+           'otelcol_exporter_in_flight_requests{exporter="clickhouse",pod="a"} 0\n'
+           'otelcol_exporter_queue_size{exporter="clickhouse",pod="b"} 0\n'
+           'otelcol_exporter_in_flight_requests{exporter="clickhouse",pod="b"} 0\n')
+    d = ap9_report.collector_drained(two)
+    check(d["available"] is True and d["drained"] is True and d["queue_size"] == 0, f"two drained collectors: {d}")
+    one_busy = ('otelcol_exporter_queue_size{exporter="clickhouse",pod="a"} 0\n'
+                'otelcol_exporter_in_flight_requests{exporter="clickhouse",pod="a"} 0\n'
+                'otelcol_exporter_queue_size{exporter="clickhouse",pod="b"} 2\n'
+                'otelcol_exporter_in_flight_requests{exporter="clickhouse",pod="b"} 1\n')
+    d = ap9_report.collector_drained(one_busy)
+    check(d["available"] is True and d["drained"] is False and d["queue_size"] == 2 and d["in_flight_requests"] == 1,
+          f"one busy collector keeps the count unconfirmed: {d}")
 
 
 def test_cluster_guard(tmp):
@@ -862,7 +1813,9 @@ def main():
         test_stress_writer(tmp)
         test_pods_aggregate(tmp)
         test_restarts_writer(tmp)
+        test_restarts_rules(tmp)
         test_rollback_writer(tmp)
+        test_upgrade_audit(tmp)
         test_controller_fields(tmp)
         test_parsers_and_crds(tmp)
         test_shell_helpers(tmp)

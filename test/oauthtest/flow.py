@@ -685,7 +685,8 @@ n_agents = len(console_state()["created"])
 page = bc.req("GET", base_url("/consent?consent_challenge=" + form["challenge"]))
 f2 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', page[2]))
 check("7 consent: a challenge that was decided cannot be decided again (no second agent)", not f2 or (post({**f2, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents))
-# ... and that holds after a restart of Valkey (it keeps nothing on disk): a sign-in step that has no ticket is refused, not decided again
+# ... and that holds after a restart of Valkey, which keeps its data on a volume: a decided step stays decided, and a step that was
+# still open keeps its ticket and is decided once
 if not os.environ.get("NO_RESTART"):
     C4H = ["AT-GHSA-4hcr-xrg9-3pv5"]
     # A login step completed before the Valkey restart stays decided after it: the same callback cannot be used again.
@@ -730,7 +731,7 @@ if not os.environ.get("NO_RESTART"):
     check_7_4hcr("7 consent: after a restart of Valkey the decided challenge still cannot be decided again (no second agent)",
           bool(f3) and post({**f3, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents,
           (page[0], bool(f3), len(console_state()["created"]) == n_agents))
-    # The completed login step and its consent step stay decided across the restart: neither can be decided again, and no agent is created.
+    # The completed login step stays decided across the restart: it cannot be decided again, and no agent is created.
     n4h = len(console_state()["created"])
     replay_status4h, login_recorded4h = 0, False
     if cb4h:
@@ -742,19 +743,29 @@ if not os.environ.get("NO_RESTART"):
     check_7_4hcr("7 after a Valkey restart, a login decision made before it cannot be decided again (no second agent)",
           bool(cb4h) and replay_status4h == 400 and login_recorded4h and len(console_state()["created"]) == n4h,
           (bool(cb4h), replay_status4h, login_recorded4h, len(console_state()["created"]) == n4h))
-    st4h, ch4h, consent_status4h, consent_recorded4h = 0, False, 0, False
+    # Its consent step was still open at the restart: the callback wrote the consent ticket before it, and the volume keeps it.
+    # The step is decided once (one agent), and the same form is then refused.
+    st4h, ch4h, first4h, one_agent4h, again4h, again_recorded4h = 0, False, 0, False, 0, False
     if cont4h:
         st4h, _, body4h, url4h = b4h.follow(cont4h)
         ch4h = bool(urllib.parse.parse_qs(urllib.parse.urlparse(url4h).query).get("consent_challenge", [""])[0])
         ff4h = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body4h))
         if ff4h:
+            consent4h = lambda: b4h.req("POST", base_url("/consent"), urllib.parse.urlencode(list(ff4h.items()) + [("action", "allow"), ("server", "time")]).encode(),
+                                        {"Origin": ISS, "Content-Type": "application/x-www-form-urlencoded"})[0]
+            consent_cookies4h = [copy.deepcopy(c) for c in b4h.jar]
+            first4h = consent4h()
+            one_agent4h = len(console_state()["created"]) == n4h + 1
+            # The decision ends the form's cookies: put them back, so that the same form reaches the single-use check.
+            for c in consent_cookies4h:
+                b4h.jar.set_cookie(copy.deepcopy(c))
             consent_before4h = count_refusals("oauth-consent", "challenge-used")
-            consent_status4h = b4h.req("POST", base_url("/consent"), urllib.parse.urlencode(list(ff4h.items()) + [("action", "allow"), ("server", "time")]).encode(),
-                                       {"Origin": ISS, "Content-Type": "application/x-www-form-urlencoded"})[0]
-            consent_recorded4h = fresh_refusal("oauth-consent", "challenge-used", consent_before4h, 15)
-    check_7_4hcr("7 after a Valkey restart, the consent step of a sign-in decided before it cannot be decided again (no second agent)",
-          bool(cont4h) and st4h == 200 and ch4h and consent_status4h == 400 and consent_recorded4h and len(console_state()["created"]) == n4h,
-          (bool(cont4h), st4h, ch4h, consent_status4h, consent_recorded4h, len(console_state()["created"]) == n4h))
+            again4h = consent4h()
+            again_recorded4h = fresh_refusal("oauth-consent", "challenge-used", consent_before4h, 15)
+    check_7_4hcr("7 after a Valkey restart, a consent step that was open before it is decided once, and not again (one agent)",
+          bool(cont4h) and st4h == 200 and ch4h and first4h == 302 and one_agent4h and again4h == 400 and again_recorded4h
+          and len(console_state()["created"]) == n4h + 1,
+          (bool(cont4h), st4h, ch4h, first4h, one_agent4h, again4h, again_recorded4h, len(console_state()["created"]) - n4h))
     kind, det = sign_in(Browser(), CID, "alice")
     check_7_4hcr("7 a new sign-in after the restart of Valkey works", kind == "code", (kind,))
     # 7c · a full Valkey (maxmemory-policy volatile-ttl) removes the keys that end soonest first: the minute counters and the 11-minute
@@ -794,6 +805,21 @@ if not os.environ.get("NO_RESTART"):
     check("7c ... and the refusal is recorded (oauth-sign-in / challenge-used)", wait(lambda: any(
         re.search(r'\barea"?[=:]"?oauth-sign-in\b', l) and re.search(r'\breason"?[=:]"?challenge-used\b', l)
         for l in kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since-time=" + t0).splitlines() if "refused" in l), 30))
+    # ... and a consent ticket that was removed: the consent page is open, the decision is refused and recorded, no agent is made
+    tickets = lambda: set(vk("EVAL", "return redis.call('KEYS', 'ambit:oauth:ticket:consent:*')", "0").split())
+    old_tickets = tickets()
+    b7c = Browser()
+    kind, det = sign_in(b7c, CID, "alice", consent=False)
+    mine = tickets() - old_tickets  # the ticket of this sign-in: its name comes from a random id, so it is found by what is new
+    removed = len(mine) == 1 and vk("DEL", mine.pop()) == "1"
+    form7c = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', det[1])) if kind == "consent" else {}
+    agents7c = len(console_state()["created"])
+    before7c = count_refusals("oauth-consent", "challenge-used")
+    st = post({**form7c, "action": "allow", "server": "time"}, {"Origin": ISS}, b7c)[0] if form7c else 0
+    recorded = fresh_refusal("oauth-consent", "challenge-used", before7c, 15)
+    check("7c a consent whose ticket Valkey removed is refused and recorded (oauth-consent / challenge-used), and makes no agent",
+          removed and st == 400 and recorded and len(console_state()["created"]) == agents7c,
+          (kind, removed, st, recorded, len(console_state()["created"]) - agents7c))
 console_post("/_refuse?msg=you+have+10+agents+already")
 kind, det = sign_in(Browser(), CID, "alice")
 check("7 consent: when the console refuses the agent, the platform gets access_denied and nothing is issued", kind == "error" and det.get("error") == "access_denied", (kind, det.get("error") if isinstance(det, dict) else None))

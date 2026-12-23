@@ -83,10 +83,18 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.9.0", "To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)"},
 	{"0.9.0", "To the release where the chart refuses an empty gatewayNamespaces (0.9.0)"},
 	{"0.9.0", "To the release where the controller writes the collector target of the access log (0.9.0)"},
+	{"0.10.0", "To the release with cache prices in spending limits (0.10.0)"},
 	{"0.10.0", "To the release where the bundled Valkey keeps its counters on a volume (0.10.0)"},
+	{"0.10.0", "To the release with a temporary folder for MCP servers (0.10.0)"},
 	{"0.10.0", "To the release with ToolHive 0.81.0, Valkey 9.2.2-alpine and the updated Go and web libraries (0.10.0)"},
+	{"0.10.0", "To the release with two audit collectors (0.10.0)"},
 	{"0.10.0", "To the release where the gateway speaks one MCP version (0.10.0)"},
 	{"0.10.0", "To the release where a refused tool has a clear text (0.10.0)"},
+	{"0.10.0", "To the release with a page for each person (0.10.0)"},
+	{"0.10.0", "To the release where normal users see a catalogue without private fields (0.10.0)"},
+	{"0.10.0", "To the release where usage and crash reports to makers are off (0.10.0)"},
+	{"0.10.0", "To the release that asks servers in MCP 2025-11-25 (0.10.0)"},
+	{"0.10.0", "To the release where the guard uses the newest tool list (0.10.0)"},
 }
 
 type upgradeFlags struct {
@@ -555,7 +563,9 @@ func warnGatewayNamespaces(p *out.Printer, ns string, vals map[string]any) {
 	// The subchart's defaults are true; a value that is present is read as a truth value. A null is counted as on here: with
 	// --reuse-values it removes a value that an earlier release stored, and then the subchart's default (true) applies; a warning
 	// that turns out to be too much costs less than an upgrade that fails after the CRDs are applied.
-	on := func(path string) bool { return !hasPath(vals, path) || lookup(vals, path) == nil || checks.Truthy(lookup(vals, path)) }
+	on := func(path string) bool {
+		return !hasPath(vals, path) || lookup(vals, path) == nil || checks.Truthy(lookup(vals, path))
+	}
 	if !on("agentgateway.rbac.create") || !on("agentgateway.serviceAccount.create") {
 		return
 	}

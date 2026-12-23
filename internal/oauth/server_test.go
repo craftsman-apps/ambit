@@ -254,14 +254,16 @@ type fakeBackend struct {
 	reused        map[string]bool
 	personDown    bool
 	persons       [][3]string
+	personGroups  [][]string // the groups of every Person call
 	activePersons []string
 	stalePerson   string // Active answers false for a token with a person other than this one (when set and the token has one)
 }
 
-func (b *fakeBackend) Person(_ context.Context, email, issuer, sub string) (string, error) {
+func (b *fakeBackend) Person(_ context.Context, email, issuer, sub string, groups []string) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.persons = append(b.persons, [3]string{email, issuer, sub})
+	b.personGroups = append(b.personGroups, groups)
 	switch {
 	case b.personDown:
 		return "", errors.New("console: HTTP 503")

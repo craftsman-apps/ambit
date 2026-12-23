@@ -14,7 +14,7 @@ Ambit is installed with two Helm charts. The charts and the console image are pu
 
 - Kubernetes 1.30 or later. The chart refuses to install on an older cluster.
 - Helm 3 (3.14 or later to upgrade with `--reset-then-reuse-values`).
-- A public HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address must be reachable from the internet.
+- An HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address of the LLM gateway must be reachable from the internet for it.
 - An identity provider that Dex can connect to (OIDC, SAML, LDAP, GitHub and others), or one that issues OIDC tokens.
 - A default StorageClass, and about 2 GiB of free memory for the audit trail ([The audit trail is on by default](#the-audit-trail-is-on-by-default)). Without them, set `evidence.enabled: false` or use your own ClickHouse.
 
@@ -74,6 +74,8 @@ helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.9.0 -n 
 
 `console.host` must be the host of `console.url`. Point DNS for the three hosts at the gateway's Service (`kubectl -n ambit-system get service`; with `gateway.service.type: LoadBalancer` it has an external address).
 
+Keep the console host on a private network or behind your VPN; the sign-in and admin pages are there. An identity provider that sends SCIM requests must still reach `/scim/v2/` on it.
+
 The chart `values.yaml` lists every setting with a comment. The sections below cover the ones most installs change.
 
 ## Sign-in for your company
@@ -127,7 +129,7 @@ The xDS port of the agentgateway controller (9978, where the gateways fetch thei
 Ambit reads the `groups` claim of the token. The claim decides two things:
 
 - **Access rules.** An `AccessRule` lists group names in `spec.groups`.
-- **Console roles.** A person in the group `ambit-admins` is an admin. A person in `ambit-approvers` is an approver. Everyone else can only view. Create these two groups in your identity provider and make sure the connector sends groups.
+- **Console roles.** A person in the group `ambit-admins` is an admin. A person in `ambit-approvers` is an approver. Everyone else sees only what is open to them and their own things, and can ask for an MCP server ([What each person sees](console.md#what-each-person-sees)). Create these two groups in your identity provider and make sure the connector sends groups.
 
 Group changes reach the console at the next sign-in; Ambit's SCIM endpoint provisions users only and does not receive group changes. `console.sessionHours` (default 1) is the longest a session lasts, so keep it short. Adding a person to the offboarding list, or SCIM deactivation or deletion, ends their open console sessions and CLI device sign-ins within a few seconds (see [Offboarding](offboarding.md)).
 
@@ -172,17 +174,19 @@ From 0.9.0 the chart's default is `evidence.enabled: true`. A new install record
 
 | What | Default | Notes |
 |---|---|---|
-| ClickHouse memory | limit **2048Mi**, request 512Mi (`evidence.clickhouse.resources`) | The limit of 1536Mi that the chart had before 0.9.0 made ClickHouse stop some queries of the Sessions page and the Audit page (measured: [Performance](performance.md)). Count about 2 GiB more memory on your nodes, with the collector (limit 256Mi). |
+| ClickHouse memory | limit **2048Mi**, request 512Mi (`evidence.clickhouse.resources`) | The limit of 1536Mi that the chart had before 0.9.0 made ClickHouse stop some queries of the Sessions page and the Audit page (measured: [Performance](performance.md)). Count about 2 GiB more memory on your nodes, with the two collector pods (memory limit 256Mi each). |
 | ClickHouse volume | **10Gi** (`evidence.clickhouse.storage`) of the **default StorageClass** | Without a default StorageClass the volume stays pending and ClickHouse does not start. `ambit install` and `ambit upgrade` check it (R4) and say so before they change anything. 10Gi is the start: [ClickHouse disk size](#clickhouse-disk-size) shows what your calls a day and your retention need. |
 | Retention | `evidence.retention: 8760h` (one year) | Set a shorter time if your rules ask for it. |
 
-**To keep the audit trail off**, set `evidence.enabled: false` in your values. Nothing of the above is installed then: no ClickHouse, no collector, no volume. No request is recorded durably, refused requests included; the Audit page and the Usage page have nothing to show, the evidence exports lack their audit data, and `ambit check` warns (H6) and `ambit check --production` fails (P4). Use your own ClickHouse instead of the chart's with `evidence.clickhouse.external.host` ([Your own ClickHouse and Valkey](#your-own-clickhouse-and-valkey)): then the chart installs no ClickHouse and no volume, only the collector (memory limit 256Mi).
+**Collector memory.** The chart runs two collector pods by default (`evidence.collector.replicas`). Measured on a one-node kind cluster with the default values: two collector pods idle used 101.7 MiB of working set together (48.9 and 52.8 MiB); under 50 OTLP records/s for 30 seconds they used up to 119.8 MiB together. One collector pod (measured after that load) used 66.9 MiB. The second pod adds about 35 to 50 MiB at idle. Each pod has its own 256 MiB limit (512 MiB with the export on), so the default sets 512 MiB of limits on the nodes (1024 MiB with the export on). On a cluster with one node both pods run on that node: the node rules are preferred, not required. A node drain (`kubectl drain`) waits at the second collector pod on a one-node cluster (its replacement cannot start while the node is cordoned), and on a larger cluster when the replacement cannot start (no capacity, or ClickHouse is away); the PodDisruptionBudget allows one pod to be evicted at a time (`maxUnavailable: 1`, also for a pod that is not Ready). Before a maintenance on a one-node cluster, set `evidence.collector.replicas: 1` or drain with `kubectl drain --disable-eviction`.
+
+**To keep the audit trail off**, set `evidence.enabled: false` in your values. Nothing of the above is installed then: no ClickHouse, no collector, no volume. No request is recorded durably, refused requests included; the Audit page and the Usage page have nothing to show, the evidence exports lack their audit data, and `ambit check` warns (H6) and `ambit check --production` fails (P4). Use your own ClickHouse instead of the chart's with `evidence.clickhouse.external.host` ([Your own ClickHouse and Valkey](#your-own-clickhouse-and-valkey)): then the chart installs no ClickHouse and no volume, only the collector pods (memory limit 256Mi each).
 
 `ambit init` writes `evidence.enabled` into your values file, `true` or `false`, from your answer. If you upgrade from a release before 0.9.0 and never set it, the upgrade turns the audit trail on: see [the upgrade note](upgrading.md#to-the-release-with-the-audit-trail-on-by-default-090).
 
 ## Send audit records to your monitoring
 
-With `evidence.enabled: true`, the collector can also send a copy of the audit records, metadata only, to a SIEM or any OTLP receiver. It is off by default. With the export on, the chart raises the collector's memory limit from 256 MiB to 512 MiB (a limit you set yourself is kept; see [Send records to your monitoring](audit.md#send-records-to-your-monitoring)). Create a Secret for the header (for example a token) and, for a receiver behind a private CA, a Secret with `ca.crt`, then set `evidence.export.otlp` (`endpoint`, `protocol`, `headers`, `tls`). See [Send records to your monitoring](audit.md#send-records-to-your-monitoring) for the values, the fields that are sent and what is never sent.
+With `evidence.enabled: true`, the collector can also send a copy of the audit records, metadata only, to a SIEM or any OTLP receiver. It is off by default. With the export on, the chart raises each collector pod's memory limit from 256 MiB to 512 MiB (a limit you set yourself is kept; see [Send records to your monitoring](audit.md#send-records-to-your-monitoring)). Create a Secret for the header (for example a token) and, for a receiver behind a private CA, a Secret with `ca.crt`, then set `evidence.export.otlp` (`endpoint`, `protocol`, `headers`, `tls`). See [Send records to your monitoring](audit.md#send-records-to-your-monitoring) for the values, the fields that are sent and what is never sent.
 
 ## Your own ClickHouse and Valkey
 
@@ -376,6 +380,14 @@ What changes with `Local`:
 - On some setups (for example a `NodePort` or a kind cluster with a fixed node port) a connection to a node without a Gateway pod fails.
 
 Use `Local` when your load balancer keeps the caller's address and people reach the console from outside the cluster, and you want the real address on the sign-in page and in the records. Keep `Cluster` when you cannot check the load balancer's health checks. The setting has no effect with `gateway.service.type: ClusterIP`. The public front door has the same setting, `frontDoor.service.externalTrafficPolicy` ([Front door](front-door.md)).
+
+## What an install sends outside
+
+Ambit sends what you set up, such as requests to your model providers, MCP servers and identity provider, your notifications and your audit export. About reports from the bundled parts to their makers, with the chart's default values:
+
+- **Ory Hydra** (only with `oauth.enabled`) sends one start-up message to its maker for each start of a Hydra Pod, about six hours after the start.
+- **Switched off by the chart:** Hydra's usage reports, ClickHouse's crash reports, and ToolHive's update check and usage metrics. See [Upgrading](upgrading.md#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).
+- **agentgateway, Dex, Valkey, the rate limit service, the OpenTelemetry Collector and the MCP registry API:** a search of their source found no report to their makers that is on by default. This was a search, not a full review of their code.
 
 ## HTTPS
 

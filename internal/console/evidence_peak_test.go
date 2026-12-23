@@ -155,6 +155,8 @@ func (f *nativeCH) fixedBlock(q string) ([]byte, bool) {
 		b = emptyNativeBlock(13)
 	case evidenceGuardRecordsSQL:
 		b = emptyNativeBlock(11)
+	case auditGapsSQL:
+		b = emptyNativeBlock(4)
 	case evidenceInjectionSQL:
 		b = emptyNativeBlock(9)
 	default:
@@ -178,7 +180,7 @@ func (f *nativeCH) engineBlock() []byte {
 func (f *nativeCH) prewarm(blockSizes ...int) {
 	_ = f.hello()
 	_ = f.engineBlock()
-	for _, q := range []string{captureTableSQL, oldestRecordSQL, evidenceCountSQL, evidenceAppSQL, evidenceRefusalsSQL, evidenceCompressionSQL, evidenceGuardRecordsSQL, evidenceInjectionSQL} {
+	for _, q := range []string{captureTableSQL, oldestRecordSQL, evidenceCountSQL, evidenceAppSQL, evidenceRefusalsSQL, evidenceCompressionSQL, evidenceGuardRecordsSQL, evidenceInjectionSQL, auditGapsSQL} {
 		_, _ = f.fixedBlock(q)
 	}
 	for _, n := range blockSizes {

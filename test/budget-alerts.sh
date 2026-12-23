@@ -25,7 +25,7 @@ trap 'rc=$?; cleanup; on_exit "$rc"' EXIT
 
 kubectl -n "$NS" delete "budgets.$G" alerts-ml --ignore-not-found >/dev/null 2>&1 || true
 ensure_llm_setup "$NS"
-kubectl -n "$NS" rollout status deploy/ambit-ratelimit deploy/ambit-valkey --timeout=180s >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-ratelimit statefulset/ambit-valkey --timeout=180s >/dev/null
 
 # 0 · a TLS receiver in the cluster: POST /hook keeps each message, GET :8080/messages returns them as JSON.
 cat > "$W/receiver.py" <<'PY'
@@ -150,7 +150,7 @@ ask() {
 }
 for i in 1 2 3 4 5 6 7 8; do ask "2 call $i"; done
 wait_ctr 8 "2 after eight calls"
-messages() { kubectl -n "$NS" exec deploy/budget-alerts-receiver -- python -c 'import urllib.request;print(urllib.request.urlopen("http://localhost:8080/messages").read().decode())'; }
+messages() { kubectl -n "$NS" exec deploy/budget-alerts-receiver -- python -c 'import sys,urllib.request;print(urllib.request.urlopen("http://localhost:"+sys.argv[1]+"/messages").read().decode())' "$MOCK_PORT"; }
 count() { messages | uv run --no-project python -c 'import json,sys;print(len(json.load(sys.stdin)))'; }
 wait_for 120 '[[ $(count) == 1 ]]' || fail "2 no 80 % message within two minutes (got $(count)): $(messages)"
 messages | uv run --no-project python -c 'import json,sys

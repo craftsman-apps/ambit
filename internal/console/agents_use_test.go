@@ -1,6 +1,7 @@
 package console
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -154,6 +155,7 @@ type useDB struct {
 	tools  [][]driver.Value
 	asked  []string
 	onLast func() // runs when the last-use query is asked: something that happens while the read runs
+	lastOf string // the agent with a call, if not grok-bot
 }
 
 func (d *useDB) Connect(context.Context) (driver.Conn, error) { return useConn{d}, nil }
@@ -171,7 +173,7 @@ func (c useConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue
 		if c.d.onLast != nil {
 			c.d.onLast()
 		}
-		return &useRows{cols: 2, rows: [][]driver.Value{{"grok-bot", time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}}}, nil
+		return &useRows{cols: 2, rows: [][]driver.Value{{cmp.Or(c.d.lastOf, "grok-bot"), time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}}}, nil
 	case strings.Contains(q, "system.tables"):
 		if c.d.viewEr != nil {
 			return nil, c.d.viewEr

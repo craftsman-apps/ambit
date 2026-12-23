@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -215,7 +216,12 @@ func conditionsOf(obj client.Object) []metav1.Condition {
 	return nil
 }
 
-func (c *Catalog) change(w http.ResponseWriter, r *http.Request, _ Session) {
+// An admin follows every change. An approver follows the pull request of a server request only: their approval opens it.
+func (c *Catalog) change(w http.ResponseWriter, r *http.Request, s Session) {
+	if !decides(s) {
+		writeErr(w, http.StatusForbidden, changesForAdmins)
+		return
+	}
 	if c.GitOps == nil {
 		writeErr(w, http.StatusNotFound, "the console is not in GitOps mode")
 		return
@@ -225,11 +231,41 @@ func (c *Catalog) change(w http.ResponseWriter, r *http.Request, _ Session) {
 		writeErr(w, http.StatusBadRequest, "number must be a pull request number")
 		return
 	}
+	// Who is not an admin follows the pull requests of server requests only. The requests are read first, so that another
+	// number gives the same answer whatever it belongs to.
+	var qs []v1.ServerRequest
+	notOfARequest := "no pull request #" + strconv.Itoa(n) + " of a server request"
+	if !seesAll(s) {
+		if qs, err = c.requests(r); err != nil {
+			serverErr(w, err)
+			return
+		}
+		if !slices.ContainsFunc(qs, func(q v1.ServerRequest) bool { return strings.HasSuffix(q.Status.PullRequest, "/"+strconv.Itoa(n)) }) {
+			writeErr(w, http.StatusNotFound, notOfARequest)
+			return
+		}
+	}
 	ch, err := c.timeline(r.Context(), n)
 	if err != nil {
 		slog.Error("change timeline", "number", n, "err", err)
-		writeErr(w, http.StatusBadGateway, "could not read pull request #"+strconv.Itoa(n)+" in "+c.GitOps.Repository+": "+err.Error())
+		said := " in " + c.GitOps.Repository + ": " + err.Error()
+		if !seesAll(s) {
+			said = "; try again later, or ask an admin"
+		}
+		writeErr(w, http.StatusBadGateway, "could not read pull request #"+strconv.Itoa(n)+said)
 		return
+	}
+	if !seesAll(s) {
+		// The end of an address is not the address: a request of another repository can end in the same number.
+		if !slices.ContainsFunc(qs, func(q v1.ServerRequest) bool { return q.Status.PullRequest == ch.URL }) {
+			writeErr(w, http.StatusNotFound, notOfARequest)
+			return
+		}
+		for i := range ch.Steps { // the status text of a server is for admins, as in the server list
+			if ch.Kind == "server" && ch.Steps[i].Name == "Applied" {
+				ch.Steps[i].Detail = ""
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, ch)
 }

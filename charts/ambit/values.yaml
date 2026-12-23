@@ -458,6 +458,9 @@ evidence:
       queueBytes: 8388608  # 8 MiB
   collector:
     image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    # Collector pods. Two keep one collector ready while the other restarts or its node drains; a cluster with one node
+    # still runs both (the node rules are preferred, not required). The memory limit below is for each pod.
+    replicas: 2
     resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
 
 notifications:
@@ -539,8 +542,9 @@ alerts:
 protection:
   # MCP guardrails (ambit-guard): tool pinning and masking of personal data in tool results.
   enabled: false
-  # How often each server's tools are read again; a changed definition is hidden at once, and calls to it
-  # are refused from the next read.
+  # How often each server's tools are read again. The guard uses the newest tool list when it decides on a
+  # call: a changed definition that a tool list showed is hidden and refused at once, any other from the
+  # next read. A shared server's tool works again after the next read of its tools and a new tool list (docs/concepts.md).
   toolsRefresh: 10m
   # Records of compressed tool results (Server spec.resultCompression; written only with evidence.enabled).
   compressionAudit:

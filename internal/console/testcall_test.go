@@ -388,7 +388,11 @@ func TestListToolsNamesTheToolsThatWaitForApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	// read has Fingerprint "" in the status and "old" in the pin: changed; the others match
-	res := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/tools", f.cookie("user01@acme.com", RoleViewer), map[string]any{}))
+	viewer := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/tools", f.cookie("user01@acme.com", RoleViewer), map[string]any{}))
+	if viewer.Text != "1 read-only tool: echo. Some tools wait for approval. The gateway hides them until an admin approves them." {
+		t.Errorf("viewer: %+v", viewer)
+	}
+	res := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/tools", f.cookie("user01@acme.com", RoleAdmin), map[string]any{}))
 	if res.Outcome != "answered" || res.Text != "1 read-only tool: echo. Waiting for approval, hidden by the gateway until an admin approves them: read." {
 		t.Errorf("%+v", res)
 	}
@@ -397,9 +401,13 @@ func TestListToolsNamesTheToolsThatWaitForApproval(t *testing.T) {
 	if err := f.k8s.Update(t.Context(), &srv); err != nil {
 		t.Fatal(err)
 	}
-	r := f.call(t, "POST", "/api/test/server/crm/tools", f.cookie("user01@acme.com", RoleViewer), map[string]any{})
+	r := f.call(t, "POST", "/api/test/server/crm/tools", f.cookie("user01@acme.com", RoleAdmin), map[string]any{})
 	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "wait for approval: read, echo") {
 		t.Errorf("%d %s", r.Code, r.Body)
+	}
+	r = f.call(t, "POST", "/api/test/server/crm/tools", f.cookie("user01@acme.com", RoleViewer), map[string]any{})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "wait for approval. The gateway hides") || strings.Contains(r.Body.String(), "echo") {
+		t.Errorf("viewer: %d %s", r.Code, r.Body)
 	}
 }
 
@@ -737,8 +745,12 @@ func TestAToolThatNeedsArgumentsIsReachedNotFailed(t *testing.T) {
 	}
 	f.gw.toolError = "database is down"
 	res := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", ck, map[string]any{"tool": "echo"}))
+	if res.Outcome != "failed" || res.Text != "echo returned an error. (The test sends no arguments.) An admin can see the error text." {
+		t.Errorf("another tool error, viewer: %+v", res)
+	}
+	res = decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", f.cookie("user01@acme.com", RoleAdmin), map[string]any{"tool": "echo"}))
 	if res.Outcome != "failed" || !strings.Contains(res.Text, "echo returned an error: database is down") {
-		t.Errorf("another tool error: %+v", res)
+		t.Errorf("another tool error, admin: %+v", res)
 	}
 }
 

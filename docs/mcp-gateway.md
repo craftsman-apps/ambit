@@ -72,7 +72,7 @@ The MCP gateway speaks **2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05** wit
 
 **No open event streams.** A `GET` on the MCP address is answered with HTTP 405, and `subscriptions/listen` is refused. MCP allows both, and clients keep working. A client does not get the message "the tool list changed" by itself: it sees a new or removed tool at its next `tools/list`, or in a new session. A tool call and its progress messages arrive on the answer of the call itself, so they are not affected.
 
-**Stops and offboarding.** A stop of an agent, an offboarding and a change of access rules act on the next request. A call that is already running finishes. A restart of the gateway pods does not end it sooner: a pod that stops gives its running requests up to about a minute, and ends the ones that still run then. For a server that Ambit runs from an image, a tool call ends after 60 seconds at the latest, with the error `Timeout`. To end requests that run longer, restart the gateway pods (this ends the running calls of everyone):
+**Stops and offboarding.** A stop of an agent, an offboarding and a change of access rules act on the next request. A call that is already running finishes. A restart of the gateway pods does not end it sooner: a pod that stops gives its running requests up to about a minute, and ends the ones that still run then. For an image server with `transport: stdio` (the default), ToolHive's streamable HTTP proxy in front of it ends an MCP request after 60 seconds at the latest, with the error `Timeout` (JSON-RPC code `-32000` on an event-stream answer, HTTP 504 on a plain JSON answer). That is ToolHive's default request timeout for its stdio proxy; ToolHive's `TOOLHIVE_PROXY_REQUEST_TIMEOUT` changes it, and Ambit does not set it. An image server with `transport: streamable-http` or `transport: sse` runs its own HTTP server behind ToolHive's transparent proxy, which sets no time limit on a call: the call lasts until the server answers, the client stops it, or the gateway pod stops. To end requests that run longer, restart the gateway pods (this ends the running calls of everyone):
 
 ```sh
 kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'
@@ -81,6 +81,19 @@ kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gat
 A pod that stops lets running requests finish for up to about a minute.
 
 **In Audit** these refusals have the reason `mcp-version` or `event-stream` ([Why a call was refused](audit.md#why-a-call-was-refused)). Both are normal for clients that try the newest version first, or that ask for an event stream after they connect: such a client leaves one or a few records of each when it connects, and then works.
+
+## Server versions and restarts
+
+Ambit speaks MCP 2025-11-25 and older with servers. A server that also speaks a newer version works as long as Ambit's request is the first one after its start, so the controller asks in 2025-11-25.
+
+A server that runs from an image over `stdio` can have been locked to a newer version already (it keeps the version of its first request). Ambit restarts its pod once for each change of the `Server` that meets such a refusal, and `Ready` says `Restarting` meanwhile; when the cluster refuses the change for 3 minutes, Ambit gives the restart up and the server shows `NewestVersionOnly`. The `Server`'s tools and approvals stay. When the server still refuses, `Ready` is `False`, reason `NewestVersionOnly`: use a version of the server that also accepts 2025-11-25. A remote server is not restarted and shows the same reason at once. The environment variable name `AMBIT_SERVER_RESTART` belongs to Ambit: a `Server` that sets it itself is not restarted by Ambit, and the message gives the command.
+
+A server that answered before and does not answer now shows `ToolsRead=False`, reason `ReadFailed`; Ambit notices it at its next read of the server's tools.
+
+After the pod of a server restarts:
+
+- A client may need a new session. Some servers (for example the time and the Terraform server) need a new `initialize` from the client; others (for example the memory server) go on without one.
+- While a server is not up, a tool list can leave out its tools without an error. List again, or open a new session.
 
 ## Where Ambit does not fit
 

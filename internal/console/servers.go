@@ -22,7 +22,6 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/apprecord"
 	"github.com/craftsman-apps/ambit/internal/controller"
-	"github.com/craftsman-apps/ambit/internal/identity"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -106,6 +105,8 @@ type RequestView struct {
 	Note  string `json:"note"`
 	// ApprovingBy is who is approving the request right now (its claim, #526): the page shows it and offers no decision meanwhile.
 	ApprovingBy string `json:"approvingBy"`
+	// Settings are sent to approvers and admins only (see RequestSettings).
+	Settings *RequestSettings `json:"settings,omitempty"`
 }
 
 // RequestInput asks for a server that runs in the cluster (Image) or one reached by URL, usually
@@ -125,14 +126,31 @@ type RequestInput struct {
 // remoteURLRE is the CRD's pattern: no query or fragment, where tokens tend to leak.
 var remoteURLRE = regexp.MustCompile(`^https?://[^/?#]+(/[^?#]*)?$`)
 
+// hasUserInfo says whether the address has a user name or password before the host. Such an address is refused: addresses
+// are stored, shown and written to the audit, so they are no place for a secret. It reads the text, because the CRD takes
+// addresses that url.Parse refuses.
+func hasUserInfo(raw string) bool {
+	_, rest, _ := strings.Cut(raw, "://")
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.Contains(rest, "@")
+}
+
+// asciiOnly is the rest of the error of an address that validURL refuses.
+const asciiOnly = " Use printable ASCII only: a host with other letters is written in its xn-- form."
+
+const noUserInfo = "must not contain a user name or password (the part before @): an address is not a safe place for a secret"
+
 // validURL parses a server or app URL fully: the pattern alone lets through a bad port ("host:bad"),
-// a bad escape ("%zz") or an empty host, which later code would trip over.
+// a bad escape ("%zz") or an empty host, which later code would trip over. Only printable ASCII is taken: a space, a
+// character that is not visible or a letter that looks like another one would show the approver another address.
 func validURL(raw string) bool {
-	if !remoteURLRE.MatchString(raw) {
+	if !remoteURLRE.MatchString(raw) || strings.ContainsFunc(raw, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
 		return false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" {
+	if err != nil || u.Hostname() == "" || u.User != nil {
 		return false
 	}
 	if p := u.Port(); p != "" {
@@ -182,7 +200,7 @@ func (c *Catalog) servers(r *http.Request) ([]v1.Server, error) {
 	return l.Items, nil
 }
 
-func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session) {
+func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, sess Session) {
 	servers, err := c.servers(r)
 	if err != nil {
 		serverErr(w, err)
@@ -193,7 +211,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 		serverErr(w, err)
 		return
 	}
-	out := []ServerView{}
+	out, own := []ServerView{}, []CatalogServer{}
 	for _, s := range servers {
 		v := ServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, Image: s.Spec.Image, URL: s.Spec.URL, Connection: s.Spec.Connection, Transport: s.Spec.Transport,
 			Ready: "Unknown", Tools: listedTools(s.Status.Tools), RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
@@ -206,7 +224,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 		if cond := meta.FindStatusCondition(s.Status.Conditions, "Ready"); cond != nil {
 			v.Ready, v.Message = string(cond.Status), cond.Message
 		}
-		if s.Spec.Connection != "" && c.Tools != nil {
+		if seesAll(sess) && s.Spec.Connection != "" && c.Tools != nil {
 			if who, ok, err := c.Tools.readerOf(r.Context(), &s); err != nil {
 				slog.Warn("cannot look up the tool reader", "server", s.Name, "error", err)
 			} else if ok {
@@ -220,11 +238,19 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 			v.ToolsRead, v.ToolsReadMessage, v.ToolsReadReason = string(cond.Status), cond.Message, cond.Reason
 		}
 		for _, ar := range rules {
-			if slices.ContainsFunc(ar.Spec.Servers, func(sa v1.ServerAccess) bool { return sa.Name == s.Name }) {
+			if (seesAll(sess) || ruleApplies(ar.Spec, sess)) && slices.ContainsFunc(ar.Spec.Servers, func(sa v1.ServerAccess) bool { return sa.Name == s.Name }) {
 				v.Rules = append(v.Rules, ar.Name)
 			}
 		}
+		if !seesAll(sess) {
+			own = append(own, catalogServer(s, v, v.Rules))
+			continue
+		}
 		out = append(out, v)
+	}
+	if !seesAll(sess) {
+		writeJSON(w, http.StatusOK, own)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -525,7 +551,7 @@ func inRepoAddMessage(repository, name, orElse string) string {
 
 func requestView(q v1.ServerRequest) RequestView {
 	v := RequestView{Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
-		URL: q.Spec.Server.URL, Connection: q.Spec.Server.Connection,
+		URL: apprecord.HideUserInfo(q.Spec.Server.URL), Connection: q.Spec.Server.Connection,
 		Transport: q.Spec.Server.Transport, Reason: q.Spec.Reason, RequestedBy: q.Spec.RequestedBy, RequestedAt: q.CreationTimestamp.Time,
 		Decision: q.Status.Decision, DecidedBy: q.Status.DecidedBy, Comment: q.Status.Comment, PullRequest: q.Status.PullRequest}
 	v.ApprovingBy = claimedBy(&q)
@@ -551,18 +577,31 @@ func (c *Catalog) requests(r *http.Request) ([]v1.ServerRequest, error) {
 	return l.Items, nil
 }
 
-func (c *Catalog) listRequests(w http.ResponseWriter, r *http.Request, _ Session) {
+func (c *Catalog) listRequests(w http.ResponseWriter, r *http.Request, s Session) {
 	qs, err := c.requests(r)
 	if err != nil {
 		serverErr(w, err)
 		return
 	}
+	var since time.Time
+	if !decides(s) {
+		if since, err = c.holderSince(r.Context(), s); err != nil {
+			serverErr(w, err)
+			return
+		}
+	}
 	out := []RequestView{}
 	for _, q := range qs {
+		if !mayReadRequest(&q, s, since) {
+			continue
+		}
 		// ponytail: one GitHub lookup per undecided request with a pull request, on every listing.
 		state, note := c.followPR(r.Context(), &q)
 		v := requestView(q)
 		v.State, v.Note = state, note
+		if decides(s) && q.Status.Decision == "" { // read while there is something to decide
+			v.Settings = requestSettings(q.Spec.Server)
+		}
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -597,8 +636,10 @@ func (c *Catalog) validateRequest(r *http.Request, in *RequestInput) error {
 		return badField("url", "Give either an image or a URL, not both: an image runs the server in the cluster; a URL reaches one already running elsewhere.")
 	case in.Image != "" && !digestRE.MatchString(in.Image):
 		return badField("image", "Pin the image by digest, like ghcr.io/org/server@sha256:<64 hex characters>. A tag can later point to different code.")
+	case hasUserInfo(in.URL):
+		return badField("url", "The URL "+noUserInfo+".")
 	case in.URL != "" && !validURL(in.URL):
-		return badField("url", "The URL must look like https://host/path, without a query string or a fragment (#).")
+		return badField("url", "The URL must look like https://host/path, without a query string or a fragment (#)."+asciiOnly)
 	case in.URL != "" && strings.HasPrefix(in.URL, "http://") && !plainHTTPOK(in.URL):
 		return badField("url", "Use https for a server outside the cluster. Plain http is only for services inside the cluster (*.svc).")
 	case in.URL != "" && in.Transport == "stdio":
@@ -697,7 +738,7 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 			return
 		}
 		q = &v1.ServerRequest{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace},
+			ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace, Annotations: map[string]string{requestedByPersonKey: s.Person}},
 			Spec: v1.ServerRequestSpec{ServerName: in.ServerName, Reason: in.Reason, RequestedBy: s.Email,
 				Server: v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: transport, DisplayName: in.DisplayName}},
 		}
@@ -928,6 +969,12 @@ func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v
 // approvalRefusal is the reason a request cannot be approved as it is written, or nil. The request itself cannot be changed
 // (its spec is fixed), so the way on is a new request.
 func approvalRefusal(q *v1.ServerRequest, ownSecrets []string) *fieldError {
+	if hasUserInfo(q.Spec.Server.URL) {
+		return badField("url", "The URL of this request "+noUserInfo+". Deny this request, and ask the requester to make a new one without them.")
+	}
+	if u := q.Spec.Server.URL; u != "" && !validURL(u) {
+		return badField("url", "The URL of this request is not a valid address."+asciiOnly+" Deny this request, and ask the requester to make a new one.")
+	}
 	if v1.ServerNameRefused(q.Spec.ServerName, q.Spec.Server) {
 		return badField("serverName", "The server name %q ends in -proxy or -headless. A server that runs from an image and speaks streamable-http or sse cannot have such a name: its Services would be named like those of another server. Deny this request, and ask the requester to make a new request under another name.", q.Spec.ServerName)
 	}
@@ -981,6 +1028,20 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 	// request written with kubectl cannot put its server on the internet, or give it a folder, through an approval.
 	srv.Spec.FrontDoor = nil
 	srv.Spec.TemporaryFolder = nil
+	// Nobody approves what the page does not show. In GitOps mode the pull request shows the whole Server.
+	if c.GitOps == nil {
+		unshown, err := unshownSettings(srv.Spec)
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+		if len(unshown) > 0 {
+			msg := "This request has settings that the console does not show (" + strings.Join(unshown, ", ") + "), so it cannot be approved here. Upgrade the console, or deny the request."
+			c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, msg), q)
+			writeErr(w, http.StatusConflict, msg)
+			return
+		}
+	}
 	if c.GitOps != nil {
 		// GitOps mode: approval opens the pull request; merging it is the second review, and the
 		// Server appears when Argo CD syncs.
@@ -1091,13 +1152,30 @@ func (c *Catalog) withdrawRequest(w http.ResponseWriter, r *http.Request, s Sess
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	q, ok := c.waiting(w, r, s, AppWithdrawRefused)
-	if !ok {
+	// Whose request it is comes before every other check: a person who may not read the request learns nothing about it, and
+	// gets the answer of a name that does not exist. A request that cannot be read stops here.
+	since, err := c.holderSince(r.Context(), s)
+	if err != nil {
+		serverErr(w, err)
 		return
 	}
-	if !strings.EqualFold(q.Spec.RequestedBy, s.Email) {
-		c.recordApp(r.Context(), requestEvent(AppWithdrawRefused, s, q, "not the requester"), q)
-		writeErr(w, http.StatusForbidden, "only the person who made this request can withdraw it")
+	var other v1.ServerRequest
+	err = c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &other)
+	if err != nil && !apierrors.IsNotFound(err) {
+		serverErr(w, err)
+		return
+	}
+	if err == nil && !ownRequest(&other, s, since) {
+		c.recordApp(r.Context(), requestEvent(AppWithdrawRefused, s, &other, "not the requester"), &other)
+		if !mayReadRequest(&other, s, since) {
+			writeErr(w, http.StatusNotFound, "no server request named "+r.PathValue("name"))
+			return
+		}
+		writeErr(w, http.StatusForbidden, "only the person who asked can withdraw it")
+		return
+	}
+	q, ok := c.waiting(w, r, s, AppWithdrawRefused)
+	if !ok {
 		return
 	}
 	if !c.decide(w, r, s, q, "Withdrawn", in.Comment) {
@@ -1217,10 +1295,8 @@ func (c *Catalog) myAccess(w http.ResponseWriter, r *http.Request, s Session) {
 	}
 	out := MyAccess{Groups: nonNil(s.Groups), Models: []string{}, Servers: []ServerAccess{}}
 	bySrv := map[string]*ServerAccess{}
-	email, hasEmail := identity.CanonicalEmail(s.Email)
 	for _, ar := range rules {
-		if !ar.Spec.AllSignedIn && !slices.ContainsFunc(ar.Spec.Groups, func(g string) bool { return slices.Contains(s.Groups, g) }) &&
-			(!hasEmail || !slices.Contains(ar.Spec.Users, email)) {
+		if !ruleApplies(ar.Spec, s) {
 			continue
 		}
 		for _, m := range ar.Spec.Models {

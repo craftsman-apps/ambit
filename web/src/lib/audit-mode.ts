@@ -71,8 +71,20 @@ export function switchCheck(s: WouldRefuse, rulesSince: string | undefined, now:
 }
 
 // What the pages say about a model or a tool that no access rule names: closed in enforcing mode, let through (and
-// marked) in audit-only mode.
-export function closedWording(audit: boolean) {
+// marked) in audit-only mode. A person who is not an admin gets only the rules that apply to them (admin false), so the
+// words say what is open to them and never that something is closed to everyone.
+export function closedWording(audit: boolean, admin = true) {
+  if (!admin) {
+    const how = audit ? " Audit-only mode: what no rule names is let through and marked as would be refused." : "";
+    return {
+      rules: "The access rules that apply to you. Only your own groups and address are shown in them." + how,
+      noRules: "No access rule applies to you. Ask an admin for one.",
+      models: "The model catalog. You can use a model when an access rule includes you." + how,
+      servers: "You can use the tools of a server when an access rule includes you. Every call goes through the gateway." + how,
+      noServerRule: audit ? "No rule for you" : "Not open to you",
+      count: (n: number) => `${n} not open to you`,
+    };
+  }
   if (audit) return {
     rules: "Who may use which models and MCP tools. Audit-only mode: anything no rule names is let through and marked as would be refused.",
     noRules: "No access rules yet. In audit-only mode every model is let through and marked as would be refused.",

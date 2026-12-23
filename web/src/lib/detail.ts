@@ -43,7 +43,9 @@ export type RuleUse = { rule: string; what: string; who: string; none?: true }; 
 export const ruleWho = (r: RuleView) => (r.allSignedIn ? "Everyone signed in" : [...r.groups, ...r.users].join(", ") || "nobody");
 
 // The empty "Who can use it": the sentence says what it means. In audit-only mode nothing is closed, only marked.
-export const noRuleText = (kind: Kind, audit: boolean) => audit
+export const noRuleText = (kind: Kind, audit: boolean, admin = true) => !admin
+  ? `No access rule includes you for this ${kinds[kind].word}. ${audit ? "In audit-only mode it is let through and marked as would be refused." : "It is not open to you. Ask an admin for a rule."}`
+  : audit
   ? `No access rule names this ${kinds[kind].word}. In audit-only mode it is let through and marked as would be refused.`
   : `No access rule names this ${kinds[kind].word}. It is closed to everyone until an access rule names it.`;
 

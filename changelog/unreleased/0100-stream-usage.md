@@ -1,5 +1,5 @@
-- **A streamed answer without token counts is charged an estimate.** A spending limit counted nothing for it before. Usage and Audit show its token counts as not known, not as 0, and Usage says how many calls that is. A server or provider that sends no counts in a stream is charged the estimate on every streamed answer.
+- **A streamed answer without token counts is charged an estimate.** The estimate counts toward every spending limit. Usage and Audit show its token counts as not known, not as 0, and Usage says how many calls that is. A server or provider that sends no counts in a stream is charged the estimate on every streamed answer.
 - **The gateway sends `stream_options: {"include_usage": true}` for a streamed chat completion** and no longer forwards a client's other `stream_options`, so the token counts come once, at the end.
 - **Ambit answers `/v1/responses` requests directly; `background` is not supported** (the gateway sends `background: false`).
 - **A price change made in the console is written to the console's log** with the admin, the Model and the old and new prices.
-- A provider's `429` with a date in `Retry-After` is no longer shown as a Budget refusal, and a refusal with a minute or less to wait no longer names the window.
+- A provider's `429` with a date in `Retry-After` is no longer shown as a Budget refusal.

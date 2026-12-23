@@ -42,6 +42,8 @@ spec:
             # What the probe tokens of an emergency key rotation name (docs/oauth.md): the sign-in host and the MCP URL of the public route.
             - { name: AMBIT_OAUTH_ISSUER, value: {{ include "ambit.agents.tokenIssuer" . | quote }} }
             - { name: AMBIT_OAUTH_RESOURCE, value: {{ printf "https://%s/mcp" .Values.frontDoor.host | quote }} }
+            # For the person page: how long an agent keeps the groups of its own sign-in.
+            - { name: AMBIT_OAUTH_MAX_GRANT_DAYS, value: {{ .Values.oauth.maxGrantDays | default 0 | quote }} }
             {{- end }}
             {{- $capture := .Values.capture | default dict }}
             {{- if $capture.enabled }}

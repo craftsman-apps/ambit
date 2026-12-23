@@ -98,13 +98,13 @@ export function HomePage() {
           )}
           <OverviewCard id="models" title="Models" state={st(models)} footer={{ to: "/models", label: "Models" }}
             status={status("models", admin ? (models.data?.length ?? 0) === 0 : (a?.models?.length ?? 0) === 0)}
-            main={admin ? models.data?.length : a?.models?.length}
+            main={admin ? models.data?.length : a && (a.models.length || "None")}
             caption={admin ? closedWording(audit).count(closed) : "you can use"}
             rows={rowsOf(items, "models")}
             quiet={(admin ? (models.data?.length ?? 0) === 0 : (a?.models?.length ?? 0) === 0) ? (admin ? "No models yet." : "No model is open to you yet. Ask an admin for an access rule.") : "All models are ready."} />
           <OverviewCard id="servers" title="MCP servers" state={st(servers, requests)} footer={{ to: "/servers", label: "MCP servers" }}
             status={status("servers", admin ? (servers.data?.length ?? 0) === 0 : (a?.servers?.length ?? 0) === 0)}
-            main={admin ? servers.data?.length : a?.servers?.length}
+            main={admin ? servers.data?.length : a && (a.servers.length || "None")}
             caption={admin || approver ? `${waiting} waiting for an approver` : "you can use"}
             rows={rowsOf(items, "servers")}
             quiet={(admin ? (servers.data?.length ?? 0) === 0 : (a?.servers?.length ?? 0) === 0) ? "No MCP servers yet." : "All servers are ready."} />

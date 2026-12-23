@@ -100,6 +100,13 @@ class Full(unittest.TestCase):
         self.assertIn("AMD EPYC 7763", m["cpu"])
         self.assertTrue(m["run"].endswith("/50300586887"))
 
+    def test_an_old_rollback_report_says_the_upgrade_audit_was_not_measured(self):
+        c = self.by["rollback"]
+        self.assertFalse(c["detail"]["upgradeAudit"]["measured"])
+        self.assertIn("Upgrade audit: not measured in this report", c["summary"])
+        self.assertIn("upgrade audit: not measured", c["detail"]["notMeasured"])
+        self.assertEqual(c["status"], "warn")
+
     def test_the_strip_has_the_eight_marks_in_order_with_the_launch_wording(self):
         got = [(m["id"], m["value"]) for m in self.report["marks"]]
         self.assertEqual(got, [("scorecard", "Score 6.6 / 10"), ("bestpractices", "Passing, Baseline 1"), ("slsa", "Build L3"),
@@ -304,7 +311,7 @@ class Missing(unittest.TestCase):
         self.assertEqual(by["restarts"]["status"], "not_run")
         self.assertIn("restarts.json is missing", by["restarts"]["reason"])
         self.assertIsNone(by["restarts"]["value"])
-        self.assertEqual(by["rollback"]["status"], "pass")
+        self.assertEqual(by["rollback"]["status"], "warn")
 
     def test_an_unreadable_file_is_not_run_with_the_error(self):
         with tempfile.TemporaryDirectory() as d:
@@ -648,6 +655,28 @@ class Failed(unittest.TestCase):
         _, by = self.build(best_practices=None, allow_not_run=os.path.join(HERE, "proven-allowed-not-run.json"))
         self.assertIn("allowedReason", by["bestpractices"])
 
+    def test_a_measured_upgrade_audit_is_shown_in_the_rollback_check(self):
+        def f(d):
+            d["upgrade_audit"] = {"measured": True, "pass": True, "reason": "", "previous_version": "0.9.0",
+                                  "candidate_version": "0.10.0", "started": "2026-12-23T10:00:00Z", "ended": "2026-12-23T10:05:00Z",
+                                  "calls_sent": 4, "answered": 4, "records_stored": 4, "lost_records": 0,
+                                  "lost_by_part": {"gateway": 0, "guard": 0, "console": 0}, "duplicate_records": 0,
+                                  "not_connected_requests": 0, "unanswered_requests": 0, "unanswered_without_record": 0,
+                                  "audit_gap_ok": True, "store_away_gap_records": 1, "not_restarted": ["gateway", "clickhouse"],
+                                  "audit_gap_records": [{"part": "collector", "reason": "store-away"}]}
+        self.edit(os.path.join(self.proof, "suites", "rollback.json"), f)
+        _, by = self.build()
+        ua = by["rollback"]["detail"]["upgradeAudit"]
+        self.assertTrue(ua["measured"] and ua["pass"])
+        self.assertEqual(ua["lostByPart"], {"gateway": 0, "guard": 0, "console": 0})
+        self.assertEqual((ua["notConnected"], ua["unanswered"]), (0, 0))
+        self.assertIn("Upgrade audit: 4 requests sent, 4 answered, 4 records stored, lost: gateway 0, guard 0, console 0", by["rollback"]["summary"])
+        self.assertIn("Upgrade audit passed.", by["rollback"]["summary"])
+        self.assertIn("Not restarted by this upgrade: gateway, clickhouse.", by["rollback"]["summary"])
+        self.assertEqual(ua["notRestarted"], ["gateway", "clickhouse"])
+        self.assertEqual(by["rollback"]["status"], "pass")
+        self.assertIn("1 store-away", by["rollback"]["summary"])
+
     def test_lost_records_warn_and_a_failed_restart_suite_fails(self):
         r, by = self.build()
         self.assertEqual(by["restarts"]["status"], "warn")
@@ -671,6 +700,38 @@ class Failed(unittest.TestCase):
         self.edit(os.path.join(self.proof, "suites", "restarts.json"), f)
         _, by = self.build()
         self.assertEqual(by["restarts"]["reason"], "1 audit record lost while guard was stopped")
+
+    def test_an_old_restart_report_says_not_measured_and_a_new_one_allows_a_kill_loss(self):
+        _, by = self.build()
+        self.assertTrue(by["restarts"]["detail"]["notMeasured"])
+        self.assertIn("Not measured in this report", by["restarts"]["summary"])
+
+        def f(d):
+            d.update({"pass": True, "reason": "", "allow_duplicates": True,
+                      "duplicate_rule": "duplicates allowed (ALLOW_DUPLICATES=1)", "kill_window_seconds": 2.0,
+                      "console_audit_loss_measured": True, "not_measured": [],
+                      "stops": [{"id": "gateway", "planned": True, "method": "delete-pod", "ready_after_seconds": 2.0,
+                                 "errors": 0, "lost_records": 0, "not_answered": 0},
+                                {"id": "container-gateway", "planned": False, "method": "crictl-kill",
+                                 "ready_after_seconds": 1.0, "errors": 0, "lost_records": 12, "not_answered": 0}]})
+        self.edit(os.path.join(self.proof, "suites", "restarts.json"), f)
+        _, by = self.build()
+        self.assertEqual((by["restarts"]["status"], by["restarts"]["reason"]), ("pass", ""))
+        self.assertEqual(by["restarts"]["detail"]["notMeasured"], [])
+        self.assertTrue(by["restarts"]["detail"]["allowDuplicates"])
+        self.assertFalse(by["restarts"]["detail"]["stops"][1]["planned"])
+        self.assertEqual(len(by["restarts"]["detail"]["lost"]), 1)
+        rule = by["restarts"]["detail"]["passRule"]
+        self.assertIn("except collector+clickhouse, where store-away records are allowed and counted", rule)
+        self.assertIn("within 2 s before the container ended (1 s tolerance for whole-second times)", rule)
+        self.assertIn("including one written with no HTTP answer", rule)
+
+        def g(d):
+            d["stops"][0]["lost_records"] = 2
+        self.edit(os.path.join(self.proof, "suites", "restarts.json"), g)
+        _, by = self.build()
+        self.assertEqual((by["restarts"]["status"], by["restarts"]["reason"]),
+                         ("warn", "2 audit records lost while gateway was stopped"))
 
     def test_unexplained_trivy_hits_say_how_many_hits_are_left(self):
         self.edit(os.path.join(self.scan, "scan-summary.json"), lambda d: d["tools"]["trivy"].update(remainingCriticalHigh=1))

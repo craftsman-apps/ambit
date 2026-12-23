@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -326,6 +327,16 @@ func TestUpgradeNotesMatchTheDocs(t *testing.T) {
 		}
 		if i > 0 && semverLess(n.version, upgradeNotes[i-1].version) {
 			t.Errorf("upgradeNotes is not in release order at %s", n.version)
+		}
+	}
+	// From 0.10.0 on every section with a release in its heading has a line, so that `ambit upgrade` names it.
+	listed := map[string]bool{}
+	for _, n := range upgradeNotes {
+		listed[n.heading] = true
+	}
+	for _, m := range regexp.MustCompile(`(?m)^## (.*\((\d+\.\d+\.\d+)\))$`).FindAllStringSubmatch(string(b), -1) {
+		if !semverLess(m[2], "0.10.0") && !listed[m[1]] {
+			t.Errorf("upgradeNotes has no line for the section %q of docs/upgrading.md", m[1])
 		}
 	}
 	if got := upgradeLinks("0.2.0", "0.4.0"); len(got) != 3 || !strings.Contains(got[1], "#to-the-release-with-access-rules-that-name-people") ||

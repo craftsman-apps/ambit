@@ -360,6 +360,10 @@ spec:
                   - name
                   type: object
                 type: array
+              toolsReadAt:
+                description: When the controller last read the tools of this server.
+                format: date-time
+                type: string
             type: object
         required:
         - spec

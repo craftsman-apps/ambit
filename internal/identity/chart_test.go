@@ -154,6 +154,20 @@ func TestChartUsesTheSameFragments(t *testing.T) {
 	}
 }
 
+// The guard keeps what a tool list showed by the person the token broker is told (identity.PersonAttr).
+func TestGuardPersonIsTheBrokersPerson(t *testing.T) {
+	for issuer, args := range map[string][]string{"": nil, "https://auth.example.com": {"--set", "agents.tokenIssuer=https://auth.example.com"}} {
+		d := render(t, append([]string{"--set", "protection.enabled=true"}, args...)...)
+		p := get(t, find(t, d, "AgentgatewayPolicy", "ambit-mcp-guard"), "spec", "backend", "mcp", "guardrails", "processors").([]any)[0]
+		if got := get(t, p, "remote", "metadata", "person"); got != PersonAttr(issuer) {
+			t.Errorf("issuer %q: person = %v, want %s", issuer, got, PersonAttr(issuer))
+		}
+		if got := get(t, p, "remote", "metadata", "subject"); got != Principal(false) {
+			t.Errorf("issuer %q: subject = %v, want %s", issuer, got, Principal(false))
+		}
+	}
+}
+
 // #203: the guard's compression records name the caller with the access log's own expressions, and carry the call
 // ID the access log writes, so the two records of one call agree. compressionAudit.caller false drops the caller only.
 func TestGuardRecordsUseTheAccessLogExpressions(t *testing.T) {

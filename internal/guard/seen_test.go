@@ -164,8 +164,9 @@ func (w *world) want(server string, allowed bool, why string, persons ...string)
 	}
 }
 
-// A shared server: what a list showed holds until the controller has read the tools later; a list never removes it.
-func TestSharedEntryHoldsUntilALaterRead(t *testing.T) {
+// A shared server: an approved tool stays refused until the controller has read the tools later and then a list shows
+// the approved definition.
+func TestSharedEntryHoldsUntilALaterReadAndAList(t *testing.T) {
 	w := newWorld(t)
 	w.want("crm", true, "approved")
 	w.read("crm")
@@ -173,15 +174,74 @@ func TestSharedEntryHoldsUntilALaterRead(t *testing.T) {
 	w.sees("crm", "a", otherDef)
 	w.want("crm", false, "a list showed another definition", "a", "b")
 	w.sees("crm", "b", approvedDef) // a second page, or an older list that finishes later
-	w.want("crm", false, "a list does not remove the entry")
+	w.want("crm", false, "a list without a later read does not remove the entry")
 	w.wait(30 * time.Second)
 	w.read("crm")
+	w.sees("crm", "a", approvedDef)
 	w.want("crm", false, "a read within the clock margin")
 	w.wait(time.Minute)
 	w.read("crm")
-	w.want("crm", true, "a later read, the approved definition")
+	w.want("crm", false, "a later read alone")
+	w.sees("crm", "a", approvedDef)
+	w.want("crm", true, "a later read and then the approved definition listed")
 	if w.entries() != 0 {
 		t.Errorf("%d entries left", w.entries())
+	}
+}
+
+// A list in pages, two changes and pages listed at once.
+func TestEntryEndsByTimeNotByPages(t *testing.T) {
+	w := newWorld(t)
+	w.list("github", "a", "a@example.com", `,"nextCursor":"2"`, approvedDef)
+	w.sees("github", "a", otherDef)
+	w.wait(2 * time.Minute)
+	w.sees("github", "a", approvedDef)
+	w.want("github", true, "a list in pages before, the approved definition two minutes later")
+
+	w.sees("github", "a", otherDef)
+	w.sees("github", "a", thirdDef)
+	w.approve("github", fingerprintOf(thirdDef))
+	w.wait(2 * time.Minute)
+	w.sees("github", "a", thirdDef)
+	w.want("github", true, "two changes, the newest approved and listed later")
+
+	w.approve("github", good)
+	w.list("github", "a", "a@example.com", `,"nextCursor":"2"`, otherDef)
+	w.sees("github", "a", approvedDef)
+	w.want("github", false, "page one with another definition, page two at once")
+}
+
+// An entry takes little, and a full memory does not sweep on every name.
+func TestSeenBytesAndWorkAreBounded(t *testing.T) {
+	w := newWorld(t)
+	for i := range 30 {
+		w.sees("crm", "a", strings.Replace(otherDef, "get_customer", fmt.Sprintf("%d%s", i, strings.Repeat("x", 1<<20)), 1))
+	}
+	size := 0
+	for _, m := range w.g.seen.servers {
+		for k, e := range m.entries {
+			size += len(k.person) + len(k.tool) + len(e.fingerprint)
+		}
+	}
+	if w.entries() != 30 || size >= 1<<20 {
+		t.Errorf("%d entries, %d bytes", w.entries(), size)
+	}
+
+	w = newWorld(t)
+	w.read("crm")
+	var defs []string
+	for i := range 40000 {
+		defs = append(defs, fmt.Sprintf(`{"name":"t%d","inputSchema":{}}`, i))
+	}
+	took := func(server string) time.Duration {
+		start := time.Now()
+		w.sees(server, "a", defs...)
+		return time.Since(start)
+	}
+	// "none" is no Server here: it has no UID, so nothing is remembered.
+	plain := took("none")
+	if full := took("crm"); full > 3*plain {
+		t.Errorf("a full memory took %v, a Server without a UID %v", full, plain)
 	}
 }
 
@@ -209,7 +269,9 @@ func TestTwoDefinitionsSeen(t *testing.T) {
 		w.want("crm", false, name+": approving one of two does not remove the entry")
 		w.wait(2 * time.Minute)
 		w.read("crm")
-		w.want("crm", true, name+": a later read")
+		w.want("crm", false, name+": a later read alone")
+		w.sees("crm", "a", otherDef) // the approved definition by now
+		w.want("crm", true, name+": a later read and the approved definition listed")
 	}
 }
 
@@ -237,14 +299,13 @@ func TestPerPersonEntries(t *testing.T) {
 	w.want("github", false, "a later read")
 	w.sees("github", "a", approvedDef, approvedDef)
 	w.want("github", false, "the name twice")
+	w.sees("github", "a", otherDef)
+	w.sees("github", "a", approvedDef)
+	w.want("github", false, "own approved list at once")
+	w.wait(2 * time.Minute)
 	w.sees("github", "a", approvedDef)
 	w.want("github", true, "own approved list")
 
-	w.sees("github", "a", otherDef)
-	w.list("github", "a", "a@example.com", `,"nextCursor":"2"`, approvedDef)
-	w.want("github", false, "a list in pages")
-	w.sees("github", "a", approvedDef) // the last page has no cursor either
-	w.want("github", false, "a page of a list that has pages")
 }
 
 func TestWhoTheCallerIs(t *testing.T) {

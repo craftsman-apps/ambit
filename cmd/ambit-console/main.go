@@ -415,7 +415,9 @@ func run(ctx context.Context) error {
 			}()
 			go func() { <-ctx.Done(); bsrv.Close() }()
 			slog.Info("token broker ready", "grants", gns)
-			reader = &console.ToolReader{Conns: conns, Namespace: ns, Keys: keySvc, List: controller.ListToolsAt, TTL: 10 * time.Minute}
+			reader = &console.ToolReader{Conns: conns, Namespace: ns, Keys: keySvc, List: controller.ListToolsAt,
+				// Less than the controller's refresh time, which counts from the start of a read: the next read must not get this answer again.
+				TTL: 9 * time.Minute}
 			tsrv := &http.Server{Addr: ":8083", Handler: reader.Handler(), ReadHeaderTimeout: 10 * time.Second}
 			go func() {
 				if err := tsrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

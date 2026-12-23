@@ -240,9 +240,9 @@ With the older CRD the field is dropped, and a tool of a shared server that a li
 admin approves it or `ambit-guard` restarts. With `protection.enabled`:
 
 - After a server goes back to a tool's approved definition, the tool works again after a later read of the server's
-  tools (at most about two times `protection.toolsRefresh`): [Changed tools between two reads](concepts.md#changed-tools-between-two-reads).
-- On a server with `connection`, a call is refused when the gateway cannot tell which person calls, for example with an
-  API key made before keys named their person. Make a new key.
+  tools (at most about two times `protection.toolsRefresh`) and a new tool list: [Changed tools between two reads](concepts.md#changed-tools-between-two-reads).
+- On a server with `connection`, a call is refused when the gateway cannot tell which person calls: an API key made
+  before keys named their person (make a new key), and service accounts and agents that act as themselves.
 
 ## To the release where MCP tasks are not supported yet (0.9.0)
 

@@ -235,10 +235,13 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 			}
 			slog.Warn("guard: refused unapproved tool", "server", server, "tool", tool)
 			if unknownPerson {
-				return deny(fmt.Sprintf("Ambit cannot tell who is calling, so it cannot check tool %s on %s; sign in again or make a new key", tool, server)), nil
+				return deny(fmt.Sprintf("Ambit cannot tell which person is calling, so it cannot check tool %s on %s. A person signs in again or makes a new key; a service account cannot use a server with a connection", tool, server)), nil
 			}
 			if len(approved) == 0 {
 				return deny(fmt.Sprintf("%s has no approved tool definitions (none read yet, the last read listed none, or the Server could not be read), so tool %s is refused", server, tool)), nil
+			}
+			if fp, ok := approved[tool]; ok && newer && current[tool] == fp {
+				return deny(fmt.Sprintf("tool %s on %s changed since it was approved (a tool list showed another definition); if the Servers page shows no change, list the tools again later, otherwise an admin must approve it again", tool, server)), nil
 			}
 			return deny(fmt.Sprintf("tool %s on %s changed since it was approved; an admin must approve it again", tool, server)), nil
 		}
@@ -385,14 +388,6 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		}
 		return p
 	}
-	// A list that has more pages shows only a part: from then on no list of these servers removes what was remembered.
-	if next := bytes.TrimSpace(result["nextCursor"]); len(next) > 0 && !bytes.Equal(next, []byte("null")) {
-		for _, server := range resp.ServiceNames {
-			if p := pinsOf(server); p.Pinned && p.UID != "" && p.Connection != "" {
-				g.seen.paged(server, p)
-			}
-		}
-	}
 	for _, t := range tools {
 		var name, desc string
 		_ = json.Unmarshal(t["name"], &name)
@@ -421,7 +416,7 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		if pinned && p.UID != "" {
 			if changed {
 				g.seen.hide(server, p, person, tool, live)
-			} else if count[name] == 1 && len(bytes.TrimSpace(result["nextCursor"])) == 0 {
+			} else if count[name] == 1 {
 				g.seen.shown(p, person, tool)
 			}
 		}

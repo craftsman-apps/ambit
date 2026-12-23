@@ -556,7 +556,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	budgetsOver := map[string]bool{} // Budgets that do not fit in the gateway's policy
 	if r.RateLimit.Service != "" {
 		cfg, p, over := compileBudgets(budgets.Items, prices, r.Namespace, r.RateLimit, r.Route.Name)
-		r.refusal.limits = LimitFields(budgets.Items, over) // the access log names the enforced limits only
+		r.refusal.limits = LimitFields(budgets.Items) // the access log names the enforced limits only
 		for _, n := range over {
 			budgetsOver[n] = true
 		}

@@ -84,6 +84,29 @@ func (n *Notifier) build(ev Event, count int, now time.Time, c CaptureEvent) Mes
 	return m
 }
 
+// buildBudget makes the message of one Budget threshold. The Budget's name is the only name in it and passes clean, so
+// it cannot mention a channel, add a link or break the line. It holds no person, no email and no amount.
+func (n *Notifier) buildBudget(e BudgetEvent, now time.Time) Message {
+	name := clean(e.Budget, 253, "")
+	what := "request"
+	if e.What == "dollars" {
+		what = "dollar"
+	}
+	when, unit := "for today", "day"
+	switch e.Window {
+	case "week":
+		when, unit = "for this week", "week"
+	case "month":
+		when, unit = "for this month", "month"
+	}
+	return Message{
+		Text: fmt.Sprintf("Budget %s: %d%% of the group's %s limit %s is used. The %s ends %s UTC.",
+			name, e.Percent, what, when, unit, e.Ends.UTC().Format("2006-01-02 15:04")),
+		Event: e.Event, Time: now.UTC(), Count: 1, Link: n.cfg.PublicURL + "/budgets",
+		Budget: name, Percent: e.Percent, Limit: clean(e.Limit, 63, ":"),
+	}
+}
+
 func content(n int) string {
 	switch {
 	case n == 1:

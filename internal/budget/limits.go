@@ -104,6 +104,51 @@ func of(s v1.BudgetSpec) []Limit {
 	return out
 }
 
+// EffectiveBudgets returns the Budget that governs each group: the first by name, in group order. Other Budgets for
+// the same group are reported as DuplicateGroup by the controller.
+func EffectiveBudgets(budgets []v1.Budget) []v1.Budget {
+	sorted := append([]v1.Budget(nil), budgets...)
+	slices.SortStableFunc(sorted, func(a, b v1.Budget) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortStableFunc(sorted, func(a, b v1.Budget) int { return strings.Compare(a.Spec.Group, b.Spec.Group) })
+	var out []v1.Budget
+	seen := map[string]bool{}
+	for _, b := range sorted {
+		if !seen[b.Spec.Group] {
+			seen[b.Spec.Group] = true
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// EnforcedBudgets returns the names of the effective Budgets that the gateway enforces. It takes them oldest first
+// (creation time, then name), each whole or not at all, while the limits it takes (the compiled limits of its group)
+// fit GatewayLimits. A Budget that does not fit is left out; later ones that still fit are enforced. limits is
+// Compile(effective).
+func EnforcedBudgets(effective []v1.Budget, limits map[string][]Limit) map[string]bool {
+	order := append([]v1.Budget(nil), effective...)
+	slices.SortStableFunc(order, func(a, b v1.Budget) int {
+		if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+			if a.CreationTimestamp.Before(&b.CreationTimestamp) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	enforced := map[string]bool{}
+	used := 0
+	for _, b := range order {
+		n := len(limits[b.Spec.Group])
+		if used+n > GatewayLimits {
+			continue
+		}
+		used += n
+		enforced[b.Name] = true
+	}
+	return enforced
+}
+
 // Compile lists the limits of the effective Budgets (one for each group) by group. Audit finds the limit that refused by
 // its number, so a week or month limit gets 1 added until no other limit has its number, and past the largest number 1
 // taken away. The number is not part of the counter's key: a change of it restarts nothing.

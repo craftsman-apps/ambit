@@ -30,14 +30,15 @@ const (
 type limitEntry struct{ group, label string }
 
 // budgetLimits lists every limit of the enforced Budgets by the number the ratelimit service reports for it: the effective
-// Budgets without notEnforced (they do not fit in the gateway's policy). The numbers are compiled from all effective
+// Budgets that fit in the gateway's policy (budget.EnforcedBudgets). The numbers are compiled from all effective
 // Budgets, as in the policy.
-func budgetLimits(budgets []v1.Budget, notEnforced []string) map[string][]limitEntry {
+func budgetLimits(budgets []v1.Budget) map[string][]limitEntry {
 	out := map[string][]limitEntry{}
-	eff := EffectiveBudgets(budgets)
+	eff := limitlist.EffectiveBudgets(budgets)
 	limits := limitlist.Compile(eff)
+	enforced := limitlist.EnforcedBudgets(eff, limits)
 	for _, b := range eff {
-		if slices.Contains(notEnforced, b.Name) {
+		if !enforced[b.Name] {
 			continue
 		}
 		for _, l := range limits[b.Spec.Group] {
@@ -49,8 +50,8 @@ func budgetLimits(budgets []v1.Budget, notEnforced []string) map[string][]limitE
 }
 
 // LimitFields are ambit.limit and ambit.limit_group, or none without a limit.
-func LimitFields(budgets []v1.Budget, notEnforced []string) []any {
-	limits := budgetLimits(budgets, notEnforced)
+func LimitFields(budgets []v1.Budget) []any {
+	limits := budgetLimits(budgets)
 	if len(limits) == 0 {
 		return nil
 	}

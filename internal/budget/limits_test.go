@@ -6,6 +6,7 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
 
@@ -155,5 +156,59 @@ func TestNumbersStopAtTheLargest(t *testing.T) {
 	}
 	if len(seen) != 100 || !seen[4294967295] || !seen[4294967196] {
 		t.Fatalf("%d numbers", len(seen))
+	}
+}
+
+// EffectiveBudgets picks the first Budget by name for a group; EnforcedBudgets takes whole Budgets oldest first while
+// their limits fit the gateway's 16.
+func TestEnforcedBudgets(t *testing.T) {
+	ts := func(day int) metav1.Time { return metav1.NewTime(time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC)) }
+	two := func(name, group string, day int) v1.Budget {
+		return v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: ts(day)},
+			Spec: v1.BudgetSpec{Group: group, GroupRequestsPerDay: ptr.To[int64](100), UserRequestsPerDay: ptr.To[int64](10)}}
+	}
+	var budgets []v1.Budget
+	for i := range 10 { // two limits each: b00..b07 fit (16), b08 and b09 do not
+		budgets = append(budgets, two(fmt.Sprintf("b%02d", i), fmt.Sprintf("group-%02d", i), i+1))
+	}
+	eff := EffectiveBudgets(budgets)
+	if len(eff) != 10 || eff[0].Name != "b00" || eff[9].Name != "b09" {
+		t.Fatalf("effective %v", eff)
+	}
+	limits := Compile(eff)
+	fits := EnforcedBudgets(eff, limits)
+	for _, b := range eff {
+		if got := fits[b.Name]; got != (b.Name < "b08") {
+			t.Errorf("%s enforced %v", b.Name, got)
+		}
+	}
+	// The oldest are chosen whatever the group names are; a big Budget that does not fit is skipped, a later small one fits.
+	old := two("old", "zz-group", 1) // 2 limits
+	var many []v1.Budget
+	many = append(many, old)
+	for i := 2; i <= 7; i++ { // six fillers, 12 limits: 14 used when big is considered
+		many = append(many, two(fmt.Sprintf("f%d", i), fmt.Sprintf("group-%d", i), i))
+	}
+	big := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "big", CreationTimestamp: ts(8)}, Spec: v1.BudgetSpec{Group: "zz-big",
+		GroupRequestsPerDay: ptr.To[int64](9), UserRequestsPerDay: ptr.To[int64](9), GroupRequestsPerMinute: ptr.To[int64](9), UserRequestsPerMinute: ptr.To[int64](9)}} // 4 limits: 18 > 16, skipped
+	small := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "small", CreationTimestamp: ts(9)}, Spec: v1.BudgetSpec{Group: "aaa-small", GroupRequestsPerDay: ptr.To[int64](5)}} // 1 limit: 15 <= 16
+	many = append(many, big, small)
+	eff = EffectiveBudgets(many)
+	fits = EnforcedBudgets(eff, Compile(eff))
+	for _, name := range []string{"old", "f2", "f3", "f4", "f5", "f6", "f7", "small"} {
+		if !fits[name] {
+			t.Errorf("%s is not enforced: %v", name, fits)
+		}
+	}
+	if fits["big"] {
+		t.Fatalf("big is enforced: %v", fits)
+	}
+	// A second Budget for the same group is not effective.
+	dup := EffectiveBudgets([]v1.Budget{
+		{ObjectMeta: metav1.ObjectMeta{Name: "z"}, Spec: v1.BudgetSpec{Group: "eng", GroupDollarsPerDay: "1"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1.BudgetSpec{Group: "eng", GroupDollarsPerDay: "2"}},
+	})
+	if len(dup) != 1 || dup[0].Name != "a" {
+		t.Fatalf("duplicate group: %v", dup)
 	}
 }

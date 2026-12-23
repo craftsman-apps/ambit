@@ -665,11 +665,44 @@ type BudgetSpec struct {
 	// +kubebuilder:validation:Maximum=1000000
 	// +optional
 	UserRequestsPerMinute *int64 `json:"userRequestsPerMinute,omitempty"`
+	// AlertAtPercent lists the percentages of a group limit of the day, week or month window at which a notification
+	// is sent: 1 to 3 different whole numbers from 1 to 100. Without it 80 and 100 are used. 100 sends
+	// budget_reached; a lower number sends budget_warning. Person limits and requests per minute are not watched.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=3
+	// +kubebuilder:validation:items:Minimum=1
+	// +kubebuilder:validation:items:Maximum=100
+	// +listType=set
+	// +optional
+	AlertAtPercent []int32 `json:"alertAtPercent,omitempty"`
+}
+
+// BudgetAlert is one threshold that was sent for one group limit in one window.
+type BudgetAlert struct {
+	// Group is the Budget's group when the message was sent: an entry counts only for the same group.
+	// +optional
+	Group string `json:"group,omitempty"`
+	// Limit is the kind of limit, for example group:dollars:month or group:requests:day.
+	Limit string `json:"limit"`
+	// WindowStart is the start of the window, in UTC: an RFC 3339 time with a capital T and Z and whole seconds.
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`
+	WindowStart string `json:"windowStart"`
+	// Percent is the threshold that was sent.
+	Percent int32 `json:"percent"`
+	// Cap is the Budget's cap of that limit when the message was sent.
+	Cap string `json:"cap"`
+	// Time is when the entry was written, before the message was sent, in UTC in the same format as WindowStart.
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`
+	Time string `json:"time"`
 }
 
 type BudgetStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// Alerts records the thresholds of group limits already sent in the current window. The console writes it; the
+	// controller keeps it when it writes the conditions.
+	// +optional
+	Alerts []BudgetAlert `json:"alerts,omitempty"`
 }
 
 // +kubebuilder:object:root=true

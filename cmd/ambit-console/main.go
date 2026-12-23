@@ -590,17 +590,6 @@ func run(ctx context.Context) error {
 		}
 		captureWindows.Record = captureConsole.RecordStart // the start is on record before the window exists
 	}
-	if appAudit != nil || notifier != nil || captureSettings.Enabled {
-		// ambit_capture_window_fill_ratio and ambit_capture_lost_calls (AmbitCaptureWindowNearLimit, AmbitCaptureCallsLost),
-		// ambit_console_audit_send_failures_total (AmbitConsoleAuditSendFailed) and ambit_console_notify_total (AmbitConsoleNotifyFailing).
-		msrv := &http.Server{Addr: ":8084", Handler: promhttp.Handler(), ReadHeaderTimeout: 10 * time.Second}
-		go func() {
-			if err := msrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("metrics listener stopped", "err", err)
-			}
-		}()
-		go func() { <-ctx.Done(); msrv.Close() }()
-	}
 	var budgets *console.Budgets
 	if addr := os.Getenv("AMBIT_VALKEY_ADDR"); addr != "" {
 		tlsc, err := console.TLSConfig(os.Getenv("AMBIT_VALKEY_TLS") == "true", os.Getenv("AMBIT_VALKEY_CA"))
@@ -615,6 +604,21 @@ func run(ctx context.Context) error {
 		}
 		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk, Bundled: valkeyPassword != ""}
 		go budgets.Run(ctx)
+	}
+	if appAudit != nil || notifier != nil || captureSettings.Enabled || budgets != nil {
+		// ambit_capture_window_fill_ratio and ambit_capture_lost_calls (AmbitCaptureWindowNearLimit, AmbitCaptureCallsLost),
+		// ambit_console_audit_send_failures_total (AmbitConsoleAuditSendFailed), ambit_console_notify_total (AmbitConsoleNotifyFailing),
+		// and the budget metrics ambit_budget_used_ratio and ambit_budget_store_write_ok (AmbitBudgetReached, AmbitBudgetStoreWriteFailing).
+		msrv := &http.Server{Addr: ":8084", Handler: promhttp.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			if err := msrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("metrics listener stopped", "err", err)
+			}
+		}()
+		go func() { <-ctx.Done(); msrv.Close() }()
+	}
+	if budgets != nil {
+		go (&console.BudgetAlerts{Client: objects, Namespace: ns, Valkey: budgets.Valkey, Notify: notifier}).Run(ctx)
 	}
 	keySvc.Sessions = auth.Sessions // a hold ends the console sessions of the address
 	if bootstrapAdmin {

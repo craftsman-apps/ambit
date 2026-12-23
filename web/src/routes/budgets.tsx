@@ -8,7 +8,7 @@ import { when } from "@/lib/capture";
 
 type BudgetInput = { name?: string; group: string; groupRequestsPerDay: number | null; userRequestsPerDay: number | null;
   groupDollarsPerDay: string; userDollarsPerDay: string; groupDollarsPerWeek: string; userDollarsPerWeek: string; groupDollarsPerMonth: string; userDollarsPerMonth: string;
-  groupRequestsPerMinute: number | null; userRequestsPerMinute: number | null; version?: string };
+  groupRequestsPerMinute: number | null; userRequestsPerMinute: number | null; version?: string; alertAtPercent?: number[] };
 
 // The most limits the gateway takes in all; each set field of each Budget is one (docs/budgets.md, "How many limits fit").
 const PLACES = 16;
@@ -86,6 +86,7 @@ function BudgetForm({ editing, onDone }: { editing?: BudgetView; onDone: () => v
   const [userMonth, setUserMonth] = useState(editing?.userMonthDollarLimit ?? "");
   const [groupMinute, setGroupMinute] = useState(editing?.groupMinuteLimit?.toString() ?? "");
   const [userMinute, setUserMinute] = useState(editing?.userMinuteLimit?.toString() ?? "");
+  const [alertAt, setAlertAt] = useState(editing?.alertAtPercent?.join(", ") ?? "");
   const [pr, setPR] = useState<PullRequest | null>(null);
   const [openedOn] = useState(editing?.version); // the budget's version when this form was opened; the server refuses a save after a change (409)
   const num = (v: string) => (v.trim() === "" ? null : Number(v));
@@ -97,10 +98,12 @@ function BudgetForm({ editing, onDone }: { editing?: BudgetView; onDone: () => v
   const left = PLACES - needs;
   const save = useMutation({
     mutationFn: () => {
+      const alerts = alertAt.split(",").map((x) => x.trim()).filter(Boolean).map(Number);
       const body: BudgetInput = { group: group.trim(), groupRequestsPerDay: num(groupLimit), userRequestsPerDay: num(userLimit),
         groupDollarsPerDay: groupDollars.trim(), userDollarsPerDay: userDollars.trim(),
         groupDollarsPerWeek: groupWeek.trim(), userDollarsPerWeek: userWeek.trim(), groupDollarsPerMonth: groupMonth.trim(), userDollarsPerMonth: userMonth.trim(),
-        groupRequestsPerMinute: num(groupMinute), userRequestsPerMinute: num(userMinute), ...(editing ? { version: openedOn } : {}) };
+        groupRequestsPerMinute: num(groupMinute), userRequestsPerMinute: num(userMinute), ...(editing ? { version: openedOn } : {}),
+        ...(alerts.length ? { alertAtPercent: alerts } : {}) };
       return editing ? sendJSON("PUT", `/api/budgets/${encodeURIComponent(editing.name)}`, body)
         : sendJSON("POST", "/api/budgets", { ...body, name: nameFor(group) });
     },
@@ -142,6 +145,8 @@ function BudgetForm({ editing, onDone }: { editing?: BudgetView; onDone: () => v
         <label className="block"><span className="mb-1 block text-muted">Each person, requests per minute</span>
           <input id="budget-user-minute" type="number" min={1} max={1000000} className={field} value={userMinute} onChange={(e) => setUserMinute(e.target.value)} placeholder="no limit" /></label>
       </div>
+      <label className="block"><span className="mb-1 block text-muted">Alert at percent of a group day, week or month limit (1 to 3 whole numbers, comma separated; empty means 80, 100)</span>
+        <input id="budget-alert-percent" className={field} value={alertAt} onChange={(e) => setAlertAt(e.target.value)} placeholder="80, 100" /></label>
       <p className={`text-small ${over ? "text-bad" : "text-muted"}`} role="status" data-testid="places">
         {over ? `The gateway takes ${PLACES} limits in all. This change needs ${needs}. Remove ${count(needs - PLACES)} first.`
           : `This Budget uses ${count(own)}. Other Budgets use ${others} of ${PLACES}. ${left <= 0 ? "None are" : left === 1 ? "1 is" : `${left} are`} left.`}

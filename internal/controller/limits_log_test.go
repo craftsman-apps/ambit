@@ -47,7 +47,7 @@ func TestLimitFieldsNameTheLimitThatRefused(t *testing.T) {
 			s.GroupDollarsPerWeek = "3"
 			s.UserDollarsPerWeek = "1"
 		}),
-	}, nil)
+	})
 	if len(fields) != 2 {
 		t.Fatalf("%d fields", len(fields))
 	}
@@ -99,7 +99,7 @@ func TestLimitFieldsNameTheLimitThatRefused(t *testing.T) {
 			t.Errorf("%s: ambit.limit_group = %q, want %q", c.name, got, c.group)
 		}
 	}
-	if LimitFields(nil, nil) != nil {
+	if LimitFields(nil) != nil {
 		t.Error("no Budget: no fields")
 	}
 }

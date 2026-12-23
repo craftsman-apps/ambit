@@ -124,7 +124,7 @@ export function HomePage() {
           {admin && (
             <OverviewCard id="budgets" title="Budgets" state={noAudit(budgets.error) ? {} : st(budgets)} footer={{ to: "/budgets", label: "Budgets" }}
               status={status("budgets", (budgets.data?.length ?? 0) === 0)} main={budgets.data?.length}
-              caption={`${nearBudgets?.count ?? 0} at 80% or more of today's limit`} rows={rowsOf(items, "budgets")}
+              caption={`${nearBudgets?.count ?? 0} at 80% or more of a day, week or month limit`} rows={rowsOf(items, "budgets")}
               quiet={(budgets.data?.length ?? 0) === 0 ? "No budgets yet." : "No budget is near its limit."} />
           )}
         </div>

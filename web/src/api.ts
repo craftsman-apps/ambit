@@ -187,7 +187,7 @@ export type BudgetLimit = { window: "month" | "week" | "day" | "minute"; kind: "
 export type BudgetView = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: UserUse[];
   groupDollarLimit: string; userDollarLimit: string; groupSpent: number; groupMinuteLimit?: number | null; userMinuteLimit?: number | null;
   groupWeekDollarLimit?: string; userWeekDollarLimit?: string; groupMonthDollarLimit?: string; userMonthDollarLimit?: string; limits?: BudgetLimit[]; places?: number;
-  ready: string; reason?: string; message: string; resetsAt: string; countsMissing?: boolean; gitManaged: boolean; version: string };
+  ready: string; reason?: string; message: string; resetsAt: string; countsMissing?: boolean; gitManaged: boolean; version: string; alertAtPercent?: number[] };
 export const useBudgets = (o?: Fresh) => useQuery({ queryKey: ["budgets"], ...o, queryFn: () => getJSON<BudgetView[]>("/api/budgets") });
 // The gateway addresses for the setup steps and test calls (null when the console does not know them). It is the same request as
 // the person's key list without last use (the menu's banner asks it too, so it is one request): same query key, only the addresses are read.

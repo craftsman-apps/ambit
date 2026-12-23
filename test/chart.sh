@@ -16,11 +16,11 @@ assert all(x.get("resourceNames") and set(x["resourceNames"])<={"ambit-router-co
 check 'n=one("NetworkPolicy","ambit-router")["spec"]["ingress"]
 assert any(f.get("podSelector",{}).get("matchLabels",{}).get("gateway.networking.k8s.io/gateway-name")=="ambit" for i in n for f in i.get("from",[]))' "only the gateway reaches port 9000"
 # While the counter store is away, a model call of a person with a Budget is answered at once (#1268): the ratelimit
-# service does not wait for a connection, and gives a silent one up after 1 s. docs/upgrading.md gives the same two
+# service does not wait for a connection, and gives a silent one up after 3 s. docs/upgrading.md gives the same two
 # values as a step before the upgrade; other values there would be a field conflict for a server-side upgrade.
 check 'e={x["name"]:x.get("value") for x in one("Deployment","ambit-ratelimit")["spec"]["template"]["spec"]["containers"][0]["env"]}
-assert e.get("REDIS_POOL_ON_EMPTY_BEHAVIOR")=="ERROR" and e.get("REDIS_TIMEOUT")=="1s", e' "the ratelimit service does not wait for a counter store that is away"
-grep -q 'set env deploy/ambit-ratelimit REDIS_POOL_ON_EMPTY_BEHAVIOR=ERROR REDIS_TIMEOUT=1s$' docs/upgrading.md ||
+assert e.get("REDIS_POOL_ON_EMPTY_BEHAVIOR")=="ERROR" and e.get("REDIS_TIMEOUT")=="3s", e' "the ratelimit service does not wait for a counter store that is away"
+grep -q 'set env deploy/ambit-ratelimit REDIS_POOL_ON_EMPTY_BEHAVIOR=ERROR REDIS_TIMEOUT=3s$' docs/upgrading.md ||
   { echo "FAIL chart: docs/upgrading.md does not give the chart's two ratelimit values as the step before the upgrade"; exit 1; }
 check 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]
 assert n["podSelector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"} and n["policyTypes"]==["Ingress"], n

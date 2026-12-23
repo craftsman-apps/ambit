@@ -200,7 +200,7 @@ default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps V
   To avoid this, run these two commands before the upgrade; they restart `ambit-ratelimit` while the store is there:
 
   ```sh
-  kubectl -n <namespace> set env deploy/ambit-ratelimit REDIS_POOL_ON_EMPTY_BEHAVIOR=ERROR REDIS_TIMEOUT=1s
+  kubectl -n <namespace> set env deploy/ambit-ratelimit REDIS_POOL_ON_EMPTY_BEHAVIOR=ERROR REDIS_TIMEOUT=3s
   kubectl -n <namespace> rollout status deploy/ambit-ratelimit
   ```
 

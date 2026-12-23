@@ -243,8 +243,8 @@ spec:
   zero ([Install](install.md#your-own-clickhouse-and-valkey)).
 - While Valkey is away, a request that a limit applies to is answered at once: with `limits.failureMode: FailOpen`
   (the default) it passes and is not counted, with `FailClosed` it is refused. The cost of an answer that ends then is
-  lost. If Valkey stops answering without closing its connections, or needs more than 1 second for an answer, such a
-  request waits up to 2 seconds and is then handled the same way.
+  lost. If Valkey does not answer (it stops without closing its connections, or needs more than 3 seconds for a
+  reply), such a request waits up to about 6 seconds and is then handled the same way.
 - The console's Budgets page shows the use of the current minute. The count starts again at the next minute.
 
 ## The Budgets page

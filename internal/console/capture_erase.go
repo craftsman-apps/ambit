@@ -462,7 +462,7 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, person, reason s
 	db := chIdentifier(e.Database)
 	statements := eraseStatementsFor(db, email, identity)
 	return &EraseResult{CaptureRows: before, SessionRows: steps, Statements: statements, Note: "Run the statements as an admin of the ClickHouse: they remove the person from the audit records and the usage summary, which Ambit does not delete from by itself, " +
-		"and the last one empties url.path and url.query of the access records that hold the address in a searched URL (docs/offboarding.md). A call that has no email, only the token's subject, is found by LogAttributes['jwt.sub'] and subject; the statements include the token subjects and issuers found for the person. Calls that were in a window stay in the " +
+		"and the last two empty url.path and url.query, and the Body, of the access records that hold the address in a searched URL (docs/offboarding.md). A call that has no email, only the token's subject, is found by LogAttributes['jwt.sub'] and subject; the statements include the token subjects and issuers found for the person. Calls that were in a window stay in the " +
 		"customer's own ClickHouse backups until the backups expire. The Sessions copy deletes erased rows after each copied day and each person-row fill pass deletes tombstoned subjects; the person-row fill never adds a row. A call made after the erasure is recorded again, so offboarding comes first. " +
 		"The captured content is kept per email address: erasing one person of an address erases the captured content of the whole address and marks the address as never captured again."}, nil
 }
@@ -634,7 +634,7 @@ func eraseStatementsFor(db, email string, identity ErasedIdentity) []string {
 		callsComment = "-- The day of a change is erased for both persons: the days are the UTC days of the person's period.\n"
 	}
 	calls := callsComment + "ALTER TABLE " + db + ".ambit_calls_daily_v3 DELETE WHERE " + callsWhere
-	return []string{otel + ";", calls + ";", eraseURLStatement(db, email) + ";"}
+	return []string{otel + ";", calls + ";", eraseURLStatement(db, email) + ";", eraseBodyStatement(db, email) + ";"}
 }
 
 // addressBounds are what can stand on either side of an address in a URL: the separators of a URL, and the quotation marks,
@@ -648,16 +648,37 @@ const addressBounds = `[]["/?&=#,;:<>()[:space:]]`
 // limited to a person's period. The comparison is a regular expression because its case folding also matches the letters
 // for which lower-casing in Go and in ClickHouse differ.
 func eraseURLStatement(db, email string) string {
-	// regexpQuoteMeta, so that the address stands in the statement as it is and can be edited by hand.
-	address := "regexpQuoteMeta(" + sqlQuote(email) + ")"
-	forms := func(field string) string {
-		v := "LogAttributes['" + field + "']"
-		return "[" + v + ", decodeURLComponent(" + v + "), decodeURLComponent(decodeURLComponent(" + v + "))]"
-	}
+	path, query := "LogAttributes['url.path']", "LogAttributes['url.query']"
 	return "ALTER TABLE " + db + ".otel_logs UPDATE LogAttributes = mapApply((k, v) -> (k, if(k IN ('url.path', 'url.query'), '', v)), LogAttributes) WHERE " +
-		"arrayExists(x -> match(x, concat('(?i)(^|" + addressBounds + ")', " + address + ", '($|" + addressBounds + ")')), arrayConcat(" + forms("url.path") + ", " + forms("url.query") + ")) OR " +
-		"arrayExists(x -> match(tryBase64URLDecode(decodeURLComponent(x)), concat('(?i)^', " + address + ", '$')), splitByChar('/', LogAttributes['url.path'])) " +
+		addressAsValue(email, "arrayConcat("+decodedForms(path)+", "+decodedForms(query)+")") + " OR " +
+		addressAsSegment(email, "splitByChar('/', "+path+")") + " " +
 		"SETTINGS mutations_sync = 2"
+}
+
+// eraseBodyStatement empties the Body of the records that hold the address there, the same way: the gateway's access
+// record has the method, the path and the status in it, and its attributes keep method and status. An access snapshot is
+// not an access record: its Body is the list of the access rules, which the evidence export reads.
+func eraseBodyStatement(db, email string) string {
+	return "ALTER TABLE " + db + ".otel_logs UPDATE Body = '' WHERE LogAttributes['ambit.kind'] != 'access-snapshot' AND (" +
+		addressAsValue(email, decodedForms("Body")) + " OR " +
+		addressAsSegment(email, "splitByRegexp('[/ ]', Body)") + ") " +
+		"SETTINGS mutations_sync = 2"
+}
+
+// decodedForms is a value as written and percent-decoded once and twice.
+func decodedForms(v string) string {
+	return "[" + v + ", decodeURLComponent(" + v + "), decodeURLComponent(decodeURLComponent(" + v + "))]"
+}
+
+// addressAsValue is true when one of the values holds the address between addressBounds. regexpQuoteMeta, so that the
+// address stands in the statement as it is and can be edited by hand.
+func addressAsValue(email, values string) string {
+	return "arrayExists(x -> match(x, concat('(?i)(^|" + addressBounds + ")', regexpQuoteMeta(" + sqlQuote(email) + "), '($|" + addressBounds + ")')), " + values + ")"
+}
+
+// addressAsSegment is true when one of the segments is the base64 form of the address, as in a Sessions address.
+func addressAsSegment(email, segments string) string {
+	return "arrayExists(x -> match(tryBase64URLDecode(decodeURLComponent(x)), concat('(?i)^', regexpQuoteMeta(" + sqlQuote(email) + "), '$')), " + segments + ")"
 }
 
 // chIdentifier is a database name for a statement: "otel" when none is set, and in backticks when it is not a plain name.

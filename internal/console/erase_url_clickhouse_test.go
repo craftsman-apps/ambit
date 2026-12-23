@@ -13,8 +13,9 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 )
 
-// The gateway records the path and the query of each request, so an address that was in a URL is in url.path or url.query.
-// The printed statements empty both fields of such a row and keep the row. They run here on the collector's own table.
+// The gateway records the path and the query of each request, so an address that was in a URL is in url.path or url.query,
+// and one that was in the path is also in the record's Body (method, path and status). The printed statements empty these
+// and keep the row. They run here on the collector's own table.
 func TestEraseStatementsEmptyAnAddressInASearchedURL(t *testing.T) {
 	addr := os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR")
 	if addr == "" {
@@ -71,37 +72,67 @@ func TestEraseStatementsEmptyAnAddressInASearchedURL(t *testing.T) {
 		{"sessions segment of another address", "/api/sessions/email/" + seg("joann+ops@acme.com") + "/1790000000", "", false},
 		{"not base64 and not the address", "/v1/chat/completions", "a=%zz", false},
 	}
+	// The records with a Body. "emptied" says whether url.path and url.query are; the Body is emptied only when it holds
+	// the address itself.
+	type body struct {
+		text    string
+		emptied bool
+	}
+	bodies := map[string]body{
+		"path as written":      {"GET /api/people/ann+ops@acme.com/resolve 404", true},
+		"path percent-encoded": {"POST /api/people/ann%2Bops%40acme.com/resolve 200", true},
+		"sessions segment":     {"GET /api/sessions/email/" + seg("Ann+Ops@acme.com") + "/1790000000 200", true},
+		// Another person's address that contains this one.
+		"a longer name before":                {"GET /api/people/joann+ops@acme.com/resolve 404", false},
+		"sessions segment of another address": {"GET /api/sessions/email/" + seg("joann+ops@acme.com") + " 200", false},
+		// The query is never in the Body.
+		"quoted in a filter, spaces as %20": {"GET /scim/v2/Users 200", false},
+		"last segment of the path":          {"GET /sessions/email/" + seg(email) + " 200", true},
+		"Body alone":                        {"GET /people/Ann%2BOps%40ACME.com 404", true},
+		// An access snapshot is the list of the access rules, which the evidence export reads: it is not an access record.
+		"access snapshot": {`[{"name":"eng","spec":{"users":["ann+ops@acme.com"]}}]`, false},
+	}
+	rows = append(rows, row{"last segment of the path", "/sessions/email/" + seg(email), "", true}, row{id: "Body alone"}, row{id: "access snapshot"})
+
 	at := time.Now().UTC().Add(-time.Hour).Format("2006-01-02 15:04:05")
 	for _, r := range rows {
 		attrs := "'test.row':" + sq(r.id) + ",'ambit.identity':'jwt','url.path':" + sq(r.path)
 		if r.query != "" {
 			attrs += ",'url.query':" + sq(r.query)
 		}
-		exec(ctx, "INSERT INTO "+name+".otel_logs (Timestamp, LogAttributes) VALUES ('"+at+"', {"+attrs+"})")
+		if r.id == "access snapshot" {
+			attrs += ",'ambit.kind':'access-snapshot'"
+		}
+		exec(ctx, "INSERT INTO "+name+".otel_logs (Timestamp, LogAttributes, Body) VALUES ('"+at+"', {"+attrs+"}, "+sq(bodies[r.id].text)+")")
 	}
 	exec(ctx, "INSERT INTO "+name+".otel_logs (Timestamp, LogAttributes) VALUES ('"+at+"', {'test.row':'no address fields','ambit.identity':'jwt'})")
 	rows = append(rows, row{id: "no address fields"})
 
 	// The addresses as the console holds them: in lower case.
 	for _, erased := range []string{email, "ann%41@x.com", "οσ@x.com"} {
-		var statement string
+		updates := 0
 		for _, st := range eraseStatements(name, erased, nil) {
-			if strings.Contains(st, "url.path") {
-				statement = strings.TrimSuffix(st, ";")
+			if !strings.Contains(st, " UPDATE ") {
+				continue
 			}
+			// ClickHouse runs an UPDATE later unless it is told to wait: the operator must be able to take "done" for done.
+			statement := strings.TrimSuffix(st, ";")
+			if !strings.HasSuffix(statement, " SETTINGS mutations_sync = 2") {
+				t.Fatalf("a statement does not wait: %q", statement)
+			}
+			exec(ctx, statement)
+			updates++
 		}
-		// ClickHouse runs an UPDATE later unless it is told to wait: the operator must be able to take "done" for done.
-		if !strings.HasSuffix(statement, " SETTINGS mutations_sync = 2") {
-			t.Fatalf("no statement that empties url.path and url.query and waits for it: %q", statement)
+		if updates != 2 {
+			t.Errorf("%d statements that empty fields, want one for url.path and url.query and one for Body", updates)
 		}
-		exec(ctx, statement)
 	}
 
 	for _, r := range rows {
-		var path, query, identity string
+		var path, query, identity, text string
 		var keys uint64
-		err := db.QueryRowContext(ctx, "SELECT LogAttributes['url.path'], LogAttributes['url.query'], LogAttributes['ambit.identity'], length(mapKeys(LogAttributes)) FROM "+
-			name+".otel_logs WHERE LogAttributes['test.row'] = "+sq(r.id)).Scan(&path, &query, &identity, &keys)
+		err := db.QueryRowContext(ctx, "SELECT LogAttributes['url.path'], LogAttributes['url.query'], LogAttributes['ambit.identity'], length(mapKeys(LogAttributes)), Body FROM "+
+			name+".otel_logs WHERE LogAttributes['test.row'] = "+sq(r.id)).Scan(&path, &query, &identity, &keys, &text)
 		if err == sql.ErrNoRows {
 			t.Errorf("%s: the row was deleted", r.id)
 			continue
@@ -121,19 +152,31 @@ func TestEraseStatementsEmptyAnAddressInASearchedURL(t *testing.T) {
 		if r.query != "" {
 			wantKeys++
 		}
+		if r.id == "access snapshot" {
+			wantKeys++
+		}
+		wantBody := bodies[r.id].text
+		if bodies[r.id].emptied {
+			wantBody = ""
+		}
+		if text != wantBody {
+			t.Errorf("%s: Body %q, want %q", r.id, text, wantBody)
+		}
 		if path != wantPath || query != wantQuery || identity != "jwt" || keys != wantKeys {
 			t.Errorf("%s: path %q query %q identity %q keys %d, want %q %q jwt %d", r.id, path, query, identity, keys, wantPath, wantQuery, wantKeys)
 		}
 	}
 }
 
-// The statement in docs/offboarding.md is the one the console prints.
+// The statements in docs/offboarding.md are the ones the console prints.
 func TestOffboardingDocsHoldThePrintedURLStatement(t *testing.T) {
 	docs, err := os.ReadFile("../../docs/offboarding.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := eraseURLStatement("otel", "person@example.com") + ";"; !strings.Contains(string(docs), "\n"+want+"\n") {
-		t.Errorf("docs/offboarding.md does not hold this line:\n%s", want)
+	for _, statement := range []string{eraseURLStatement("otel", "person@example.com"), eraseBodyStatement("otel", "person@example.com")} {
+		if want := statement + ";"; !strings.Contains(string(docs), "\n"+want+"\n") {
+			t.Errorf("docs/offboarding.md does not hold this line:\n%s", want)
+		}
 	}
 }

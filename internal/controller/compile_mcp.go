@@ -34,6 +34,9 @@ func onFrontDoor(s v1.Server) bool {
 	return f != nil && f.Enabled && f.AcceptUnmaskedServerMessages && s.Spec.Connection == ""
 }
 
+// temporaryVolume names the volume of a Server's temporaryFolder.
+const temporaryVolume = "ambit-tmp"
+
 // ToolHive's proxy listens here; its Service is mcp-<name>-proxy.
 const proxyPort = 8080
 
@@ -363,6 +366,19 @@ func mcpServer(s v1.Server) *unstructured.Unstructured {
 			args[i] = a
 		}
 		spec["args"] = args
+	}
+	if f := s.Spec.TemporaryFolder; f != nil {
+		// ToolHive's own volumes field takes host paths only, so the folder goes through its pod template. The admission
+		// policy ambit-mcpserver-pod-settings allows the controller exactly this shape.
+		path := f.MountPath
+		if path == "" {
+			path = "/tmp"
+		}
+		spec["podTemplateSpec"] = map[string]any{"spec": map[string]any{
+			"volumes": []any{map[string]any{"name": temporaryVolume, "emptyDir": map[string]any{"sizeLimit": fmt.Sprintf("%dMi", f.SizeMiB)}}},
+			"containers": []any{map[string]any{"name": "mcp", // ToolHive's name for the container that runs the image
+				"volumeMounts": []any{map[string]any{"name": temporaryVolume, "mountPath": path}}}},
+		}}
 	}
 	if onFrontDoor(s) {
 		// The label on ToolHive's proxy pod (the pod the gateway calls): the network policy ambit-mcp-servers-front-door

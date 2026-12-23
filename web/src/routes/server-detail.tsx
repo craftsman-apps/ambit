@@ -79,6 +79,7 @@ function ServerTop({ s, test }: { s: ServerView; test: React.ReactNode }) {
         ...(admin ? [[s.url ? "URL" : "Image", <span className="font-mono">{s.url || s.image}</span>] as [string, React.ReactNode]] : []),
         ["Transport", s.transport],
         ["Sign-in", !s.connection ? "Shared: one identity for everyone" : <>Each person signs in to {admin ? <Link to="/settings/apps/$name" params={{ name: s.connection }} className={linkClass}>{app}</Link> : app} with their own account</>],
+        ...(s.image ? [["Temporary folder", s.temporaryFolder ? `${s.temporaryFolder.sizeMiB} MiB at ${s.temporaryFolder.mountPath || "/tmp"}. Files are lost when the server restarts.` : "None"] as [string, React.ReactNode]] : []),
         ["Front door", s.frontDoor ? "On for this server. The public front door must also be on in the install." : "Off"],
         ["Tools", admin
           ? <>{s.tools.length}{s.changedTools.length > 0 && <>, {s.changedTools.length} changed or new. <Link to={pageHref(s.name)} hash="tools" className={linkClass}>Review changed tools</Link></>}</>

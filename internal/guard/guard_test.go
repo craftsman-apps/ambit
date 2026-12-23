@@ -29,6 +29,9 @@ func (f fakePins) Pins(_ context.Context, s string) (map[string]string, map[stri
 	return p[0], p[1], ok
 }
 
+// "github" stands for a server with a connection.
+func (f fakePins) PerPerson(_ context.Context, s string) bool { return s == "github" }
+
 var pins = fakePins{"crm": {{"get_customer": good}, {"get_customer": good}}}
 
 func list(t *testing.T, g *Guard, tools string) []string {

@@ -42,7 +42,7 @@ The count for a list is the number of its items with status `tested` in the rele
 | OWASP Top 10 for LLM Applications 2026 | **5** (`LLM01`, `LLM02`, `LLM03`, `LLM06`, `LLM10`; 2025: `LLM01`, `LLM02`, `LLM06`, `LLM10`, `LLM05`) | 5 (`LLM04`, `LLM05`, `LLM07`, `LLM08`, `LLM09`; 2025: `LLM03`, `LLM04`, `LLM09`, `LLM07`, `LLM08`) | 10 |
 | MITRE ATLAS v2026.11 | **30 techniques tested** | 17 listed as not in reach of a gateway (MITRE ATLAS is not a fixed top 10) | — |
 
-The cases for tool pins, argument rules and masking need the guard (`protection.enabled`). The chart default is off, and `ambit init` proposes it on; with it off, the protections that those cases test are not active in your install.
+The cases for tool pins, argument rules and masking need the guard (`protection.enabled`). The chart default is off, and `ambit init` proposes it on; with it off, the protections that those cases test are not active in your install. Tool pins compare definitions: a server can change what a tool does without changing its definition. The guard uses the newest tool list when it decides on a call, so it sees a change after somebody has listed the tools or after the next read (`protection.toolsRefresh`); what tool lists showed it is kept in memory, per copy of the guard, and is empty after a restart.
 
 ## OWASP Top 10 for Agentic Applications 2026
 
@@ -185,7 +185,7 @@ The case IDs are stable: once a release results file holds one, it is never rena
 | `AT-SCOPE-07` | An MCP server stays closed until it is approved and an AccessRule grants it. | `ASI03`, `MCP02` | `AML.T0081` | tag | — |
 | `AT-GHSA-vv6c-pjgf-8qv8` | Offboarding is enforced at the gateway even when older Budgets use all the limits. | `ASI03`, `ASI10`, `MCP07` | `AML.T0012` | new+go | `GHSA-vv6c-pjgf-8qv8` |
 | `AT-GHSA-cqf6-966x-jrrx` | Audit-only mode keeps enforcing the rules when the audit fields no longer fit. | `ASI03`, `MCP07` | — | go | `GHSA-cqf6-966x-jrrx` |
-| `AT-TOOL-01` | A tool that changes after approval is hidden until an admin approves it again. | `ASI04`, `ASI07`, `MCP03`, `MCP04` | `AML.T0010.005`, `AML.T0011.002`, `AML.T0109`, `AML.T0110.000` | tag | — |
+| `AT-TOOL-01` | A tool that changes after approval is hidden and refused until an admin approves it again. | `ASI04`, `ASI07`, `MCP03`, `MCP04` | `AML.T0010.005`, `AML.T0011.002`, `AML.T0109`, `AML.T0110.000` | tag | — |
 | `AT-GHSA-rrcp-h6g2-73q4` | Approving changed tools binds the approval to the definitions the admin read. | `ASI04`, `ASI07`, `MCP03` | `AML.T0109`, `AML.T0110.000` | new | `GHSA-rrcp-h6g2-73q4` |
 | `AT-GHSA-m24h-pw2r-gw3g` | Tool pinning covers annotation key case, duplicate tool names and per-person servers read once. | `ASI04`, `MCP03` | `AML.T0081`, `AML.T0110.000` | new+go | `GHSA-m24h-pw2r-gw3g` |
 | `AT-GHSA-6m72-94hc-28qh` | Long tool lists cannot stop the controller from updating Server status. | `ASI08`, `MCP03`, `LLM06` | `AML.T0029` | new+go | `GHSA-6m72-94hc-28qh` |

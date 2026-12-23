@@ -39,8 +39,10 @@ func ServerOptions() []grpc.ServerOption {
 // Pins reports the approved fingerprints of a server's tools and the current ones the controller last
 // read. pinned is false only for a per-person server without pins (no admin has read its tools): nothing is
 // hidden. A shared server without pins, or one that cannot be read, is pinned with nothing approved.
+// PerPerson says that the server can send each person other definitions (spec.connection).
 type Pins interface {
 	Pins(ctx context.Context, server string) (approved, current map[string]string, pinned bool)
+	PerPerson(ctx context.Context, server string) bool
 }
 
 // Masker replaces personal data in text.
@@ -69,6 +71,8 @@ type Guard struct {
 	Records RecordSink
 	// Injection, when set, looks for prompt-injection text in a result after masking (injection.go).
 	Injection *Injector
+
+	seen seenTools // what tool lists showed, see seen.go
 }
 
 func pass() *extmcp.McpRequestResult {
@@ -208,7 +212,8 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 		if !inApproved && !inCurrent && (len(approved) > 0 || len(current) > 0) {
 			return g.deferTool(server, tool, "1"), nil
 		}
-		if fp, ok := approved[tool]; !ok || current[tool] != fp {
+		newer := g.seen.refuses(server, metadataPerson(req.MetadataContext), tool, approved[tool])
+		if fp, ok := approved[tool]; !ok || current[tool] != fp || newer {
 			// A changed, unapproved, once-approved or empty-pins tool that no AccessRule grants to this caller is
 			// refused by the gateway's access check instead of the pin text (issue 1088), so it gets the same answer
 			// as a tool the caller may not use and the pin text does not tell an unauthorized caller that it exists.
@@ -318,7 +323,8 @@ func mutated(v any) (*extmcp.McpResponseResult, error) {
 }
 
 // filterList drops every tool whose definition, as the server sends it now, is not the approved one.
-// It checks the live response, so a changed description is hidden on the very next tools/list.
+// It checks the live response, so a changed description is hidden on the very next tools/list, and it remembers what
+// it hid, so that CheckRequest refuses a call to it.
 func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extmcp.McpResponseResult, error) {
 	// A tool list that is not an object with a list of tools cannot be checked against the approved definitions, so it is
 	// withheld, not passed: the client would otherwise get tools the guard never compared (fail closed, like masking).
@@ -351,12 +357,25 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	}
 	keep := tools[:0:0]
 	listed := map[string]bool{}
+	person := metadataPerson(resp.MetadataContext)
+	// Only a tool that the Server's status names is remembered: a call to any other is refused without it.
+	remember := func(server, tool, fingerprint string, approved, current map[string]string) {
+		_, a := approved[tool]
+		_, c := current[tool]
+		if a || c {
+			g.seen.hide(server, person, tool, fingerprint, g.Pins.PerPerson(ctx, server))
+		}
+	}
 	for _, t := range tools {
 		var name, desc string
 		_ = json.Unmarshal(t["name"], &name)
 		_ = json.Unmarshal(t["description"], &desc)
 		if clash[name] {
 			slog.Warn("guard: hid a tool name that the server lists twice with different definitions", "tool", name)
+			server, tool := split(name, resp.ServiceNames)
+			if approved, current, pinned := g.Pins.Pins(ctx, server); pinned {
+				remember(server, tool, "", approved, current)
+			}
 			continue
 		}
 		if listed[name] {
@@ -365,18 +384,26 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		listed[name] = true
 		server, tool := split(name, resp.ServiceNames)
 		approved, current, pinned := g.Pins.Pins(ctx, server)
+		// A legacy approval (made before 0.5.0) is accepted until the controller moves it to the new fingerprint, which it does on its next
+		// read of the server's tools if the legacy fingerprint still matches (issue 299). Only for a tool that has no title, output schema or
+		// annotations beyond the defaults: the legacy approval did not cover those, so a tool with them waits for an approval (#676).
+		fp, live := approved[tool], controller.Fingerprint(tool, t)
+		legacyOK := fp == controller.LegacyFingerprint(tool, desc, t["inputSchema"]) && controller.DefaultsOnly(t)
+		changed := fp != live && !legacyOK
+		if pinned {
+			if changed {
+				remember(server, tool, live, approved, current)
+			} else {
+				g.seen.shown(server, person, tool, g.Pins.PerPerson(ctx, server))
+			}
+		}
 		if pinned && current[tool] == "" {
 			// The controller did not list this name in its last read (it lists a name that has two definitions in no way), so a call to it
 			// is refused: the list must not offer it either (a second page of the list can hold the other definition, #675).
 			slog.Warn("guard: hid a tool that the controller did not list", "server", server, "tool", tool)
 			continue
 		}
-		// A legacy approval (made before 0.5.0) is accepted until the controller moves it to the new fingerprint, which it does on its next
-		// read of the server's tools if the legacy fingerprint still matches (issue 299). Only for a tool that has no title, output schema or
-		// annotations beyond the defaults: the legacy approval did not cover those, so a tool with them waits for an approval (#676).
-		fp := approved[tool]
-		legacyOK := fp == controller.LegacyFingerprint(tool, desc, t["inputSchema"]) && controller.DefaultsOnly(t)
-		if pinned && fp != controller.Fingerprint(tool, t) && !legacyOK {
+		if pinned && changed {
 			slog.Warn("guard: hid changed or unapproved tool", "server", server, "tool", tool)
 			continue
 		}

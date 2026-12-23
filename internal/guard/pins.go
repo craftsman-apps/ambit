@@ -54,6 +54,15 @@ func (k KubePins) Pins(ctx context.Context, server string) (approved, current ma
 	return approved, current, true
 }
 
+// PerPerson is true for a server with a connection, and for one that cannot be read.
+func (k KubePins) PerPerson(ctx context.Context, server string) bool {
+	var s v1.Server
+	if err := k.Client.Get(ctx, client.ObjectKey{Namespace: k.Namespace, Name: server}, &s); err != nil {
+		return true
+	}
+	return s.Spec.Connection != ""
+}
+
 // KubeCompression reads the result compression setting from Server objects (a cached client, no API call).
 type KubeCompression struct {
 	Client    client.Reader

@@ -217,6 +217,14 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("reader-github")).not.toContainText("could not read the tools");
   });
 
+  test("a shared server whose tools could not be read says so and keeps the list", async ({ page }) => {
+    const msg = "the last attempt to read this server's tools failed; the list shown is from an earlier read";
+    await setup(page, { servers: [{ ...wiki, toolsRead: "False", toolsReadReason: "ReadFailed", toolsReadMessage: msg }, timeSrv] });
+    await page.goto("/servers/wiki");
+    await expect(page.getByTestId("tools-read-failed")).toHaveText(msg);
+    await expect(page.getByTestId("section-tools").getByRole("listitem").first()).toBeVisible();
+  });
+
   test("a server whose chosen reader cannot read it says why and what to do, and does not say that pinning is off", async ({ page }) => {
     const msg = "the account chosen to read this server's tools cannot be used now; an admin must connect it again or choose another reader on the Servers page. Until a read succeeds, ambit-guard hides and refuses every tool of this server.";
     const broken = { ...github, tools: [], changedTools: [], toolChanges: [], reader: "", toolPinningOff: false, toolsRead: "False", toolsReadReason: "ReaderCannotRead", toolsReadMessage: msg };

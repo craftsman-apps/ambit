@@ -1,0 +1,2 @@
+- The guard uses the newest tool list when it decides on a call: a tool that a list shows with a definition that is not the approved one is refused at once.
+- A shared server whose tools could not be read shows it: the Server condition `ToolsRead=False` (`ReadFailed`) and a line on its page in the console. The next tool read is planned from the oldest last read.

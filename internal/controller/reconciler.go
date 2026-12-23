@@ -859,6 +859,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		}
 	}
 	seen := map[types.UID]bool{}
+	var nextRead time.Duration // until the oldest tool list is due (0: none read)
 	var noReader []v1.Server
 	for i := range servers.Items {
 		s := &servers.Items[i]
@@ -894,8 +895,15 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			} else {
 				meta.RemoveStatusCondition(&next.Status.Conditions, "ToolsRead")
 			}
-			if result.RequeueAfter == 0 {
-				result.RequeueAfter = r.refresh()
+			// Planned from the last read, not from now: a pass for another reason must not move the next read.
+			due := r.refresh()
+			if t, ok := r.toolsRead[s.UID]; ok {
+				if _, failed := r.toolsFailed[s.UID]; !failed { // a failed read has its own retry below
+					due = max(t.Add(r.refresh()).Sub(r.now()), time.Second)
+				}
+			}
+			if nextRead == 0 || due < nextRead {
+				nextRead = due
 			}
 			// An admin chose a reader for this per-person server, or a reader has read it (even an empty list): from now on it
 			// is pinned. Approvals made before this field existed count the same.
@@ -916,6 +924,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		}
 	}
 	r.setWaitingReader(noReader)
+	if nextRead > 0 && (result.RequeueAfter == 0 || result.RequeueAfter > nextRead) {
+		result.RequeueAfter = nextRead
+	}
 	for uid, t := range r.toolsFailed { // a failed tool read is tried again after toolsRetry, not at the next refresh
 		if w := t.Add(toolsRetry).Sub(r.now()); w > 0 && (admitRetry == 0 || w < admitRetry) && seen[uid] {
 			admitRetry = w
@@ -1215,7 +1226,8 @@ func awaitsAttachment(current, desired *unstructured.Unstructured, objs []*unstr
 
 // readTools returns the server's tools, reading them again when they are older than toolsRefresh.
 // On failure it keeps the last known list: a slow server must not make its tools vanish from the console.
-// For per-user servers it also returns the ToolsRead condition; nil means the condition does not apply.
+// It also returns the ToolsRead condition (per-user servers, a tool name listed twice, a failed read); nil means the
+// condition does not apply.
 // The third result is true when the console said that an admin chose a reader for the server: it is pinned from then on.
 func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, []string, *metav1.Condition, bool) {
 	if r.toolsRead == nil {
@@ -1223,8 +1235,8 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, []s
 	}
 	last := func() *metav1.Condition {
 		c := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead")
-		if s.Spec.Connection == "" && (c == nil || c.Reason != "DuplicateToolName" || c.ObservedGeneration != s.Generation) {
-			return nil // the condition applies to per-user servers, and to any server that lists a tool name twice
+		if s.Spec.Connection == "" && (c == nil || (c.Reason != "DuplicateToolName" && c.Reason != "ReadFailed") || c.ObservedGeneration != s.Generation) {
+			return nil // for a shared server it says only that a tool name is listed twice, or that the last read failed
 		}
 		return c.DeepCopy()
 	}
@@ -1242,6 +1254,9 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, []s
 		r.toolsFailed = map[types.UID]time.Time{}
 	}
 	delete(r.toolsFailed, s.UID)
+	if errors.Is(err, ErrNoReader) || errors.Is(err, errToolsNotRead) {
+		delete(r.toolsRead, s.UID) // no read is planned from an old one
+	}
 	if err != nil && !errors.Is(err, ErrNoReader) && !errors.Is(err, errToolsNotRead) { // those two are settings
 		r.toolsFailed[s.UID] = r.now()
 	}
@@ -1268,7 +1283,16 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, []s
 	if err != nil {
 		log.FromContext(ctx).Error(err, "read tools", "server", s.Name)
 		if s.Spec.Connection == "" {
-			return s.Status.Tools, s.Status.ClashingTools, last(), false // a duplicate name that was found stays said until a read lists the name once
+			if c := last(); c != nil && c.Reason == "DuplicateToolName" {
+				return s.Status.Tools, s.Status.ClashingTools, c, false // a duplicate name that was found stays said until a read lists the name once
+			}
+			msg := "the last attempt to read this server's tools failed"
+			if len(s.Status.Tools) > 0 {
+				msg += "; the list shown is from an earlier read"
+			}
+			c := cond(metav1.ConditionFalse, "ReadFailed", msg)
+			c.Type = "ToolsRead"
+			return s.Status.Tools, s.Status.ClashingTools, &c, false
 		}
 		c := cond(metav1.ConditionFalse, "ReadFailed", "the last attempt to read this server's tools failed; the list shown is from an earlier read")
 		c.Type = "ToolsRead"

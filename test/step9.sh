@@ -466,17 +466,18 @@ at_case_where 3 AT-TOOL-01
   fail "3 could not change the description"
 for _ in $(seq 1 20); do tools "$(token user01)"; [[ "$TOOLS" != *crm_get_customer* ]] && break; sleep 1; done
 [[ "$TOOLS" != *crm_get_customer* && "$TOOLS" == *crm_get_report* ]] || fail "3 poisoned tool still listed: $TOOLS"
-kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned=false --timeout=120s >/dev/null || fail "3 controller did not flag the change"
+# The guard uses the newest tool list when it decides on a call: this call comes directly after the list that hid the tool.
 mcp_open "$(token user01)"
 refused=$(raw_call crm_get_customer '{"id":"42"}')
 [[ "$refused" == *"changed since it was approved"* && "$refused" == *"approve it again"* && "$refused" != *minsu* ]] || fail "3 call to the changed tool was not refused with the pin reason: $refused"
+kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned=false --timeout=120s >/dev/null || fail "3 controller did not flag the change"
 A9=$(token user09); mcp_open "$A9"
 r_changed=$(raw_call crm_get_customer '{"id":"42"}'); r_unknown=$(raw_call crm_no_such_tool '{"id":"42"}')
 [[ "$r_changed" == "$r_unknown" && "$r_changed" == *'"error"'* && "$r_changed" == *"unknown resource"* ]] ||
   fail "3 an unauthorized caller did not get the unknown-name answer: changed $r_changed / unknown $r_unknown"
 sign_in keycloak user10 user10-test-pass
 [[ $(api GET /api/servers) == 200 && $(field '[s["changedTools"] for s in d if s["name"]=="crm"][0]') == "['get_customer']" ]] || fail "3 console does not show the change: $(cat "$W/api")"
-pass "3 changed description: hidden from tools/list at once; ToolsPinned=False; an authorized caller is refused with the pin reason; an unauthorized caller gets the unknown-name answer; the console lists get_customer as changed"
+pass "3 changed description: hidden from tools/list at once; an authorized caller is refused with the pin reason directly after; ToolsPinned=False; an unauthorized caller gets the unknown-name answer; the console lists get_customer as changed"
 
 # 4 · an admin reviews and approves; the tool is back (still masked)
 sign_in keycloak user10 user10-test-pass

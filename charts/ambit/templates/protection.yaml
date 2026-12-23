@@ -143,6 +143,8 @@ spec:
                 email: {{ include "ambit.identity.email" (dict "verified" (ne (toString (.Values.accessRules | default dict).usersRequireVerifiedEmail) "false")) | quote }}
                 callId: {{ include "ambit.callId" . | quote }}
                 tool: {{ `has(mcpGuardrails.tool) ? mcpGuardrails.tool : ""` | quote }}
+                # Whose connection the call uses: what a tool list showed one person of a per-person server is kept for that person.
+                person: {{ include "ambit.identity.principal" (dict "requireEmail" false) | quote }}
                 {{- if ne (toString ((.Values.protection.compressionAudit | default dict).caller)) "false" }}
                 recordEmail: {{ include "ambit.identity.logEmail" . | quote }}
                 keyId: {{ include "ambit.identity.logKeyId" . | quote }}

@@ -141,7 +141,7 @@ func (r *Reconciler) applyCredentials(ctx context.Context, o *unstructured.Unstr
 	case err != nil && !apierrors.IsNotFound(err):
 		return err
 	}
-	return r.apply(ctx, &cur, o)
+	return r.Patch(ctx, o, client.Apply, fieldOwner, client.ForceOwnership)
 }
 
 // classifyPolicy sends chat completions for the type-LLM routers to ambit-router (spec, "The ExtProc policy").

@@ -734,6 +734,7 @@ def parse_counts_row(cols):
 
 
 KILL_WINDOW_SECONDS = 2.0
+GAP_BEFORE_SECONDS = 3.0  # where the console starts an audit-gap record, before the end (internal/console, gapBefore)
 KILL_END_TOLERANCE_SECONDS = 1.0
 GAP_RANGE_TOLERANCE_SECONDS = 1.0
 RESTARTS_GAP_PART = {"gateway": "gateway", "guard": "guard", "collector": "collector",
@@ -1352,7 +1353,7 @@ def cmd_restarts(args):
                         gap_fields["gap_ok"] = True
                         gap_fields["gap_problem"] = ""
                         gap_fields["gap_record"] = recs[0]
-                    # Point 7: the time range must be from <= to, near end-2 s and near the container end.
+                    # Point 7: the time range must be from <= to, near end-3 s and near the container end.
                     if len(recs) == 1:
                         gr = recs[0]
                         gf, gt = parse_time(gr.get("from")), parse_time(gr.get("to"))
@@ -1366,13 +1367,13 @@ def cmd_restarts(args):
                             range_problem = "the audit-gap record cannot be checked without the container end time"
                         else:
                             exp_to = container_end_dt
-                            exp_from = container_end_dt - datetime.timedelta(seconds=KILL_WINDOW_SECONDS)
+                            exp_from = container_end_dt - datetime.timedelta(seconds=GAP_BEFORE_SECONDS)
                             if abs((gt - exp_to).total_seconds()) > GAP_RANGE_TOLERANCE_SECONDS:
                                 range_problem = (f"the audit-gap record ends {gr.get('to')} which is not within "
                                                  f"{GAP_RANGE_TOLERANCE_SECONDS:g} s of the container end {w['container_ended']}")
                             elif abs((gf - exp_from).total_seconds()) > GAP_RANGE_TOLERANCE_SECONDS:
                                 range_problem = (f"the audit-gap record starts {gr.get('from')} which is not within "
-                                                 f"{GAP_RANGE_TOLERANCE_SECONDS:g} s of {KILL_WINDOW_SECONDS:g} s before "
+                                                 f"{GAP_RANGE_TOLERANCE_SECONDS:g} s of {GAP_BEFORE_SECONDS:g} s before "
                                                  f"the container end {w['container_ended']}")
                             else:
                                 range_ok = True
@@ -1614,7 +1615,7 @@ def cmd_restarts(args):
                  "-1 written with no HTTP answer, was dispatched within 2 s before the container ended (finishedAt "
                  "is whole seconds, so 1 s tolerance applies on both sides: -1 s to +3 s around finishedAt), and "
                  "exactly one audit-gap record for the part, reason unclean-stop, with a range from/to near "
-                 "end-2 s/end, covers every lost record",
+                 "end-3 s/end, covers every lost record",
         "console_records": "a planned console stop needs answered console requests before and after the stop and "
                            "must store one console audit record for every console action the console answered (401); "
                            "a lost console record fails the suite",

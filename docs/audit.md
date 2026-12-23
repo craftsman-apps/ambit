@@ -127,10 +127,10 @@ Ambit does not say how many records a crash lost: the gateway counts nothing, an
 
 | What happened | `ambit.gap.reason` | Time in the record |
 |---|---|---|
-| A container of a gateway, the guard, the controller, `ambit-auth` or the collector ended with an exit code other than 0 | `unclean-stop` | from 2 seconds before the end until the end |
-| Such a pod was removed while its container ran, so there is no end state | `pod-lost` | from 2 seconds before the pod stopped being ready until the removal |
+| A container of a gateway, the guard, the controller, `ambit-auth` or the collector ended with an exit code other than 0 | `unclean-stop` | from 3 seconds before the end until the end |
+| Such a pod was removed while its container ran, so there is no end state | `pod-lost` | from 3 seconds before the pod stopped being ready until the removal |
 | No collector was ready | `no-collector` | from the last ready moment until the next one |
-| A collector ended, cleanly or not, while the bundled ClickHouse had no ready pod | `store-away` | from the moment ClickHouse was away until the end |
+| A collector ended, cleanly or not, while the bundled ClickHouse had no ready pod | `store-away` | from 3 seconds before ClickHouse was away, or before the collector ended when that came first, until the end |
 
 One event gives one record. When the collector ends and is then not ready, that is one record: it has the reason of the end and lasts until a collector is ready again. A clean stop, a rollout, a pod that never started and a part that you switch off give no record. A removal of the only collector pod (`kubectl delete pod`, a node drain) leaves a time without a ready collector, and that is recorded.
 
@@ -144,7 +144,7 @@ While no collector is ready the console keeps the record in the ConfigMap `ambit
 - A time without a ready collector, or without ClickHouse, that begins and ends while the console is not running is not seen.
 - A collector that was never ready gives no record: a first install has no gap before the first ready collector. A collector container that ends before its pod was ever Ready gives no record either (it had no record to lose); when the console cannot be sure, it writes the record.
 - A pod on a dead node shows only when its pod is removed: until then the console sees it as not ready, not gone.
-- The time in a record can be shorter than the real one. It is 2 seconds because a part normally hands its records on within 2 seconds. When a collector crashes while ClickHouse is slow, refuses inserts, or is an external one that is away, all records in that collector's queue are lost, and they can be many minutes old. When the guard, the controller or `ambit-auth` crashes while the collector refuses records, up to 60 seconds can be lost.
+- The time in a record can be shorter than the real one. It is 3 seconds because a part normally hands its records on within 2 seconds, a call is sent before its record is written, and Kubernetes gives the end in whole seconds. When a collector crashes while ClickHouse is slow, refuses inserts, or is an external one that is away, all records in that collector's queue are lost, and they can be many minutes old. When the guard, the controller or `ambit-auth` crashes while the collector refuses records, up to 60 seconds can be lost.
 - With an external ClickHouse, a collector that stops cleanly while the database is away gives no record.
 - When a node dies, Kubernetes marks its pods as not ready only after about 40 to 50 seconds (its default). The loss begins up to that much before the time in the record.
 - When a node crashes and starts again, the container runtime reports the time it came back as the end. The record starts when the pod stopped being ready, if the console saw that; else it names the time the node came back.

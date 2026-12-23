@@ -51,7 +51,7 @@
 #   are allowed only from the last seconds: every lost request must have been dispatched within 2 s before the
 #   container ended (its finishedAt time from the Pod status; whole seconds, so 1 s tolerance applies on both
 #   sides: age -1 s to 3 s), and exactly one audit-gap record (ambit.kind = audit-gap, docs/audit.md) for the killed
-#   part with reason unclean-stop must have a valid range near end-2 s/end and cover every lost record. The JSON
+#   part with reason unclean-stop must have a valid range near end-3 s/end and cover every lost record. The JSON
 #   fields are planned, container_ended, kill_window_seconds, kill_recency_*, lost_records_*_kill_window,
 #   gap_*, and the matched hashes are queried per kill window to name the lost hashes.
 # Console records (issue 394): during a planned console stop a small load on the host calls GET /api/keys without a

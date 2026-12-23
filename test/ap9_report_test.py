@@ -638,10 +638,10 @@ def test_restarts_rules(tmp):
 
     # Rule 3 / point 7: the audit-gap record must cover every lost record and have a valid range near the end.
     gap_miss = [{"id": "gap-1", "part": "gateway", "reason": "unclean-stop",
-                 "from": "2026-12-23T10:00:09Z", "to": "2026-12-23T10:00:10Z"}]
+                 "from": "2026-12-23T10:00:08Z", "to": "2026-12-23T10:00:10Z"}]
     d, _ = restarts_case(tmp, "gap-miss", method="crictl-kill", target="gateway", container_ended=end,
                          dispatched=2, matched_rows=1, matched_distinct=1, matched_hashes=[h16(1)],
-                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:08.100Z"},
+                         times={h16(1): "2026-12-23T10:00:05.000Z", h16(2): "2026-12-23T10:00:07.500Z"},
                          gaps=gap_miss)
     s = d["stops"][0]
     check(d["pass"] is False and s["gap_ok"] is False and s["gap_covers_lost_records"] is False
@@ -666,7 +666,17 @@ def test_restarts_rules(tmp):
                          dispatched=2, matched_rows=2, matched_distinct=2, gaps=far_gap)
     s = d["stops"][0]
     check(d["pass"] is False and s["gap_ok"] is False and s["gap_range_ok"] is False,
-          f"an audit-gap range far from the 2 s window fails: {d['reason']} {s}")
+          f"an audit-gap range far from the expected start fails: {d['reason']} {s}")
+
+    # The console starts a record 3 s before the end (internal/console, gapBefore); 1 s tolerance on both sides.
+    for name, start, ok in (("gap-3s", "07", True), ("gap-4s", "06", True), ("gap-2s", "08", True),
+                            ("gap-5s", "05", False), ("gap-1s", "09", False)):
+        rec = [{"id": "gap-1", "part": "gateway", "reason": "unclean-stop",
+                "from": f"2026-12-23T10:00:{start}Z", "to": "2026-12-23T10:00:10Z"}]
+        d, _ = restarts_case(tmp, name, method="crictl-kill", target="gateway", container_ended=end,
+                             dispatched=2, matched_rows=2, matched_distinct=2, gaps=rec)
+        s = d["stops"][0]
+        check(s["gap_range_ok"] is ok, f"a record from 10:00:{start} for an end at 10:00:10: range_ok {ok}: {d['reason']}")
 
     # Rule 3: two audit-gap records for one kill stop fail.
     two = [gap_ok[0], {"id": "gap-2", "part": "gateway", "reason": "unclean-stop",

@@ -62,6 +62,8 @@ data:
                 self.wfile.write(b"data: [DONE]\n\n")
                 return
             usage = None if text == "NO-USAGE" else USAGE
+            if text == "CACHED":  # most of the input from the provider's cache, and part of it written there
+                usage = {"prompt_tokens": 1000, "completion_tokens": 3, "total_tokens": 1003, "prompt_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 300}}
             content = "pong" + (" x-ambit-user=" + self.headers["x-ambit-user"] if self.headers.get("x-ambit-user") else "") + (" x-ambit-route=" + self.headers["x-ambit-route"] if self.headers.get("x-ambit-route") else "") + (" x-ambit-config=" + self.headers["x-ambit-config"] if self.headers.get("x-ambit-config") else "") + (" x-ambit-classifier-input-tokens=" + self.headers["x-ambit-classifier-input-tokens"] if self.headers.get("x-ambit-classifier-input-tokens") else "") + (" echo=" + text if text.startswith("ECHO ") else "")
             if body.get("user") == "load":  # load runs (test/load): a fixed 50 ms before the first token
                 time.sleep(0.05)

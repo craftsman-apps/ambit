@@ -129,7 +129,7 @@ HTTP/1.1 429 Too Many Requests
 retry-after: 56493
 content-type: application/json
 
-{"error":{"code":"budget_exceeded","message":"A Budget limit was reached: a request or spending limit per minute or per day, for you or for your group. Try again after the number of seconds in the Retry-After header.","type":"insufficient_quota"}}
+{"error":{"code":"budget_exceeded","message":"A daily Budget limit was reached (requests or spending, yours or your group's). It resets at 00:00 UTC.","type":"insufficient_quota"}}
 ```
 
 Use `retry-after` to know when the limit ends: the seconds to midnight UTC for a daily limit, to the next minute for a per-minute limit alone. The gateway sends no `x-ratelimit-*` headers.

@@ -265,10 +265,16 @@ spec:
               price:
                 description: Price of this model, for cost in Usage. Without it, Usage shows tokens only for this model.
                 properties:
-                  cachedInputPerMillionTokens:
-                    description: 'CachedInputPerMillionTokens is the price of input tokens that the provider served from its cache. Without it, every
+                  cacheWriteInputPerMillionTokens:
+                    description: 'CacheWriteInputPerMillionTokens is the price of input tokens that the provider wrote to its cache. Without it, they
 
-                      input token is priced at InputPerMillionTokens. Usage uses it for cost; spending limits do not.'
+                      are priced at InputPerMillionTokens. Usage and spending limits use it.'
+                    pattern: ^[0-9]{1,6}(\.[0-9]{1,6})?$
+                    type: string
+                  cachedInputPerMillionTokens:
+                    description: 'CachedInputPerMillionTokens is the price of input tokens that the provider served from its cache. Without it, they are
+
+                      priced at InputPerMillionTokens. Usage and spending limits use it.'
                     pattern: ^[0-9]{1,6}(\.[0-9]{1,6})?$
                     type: string
                   inputPerMillionTokens:

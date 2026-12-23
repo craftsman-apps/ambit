@@ -140,13 +140,7 @@ func (c *Catalog) createAccount(w http.ResponseWriter, r *http.Request, s Sessio
 		writeErr(w, http.StatusBadRequest, "Send {displayName, group, description} as JSON.")
 		return
 	}
-	var o Owner
-	var err error
-	if in.Name != "" {
-		o, err = c.Keys.CreateAccount(r.Context(), s, in.Name, in.Group, in.Description)
-	} else {
-		o, err = c.Keys.CreateNamedAccount(r.Context(), s, in.DisplayName, in.Group, in.Description)
-	}
+	o, err := c.Keys.CreateAccount(r.Context(), s, in.DisplayName, in.Name, in.Group, in.Description)
 	if err != nil {
 		noteCreateRefusal(r.Context(), refusal.KeyCreate, err)
 		keyErr(w, err)

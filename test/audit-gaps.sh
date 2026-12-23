@@ -38,7 +38,11 @@ expect() { # check, expected lines
   held=$(waiting) || fail "$1: the ConfigMap ambit-audit-gaps cannot be read"
   [[ "$got" == "$2" && "$held" == 0 ]] || fail "$1: records [$got] (want [$2]), waiting in the console: $held"
 }
-rollout() { kubectl -n "$NS" rollout status "$1" --timeout=300s >/dev/null || fail "$2: $1 did not become ready"; }
+rollout() {
+  kubectl -n "$NS" rollout status "$1" --timeout=300s >/dev/null || fail "$2: $1 did not become ready"
+  # rollout status returns while the old pods still end, and the next step restarts ClickHouse at once
+  wait_for 120 "[[ -z \"\$(kubectl -n $NS get pods -o jsonpath='{.items[*].metadata.deletionTimestamp}')\" ]]" || fail "$2: old pods of $1 did not end"
+}
 exists() { kubectl -n "$NS" get "$1" >/dev/null 2>&1; }
 
 parts=()

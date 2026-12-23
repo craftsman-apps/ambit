@@ -87,7 +87,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.10.0", "To the release with ToolHive 0.81.0, Valkey 9.2.2-alpine and the updated Go and web libraries (0.10.0)"},
 	{"0.10.0", "To the release where the gateway speaks one MCP version (0.10.0)"},
 	{"0.10.0", "To the release where a refused tool has a clear text (0.10.0)"},
-	{"0.10.0", "To the release where Hydra's usage reports are off (0.10.0)"},
+	{"0.10.0", "To the release where usage and crash reports to makers are off (0.10.0)"},
 }
 
 type upgradeFlags struct {

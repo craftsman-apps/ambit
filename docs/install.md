@@ -379,6 +379,14 @@ What changes with `Local`:
 
 Use `Local` when your load balancer keeps the caller's address and people reach the console from outside the cluster, and you want the real address on the sign-in page and in the records. Keep `Cluster` when you cannot check the load balancer's health checks. The setting has no effect with `gateway.service.type: ClusterIP`. The public front door has the same setting, `frontDoor.service.externalTrafficPolicy` ([Front door](front-door.md)).
 
+## What an install sends outside
+
+Ambit sends what you set up, such as requests to your model providers, MCP servers and identity provider, your notifications and your audit export. About reports from the bundled parts to their makers, with the chart's default values:
+
+- **Ory Hydra** (only with `oauth.enabled`) sends one start-up message to its maker for each start of a Hydra Pod, about six hours after the start.
+- **Switched off by the chart:** Hydra's usage reports, ClickHouse's crash reports, and ToolHive's update check and usage metrics. See [Upgrading](upgrading.md#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).
+- **agentgateway, Dex, Valkey, the rate limit service, the OpenTelemetry Collector and the MCP registry API:** a search of their source found no report to their makers that is on by default. This was a search, not a full review of their code.
+
 ## HTTPS
 
 Create a TLS Secret of type `kubernetes.io/tls` that covers `console.host`, `llm.host` and, if MCP is on, `mcp.host` (for example with cert-manager), and name it in the values:

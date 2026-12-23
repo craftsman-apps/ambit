@@ -817,6 +817,10 @@ for d in docs:
                 assert r.get("optional") is not True, (d["metadata"]["name"],e["name"],r)
 names={n for _,n in found}
 assert {"CLICKHOUSE_PASSWORD","AMBIT_CAPTURE_CLICKHOUSE_PASSWORD","AMBIT_COLLECTOR_CLICKHOUSE_READY"}<=names, found' "every ClickHouse password variable (the three users) is not optional"
+# The server's own config has both reports on; Ambit's file in config.d switches them off and removes the address.
+check 'import xml.etree.ElementTree as ET
+r=ET.fromstring(one("ConfigMap","ambit-clickhouse-config")["data"]["ambit-low-memory.xml"]).find("send_crash_reports")
+assert r is not None and r.findtext("enabled")=="false" and r.findtext("send_logical_errors")=="false" and r.find("endpoint").attrib=={"remove":"1"}, r' "ClickHouse sends no crash reports and no reports of logical errors to its maker"
 # every Go sender has the token file: the guard, the controller, the console, ambit-auth and the front of the Hydra pods (an optional Secret volume: no sender waits for the console to start)
 snd=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/frontdoor/values.yaml -f test/oauth/values.yaml --set evidence.enabled=true,protection.enabled=true,mcp.enabled=true)
 # Every route rule that reaches Dex, with every Gateway and sign-in setup, has the two header rules.

@@ -297,7 +297,8 @@ assert len(l)==1 and l[0]['resources']==['leases'] and set(l[0]['verbs'])=={'get
 # Audit gaps: the console watches the pods of the release namespace, only with the audit trail on, and never cluster-wide.
 check_qs "r=one('Role','ambit-console')['rules']
 assert [x for x in r if 'pods' in x['resources']]==[{'apiGroups':[''],'resources':['pods'],'verbs':['get','list','watch']}], r
-assert not any(d['kind']=='ClusterRoleBinding' and any(s['name']=='ambit-console' for s in d['subjects']) and any('pods' in x.get('resources',[]) for x in one('ClusterRole',d['roleRef']['name'])['rules']) for d in docs)" "console Role: pods get, list, watch in the release namespace only"
+assert not [x for x in r if any(res == '*' or res.startswith('pods/') for res in x['resources'])], r
+assert not any(d['kind']=='ClusterRoleBinding' and any(s['name']=='ambit-console' for s in d['subjects']) and any('pods' in x.get('resources',[]) for x in one('ClusterRole',d['roleRef']['name'])['rules']) for d in docs)" "console Role: pods get, list, watch in the release namespace only, no wildcard and no pods/ subresource"
 helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=false |
   uv run --no-project --with pyyaml python -c "import sys,yaml
 r=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='Role' and x['metadata']['name']=='ambit-console'][0]['rules']
@@ -522,7 +523,7 @@ assert len(aff)==2 and sorted(x["weight"] for x in aff)==[50,100], aff
 assert all(x["podAffinityTerm"]["topologyKey"]=="kubernetes.io/hostname" for x in aff), aff
 assert {next(iter(x["podAffinityTerm"]["labelSelector"]["matchLabels"].values())) for x in aff}=={"ambit-otel-collector","ambit-clickhouse"}, aff
 pdb=one("PodDisruptionBudget","ambit-otel-collector")["spec"]
-assert pdb["minAvailable"]==1 and pdb["selector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"}, pdb
+assert "minAvailable" not in pdb and pdb["maxUnavailable"]==1 and pdb["unhealthyPodEvictionPolicy"]=="AlwaysAllow" and pdb["selector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"}, pdb
 assert c["exporters"]["clickhouse"]["retry_on_failure"]=={"enabled":True,"max_elapsed_time":0}, c["exporters"]["clickhouse"]
 assert c["exporters"]["clickhouse"]["sending_queue"]["batch"]=={"enabled":False}, c["exporters"]["clickhouse"]["sending_queue"]' "$(ex)" "two collectors: replicas 2, preferred spread and away from ClickHouse, preStop 5 s, grace 60 s, PDB, retry without a time limit"
 exq 'd=one("Deployment","ambit-otel-collector")["spec"]

@@ -142,30 +142,30 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-1 }
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (40)"
-              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
           - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-2 }
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (7)"
-              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
           - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-6 }
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (3)"
-              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
       - eval_time: 10m
         alertname: AmbitAuditExportFailing
         exp_alerts:
           - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-3 }
             exp_annotations:
               summary: "The OTLP export of audit records did not deliver 25 records in the last 10 minutes"
-              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs deploy/ambit-otel-collector (the failed sends), and kubectl -n ambit-system logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200 (the failed sends), and kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector -c export-ca --prefix --tail=200 (the check of the CA Secret, when tls.caSecret is set)"
           - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-4 }
             exp_annotations:
               summary: "The OTLP export of audit records did not deliver 9 records in the last 10 minutes"
-              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs deploy/ambit-otel-collector (the failed sends), and kubectl -n ambit-system logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200 (the failed sends), and kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector -c export-ca --prefix --tail=200 (the check of the CA Secret, when tls.caSecret is set)"
           - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-8 }
             exp_annotations:
               summary: "The OTLP export of audit records did not deliver 11 records in the last 10 minutes"
-              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs deploy/ambit-otel-collector (the failed sends), and kubectl -n ambit-system logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200 (the failed sends), and kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector -c export-ca --prefix --tail=200 (the check of the CA Secret, when tls.caSecret is set)"
   # The collector creates a failure counter at the first failure (the series does not exist before), and ClickHouse that is slow fills the sending queue
   # (enqueue_failed, no send_failed). Both must fire the critical alert; the same for the export and the warning. The series start absent here, as the real ones.
   - interval: 1m
@@ -192,18 +192,18 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-1 }
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (512)"
-              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
           - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-2 }
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (400)"
-              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
       - eval_time: 14m
         alertname: AmbitAuditExportFailing
         exp_alerts:
           - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-3 }
             exp_annotations:
               summary: "The OTLP export of audit records did not deliver 64 records in the last 10 minutes"
-              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs deploy/ambit-otel-collector (the failed sends), and kubectl -n ambit-system logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200 (the failed sends), and kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector -c export-ca --prefix --tail=200 (the check of the CA Secret, when tls.caSecret is set)"
       # 16 minutes after the first value of a series that has not changed since, the first burst is no longer reported
       - eval_time: 19m
         alertname: AmbitAuditLogsDropped
@@ -240,22 +240,14 @@ tests:
       - eval_time: 25m
         alertname: AmbitAuditSenderRefused
         exp_alerts:
-          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-1 }
-            exp_annotations:
-              summary: "The audit collector refused records from a sender without the right token"
-              description: "The audit collector refused records from a sender without the right token. Records of that sender are lost. Check that Secret ambit-otel-collector-token exists and that the sender has it: kubectl -n ambit-system get secret ambit-otel-collector-token, kubectl -n ambit-system get agentgatewaypolicy ambit-otel-collector-auth (Accepted and Attached), and the sender's own log. A pod that is not Ambit's cannot send records."
-          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-3 }
+          - exp_labels: { severity: warning, namespace: ambit-system }
             exp_annotations:
               summary: "The audit collector refused records from a sender without the right token"
               description: "The audit collector refused records from a sender without the right token. Records of that sender are lost. Check that Secret ambit-otel-collector-token exists and that the sender has it: kubectl -n ambit-system get secret ambit-otel-collector-token, kubectl -n ambit-system get agentgatewaypolicy ambit-otel-collector-auth (Accepted and Attached), and the sender's own log. A pod that is not Ambit's cannot send records."
       - eval_time: 38m
         alertname: AmbitAuditSenderRefused
         exp_alerts:
-          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-1 }
-            exp_annotations:
-              summary: "The audit collector refused records from a sender without the right token"
-              description: "The audit collector refused records from a sender without the right token. Records of that sender are lost. Check that Secret ambit-otel-collector-token exists and that the sender has it: kubectl -n ambit-system get secret ambit-otel-collector-token, kubectl -n ambit-system get agentgatewaypolicy ambit-otel-collector-auth (Accepted and Attached), and the sender's own log. A pod that is not Ambit's cannot send records."
-          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-3 }
+          - exp_labels: { severity: warning, namespace: ambit-system }
             exp_annotations:
               summary: "The audit collector refused records from a sender without the right token"
               description: "The audit collector refused records from a sender without the right token. Records of that sender are lost. Check that Secret ambit-otel-collector-token exists and that the sender has it: kubectl -n ambit-system get secret ambit-otel-collector-token, kubectl -n ambit-system get agentgatewaypolicy ambit-otel-collector-auth (Accepted and Attached), and the sender's own log. A pod that is not Ambit's cannot send records."
@@ -279,7 +271,7 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-3 }
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (40)"
-              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
       - eval_time: 20m
         alertname: AmbitAuditLogsDropped
         exp_alerts: []
@@ -304,7 +296,7 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-1 }
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (30)"
-              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
   # The same labels, and both counters start together (a first burst of 10 failed sends and 30 failed enqueues): the two values are added (40), and the evaluation
   # does not fail. Pod 2: both counters have two samples, and rise (+5 and +7): the two increases (+5 and +7, extrapolated by Prometheus to 6.5 each) are added, and the evaluation does not fail.
   - interval: 1m
@@ -324,11 +316,11 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-1 }
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (40)"
-              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
           - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-2 }
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (13)"
-              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
   # The audit collector has no available pod: critical after 2 minutes. A collector with a pod, and another Deployment with none, do not fire it.
   - interval: 1m
     input_series:
@@ -349,7 +341,7 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
             exp_annotations:
               summary: "The audit collector has no available pod: audit records are lost"
-              description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
   # The collector Deployment is deleted: its series disappears (kube-state-metrics stops writing it), so the first branch of the rule has nothing to
   # compare. The absent() branch fires after 2 minutes, but only when kube-state-metrics shows something else of this namespace (here the Deployment ambit-console).
   - interval: 1m
@@ -372,7 +364,7 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
             exp_annotations:
               summary: "The audit collector has no available pod: audit records are lost"
-              description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
   # The namespace has no Deployment left, and kube-state-metrics still shows the Deployments of the cluster (here one of another namespace): the collector is gone, and the alert fires.
   - interval: 1m
     input_series:
@@ -385,7 +377,7 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
             exp_annotations:
               summary: "The audit collector has no available pod: audit records are lost"
-              description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
   # kube-state-metrics is set up without the Deployment series (kube_pod_info only): the alert cannot tell a deleted Deployment from a missing series, and stays silent.
   - interval: 1m
     input_series:
@@ -409,7 +401,7 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
             exp_annotations:
               summary: "The audit collector has no available pod: audit records are lost"
-              description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
       # the series ends at minute 4 and stays visible for 5 minutes: from minute 10 absent() is true, the alert keeps firing with the same labels
       - eval_time: 10m
         alertname: AmbitAuditCollectorDown
@@ -417,7 +409,7 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-otel-collector }
             exp_annotations:
               summary: "The audit collector has no available pod: audit records are lost"
-              description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "While no collector pod is available, the gateways and Ambit's own components cannot deliver their records. The gateways drop them without counting them; Ambit's own components try again for 60 seconds (their queue holds up to 5,000 records or 16 MiB), then drop and count them. The records are lost, not delayed. Read why: kubectl -n ambit-system describe pod -l app.kubernetes.io/name=ambit-otel-collector; kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
   # kube-state-metrics is not installed (no Deployment series at all): the alert cannot know, and stays silent.
   - interval: 1m
     input_series:
@@ -444,7 +436,7 @@ tests:
           - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-console-1 }
             exp_annotations:
               summary: "The console could not send 3 MCP app request or approval records to the collector in 30 minutes"
-              description: "The requests and decisions happened; the Audit page and otel_logs miss these records. The ServerRequest objects still hold them (kubectl -n ambit-system get serverrequests). Read why: kubectl -n ambit-system logs deploy/ambit-console | grep 'not delivered to the collector'; check the collector: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The requests and decisions happened; the Audit page and otel_logs miss these records. The ServerRequest objects still hold them (kubectl -n ambit-system get serverrequests). Read why: kubectl -n ambit-system logs deploy/ambit-console | grep 'not delivered to the collector'; check the collector: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
   # The console could not deliver notification messages: one failed try (a removed webhook answers 403 once, no new try) fires;
   # a dropped message fires; a pod that also sent a message in the hour is quiet.
   - interval: 1m
@@ -487,7 +479,7 @@ tests:
           - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-auth-1 }
             exp_annotations:
               summary: "ambit-auth could not send 3 refusal records to the collector in 30 minutes"
-              description: "The refusals happened; the Audit page and otel_logs miss these records (the pod log of ambit-auth has a line for each refusal, and a summary line for repeats that were not recorded). Read why: kubectl -n ambit-system logs deploy/ambit-auth | grep 'not delivered'; check the collector: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+              description: "The refusals happened; the Audit page and otel_logs miss these records (the pod log of ambit-auth has a line for each refusal, and a summary line for repeats that were not recorded). Read why: kubectl -n ambit-system logs deploy/ambit-auth | grep 'not delivered'; check the collector: kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
   # Agents: a stop that a Gateway has not confirmed for more than a minute fires, naming the Gateway; a confirmed one does not.
   - interval: 1m
     input_series:
@@ -682,3 +674,38 @@ tests:
             exp_annotations:
               summary: "Audit records can be missing (collector, no-collector)"
               description: *gap
+  # A collector pod's ClickHouse queue that stays non-empty for 15 minutes fires (pod b); a queue that became empty, one in
+  # another namespace and the export's own queue do not.
+  # A collector pod's ClickHouse queue that stays non-empty for 15 minutes fires (pod b, from minute 21); a queue that
+  # returns to 0 in between (pod a), one in another namespace (c), the export's own queue (d) and a pod whose queue has just
+  # started (e, at minute 20) do not.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_queue_size{namespace="ambit-system",pod="ambit-otel-collector-a",exporter="clickhouse"}'
+        values: '0x5 2x4 0x30'
+      - series: 'otelcol_exporter_queue_size{namespace="ambit-system",pod="ambit-otel-collector-b",exporter="clickhouse"}'
+        values: '0x5 3x30'
+      - series: 'otelcol_exporter_queue_size{namespace="other",pod="ambit-otel-collector-c",exporter="clickhouse"}'
+        values: '5x30'
+      - series: 'otelcol_exporter_queue_size{namespace="ambit-system",pod="ambit-otel-collector-d",exporter="otlp/export"}'
+        values: '5x30'
+      - series: 'otelcol_exporter_queue_size{namespace="ambit-system",pod="ambit-otel-collector-e",exporter="clickhouse"}'
+        values: '_x20 4x10'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: AmbitAuditQueueWaiting
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: AmbitAuditQueueWaiting
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-b }
+            exp_annotations:
+              summary: "The audit collector pod ambit-otel-collector-b has records waiting for ClickHouse for 15 minutes"
+              description: "ClickHouse is slow, away or refuses writes. Records wait in the collector pod's queue (up to 64 MiB); if the pod stops, they are lost. Check ClickHouse: kubectl -n ambit-system get pods -l app.kubernetes.io/name=ambit-clickhouse; kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
+      - eval_time: 26m
+        alertname: AmbitAuditQueueWaiting
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-b }
+            exp_annotations:
+              summary: "The audit collector pod ambit-otel-collector-b has records waiting for ClickHouse for 15 minutes"
+              description: "ClickHouse is slow, away or refuses writes. Records wait in the collector pod's queue (up to 64 MiB); if the pod stops, they are lost. Check ClickHouse: kubectl -n ambit-system get pods -l app.kubernetes.io/name=ambit-clickhouse; kubectl -n ambit-system logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"

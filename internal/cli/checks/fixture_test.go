@@ -78,6 +78,7 @@ var forbidden = apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}
 // fx describes one test cluster. kubeObjs go to the client-go fake, ctrlObjs to the controller-runtime fake.
 type fx struct {
 	kubeObjs, ctrlObjs []runtime.Object
+	kubeSetup          func(*fake.Clientset) // runs after the fake clientset is built (a test that changes pods during the check)
 	helm               *fakeHelm
 	ctrlDenied         bool                                   // every controller-runtime read is forbidden
 	kubeDenied         bool                                   // every client-go call is forbidden
@@ -97,6 +98,9 @@ type fx struct {
 
 func (f fx) env(t *testing.T) *Env {
 	cs := fake.NewSimpleClientset(f.kubeObjs...)
+	if f.kubeSetup != nil {
+		f.kubeSetup(cs)
+	}
 	minor := f.minor
 	if minor == "" {
 		minor = "31"

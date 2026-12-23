@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -183,7 +184,8 @@ const maxDeepModels = 3
 
 // p4Records makes one test call with the user's token and watches the collectors' counter of log records the
 // ClickHouse exporter sent. No Secret is read. The counter is read from every Ready collector pod and summed, so a
-// record that any collector pod sent makes the check pass.
+// record that any collector pod sent makes the check pass. A pod that goes away during the wait is skipped; a pod that
+// comes up after the test call counts from 0. Each call is answered before it affects the count.
 func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 	src := "values, pods, collector metrics"
 	var models ambitv1alpha1.ModelList
@@ -200,45 +202,111 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 	if len(ready) == 0 {
 		return res(Unknown, src, "evidence pods are Ready; no Ready Model to make the test call with")
 	}
-	pods, err := e.Kube.CoreV1().Pods(e.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=ambit-otel-collector"})
+	listReady := func() ([]corev1.Pod, error) {
+		pods, err := e.Kube.CoreV1().Pods(e.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=ambit-otel-collector"})
+		if err != nil {
+			return nil, err
+		}
+		var out []corev1.Pod
+		for _, p := range pods.Items {
+			for _, c := range p.Status.Conditions {
+				if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+					out = append(out, p)
+					break
+				}
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+		return out, nil
+	}
+	type collectorTarget struct {
+		uid   string
+		url   string
+		stop  func()
+		base  float64
+		based bool // base was set by a scrape that answered
+	}
+	targets := map[string]*collectorTarget{}
+	defer func() {
+		for _, t := range targets {
+			t.stop()
+		}
+	}()
+	ensure := func(p corev1.Pod) (*collectorTarget, error) {
+		if t := targets[p.Name]; t != nil && t.uid == string(p.UID) {
+			return t, nil
+		}
+		if t := targets[p.Name]; t != nil {
+			t.stop()
+		}
+		port, stop, err := e.ForwardPod(ctx, p.Name, collectorMetricsPort)
+		if err != nil {
+			return nil, err
+		}
+		t := &collectorTarget{uid: string(p.UID), url: fmt.Sprintf("http://127.0.0.1:%d/metrics", port), stop: stop}
+		targets[p.Name] = t
+		return t, nil
+	}
+	callAt := time.Now()
+	collectors, err := listReady()
 	if err != nil {
 		return unknownFor(err, "list", "pods", e.Namespace, src)
 	}
-	var collectors []string
-	for _, p := range pods.Items {
-		for _, c := range p.Status.Conditions {
-			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
-				collectors = append(collectors, p.Name)
-			}
-		}
-	}
-	sort.Strings(collectors)
 	if len(collectors) == 0 {
 		return res(Fail, src, "no Ready pod for app.kubernetes.io/name=ambit-otel-collector")
 	}
-	urls := make([]string, 0, len(collectors))
-	for _, pod := range collectors {
-		port, stop, err := e.ForwardPod(ctx, pod, collectorMetricsPort)
+	for _, p := range collectors {
+		t, err := ensure(p)
 		if err != nil {
 			return unknownFor(err, "create", "pods/portforward", e.Namespace, src)
 		}
-		defer stop()
-		urls = append(urls, fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
+		v, err := sentLogRecords(ctx, e.HTTP, t.url)
+		if err != nil {
+			return res(Unknown, src, "the collector's metrics endpoint does not answer: %v", err)
+		}
+		t.base, t.based = v, true
 	}
-	sumSent := func() (float64, error) {
+	// sentSinceStart reads every Ready collector pod and returns how many records all of them sent since before the test
+	// call. A pod that went away is skipped. A pod that appeared after the call counts from 0; one that was already there
+	// when the first list was taken but not Ready counts from its first value.
+	sentSinceStart := func() (float64, error) {
+		ready, err := listReady()
+		if err != nil {
+			return 0, err
+		}
+		if len(ready) == 0 {
+			return 0, fmt.Errorf("no Ready pod for app.kubernetes.io/name=ambit-otel-collector")
+		}
 		total := 0.0
-		for _, u := range urls {
-			v, err := sentLogRecords(ctx, e.HTTP, u)
+		for _, p := range ready {
+			known := targets[p.Name] != nil && targets[p.Name].uid == string(p.UID) && targets[p.Name].based
+			t, err := ensure(p)
 			if err != nil {
 				return 0, err
 			}
-			total += v
+			v, err := sentLogRecords(ctx, e.HTTP, t.url)
+			if err != nil {
+				// The pod can go away between the list and the scrape; skip it when it is no longer Ready.
+				now, lerr := listReady()
+				if lerr == nil && !slices.ContainsFunc(now, func(q corev1.Pod) bool { return q.Name == p.Name && q.UID == p.UID }) {
+					continue
+				}
+				return 0, err
+			}
+			if !known { // its first scrape that answered sets its baseline: the history before the call is not counted
+				if p.CreationTimestamp.Time.After(callAt) {
+					t.base = 0
+				} else {
+					t.base = v
+				}
+				t.based = true
+			}
+			if v < t.base { // the container restarted and its counter began again
+				t.base = 0
+			}
+			total += v - t.base
 		}
 		return total, nil
-	}
-	before, err := sumSent()
-	if err != nil {
-		return res(Unknown, src, "the collector's metrics endpoint does not answer: %v", err)
 	}
 	// A provider's own 429 or 5xx says nothing about record delivery: try the next Ready Model. Any other failure,
 	// such as a 401 or 403 from Ambit, is a finding and is not retried.
@@ -267,13 +335,13 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		after, err := sumSent()
-		if err == nil && after > before {
+		delta, err := sentSinceStart()
+		if err == nil && delta > 0 {
 			return res(Pass, src, "audit pipeline: the collector sent records to ClickHouse after the test call%s", via)
 		}
 		if time.Now().After(deadline) {
 			return res(Fail, src, "the collector sent no record to ClickHouse within %s of a test call", wait).
-				next(e.kubectl() + " logs deploy/ambit-otel-collector")
+				next(e.kubectl() + " logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200")
 		}
 		select {
 		case <-ctx.Done():

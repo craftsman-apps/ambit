@@ -17,7 +17,8 @@
 #   7 the collector's OTLP port takes records from Ambit's own senders only (the NetworkPolicy)
 #   8 a CA Secret of the OTLP export (evidence.export.otlp.tls.caSecret) that does not exist, has no key ca.crt or holds no PEM certificate
 #     does not stop the collector (#883): it stays ready, ClickHouse gets every call, the failed export is counted and says "unknown
-#     authority"; with the cluster's own CA in the Secret the export reaches the API server's TLS port (the error is then an HTTP one)
+#     authority"; with the cluster's own CA in the Secret the export reaches the API server's TLS port (the error is then an HTTP one);
+#     with ClickHouse stopped for longer than the old 5-minute retry limit the collectors keep the records and deliver all of them
 # Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepevidence.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
@@ -373,7 +374,15 @@ col_live_pods() { live_pods "$NS" -l app.kubernetes.io/name=ambit-otel-collector
 col_pod() { col_live_pods | sed -n 1p; }
 col_replicas() { kubectl -n "$NS" get deploy ambit-otel-collector -o jsonpath='{.spec.replicas}'; }
 # col_metrics: the metrics of every running collector pod (the image has no shell: through the API server's pod proxy).
-col_metrics() { local pod; for pod in $(col_live_pods); do kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8888/proxy/metrics"; echo; done; }
+col_metrics() { # returns 1 when a collector pod's metrics cannot be read (never hides a failed scrape)
+  local pods pod out
+  pods=$(col_live_pods)
+  [[ -n "$pods" ]] || return 1
+  for pod in $pods; do
+    out=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8888/proxy/metrics") || return 1
+    printf '%s\n' "$out"
+  done
+}
 col_failed() { # the export's failed records, summed over every collector pod
   col_metrics | awk '/^otelcol_exporter_send_failed_log_records(_total)?\{/ && /exporter="otlphttp\/export"/ {s += $NF} END {print s + 0}'
 }
@@ -418,21 +427,24 @@ kubectl -n "$NS" create secret generic "$CASEC" --from-file=ca.crt="$W/cluster-c
 ca_case "the cluster's CA with control characters before it" "using the CA of the Secret"
 wait_for 60 'col_any_log "Forbidden|Unauthorized|Not Found|40[134]"' || fail "8 the cluster's CA: the export did not reach the API server: $(for pod in $(col_live_pods); do kubectl -n "$NS" logs "$pod" | grep -i 'export'; done | tail -2 | cut -c1-400)"
 unknown && fail "8 the cluster's CA: the export still fails with an unknown authority"
-# Audit while ClickHouse is away: calls still answer, the collector waits with the records in its queue (retry_on_failure
-# max_elapsed_time: 0), nothing is dropped for this short outage, and all records arrive when ClickHouse returns.
+# Audit while ClickHouse is away for longer than the old 5-minute exporter limit (retry_on_failure max_elapsed_time: 0):
+# calls still answer, the collector waits with the records in its queue, nothing is dropped (a try of a few seconds would
+# also pass with the old limit), and all records arrive when ClickHouse returns. OUTAGE overrides the wait (seconds).
 col_ch_failed() {
   col_metrics | awk '/^otelcol_exporter_send_failed_log_records(_total)?\{/ && /exporter="clickhouse"/ {s += $NF} END {print s + 0}'
 }
 before_down=$(user_calls)
-ch_failed_before=$(col_ch_failed)
+ch_failed_before=$(col_ch_failed) || fail "8 the collector's metrics cannot be read before ClickHouse stops"
 CH_DOWN=1
 kubectl -n "$NS" scale statefulset/ambit-clickhouse --replicas=0 >/dev/null
 for _ in $(seq 1 60); do [[ -z "$(kubectl -n "$NS" get pod ambit-clickhouse-0 -o name 2>/dev/null)" ]] && break; sleep 2; done
 [[ -z "$(kubectl -n "$NS" get pod ambit-clickhouse-0 -o name 2>/dev/null)" ]] || fail "8 ClickHouse did not stop for the audit-outage check"
 M=$(token user09)
 for _ in 1 2 3 4 5; do [[ $(mock "$M") == 200 ]] || fail "8 a model call did not answer 200 while ClickHouse was down"; done
-sleep 5
-[[ $(col_ch_failed) == "$ch_failed_before" ]] || fail "8 the collector dropped records during a short ClickHouse outage ($ch_failed_before -> $(col_ch_failed))"
+OUTAGE=${OUTAGE:-330}
+sleep "$OUTAGE"
+ch_failed_after=$(col_ch_failed) || fail "8 the collector's metrics cannot be read while ClickHouse is away"
+[[ "$ch_failed_after" == "$ch_failed_before" ]] || fail "8 the collector dropped records while ClickHouse was away for ${OUTAGE}s ($ch_failed_before -> $ch_failed_after)"
 kubectl -n "$NS" scale statefulset/ambit-clickhouse --replicas=1 >/dev/null
 kubectl -n "$NS" rollout status statefulset/ambit-clickhouse --timeout=300s >/dev/null || fail "8 ClickHouse did not come back after the audit-outage check"
 CH_DOWN=""
@@ -465,13 +477,13 @@ tests:
           - exp_labels: { severity: critical, namespace: $NS, pod: $pod }
             exp_annotations:
               summary: "Audit records were lost in the last 10 minutes (${delta})"
-              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n $NS logs deploy/ambit-otel-collector"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n $NS logs -l app.kubernetes.io/name=ambit-otel-collector --prefix --tail=200"
 YAML
 docker run --rm --user "$(id -u):$(id -g)" -v "$W:/w" -w /w --entrypoint promtool prom/prometheus:v3.7.3 check rules rules.yaml >/dev/null ||
   fail "8 promtool refused the rendered alert rules"
 docker run --rm --user "$(id -u):$(id -g)" -v "$W:/w" -w /w --entrypoint promtool prom/prometheus:v3.7.3 test rules alert-tests.yaml >/dev/null ||
   fail "8 the rendered AmbitAuditLogsDropped alert did not fire for the measured dropped-records rise ($delta)"
-pass "8 an export CA Secret that is missing, has no ca.crt key or has no PEM certificate: the collector stays ready, ClickHouse gets every call, the export fails closed (unknown authority) and is counted; the cluster's own CA is used; with ClickHouse stopped calls still answer 200, the collector keeps the records and delivers all 5 when ClickHouse returns without a failed send, and the rendered AmbitAuditLogsDropped alert fires for a sample failed-send increase"
+pass "8 an export CA Secret that is missing, has no ca.crt key or has no PEM certificate: the collector stays ready, ClickHouse gets every call, the export fails closed (unknown authority) and is counted; the cluster's own CA is used; with ClickHouse stopped for ${OUTAGE}s (longer than the old 5-minute retry limit) calls still answer 200, the collector keeps the records and delivers all 5 when ClickHouse returns without a failed send, and the rendered AmbitAuditLogsDropped alert fires for a sample failed-send increase"
 
 # 9 · access-log attribute ambit.person (FX8c): a call with a personal key has a person ID (p- and 24 base32 characters); a
 #     call with a token of another issuer (the Keycloak test realm, not Ambit's sign-in issuer) has an empty one.

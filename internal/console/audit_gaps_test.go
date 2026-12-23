@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -342,5 +343,218 @@ func TestAuditGapDownIDsAreCapped(t *testing.T) {
 	}
 	if len(s.Down.IDs) != gapDownIDs || s.Down.IDs[0] != "end-50" {
 		t.Errorf("%d ids, first %q", len(s.Down.IDs), s.Down.IDs[0])
+	}
+}
+
+// A ClickHouse ready seen by a late second console that is older than the time ClickHouse went away does not close it.
+func TestAuditGapLateStoreReadyDoesNotClose(t *testing.T) {
+	var s gapState
+	s.apply(gapObservation{Store: &readiness{Ready: true, At: gapAt(-100)}}, gapAt(-100))
+	s.apply(gapObservation{Store: &readiness{Ready: false, At: gapAt(10)}}, gapAt(10))
+	if s.AwayFrom.IsZero() {
+		t.Fatal("ClickHouse is not away after its not-ready observation")
+	}
+	s.apply(gapObservation{Store: &readiness{Ready: true, At: gapAt(5)}}, gapAt(11))
+	if s.AwayFrom.IsZero() || !s.AwayLastTo.IsZero() {
+		t.Fatalf("a ready before the outage closed it: awayFrom %v, last %v-%v", s.AwayFrom, s.AwayLastFrom, s.AwayLastTo)
+	}
+	s.apply(gapObservation{Store: &readiness{Ready: true, At: gapAt(20)}}, gapAt(20))
+	if !s.AwayFrom.IsZero() || !s.AwayLastFrom.Equal(gapAt(10)) || !s.AwayLastTo.Equal(gapAt(20)) {
+		t.Errorf("away %v, last %v-%v", s.AwayFrom, s.AwayLastFrom, s.AwayLastTo)
+	}
+}
+
+// An end merged into an open outage moves the record's start back; a late ready seen before the collector became not ready
+// must still not close it, and the next real ready does.
+func TestAuditGapLateReadyAfterCollectorEndDoesNotClose(t *testing.T) {
+	var s gapState
+	s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(-100)}, Store: &readiness{Ready: true, At: gapAt(-100)}}, gapAt(-100))
+	s.apply(gapObservation{Store: &readiness{Ready: false, At: gapAt(-60)}}, gapAt(-60))
+	s.apply(gapObservation{Collector: &readiness{Ready: false, At: gapAt(0)}}, gapAt(0))
+	s.apply(gapObservation{Ends: []podEnd{{ID: "col/1", Part: partCollector, Since: gapAt(0), At: gapAt(0), Unclean: true}}}, gapAt(0))
+	if s.Down == nil || !s.Down.From.Equal(gapAt(-60)) || s.Down.Reason != gapStoreAway {
+		t.Fatalf("open outage %+v", s.Down)
+	}
+	if added := s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(-30)}}, gapAt(1)); len(added) != 0 || s.Down == nil {
+		t.Fatalf("a ready from before the collector stopped closed the outage: %v %+v", added, s.Down)
+	}
+	added := s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(5)}}, gapAt(5))
+	if len(added) != 1 || !added[0].From.Equal(gapAt(-60)) || !added[0].To.Equal(gapAt(5)) || added[0].Reason != gapStoreAway {
+		t.Errorf("gap %+v", added)
+	}
+}
+
+// A pod-lost record starts no earlier than the start of the container that ran when the pod was removed.
+func TestAuditGapPodLostNotBeforeContainerStarted(t *testing.T) {
+	gw, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(gw, col, ch)
+	t0 := gapAt(0)
+	r.see(setReady(gw, false, t0))
+	restarted := setReady(gw, false, t0)
+	restarted.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(gapAt(10))}}
+	r.see(restarted)
+	r.now = gapAt(3600)
+	r.gone(restarted)
+	r.want(t, "gateway pod-lost 8 3600")
+}
+
+// A gap without an id is skipped (never a panic), and a gap that was sent keeps only the first id.
+func TestAuditGapSendSkipsEmptyIDAndKeepsFirstID(t *testing.T) {
+	state, err := json.Marshal(gapState{Gaps: []gap{
+		{Part: partGateway, Reason: gapUnclean, From: gapAt(0), To: gapAt(1)},
+		{IDs: []string{"ok/1", "extra-1", "extra-2"}, Part: partGateway, Reason: gapUnclean, From: gapAt(2), To: gapAt(3)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: gapStateMap, Namespace: "ambit-system"},
+		Data: map[string]string{gapStateKey: string(state)}}).Build()
+	r := newGapRig(c)
+	r.ready = map[string]bool{partCollector: true}
+	r.send(context.Background())
+	if len(r.sent) != 1 || r.sent[0]["ambit.gap.id"] != "ok/1" {
+		t.Fatalf("sent %v", r.sent)
+	}
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "ambit-system", Name: gapStateMap}, cm); err != nil {
+		t.Fatal(err)
+	}
+	var got gapState
+	if err := json.Unmarshal([]byte(cm.Data[gapStateKey]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Gaps) != 1 {
+		t.Errorf("the gap without an id stayed: %+v", got.Gaps)
+	}
+	if g := got.Gaps[0]; !g.Sent || len(g.IDs) != 1 || g.IDs[0] != "ok/1" {
+		t.Errorf("sent gap not trimmed: %+v", g)
+	}
+}
+
+// A node restart: containerd reports the time the node came back as FinishedAt (reason Unknown); the record starts when
+// the pod stopped being ready.
+func TestAuditGapNodeRestartUsesReadyFalse(t *testing.T) {
+	gw, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(gw, col, ch)
+	r.see(setReady(gw, false, gapAt(40)))
+	back := setReady(gw, false, gapAt(40))
+	back.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 255, Reason: "Unknown", FinishedAt: metav1.NewTime(gapAt(3600))}}
+	r.now = gapAt(3600)
+	r.see(back)
+	r.want(t, "gateway unclean-stop 38 3600")
+}
+
+// A ready that was ignored because it was before the collector's not-ready moment does not leave the open outage stuck:
+// send() closes it with the time of the send once it is older than a claim.
+func TestAuditGapStaleDownClosesOnSend(t *testing.T) {
+	_, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(col, ch)
+	leaving := col.DeepCopy()
+	grace := int64(10)
+	leaving.DeletionTimestamp = &metav1.Time{Time: gapAt(15)} // deadline: +15 - 10 = +5
+	leaving.DeletionGracePeriodSeconds = &grace
+	r.see(leaving)
+	r.see(setReady(gapPod("col-2", "ambit-otel-collector"), true, gapAt(4)))
+	if len(r.sent) != 0 {
+		t.Fatalf("sent before the claim wait: %v", r.records())
+	}
+	r.now = gapAt(75)
+	r.send(context.Background())
+	r.want(t, "collector no-collector 5 75")
+	r.now = gapAt(200)
+	r.send(context.Background())
+	if len(r.sent) != 1 {
+		t.Errorf("second send: %q", r.records())
+	}
+}
+
+// {"gaps":[{}]} in the ConfigMap is dropped when the state is read; it cannot stop the console.
+func TestAuditGapEmptyEntryInStateIsDropped(t *testing.T) {
+	c := fake.NewClientBuilder().WithObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: gapStateMap, Namespace: "ambit-system"},
+		Data: map[string]string{gapStateKey: `{"gaps":[{}]}`}}).Build()
+	w := &AuditGaps{Client: c, Namespace: "ambit-system"}
+	if err := w.update(context.Background(), func(s *gapState) { s.Floor = gapAt(1) }); err != nil {
+		t.Fatal(err)
+	}
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "ambit-system", Name: gapStateMap}, cm); err != nil {
+		t.Fatal(err)
+	}
+	var s gapState
+	if err := json.Unmarshal([]byte(cm.Data[gapStateKey]), &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Gaps) != 0 {
+		t.Errorf("empty gap kept: %+v", s.Gaps)
+	}
+}
+
+// A claim in the future (another console with a clock ahead) does not block a record.
+func TestAuditGapFutureClaimIsSent(t *testing.T) {
+	state, err := json.Marshal(gapState{Gaps: []gap{{IDs: []string{"future/1"}, Part: partGateway, Reason: gapUnclean, From: gapAt(0), To: gapAt(1), Claimed: gapAt(1000)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: gapStateMap, Namespace: "ambit-system"},
+		Data: map[string]string{gapStateKey: string(state)}}).Build()
+	r := newGapRig(c)
+	r.ready = map[string]bool{partCollector: true}
+	r.send(context.Background())
+	if len(r.sent) != 1 || r.sent[0]["ambit.gap.id"] != "future/1" {
+		t.Fatalf("sent %v", r.sent)
+	}
+}
+
+// A collector pod that loses its label is no longer a part: the time without a collector starts then.
+func TestAuditGapPodLosingLabelStopsBeingCollector(t *testing.T) {
+	_, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(col, ch)
+	lost := col.DeepCopy()
+	lost.Labels = map[string]string{"other": "x"}
+	r.now = gapAt(0)
+	r.see(lost)
+	r.now = gapAt(600)
+	r.see(setReady(gapPod("col-2", "ambit-otel-collector"), true, gapAt(600)))
+	r.want(t, "collector no-collector 0 600")
+}
+
+// trimPod drops the messages of terminated and waiting states of an audit pod, and keeps only the identity of every other
+// pod.
+func TestAuditGapTrimPod(t *testing.T) {
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "col-1", Namespace: "ambit-system", UID: "u1", ResourceVersion: "9",
+		Labels: map[string]string{"app.kubernetes.io/name": "ambit-otel-collector"}},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "c",
+				State:                corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: "secret", ExitCode: 1}},
+				LastTerminationState: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Message: "wait"}}}}}}
+	out, err := trimPod(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := out.(*corev1.Pod)
+	if q.Labels["app.kubernetes.io/name"] == "" || len(q.Status.Conditions) != 1 ||
+		q.Status.ContainerStatuses[0].State.Terminated.Message != "" || q.Status.ContainerStatuses[0].LastTerminationState.Waiting.Message != "" {
+		t.Errorf("audit pod trimmed wrong: %+v", q)
+	}
+	if p.Status.ContainerStatuses[0].State.Terminated.Message != "secret" {
+		t.Error("trimPod changed the original pod")
+	}
+	grace := int64(5)
+	plain := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "ambit-system", UID: "u2", ResourceVersion: "3",
+		Labels: map[string]string{"app": "other"}, DeletionTimestamp: &metav1.Time{Time: gapAt(1)}, DeletionGracePeriodSeconds: &grace},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "c", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: "keep"}}}}}}
+	out2, err := trimPod(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q2 := out2.(*corev1.Pod)
+	if q2.Name != "x" || q2.Namespace != "ambit-system" || q2.UID != "u2" || q2.ResourceVersion != "3" || len(q2.Labels) != 0 ||
+		len(q2.Status.Conditions) != 0 || len(q2.Status.ContainerStatuses) != 0 || q2.DeletionTimestamp != nil {
+		t.Errorf("plain pod kept too much: %+v", q2)
 	}
 }

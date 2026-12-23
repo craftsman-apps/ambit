@@ -1,1 +1,2 @@
 - Dex always gets the form content type from the Gateway.
+- With `oauth.enabled`, Hydra's anonymous usage reports to its maker, Ory, are now off (they were on from 0.6.0). Hydra still sends one start-up message for each start of a Hydra Pod. See [Upgrading](docs/upgrading.md#to-the-release-where-hydras-usage-reports-are-off-0100).

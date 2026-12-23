@@ -207,6 +207,20 @@ The Kubernetes libraries stay on the 0.37 line at v0.37.4 (it was v0.37.3): v0.3
 
 A script or an agent that looks for the text "unknown resource" after a tool call must look for the code `-32602` instead. The other methods (`prompts/get`, `resources/read` and so on) keep "unknown resource". Rolling back to 0.9.0 brings the old text back.
 
+## To the release where Hydra's usage reports are off (0.10.0)
+
+Only an install with `oauth.enabled: true` runs Ory Hydra. **No manual step.** From 0.10.0, Ambit sets `SQA_OPT_OUT: "true"` on Hydra: its anonymous usage reports to its maker, Ory (`https://sqa.ory.sh`), are off.
+
+From 0.6.0 to 0.9.0 they were on. Hydra sent them over HTTPS, in a batch every 6 hours:
+
+- at each start of the Hydra process and then every 6 hours: Hydra's version and build, the kind of database, how long the process has run, a random ID of the process, a hash of the ID that Hydra has for the installation in its database, and a "development" mark;
+- at each start and then every 12 hours: the number of CPUs, the operating system and processor type, and Go memory statistics;
+- for each request that Hydra answered: a host name of the install (only a name that resolves to a public address, else empty), the path, cut to one of Hydra's own endpoint paths (every other path is sent as `/`), the status code and the response time.
+
+No request body, query, token, client ID or user name was part of them. As with every connection, the receiver saw the address that it came from.
+
+Hydra still sends one start-up message, about six hours after each start of a Hydra Pod: the first list above, with the mark that reports are off. A firewall that blocks `sqa.ory.sh` stops it, and Hydra works without it. A rollback to 0.9.0 switches the reports on again.
+
 ## To 0.9.0: what to do, in order (0.9.0)
 
 This is the short list for an upgrade from 0.8.2 or 0.8.3 to 0.9.0. Each point names the section below that has the details. `ambit upgrade` prints the sections that apply to your install.

@@ -20,7 +20,7 @@ The console keeps one table in ClickHouse, `ambit_calls_daily_v3`, and fills it 
 | `email`, `subject`, `groups`, `identity`, `key_id`, `agent`, `platform_declared`, `ingress` | Who and how: the email and token subject of the caller, the groups as the gateway logged them (JSON text), `jwt`, `key` or `service account`, the key ID, the agent, the platform the agent declared (a statement of the agent, not a proof), `private` or `public` |
 | `model`, `router`, `server`, `tool` | The model that answered (for a call that the gateway refused itself, the name that was asked for), the router the client asked for when it differs, the MCP server and the tool |
 | `outcome` | `ok`, `refused`, `failed`, `would-refuse` or `other`. The classes are those of the [Audit](audit.md#api) filter `outcome` (`ok` is `allowed`; `other` is a served call of audit-only mode that is neither allowed nor would-refuse) |
-| `calls`, `would_refuse` | Counts |
+| `calls`, `would_refuse`, `unknown_calls` | Counts. `unknown_calls` are model requests whose token counts are not known: they add no tokens and no cost here. Rows written before the console added this column have 0 |
 | `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_write_input_tokens` | Token counts. Cached input tokens are the gateway's `gen_ai.usage.cache_read.input_tokens` and cache-write tokens its `gen_ai.usage.cache_creation.input_tokens` (agentgateway writes them on its own for every model request whose provider reports them); a column is 0 when the provider reports none |
 | `duration_ms`, `lat_le_100`, `lat_le_500`, `lat_le_2000`, `lat_le_10000` | The sum of the request times in milliseconds, and how many requests took 100, 500, 2,000 and 10,000 ms or less (for medians and slow requests later) |
 
@@ -57,7 +57,7 @@ Extra parameter: `compare=true` adds the previous period (the same number of day
 | `from`, `to`, `days` | The days that were read (`to` is not included) |
 | `countedSince` | The first UTC day the table counts. Days before it hold no figures |
 | `filters` | The filters used, as text |
-| `totals` | `requests`, `refused`, `failed`, `wouldRefuse`, `inputTokens`, `outputTokens`, `cachedInputTokens`, `durationMs` (sum of the request times; the average is `durationMs / requests`), `unpricedTokens`, `cost` (US dollars; absent when no priced model was used) |
+| `totals` | `requests`, `refused`, `failed`, `wouldRefuse`, `inputTokens`, `outputTokens`, `cachedInputTokens`, `callsWithoutCounts` (model requests whose token counts are not known; their tokens and cost are in no figure), `durationMs` (sum of the request times; the average is `durationMs / requests`), `unpricedTokens`, `cost` (US dollars; absent when no priced model was used) |
 | `daily` | One entry for each day and `kind` (`llm`, `mcp`, `other`) with the same figures: the daily chart split by kind |
 | `models` | One entry for each day and model (LLM requests only): the daily chart stacked by model |
 | `unpricedModels` | Models with tokens and no price |

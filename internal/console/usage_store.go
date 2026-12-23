@@ -59,7 +59,13 @@ const callKindSQL = `multiIf(c_method = 'tools/call', 'mcp',
 const callOutcomeSQL = `multiIf(` + refusedSQL + `, 'refused', ` + failedSQL + `, 'failed', ` + allowedSQL + `, 'ok', c_outcome = 'would-refuse', 'would-refuse', 'other')`
 
 // cacheWriteSQL is the cache-write tokens of the records of a row.
-const cacheWriteSQL = `sum(greatest(0, least(toInt64OrZero(LogAttributes['gen_ai.usage.cache_creation.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']) - greatest(0, toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens'])))))`
+const cacheWriteSQL = `sumIf(greatest(0, least(toInt64OrZero(LogAttributes['gen_ai.usage.cache_creation.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']) - greatest(0, toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens'])))), NOT ` + unknownCountsSQL + `)`
+
+// unknownCountsSQL is true for a model call whose token counts are not known: the gateway marked it (a streamed answer
+// without both counts and a finish reason, evidence/collector.yaml), or a successful call of a model API has neither count.
+const unknownCountsSQL = `(LogAttributes['ambit.counts_unknown'] = 'true' OR (` + auditsql.Status + ` = '200' AND LogAttributes['error'] = ''
+       AND LogAttributes['url.path'] IN ('/v1/chat/completions', '/v1/messages', '/v1/responses', '/v1/embeddings')
+       AND LogAttributes['gen_ai.usage.input_tokens'] = '' AND LogAttributes['gen_ai.usage.output_tokens'] = ''))`
 
 // callsSelect is the SELECT of the view; where narrows the records (the view has none; the query-cost check adds a time range).
 func callsSelect(where string) string {
@@ -84,14 +90,16 @@ SELECT toDate(Timestamp, 'UTC') AS day,
        ` + callOutcomeSQL + ` AS outcome,
        count() AS calls,
        countIf(c_outcome = 'would-refuse') AS would_refuse,
-       sum(toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens'])) AS input_tokens,
-       sum(toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens'])) AS output_tokens,
+       -- A call whose counts are not known adds no tokens: an Anthropic stream that ended early has only its first counts.
+       sumIf(toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']), NOT ` + unknownCountsSQL + `) AS input_tokens,
+       sumIf(toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens']), NOT ` + unknownCountsSQL + `) AS output_tokens,
        -- agentgateway v1.7.0 writes this built-in attribute for every LLM record that has cache reads (telemetry/log.rs).
        -- Cached tokens are part of the input tokens: a record that says more is cut to its input count, so no sum of rows can
        -- cost less than the records say (#523).
-       sum(greatest(0, least(toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens'])))) AS cached_input_tokens,
+       sumIf(greatest(0, least(toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']))), NOT ` + unknownCountsSQL + `) AS cached_input_tokens,
        -- Written to the cache: the built-in attribute of the same kind, cut to what the reads leave of the input tokens.
        ` + cacheWriteSQL + ` AS cache_write_input_tokens,
+       countIf` + unknownCountsSQL + ` AS unknown_calls,
        sum(c_dur) AS duration_ms,
        countIf(c_dur <= 100) AS lat_le_100,
        countIf(c_dur <= 500) AS lat_le_500,
@@ -109,13 +117,13 @@ func callsDDL(days int) []string {
   day Date, kind LowCardinality(String), email String, subject String, groups String, identity LowCardinality(String), key_id String,
   agent LowCardinality(String), ingress LowCardinality(String), platform_declared LowCardinality(String), model LowCardinality(String), router LowCardinality(String),
   server LowCardinality(String), tool String, outcome LowCardinality(String),
-  calls UInt64, would_refuse UInt64, input_tokens Int64, output_tokens Int64, cached_input_tokens Int64, cache_write_input_tokens Int64,
+  calls UInt64, would_refuse UInt64, input_tokens Int64, output_tokens Int64, cached_input_tokens Int64, cache_write_input_tokens Int64, unknown_calls UInt64,
   duration_ms UInt64, lat_le_100 UInt64, lat_le_500 UInt64, lat_le_2000 UInt64, lat_le_10000 UInt64
 ) ENGINE = SummingMergeTree
 ORDER BY (day, kind, model, server, tool, outcome, email, subject, key_id, agent, ingress, platform_declared, identity, router, groups)
 TTL day + INTERVAL {days} DAY`,
-		// A table of an older console: the column comes first, then the view that writes it (the CREATE below, or ensureCallsView).
-		`ALTER TABLE ` + callsTable + ` ADD COLUMN IF NOT EXISTS cache_write_input_tokens Int64`,
+		// A table of an older console: the columns come first, then the view that writes them (the CREATE below, or ensureCallsView).
+		`ALTER TABLE ` + callsTable + ` ADD COLUMN IF NOT EXISTS cache_write_input_tokens Int64, ADD COLUMN IF NOT EXISTS unknown_calls UInt64`,
 		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + callsView + ` TO ` + callsTable + ` ` + viewSecurity + ` AS
 ` + callsSelect("") + ` COMMENT '` + callsViewRevision() + `'`,
 	}
@@ -273,11 +281,11 @@ type callRow struct {
 	Calls, WouldRefuse        uint64
 	In, Out, Cached           int64
 	CacheWrite                int64
-	DurationMs                uint64
+	DurationMs, Unknown       uint64
 }
 
 const usageRowsSQL = `SELECT toString(day), kind, model, outcome, sum(calls), sum(would_refuse), sum(input_tokens), sum(output_tokens),
-       sum(cached_input_tokens), sum(cache_write_input_tokens), sum(duration_ms)
+       sum(cached_input_tokens), sum(cache_write_input_tokens), sum(duration_ms), sum(unknown_calls)
 FROM ` + callsTable + `
 ` + usageWhere + `
 GROUP BY day, kind, model, outcome`
@@ -296,7 +304,7 @@ func (a *Audit) UsageRows(ctx context.Context, from, to time.Time, f UsageFilter
 	var out []callRow
 	for rows.Next() {
 		var r callRow
-		if err := rows.Scan(&r.Day, &r.Kind, &r.Model, &r.Outcome, &r.Calls, &r.WouldRefuse, &r.In, &r.Out, &r.Cached, &r.CacheWrite, &r.DurationMs); err != nil {
+		if err := rows.Scan(&r.Day, &r.Kind, &r.Model, &r.Outcome, &r.Calls, &r.WouldRefuse, &r.In, &r.Out, &r.Cached, &r.CacheWrite, &r.DurationMs, &r.Unknown); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -329,7 +337,7 @@ type usageDimRow struct {
 	Calls, WouldRefuse          uint64
 	In, Out, Cached             int64
 	CacheWrite                  int64
-	DurationMs                  uint64
+	DurationMs, Unknown         uint64
 }
 
 // UsageDimRows reads the summary grouped by one dimension (and by model and outcome, so cost and the counts can be made).
@@ -347,7 +355,7 @@ func (a *Audit) UsageDimRows(ctx context.Context, by string, from, to time.Time,
 		keep = "\n  AND " + d.keep
 	}
 	q := `SELECT ` + d.name + ` AS n, ` + d.name2 + ` AS n2, model, outcome, sum(calls), sum(would_refuse), sum(input_tokens), sum(output_tokens),
-       sum(cached_input_tokens), sum(cache_write_input_tokens), sum(duration_ms)
+       sum(cached_input_tokens), sum(cache_write_input_tokens), sum(duration_ms), sum(unknown_calls)
 FROM ` + callsTable + ` ` + d.join + `
 ` + usageWhere + keep + `
 GROUP BY n, n2, model, outcome`
@@ -359,7 +367,7 @@ GROUP BY n, n2, model, outcome`
 	var out []usageDimRow
 	for rows.Next() {
 		var r usageDimRow
-		if err := rows.Scan(&r.Name, &r.Name2, &r.Model, &r.Outcome, &r.Calls, &r.WouldRefuse, &r.In, &r.Out, &r.Cached, &r.CacheWrite, &r.DurationMs); err != nil {
+		if err := rows.Scan(&r.Name, &r.Name2, &r.Model, &r.Outcome, &r.Calls, &r.WouldRefuse, &r.In, &r.Out, &r.Cached, &r.CacheWrite, &r.DurationMs, &r.Unknown); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -377,6 +385,9 @@ type UsageFigures struct {
 	OutputTokens      int64  `json:"outputTokens"`
 	CachedInputTokens int64  `json:"cachedInputTokens"` // part of the input tokens, when the provider reports it; 0 until then
 	DurationMs        uint64 `json:"durationMs"`        // sum of the requests' times; the average is durationMs / requests
+	// CallsWithoutCounts are the model calls whose token counts are not known. Their tokens and cost are missing from the
+	// figures (a spending limit charges an estimate for a streamed one).
+	CallsWithoutCounts uint64 `json:"callsWithoutCounts"`
 	// UnpricedTokens are the tokens of models without a price (they are counted, never priced as $0). Cost is in US dollars
 	// at the current Model prices, with cache reads and writes at their prices when the Model has them; nil when no priced model was used.
 	UnpricedTokens int64    `json:"unpricedTokens"`
@@ -403,7 +414,7 @@ func tokenCost(p v1.ModelPrice, in, out, cached, written int64) float64 {
 }
 
 // add counts one summed row; the cost uses the price of the row's model.
-func (u *UsageFigures) add(model, outcome string, calls, wouldRefuse uint64, in, out, cached, written int64, durMs uint64, prices map[string]v1.ModelPrice) (unpriced bool) {
+func (u *UsageFigures) add(model, outcome string, calls, wouldRefuse uint64, in, out, cached, written int64, durMs, unknown uint64, prices map[string]v1.ModelPrice) (unpriced bool) {
 	u.Requests += calls
 	u.WouldRefuse += wouldRefuse
 	switch outcome {
@@ -416,6 +427,7 @@ func (u *UsageFigures) add(model, outcome string, calls, wouldRefuse uint64, in,
 	u.OutputTokens += out
 	u.CachedInputTokens += cached
 	u.DurationMs += durMs
+	u.CallsWithoutCounts += unknown
 	if model == "" || in+out == 0 {
 		return false
 	}
@@ -461,7 +473,7 @@ func aggregateUsageRows(rows []callRow, from, to string, prices map[string]v1.Mo
 		if r.Day < from || r.Day > to {
 			continue
 		}
-		un := res.Totals.add(r.Model, r.Outcome, r.Calls, r.WouldRefuse, r.In, r.Out, r.Cached, r.CacheWrite, r.DurationMs, prices)
+		un := res.Totals.add(r.Model, r.Outcome, r.Calls, r.WouldRefuse, r.In, r.Out, r.Cached, r.CacheWrite, r.DurationMs, r.Unknown, prices)
 		if un && !slices.Contains(res.UnpricedModels, r.Model) {
 			res.UnpricedModels = append(res.UnpricedModels, r.Model)
 		}
@@ -470,14 +482,14 @@ func aggregateUsageRows(rows []callRow, from, to string, prices map[string]v1.Mo
 			d = &UsageDay{Day: r.Day, Kind: r.Kind}
 			days[[2]string{r.Day, r.Kind}] = d
 		}
-		d.add(r.Model, r.Outcome, r.Calls, r.WouldRefuse, r.In, r.Out, r.Cached, r.CacheWrite, r.DurationMs, prices)
+		d.add(r.Model, r.Outcome, r.Calls, r.WouldRefuse, r.In, r.Out, r.Cached, r.CacheWrite, r.DurationMs, r.Unknown, prices)
 		if r.Kind == "llm" && r.Model != "" {
 			m := models[[2]string{r.Day, r.Model}]
 			if m == nil {
 				m = &UsageModelDay{Day: r.Day, Model: r.Model}
 				models[[2]string{r.Day, r.Model}] = m
 			}
-			m.add(r.Model, r.Outcome, r.Calls, r.WouldRefuse, r.In, r.Out, r.Cached, r.CacheWrite, r.DurationMs, prices)
+			m.add(r.Model, r.Outcome, r.Calls, r.WouldRefuse, r.In, r.Out, r.Cached, r.CacheWrite, r.DurationMs, r.Unknown, prices)
 		}
 	}
 	for _, d := range days {
@@ -515,7 +527,7 @@ func aggregateBreakdown(rows []usageDimRow, by string, top int, prices map[strin
 			idx[k] = b
 			all = append(all, b)
 		}
-		b.add(r.Model, r.Outcome, r.Calls, r.WouldRefuse, r.In, r.Out, r.Cached, r.CacheWrite, r.DurationMs, prices)
+		b.add(r.Model, r.Outcome, r.Calls, r.WouldRefuse, r.In, r.Out, r.Cached, r.CacheWrite, r.DurationMs, r.Unknown, prices)
 		if by == "model" {
 			_, ok := prices[r.Model]
 			b.Priced = &ok
@@ -545,6 +557,7 @@ func aggregateBreakdown(rows []usageDimRow, by string, top int, prices map[strin
 		other.OutputTokens += b.OutputTokens
 		other.CachedInputTokens += b.CachedInputTokens
 		other.DurationMs += b.DurationMs
+		other.CallsWithoutCounts += b.CallsWithoutCounts
 		other.UnpricedTokens += b.UnpricedTokens
 		if b.Cost != nil {
 			if other.Cost == nil {

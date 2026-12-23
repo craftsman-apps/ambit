@@ -2,7 +2,7 @@
 import { platformText } from "./agents.ts"; // relative with .ts: node --test cannot resolve the @/ alias
 import { guardLabel, outcomeLabel, type Outcome } from "./audit-mode.ts";
 
-export type Call = { time: string; email: string; route: string; method: string; server: string; tool: string; model: string; status: string; error: string; inputTokens: number; outputTokens: number; router: string; label: string; labelReason: string;
+export type Call = { time: string; email: string; route: string; method: string; server: string; tool: string; model: string; status: string; error: string; inputTokens: number; outputTokens: number; countsUnknown?: boolean; router: string; label: string; labelReason: string;
   // Audit-only mode: the verdict written when the request was served, the rules it was judged by, and its class.
   accessMode?: string; mark?: string; rulesVersion?: string; outcome?: Outcome;
   // The request path (/v1/models is a model list), and for a request with an invalid key the address it came from.
@@ -141,7 +141,7 @@ export function callFacts(c: Call): [label: string, value: string][] {
     ["What", what(c)],
     ["Request path", c.path],
     ["From address", c.identity === "invalid key" ? c.clientAddress || "unknown" : undefined],
-    ["Tokens", c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : undefined],
+    ["Tokens", c.countsUnknown ? "not known" : c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : undefined],
     ["Why refused", c.refusal && refused(c) ? refusalText[c.refusal] ?? c.refusal : undefined],
     ["Which limit", limitText(c)],
     ["The key", keyText(c)],

@@ -30,6 +30,10 @@ in the console (Models) or in `spec.price`.
 
 Usage and spending limits (budgets) use these prices. Without one, those tokens are at the input price.
 
+Dollar limits need a server that sends the token counts once, at the end of a streamed answer. A self-hosted server
+option that sends them in every chunk (vLLM's `--enable-force-include-usage`) makes the charge an
+[estimate](budgets.md#streamed-answers-without-token-counts).
+
 ## Secrets
 
 An API key goes in the `Authorization` entry:

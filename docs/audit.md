@@ -218,6 +218,7 @@ These are all the fields: the attributes in the tables below, and the other fiel
 | `ambit.session.client` | The client session, 16 hex characters of a SHA-256 hash |
 | `ambit.session.mcp` | The MCP session, 16 hex characters of a SHA-256 hash |
 | `ambit.request_bytes` | The `Content-Length` of the request |
+| `ambit.counts_unknown` | `true` for a streamed answer that ended without its token counts. Audit then shows the counts as not known (`countsUnknown` in the API, empty cells in `calls.csv`), and a [spending limit](budgets.md#streamed-answers-without-token-counts) charges an estimate |
 | `ambit.compress.type` | Compression record: the type of the text |
 | `ambit.compress.mode` | The mode |
 | `ambit.compress.part` | The index of the text in the result |

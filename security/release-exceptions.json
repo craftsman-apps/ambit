@@ -22,53 +22,5 @@
     "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
     "approved": "2026-12-18",
     "review_by": "2027-01-31"
-  },
-  {
-    "vulnerability": "CVE-2026-97048",
-    "product": {
-      "repository": "ghcr.io/dexidp/dex",
-      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
-      "arch": "amd64"
-    },
-    "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
-    "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
-    "approved": "2026-12-18",
-    "review_by": "2027-01-31"
-  },
-  {
-    "vulnerability": "CVE-2026-97048",
-    "product": {
-      "repository": "ghcr.io/dexidp/dex",
-      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
-      "arch": "arm64"
-    },
-    "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
-    "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
-    "approved": "2026-12-18",
-    "review_by": "2027-01-31"
-  },
-  {
-    "vulnerability": "CVE-2026-97049",
-    "product": {
-      "repository": "ghcr.io/dexidp/dex",
-      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
-      "arch": "amd64"
-    },
-    "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
-    "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
-    "approved": "2026-12-18",
-    "review_by": "2027-01-31"
-  },
-  {
-    "vulnerability": "CVE-2026-97049",
-    "product": {
-      "repository": "ghcr.io/dexidp/dex",
-      "digest": "sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002",
-      "arch": "arm64"
-    },
-    "issue": "https://github.com/craftsman-apps/ambit/issues/1054",
-    "reason": "The fix is not yet in an upstream Dex release; Ambit moves to the first Dex release that contains it.",
-    "approved": "2026-12-18",
-    "review_by": "2027-01-31"
   }
 ]

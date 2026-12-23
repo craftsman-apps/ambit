@@ -3,8 +3,8 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-23T13:15:44Z",
-  "version": 12,
+  "timestamp": "2026-12-23T13:27:08Z",
+  "version": 13,
   "statements": [
     {
       "vulnerability": {
@@ -1079,8 +1079,9 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex never parses a Content-Type header that a caller of the Gateway chose."
     },
     {
       "vulnerability": {
@@ -1091,8 +1092,9 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex never parses a Content-Type header that a caller of the Gateway chose."
     },
     {
       "vulnerability": {
@@ -1103,8 +1105,9 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=amd64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex parses no multipart body from a caller of the Gateway."
     },
     {
       "vulnerability": {
@@ -1115,8 +1118,9 @@
           "@id": "pkg:oci/dex@sha256:db30f7d5bcc837e8b903209a3783c751f38f480309833ec906010918ff6c4002?repository_url=ghcr.io/dexidp/dex&arch=arm64"
         }
       ],
-      "status": "affected",
-      "action_statement": "Waits for an upstream Dex release that contains the fix; Ambit moves to it under its upstream fix rule (tracked in https://github.com/craftsman-apps/ambit/issues/1054)."
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex parses no multipart body from a caller of the Gateway."
     },
     {
       "vulnerability": {
@@ -1753,7 +1757,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+      "impact_statement": "In Ambit, Hydra looks up only the database host name, the names of Ambit's own services, and the fixed name of its maker (sqa.ory.sh) for one start-up message: the chart sets SQA_OPT_OUT=true, so Hydra looks up no name from a request."
     },
     {
       "vulnerability": {
@@ -1766,7 +1770,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+      "impact_statement": "In Ambit, Hydra looks up only the database host name, the names of Ambit's own services, and the fixed name of its maker (sqa.ory.sh) for one start-up message: the chart sets SQA_OPT_OUT=true, so Hydra looks up no name from a request."
     },
     {
       "vulnerability": {
@@ -1935,7 +1939,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -1948,7 +1952,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -2429,7 +2433,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+      "impact_statement": "In Ambit, Hydra looks up only the database host name, the names of Ambit's own services, and the fixed name of its maker (sqa.ory.sh) for one start-up message: the chart sets SQA_OPT_OUT=true, so Hydra looks up no name from a request."
     },
     {
       "vulnerability": {
@@ -2442,7 +2446,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra looks up only the database host name and the names of Ambit's own services."
+      "impact_statement": "In Ambit, Hydra looks up only the database host name, the names of Ambit's own services, and the fixed name of its maker (sqa.ory.sh) for one start-up message: the chart sets SQA_OPT_OUT=true, so Hydra looks up no name from a request."
     },
     {
       "vulnerability": {
@@ -2949,7 +2953,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -2962,7 +2966,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -2975,7 +2979,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {
@@ -2988,7 +2992,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod and sends requests only to Ambit's own services."
+      "impact_statement": "In Ambit, Hydra receives requests only from Ambit's front in the same pod. It sends requests only to Ambit's own services, and one start-up message to the fixed address of its maker (https://sqa.ory.sh): the chart sets SQA_OPT_OUT=true, and no caller chooses an address."
     },
     {
       "vulnerability": {

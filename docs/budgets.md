@@ -223,7 +223,8 @@ limit uses two.
 
 Budgets are taken oldest first (by creation time), so a new Budget never takes the limits of an older one.
 The opposite can happen: a limit that you add to an older Budget can push a newer Budget out. Look at the Budgets after
-such a change. A Budget whose
+such a change. When more than 16 limits are configured already, removing or lowering an older Budget can also change
+which newer Budget is enforced. A Budget whose
 limits do not fit in what is left is **not enforced**. Calls of that group go through **without its limits**, so the group can
 spend without a cap until you make room. Ambit tells admins in two places:
 

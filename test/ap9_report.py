@@ -1664,13 +1664,13 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
             bp["statuses"][str(k)] = bp["statuses"].get(str(k), 0) + int(v)
             statuses[str(k)] = statuses.get(str(k), 0) + int(v)
         by_path[path] = bp
-    answered = sum(v for k, v in statuses.items() if k != "0")
-    not_answered = int(statuses.get("0", 0))
+    answered = sum(v for k, v in statuses.items() if k not in ("0", "-1"))
+    not_answered = sum(v for k, v in statuses.items() if k in ("0", "-1"))
     for path_name in ("llm-key", "mcp-mask"):
         bp = by_path.get(path_name)
         if not bp or bp.get("completed", 0) <= 0:
             problems.append(f"no successful calls on path {path_name} during the upgrade audit")
-    # Sessions file: hash, dispatch time, result (0 = no HTTP answer) for every measured request.
+    # Sessions file: hash, dispatch time, result (HTTP status; 0 = nothing written; -1 = written, no HTTP answer).
     hashes, times, results = set(), {}, {}
     hash_errors = []
     time_missing = result_missing = 0
@@ -1763,13 +1763,16 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
                         f"metrics_errors={c['metrics_errors']}, exporter_drained={c['exporter_drained']}, "
                         f"rows={rows}, distinct={distinct}{extra})")
     duplicate = missing = lost_records = not_connected_requests = not_connected_without_record = None
+    unanswered_requests = unanswered_without_record = None
     if confirmed and rows is not None and distinct is not None:
         duplicate = rows - distinct
         missing = dispatched_hashes - distinct
         missing_hashes = sorted(set(hashes) - matched_set) if matched_set is not None else None
         not_connected_requests = (sum(1 for h in hashes if results.get(h) == 0) if results_measured else None)
+        unanswered_requests = (sum(1 for h in hashes if results.get(h) == -1) if results_measured else None)
         if missing_hashes is not None and results_measured:
             not_connected_without_record = sum(1 for h in missing_hashes if results.get(h) == 0)
+            unanswered_without_record = sum(1 for h in missing_hashes if results.get(h) == -1)
             lost_records = missing - not_connected_without_record
         elif missing_hashes is not None:
             lost_records = missing
@@ -1888,6 +1891,8 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
         "lost_records": lost_records,
         "not_connected_requests": not_connected_requests,
         "not_connected_without_record": not_connected_without_record,
+        "unanswered_requests": unanswered_requests,
+        "unanswered_without_record": unanswered_without_record,
         "duplicate_records": duplicate,
         "duplicate_hashes": c["duplicate_hashes"],
         "allow_duplicates": allow,

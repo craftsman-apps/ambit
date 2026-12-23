@@ -907,6 +907,14 @@ def test_upgrade_audit(tmp):
     check(d["pass"] is True and d["lost_records"] == 0 and d["missing_records"] == 1
           and d["not_connected_requests"] == 1 and d["not_connected_without_record"] == 1,
           f"requests without an HTTP answer are shown and not lost: {d['reason']} {d}")
+    # H1: a request written with no HTTP answer (result -1) without a record is counted in its own column and lost.
+    d, _, _ = upgrade_audit_case(tmp, "ua-written-no-answer", matched_hashes=[h16(1), h16(2), h16(3)],
+                                 matched_rows=3, matched_distinct=3, results={h16(4): -1})
+    check(d["pass"] is False and d["lost_records"] == 1 and d["lost_by_part"]["gateway"] == 1
+          and d["unanswered_requests"] == 1 and d["unanswered_without_record"] == 1
+          and d["not_connected_requests"] == 0 and d["not_connected_without_record"] == 0
+          and "1 gateway audit record(s) lost during the upgrade" in d["reason"],
+          f"a result -1 request without a record is lost in the upgrade audit: {d['reason']} {d}")
     # No measurement fails with not measured.
     d, _, _ = upgrade_audit_case(tmp, "ua-not-measured", not_measured="ambit upgrade exited 1")
     check(d["measured"] is False and d["pass"] is False and "not measured: ambit upgrade exited 1" in d["reason"]

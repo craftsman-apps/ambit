@@ -38,7 +38,7 @@
 #   needed), PREVIOUS_IMAGE_REPO (ghcr.io/craftsman-apps/ambit-console), PREVIOUS_IMAGE_TAG (PREVIOUS), READY_TIMEOUT
 #   (300 s), CHECK_TIMEOUT (120 s), HELM_TIMEOUT (10m), ALLOW_DUPLICATES (1), UPGRADE_BEFORE (60 s),
 #   UPGRADE_AFTER (60 s), UPGRADE_RATE (25 per path), CONSOLE_INTERVAL (10 s), JWT_REFRESH_SECONDS (60 s),
-#   DRAIN_TIMEOUT (120 s), DRAIN_STABLE (35 s), EXTRAS_STABLE (60 s), EXTRAS_TIMEOUT (DRAIN_TIMEOUT+60),
+#   DRAIN_TIMEOUT (120 s), DRAIN_STABLE (35 s), EXTRAS_STABLE (90 s), EXTRAS_TIMEOUT (DRAIN_TIMEOUT+60),
 #   MATCH_WINDOW_PAD_SECONDS (600 s), WHOAMI_IMAGE (ambit-whoami:dev), OUT ($PWD/results, created when missing). NS must be
 #   ambit-system (the test manifests name it); the script checks that its kubeconfig names a local kind cluster.
 # Results: $OUT/rollback.json (raw in $OUT/raw/rollback/). Common top-level fields: suite, pass, reason, previous
@@ -54,13 +54,15 @@
 # after_file,diagnostic_snapshots}, upgrade{exit_code,seconds,chart_version,image,candidate_version},
 # rollback_commands{exit_codes,seconds}, upgrade_audit{measured,pass,reason,previous_version,candidate_version,
 # started,ended,upgrade_started,upgrade_ready,calls_sent,answered,not_answered,statuses,by_path,records_stored,
-# records_distinct,missing_records,lost_records,not_connected_requests,not_connected_without_record,duplicate_records,
-# duplicate_hashes,allow_duplicates,duplicate_rule,duplicate_ok,count_confirmed,lost_by_part,parts,audit_gap_records,
-# audit_gap_ok,store_away_gap_records}. The upgrade audit runs the restart suite's load tool at UPGRADE_RATE per path
-# from UPGRADE_BEFORE seconds before ambit upgrade until UPGRADE_AFTER seconds after all workloads are ready, then
-# counts with the same block queries (lost_records must be 0; requests with no HTTP answer are counted, not lost;
-# duplicates follow ALLOW_DUPLICATES; an audit-gap record fails except store-away; guard masking and console refusal
-# records of the old release are shown in lost_by_part). Mandatory checks per phase are required by the writer; after_rollback
+# records_distinct,missing_records,lost_records,not_connected_requests,not_connected_without_record,unanswered_requests,
+# unanswered_without_record,duplicate_records,duplicate_hashes,allow_duplicates,duplicate_rule,duplicate_ok,count_confirmed,
+# lost_by_part,parts,audit_gap_records,audit_gap_ok,store_away_gap_records}. The upgrade audit runs the restart suite's
+# load tool at UPGRADE_RATE per path from UPGRADE_BEFORE seconds before ambit upgrade until UPGRADE_AFTER seconds after all
+# workloads are ready, then counts with the same block queries (lost_records must be 0; a request with result 0, nothing
+# written to a connection, is counted in not_connected_requests and not lost; a request with result -1, written with no
+# HTTP answer, without a record counts as lost in unanswered_without_record; duplicates follow ALLOW_DUPLICATES; an
+# audit-gap record fails except store-away; guard masking and console refusal records of the old release are shown in
+# lost_by_part). Mandatory checks per phase are required by the writer; after_rollback
 # includes rollback_ambit, rollback_ambit_crds, controller_fields_restored,
 # dependency_crds_compatible_with_previous, audit_store_readable and audit_records_survive.
 # pass is true when every check of all three phases passed. Exit code: 0 when the suite ran and wrote its JSON, even
@@ -114,7 +116,7 @@ CONSOLE_INTERVAL=${CONSOLE_INTERVAL:-10}
 JWT_REFRESH_SECONDS=${JWT_REFRESH_SECONDS:-60}
 DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-120}
 DRAIN_STABLE=${DRAIN_STABLE:-35}
-EXTRAS_STABLE=${EXTRAS_STABLE:-60}
+EXTRAS_STABLE=${EXTRAS_STABLE:-90}
 EXTRAS_TIMEOUT=${EXTRAS_TIMEOUT:-$((DRAIN_TIMEOUT + 60))}
 MATCH_WINDOW_PAD_SECONDS=${MATCH_WINDOW_PAD_SECONDS:-600}
 WHOAMI_IMAGE=${WHOAMI_IMAGE:-ambit-whoami:dev}

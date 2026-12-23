@@ -1,0 +1,1 @@
+- Service accounts: `POST /api/admin/service-accounts` now keeps the `displayName` that is sent with an explicit `name`. Before, the account was stored with an empty display name.

@@ -149,6 +149,42 @@ func TestServiceAccountsAPI(t *testing.T) {
 	}
 }
 
+// #1195: an explicit name keeps the displayName that was sent with it; without name the name is made from the
+// display name and the display name is kept too. A wrong explicit name is still refused at name, with its reason.
+func TestServiceAccountCreateKeepsDisplayName(t *testing.T) {
+	f, _ := saFixture(t, nil)
+	admin := f.cookie("admin@example.com", RoleAdmin)
+	post := func(body map[string]any) (int, accountView, string) {
+		r := f.call(t, "POST", "/api/admin/service-accounts", admin, body)
+		if r.Code != http.StatusCreated {
+			return r.Code, accountView{}, r.Body.String()
+		}
+		return r.Code, decodeAs[struct{ Account accountView }](t, r.Body.String()).Account, r.Body.String()
+	}
+	code, a, body := post(map[string]any{"displayName": "Probe B", "name": "probe-b", "group": "g", "description": "x"})
+	if code != http.StatusCreated || a.Name != "probe-b" || a.DisplayName != "Probe B" {
+		t.Errorf("with name: %d %s; want name probe-b and displayName %q", code, body, "Probe B")
+	}
+	code, a, body = post(map[string]any{"displayName": "Probe B two", "group": "g", "description": "x"})
+	if code != http.StatusCreated || a.Name != "probe-b-two" || a.DisplayName != "Probe B two" {
+		t.Errorf("without name: %d %s; want name probe-b-two and displayName %q", code, body, "Probe B two")
+	}
+	list := decodeAs[accountsAnswer](t, f.call(t, "GET", "/api/admin/service-accounts", admin, nil).Body.String())
+	seen := map[string]string{}
+	for _, a := range list.Accounts {
+		seen[a.Name] = a.DisplayName
+	}
+	if seen["probe-b"] != "Probe B" || seen["probe-b-two"] != "Probe B two" {
+		t.Errorf("display names in the list: %v", seen)
+	}
+	r := f.call(t, "POST", "/api/admin/service-accounts", admin, map[string]any{"displayName": "Probe C", "name": "Bad Name", "group": "g"})
+	p := problem(t, r.Body.String())
+	if r.Code != http.StatusBadRequest || p.Field != "name" ||
+		p.Error != "The name must be lowercase letters, digits and dashes, starting and ending with a letter or digit, at most 40 characters." {
+		t.Errorf("a wrong explicit name: %d %s; want 400 at name with its reason", r.Code, r.Body)
+	}
+}
+
 // Section 6 (SA-6 A) and 7.3: the account shows a warning for a key not used for 30 days or more and for a key whose
 // issuer was offboarded; nothing is revoked.
 func TestServiceAccountWarnings(t *testing.T) {
@@ -156,7 +192,7 @@ func TestServiceAccountWarnings(t *testing.T) {
 	f, clk := saFixture(t, last)
 	admin := f.cookie("admin@example.com", RoleAdmin)
 	ctx := context.Background()
-	if _, err := f.keys.CreateAccount(ctx, adminA, "nightly-eval", "ml", ""); err != nil {
+	if _, err := f.keys.CreateAccount(ctx, adminA, "", "nightly-eval", "ml", ""); err != nil {
 		t.Fatal(err)
 	}
 	_, used, _ := f.keys.CreateAccountKey(ctx, adminA, "nightly-eval", "eval-1", ScopeLLM, 90)
@@ -188,7 +224,7 @@ func TestServiceAccountGroupNotSeenWarning(t *testing.T) {
 	admin := f.cookie("admin@example.com", RoleAdmin)
 	ctx := context.Background()
 	for _, g := range []string{"ml", "eng", "eng-ci"} {
-		if _, err := f.keys.CreateAccount(ctx, adminA, "acct-"+g, g, ""); err != nil {
+		if _, err := f.keys.CreateAccount(ctx, adminA, "", "acct-"+g, g, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

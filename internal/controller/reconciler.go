@@ -1526,6 +1526,7 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 					r.toolsRead = map[types.UID]time.Time{}
 				}
 				r.toolsRead[s.UID] = began
+				delete(r.toolsFailed, s.UID) // an earlier failed read has no retry left to plan
 			}
 		}
 		setServing(s, "Answered", "answered its first MCP introduction")

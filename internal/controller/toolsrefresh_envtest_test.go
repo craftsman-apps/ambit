@@ -196,3 +196,44 @@ func TestNewestVersionOnlyServer(t *testing.T) {
 		t.Fatalf("Ready after the server answers: %+v", ready)
 	}
 }
+
+// A failed read of an address leaves no retry behind once the Server runs from an image and answers.
+func TestNoRetryLeftAfterAdmission(t *testing.T) {
+	needEnv(t)
+	ns := fmt.Sprintf("ambit-tools-admit-%d", time.Now().UnixNano())
+	namespace(t, ns)
+	ctx := t.Context()
+	s := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "time", Namespace: ns}, Spec: v1.ServerSpec{URL: "https://mcp.time.test/mcp", Transport: "streamable-http"}}
+	if err := envClient.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	fail := errors.New("connection refused")
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, Now: func() time.Time { return now },
+		ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) {
+			return []v1.Tool{{Name: "get_current_time", Fingerprint: "f1"}}, fail
+		}}
+	pass := func() reconcile.Result {
+		t.Helper()
+		res, err := r.Reconcile(ctx, reconcile.Request{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	pass()
+	if err := envClient.Get(ctx, client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	s.Spec.URL, s.Spec.Image, s.Spec.Transport = "", digestImage, ""
+	if err := envClient.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	pass() // creates the MCPServer
+	setMCPServerReady(t, ns, "time", true)
+	now = now.Add(2 * time.Minute)
+	fail = nil
+	if res := pass(); res.RequeueAfter != toolsRefresh {
+		t.Fatalf("RequeueAfter %v, want %v", res.RequeueAfter, toolsRefresh)
+	}
+}

@@ -245,10 +245,13 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 			}
 			slog.Warn("guard: refused unapproved tool", "server", server, "tool", tool)
 			if unknownPerson {
-				return deny(fmt.Sprintf("Ambit cannot tell who is calling, so it cannot check tool %s on %s; sign in again or make a new key", tool, server)), nil
+				return deny(fmt.Sprintf("Ambit cannot tell which person is calling, so it cannot check tool %s on %s. A person signs in again or makes a new key; a service account cannot use a server with a connection", tool, server)), nil
 			}
 			if len(approved) == 0 {
 				return deny(fmt.Sprintf("%s has no approved tool definitions (none read yet, the last read listed none, or the Server could not be read), so tool %s is refused", server, tool)), nil
+			}
+			if fp, ok := approved[tool]; ok && newer && current[tool] == fp {
+				return deny(fmt.Sprintf("tool %s on %s changed since it was approved (a tool list showed another definition); if the Servers page shows no change, list the tools again later, otherwise an admin must approve it again", tool, server)), nil
 			}
 			return deny(fmt.Sprintf("tool %s on %s changed since it was approved; an admin must approve it again", tool, server)), nil
 		}
@@ -400,14 +403,6 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		}
 		return p
 	}
-	// A list that has more pages shows only a part: from then on no list of these servers removes what was remembered.
-	if next := bytes.TrimSpace(result["nextCursor"]); len(next) > 0 && !bytes.Equal(next, []byte("null")) {
-		for _, server := range resp.ServiceNames {
-			if p := pinsOf(server); p.Pinned && p.UID != "" && p.Connection != "" {
-				g.seen.paged(server, p)
-			}
-		}
-	}
 	for _, t := range tools {
 		var name, desc string
 		_ = json.Unmarshal(t["name"], &name)
@@ -436,7 +431,7 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		if pinned && p.UID != "" {
 			if changed {
 				g.seen.hide(server, p, person, tool, live)
-			} else if count[name] == 1 && len(bytes.TrimSpace(result["nextCursor"])) == 0 {
+			} else if count[name] == 1 {
 				g.seen.shown(p, person, tool)
 			}
 		}
@@ -471,6 +466,13 @@ var maskRoots = map[string][]struct {
 	"prompts/get":    {{"messages", true, false}, {"description", false, false}, {"_meta", false, false}},
 }
 
+// resultRoots are the parts a result can have, per method; the first is the list that every such result has.
+var resultRoots = map[string][]string{
+	"tools/call":     {"content", "structuredContent", "isError", "resultType", "_meta"},
+	"resources/read": {"contents", "resultType", "ttlMs", "cacheScope", "_meta"},
+	"prompts/get":    {"messages", "description", "resultType", "_meta"},
+}
+
 // maskResult masks personal data in every text of a result: strings, numbers in decimal form (a masked number becomes the
 // placeholder text), uri values, and the object keys of structuredContent. If masking fails the result is
 // withheld: better a failed call than an unmasked national ID number in a model's context.
@@ -493,10 +495,9 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		slog.Error("guard: result is not a JSON object; result withheld", "server", strings.Join(resp.ServiceNames, ","), "method", resp.Method)
 		return withhold(WithheldNotObject, "is not a JSON object, so it could not be checked for personal data and was withheld")
 	}
-	// The gateway reads an answer into a type and writes it again before the guard sees it, so a field can be lost on the
-	// way: a tool result is also known by its content list, which the gateway writes for every tool result.
-	_, hasContent := result["content"].([]any)
-	if t, ok := result["resultType"]; (ok && t != "complete") || (resp.Method == "tools/call" && !hasContent) {
+	// Only an answer with the list that its method has is a result the guard can check.
+	_, hasList := result[resultRoots[resp.Method][0]].([]any)
+	if t, ok := result["resultType"]; (ok && t != "complete") || !hasList {
 		slog.Warn("guard: result of a kind that is not checked; result withheld", "server", strings.Join(resp.ServiceNames, ","), "method", resp.Method)
 		g.recordWithheld(resp, WithheldUnchecked)
 		reason := uncheckedCall
@@ -505,6 +506,14 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		}
 		return &extmcp.McpResponseResult{Result: &extmcp.McpResponseResult_Error{Error: &extmcp.AuthorizationError{
 			Code: withholdErrorCode(WithheldUnchecked), Reason: reason}}}, nil
+	}
+	// Any other part is not checked, so it is not sent (the gateway drops it too, from a result that it can read).
+	dropped := false
+	for k := range result {
+		if !slices.Contains(resultRoots[resp.Method], k) {
+			delete(result, k)
+			dropped = true
+		}
 	}
 	// The decoded form is the only copy we need. Release the raw message now: a large result is held
 	// several times over while it is masked and encoded again, and the guard has a small memory limit.
@@ -535,7 +544,7 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		slog.Error("guard: masking failed; result withheld", "server", strings.Join(resp.ServiceNames, ","), "err", maskErr)
 		return withhold(WithheldMaskingFailed, "could not be checked for personal data, so it was withheld")
 	}
-	changed := total > 0 || compressed || len(hidden) > 0
+	changed := total > 0 || compressed || dropped || len(hidden) > 0
 	var inj InjectionResult
 	if g.Injection != nil {
 		// After masking: a webhook never receives personal data.

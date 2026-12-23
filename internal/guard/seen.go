@@ -1,6 +1,8 @@
 package guard
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"log/slog"
 	"sync"
 	"time"
@@ -14,10 +16,11 @@ import (
 // The guard remembers the tools that a tool list showed with a definition other than the approved one, so that it uses
 // the newest tool list when it decides on a call. It is in memory only. A refusal is never dropped to make room.
 //
-// A shared server (no connection): an entry holds until the controller has read the server's tools after the guard saw
-// the definition, and then the saved read decides again. A tool list never removes one.
+// A shared server (no connection): an entry of an approved tool holds until the controller has read the server's tools
+// after the guard saw the definition and, after that, a tool list shows the approved definition. An entry of a tool that
+// is not approved ends with that read: the pins refuse it then.
 // A per-person server: the controller cannot read for each person, so an entry holds for one person until that person's
-// own list shows the approved definition.
+// own list shows the approved definition, a minute or more later.
 // Both: an approval of exactly the remembered definition removes the entry.
 const (
 	// maxSeenPersonal is how many entries for single persons the guard keeps. Above it, a new one holds for every person.
@@ -49,7 +52,6 @@ type serverSeen struct {
 	name      string
 	entries   map[seenKey]seenEntry
 	blockedAt time.Time // when an entry did not fit in this server's maximum (zero: none)
-	paged     bool      // a tool list of this server came in pages: no one page removes an entry
 }
 
 type seenTools struct {
@@ -89,6 +91,15 @@ func readSince(p ServerPins, at time.Time) bool {
 	return p.Connection == "" && !p.ReadAt.IsZero() && p.ReadAt.After(at.Add(clockMargin))
 }
 
+// short bounds what one entry takes: a longer name is kept as its hash.
+func short(tool string) string {
+	if len(tool) <= 256 {
+		return tool
+	}
+	h := sha256.Sum256([]byte(tool))
+	return "sha256:" + hex.EncodeToString(h[:])
+}
+
 // hide remembers a definition that a list showed.
 func (s *seenTools) hide(name string, p ServerPins, person, tool, fingerprint string) {
 	s.mu.Lock()
@@ -118,7 +129,7 @@ func (s *seenTools) add(name string, p ServerPins, person, tool, fingerprint str
 			s.lastLog, log = now, true
 		}
 	}
-	k := seenKey{person, tool}
+	k := seenKey{person, short(tool)}
 	old, ok := m.entries[k]
 	if !ok && person != "" {
 		maximum := s.maxPersonal
@@ -142,7 +153,7 @@ func (s *seenTools) add(name string, p ServerPins, person, tool, fingerprint str
 	if maximum == 0 {
 		maximum = maxSeenServer
 	}
-	if len(m.entries) >= maximum {
+	if len(m.entries) >= maximum && (m.blockedAt.IsZero() || readSince(p, m.blockedAt)) {
 		s.expire(m, p)
 	}
 	if len(m.entries) >= maximum {
@@ -159,8 +170,12 @@ func (s *seenTools) add(name string, p ServerPins, person, tool, fingerprint str
 
 // expire removes what a later read of a shared server has overtaken. The lock is held.
 func (s *seenTools) expire(m *serverSeen, p ServerPins) {
+	approved := map[string]bool{}
+	for t := range p.Approved {
+		approved[short(t)] = true
+	}
 	for k, e := range m.entries {
-		if readSince(p, e.at) {
+		if !approved[k.tool] && readSince(p, e.at) { // an approved tool also needs a list that shows it
 			s.remove(m, k)
 		}
 	}
@@ -169,20 +184,22 @@ func (s *seenTools) expire(m *serverSeen, p ServerPins) {
 	}
 }
 
-// paged notes that a tool list of the server has more pages.
-func (s *seenTools) paged(name string, p ServerPins) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.server(name, p, true).paged = true
-}
-
-// shown is told that a person's list showed a tool once, with its approved definition. It removes that person's entry of
-// a per-person server, unless the server's lists come in pages.
+// shown is told that a list showed a tool once, with its approved definition. A shared server: that removes the entry
+// after a later read. A per-person server: that person's list does, a minute later (another page, an older list).
 func (s *seenTools) shown(p ServerPins, person, tool string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if m := s.server("", p, false); m != nil && p.Connection != "" && person != "" && !m.paged {
-		s.remove(m, seenKey{person, tool})
+	m := s.server("", p, false)
+	if m == nil || (p.Connection != "" && person == "") {
+		return
+	}
+	if p.Connection == "" {
+		person = ""
+	}
+	k := seenKey{person, short(tool)}
+	e, ok := m.entries[k]
+	if ok && (readSince(p, e.at) || (p.Connection != "" && s.clock().Sub(e.at) > clockMargin)) {
+		s.remove(m, k)
 	}
 }
 
@@ -198,7 +215,7 @@ func (s *seenTools) refuses(p ServerPins, person, tool string) bool {
 	s.expire(m, p)
 	refuse := !m.blockedAt.IsZero()
 	approved := p.Approved[tool]
-	for _, k := range []seenKey{{person, tool}, {"", tool}} {
+	for _, k := range []seenKey{{person, short(tool)}, {"", short(tool)}} {
 		e, ok := m.entries[k]
 		switch {
 		case !ok:
@@ -229,12 +246,19 @@ func (s *seenTools) serverChanged(p ServerPins, before map[string]string, specCh
 		_, ok := p.Approved[t]
 		approvalChanged = approvalChanged || !ok
 	}
+	now, was := map[string]string{}, map[string]string{}
+	for t, fp := range p.Approved {
+		now[short(t)] = fp
+	}
+	for t, fp := range before {
+		was[short(t)] = fp
+	}
 	for k, e := range m.entries {
-		now, ok := p.Approved[k.tool]
-		was, had := before[k.tool]
-		settled := (had && !ok) || (ok && e.fingerprint == now)
+		fp, ok := now[k.tool]
+		old, had := was[k.tool]
+		settled := (had && !ok) || (ok && e.fingerprint == fp)
 		if p.Connection != "" && k.person == "" {
-			settled = settled || specChanged || now != was
+			settled = settled || specChanged || fp != old
 		}
 		if settled {
 			s.remove(m, k)

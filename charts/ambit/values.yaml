@@ -610,6 +610,7 @@ limits:
     # disk before Valkey answers (the sign-in tickets); else once a second. enabled false: no volume, as before 0.10.0.
     persistence:
       enabled: true
+      # Not below 512Mi: Valkey rewrites its file only above 64 MiB and needs room for a second copy.
       size: 1Gi
     # Use an existing Valkey or Redis (e.g. Amazon ElastiCache) instead of installing one: set address
     # (host:port). Every gateway replica's budget counts go there, so budgets survive restarts.

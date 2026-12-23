@@ -60,6 +60,8 @@ func r2Permissions(ctx context.Context, e *Env) Result {
 		{Verb: "create", Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies"},
 		{Verb: "create", Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicybindings"},
 		{Verb: "create", Group: "apps", Resource: "deployments", Namespace: e.Namespace},
+		{Verb: "create", Group: "apps", Resource: "statefulsets", Namespace: e.Namespace},
+		{Verb: "create", Resource: "persistentvolumeclaims", Namespace: e.Namespace},
 		{Verb: "create", Resource: "secrets", Namespace: e.Namespace},
 		{Verb: "create", Resource: "services", Namespace: e.Namespace},
 		{Verb: "create", Resource: "serviceaccounts", Namespace: e.Namespace},

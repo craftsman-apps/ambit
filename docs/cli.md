@@ -245,9 +245,9 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | ID | Group | Check | Source |
 |---|---|---|---|
 | R1 | pre | Kubernetes 1.30 or later | live objects |
-| R2 | pre | you can create what an install creates: CRDs, namespaces (and the right to label the release namespace, asked only when it has no Pod Security label), ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
+| R2 | pre | you can create what an install creates: CRDs, namespaces (and the right to label the release namespace, asked only when it has no Pod Security label), ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, StatefulSets, PersistentVolumeClaims, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
 | R3 | pre | which of the releases `ambit-crds` and `ambit` are installed, and their versions | live objects |
-| R4 | pre | a default StorageClass when the chart's own ClickHouse is on (it is on unless your values say `evidence.enabled: false` or set `evidence.clickhouse.external.host`) | values (`-f`), live objects |
+| R4 | pre | a default StorageClass when the chart's own ClickHouse is on (it is on unless your values say `evidence.enabled: false` or set `evidence.clickhouse.external.host`), and when the chart's own Valkey is on with its volume (`limits.enabled`, no `limits.valkey.external.address`, `limits.valkey.persistence.enabled` not false) | values (`-f`), live objects |
 | R5 | pre | the TLS Secret named in `gateway.tls.certificateSecret` exists | values (`-f`), live objects |
 | R6 | pre | third-party CRDs installed by another tool are not older than this version needs | live objects |
 | L1 | local | Docker is running | docker |

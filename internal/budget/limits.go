@@ -13,6 +13,10 @@ import (
 	"github.com/craftsman-apps/ambit/internal/pricing"
 )
 
+// GatewayLimits is the most limits the gateway takes in all: the rate limit descriptors of one AgentgatewayPolicy
+// (agentgateway CRD, maxItems). Each field that a Budget sets is one.
+const GatewayLimits = 16
+
 const (
 	Requests = "requests"
 	Dollars  = "dollars"

@@ -170,8 +170,8 @@ func let(name, value, expr string) string {
 	return "[" + value + "].map(" + name + ", " + expr + ")[0]"
 }
 
-// maxGatewayDescriptors is the most descriptors one AgentgatewayPolicy's rate limit takes (agentgateway CRD, maxItems).
-const maxGatewayDescriptors = 16
+// maxGatewayDescriptors is the most descriptors one AgentgatewayPolicy's rate limit takes.
+const maxGatewayDescriptors = limitlist.GatewayLimits
 
 // UsagePolicyName is the policy 0.3.x generated to turn usage reporting on in streams of dollar-capped groups.
 // agentgateway v1.7.0 does that for every stream, so the reconciler deletes it (issue #261).

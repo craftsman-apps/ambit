@@ -115,30 +115,37 @@ func r3Installed(_ context.Context, e *Env) Result {
 	}
 }
 
-// R4: a default StorageClass exists when the chart's own ClickHouse is on (it keeps its data on a volume; it is on unless the
-// values say evidence.enabled: false). The
-// chart's Valkey keeps no data on disk, so it needs none (ruling S11).
+// R4: a default StorageClass exists when the chart needs a volume: for its own ClickHouse (on unless the values say
+// evidence.enabled: false) and for its own Valkey (limits.enabled, unless limits.valkey.persistence.enabled is false).
 func r4StorageClass(ctx context.Context, e *Env) Result {
 	v := e.ValuesFile
 	if v == nil {
 		return res(NA, "values", "no values file given (-f values.yaml)")
 	}
+	var needs, off []string
 	// A values file that does not set evidence.enabled gets the chart's default, which is on since 0.9.0.
 	// An explicit false, or a null (Helm drops the default of a key that the values set to null), is off.
-	if on, set := get(v, "evidence.enabled"); (set && (on == false || on == nil)) || str(v, "evidence.clickhouse.external.host") != "" {
-		return res(NA, "values", "the chart's own ClickHouse is not used")
+	if on, set := get(v, "evidence.enabled"); !(set && (on == false || on == nil)) && str(v, "evidence.clickhouse.external.host") == "" {
+		needs, off = append(needs, "ClickHouse"), append(off, "set evidence.clickhouse.external.host")
 	}
+	if on, set := get(v, "limits.valkey.persistence.enabled"); boolean(v, "limits.enabled") && str(v, "limits.valkey.external.address") == "" && !(set && on == false) {
+		needs, off = append(needs, "Valkey"), append(off, "set limits.valkey.persistence.enabled: false")
+	}
+	if len(needs) == 0 {
+		return res(NA, "values", "volumes are not used: neither the chart's own ClickHouse nor its own Valkey needs one with these values")
+	}
+	what := strings.Join(needs, " and ")
 	var list storagev1.StorageClassList
 	if err := e.Ctrl.List(ctx, &list); err != nil {
 		return unknownFor(err, "list", "storageclasses", "", "values and live objects")
 	}
 	for _, sc := range list.Items {
 		if sc.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" {
-			return res(Pass, "values and live objects", "default StorageClass %s holds the ClickHouse volume", sc.Name)
+			return res(Pass, "values and live objects", "default StorageClass %s holds the volume of %s", sc.Name, what)
 		}
 	}
-	return res(Fail, "values and live objects", "the chart's ClickHouse needs a volume, but there is no default StorageClass").
-		next("mark a StorageClass as default, or set evidence.clickhouse.external.host")
+	return res(Fail, "values and live objects", "the chart's %s needs a volume, but there is no default StorageClass", what).
+		next("mark a StorageClass as default, or " + strings.Join(off, " and "))
 }
 
 // R5: the TLS Secret named in values exists.

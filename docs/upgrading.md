@@ -117,6 +117,24 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release where the bundled Valkey keeps its counters on a volume (0.10.0)
+
+Only installs with `limits.enabled: true` and without `limits.valkey.external.address` are affected. The volume is on by
+default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps Valkey without one.
+
+- **A default StorageClass is needed** for a 1Gi volume (`ambit check` R4 looks for it). Without one the Valkey pod stays
+  pending, and budgets follow `limits.failureMode` until it starts.
+- **The counts of the current day are lost once,** at this upgrade: the old Valkey has nothing on disk.
+- **`ambit-valkey` changes from a Deployment to a StatefulSet,** and `ambit-ratelimit` restarts once. For some seconds
+  there is no store: requests are not counted (`FailOpen`) or are refused (`FailClosed`), the front door refuses every
+  request with 400, and a sign-in step can be refused. The Service selects only the new pod, so the two never count side
+  by side.
+- **With Argo CD** and no pruning, the old Deployment `ambit-valkey` stays and the Application shows `OutOfSync`
+  (requires pruning). Its pod gets no traffic. Delete it: `kubectl -n <namespace> delete deployment ambit-valkey`.
+- **Rollback** to an earlier chart removes the volume claim with its data, and counts start again.
+
+[Install](install.md#your-own-clickhouse-and-valkey) says what is on the volume.
+
 ## To the release that keeps only a hash of the first admin password
 
 **No manual step.** Sign-in of the bootstrap admin (`admin@ambit.local`) keeps working with the same password. Earlier releases wrote the password of the bootstrap admin, in plain text, into the Secret `ambit-initial-admin` (key `password`). This release keeps only a salted bcrypt hash of it (key `hash`), so a person who can read Secrets in the namespace no longer reads the password.

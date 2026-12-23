@@ -63,6 +63,14 @@ func TestR4StorageClass(t *testing.T) {
 	want(t, one(t, "R4", fx{values: map[string]any{}, ctrlObjs: []runtime.Object{def}}), Pass, "default StorageClass standard")
 	want(t, one(t, "R4", fx{values: map[string]any{"evidence": map[string]any{"clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}}), NA, "not used")
 	want(t, one(t, "R4", fx{values: bundled, ctrlDenied: true}), Unknown, "cannot list storageclasses")
+	// The bundled Valkey keeps its counters on a volume too.
+	limits := func(valkey map[string]any) map[string]any {
+		return map[string]any{"evidence": map[string]any{"enabled": false}, "limits": map[string]any{"enabled": true, "valkey": valkey}}
+	}
+	want(t, one(t, "R4", fx{values: limits(nil)}), Fail, "the chart's Valkey needs a volume")
+	want(t, one(t, "R4", fx{values: limits(nil), ctrlObjs: []runtime.Object{def}}), Pass, "holds the volume of Valkey")
+	want(t, one(t, "R4", fx{values: limits(map[string]any{"persistence": map[string]any{"enabled": false}})}), NA, "not used")
+	want(t, one(t, "R4", fx{values: limits(map[string]any{"external": map[string]any{"address": "vk:6379"}})}), NA, "not used")
 }
 
 func TestR5TLSSecret(t *testing.T) {

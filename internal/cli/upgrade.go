@@ -83,6 +83,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.9.0", "To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)"},
 	{"0.9.0", "To the release where the chart refuses an empty gatewayNamespaces (0.9.0)"},
 	{"0.9.0", "To the release where the controller writes the collector target of the access log (0.9.0)"},
+	{"0.10.0", "To the release where the bundled Valkey keeps its counters on a volume (0.10.0)"},
 }
 
 type upgradeFlags struct {
@@ -340,6 +341,7 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 	a.warnServerNames(ctx, p, c, h)
 	a.warnToolHiveWorkloads(ctx, p, c, h)
 	a.warnAuditOn(ctx, p, c, h, app, vals)
+	a.warnValkeyVolume(ctx, p, c, h, app, vals)
 	warnGatewayNamespaces(p, ns, vals)
 	if f.dryRun {
 		p.Line("%s (dry run)", target)
@@ -491,6 +493,25 @@ func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, 
 		if r.Status == checks.Fail {
 			p.Line("  The ClickHouse volume would stay pending: mark a StorageClass as default, or keep the audit trail off.")
 		}
+	}
+}
+
+// valkeyVolumeOn is the first release whose bundled Valkey keeps its counters on a volume.
+const valkeyVolumeOn = "0.10.0"
+
+// warnValkeyVolume says, before the question, that this upgrade gives the bundled Valkey a volume, and when the cluster has
+// no default StorageClass for it (R4).
+func (a *app) warnValkeyVolume(ctx context.Context, p *out.Printer, c *kube.Clients, h helmx.Client, rel *helmx.Release, vals map[string]any) {
+	on, _ := lookup(vals, "limits.enabled").(bool)
+	host, _ := lookup(vals, "limits.valkey.external.address").(string)
+	if !semverLess(rel.ChartVersion, valkeyVolumeOn) || !on || host != "" || lookup(vals, "limits.valkey.persistence.enabled") == false {
+		return
+	}
+	p.Line("%s The bundled Valkey keeps the budget counters on a volume since %s: %s of the default StorageClass. The counts of the current day start again once, at this upgrade.", p.Mark("warn"), valkeyVolumeOn, sizeOr(vals, "limits.valkey.persistence.size", "1Gi"))
+	only := map[string]any{"evidence": map[string]any{"enabled": false}, "limits": vals["limits"]} // R4 for this volume alone
+	if r, ok := checks.RunID(ctx, a.checksEnv(c, h, only), "R4"); ok && r.Status == checks.Fail {
+		p.Line("%s %s %s", p.Mark("warn"), r.ID, r.Message)
+		p.Line("  The volume would stay pending: mark a StorageClass as default, or set limits.valkey.persistence.enabled to false.")
 	}
 }
 

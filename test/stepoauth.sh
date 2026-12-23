@@ -872,8 +872,8 @@ OARL=(--set oauth.rateLimit.discoveryPerMinute=30 --set oauth.rateLimit.signInPe
 rl_phase 30 40 50 5 30 60 8
 # The counters of the hour hold every registration of the checks before (the global limit is per hour): start the bucket checks with empty counters.
 # Valkey has no volume in this test install; the ratelimit service and ambit-auth reconnect by themselves (their readiness follows Valkey).
-kubectl -n "$NS" rollout restart deploy/ambit-valkey >/dev/null
-kubectl -n "$NS" rollout status deploy/ambit-valkey --timeout=180s >/dev/null
+kubectl -n "$NS" rollout restart statefulset/ambit-valkey >/dev/null
+kubectl -n "$NS" rollout status statefulset/ambit-valkey --timeout=180s >/dev/null
 kubectl -n "$NS" rollout restart deploy/ambit-ratelimit >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-ratelimit --timeout=180s >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=180s >/dev/null

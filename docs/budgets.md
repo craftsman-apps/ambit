@@ -100,8 +100,9 @@ spec:
   Not counted: `/v1/models` and MCP tool calls.
 - Each field is from 1 to 1,000,000. A Budget may have only per-minute limits. Daily and per-minute limits both
   apply: any limit that is over refuses the request.
-- The counts are kept in Valkey, which the chart installs without persistence. If Valkey restarts, the counts of the
-  current minute (and of the current day) are lost.
+- The counts are kept in Valkey. The one the chart installs keeps them on a volume, so a restart does not set them to
+  zero ([Install](install.md#your-own-clickhouse-and-valkey)). While Valkey is away, requests are not counted
+  (`limits.failureMode: FailOpen`) or are refused (`FailClosed`), and the cost of an answer that ends then is lost.
 - The console's Budgets page shows the per-minute limits but not their use: a minute's count is gone a minute later.
 
 ## Service accounts

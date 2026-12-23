@@ -458,6 +458,12 @@ warn='JWTs without an email are accepted; offboarding cannot block them before t
 for g in llm mcp; do
   grep -qF "$warn" <<<"$(notes --set $g.jwt.requireEmail=false)" || { echo "FAIL chart: NOTES must warn when $g.jwt.requireEmail=false"; exit 1; }
 done
+# Helm replaces toolhive-operator.operator.env as a whole: a list without TOOLHIVE_SKIP_UPDATE_CHECK switches ToolHive's update check and usage metrics on, and NOTES warn.
+toolwarn='toolhive-operator.operator.env does not contain TOOLHIVE_SKIP_UPDATE_CHECK'
+! grep -qF "$toolwarn" <<<"$(notes)" || { echo "FAIL chart: no ToolHive opt-out warning by default"; exit 1; }
+grep -qF "$toolwarn" <<<"$(notes --set mcp.enabled=true --set-json 'toolhive-operator.operator.env=[{"name":"HTTPS_PROXY","value":"http://proxy.example:8080"}]')" || { echo "FAIL chart: NOTES must warn when the operator env list has only HTTPS_PROXY"; exit 1; }
+! grep -qF "$toolwarn" <<<"$(notes --set mcp.enabled=true --set-json 'toolhive-operator.operator.env=[{"name":"TOOLHIVE_SKIP_UPDATE_CHECK","value":"false"},{"name":"TOOLHIVE_USAGE_METRICS_ENABLED","value":"true"}]')" || { echo "FAIL chart: no ToolHive opt-out warning when both entries are set to the opposite values"; exit 1; }
+! grep -qF "$toolwarn" <<<"$(notes --set mcp.enabled=false --set-json 'toolhive-operator.operator.env=[{"name":"HTTPS_PROXY","value":"http://proxy.example:8080"}]')" || { echo "FAIL chart: no ToolHive opt-out warning when mcp.enabled=false"; exit 1; }
 # #934: with agentgateway RBAC on (agentgateway.rbac.create true or unset) and the subchart's service account, an empty or unset
 # agentgateway.rbac.gatewayNamespaces (helm upgrade --reuse-values from before 0.8.0) is refused, unless agentgateway.rbac.allowAllGatewayNamespaces
 # is true (then NOTES warn). The truth test of agentgateway.rbac.create is the subchart's (ambit.agentgateway.rbacOn, _agentgateway.tpl):

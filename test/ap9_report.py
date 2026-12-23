@@ -1413,12 +1413,81 @@ def crd_entry(v):
     return v, v, None  # old fixture format: one hash for both
 
 
+def rule_parts(rule):
+    """Split a CEL rule on its top-level "||", outside quotes and brackets. [] when it has a top-level "?" (a ? b : c)."""
+    out, depth, quote, cur, i = [], 0, None, "", 0
+    while i < len(rule):
+        c = rule[i]
+        if quote:
+            cur += c
+            if c == "\\" and i + 1 < len(rule):
+                cur += rule[i + 1]; i += 1
+            elif c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c; cur += c
+        elif c in "([{":
+            depth += 1; cur += c
+        elif c in ")]}":
+            depth -= 1; cur += c
+        elif depth == 0 and c == "?":
+            return []
+        elif depth == 0 and rule.startswith("||", i):
+            out.append(cur.strip()); cur = ""; i += 1
+        else:
+            cur += c
+        i += 1
+    return out + [cur.strip()]
+
+
+def rule_ignores_old_objects(rule, old, new):
+    """True when the rule passes for every object that has no new field: one part is exactly !has(self.a.b), b is a new
+    optional field without a default, and each parent is required or has its own part !has(self.a)."""
+    parts = rule_parts(rule)
+    for part in parts:
+        m = re.fullmatch(r"!has\(self((?:\.[A-Za-z_][A-Za-z0-9_]*)+)\)", part)
+        if not m:
+            continue
+        names, o, n, ok = m[1][1:].split("."), old, new, True
+        for depth, name in enumerate(names[:-1], 1):
+            guarded = "!has(self." + ".".join(names[:depth]) + ")" in parts
+            if name not in (o.get("properties") or {}) or not (guarded or name in (o.get("required") or [])):
+                ok = False; break
+            o, n = o["properties"][name], (n.get("properties") or {}).get(name, {})
+        last = names[-1]
+        field = (n.get("properties") or {}).get(last)
+        if ok and field is not None and last not in (o.get("properties") or {}) \
+                and last not in (n.get("required") or []) and "default" not in field:
+            return True
+    return False
+
+
+def drop_new_rules(old, new):
+    """Return new without the added validation rules that cannot refuse an object of the old schema."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = {}
+        for k, v in new.items():
+            if k == "x-kubernetes-validations" and isinstance(v, list):
+                had = old.get(k) or []
+                kept = [x for x in v if x in had or not rule_ignores_old_objects(x.get("rule", ""), old, new)]
+                if kept or k in old:
+                    out[k] = kept
+            else:
+                out[k] = drop_new_rules(old[k], v) if k in old else v
+        return out
+    if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+        return [drop_new_rules(a, b) for a, b in zip(old, new)]
+    return new
+
+
 def structure_additions(before, after, path=""):
     """Return (added_optional_field_paths, problem) for two stripped CRD specs.
 
-    The only structural change accepted is an added optional property in a schema's `properties` map. A removed
-    field, a new required field, a changed type, a changed validation rule or any other added or removed schema
-    entry is refused with a one-line reason. Documentation texts are already stripped from both specs."""
+    The only structural change accepted is an added optional property in a schema's `properties` map, together with
+    added validation rules that cannot refuse an object of the old schema (drop_new_rules removes those before the
+    comparison). A removed field, a new required field, a changed type, a changed or removed old validation rule or
+    any other added or removed schema entry is refused with a one-line reason. Documentation texts are already
+    stripped from both specs."""
     if before == after:
         return [], None
     if isinstance(before, dict) and isinstance(after, dict):
@@ -1507,7 +1576,7 @@ def crds_check(before, after, expected=None):
     for name in sorted(k for k in b if k in a and crd_entry(b[k])[1] != crd_entry(a[k])[1]):
         old_spec, new_spec = crd_entry(b[name])[2], crd_entry(a[name])[2]
         if isinstance(old_spec, dict) and isinstance(new_spec, dict):
-            added, problem = structure_additions(old_spec, new_spec)
+            added, problem = structure_additions(old_spec, drop_new_rules(old_spec, new_spec))
             if problem is None:
                 optional_additions.append(name)
                 optional_fields[name] = added

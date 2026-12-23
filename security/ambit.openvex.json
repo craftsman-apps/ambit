@@ -3,8 +3,8 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-23T02:59:28Z",
-  "version": 9,
+  "timestamp": "2026-12-23T11:14:42Z",
+  "version": 10,
   "statements": [
     {
       "vulnerability": {
@@ -3138,6 +3138,32 @@
       "products": [
         {
           "@id": "pkg:oci/thv-registry-api@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
         }
       ],
       "status": "not_affected",

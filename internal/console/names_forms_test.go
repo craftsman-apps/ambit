@@ -82,6 +82,7 @@ func TestServiceAccountErrorsNameTheirFieldAndSayWhy(t *testing.T) {
 		{"a console role group", map[string]any{"displayName": "X", "group": "ambit-admins"}, "group", "console role"},
 		{"a description that is too long", map[string]any{"displayName": "X", "group": "eng", "description": strings.Repeat("d", 201)}, "description", "at most 200 characters (you typed 201)"},
 		{"a bad explicit name", map[string]any{"name": "Bad Name", "group": "eng"}, "name", "lowercase letters, digits and dashes"},
+		{"a bad display name with an explicit name", map[string]any{"name": "scripted", "displayName": "a\tb", "group": "eng"}, "displayName", "control character"},
 	} {
 		r := f.call(t, "POST", "/api/admin/service-accounts", admin, c.body)
 		p := problem(t, r.Body.String())

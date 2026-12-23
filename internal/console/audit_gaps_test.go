@@ -595,11 +595,11 @@ func TestAuditGapStateMapHasLabel(t *testing.T) {
 // not reported again.
 func TestAuditGapCollectorNeverReadyThenReady(t *testing.T) {
 	col, ch := gapPod("col-1", "ambit-otel-collector"), gapPod("ch-0", "ambit-clickhouse")
-	notReady := setReady(col, false, gapAt(-1000))
+	notReady := neverReadyPod(col, gapAt(-1000))
 	r := newGapRig(fake.NewClientBuilder().Build())
 	r.see(notReady, ch)
 	term := func(start, end time.Time) *corev1.Pod {
-		p := setReady(col, false, gapAt(-1000))
+		p := neverReadyPod(col, gapAt(-1000))
 		p.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 			ExitCode: 1, StartedAt: metav1.NewTime(start), FinishedAt: metav1.NewTime(end)}}
 		return p
@@ -650,4 +650,47 @@ func TestAuditGapCollectorReadyNowWithEarlierEndRecords(t *testing.T) {
 	r := newGapRig(fake.NewClientBuilder().Build())
 	r.see(nowReady, ch)
 	r.want(t, "collector unclean-stop -802 -800")
+}
+
+// A pod that was Ready, was killed (records were lost), and whose second run ended at once while ClickHouse was away:
+// seen only after run 2, the Ready=False time is from after run 1 was Ready, later than Initialized=True, so the end of
+// run 2 still gives one record.
+func TestAuditGapKilledAfterReadyThenSecondRunEnds(t *testing.T) {
+	col, col2, ch := gapPod("col-1", "ambit-otel-collector"), gapPod("col-2", "ambit-otel-collector"), gapPod("ch-0", "ambit-clickhouse")
+	seen := col.DeepCopy()
+	seen.Status.Conditions = []corev1.PodCondition{
+		{Type: corev1.PodInitialized, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(gapAt(-1000))},
+		{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(gapAt(0))}, // run 1 killed at 0
+	}
+	seen.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+	seen.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode: 1, StartedAt: metav1.NewTime(gapAt(10)), FinishedAt: metav1.NewTime(gapAt(10))}}
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(seen, col2, ch)
+	r.want(t, "collector unclean-stop 8 10")
+}
+
+// neverReadyPod adds Initialized=True before Ready=False to a pod that was never Ready (the kubelet writes both with
+// the first status, in the same second).
+func neverReadyPod(p *corev1.Pod, readyFalse time.Time) *corev1.Pod {
+	q := setReady(p, false, readyFalse)
+	q.Status.Conditions = append([]corev1.PodCondition{{Type: corev1.PodInitialized, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(readyFalse)}}, q.Status.Conditions...)
+	return q
+}
+
+// A pod that was never Ready and whose main container ended: no unclean-stop record. Two ends in the same observation
+// both stay silent.
+func TestAuditGapNeverReadyTwoEnds(t *testing.T) {
+	col, ch := gapPod("col-1", "ambit-otel-collector"), gapPod("ch-0", "ambit-clickhouse")
+	p := neverReadyPod(col, gapAt(-1000))
+	p.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+	p.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode: 1, StartedAt: metav1.NewTime(gapAt(-900)), FinishedAt: metav1.NewTime(gapAt(-800))}}
+	earlier := p.DeepCopy()
+	earlier.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode: 1, StartedAt: metav1.NewTime(gapAt(-1100)), FinishedAt: metav1.NewTime(gapAt(-1050))}}
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(earlier, ch)
+	r.see(p)
+	r.want(t)
 }

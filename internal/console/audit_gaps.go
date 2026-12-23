@@ -287,13 +287,24 @@ func stoppedReady(p *corev1.Pod, c corev1.ContainerStatus, now time.Time) time.T
 	return t
 }
 
-// terminatedBefore is true when a pod that is now not ready has not been ready since before this terminated container
-// started: its Ready=False condition was set no later than the container's start. The condition keeps the time of the
-// last change to False (Kubernetes updates it only when the status changes); a pod that was Ready and then stopped has a
-// False time later than the start of the container that ran.
-func terminatedBefore(p *corev1.Pod, t *corev1.ContainerStateTerminated) bool {
+// initializedAt is the LastTransitionTime of Initialized=True, or zero when the pod has no such condition.
+func initializedAt(p *corev1.Pod) time.Time {
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodInitialized && c.Status == corev1.ConditionTrue {
+			return c.LastTransitionTime.Time
+		}
+	}
+	return time.Time{}
+}
+
+// podNeverReady is true when the pod was never Ready: its Ready condition is False and its LastTransitionTime is not
+// later than that of Initialized=True. The kubelet writes Ready=False when it first writes the pod status (the first
+// status has Initialized=True too, for a pod without init containers as well), and every later change to False comes
+// after the pod was Ready and so after Initialized. If either condition or time is missing, it is not sure: false.
+func podNeverReady(p *corev1.Pod) bool {
 	readyFalse := readyChanged(p, corev1.ConditionFalse)
-	return !t.StartedAt.IsZero() && !readyFalse.IsZero() && !readyFalse.After(t.StartedAt.Time)
+	init := initializedAt(p)
+	return !readyFalse.IsZero() && !init.IsZero() && !readyFalse.After(init)
 }
 
 // terminationSeen says whether prev already showed this end of the container (a pod update repeats the terminated state,
@@ -342,7 +353,7 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 				}
 				// A collector that ended before its pod was ever ready never received a record (the new pod starts while
 				// ClickHouse restarts and exits at start): no record. When the console cannot be sure it records it.
-				if part == partCollector && t.ExitCode != 0 && terminatedBefore(p, t) {
+				if part == partCollector && t.ExitCode != 0 && podNeverReady(p) {
 					continue
 				}
 				since := at

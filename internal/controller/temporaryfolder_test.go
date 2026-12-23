@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"reflect"
@@ -53,7 +54,7 @@ func TestTemporaryFolderPodTemplate(t *testing.T) {
 
 func TestTemporaryFolderValidation(t *testing.T) {
 	needEnv(t)
-	ns := "tmp-folder-crd"
+	ns := fmt.Sprintf("tmp-folder-crd-%d", time.Now().UnixNano()) // unique, for -count=2
 	namespace(t, ns)
 	ctx := t.Context()
 	n := 0
@@ -129,7 +130,7 @@ func TestTemporaryFolderAdmission(t *testing.T) {
 		RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cluster-admin"},
 		Subjects: []rbacv1.Subject{{APIGroup: "rbac.authorization.k8s.io", Kind: "Group", Name: "system:serviceaccounts:" + ns}}}
 	must(envClient.Create(ctx, binding))
-	t.Cleanup(func() { _ = envClient.Delete(t.Context(), binding) })
+	t.Cleanup(func() { _ = envClient.Delete(context.Background(), binding) })
 	policies := 0
 	for _, doc := range strings.Split(string(rendered), "\n---") {
 		var u unstructured.Unstructured
@@ -138,7 +139,7 @@ func TestTemporaryFolderAdmission(t *testing.T) {
 			continue
 		}
 		must(envClient.Create(ctx, &u))
-		t.Cleanup(func() { _ = envClient.Delete(t.Context(), &u) })
+		t.Cleanup(func() { _ = envClient.Delete(context.Background(), &u) })
 		policies++
 	}
 	if policies != 2 {
@@ -171,11 +172,16 @@ func TestTemporaryFolderAdmission(t *testing.T) {
 		probe := compiled("probe", nil)
 		probe.Object["spec"].(map[string]any)["serviceAccount"] = "x"
 		err := controller.Create(ctx, probe)
-		if refused(err) {
-			break
-		}
 		if err == nil {
 			must(envClient.Delete(ctx, probe))
+		}
+		// An earlier run of this test leaves its last (old) policy in the plugin for a moment: wait for the new one too.
+		if refused(err) {
+			folder := compiled("probe-folder", &v1.TemporaryFolder{SizeMiB: 1})
+			if err = controller.Create(ctx, folder); err == nil {
+				must(envClient.Delete(ctx, folder))
+				break
+			}
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the policy was not in force after 60 s: %v", err)

@@ -54,7 +54,13 @@ func (r *viewsRepo) OpenPullRequests(context.Context) ([]PullRequest, error) {
 	return []PullRequest{viewsPRs[7].PullRequest, viewsPRs[8].PullRequest}, nil
 }
 func (r *viewsRepo) PullRequestState(_ context.Context, n int) (PullRequestState, error) {
-	return viewsPRs[n], nil
+	switch st, ok := viewsPRs[n]; {
+	case ok:
+		return st, nil
+	case n == 9: // a person's own pull request
+		return PullRequestState{PullRequest: PullRequest{Number: 9, URL: "https://git.example/acme/config/pull/9", Branch: "private-own-branch"}}, nil
+	}
+	return PullRequestState{}, errors.New("Get https://private-git-address/repos: 404")
 }
 func (r *viewsRepo) PullRequestByBranch(context.Context, string) (PullRequestState, bool, error) {
 	return PullRequestState{}, false, errors.New("dial tcp private-git-address:443: refused")
@@ -129,9 +135,9 @@ func viewsObjects() []client.Object {
 		v1.ServerRequestStatus{Decision: "Denied", DecidedBy: "private-decider@example.com", DecidedAt: &viewsTime, Comment: "private-comment",
 			PullRequest: viewsPRs[7].URL})
 	// Settings that the form does not send (a request written with kubectl): only the people who may approve read them.
-	mine.Spec.Server.Args = []string{"--private-argument"}
-	theirs.Spec.Server.Args, theirs.Spec.Server.MCPPort = []string{"--private-argument"}, 9000
-	theirs.Spec.Server.Env = []v1.ServerEnv{{Name: "MODE", Value: "private-mode"}, {Name: "TOKEN", SecretKeyRef: &v1.SecretKeyRef{Name: "private-env-secret", Key: "token"}}}
+	mine.Spec.Server.Args, mine.Spec.Server.MCPPort = []string{"--private-argument"}, 9000
+	theirs.Spec.Server.Args = []string{"--decided-argument"}
+	mine.Spec.Server.Env = []v1.ServerEnv{{Name: "MODE", Value: "private-mode"}, {Name: "TOKEN", SecretKeyRef: &v1.SecretKeyRef{Name: "private-env-secret", Key: "token"}}}
 	theirs.Spec.Reason = "private-reason"
 	theirs.Spec.Server.DisplayName = "private-billing-name"
 
@@ -259,7 +265,60 @@ var adminOnlyRoutes = []string{
 	"/api/usage/breakdown", "/api/usage/summary",
 }
 
-var routeRE = regexp.MustCompile(`HandleFunc\("GET (/api/[^"]*)"`)
+// writeRoutes are the routes under /api/ that are not a plain GET, and who may call each: "admin", "approver" (admins too),
+// "signed in" (for their own things; the handler checks whose), "key" (the key that the request shows) or "nobody".
+var writeRoutes = map[string]string{
+	"/api/":          "nobody", // answers 404
+	"POST /api/keys": "signed in", "DELETE /api/keys/{id}": "signed in", "DELETE /api/keys/self": "key",
+	"DELETE /api/connections/{name}": "signed in", "POST /api/connections/check": "admin",
+	"POST /api/agents": "signed in", "PATCH /api/agents/{name}": "signed in", "DELETE /api/agents/{name}": "signed in",
+	"POST /api/agents/{name}/keys": "signed in", "POST /api/agents/{name}/stop": "signed in", "POST /api/agents/{name}/start": "signed in",
+	"PUT /api/agents/{name}/owner": "admin",
+	"POST /api/cli/lookup":         "signed in", "POST /api/cli/requests/{id}/confirm": "signed in", "POST /api/cli/requests/{id}/deny": "signed in",
+	"POST /api/test/model/{name}/call": "signed in", "POST /api/test/server/{name}/tools": "signed in", "POST /api/test/server/{name}/call": "signed in",
+	"POST /api/server-requests": "signed in", "POST /api/server-requests/{name}/withdraw": "signed in",
+	"POST /api/server-requests/{name}/approve": "approver", "POST /api/server-requests/{name}/deny": "approver",
+	"POST /api/servers": "admin", "POST /api/servers/{name}/approve-tools": "admin",
+	"PUT /api/servers/{name}/tool-reader": "admin", "DELETE /api/servers/{name}/tool-reader": "admin",
+	"POST /api/access-rules": "admin", "PUT /api/access-rules/{name}": "admin", "DELETE /api/access-rules/{name}": "admin",
+	"POST /api/budgets": "admin", "PUT /api/budgets/{name}": "admin", "DELETE /api/budgets/{name}": "admin",
+	"POST /api/models": "admin", "DELETE /api/models/{name}": "admin", "PUT /api/models/{name}/price": "admin",
+	"PUT /api/models/{name}/key": "admin", "DELETE /api/models/unfinished/{secret}": "admin",
+	"POST /api/apps": "admin", "POST /api/apps/from-preset": "admin", "PUT /api/apps/{name}/bind": "admin", "DELETE /api/apps/{name}": "admin",
+	"POST /api/apps/unfinished/{op}/finish": "admin", "DELETE /api/apps/unfinished/{op}": "admin",
+	"DELETE /api/admin/keys/{id}": "admin", "DELETE /api/admin/oauth/clients/{id}": "admin",
+	"POST /api/admin/oauth/signing-key/emergency-rotation": "admin",
+	"POST /api/admin/service-accounts":                     "admin", "DELETE /api/admin/service-accounts/{name}": "admin", "POST /api/admin/service-accounts/{name}/keys": "admin",
+	"POST /api/sso/check": "admin", "POST /api/sso/connectors": "admin",
+	"POST /api/people/lookup": "admin", "POST /api/people/password": "admin", "POST /api/people/{email}/resolve": "admin",
+	"POST /api/capture/erase": "admin", "POST /api/capture/reach": "admin", "POST /api/capture/password": "admin",
+	"POST /api/capture/windows": "admin", "POST /api/capture/windows/{name}/stop": "admin", "POST /api/capture/windows/{name}/download": "admin",
+	"POST /api/capture/windows/{name}/steps/{step}/content": "admin",
+	"POST /api/test/keys/{id}/expire":                       "admin", "POST /api/test/keys/reset-limits": "admin", "POST /api/test/keys/repair": "admin",
+	"POST /api/test/agents/{name}/list-only": "admin", "POST /api/test/agents/stop-fill": "admin", "POST /api/test/people/window-end": "admin",
+}
+
+// A route that the list says is for admins or approvers refuses everyone else.
+func TestWriteRoutesRefuseThoseTheListLeavesOut(t *testing.T) {
+	f := newViewsFixture(t)
+	f.cat.Audit, f.cat.Evidence, f.cat.Budgets, f.cat.Dependencies = &Audit{}, &EvidenceExports{}, &Budgets{}, &Dependencies{}
+	f.cat.SCIM, f.cat.Capture, f.cat.Erase, f.cat.People = &SCIM{}, &CaptureConsole{}, &CaptureErase{}, &People{}
+	h := NewServer(f.auth, testSPA, LoginOptions{}, f.cat)
+	fill := strings.NewReplacer("{name}", "x", "{step}", "x", "{id}", "x", "{op}", "x", "{secret}", "x", "{email}", "x@example.com")
+	out := map[string][]string{"admin": {"viewer", "owner", "approver"}, "approver": {"viewer", "owner"}}
+	for route, who := range writeRoutes {
+		method, path, _ := strings.Cut(route, " ")
+		for _, reader := range out[who] {
+			// 404: a route of a part that is switched off, such as the test hooks.
+			if r := do(t, h, method, fill.Replace(path), f.cookies[reader], map[string]any{}); r.Code != http.StatusForbidden && r.Code != http.StatusNotFound {
+				t.Errorf("%s %s: got %d %s, want 403", reader, route, r.Code, r.Body)
+			}
+		}
+	}
+}
+
+// routeRE finds every registration under /api/, with or without a method.
+var routeRE = regexp.MustCompile(`\.Handle(?:Func)?\("(?:([A-Z]+) )?(/api/[^"]*)"`)
 
 // A new GET route fails here until somebody says who may see its answer.
 func TestEveryReadRouteHasADecision(t *testing.T) {
@@ -267,7 +326,7 @@ func TestEveryReadRouteHasADecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := 0
+	found, seen := 0, []string{}
 	compared := viewRoutes("x", "p-x")
 	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") {
@@ -278,14 +337,28 @@ func TestEveryReadRouteHasADecision(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range routeRE.FindAllStringSubmatch(string(src), -1) {
+			method, path := m[1], m[2]
+			if method != "GET" {
+				route := strings.TrimSpace(method + " " + path)
+				seen = append(seen, route)
+				if writeRoutes[route] == "" {
+					t.Errorf("%s registers %s: add it to writeRoutes in views_test.go with who may call it", file, route)
+				}
+				continue
+			}
 			found++
-			if _, ok := compared[m[1]]; !ok && !slices.Contains(adminOnlyRoutes, m[1]) {
-				t.Errorf("%s registers GET %s: add it to viewRoutes (its answers are compared) or to adminOnlyRoutes in views_test.go", file, m[1])
+			if _, ok := compared[path]; !ok && !slices.Contains(adminOnlyRoutes, path) {
+				t.Errorf("%s registers GET %s: add it to viewRoutes (its answers are compared) or to adminOnlyRoutes in views_test.go", file, path)
 			}
 		}
 	}
 	if found < len(adminOnlyRoutes) {
 		t.Fatalf("only %d routes found: the search no longer matches the source", found)
+	}
+	for route := range writeRoutes {
+		if !slices.Contains(seen, route) {
+			t.Errorf("writeRoutes lists %s, which the source does not register", route)
+		}
 	}
 }
 
@@ -545,7 +618,56 @@ func TestViewsRequestsStayWithThePersonWhoAsked(t *testing.T) {
 	}
 }
 
-// An approval copies every setting of the requested server, so the people who may approve read all of them.
+// A request without the person annotation (made before the upgrade or with kubectl) has the address only. When the address
+// moved to another person, the requests from before the move are not theirs.
+func TestViewsOldRequestsStayWithTheEarlierHolder(t *testing.T) {
+	f := newViewsFixture(t)
+	moved := viewsTime.Add(time.Hour)
+	if _, _, err := f.keys.changeOwner(context.Background(), viewerEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Previous = append(o.Previous, PersonPrevious{Person: o.Person, Until: moved})
+		o.Person = "p-abcdefghijklmnopqrstuvwx"
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	later := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: "wiki-later", Namespace: testNS, CreationTimestamp: metav1.NewTime(moved.Add(time.Hour))},
+		Spec: v1.ServerRequestSpec{ServerName: "wiki", RequestedBy: viewerEmail, Server: v1.ServerSpec{URL: "https://wiki.example/mcp"}}}
+	if err := f.c.Create(context.Background(), later); err != nil {
+		t.Fatal(err)
+	}
+	f.person[viewerEmail] = "p-abcdefghijklmnopqrstuvwx"
+	next := f.cookie(viewerEmail, RoleViewer, "eng")
+	got := do(t, f.h, "GET", "/api/server-requests", next, nil).Body.String()
+	if strings.Contains(got, "tickets-abcde") || !strings.Contains(got, "wiki-later") {
+		t.Errorf("the present holder reads: %s", got)
+	}
+	if r := do(t, f.h, "POST", "/api/server-requests/tickets-abcde/withdraw", next, map[string]any{}); r.Code != http.StatusNotFound {
+		t.Errorf("the present holder withdraws the earlier holder's request: %d %s", r.Code, r.Body)
+	}
+}
+
+// The check of whose request it is does not pass when the request cannot be read.
+func TestViewsWithdrawNeedsTheReadOfTheRequest(t *testing.T) {
+	f := newViewsFixture(t)
+	failed := false
+	f.cat.Client = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*v1.ServerRequest); ok && !failed {
+			failed = true
+			return context.DeadlineExceeded
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	r := do(t, f.h, "POST", "/api/server-requests/tickets-abcde/withdraw", f.cookies["owner"], map[string]any{})
+	if r.Code != http.StatusInternalServerError {
+		t.Errorf("withdraw after a failed read: %d %s", r.Code, r.Body)
+	}
+	var q v1.ServerRequest
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: testNS, Name: "tickets-abcde"}, &q); err != nil || q.Status.Decision != "" {
+		t.Errorf("the request changed: %q %v", q.Status.Decision, err)
+	}
+}
+
+// An approval copies every setting of the requested server, so the people who may approve read all of a waiting request's.
 func TestViewsRequestSettingsForThoseWhoApprove(t *testing.T) {
 	f := newViewsFixture(t)
 	for _, who := range []string{"approver", "admin"} {

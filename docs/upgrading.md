@@ -137,10 +137,10 @@ A person who is not an admin now gets from the console only what they need: a ca
 **What an admin must do:**
 
 - **Scripts.** A script that reads `/api/models`, `/api/servers`, `/api/access-rules`, `/api/changes`, `/api/config` or `/api/server-requests` with the session of a person who is not an admin now gets fewer fields and fewer items. `GET /api/changes` answers `403` to everyone but admins. Run such a script as an admin.
-- **Server addresses with a user name or password** (`https://name:secret@host`) are now refused when a server is added or asked for, in the server URL of an app preset, and in the addresses of an app. A `Server` that already has such an address keeps working, and nothing changes it. A waiting request with such an address cannot be approved: the person asks again without it. Find them with the command below, then change each `Server` to an address without them, and replace the password at the vendor, because it was stored in the cluster (and in Git with GitOps).
+- **Server addresses with a user name or password** (`https://name:secret@host`) are now refused when a server is added or asked for, in the server URL of an app preset, and in the addresses of an app. A `Server` that already has such an address keeps working, and nothing changes it. A waiting request with such an address cannot be approved: the person asks again without it. Find them in servers, server requests and app connections with the command below, then change each object to addresses without them, and replace the password at the vendor, because it was stored in the cluster (and in Git with GitOps).
 
 ```sh
-kubectl get servers,serverrequests -A -o jsonpath='{range .items[*]}{.kind}{" "}{.metadata.name}{" "}{.spec.url}{.spec.server.url}{"\n"}{end}' | grep -E '://[^/]*@'
+kubectl get servers,serverrequests,connections.ambitproject.dev -A -o jsonpath='{range .items[*]}{.kind}{" "}{.metadata.name}{" "}{.spec.url}{" "}{.spec.server.url}{" "}{.spec.serverURL}{" "}{.spec.resource}{" "}{.spec.authorizationURL}{" "}{.spec.tokenURL}{" "}{.spec.revocationURL}{"\n"}{end}' | grep -E '://[^/ ]*@'
 ```
 
 ## To 0.9.0: what to do, in order (0.9.0)

@@ -217,6 +217,13 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("reader-github")).not.toContainText("could not read the tools");
   });
 
+  test("a tool name listed twice is said in a fixed sentence to who does not get the text of the read", async ({ page }) => {
+    const wikiForOthers = { ...wiki, toolsRead: "False", toolsReadReason: "DuplicateToolName", toolsReadMessage: undefined };
+    await setup(page, { role: "viewer", servers: [wikiForOthers, timeSrv] });
+    await page.goto("/servers/wiki");
+    await expect(page.getByTestId("tools-duplicate")).toHaveText("The server lists a tool name twice, so that tool is hidden.");
+  });
+
   test("a server whose chosen reader cannot read it says why and what to do, and does not say that pinning is off", async ({ page }) => {
     const msg = "the account chosen to read this server's tools cannot be used now; an admin must connect it again or choose another reader on the Servers page. Until a read succeeds, ambit-guard hides and refuses every tool of this server.";
     const broken = { ...github, tools: [], changedTools: [], toolChanges: [], reader: "", toolPinningOff: false, toolsRead: "False", toolsReadReason: "ReaderCannotRead", toolsReadMessage: msg };

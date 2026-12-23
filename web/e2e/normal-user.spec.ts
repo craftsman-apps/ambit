@@ -101,6 +101,17 @@ test("the card of a waiting request shows every setting that the approval copies
   for (const text of ["MODE=fast", "TOKEN from the Secret crm-token, key token", "--verbose", "Port 9000"]) await expect(card).toContainText(text);
 });
 
+test("the card of a waiting request shows characters that are not visible in every text of the request", async ({ page }) => {
+  const turn = "\u202e", gap = "\u200b";
+  const request = { name: "req-crm", serverName: "crm", displayName: `CRM${gap}`, image: "", url: `https://good.example/${turn}gnp.mcp`, connection: `app${gap}`, transport: "streamable-http", reason: `Needed${turn}`,
+    requestedBy: "user07@example.com", requestedAt: "2026-12-02T10:00:00Z", decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: `note${gap}` };
+  await setup(page, { role: "approver", requests: [request] });
+  await page.goto("/servers");
+  const card = page.getByTestId("request-crm");
+  for (const text of ["CRM\\u{200B}", "https://good.example/\\u{202E}gnp.mcp", "app\\u{200B}", "Needed\\u{202E}", "note\\u{200B}"]) await expect(card).toContainText(text);
+  expect(await card.innerText()).not.toMatch(new RegExp(`[${turn}${gap}]`));
+});
+
 test("an admin still sees every column", async ({ page }) => {
   await setup(page);
   await page.goto("/servers");

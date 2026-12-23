@@ -110,7 +110,7 @@ Every action needs a sign-in of the last 5 minutes. When the console answers tha
 
 ## What each person sees
 
-The server decides what each person gets, not the page, so the same holds for a script that calls the console API with a console session. A person who is not an admin or an approver gets a catalogue without private fields, their own things, and the rules that apply to them.
+The server decides what each person gets, not the page, so the same holds for a script that calls the console API with a console session. A person who is not an admin gets a catalogue without private fields, their own things, and the rules that apply to them; an approver also reads every server request. The argument limits of a rule are shown to the people the rule includes, so they are no place for private names.
 
 | What | A person who is not an admin | What only an admin also gets |
 |---|---|---|

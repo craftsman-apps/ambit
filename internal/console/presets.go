@@ -189,7 +189,7 @@ func (c *Catalog) build(in PresetAddInput, by string) (*v1.Connection, *v1.Serve
 				return nil, nil, errors.New("the server URL " + noUserInfo)
 			}
 			if !strings.HasPrefix(serverURL, "https://") || !validURL(serverURL) {
-				return nil, nil, errors.New("the server URL must be an https URL, without a query string or fragment")
+				return nil, nil, errors.New("the server URL must be an https URL, without a query string or fragment." + asciiOnly)
 			}
 			res.Connection.ServerURL = serverURL
 			if p.Resource == "" || p.Resource == "default" { // "none" and an explicit resource stay as Resolve set them

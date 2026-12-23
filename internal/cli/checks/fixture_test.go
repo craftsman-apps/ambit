@@ -78,6 +78,7 @@ var forbidden = apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}
 // fx describes one test cluster. kubeObjs go to the client-go fake, ctrlObjs to the controller-runtime fake.
 type fx struct {
 	kubeObjs, ctrlObjs []runtime.Object
+	kubeSetup          func(*fake.Clientset) // runs after the fake clientset is built (a test that changes pods during the check)
 	helm               *fakeHelm
 	ctrlDenied         bool                                   // every controller-runtime read is forbidden
 	kubeDenied         bool                                   // every client-go call is forbidden
@@ -86,6 +87,7 @@ type fx struct {
 	minor              string
 	values             map[string]any // check -f
 	forward            http.HandlerFunc
+	forwardPod         func(pod string) http.HandlerFunc
 	forwardErr         error
 	deep               bool
 	token              string
@@ -96,6 +98,9 @@ type fx struct {
 
 func (f fx) env(t *testing.T) *Env {
 	cs := fake.NewSimpleClientset(f.kubeObjs...)
+	if f.kubeSetup != nil {
+		f.kubeSetup(cs)
+	}
 	minor := f.minor
 	if minor == "" {
 		minor = "31"
@@ -134,6 +139,18 @@ func (f fx) env(t *testing.T) *Env {
 			return 0, nil, f.forwardErr
 		}
 		s := httptest.NewServer(f.forward)
+		t.Cleanup(s.Close)
+		return s.Listener.Addr().(*net.TCPAddr).Port, func() {}, nil
+	}
+	e.ForwardPod = func(_ context.Context, pod string, _ int) (int, func(), error) {
+		if f.forwardErr != nil {
+			return 0, nil, f.forwardErr
+		}
+		h := f.forward
+		if f.forwardPod != nil {
+			h = f.forwardPod(pod)
+		}
+		s := httptest.NewServer(h)
 		t.Cleanup(s.Close)
 		return s.Listener.Addr().(*net.TCPAddr).Port, func() {}, nil
 	}

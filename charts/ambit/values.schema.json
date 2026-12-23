@@ -39,6 +39,12 @@
     "evidence": {
       "type": "object",
       "properties": {
+        "collector": {
+          "type": "object",
+          "properties": {
+            "replicas": { "type": "integer", "minimum": 1 }
+          }
+        },
         "export": {
           "type": "object",
           "additionalProperties": false,

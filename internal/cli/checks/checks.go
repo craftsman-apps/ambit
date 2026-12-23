@@ -29,6 +29,8 @@ type Env struct {
 	CRDBundle  []byte
 	// Forward opens a port-forward to a pod that matches selector and returns the local port (kube.Forward).
 	Forward func(ctx context.Context, selector string, port int) (int, func(), error)
+	// ForwardPod opens a port-forward to one named pod and returns the local port (kube.ForwardPod).
+	ForwardPod func(ctx context.Context, pod string, port int) (int, func(), error)
 	// Exec runs a read-only command in the first Ready pod that matches selector and returns its standard output
 	// (kube.Exec); it needs `create` on pods/exec. The command runs with the pod's own credentials.
 	Exec  func(ctx context.Context, selector string, cmd []string) (string, error)

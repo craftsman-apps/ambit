@@ -520,7 +520,10 @@ function Row({ r, by, d, st, set, days, lookups, llm, filterName }: { r: Breakdo
       </td>
       <td className={num}>{n(r.requests)}</td><td className={num}>{n(r.refused)}</td><td className={num}>{n(r.failed)}</td>
       {llm && <>
-        <td className={num}>{compact(r.inputTokens + r.outputTokens)}</td>
+        <td className={num}>
+          {compact(r.inputTokens + r.outputTokens)}
+          {!!r.callsWithoutCounts && <span className="block text-small text-muted">{n(r.callsWithoutCounts)} without counts</span>}
+        </td>
         <td className={num}>
           {r.cost !== undefined && usd(r.cost)}
           {(r.unpricedTokens > 0 || r.priced === false) && <>{r.cost !== undefined && " "}<NoPrice /></>}

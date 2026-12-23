@@ -152,21 +152,32 @@ func costCEL(prices map[string]v1.ModelPrice) string {
 const ContentLengthKey = "ambit_content_length"
 
 // The parts of the estimate. None of them may fail: a failing cost expression charges nothing. No part reads the request
-// body: the gateway would keep it for the whole answer and show it in its debug trace.
+// body: the gateway would keep it for the whole answer and show it in its debug trace. What they need from the body, the
+// LLM route keeps as request metadata (llm.yaml).
 const (
 	// hasInput: a provider sent an input count. 0 is not one (a usage object without counts reads as 0): every call has input.
 	hasInput  = "has(llm.inputTokens) && uint(llm.inputTokens) > 0u"
 	cutAnswer = "llm.streaming && !has(response.code) && !(" + hasInput + " && has(llm.outputTokens) && has(llm.finishReasons))"
 
-	// Four bytes a token. Without a usable length, 131072 tokens. 8388608 is the largest body the gateway takes (32 MiB) / 4,
-	// which also keeps tokens x price inside 64 bits.
-	inputEstimate = "(has(metadata." + ContentLengthKey + ") && string(metadata." + ContentLengthKey +
-		`).matches("^[0-9]{1,18}$") ? math.least(uint(metadata.` + ContentLengthKey + ") / 4u, 8388608u) : 131072u)"
-
-	// The request's maximum when it is a positive whole number, at most 8192; else 8192.
-	outputEstimate = `(has(llm.params.max_tokens) && string(llm.params.max_tokens).matches("^[1-9][0-9]{0,17}$") ? ` +
-		"math.least(uint(llm.params.max_tokens), 8192u) : 8192u)"
+	// Four bytes a token. Without a usable length, 131072 tokens; also at least that for a request that refers to stored
+	// input, a file or an address. At most 1048576, about the largest context of a model, which keeps tokens x price inside
+	// 64 bits.
+	inputEstimate = "math.greatest((has(metadata." + ContentLengthKey + ") && string(metadata." + ContentLengthKey +
+		`).matches("^[0-9]{1,18}$") ? math.least(uint(metadata.` + ContentLengthKey + `) / 4u, 1048576u) : 131072u), ` +
+		`has(metadata.ambit_stored_input) && string(metadata.ambit_stored_input) == "1" ? 131072u : 0u)`
 )
+
+// wholeNumber is CEL for: the value of x when it is a positive whole number, at most 131072; else fallback.
+func wholeNumber(x, fallback string) string {
+	return "(has(" + x + ") && string(" + x + `).matches("^[1-9][0-9]{0,17}$") ? math.least(uint(` + x + `), 131072u) : ` + fallback + ")"
+}
+
+// outputEstimate is n times the larger of the request's two maximum fields (llm.params has one of them; 8192 when there is
+// none), at most 8192. An answer that reached its maximum has that length, though the gateway may have no counts for it
+// (a Responses stream that ends with response.incomplete): then at most 131072.
+var outputEstimate = "[math.greatest(" + wholeNumber("llm.params.max_tokens", "0u") + ", " + wholeNumber("metadata.ambit_max_tokens", "0u") + ")]" +
+	".map(g, math.least((g > 0u ? g : 8192u) * " + wholeNumber("metadata.ambit_n", "1u") + ", " +
+	`(has(llm.finishReasons) && llm.finishReasons.exists(f, f in ["length", "max_output_tokens"]) ? 131072u : 8192u)))[0]`
 
 // let is CEL for: expr, with name standing for value.
 func let(name, value, expr string) string {

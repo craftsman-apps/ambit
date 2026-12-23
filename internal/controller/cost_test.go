@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -164,8 +165,8 @@ func TestCostCELLength(t *testing.T) {
 var streamPrices = map[string]v1.ModelPrice{"m": {InputPerMillionTokens: "10", OutputPerMillionTokens: "100"}}
 
 // streamed is the charge of a streamed 2xx answer: the stream path has no response, and the request's length is what the
-// gateway's transformation copied from Content-Length.
-func streamed(t *testing.T, llm map[string]any, length any) uint64 {
+// gateway's transformation copied from Content-Length. more holds the other request metadata.
+func streamed(t *testing.T, llm map[string]any, length any, more ...map[string]any) uint64 {
 	t.Helper()
 	full := map[string]any{"requestModel": "m", "streaming": true}
 	for k, v := range llm {
@@ -174,6 +175,9 @@ func streamed(t *testing.T, llm map[string]any, length any) uint64 {
 	metadata := map[string]any{}
 	if length != nil {
 		metadata["ambit_content_length"] = length
+	}
+	for _, m := range more {
+		maps.Copy(metadata, m)
 	}
 	u, err := evalCharge(t, streamPrices, full, map[string]any{}, metadata)
 	if err != nil {
@@ -230,6 +234,101 @@ func TestCostEstimateOfTheOutput(t *testing.T) {
 	}
 }
 
+// An answer that reached its maximum has that length, though its counts are missing (the gateway keeps none for a Responses
+// stream that ends with response.incomplete): the estimate then goes up to 131072 tokens.
+func TestCostEstimateOfAnAnswerThatReachedItsMaximum(t *testing.T) {
+	for _, c := range []struct {
+		reason string
+		max    any
+		want   uint64
+	}{
+		{"max_output_tokens", uint64(100_000), 100_000},
+		{"length", uint64(100_000), 100_000},
+		{"max_output_tokens", uint64(100_000_000_000_000_000), 131072},
+		{"length", uint64(100), 100},
+		{"length", nil, 8192},
+		{"content_filter", uint64(100_000), 8192},
+		{"stop", uint64(100_000), 8192},
+		{"", uint64(100_000), 8192}, // no finish reason
+	} {
+		llm := map[string]any{"params": map[string]any{}}
+		if c.max != nil {
+			llm["params"] = map[string]any{"max_tokens": c.max}
+		}
+		if c.reason != "" {
+			llm["finishReasons"] = []any{c.reason}
+		}
+		if got := streamed(t, llm, "0"); got != 10*c.want {
+			t.Errorf("reason %q, maximum %v: %d units, want %d", c.reason, c.max, got, 10*c.want)
+		}
+	}
+}
+
+// n answers count n times the larger of the two maximum fields, up to the same limit as one. A value that is missing or not
+// a positive whole number changes nothing.
+func TestCostEstimateCountsSeveralAnswersAndTheSecondMaximum(t *testing.T) {
+	for _, c := range []struct {
+		name, n, second string
+		max             any
+		want            uint64
+	}{
+		{name: "four answers", n: "4", max: uint64(100), want: 400},
+		{name: "the product stops at the limit", n: "128", max: uint64(64), want: 8192},
+		{name: "several answers, no maximum", n: "4", want: 8192},
+		{name: "one answer", n: "1", max: uint64(100), want: 100},
+		{name: "n is zero", n: "0", max: uint64(100), want: 100},
+		{name: "n is negative", n: "-4", max: uint64(100), want: 100},
+		{name: "n is a fraction", n: "2.5", max: uint64(100), want: 100},
+		{name: "n is text", n: "many", max: uint64(100), want: 100},
+		{name: "very large n and maximum", n: "999999999999999999", max: uint64(999_999_999_999_999_999), want: 8192},
+		{name: "the second maximum is larger", second: "500", max: uint64(1), want: 500},
+		{name: "the second maximum is smaller", second: "50", max: uint64(100), want: 100},
+		{name: "only the second maximum", second: "300", want: 300},
+		{name: "the second maximum is above the limit", second: "100000", max: uint64(1), want: 8192},
+		{name: "the second maximum is not a number", second: "abc", max: uint64(100), want: 100},
+		{name: "both, several answers", n: "3", second: "200", max: uint64(100), want: 600},
+	} {
+		params, md := map[string]any{}, map[string]any{}
+		if c.max != nil {
+			params["max_tokens"] = c.max
+		}
+		if c.n != "" {
+			md["ambit_n"] = c.n
+		}
+		if c.second != "" {
+			md["ambit_max_tokens"] = c.second
+		}
+		if got := streamed(t, map[string]any{"params": params}, "0", md); got != 10*c.want {
+			t.Errorf("%s: %d units, want %d", c.name, got, 10*c.want)
+		}
+	}
+}
+
+// A request that refers to stored input, files or addresses is longer than its body says: at least the default estimate.
+func TestCostEstimateOfStoredInput(t *testing.T) {
+	const out = 81920
+	for _, c := range []struct {
+		name, mark string
+		length     any
+		want       uint64
+	}{
+		{"marked, short body", "1", "400", 131072},
+		{"marked, long body", "1", "4000000", 1_000_000},
+		{"marked, very long body", "1", "999999999999", 1048576},
+		{"marked, no length", "1", nil, 131072},
+		{"not marked", "", "400", 100},
+		{"another value", "0", "400", 100},
+	} {
+		if got := streamed(t, map[string]any{}, c.length, map[string]any{"ambit_stored_input": c.mark}); got != c.want+out {
+			t.Errorf("%s: %d units, want %d", c.name, got, c.want+out)
+		}
+	}
+	// A count from the provider wins over the mark.
+	if got := streamed(t, map[string]any{"inputTokens": uint64(50)}, "400", map[string]any{"ambit_stored_input": "1"}); got != 50+out {
+		t.Errorf("marked with a reported input: %d", got)
+	}
+}
+
 // The input estimate is Content-Length / 4; 131072 tokens when there is no usable length. It never fails and never gives 0
 // for a whole charge.
 func TestCostEstimateOfTheInput(t *testing.T) {
@@ -248,7 +347,7 @@ func TestCostEstimateOfTheInput(t *testing.T) {
 		{"text", "many", 131072},
 		{"not a whole number", "4.5", 131072},
 		{"a list of two values", "40000, 40000", 131072},
-		{"larger than any body the gateway takes", "999999999999", 8388608},
+		{"above the highest estimate", "999999999999", 1048576},
 		{"larger than a uint", "999999999999999999999999", 131072},
 		{"a number, not a string", uint64(40000), 10000},
 	} {
@@ -260,7 +359,7 @@ func TestCostEstimateOfTheInput(t *testing.T) {
 	big := map[string]v1.ModelPrice{"m": {InputPerMillionTokens: "999999.999999", OutputPerMillionTokens: "999999.999999"}}
 	u, err := evalCharge(t, big, map[string]any{"requestModel": "m", "streaming": true}, map[string]any{},
 		map[string]any{"ambit_content_length": "999999999999999999"})
-	if err != nil || u < 800_000_000_000 {
+	if err != nil || u < 100_000_000_000 {
 		t.Errorf("largest price: %d, %v", u, err)
 	}
 	// The estimate is priced like any input: cache counts that were reported are cut to it.

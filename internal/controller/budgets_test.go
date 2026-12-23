@@ -103,10 +103,10 @@ var testPrices = map[string]v1.ModelPrice{
 func TestCostCEL(t *testing.T) {
 	want := `[{"gpt-4.1": [150000u, 600000u], "mock/echo": [1000000u, 4000000u]}[llm.requestModel]].map(p, ` +
 		`[llm.streaming && !has(response.code) && !(has(llm.inputTokens) && uint(llm.inputTokens) > 0u && has(llm.outputTokens) && has(llm.finishReasons))].map(c, ` +
-		`[c && !(has(llm.inputTokens) && uint(llm.inputTokens) > 0u) ? (has(metadata.ambit_content_length) && string(metadata.ambit_content_length).matches("^[0-9]{1,18}$") ? math.least(uint(metadata.ambit_content_length) / 4u, 8388608u) : 131072u) : uint(llm.inputTokens)].map(i, ` +
+		`[c && !(has(llm.inputTokens) && uint(llm.inputTokens) > 0u) ? math.greatest((has(metadata.ambit_content_length) && string(metadata.ambit_content_length).matches("^[0-9]{1,18}$") ? math.least(uint(metadata.ambit_content_length) / 4u, 1048576u) : 131072u), has(metadata.ambit_stored_input) && string(metadata.ambit_stored_input) == "1" ? 131072u : 0u) : uint(llm.inputTokens)].map(i, ` +
 		`[has(llm.cachedInputTokens) ? math.least(uint(llm.cachedInputTokens), i) : 0u].map(r, ` +
 		`[has(llm.cacheCreationInputTokens) ? math.least(uint(llm.cacheCreationInputTokens), i - r) : 0u].map(w, ` +
-		`[c ? math.greatest(has(llm.outputTokens) ? uint(llm.outputTokens) : 0u, (has(llm.params.max_tokens) && string(llm.params.max_tokens).matches("^[1-9][0-9]{0,17}$") ? math.least(uint(llm.params.max_tokens), 8192u) : 8192u)) : uint(llm.outputTokens)].map(o, ` +
+		`[c ? math.greatest(has(llm.outputTokens) ? uint(llm.outputTokens) : 0u, [math.greatest((has(llm.params.max_tokens) && string(llm.params.max_tokens).matches("^[1-9][0-9]{0,17}$") ? math.least(uint(llm.params.max_tokens), 131072u) : 0u), (has(metadata.ambit_max_tokens) && string(metadata.ambit_max_tokens).matches("^[1-9][0-9]{0,17}$") ? math.least(uint(metadata.ambit_max_tokens), 131072u) : 0u))].map(g, math.least((g > 0u ? g : 8192u) * (has(metadata.ambit_n) && string(metadata.ambit_n).matches("^[1-9][0-9]{0,17}$") ? math.least(uint(metadata.ambit_n), 131072u) : 1u), (has(llm.finishReasons) && llm.finishReasons.exists(f, f in ["length", "max_output_tokens"]) ? 131072u : 8192u)))[0]) : uint(llm.outputTokens)].map(o, ` +
 		`((i - r - w) * p[0] + r * p[size(p) > 2 ? 2 : 0] + w * p[size(p) > 2 ? 3 : 0] + o * p[1] + 9999999u) / 10000000u)[0])[0])[0])[0])[0])[0]`
 	if got := costCEL(testPrices); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)

@@ -71,6 +71,8 @@ For a streamed `/v1/chat/completions` request the gateway always sends the model
 `stream_options: {"include_usage": true}`, so the stream ends with one extra chunk that carries the token counts
 (standard OpenAI behavior). Other `stream_options` that the client sent are not forwarded.
 
+Ambit answers `/v1/responses` requests directly; `background` is not supported.
+
 ### Streamed answers without token counts
 
 A streamed answer can end before the provider has sent its token counts: the connection breaks, the client stops it, or
@@ -78,12 +80,16 @@ the provider sends none. It is then charged an estimate:
 
 - **Input:** the provider's count if it already sent one, else the request's `Content-Length` in bytes divided by 4. A
   request without a `Content-Length`, or with a compressed body, gets a fixed, high number, so a proxy that sends
-  requests on in chunks leads to higher estimates.
+  requests on in chunks leads to higher estimates. A request that refers to input that is not in its body (an earlier
+  response, a conversation, a stored prompt, or a file or image by ID or address) gets at least that high number.
 - **Output:** an estimate from the longest answer the request allows (`max_tokens`, `max_completion_tokens` or
   `max_output_tokens`), a fixed number when the request names none, and never less than a count the provider sent.
+  An estimate counts at most 8,192 output tokens, unless the provider already sent a higher count or the answer reached
+  the request's maximum (then at most 131,072). Several answers in one request (`n`) are counted together.
 
 The estimate can be far from what the provider charges. For example, a stopped request with images can be charged much
-more, because an image has many bytes and fewer tokens.
+more, because an image has many bytes and fewer tokens. Set `userDollarsPerDay` next to `groupDollarsPerDay`, so that
+the estimates of one person do not use up the limit of the group.
 
 A provider that never sends token counts in a stream is charged an estimate on **every** streamed answer. Dollar limits
 need a server that sends the counts once, at the end of a streamed answer: a server option that sends them in every

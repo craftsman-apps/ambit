@@ -106,7 +106,8 @@ async function mock(page: Page, s: State): Promise<string[]> {
         if (u.searchParams.get("format") === "csv") return route.fulfill({ status: 200, contentType: "text/csv; charset=utf-8", headers: { "Content-Disposition": `attachment; filename="usage-by-${by}.csv"` }, body: "x\r\n" });
         const bad = s.breakdownStatus[by];
         if (bad) return json(route, { error: "The audit store did not answer." }, bad);
-        const rows = by === "model" && s.keyModel ? [{ name: "ambit_abcdefghijklmnopqrstu", ...fig({ requests: 1, refused: 1 }) }, ...names[by]] : names[by];
+        const listed = by === "person" && s.withoutCounts ? names.person.map((r, i) => i ? r : { ...r, callsWithoutCounts: s.withoutCounts }) : names[by];
+        const rows = by === "model" && s.keyModel ? [{ name: "ambit_abcdefghijklmnopqrstu", ...fig({ requests: 1, refused: 1 }) }, ...names[by]] : listed;
         return json(route, { by, from: "", to: "", countedSince: s.countedSince, filters: "none", top: by === "model" ? 2 : 10, names: by === "model" ? 5 : rows.length, rows: s.empty ? [] : rows, costNote: "" });
       }
       default: return json(route, p.startsWith("/api/") ? [] : {});
@@ -651,4 +652,7 @@ test("calls without token counts are said, not shown as 0 tokens", async ({ page
   await expect(page.getByTestId("usage-unknown")).toHaveCount(0);
   await open(page, { ...fresh(), withoutCounts: 3 }, "/usage?period=7d");
   await expect(page.getByTestId("usage-unknown")).toHaveText("3 model calls have no token counts: their tokens and cost are not in these figures. A spending limit charges a streamed one an estimate.");
+  // The table by person says whose calls those are.
+  await expect(page.getByTestId("row-person").filter({ hasText: "user01@example.com" })).toContainText("3 without counts");
+  await expect(page.getByTestId("table-person")).not.toContainText("0 without counts");
 });

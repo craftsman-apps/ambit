@@ -32,7 +32,8 @@ restore() {
   kubectl -n "$NS" delete "budgets.$G" ml --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p '{"spec":{"price":{"inputPerMillionTokens":"1.00","outputPerMillionTokens":"4.00","cachedInputPerMillionTokens":null,"cacheWriteInputPerMillionTokens":null}}}' >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "models.$G" mock-native --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" delete accessrules.$G ml-research-mock-native --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete accessrules.$G ml-research-mock-native ml-research-native --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete modelrouters.ambitproject.dev native --ignore-not-found >/dev/null 2>&1 || true
   flush
 }
 trap 'rc=$?; restore; on_exit $rc' EXIT
@@ -361,6 +362,58 @@ done
 sleep 5
 [[ "$(spent)" == "$s0" ]] || fail "11e a refused request was charged: $(spent) after $s0"
 pass "11e a Content-Length that does not match the body is refused (HTTP/1.1 and HTTP/2), nothing charged"
+# 11f · a Responses stream of a provider that speaks the format: response.completed is charged once by its counts.
+#       response.incomplete carries counts that the gateway does not keep; the answer reached its maximum, so the estimate
+#       takes that maximum (20000 tokens here, above the usual 8192).
+b='{"model":"mock/native","stream":true,"max_output_tokens":20000,"input":"INCOMPLETE"}'
+cut_check "11f responses, ends with response.incomplete" /responses "$b" "$(est ${#b} 20000)"
+b='{"model":"mock/native","stream":true,"max_output_tokens":20000,"input":"hi"}'
+cut_check "11f responses, ends with response.completed" /responses "$b" 3
+pass "11f a passed-through Responses stream: completed is charged by its counts, incomplete by the request's maximum"
+# 11g · request fields in the estimate: n answers count together, the larger of the two maximum fields counts, and a
+#       request that refers to stored input is counted with at least 131072 input tokens. A client cannot set any of them.
+b='{"model":"mock/echo","stream":true,"n":3,"max_tokens":100,"messages":[{"role":"user","content":"CUT"}]}'
+cut_check "11g n = 3" /chat/completions "$b" "$(est ${#b} 300)"
+b='{"model":"auto","stream":true,"n":2,"max_tokens":100,"messages":[{"role":"user","content":"python CUT"}]}'
+cut_check "11g n = 2 by a router name" /chat/completions "$b" "$(est ${#b} 200)"
+b='{"model":"mock/echo","stream":true,"max_completion_tokens":1,"max_tokens":500,"messages":[{"role":"user","content":"CUT"}]}'
+cut_check "11g two maximum fields" /chat/completions "$b" "$(est ${#b} 500)"
+b='{"model":"mock/native","stream":true,"max_output_tokens":100,"previous_response_id":"r0","input":"CUT"}'
+cut_check "11g an earlier response as input" /responses "$b" "$(est 524288 100)"
+b='{"model":"mock/echo","stream":true,"max_tokens":100,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}},{"type":"text","text":"CUT"}]}]}'
+cut_check "11g an image by address" /chat/completions "$b" "$(est 524288 100)"
+b='{"model":"mock/echo","stream":true,"max_tokens":100,"metadata":{"ambit_n":"100","ambit_max_tokens":"8000","ambit_stored_input":"1"},"messages":[{"role":"user","content":"CUT"}]}'
+cut_check "11g a client's own fields are not read" /chat/completions "$b" "$(est ${#b} 100)" -H 'ambit_n: 100' -H 'ambit_stored_input: 1'
+pass "11g the estimate counts n, the larger maximum and stored input; a client cannot set them"
+# 11h · a Responses request is answered directly (background is not supported), by the model or a router name.
+kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1alpha1
+kind: ModelRouter
+metadata: { name: native }
+spec:
+  default: mock-native
+  classifier: { type: Rules }
+  routes: [{ model: mock-native, keywords: [native-only] }]
+---
+apiVersion: $G/v1alpha1
+kind: AccessRule
+metadata: { name: ml-research-native }
+spec: { groups: [ml-research], models: [native] }
+YAML
+kubectl -n "$NS" wait modelrouters.ambitproject.dev/native --for=condition=Ready --timeout=120s >/dev/null
+for _ in $(seq 1 30); do [[ $(command curl -s -o /dev/null -w '%{http_code}' --max-time 30 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+  -d '{"model":"native","input":"hi"}' "$MOCK/responses") == 200 ]] && break; sleep 2; done
+sleep 3
+for body in '{"model":"mock/native","background":true,"input":"hi"}' '{"model":"mock/native","background":false,"input":"hi"}' \
+  '{"model":"mock/native","input":"hi"}' '{"model":"native","background":true,"input":"hi"}'; do
+  s0=$(spent)
+  c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' -d "$body" "$MOCK/responses")
+  [[ "$c" == 200 ]] && grep -q '"completed"' "$W/llm" || fail "11h $body: $c $(cat "$W/llm")"
+  wait_spent $(( s0 + 3 )) "11h $body"
+done
+kubectl -n "$NS" delete modelrouters.ambitproject.dev native >/dev/null
+kubectl -n "$NS" delete accessrules.$G ml-research-native >/dev/null
+pass "11h a background request is answered directly and charged by its counts, by the model and by a router name"
 kubectl -n "$NS" delete -f test/llm/router.yaml >/dev/null
 kubectl -n "$NS" delete "models.$G" mock-native >/dev/null
 kubectl -n "$NS" delete accessrules.$G ml-research-mock-native >/dev/null

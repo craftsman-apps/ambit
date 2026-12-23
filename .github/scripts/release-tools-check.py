@@ -13,7 +13,7 @@ that the action cannot install fails the pull request. This script keeps the two
   - every step of changes-test that has a version input must be a pin of a release workflow (no step outlives its pin);
   - such a step has no `if:` and no `continue-on-error:`, and neither has the job, so it cannot pass without installing the tool.
     The one exception is a retry: two steps with the same pin, the first with an `id` and `continue-on-error: true`, the second
-    with `if: steps.<id>.outcome == 'failure'` and nothing else that lets it pass;
+    with `if: steps.<id>.outcome == 'failure'`, and otherwise the same step;
   - a pinned value is a literal: an expression (${{ ... }}) could mean one version in ci.yml and another in a release workflow;
   - a release step that uses a tool action without any version input would install the action's default version: it is refused.
 
@@ -66,7 +66,9 @@ def must_install(steps: list[dict]) -> bool:
     if len(steps) != 2:
         return False
     first, second = steps
-    return ("if" not in first and first.get("continue-on-error") is True and bool(first.get("id"))
+    # apart from these keys the two tries are the same step: another input could make the second one install nothing
+    same = [{k: v for k, v in s.items() if k not in ("name", "id", "if", "continue-on-error")} for s in steps]
+    return (same[0] == same[1] and "if" not in first and first.get("continue-on-error") is True and bool(first.get("id"))
             and second.get("if") == f"steps.{first.get('id')}.outcome == 'failure'" and not second.get("continue-on-error"))
 
 

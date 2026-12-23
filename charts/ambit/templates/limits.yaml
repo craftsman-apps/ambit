@@ -95,6 +95,10 @@ spec:
             - { name: REDIS_AUTH, value: "default:$(VALKEY_PASSWORD)" }
             {{- end }}
             - { name: USE_STATSD, value: "false" }
+            # A week begins on Monday and a month on its first day, both at 00:00 UTC. The window's start is part of the
+            # counter's key, so these are not values: a change would set every week and month count to 0.
+            - { name: WEEK_RATE_LIMIT_RESET_DAY, value: Monday }
+            - { name: USE_CALENDAR_MONTH_RATE_LIMIT, value: "true" }
             - { name: LOG_LEVEL, value: info }
             - { name: GRPC_PORT, value: "8081" }
             - { name: PORT, value: "8080" }

@@ -1,0 +1,2 @@
+- A `Budget` can limit estimated dollars per week (Monday to Monday, UTC) and per calendar month, for the group and for each person: `groupDollarsPerWeek`, `userDollarsPerWeek`, `groupDollarsPerMonth` and `userDollarsPerMonth`. A month limit can be up to $429,496.72 and counts in steps of $0.0001. These limits need a counter store that keeps its data on a disk. The console's Budgets page does not show them yet.
+- The message of a Budget refusal is now one text for every limit; the `Retry-After` header says when to try again, up to 31 days.

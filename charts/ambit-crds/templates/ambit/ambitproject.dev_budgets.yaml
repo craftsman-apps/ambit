@@ -19,17 +19,36 @@ spec:
     - jsonPath: .spec.group
       name: Group
       type: string
+    - jsonPath: .spec.groupDollarsPerMonth
+      name: Group $/month
+      type: string
     - jsonPath: .spec.groupRequestsPerDay
       name: Group/day
+      priority: 1
       type: integer
     - jsonPath: .spec.userRequestsPerDay
       name: User/day
+      priority: 1
       type: integer
     - jsonPath: .spec.groupDollarsPerDay
       name: Group $/day
+      priority: 1
       type: string
     - jsonPath: .spec.userDollarsPerDay
       name: User $/day
+      priority: 1
+      type: string
+    - jsonPath: .spec.groupDollarsPerWeek
+      name: Group $/week
+      priority: 1
+      type: string
+    - jsonPath: .spec.userDollarsPerWeek
+      name: User $/week
+      priority: 1
+      type: string
+    - jsonPath: .spec.userDollarsPerMonth
+      name: User $/month
+      priority: 1
       type: string
     - jsonPath: .spec.userRequestsPerMinute
       name: User/min
@@ -42,9 +61,9 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: 'Budget caps a group''s LLM requests per day and per minute, and its estimated spend per day. Over a limit the
+        description: 'Budget caps a group''s LLM requests per day and per minute, and its estimated spend per day, week and month. Over a
 
-          gateway answers 429.'
+          limit the gateway answers 429.'
         properties:
           apiVersion:
             description: 'APIVersion defines the versioned schema of this representation of an object.
@@ -69,9 +88,9 @@ spec:
           metadata:
             type: object
           spec:
-            description: 'BudgetSpec limits LLM use for one group from the identity provider: requests per day, estimated dollars per day
+            description: 'BudgetSpec limits LLM use for one group from the identity provider: requests per day, estimated dollars per day, week or
 
-              (from Model prices), requests per minute, or any of them. Limits are shared across every gateway replica. A member of several
+              month (from Model prices), requests per minute, or any of them. Limits are shared across every gateway replica. A member of several
 
               budgeted groups is counted against each of them.'
             properties:
@@ -83,6 +102,16 @@ spec:
                 description: 'GroupDollarsPerDay is shared by everyone in the group (UTC days), estimated from Model prices. Answers
 
                   already started when the cap is passed still finish and are charged.'
+                pattern: ^[0-9]{1,5}(\.[0-9]{1,5})?$
+                type: string
+              groupDollarsPerMonth:
+                description: 'GroupDollarsPerMonth is like GroupDollarsPerDay for a calendar month (UTC). It counts in units of $0.0001, so each
+
+                  answer is rounded up to the next $0.0001.'
+                pattern: ^[0-9]{1,6}(\.[0-9]{1,4})?$
+                type: string
+              groupDollarsPerWeek:
+                description: GroupDollarsPerWeek is like GroupDollarsPerDay for a week from Monday 00:00 UTC.
                 pattern: ^[0-9]{1,5}(\.[0-9]{1,5})?$
                 type: string
               groupRequestsPerDay:
@@ -100,6 +129,14 @@ spec:
                 type: integer
               userDollarsPerDay:
                 description: UserDollarsPerDay applies to each member separately.
+                pattern: ^[0-9]{1,5}(\.[0-9]{1,5})?$
+                type: string
+              userDollarsPerMonth:
+                description: UserDollarsPerMonth applies to each member separately.
+                pattern: ^[0-9]{1,6}(\.[0-9]{1,4})?$
+                type: string
+              userDollarsPerWeek:
+                description: UserDollarsPerWeek applies to each member separately.
                 pattern: ^[0-9]{1,5}(\.[0-9]{1,5})?$
                 type: string
               userRequestsPerDay:
@@ -120,7 +157,7 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: set at least one limit
-              rule: has(self.groupRequestsPerDay) || has(self.userRequestsPerDay) || has(self.groupDollarsPerDay) || has(self.userDollarsPerDay) || has(self.groupRequestsPerMinute) || has(self.userRequestsPerMinute)
+              rule: has(self.groupRequestsPerDay) || has(self.userRequestsPerDay) || has(self.groupDollarsPerDay) || has(self.userDollarsPerDay) || has(self.groupRequestsPerMinute) || has(self.userRequestsPerMinute) || has(self.groupDollarsPerWeek) || has(self.userDollarsPerWeek) || has(self.groupDollarsPerMonth) || has(self.userDollarsPerMonth)
             - message: groupDollarsPerDay must be greater than 0
               rule: '!has(self.groupDollarsPerDay) || double(self.groupDollarsPerDay) > 0.0'
             - message: userDollarsPerDay must be greater than 0
@@ -129,6 +166,22 @@ spec:
               rule: '!has(self.groupDollarsPerDay) || double(self.groupDollarsPerDay) <= 42949.67'
             - message: userDollarsPerDay must be at most 42949.67
               rule: '!has(self.userDollarsPerDay) || double(self.userDollarsPerDay) <= 42949.67'
+            - message: groupDollarsPerWeek must be greater than 0
+              rule: '!has(self.groupDollarsPerWeek) || double(self.groupDollarsPerWeek) > 0.0'
+            - message: groupDollarsPerWeek must be at most 42949.67
+              rule: '!has(self.groupDollarsPerWeek) || double(self.groupDollarsPerWeek) <= 42949.67'
+            - message: userDollarsPerWeek must be greater than 0
+              rule: '!has(self.userDollarsPerWeek) || double(self.userDollarsPerWeek) > 0.0'
+            - message: userDollarsPerWeek must be at most 42949.67
+              rule: '!has(self.userDollarsPerWeek) || double(self.userDollarsPerWeek) <= 42949.67'
+            - message: groupDollarsPerMonth must be greater than 0
+              rule: '!has(self.groupDollarsPerMonth) || double(self.groupDollarsPerMonth) > 0.0'
+            - message: groupDollarsPerMonth must be at most 429496.72
+              rule: '!has(self.groupDollarsPerMonth) || double(self.groupDollarsPerMonth) <= 429496.72'
+            - message: userDollarsPerMonth must be greater than 0
+              rule: '!has(self.userDollarsPerMonth) || double(self.userDollarsPerMonth) > 0.0'
+            - message: userDollarsPerMonth must be at most 429496.72
+              rule: '!has(self.userDollarsPerMonth) || double(self.userDollarsPerMonth) <= 429496.72'
           status:
             properties:
               conditions:

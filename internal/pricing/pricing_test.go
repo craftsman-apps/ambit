@@ -131,3 +131,17 @@ func TestByModelCacheWritePrice(t *testing.T) {
 		}
 	}
 }
+
+// A month cap counts in units of $0.0001, so that it can be larger than a day cap.
+func TestMonthUnits(t *testing.T) {
+	for in, want := range map[string]uint32{"5000": 50_000_000, "0.0001": 1, "429496.72": 4_294_967_200, "1.5": 15_000} {
+		if got, err := MonthUnits(in); err != nil || got != want {
+			t.Errorf("%s: %d %v, want %d", in, got, err, want)
+		}
+	}
+	for in, want := range map[string]string{"0": "positive", "0.00001": "4 decimals", "429496.73": "largest", "429496.7201": "largest", "1000000": "largest", "-1": "positive", "1e3": "like"} {
+		if _, err := MonthUnits(in); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want an error about %q", in, err, want)
+		}
+	}
+}

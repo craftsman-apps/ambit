@@ -2,6 +2,7 @@ package console
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -131,5 +132,33 @@ func TestBudgetPerMinuteLimits(t *testing.T) {
 		if r := do(t, h, "POST", "/api/budgets", admin, in); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "per minute") {
 			t.Errorf("%s: %d %s", name, r.Code, r.Body)
 		}
+	}
+}
+
+// The form has no week or month fields yet: a save keeps the ones the Budget has (set with kubectl or in Git).
+func TestBudgetFormKeepsWeekAndMonthLimits(t *testing.T) {
+	h, c, auth := catalogFixture(t)
+	admin := as(auth, RoleAdmin)
+	long := v1.BudgetSpec{Group: "eng", GroupDollarsPerWeek: "20", UserDollarsPerWeek: "8", GroupDollarsPerMonth: "50", UserDollarsPerMonth: "30"}
+	if err := c.Create(t.Context(), &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS}, Spec: long}); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []BudgetInput{{Group: "eng"}, {Group: "eng", UserRequestsPerDay: ptr.To[int64](9)}} { // the Budget still has a limit
+		in.Version = budgetV(t, c, "eng")
+		if r := do(t, h, "PUT", "/api/budgets/eng", admin, in); r.Code != http.StatusOK {
+			t.Fatalf("update %+v: %d %s", in, r.Code, r.Body)
+		}
+		var b v1.Budget
+		if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "eng"}, &b); err != nil {
+			t.Fatal(err)
+		}
+		want := long
+		want.UserRequestsPerDay = in.UserRequestsPerDay
+		if !reflect.DeepEqual(b.Spec, want) {
+			t.Fatalf("updated: %+v", b.Spec)
+		}
+	}
+	if r := do(t, h, "POST", "/api/budgets", admin, BudgetInput{Name: "ops", Group: "ops"}); r.Code != http.StatusBadRequest {
+		t.Fatalf("a budget with no limit: %d %s", r.Code, r.Body)
 	}
 }

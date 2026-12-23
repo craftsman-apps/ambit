@@ -2,11 +2,13 @@ package controller
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	limitlist "github.com/craftsman-apps/ambit/internal/budget"
 	"github.com/craftsman-apps/ambit/internal/pricing"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
@@ -15,7 +17,8 @@ import (
 // Budgets become one shared rate limit on the LLM route: the gateway sends each request's group
 // and user to envoy's ratelimit service, which counts in Valkey, so every replica sees the same count.
 // Requests and estimated dollars both use `unit: Tokens` descriptors whose cost is added after the
-// answer (agentgateway v1.5.0): 1 per request, and dollars in units of $0.00001 (pricing.UnitsPerDollar).
+// answer (agentgateway v1.5.0): 1 per request, and dollars in units of $0.00001 for a day or week
+// (pricing.UnitsPerDollar) and $0.0001 for a month (pricing.MonthUnitsPerDollar). internal/budget lists a Budget's limits.
 
 const (
 	RateLimitDomain    = "ambit-llm"
@@ -50,29 +53,6 @@ func afterAnswer(entries []any) map[string]any {
 // minutePaths are the LLM requests a per-minute limit counts: the ones the gateway parses, not /v1/models.
 const minutePaths = `request.path in ["/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/embeddings"]`
 
-// perMinute compiles a Budget's per-minute limits (issue #85): the ratelimit service's descriptor tree (keys rpm_group
-// and rpm_user, so the counters are not the daily ones) and the gateway's descriptors. Unlike the daily request
-// limits they count a request when it arrives (unit Requests, checked and counted with the route policies), refused
-// ones included, so requests sent at once cannot all pass before any is counted. The limit is the Budget's number:
-// the ratelimit service refuses when the count would exceed it. A non-member or another path gets the value "",
-// which no config descriptor matches: neither counted against the group nor refused. No expression may fail: a
-// failing entry drops the whole descriptor, and the limit with it.
-func perMinute(b v1.Budget) (map[string]any, []any) {
-	g := b.Spec.Group
-	d := map[string]any{"key": "rpm_group", "value": g}
-	group := map[string]any{"name": "rpm_group", "expression": minutePaths + " ? (" + member(g) + `) : ""`}
-	var gw []any
-	if n := b.Spec.GroupRequestsPerMinute; n != nil {
-		d["rate_limit"] = map[string]any{"unit": "minute", "requests_per_unit": *n}
-		gw = append(gw, map[string]any{"unit": "Requests", "entries": []any{group}})
-	}
-	if n := b.Spec.UserRequestsPerMinute; n != nil {
-		d["descriptors"] = []any{map[string]any{"key": "rpm_user", "rate_limit": map[string]any{"unit": "minute", "requests_per_unit": *n}}}
-		gw = append(gw, map[string]any{"unit": "Requests", "entries": []any{group, map[string]any{"name": "rpm_user", "expression": principal()}}})
-	}
-	return d, gw
-}
-
 // EffectiveBudgets returns the Budget that governs each group: the first by name. The reconciler reports
 // the others as DuplicateGroup.
 func EffectiveBudgets(budgets []v1.Budget) []v1.Budget {
@@ -94,17 +74,19 @@ func EffectiveBudgets(budgets []v1.Budget) []v1.Budget {
 func DollarGroups(budgets []v1.Budget) []string {
 	var out []string
 	for _, b := range EffectiveBudgets(budgets) {
-		if b.Spec.GroupDollarsPerDay != "" || b.Spec.UserDollarsPerDay != "" {
-			out = append(out, b.Spec.Group)
+		s := b.Spec
+		if s.GroupDollarsPerDay != "" || s.UserDollarsPerDay != "" || s.GroupDollarsPerWeek != "" || s.UserDollarsPerWeek != "" ||
+			s.GroupDollarsPerMonth != "" || s.UserDollarsPerMonth != "" {
+			out = append(out, s.Group)
 		}
 	}
 	return out
 }
 
-// costCEL is the cost of one answer in units: the input tokens at their price (cache reads and cache writes at their
+// costCEL is the cost of one answer in units of a day or week limit: the input tokens at their price (cache reads and cache writes at their
 // own prices, when the Model has them) plus the output tokens at theirs, rounded up. Integer arithmetic keeps it exact
 // (in floating point, 2 x 0.1 + 7 x 0.4 rounded up to 4 units, not 3): prices are in micros (pricing.Micros), and
-// units = (tokens x micros) / 10^7, rounded up. A model missing from the map makes the expression fail, and agentgateway
+// units = (tokens x micros) / 10^7, rounded up (10^8 for the larger unit of a month). A model missing from the map makes the expression fail, and agentgateway
 // then skips the charge; refusing unpriced models (unpriced.go) keeps that from happening for capped groups.
 //
 // The policy's cost field takes at most 16384 characters, so each model appears once, as [input, output], with [cache read,
@@ -113,7 +95,10 @@ func DollarGroups(budgets []v1.Budget) []string {
 // A streamed answer is charged from its counts when the gateway has both and a finish reason. Without one of them (c) it is
 // charged an estimate: the input from the request's length, the output from the request's maximum. The gateway makes that
 // charge on the stream path, which has no response.code; a refused or failed request has one and is not charged.
-func costCEL(prices map[string]v1.ModelPrice) string {
+func costCEL(prices map[string]v1.ModelPrice) string { return costIn(prices, pricing.UnitsPerDollar) }
+
+func costIn(prices map[string]v1.ModelPrice, unitsPerDollar uint64) string {
+	divisor := 1_000_000_000_000 / unitsPerDollar // tokens x micros is in 10^-12 dollars
 	names := make([]string, 0, len(prices))
 	for n := range prices {
 		names = append(names, n)
@@ -143,7 +128,8 @@ func costCEL(prices map[string]v1.ModelPrice) string {
 			let("r", "has(llm.cachedInputTokens) ? math.least(uint(llm.cachedInputTokens), i) : 0u",
 				let("w", "has(llm.cacheCreationInputTokens) ? math.least(uint(llm.cacheCreationInputTokens), i - r) : 0u",
 					let("o", "c ? math.greatest(has(llm.outputTokens) ? uint(llm.outputTokens) : 0u, "+outputEstimate+") : uint(llm.outputTokens)",
-						"((i - r - w) * p[0] + r * p[size(p) > 2 ? 2 : 0] + w * p[size(p) > 2 ? 3 : 0] + o * p[1] + 9999999u) / 10000000u"))))))
+						fmt.Sprintf("((i - r - w) * p[0] + r * p[size(p) > 2 ? 2 : 0] + w * p[size(p) > 2 ? 3 : 0] + o * p[1] + %du) / %du",
+							divisor-1, divisor)))))))
 }
 
 // ContentLengthKey is the request metadata in which the chart's PreRouting transformation (llm.yaml) keeps the client's
@@ -199,12 +185,13 @@ const UsagePolicyName = "ambit-llm-usage"
 // Budget that does not fit is not enforced: its name is in the third result (the reconciler shows it on the Budget, and the
 // console in its list of what needs attention). The Budgets after it that still fit are enforced.
 func compileBudgets(budgets []v1.Budget, prices map[string]v1.ModelPrice, ns string, rl RateLimit, llmRoute string) (string, *unstructured.Unstructured, []string) {
-	cost := costCEL(prices)
+	costs := map[uint64]string{pricing.UnitsPerDollar: costCEL(prices), pricing.MonthUnitsPerDollar: costIn(prices, pricing.MonthUnitsPerDollar)}
 	type parts struct{ cfg, gw []any }
 	eff := EffectiveBudgets(budgets)
+	limits := limitlist.Compile(eff)
 	byName := map[string]parts{}
 	for _, b := range eff {
-		c, g := budgetDescriptors(b, cost)
+		c, g := budgetDescriptors(b.Spec.Group, limits[b.Spec.Group], costs)
 		byName[b.Name] = parts{c, g}
 	}
 	oldestFirst := append([]v1.Budget(nil), eff...)
@@ -233,6 +220,7 @@ func compileBudgets(budgets []v1.Budget, prices map[string]v1.ModelPrice, ns str
 		cfgDescriptors = append(cfgDescriptors, byName[b.Name].cfg...)
 		gwDescriptors = append(gwDescriptors, byName[b.Name].gw...)
 	}
+	slices.SortStableFunc(gwDescriptors, func(a, b any) int { return windowRank(a) - windowRank(b) })
 	cfg := map[string]any{"domain": RateLimitDomain, "descriptors": cfgDescriptors}
 	if cfgDescriptors == nil {
 		cfg["descriptors"] = []any{}
@@ -254,49 +242,63 @@ func compileBudgets(budgets []v1.Budget, prices map[string]v1.ModelPrice, ns str
 	return string(out), p, notEnforced
 }
 
-// budgetDescriptors compiles one Budget into the ratelimit service's descriptors and the gateway's.
-func budgetDescriptors(b v1.Budget, cost string) (cfgDescriptors, gwDescriptors []any) {
-	g := b.Spec.Group
-	// Request limits are counted like dollars (unit Tokens, cost 1): checked after the model's authorization and
-	// charged after the answer, so refused requests do not count. A "Requests" descriptor would be checked and
-	// counted with the route policies, before the model's authorization (found 2026-10-13). The check adds
-	// nothing and refuses only above the configured number, so that number is the Budget's minus one.
-	// Embeddings too, since agentgateway v1.7.0 (issue #261).
-	if b.Spec.GroupRequestsPerDay != nil || b.Spec.UserRequestsPerDay != nil {
-		d := map[string]any{"key": "group", "value": g}
-		if n := b.Spec.GroupRequestsPerDay; n != nil {
-			d["rate_limit"] = map[string]any{"unit": "day", "requests_per_unit": *n - 1}
-			entries := []any{map[string]any{"name": "group", "expression": member(g)}}
+// budgetDescriptors compiles the limits of one group's Budget into the ratelimit service's descriptors and the gateway's.
+//
+// Daily request limits are counted like dollars (unit Tokens, cost 1): checked after the model's authorization and
+// charged after the answer, so refused requests do not count. A "Requests" descriptor would be checked and counted with
+// the route policies, before the model's authorization (found 2026-10-13). The check adds nothing and refuses only above
+// the configured number, so that number is the Budget's minus one. Embeddings too, since agentgateway v1.7.0 (issue #261).
+//
+// Per-minute limits (issue #85) count a request when it arrives (unit Requests, checked and counted with the route
+// policies), refused ones included, so requests sent at once cannot all pass before any is counted. The limit is the
+// Budget's number: the ratelimit service refuses when the count would exceed it. A non-member or another path gets the
+// value "", which no config descriptor matches: neither counted against the group nor refused. No expression may fail.
+func budgetDescriptors(g string, limits []limitlist.Limit, costs map[uint64]string) (cfgDescriptors, gwDescriptors []any) {
+	var d map[string]any // of the current window and kind: the group's limit and the person's share it
+	for _, l := range limits {
+		if d == nil || d["key"] != l.GroupKey {
+			d = map[string]any{"key": l.GroupKey, "value": g}
+			cfgDescriptors = append(cfgDescriptors, d)
+		}
+		rate := map[string]any{"unit": l.Window, "requests_per_unit": l.Number}
+		group := member(g)
+		if l.Window == limitlist.Minute {
+			group = minutePaths + " ? (" + group + `) : ""`
+		}
+		entries := []any{map[string]any{"name": l.GroupKey, "expression": group}}
+		if l.Scope == "user" {
+			d["descriptors"] = []any{map[string]any{"key": l.UserKey, "rate_limit": rate}}
+			person := principal()
+			if l.What == limitlist.Dollars {
+				person = spendUser()
+			}
+			entries = append(entries, map[string]any{"name": l.UserKey, "expression": person})
+		} else {
+			d["rate_limit"] = rate
+		}
+		switch {
+		case l.What == limitlist.Dollars:
+			gwDescriptors = append(gwDescriptors, map[string]any{"unit": "Tokens", "cost": costs[l.UnitsPerDollar], "entries": entries})
+		case l.Window == limitlist.Minute:
+			gwDescriptors = append(gwDescriptors, map[string]any{"unit": "Requests", "entries": entries})
+		default:
 			gwDescriptors = append(gwDescriptors, afterAnswer(entries))
 		}
-		if n := b.Spec.UserRequestsPerDay; n != nil {
-			d["descriptors"] = []any{map[string]any{"key": "user", "rate_limit": map[string]any{"unit": "day", "requests_per_unit": *n - 1}}}
-			entries := []any{map[string]any{"name": "group", "expression": member(g)}, map[string]any{"name": "user", "expression": principal()}}
-			gwDescriptors = append(gwDescriptors, afterAnswer(entries))
-		}
-		cfgDescriptors = append(cfgDescriptors, d)
-	}
-	if b.Spec.GroupRequestsPerMinute != nil || b.Spec.UserRequestsPerMinute != nil {
-		cd, gd := perMinute(b)
-		cfgDescriptors = append(cfgDescriptors, cd)
-		gwDescriptors = append(gwDescriptors, gd...)
-	}
-	if b.Spec.GroupDollarsPerDay != "" || b.Spec.UserDollarsPerDay != "" {
-		d := map[string]any{"key": "spend_group", "value": g}
-		if u, err := pricing.Units(b.Spec.GroupDollarsPerDay); err == nil {
-			d["rate_limit"] = map[string]any{"unit": "day", "requests_per_unit": u}
-			gwDescriptors = append(gwDescriptors, map[string]any{"unit": "Tokens", "cost": cost,
-				"entries": []any{map[string]any{"name": "spend_group", "expression": member(g)}}})
-		}
-		if u, err := pricing.Units(b.Spec.UserDollarsPerDay); err == nil {
-			d["descriptors"] = []any{map[string]any{"key": "spend_user", "rate_limit": map[string]any{"unit": "day", "requests_per_unit": u}}}
-			gwDescriptors = append(gwDescriptors, map[string]any{"unit": "Tokens", "cost": cost, "entries": []any{
-				map[string]any{"name": "spend_group", "expression": member(g)},
-				map[string]any{"name": "spend_user", "expression": spendUser()}}})
-		}
-		cfgDescriptors = append(cfgDescriptors, d)
 	}
 	return cfgDescriptors, gwDescriptors
+}
+
+// windowRank puts every month limit of the policy before every week limit, and those before the others. When several limits
+// refuse, the gateway names the first one and takes the longest Retry-After, so the name and the time belong together.
+func windowRank(gwDescriptor any) int {
+	key, _ := gwDescriptor.(map[string]any)["entries"].([]any)[0].(map[string]any)["name"].(string)
+	switch {
+	case strings.HasPrefix(key, "spend_month_"):
+		return 0
+	case strings.HasPrefix(key, "spend_week_"):
+		return 1
+	}
+	return 2
 }
 
 func rateLimitConfigMap(ns, config string) *unstructured.Unstructured {

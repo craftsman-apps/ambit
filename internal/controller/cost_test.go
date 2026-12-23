@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/pricing"
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/ext"
 )
@@ -32,12 +33,17 @@ func evalUnits(t *testing.T, prices map[string]v1.ModelPrice, llm map[string]any
 // stream path, which has no response) and the request's metadata. An error means that nothing is charged.
 func evalCharge(t *testing.T, prices map[string]v1.ModelPrice, llm, response, metadata map[string]any) (uint64, error) {
 	t.Helper()
+	return evalExpression(t, costCEL(prices), llm, response, metadata)
+}
+
+func evalExpression(t *testing.T, expression string, llm, response, metadata map[string]any) (uint64, error) {
+	t.Helper()
 	dyn := cel.MapType(cel.StringType, cel.DynType)
 	env, err := cel.NewEnv(cel.Variable("llm", dyn), cel.Variable("response", dyn), cel.Variable("metadata", dyn), ext.Math())
 	if err != nil {
 		t.Fatal(err)
 	}
-	ast, iss := env.Compile(costCEL(prices))
+	ast, iss := env.Compile(expression)
 	if iss.Err() != nil {
 		t.Fatal(iss.Err())
 	}
@@ -155,7 +161,7 @@ func TestCostCELLength(t *testing.T) {
 		for i := range c.n {
 			p[fmt.Sprintf(c.name, i)] = c.price
 		}
-		if n := len(costCEL(p)); n > 16384 {
+		if n := len(costIn(p, pricing.MonthUnitsPerDollar)); n > 16384 { // the longest of the windows
 			t.Errorf("%d models like %s: %d characters", c.n, c.name, n)
 		}
 	}

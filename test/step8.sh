@@ -72,7 +72,7 @@ wait_for 120 '[[ $(ch "$qlim1") == 1 ]]' || fail "1 the daily request refusal is
 # ratelimit service's numbers, not the Budget's).
 grep -qi '^retry-after: [0-9]' "$W/h" && grep -qi '^content-type: application/json' "$W/h" && ! grep -qi '^x-ratelimit-' "$W/h" ||
   fail "1 refusal headers: $(tr -d '\r' <"$W/h" | tr '\n' ' ')"
-grep -q '"type":"insufficient_quota"' "$W/llm" && grep -q 'A daily Budget limit was reached' "$W/llm" && grep -q 'resets at 00:00 UTC' "$W/llm" || fail "1 refusal body: $(cat "$W/llm")"
+grep -q '"type":"insufficient_quota"' "$W/llm" && grep -q 'A Budget limit was reached' "$W/llm" && grep -q 'Retry-After header' "$W/llm" || fail "1 refusal body: $(cat "$W/llm")"
 m=$(outcome "$M")
 [[ "$m" == passed* ]] || fail "1 user09 was counted against eng: $m"
 pass "1 user01: $r1, $r2, then blocked with 429 (limit 2/day), an error body, Retry-After and no x-ratelimit-*; user09 unaffected ($m)"
@@ -244,6 +244,29 @@ e3=$(ask "$M" mock/echo hi false /embeddings); sleep 3; n3=$(used_user09)
 c3=$(ask "$M" mock/echo)
 [[ "$e1/$n1 $e2/$n2 $e3/$n3 $c3" == "200/1 200/2 429/2 429" ]] || fail "9c embeddings against 2 requests a day: $e1/$n1 $e2/$n2 $e3/$n3, then chat $c3 (want 200/1 200/2 429/2 429)"
 pass "9c embeddings: two pass (count 1, 2), the third is refused and not counted (count 2), then chat is refused too"
+
+# 9d · week and month limits: the week counts in units of $0.00001 from Monday, the month in units of $0.0001 from the
+#      1st, so one answer ($0.000024) counts 3 and 1. A month limit refuses; Retry-After is the time to the next 1st.
+set_ml '{ group: ml-research, groupDollarsPerWeek: "100", groupDollarsPerMonth: "0.0001" }' 'spend_month_group_ml-research: unit=MONTH requests_per_unit=1,'
+read -r month_start month_end <<<"$(uv run --no-project python -c '
+import datetime as d
+s = d.datetime.now(d.timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+print(int(s.timestamp()), int((s + d.timedelta(days=32)).replace(day=1).timestamp()))')"
+week_start=$(( (day / 86400 - (day / 86400 + 3) % 7) * 86400 ))   # 1970-01-01 was a Thursday
+mk="ambit-llm_spend_month_group_ml-research_$month_start"; wk="ambit-llm_spend_week_group_ml-research_$week_start"
+wait_key() { for _ in $(seq 1 30); do [[ "$(vget "$1")" == "$2" ]] && return 0; sleep 1; done; fail "$3: $1 is $(vget "$1"), want $2"; }
+w1=$(ask "$M" mock/echo); wait_key "$mk" 1 "9d month, first answer"; wait_key "$wk" 3 "9d week, first answer"
+w2=$(ask "$M" mock/echo); wait_key "$mk" 2 "9d month, second answer"; wait_key "$wk" 6 "9d week, second answer"
+since_lim9d=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
+w3=$(command curl -s -D "$W/h" -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+  -d '{"model":"mock/echo","messages":[{"role":"user","content":"hi"}]}' "$MOCK/chat/completions")
+[[ "$w1" == 200 && "$w2" == 200 && "$w3" == 429 ]] || fail "9d month cap: $w1 $w2 $w3 (want 200 200 429)"
+grep -q 'per minute, day, week or month' "$W/llm" || fail "9d refusal body: $(cat "$W/llm")"
+ra=$(tr -d '\r' <"$W/h" | awk 'tolower($1)=="retry-after:"{print $2}'); left=$(( month_end - $(date -u +%s) ))
+(( ra >= left - 5 && ra <= left + 5 )) || fail "9d Retry-After $ra, want about $left (the end of the month)"
+qlim9d="SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since_lim9d' AND LogAttributes['ambit.limit'] = 'group:dollars:month' AND LogAttributes['ambit.limit_group'] = 'ml-research' AND LogAttributes['jwt.email'] = 'user09@example.com' AND (LogAttributes['http.status'] = '429' OR LogAttributes['http.response.status_code'] = '429')"
+wait_for 120 '[[ $(ch "$qlim9d") == 1 ]]' || fail "9d the month refusal is not recorded exactly once with limit group:dollars:month and group ml-research: $(ch "$qlim9d")"
+pass "9d a month limit counts 1 unit of \$0.0001 for each answer (the week 3 of \$0.00001), refuses the third request with Retry-After $ra s to the next month, and is recorded as group:dollars:month"
 
 # 10 · models: unpriced refused to the capped group, allowed to others; a model priced 0 is allowed and costs 0
 set_ml '{ group: ml-research, groupDollarsPerDay: "1" }' 'spend_group_ml-research: unit=DAY requests_per_unit=100000,'
@@ -542,7 +565,7 @@ new_minute; m=$(minute); codes=""
 for i in 1 2 3 4 5 6; do codes+="$(ask_m "$M" mock/echo "a$i") "; done
 ra=$(retry_after a4); used=$(rpm_used ml-research user09@example.com "$m"); left=$(( m + 60 - $(date -u +%s) + 1 ))
 [[ "$codes" == "200 200 200 429 429 429 " && "$used" == 6 ]] || fail "20a per minute 3: $codes counter $used (want 3 x 200, 3 x 429, 6)"
-grep -q '"code":"budget_exceeded"' "$W/m-a4" && grep -q 'resets at the next full minute' "$W/m-a4" || fail "20a refusal body: $(cat "$W/m-a4")"
+grep -q '"code":"budget_exceeded"' "$W/m-a4" && grep -q 'per minute, day, week or month' "$W/m-a4" || fail "20a refusal body: $(cat "$W/m-a4")"
 (( ra >= 1 && ra <= 60 && ra <= left + 3 )) || fail "20a Retry-After $ra, want 1..60 and at most the $left s left in the minute"
 qlim20="SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since_rpm' AND LogAttributes['ambit.limit'] = 'user:requests:minute' AND LogAttributes['ambit.limit_group'] = 'ml-research' AND LogAttributes['jwt.email'] = 'user09@example.com' AND (LogAttributes['http.status'] = '429' OR LogAttributes['http.response.status_code'] = '429')"
 wait_for 120 '[[ $(ch "$qlim20") == 3 ]]' || fail "20a the three minute refusals are not recorded exactly once each with limit user:requests:minute and group ml-research: $(ch "$qlim20")"

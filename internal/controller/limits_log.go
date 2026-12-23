@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
-	"github.com/craftsman-apps/ambit/internal/pricing"
+	limitlist "github.com/craftsman-apps/ambit/internal/budget"
 )
 
 // Which limit refused a request (#564). The ratelimit service answers a 429 with the number of the limit that refused (the
@@ -32,29 +32,12 @@ type limitEntry struct{ group, label string }
 // budgetLimits lists every limit of the effective Budgets by the number the ratelimit service reports for it.
 func budgetLimits(budgets []v1.Budget) map[string][]limitEntry {
 	out := map[string][]limitEntry{}
-	add := func(n int64, group, scope, unit, window string) {
-		key := strconv.FormatInt(n, 10)
-		out[key] = append(out[key], limitEntry{group, scope + ":" + unit + ":" + window})
-	}
-	for _, b := range EffectiveBudgets(budgets) {
-		g, s := b.Spec.Group, b.Spec
-		if s.GroupRequestsPerDay != nil {
-			add(*s.GroupRequestsPerDay-1, g, "group", "requests", "day") // counted after the answer: the service's limit is one less
-		}
-		if s.UserRequestsPerDay != nil {
-			add(*s.UserRequestsPerDay-1, g, "user", "requests", "day")
-		}
-		if s.GroupRequestsPerMinute != nil {
-			add(*s.GroupRequestsPerMinute, g, "group", "requests", "minute")
-		}
-		if s.UserRequestsPerMinute != nil {
-			add(*s.UserRequestsPerMinute, g, "user", "requests", "minute")
-		}
-		if u, err := pricing.Units(s.GroupDollarsPerDay); s.GroupDollarsPerDay != "" && err == nil {
-			add(int64(u), g, "group", "dollars", "day")
-		}
-		if u, err := pricing.Units(s.UserDollarsPerDay); s.UserDollarsPerDay != "" && err == nil {
-			add(int64(u), g, "user", "dollars", "day")
+	eff := EffectiveBudgets(budgets)
+	limits := limitlist.Compile(eff)
+	for _, b := range eff {
+		for _, l := range limits[b.Spec.Group] {
+			key := strconv.FormatUint(uint64(l.Number), 10)
+			out[key] = append(out[key], limitEntry{b.Spec.Group, l.Label()})
 		}
 	}
 	return out

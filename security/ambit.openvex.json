@@ -3,8 +3,8 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-19T08:15:59Z",
-  "version": 7,
+  "timestamp": "2026-12-23T01:14:31Z",
+  "version": 8,
   "statements": [
     {
       "vulnerability": {
@@ -3351,6 +3351,78 @@
       "status": "not_affected",
       "justification": "vulnerable_code_not_in_execute_path",
       "impact_statement": "Ambit does not run this image: the ToolHive object kind that starts it is refused in Ambit's namespaces."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-146838"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695?repository_url=cr.agentgateway.dev/agentgateway&arch=amd64"
+        }
+      ],
+      "status": "under_investigation",
+      "status_notes": "C library finding in the agentgateway proxy image; triage before the next release."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-146838"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695?repository_url=cr.agentgateway.dev/agentgateway&arch=arm64"
+        }
+      ],
+      "status": "under_investigation",
+      "status_notes": "C library finding in the agentgateway proxy image; triage before the next release."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-37236"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "under_investigation",
+      "status_notes": "grpc-gateway finding in Hydra; triage before the next release."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-37236"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "under_investigation",
+      "status_notes": "grpc-gateway finding in Hydra; triage before the next release."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-92543"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
+        }
+      ],
+      "status": "under_investigation",
+      "status_notes": "Docker library finding in Hydra; triage before the next release."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-92543"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
+        }
+      ],
+      "status": "under_investigation",
+      "status_notes": "Docker library finding in Hydra; triage before the next release."
     }
   ]
 }

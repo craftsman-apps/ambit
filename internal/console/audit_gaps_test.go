@@ -1,0 +1,297 @@
+package console
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+var gapT0 = time.Date(2026, 12, 23, 10, 41, 7, 0, time.UTC)
+
+func gapAt(s int) time.Time { return gapT0.Add(time.Duration(s) * time.Second) }
+
+// gapPod is a running pod of a part of the audit path that has been ready since gapT0 - 1h.
+func gapPod(name, app string) *corev1.Pod {
+	labels := map[string]string{"app.kubernetes.io/name": app}
+	if app == "gateway" {
+		labels = map[string]string{"gateway.networking.k8s.io/gateway-name": "ambit"}
+	}
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), Labels: labels},
+		Status: corev1.PodStatus{
+			Conditions:        []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(gapAt(-3600))}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "c", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}},
+		}}
+}
+
+func setReady(p *corev1.Pod, ready bool, at time.Time) *corev1.Pod {
+	q := p.DeepCopy()
+	status := map[bool]corev1.ConditionStatus{true: corev1.ConditionTrue, false: corev1.ConditionFalse}[ready]
+	q.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: status, LastTransitionTime: metav1.NewTime(at)}}
+	return q
+}
+
+// ended is p after its container ended at `at` with code, and no restart.
+func ended(p *corev1.Pod, code int32, at time.Time) *corev1.Pod {
+	q := setReady(p, false, at)
+	q.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, FinishedAt: metav1.NewTime(at)}}
+	return q
+}
+
+// restarted is p after its container ended at `at` with code and runs again, not yet ready.
+func restarted(p *corev1.Pod, code int32, at time.Time) *corev1.Pod {
+	q := setReady(p, false, at)
+	q.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, FinishedAt: metav1.NewTime(at)}}
+	q.Status.ContainerStatuses[0].RestartCount++
+	return q
+}
+
+type gapRig struct {
+	*AuditGaps
+	sent []map[string]string
+	fail bool
+	now  time.Time
+}
+
+func newGapRig(c client.Client) *gapRig {
+	r := &gapRig{now: gapT0}
+	r.AuditGaps = &AuditGaps{Client: c, Namespace: "ambit-system", BundledStore: true, Now: func() time.Time { return r.now },
+		Deliver: func(_ context.Context, rec *logspb.LogRecord) error {
+			if r.fail {
+				return errors.New("no collector")
+			}
+			m := map[string]string{}
+			for _, a := range rec.Attributes {
+				m[a.Key] = a.Value.GetStringValue()
+			}
+			r.sent = append(r.sent, m)
+			return nil
+		}}
+	return r
+}
+
+func (r *gapRig) see(p ...*corev1.Pod) {
+	var c []podChange
+	for _, p := range p {
+		c = append(c, podChange{pod: p})
+	}
+	r.observe(c)
+	r.flush(context.Background())
+	r.send(context.Background())
+}
+
+func (r *gapRig) gone(p *corev1.Pod) {
+	r.observe([]podChange{{pod: p, deleted: true}})
+	r.flush(context.Background())
+	r.send(context.Background())
+}
+
+// records are "part reason from to" of what was delivered, the times in seconds from gapT0.
+func (r *gapRig) records() []string {
+	out := []string{}
+	for _, m := range r.sent {
+		from, _ := time.Parse(time.RFC3339, m["ambit.gap.from"])
+		to, _ := time.Parse(time.RFC3339, m["ambit.gap.to"])
+		out = append(out, fmt.Sprintf("%s %s %d %d", m["ambit.gap.part"], m["ambit.gap.reason"], int(from.Sub(gapT0).Seconds()), int(to.Sub(gapT0).Seconds())))
+	}
+	return out
+}
+
+func (r *gapRig) want(t *testing.T, records ...string) {
+	t.Helper()
+	if got := r.records(); !slices.Equal(got, records) {
+		t.Errorf("records %q, want %q", got, records)
+	}
+}
+
+func audited() (gw, guard, ctl, col, ch *corev1.Pod) {
+	return gapPod("gw-1", "gateway"), gapPod("guard-1", "ambit-guard"), gapPod("ctl-1", "ambit-controller"),
+		gapPod("col-1", "ambit-otel-collector"), gapPod("ch-0", "ambit-clickhouse")
+}
+
+func TestAuditGapUncleanEnd(t *testing.T) {
+	gw, guard, ctl, col, ch := audited()
+	auth := gapPod("auth-1", "ambit-auth")
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(gw, guard, ctl, auth, col, ch)
+	r.see(restarted(gw, 137, gapAt(0)))
+	r.see(ended(guard, 2, gapAt(10)))
+	r.see(restarted(ctl, 1, gapAt(20)))
+	r.gone(auth) // deleted while its container ran: no end state
+	r.want(t, "gateway unclean-stop -2 0", "guard unclean-stop 8 10", "controller unclean-stop 18 20", "auth pod-lost -2 0")
+	// the same ends seen again, also as the pod goes
+	r.see(restarted(gw, 137, gapAt(0)))
+	r.gone(ended(guard, 2, gapAt(10)))
+	if len(r.sent) != 4 {
+		t.Errorf("an end seen again was recorded again: %q", r.records())
+	}
+}
+
+func TestAuditGapNoCollectorReady(t *testing.T) {
+	_, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(col, ch)
+	r.see(setReady(col, false, gapAt(0)))
+	r.want(t)
+	r.see(setReady(col, true, gapAt(30)))
+	r.want(t, "collector no-collector 0 30")
+}
+
+func TestAuditGapCollectorDeletedUntilTheNextIsReady(t *testing.T) {
+	_, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(col, ch)
+	leaving := col.DeepCopy()
+	grace := int64(30)
+	leaving.DeletionTimestamp, leaving.DeletionGracePeriodSeconds = &metav1.Time{Time: gapAt(30)}, &grace
+	r.see(leaving)
+	next := setReady(gapPod("col-2", "ambit-otel-collector"), false, gapAt(1))
+	r.see(next)
+	r.gone(ended(leaving, 0, gapAt(3)))
+	r.see(setReady(next, true, gapAt(12)))
+	r.want(t, "collector no-collector 0 12")
+}
+
+func TestAuditGapKilledCollectorIsOneRecord(t *testing.T) {
+	_, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(col, ch)
+	down := restarted(col, 137, gapAt(0))
+	r.see(down)
+	r.want(t)
+	r.see(setReady(down, true, gapAt(6)))
+	r.want(t, "collector unclean-stop -2 6")
+}
+
+func TestAuditGapCollectorEndedWhileClickHouseWasAway(t *testing.T) {
+	_, _, _, col, ch := audited()
+	col2 := gapPod("col-2", "ambit-otel-collector")
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(col, col2, ch)
+	r.see(setReady(ch, false, gapAt(-60)))
+	r.see(ended(col, 0, gapAt(0))) // a clean end: what it still held for ClickHouse is gone
+	r.want(t, "collector store-away -60 0")
+	// with one collector the time without a ready one is part of the same record
+	r = newGapRig(fake.NewClientBuilder().Build())
+	r.see(col, ch)
+	r.see(setReady(ch, false, gapAt(-60)))
+	r.see(ended(col, 0, gapAt(0)))
+	r.see(setReady(gapPod("col-3", "ambit-otel-collector"), true, gapAt(9)))
+	r.want(t, "collector store-away -60 9")
+}
+
+// What must give no record.
+func TestAuditGapNothingMissing(t *testing.T) {
+	gw, guard, ctl, col, ch := audited()
+	pending := gapPod("gw-2", "gateway")
+	pending.Status = corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "c",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}}}}
+	neverRan := pending.DeepCopy()
+	neverRan.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "ContainerStatusUnknown"}}
+	mcp := gapPod("mcp-1", "some-server")
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(gw, guard, ctl, col, ch, pending, mcp)
+	r.gone(neverRan) // never started
+	r.see(restarted(mcp, 1, gapAt(0)))
+	// a clean stop, and the pod goes
+	r.see(ended(gw, 0, gapAt(1)))
+	r.gone(ended(gw, 0, gapAt(1)))
+	// a rollout: the new pod is ready before the old one stops; the collector too
+	col2 := gapPod("col-2", "ambit-otel-collector")
+	r.see(col2)
+	r.see(ended(col, 0, gapAt(2)))
+	r.gone(ended(col, 0, gapAt(2)))
+	// a part switched off (scale to 0), and a node drain: clean ends
+	for _, p := range []*corev1.Pod{guard, ctl, ch} {
+		r.see(ended(p, 0, gapAt(3)))
+		r.gone(ended(p, 0, gapAt(3)))
+	}
+	r.want(t)
+}
+
+// A first install: no collector was ever ready, so nothing is missing.
+func TestAuditGapNotBeforeTheFirstCollector(t *testing.T) {
+	_, _, _, col, _ := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(setReady(col, false, gapAt(-30)))
+	r.see(col)
+	r.want(t)
+}
+
+func TestAuditGapExternalClickHouseIsNotWatched(t *testing.T) {
+	_, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.BundledStore = false
+	r.see(col, gapPod("col-2", "ambit-otel-collector"), ch)
+	r.see(setReady(ch, false, gapAt(-60)))
+	r.see(ended(col, 0, gapAt(0)))
+	r.want(t)
+}
+
+// Two consoles and one event give one record; so does a console that starts again, also while no collector was ready.
+func TestAuditGapOneRecordPerEvent(t *testing.T) {
+	gw, _, _, col, ch := audited()
+	c := fake.NewClientBuilder().Build()
+	a, b := newGapRig(c), newGapRig(c)
+	a.see(gw, col, ch)
+	b.see(gw, col, ch)
+	a.see(restarted(gw, 1, gapAt(0)))
+	b.see(restarted(gw, 1, gapAt(0)))
+	down := setReady(col, false, gapAt(5))
+	a.see(down)
+	b.see(down)
+	a.see(setReady(col, true, gapAt(9)))
+	b.see(down) // b is late
+	b.see(setReady(col, true, gapAt(9)))
+	again := newGapRig(c)
+	again.see(restarted(gw, 1, gapAt(0)), setReady(col, true, gapAt(9)), ch)
+	if got := append(append(a.records(), b.records()...), again.records()...); !slices.Equal(got, []string{"gateway unclean-stop -2 0", "collector no-collector 5 9"}) {
+		t.Errorf("records %q", got)
+	}
+}
+
+// Without a collector the record is kept, also over a restart of the console, and sent when one is ready.
+func TestAuditGapKeptUntilACollectorIsReady(t *testing.T) {
+	gw, _, _, col, ch := audited()
+	c := fake.NewClientBuilder().Build()
+	a := newGapRig(c)
+	a.see(gw, col, ch)
+	a.see(setReady(col, false, gapAt(-10)))
+	a.see(restarted(gw, 1, gapAt(0)))
+	a.want(t)
+	b := newGapRig(c)
+	b.see(setReady(col, false, gapAt(-10)), ch, restarted(gw, 1, gapAt(0)))
+	b.want(t)
+	b.fail = true
+	b.see(setReady(col, true, gapAt(100)))
+	b.want(t)
+	b.fail = false
+	b.send(context.Background())
+	b.want(t, "gateway unclean-stop -2 0", "collector no-collector -10 100")
+	b.send(context.Background())
+	if len(b.sent) != 2 {
+		t.Errorf("sent again: %q", b.records())
+	}
+}
+
+func TestAuditGapStateIsLimited(t *testing.T) {
+	var s gapState
+	for i := range gapKept + 5 {
+		s.apply(gapObservation{Ends: []podEnd{{ID: fmt.Sprint(i), Part: partGateway, At: gapAt(i), Unclean: true}}})
+	}
+	if len(s.Gaps) != gapKept || !s.Floor.Equal(gapAt(4)) {
+		t.Fatalf("%d gaps, floor %v", len(s.Gaps), s.Floor)
+	}
+	if added := s.apply(gapObservation{Ends: []podEnd{{ID: "0", Part: partGateway, At: gapAt(0), Unclean: true}}}); len(added) != 0 {
+		t.Errorf("an event that left the list was recorded again: %v", added)
+	}
+}

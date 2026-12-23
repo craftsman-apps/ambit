@@ -97,6 +97,12 @@ attributes:
   - ambit.app.tools
   - ambit.app.dropped_approvals
   - ambit.app.refused_reason
+  # The times in which records can be missing
+  - ambit.gap.id
+  - ambit.gap.part
+  - ambit.gap.reason
+  - ambit.gap.from
+  - ambit.gap.to
   # The console test records
   - ambit.test.action
   - ambit.test.created

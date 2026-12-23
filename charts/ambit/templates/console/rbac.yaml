@@ -40,6 +40,12 @@ rules:
     resources: [deployments, statefulsets]
     resourceNames: [ambit, ambit-dex, ambit-ratelimit, ambit-guard, ambit-otel-collector, ambit-clickhouse, ambit-router]
     verbs: [get]
+{{- if .Values.evidence.enabled }}
+  # Audit gaps: the console watches the pods of the audit path to name the times in which records can be missing.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+{{- end }}
   # Catalog screens: everyone signed in reads; admins change access rules (Direct mode).
   - apiGroups: [ambitproject.dev]
     resources: [models, modelrouters, accessrules, servers, serverrequests, connections, budgets]

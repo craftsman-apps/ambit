@@ -236,7 +236,8 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 		sources: map[string]any{"auditRetention": src.Retention, "auditRetentionFrom": src.RetentionFrom, "oldestRecordKept": src.Oldest,
 			"periodStartsInsideRetention": inside, "accessMode": c.publishedMode(ctx)},
 		queries: map[string]string{"calls.csv": evidenceCallsSQL, "daily-counts.csv": "calls.csv rows per UTC day", "app-requests.csv": evidenceAppSQL,
-			"compression.csv": evidenceCompressionSQL, "guard-records.csv": evidenceGuardRecordsSQL, "injection.csv": evidenceInjectionSQL, "refusals.csv": evidenceRefusalsSQL},
+			"compression.csv": evidenceCompressionSQL, "guard-records.csv": evidenceGuardRecordsSQL, "injection.csv": evidenceInjectionSQL, "refusals.csv": evidenceRefusalsSQL,
+			"audit-gaps.csv": auditGapsSQL},
 		notes:    []string{noteUTC, noteSigned, notePersonal, noteHashes},
 		filename: fmt.Sprintf("ambit-audit-%s-%s.zip", first, last),
 		period:   first + " to " + last,
@@ -249,6 +250,7 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 		"refusals.csv holds the refused requests that are not gateway calls (LogAttributes['ambit.kind'] = 'refusal'): refused OAuth sign-ins, consents and token requests, console requests refused for a missing sign-in or role, refused CLI device sign-ins, and refused key and agent creations. Each row has the area, a fixed reason, the person when known, and never a key, a token, a password or a typed code. A row with suppressed_before above 0 stands for that many more of the same refusal that were not written because they came too fast.",
 		"compression.csv holds the guard's records of the tool results it compressed (LogAttributes['ambit.kind'] = 'compression'): sizes and names, never content, one row per stored record (a record delivered twice is two rows; the same call_id and part). Its call_id is the call_id of the call's row in calls.csv. Calls from before 0.5.0, and records from an older gateway policy, have no call_id. With protection.compressionAudit.caller false the records have no email or key ID.",
 		"guard-records.csv holds the guard's masking and withheld records (LogAttributes['ambit.kind'] = 'masking' or 'withheld'): when personal data was masked in a tool result (masked_places: how many places; never the data) and why the guard withheld a result (withheld_reason, a fixed name; never the result). One row per stored record (a record delivered twice is two rows). Its call_id is the call_id of the call's row in calls.csv, when that row is in the period too (a record can have no call_id, or its call can fall on the other side of the period's edge). A record has an email and key_id only when protection.compressionAudit.caller is true.",
+		"audit-gaps.csv holds the times in the period in which audit records can be missing (LogAttributes['ambit.kind'] = 'audit-gap'): from, to, the part of the audit path and the reason. An empty file does not prove that no record is missing: a pod that was deleted while the console was away is not seen.",
 		"injection.csv holds the injection guard's findings (LogAttributes['ambit.kind'] = 'injection'): one row per finding (mode, action and the name of the rule that matched; never the matched text or the result). One row per stored record (a record delivered twice is two rows). Its call_id is the call_id of the call's row in calls.csv, when that row is in the period too; the records of resources/read and prompts/get have no call_id (the gateway gives the guard a call ID only for tools/call; issue #386), so they do not join; such a row is kept with an empty call_id. A record has an email and key_id only when protection.compressionAudit.caller is true.")
 	job.notes = append(job.notes,
 		"calls.csv has two columns at the end that older exports did not have: session (the hashed session ID of the client; empty when the client sent none) and capture_window (the name of the capture window that covered the call, that is, the gateway marked it as in scope; it is the window column of capture-windows.csv; empty otherwise, and for every call of an installation that never used capture). capture_window says the call was in scope of a window, not that its content is still there: the content is deleted when the window's retention ends, and a call whose content was lost is counted on the window's page. It is not the captured of the Sessions API and pages, which means that a session has stored content now. A call before 0.8.0 has neither value.")
@@ -328,6 +330,9 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 				p["from"], p["to"] = chTime(dayFrom), chTime(dayTo)
 				return c.writeInjection(ctx, w, p)
 			})
+		}},
+		{name: "audit-gaps.csv", header: auditGapsHeader, rows: func(ctx context.Context, w *csvWriter) error {
+			return c.writeGaps(ctx, w, params)
 		}},
 		{name: "refusals.csv", header: refusalsHeader, rows: func(ctx context.Context, w *csvWriter) error {
 			rows, err := c.Audit.DB.QueryContext(exportContext(ctx, params), evidenceRefusalsSQL)
@@ -475,6 +480,27 @@ func (c *Catalog) writeInjection(ctx context.Context, w *csvWriter, params click
 			return err
 		}
 		if err := w.Row(csvTime(t), callID, email, keyID, server, tool, mode, action, rule); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// writeGaps writes the times with possibly missing records that auditGapsSQL selects with params, for everyone: a gap
+// has no person.
+func (c *Catalog) writeGaps(ctx context.Context, w *csvWriter, params clickhouse.Parameters) error {
+	rows, err := c.Audit.DB.QueryContext(exportContext(ctx, params), auditGapsSQL)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var from, to time.Time
+		var part, reason string
+		if err := rows.Scan(&from, &to, &part, &reason); err != nil {
+			return err
+		}
+		if err := w.Row(csvTime(from), csvTime(to), part, reason); err != nil {
 			return err
 		}
 	}

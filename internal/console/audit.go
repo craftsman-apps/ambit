@@ -1036,6 +1036,7 @@ func period(r *http.Request) (time.Time, time.Time, error) {
 }
 
 func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc) {
+	mux.HandleFunc("GET /api/audit/gaps", admin(a.gaps))
 	mux.HandleFunc("GET /api/audit", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
 		q := r.URL.Query()
 		email, invalid, approvals, refusals, tests := q.Get("email"), q.Get("invalidKey"), q.Get("approvals"), q.Get("refusals"), q.Get("tests")

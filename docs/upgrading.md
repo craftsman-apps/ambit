@@ -99,11 +99,11 @@ The same holds for every other value that the old chart set and the new chart ch
 - The Usage CSV has a new last column, `calls_without_counts`. In `calls.csv` the two token cells are empty, not 0,
   when the counts are not known.
 - **Budgets can limit dollars per [week and per month](budgets.md#week-and-month-limits).** The new `ambit-crds` chart
-  brings the fields. They need a counter store that keeps its data on a disk.
+  brings the fields. They need a counter store that keeps its data.
 - **The message of a Budget refusal changed**: one text for every limit, which points to the `Retry-After` header. Change
   anything that looks for "A daily Budget limit was reached".
-- Before a rollback to 0.9.0 or older, add a daily limit to each Budget that has only week or month limits: the older
-  version does not know these fields, so such a Budget then limits nothing.
+- Before a rollback to 0.9.0 or older, check every Budget that has a week or month limit: the older version ignores
+  them, and a save in its console removes them. Set daily limits that keep the spend you want.
 
 ## What you see while an upgrade runs
 

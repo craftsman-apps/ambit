@@ -42,13 +42,17 @@ spec:
 
 - A month counts in steps of $0.0001, so each answer is rounded up to the next $0.0001. An answer that costs $0.00002
   counts as $0.0001 for the month and as $0.00002 for the day and the week.
-- **Week and month limits need a counter store that keeps its data on a disk.** Without it, a restart of Valkey starts
-  the week and the month again at 0. The chart's Valkey keeps its counts in memory only.
+- **Week and month limits need a counter store that keeps its data.** The Valkey that the chart installs keeps it on a
+  volume (`limits.valkey.persistence.enabled`, on by default). With the volume turned off, or with an external Valkey
+  without persistence, a restart of Valkey starts the week and the month again at 0.
 - Set these fields with `kubectl` or in Git. The console's Budgets page does not show them yet; a change saved there
   keeps them.
 - Day, week and month limits all apply: any limit that is over refuses the request.
-- Before a rollback to 0.9.0 or older, add a daily limit to each Budget that has only week or month limits: the older
-  version does not know these fields, so such a Budget then limits nothing.
+- Before a rollback to 0.9.0 or older, check every Budget that has a week or month limit: the older version ignores
+  them, and a save in its console removes them. Set daily limits that keep the spend you want.
+- Ambit tells limits apart by their number. So a week or month cap can be a few units higher (at the largest value:
+  lower) than you set, one unit for each other limit that would have the same number: $0.00001 for a week, $0.0001 for a
+  month. At most one more answer passes.
 
 ## How requests are counted
 
@@ -136,11 +140,12 @@ answer. Once the total is above the cap, new requests are refused.
 Requests that run at the same time can go over a request limit by the number of requests in flight: each one was
 checked before the others were counted. Dollar limits behave the same.
 
-The refusal says which limit it hit, in the access log (`ambit.limit`: `group` or `user`, `requests` or `dollars`, `minute`, `day`, `week` or `month`; `ambit.limit_group`: the group of a group limit). The [Audit](audit.md#why-a-call-was-refused) call panel shows it as "Which limit". The gateway reads it from the `x-ratelimit-limit` number of the refusal and tells the limits apart by their values; when two limits have the same value, both are listed.
+The refusal says which limit it hit, in the access log (`ambit.limit`: `group` or `user`, `requests` or `dollars`, `minute`, `day`, `week` or `month`; `ambit.limit_group`: the group of a group limit). The [Audit](audit.md#why-a-call-was-refused) call panel shows it as "Which limit". The gateway reads it from the `x-ratelimit-limit` number of the refusal and tells the limits apart by their values; when two daily or per-minute limits have the same value, both are listed.
 
 A refused request gets HTTP 429 and a `Retry-After` header: the seconds until the window of the limit ends
-(midnight UTC, the next Monday, the next 1st, or the next full minute), so it can be up to 31 days. When several limits
-are used up, the header has the longest of these times. The body is an
+(midnight UTC, the next Monday, the next 1st, or the next full minute), so it can be up to 31 days. When several day, week or month
+limits are used up, the header has the longest of these times. A per-minute limit is checked earlier, so its refusal says
+only the rest of the minute, and the next request after that minute is refused with the longer time. The body is an
 error in the API's format: OpenAI's for `/v1/chat/completions`, `/v1/completions`, `/v1/responses` and
 `/v1/embeddings` (`"type": "insufficient_quota"`, `"code": "budget_exceeded"`), Anthropic's for `/v1/messages`
 (`"type": "rate_limit_error"`). The message is the same for every limit:

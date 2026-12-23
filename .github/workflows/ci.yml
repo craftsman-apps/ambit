@@ -269,7 +269,7 @@ jobs:
     # may connect from any address: this container lives only for this job.
     services:
       clickhouse:
-        image: clickhouse/clickhouse-server:26.3.82.2@sha256:14849583f06e339de058ac85a111379dc45620c61e231106009a2efe1669532e
+        image: clickhouse/clickhouse-server:26.3.80.13@sha256:d7081fb8a7aac97313b678696f5b88eb3a7f598c7520297992ac2eced6726577
         env: { CLICKHOUSE_SKIP_USER_SETUP: "1" }
         ports: ["8123:8123"]
         options: >-

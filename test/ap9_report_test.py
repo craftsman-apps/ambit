@@ -608,6 +608,31 @@ def test_crds_strict(tmp):
           f"properties.description schema kept without its doc text: {props}")
 
 
+def test_crds_optional_field(tmp):
+    # An added optional field is compatible; a removed field, a new required field, a changed type or a stricter
+    # validation rule is not.
+    cases = [
+        ("crds-after-optional-added.json", True, []),
+        ("crds-after-optional-removed.json", False, ["x.example.dev"]),
+        ("crds-after-optional-required.json", False, ["x.example.dev"]),
+        ("crds-after-optional-type-changed.json", False, ["x.example.dev"]),
+        ("crds-after-optional-stricter-rule.json", False, ["x.example.dev"]),
+    ]
+    for fixture, ok, structural in cases:
+        out = os.path.join(tmp, "crds-" + fixture)
+        run("crds-check", "--before", f"{FIX}/crds-before-optional.json", "--after", f"{FIX}/{fixture}", "--out", out)
+        d = load(out)
+        check(d["valid"] is True and d["compatible"] is ok and d["structural_changes"] == structural,
+              f"{fixture}: {d}")
+        if ok:
+            check(d["match"] is True and d["optional_additions"] == ["x.example.dev"]
+                  and d["optional_fields"]["x.example.dev"]
+                  and all(p.endswith("/properties/scopeAuthorization") for p in d["optional_fields"]["x.example.dev"]),
+                  f"added optional field recorded: {d}")
+        else:
+            check(d["match"] is False and bool(d["structural_reasons"].get("x.example.dev")), f"refusal reason: {d}")
+
+
 def test_restarts_helpers(tmp):
     sql = ap9_report.restarts_match_sql(["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"],
                                         "2026-12-16 00:00:00.000000", "2026-12-16 00:00:20.000000")

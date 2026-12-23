@@ -70,8 +70,8 @@ IMG=$(kubectl -n "$NS" get deploy ambit-console -o jsonpath='{.spec.template.spe
 # that every later check needs (a server on the front door, a key, the port-forwards, the helpers of the database checks). Check 0 (the install)
 # and check 13 (the removal) are in every part. The sections below are not indented, so that a check keeps its lines.
 case "${OAUTH_PART:-all}" in
-  all) SECTIONS=" infra 12 fd 14 15 16 17 18 19 20 21 22 " ;;
-  1) SECTIONS=" infra 12 fd 14 17 18 21 " ;;
+  all) SECTIONS=" infra 12 fd 14 15 16 17 18 19 20 21 23 22 " ;;
+  1) SECTIONS=" infra 12 fd 14 17 18 21 23 " ;;
   2) SECTIONS=" fd 15 " ;;
   3) SECTIONS=" fd 16 19 20 22 " ;;
   *) echo "OAUTH_PART must be 1, 2 or 3 (or empty for every check)"; exit 1 ;;
@@ -960,6 +960,29 @@ wait_for 60 '(exec 3<>"/dev/tcp/127.0.0.1/$IDPP") 2>/dev/null && (exec 3<>"/dev/
 wait_for 120 '[[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]]' || fail "21 the key list is not served after the upgrade"
 flow
 pass "21 the upgrade from the chart of 0.8.0 was accepted in one step, Hydra's pods were replaced with one Ready all the time, and the sign-in flow, tokens and refresh work after it"
+fi
+
+# --- 23 · the round trip from 0.9.0 with the front door on: the chart of 0.9.0 is installed over this one, then this chart is applied again.
+#         Both upgrades must be accepted and the sign-in flow, tokens and refresh must work after it.
+if runs 23; then
+.github/scripts/retry-network.sh "helm pull ambit 0.9.0" helm pull oci://ghcr.io/craftsman-apps/charts/ambit --version 0.9.0 -d "$W" >/dev/null || fail "23 the chart of 0.9.0 cannot be applied over this one"
+OACHART=("$W/ambit-0.9.0.tgz")
+oaset --set console.image.repository=ghcr.io/craftsman-apps/ambit-console --set console.image.tag=0.9.0 --set console.image.pullPolicy=IfNotPresent --wait --timeout 10m || fail "23 the chart of 0.9.0 cannot be applied over this one"
+OACHART=(charts/ambit)
+kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
+[[ $(kubectl -n "$NS" get deploy ambit-console -o jsonpath='{.spec.template.spec.containers[0].image}') == *":0.9.0"* ]] || fail "23 the console does not run the 0.9.0 image"
+oaset --wait --timeout 10m || fail "23 the upgrade from the chart of 0.9.0 to this chart was refused or did not finish"
+kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-public --timeout=300s >/dev/null
+reforward
+IDPP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-idp "$IDPP:443" >/dev/null 2>&1 & echo $! >> "$W/pids"
+CONP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-console "$CONP:8085" >/dev/null 2>&1 & echo $! >> "$W/pids"
+wait_for 60 '(exec 3<>"/dev/tcp/127.0.0.1/$IDPP") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$CONP") 2>/dev/null' || fail "23 port-forwards"
+wait_for 120 '[[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]]' || fail "23 the key list is not served after the round trip"
+flow
+pass "23 the round trip from 0.9.0 (the 0.9.0 chart over this one, then this chart again) was accepted and the sign-in flow, tokens and refresh work after it"
 fi
 
 if runs 22; then

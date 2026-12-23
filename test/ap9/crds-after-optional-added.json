@@ -1,0 +1,67 @@
+{
+  "crds": {
+    "x.example.dev": {
+      "spec_sha256": "69711e8e4a6e4c3513fbebd75dd18169053f97c4867d340d4ade947a0b8b0ee5",
+      "structure": {
+        "group": "x.example.dev",
+        "names": {
+          "kind": "X",
+          "plural": "xs",
+          "singular": "x"
+        },
+        "scope": "Namespaced",
+        "versions": [
+          {
+            "name": "v1",
+            "schema": {
+              "openAPIV3Schema": {
+                "properties": {
+                  "spec": {
+                    "properties": {
+                      "count": {
+                        "type": "integer"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "scopeAuthorization": {
+                        "properties": {
+                          "claimName": {
+                            "type": "string"
+                          },
+                          "tools": {
+                            "type": "object"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "status": {
+                    "properties": {
+                      "ready": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "served": true,
+            "storage": true,
+            "subresources": {
+              "status": {}
+            }
+          }
+        ]
+      },
+      "structure_sha256": "968337b39465541e5d4d90cbc3ca934769d567c97425376ce269ed3303f0d11d"
+    }
+  }
+}

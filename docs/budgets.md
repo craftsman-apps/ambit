@@ -209,9 +209,13 @@ limits are used up, the header has the longest of these times. A per-minute limi
 only the rest of the minute, and the next request after that minute is refused with the longer time. The body is an
 error in the API's format: OpenAI's for `/v1/chat/completions`, `/v1/completions`, `/v1/responses` and
 `/v1/embeddings` (`"type": "insufficient_quota"`, `"code": "budget_exceeded"`), Anthropic's for `/v1/messages`
-(`"type": "rate_limit_error"`). The message is the same for every limit:
+(`"type": "rate_limit_error"`). The message is the same for every limit; only the waiting time differs:
 
-- "A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group. Try again after the number of seconds in the Retry-After header."
+- "A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group. Try again in about 5 hours (18000 seconds)."
+
+The waiting time is the number of `Retry-After`, so a tool that shows no headers shows it too. Up to 60 seconds the
+message says the seconds only ("Try again in 40 seconds."). A longer wait also has minutes (up to 2 hours), hours (up to
+2 days) or days, rounded up, so that nobody tries too early.
 
 It does not say which limit it was, because the gateway does not pass that on; an admin sees it in Audit. The
 gateway removes `x-ratelimit-*` headers from every response, because their numbers are the rate limit service's

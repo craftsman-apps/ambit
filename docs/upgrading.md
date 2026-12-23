@@ -100,7 +100,7 @@ The same holds for every other value that the old chart set and the new chart ch
   when the counts are not known.
 - **Budgets can limit dollars per [week and per month](budgets.md#week-and-month-limits).** The new `ambit-crds` chart
   brings the fields. They need a counter store that keeps its data.
-- **The message of a Budget refusal changed**: one text for every limit, which points to the `Retry-After` header. Change
+- **The message of a Budget refusal changed**: one text for every limit, which says how long to wait. Change
   anything that looks for "A daily Budget limit was reached".
 - **Budgets send threshold messages** (`alertAtPercent`, default 80 and 100; events `budget_warning` and `budget_reached`),
   with a new right on `budgets/status` for the console, granted only with `limits.enabled` and `notifications.enabled`: the

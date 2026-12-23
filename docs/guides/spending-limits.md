@@ -115,7 +115,7 @@ for i in 1 2 3; do ask "$USER02_KEY" nvidia/nemotron-3.5-lightning:free | cut -c
 
 The first call ends with `HTTP 200`. It costs more than the limit of $0.001 for one person, so the second and third calls are refused with `HTTP 429`. Ambit checks the total before a request and adds the cost after the answer. A call that starts while the person is under the limit finishes and is charged in full.
 
-The headers of a refused request tell the client how long to wait. `retry-after` is the number of seconds until midnight UTC:
+A refused request says how long to wait, in the message and in the `retry-after` header. For a daily limit this is the time until midnight UTC:
 
 ```sh
 curl -s -i http://llm.localtest.me:8080/v1/chat/completions -H "Authorization: Bearer $USER02_KEY" -H 'Content-Type: application/json' \
@@ -129,7 +129,7 @@ HTTP/1.1 429 Too Many Requests
 retry-after: 56493
 content-type: application/json
 
-{"error":{"code":"budget_exceeded","message":"A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group. Try again after the number of seconds in the Retry-After header.","type":"insufficient_quota"}}
+{"error":{"code":"budget_exceeded","message":"A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group. Try again in about 16 hours (56493 seconds).","type":"insufficient_quota"}}
 ```
 
 Use `retry-after` to know when the limit ends: the seconds to midnight UTC for a daily limit, to the next minute for a per-minute limit alone, to the next Monday or the next 1st for a [week or month limit](../budgets.md#week-and-month-limits). The gateway sends no `x-ratelimit-*` headers.

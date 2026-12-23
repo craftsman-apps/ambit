@@ -4,6 +4,7 @@ import { isProposed, sendJSON, useBudgets, useConfig, useMe, type BudgetLimit, t
 import { Button } from "@/components/ui/button";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell, Status } from "@/components/shell";
+import { limitText, limitTitle, useText } from "@/lib/budgets";
 import { when } from "@/lib/capture";
 
 type BudgetInput = { name?: string; group: string; groupRequestsPerDay: number | null; userRequestsPerDay: number | null;
@@ -18,11 +19,6 @@ const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 tex
 // A Kubernetes name from a group name: "ML Research/EU" -> "ml-research-eu".
 const nameFor = (g: string) => g.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63) || "budget";
 
-// Under a cent, the exact amount (one unit is $0.00001), so a small spend does not read as $0.00.
-const dollars = (n: number) => (n > 0 && n < 0.01 ? n.toFixed(5).replace(/0+$/, "") : n.toFixed(2));
-// A cap is written as it was set: $50, not $50.00.
-const cap = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(5).replace(/0{1,3}$/, ""));
-
 // The used part of one limit: the meter, the percent and the amounts.
 function Used({ l, used, percent }: { l: BudgetLimit; used: number; percent: number }) {
   const tone = percent >= 100 ? "bg-bad" : percent >= 80 ? "bg-warn" : "bg-accent";
@@ -33,28 +29,37 @@ function Used({ l, used, percent }: { l: BudgetLimit; used: number; percent: num
         <span className={`block h-full ${tone}`} style={{ width: `${width}%` }} />
       </span>
       <span className="font-mono text-small tabular-nums">{percent}%</span>
-      <span className="font-mono text-small tabular-nums">{l.kind === "dollars" ? `$${dollars(used)} of $${cap(l.limit)} (estimated)` : `${used} of ${l.limit} requests`}</span>
+      <span className="font-mono text-small tabular-nums">{useText(l, used)}</span>
     </span>
   );
 }
 
-const WINDOW = { month: "this month", week: "this week", day: "today", minute: "this minute" };
 // A reset time also in the reader's own time.
 const yours = (t: string) => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const SHOWN = 5; // the people who used most; the others open on request
 
-// One limit of a Budget: who it is for, what is used of it and when it starts again.
-function Limit({ l, missing }: { l: BudgetLimit; missing: boolean }) {
+// What a Budget's limits need to be read with: why it is not enforced, and that the counts are not there.
+export function BudgetNotes({ b }: { b: Pick<BudgetView, "ready" | "message" | "countsMissing"> }) {
+  return (
+    <>
+      {b.ready === "False" && <p className="mb-2 text-small text-bad">{b.message}</p>}
+      {b.countsMissing && <p className="mb-2 text-small text-warn">Use is unavailable (the counter store is not reachable).</p>}
+    </>
+  );
+}
+
+// One limit of a Budget: who it is for, what is used of it and when it starts again. With onePerson, the limit holds the
+// use of the person whose page it is on, and no list of people.
+export function Limit({ l, missing, onePerson }: { l: BudgetLimit; missing: boolean; onePerson?: boolean }) {
   const users = l.users ?? [];
   const person = (u: (typeof users)[number]) => (
     <li key={u.email} className="flex flex-wrap items-center justify-between gap-2"><span className="break-all">{u.email}</span><Used l={l} used={u.used} percent={u.percent} /></li>
   );
   return (
     <li className="space-y-1 py-2" data-testid="limit">
-      <h3 className="font-medium">{l.per === "group" ? "Whole group" : "Each person"}, {l.kind} {WINDOW[l.window]}
-        {l.per === "person" && <>: {l.kind === "dollars" ? `$${cap(l.limit)}` : l.limit}</>}</h3>
-      {l.per === "group"
-        ? <div>{l.used != null && !missing ? <Used l={l} used={l.used} percent={l.percent ?? 0} /> : <span className="text-small text-muted">Limit {l.kind === "dollars" ? `$${cap(l.limit)}` : `${l.limit} requests`}</span>}</div>
+      <h3 className="font-medium">{limitTitle(l)}</h3>
+      {l.per === "group" || onePerson
+        ? <div>{l.used != null && !missing ? <Used l={l} used={l.used} percent={l.percent ?? 0} /> : <span className="text-small text-muted">{limitText(l)}{onePerson && ", use not known"}</span>}</div>
         : !missing && (users.length === 0 ? <p className="text-small text-muted">Nobody has used it in this window.</p> : (
           <>
             <ul className="space-y-1">{users.slice(0, SHOWN).map(person)}</ul>
@@ -211,8 +216,7 @@ export function BudgetsPage() {
                 <Button variant="outline" className="w-auto" onClick={() => setConfirm(null)}>Keep it</Button>
               </div>
             )}
-            {b.ready === "False" && <p className="mb-2 text-small text-bad">{b.message}</p>}
-            {b.countsMissing && <p className="mb-2 text-small text-warn">Use is unavailable (the counter store is not reachable).</p>}
+            <BudgetNotes b={b} />
             <ul className="divide-y divide-line-soft">
               {(b.limits ?? []).map((l) => <Limit key={`${l.window}-${l.kind}-${l.per}`} l={l} missing={!!b.countsMissing} />)}
             </ul>

@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	limitlist "github.com/craftsman-apps/ambit/internal/budget"
 	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/identity"
@@ -102,19 +102,15 @@ type PersonConnection struct {
 	State       string    `json:"state"`
 }
 
-// PersonBudget is a Budget that counts the person, with each of its limits. Used is null when the count is not known.
+// PersonBudget is a Budget that counts the person, with its limits as the Budgets page has them. A limit for each person
+// holds this person's own use, so that no other person is in the answer. Used is null when the count is not known.
 type PersonBudget struct {
-	Name   string        `json:"name"`
-	Group  string        `json:"group"`
-	Limits []PersonLimit `json:"limits"`
-}
-
-type PersonLimit struct {
-	Window string   `json:"window"` // "day"
-	Kind   string   `json:"kind"`   // "requests" or "dollars"
-	Per    string   `json:"per"`    // "person" or "group"
-	Limit  float64  `json:"limit"`
-	Used   *float64 `json:"used"`
+	Name          string        `json:"name"`
+	Group         string        `json:"group"`
+	Ready         string        `json:"ready"`
+	Message       string        `json:"message"`
+	CountsMissing bool          `json:"countsMissing,omitempty"` // Valkey unreachable
+	Limits        []BudgetLimit `json:"limits"`
 }
 
 type PersonOffboarding struct {
@@ -490,8 +486,8 @@ func (c *Catalog) personConnections(ctx context.Context, email string, h holder,
 	return nil
 }
 
-// personBudgets lists the Budgets of the person's groups, and those that counted a call of theirs today. The counters are
-// kept per address: on the day the address moved, the person's own count is not shown.
+// personBudgets lists the Budgets in force of the person's groups, and those that counted their use in a current window.
+// The counters are kept by address: in a window in which the address moved, the person's own count is not known.
 func (c *Catalog) personBudgets(ctx context.Context, email string, h holder, groups []string, p *PersonPage) error {
 	if c.Budgets == nil {
 		return nil
@@ -500,43 +496,33 @@ func (c *Catalog) personBudgets(ctx context.Context, email string, h holder, gro
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
-	if c.Budgets.Now != nil {
-		now = c.Budgets.Now().UTC()
-	}
-	movedToday := h.earlier && !h.since.Before(now.Truncate(24*time.Hour))
+	now := c.Budgets.now()
 	for _, b := range views {
-		use := UserUse{}
-		i := slices.IndexFunc(b.Users, func(u UserUse) bool { return u.Email == email })
-		if i >= 0 {
-			use = b.Users[i]
-		}
-		if !slices.Contains(groups, b.Group) && (i < 0 || movedToday) {
+		if b.Places == 0 { // another Budget of the group is the one in force
 			continue
 		}
-		known := func(v float64, own bool) *float64 {
-			if b.CountsMissing || own && movedToday {
-				return nil
+		counted := false
+		for i := range b.Limits {
+			l := &b.Limits[i]
+			users := l.Users
+			l.Users = nil
+			own := l.Per == "person"
+			if b.CountsMissing || own && h.earlier && !h.since.Before(limitlist.WindowStart(l.Window, now)) {
+				l.Used, l.Percent = nil, nil
+				continue
 			}
-			return &v
+			if own {
+				use := LimitUse{}
+				if j := slices.IndexFunc(users, func(u LimitUse) bool { return u.Email == email }); j >= 0 {
+					use, counted = users[j], true
+				}
+				l.Used, l.Percent = &use.Used, &use.Percent
+			}
 		}
-		out := PersonBudget{Name: b.Name, Group: b.Group, Limits: []PersonLimit{}}
-		add := func(kind, per string, limit float64, used *float64) {
-			out.Limits = append(out.Limits, PersonLimit{Window: "day", Kind: kind, Per: per, Limit: limit, Used: used})
+		if !counted && !slices.Contains(groups, b.Group) {
+			continue
 		}
-		if b.UserLimit != nil {
-			add("requests", "person", float64(*b.UserLimit), known(float64(use.Used), true))
-		}
-		if d, err := strconv.ParseFloat(b.UserDollarLimit, 64); err == nil {
-			add("dollars", "person", d, known(use.Spent, true))
-		}
-		if b.GroupLimit != nil {
-			add("requests", "group", float64(*b.GroupLimit), known(float64(b.GroupUsed), false))
-		}
-		if d, err := strconv.ParseFloat(b.GroupDollarLimit, 64); err == nil {
-			add("dollars", "group", d, known(b.GroupSpent, false))
-		}
-		p.Budgets = append(p.Budgets, out)
+		p.Budgets = append(p.Budgets, PersonBudget{Name: b.Name, Group: b.Group, Ready: b.Ready, Message: b.Message, CountsMissing: b.CountsMissing, Limits: b.Limits})
 	}
 	return nil
 }

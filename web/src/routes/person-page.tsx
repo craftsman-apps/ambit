@@ -7,7 +7,7 @@ import { ApiError, getJSON, useMe, type PersonGrant, type PersonPageData } from 
 import { DetailHeader, DetailPage, DetailSkeleton, Empty, ErrorWithRetry, Facts, linkClass, Problems, Section, TitleHeading } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { agentPath } from "@/lib/agent-detail";
-import { usd } from "@/lib/recent-use";
+import { BudgetNotes, Limit } from "@/routes/budgets";
 import { day, scopeName, statusText } from "@/routes/keys";
 
 const th = "py-1.5 pr-3 text-left font-mono text-label font-medium uppercase tracking-[.1em] text-muted";
@@ -146,18 +146,19 @@ function Body({ p }: { p: PersonPageData }) {
           </Table>
         )}
       </Section>
-      <Section id="budgets" title="Spend today against budgets">
-        {p.budgets.length === 0 ? <Empty>No budget counts this person.</Empty> : (
-          <Table label="Budgets" head={["Budget", "Limit", "Used today"]}>
-            {p.budgets.flatMap((b) => b.limits.map((l) => (
-              <tr key={`${b.name} ${l.window} ${l.kind} ${l.per}`} data-testid={`budget-${b.name}-${l.kind}-${l.per}`}>
-                <td className={td}><Link to="/budgets" className={linkClass}>{b.name}</Link><span className="block text-small text-muted">group {b.group}</span></td>
-                <td className={td}>{l.kind === "dollars" ? usd(l.limit) : `${l.limit} requests`} a {l.window}, {l.per === "person" ? "for this person" : "for the whole group"}</td>
-                <td className={td}>{l.used === null ? <span className="text-muted">not known</span> : l.kind === "dollars" ? usd(l.used) : l.used}</td>
-              </tr>
-            )))}
-          </Table>
-        )}
+      <Section id="budgets" title="Budgets">
+        {p.budgets.length === 0 ? <Empty>No budget counts this person.</Empty> : p.budgets.map((b) => (
+          <div key={b.name} className="mb-4" data-testid={`budget-${b.name}`}>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
+              <h3 className="min-w-0 break-all font-semibold"><Link to="/budgets" className={linkClass}>{b.name}</Link> <span className="text-small font-normal text-muted">group {b.group}</span></h3>
+              <Status ready={b.ready} text={b.ready === "True" ? "Enforced" : undefined} />
+            </div>
+            <BudgetNotes b={b} />
+            <ul className="divide-y divide-line-soft">
+              {b.limits.map((l) => <Limit key={`${l.window}-${l.kind}-${l.per}`} l={l} missing={!!b.countsMissing} onePerson />)}
+            </ul>
+          </div>
+        ))}
       </Section>
       {p.offboarding.length > 0 && (
         <Section id="offboarding" title="Offboarding record">

@@ -147,6 +147,8 @@ jobs:
         run: test/lib-kindnode_test.sh
       - name: test/upgrade.sh refuses the steps that cannot run inside it, before any cluster call
         run: test/upgrade-steps_test.sh
+      - name: The traffic of test/upgrade.sh counts only a complete JSON-RPC result as a good answer
+        run: test/upgrade-traffic_test.sh
       - name: The step scripts wait for ToolHive's restart of the MCP proxies, with a bound, and count the failed requests of an upgrade
         run: test/lib-toolhive_test.sh
       - name: The step scripts leave out pods that are being deleted when they list pods after a restart

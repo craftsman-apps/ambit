@@ -23,6 +23,7 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/apprecord"
 	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/presets"
 	corev1 "k8s.io/api/core/v1"
@@ -627,6 +628,10 @@ func (c *Catalog) bindApp(w http.ResponseWriter, r *http.Request, s Session) {
 		writeErr(w, http.StatusConflict, "binding needs exactly one server using this app; found "+strconv.Itoa(len(urls)))
 		return
 	}
+	if hasUserInfo(urls[0]) {
+		writeErr(w, http.StatusConflict, "the server URL "+noUserInfo)
+		return
+	}
 	before := *conn.Spec.DeepCopy()
 	conn.Spec.ServerURL = urls[0]
 	if c.GitOps != nil {
@@ -644,7 +649,7 @@ func (c *Catalog) bindApp(w http.ResponseWriter, r *http.Request, s Session) {
 		apiErr(w, err)
 		return
 	}
-	slog.Info("app bound to its server", "connection", conn.Name, "serverURL", urls[0], "by", s.Email)
+	slog.Info("app bound to its server", "connection", conn.Name, "serverURL", apprecord.HideUserInfo(urls[0]), "by", s.Email)
 	v := appView(conn)
 	v.Preset, v.Bound = conn.Annotations[presetKey], true
 	writeJSON(w, http.StatusOK, v)

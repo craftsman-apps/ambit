@@ -149,15 +149,6 @@ spec:
         Retry-After. In the last minute of a UTC day a daily refusal reads as a per-minute one: both reset at 00:00. */}}
         {{- $budgetMsg := `(response.headers["retry-after"].matches("^([1-5]?[0-9]|60)$") ? "A Budget limit was reached (yours or your group''s). It resets at the next full minute." : "A daily Budget limit was reached (requests or spending, yours or your group''s). It resets at 00:00 UTC.")` }}
         body: 'has(metadata.ambitUnknownPath) && metadata.ambitUnknownPath ? {"error": {"type": "not_found", "message": "no such path on the Ambit LLM gateway: " + request.path + "; check the base URL"}} : (has(metadata.ambitNoKey) && metadata.ambitNoKey) ? (request.path == "/v1/messages" ? {"type": "error", "error": {"type": "authentication_error", "message": "{{ $noKey }}"}} : {"error": {"type": "invalid_request_error", "code": "no_api_key", "message": "{{ $noKey }}"}}) : {{ if .Values.limits.enabled }}(metadata.ambitBudgetRefusal ? (request.path == "/v1/messages" ? {"type": "error", "error": {"type": "rate_limit_error", "message": {{ $budgetMsg }}}} : {"error": {"message": {{ $budgetMsg }}, "type": "insufficient_quota", "code": "budget_exceeded"}}) : null){{ else }}null{{ end }}'
-{{- with .Values.llm.promptGuard }}{{ if .enabled }}
-{{- if not (or .builtins .patterns .webhook.service) }}
-{{- fail "llm.promptGuard.enabled=true needs builtins, patterns or webhook.service: a guard with nothing to check would only look like protection" }}
-{{- end }}
-{{- range .patterns }}
-{{- /* Go and the gateway's Rust regex share their syntax (no look-around, no back-references): a pattern Go refuses
-fails here, at install, instead of in the gateway. */}}
-{{- $_ := mustRegexMatch . "" }}
-{{- end }}
 ---
 # The gateway charges a streamed chat completion by the token counts in the stream. Send exactly include_usage as
 # stream_options, so the counts come once, at the end. Any other request keeps the field as sent: the expression reads
@@ -174,6 +165,15 @@ spec:
       transformations:
         - field: stream_options
           expression: 'request.path == "/v1/chat/completions" && has(llmRequest.stream) && llmRequest.stream == true ? {"include_usage": true} : llmRequest.stream_options'
+{{- with .Values.llm.promptGuard }}{{ if .enabled }}
+{{- if not (or .builtins .patterns .webhook.service) }}
+{{- fail "llm.promptGuard.enabled=true needs builtins, patterns or webhook.service: a guard with nothing to check would only look like protection" }}
+{{- end }}
+{{- range .patterns }}
+{{- /* Go and the gateway's Rust regex share their syntax (no look-around, no back-references): a pattern Go refuses
+fails here, at install, instead of in the gateway. */}}
+{{- $_ := mustRegexMatch . "" }}
+{{- end }}
 ---
 # Prompt guard (llm.promptGuard): checks the prompt of every request on the LLM route before it reaches a model.
 # Ambit sets no promptGuard on a model (AgentgatewayModel): a model's own would replace this one for that model.

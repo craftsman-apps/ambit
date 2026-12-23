@@ -11,21 +11,25 @@ import (
 // it sends exactly {"include_usage": true} as stream_options of such a request; every other request keeps the field as
 // the client sent it (or without it).
 func TestStreamedChatAsksForCountsOnce(t *testing.T) {
+	// Every install has the policy, with and without the prompt guard.
 	var spec map[string]any
-	for _, d := range render(t, "--set", "llm.promptGuard.enabled=true") {
-		if d["kind"] != "AgentgatewayPolicy" {
-			continue
-		}
-		ai, _ := dig(d, "spec", "backend", "ai").(map[string]any)
-		if _, ok := ai["transformations"]; ok {
-			if spec != nil {
-				t.Fatal("two policies set request transformations on the LLM route: only the older one would apply")
+	for _, args := range [][]string{nil, {"--set", "llm.promptGuard.enabled=true"}, {"--set", "limits.enabled=true"}} {
+		spec = nil
+		for _, d := range render(t, args...) {
+			if d["kind"] != "AgentgatewayPolicy" {
+				continue
 			}
-			spec = d["spec"].(map[string]any)
+			ai, _ := dig(d, "spec", "backend", "ai").(map[string]any)
+			if _, ok := ai["transformations"]; ok {
+				if spec != nil {
+					t.Fatalf("%v: two policies set request transformations on the LLM route: only the older one would apply", args)
+				}
+				spec = d["spec"].(map[string]any)
+			}
 		}
-	}
-	if spec == nil {
-		t.Fatal("no policy sets stream_options")
+		if spec == nil {
+			t.Fatalf("%v: no policy sets stream_options", args)
+		}
 	}
 	if ref := spec["targetRefs"].([]any)[0].(map[string]any); ref["kind"] != "HTTPRoute" || ref["name"] != "ambit-llm" {
 		t.Fatalf("target %v", ref)

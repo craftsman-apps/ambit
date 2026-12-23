@@ -951,6 +951,11 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		}
 	}
 	r.setWaitingReader(noReader)
+	for _, m := range []map[types.UID]time.Time{r.toolsRead, r.toolsFailed, r.admitAt} {
+		maps.DeleteFunc(m, func(uid types.UID, _ time.Time) bool { return !seen[uid] })
+	}
+	maps.DeleteFunc(r.admitWait, func(uid types.UID, _ time.Duration) bool { return !seen[uid] })
+	r.restarts.forget(seen)
 	first := map[string]string{} // group -> the Budget that governs it (first by name)
 	sort.Slice(budgets.Items, func(i, j int) bool { return budgets.Items[i].Name < budgets.Items[j].Name })
 	for i := range budgets.Items {

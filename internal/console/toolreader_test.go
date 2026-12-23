@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/controller"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -396,11 +398,14 @@ func TestToolsHandlerSaysWhenAReaderWasChosen(t *testing.T) {
 	connect(t, conns, testAuthOnly(), "user06@example.com", "user06")
 	_ = c.Create(t.Context(), &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "jira-mcp", Namespace: testNS, UID: "uid-jira-mcp"},
 		Spec: v1.ServerSpec{URL: jiraMCP, Connection: "jira", Transport: "streamable-http"}})
-	vendorFails := false
+	vendorFails, versionRefused := false, false
 	now := time.Now()
 	conns.Now = func() time.Time { return now }
 	tr := &ToolReader{Conns: conns, Namespace: testNS, TTL: time.Nanosecond,
 		List: func(context.Context, *http.Client, string, string, string) ([]v1.Tool, error) {
+			if versionRefused {
+				return nil, fmt.Errorf("connect: %w", controller.ErrVersionRefused)
+			}
 			if vendorFails {
 				return nil, errors.New("vendor said 500")
 			}
@@ -428,6 +433,14 @@ func TestToolsHandlerSaysWhenAReaderWasChosen(t *testing.T) {
 	if code, body := answer(); code != 200 || body["reader"] != "admin@example.com" {
 		t.Fatalf("read: %d %v", code, body)
 	}
+	// The server does not accept the version it is asked in: the answer says so in its own header.
+	versionRefused = true
+	rec := httptest.NewRecorder()
+	tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
+	if rec.Code != http.StatusBadGateway || rec.Header().Get(controller.VersionRefusedHeader) != "true" || rec.Header().Get(readerChosenHeader) != "true" {
+		t.Fatalf("version refused: %d %v", rec.Code, rec.Header())
+	}
+	versionRefused = false
 	// 3. the vendor refuses the reader from the first request (or fails): 502 and readerChosen
 	vendorFails = true
 	if code, body := answer(); code != http.StatusBadGateway || body["readerChosen"] != true {

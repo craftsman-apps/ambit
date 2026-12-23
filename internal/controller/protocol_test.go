@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,8 @@ type fakeServer struct {
 	locked string
 	asked  []string // the version of every session-opening request
 	down   bool
+	answer string // the version of the initialize answer, when not the one asked for
+	listed int    // a JSON-RPC error code for tools/list
 }
 
 func (f *fakeServer) restart() {
@@ -89,9 +92,17 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "initialize":
 		if open(m.Params.ProtocolVersion) {
-			reply("result", map[string]any{"protocolVersion": m.Params.ProtocolVersion, "capabilities": capabilities, "serverInfo": info})
+			version := m.Params.ProtocolVersion
+			if f.answer != "" {
+				version = f.answer
+			}
+			reply("result", map[string]any{"protocolVersion": version, "capabilities": capabilities, "serverInfo": info})
 		}
 	case "tools/list":
+		if f.listed != 0 {
+			reply("error", map[string]any{"code": f.listed, "message": "no"})
+			return
+		}
 		reply("result", map[string]any{"tools": []any{map[string]any{"name": "now", "description": "The time", "inputSchema": map[string]any{"type": "object"}}}})
 	default:
 		reply("error", map[string]any{"code": -32601, "message": "no such method"})
@@ -115,7 +126,7 @@ func TestServersAreAskedInTheOlderVersionFirstAndOnly(t *testing.T) {
 		if c.reads && (err != nil || len(tools) != 1) {
 			t.Errorf("%s: tools %v, err %v", name, tools, err)
 		}
-		if !c.reads && !refusesProtocolVersion(err) {
+		if !c.reads && !errors.Is(err, ErrVersionRefused) {
 			t.Errorf("%s: err %v", name, err)
 		}
 		if !slices.Equal(f.asked, []string{ServerProtocolVersion}) {
@@ -133,7 +144,7 @@ func TestLockedServerRefusesTheVersion(t *testing.T) {
 	s := httptest.NewServer(f)
 	defer s.Close()
 	server := v1.Server{Spec: v1.ServerSpec{URL: s.URL, Transport: "streamable-http"}}
-	if _, err := ListTools(t.Context(), server); !refusesProtocolVersion(err) {
+	if _, err := ListTools(t.Context(), server); !errors.Is(err, ErrVersionRefused) {
 		t.Fatalf("err %v", err)
 	}
 	f.restart()
@@ -141,7 +152,7 @@ func TestLockedServerRefusesTheVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.down = true
-	if _, err := ListTools(t.Context(), server); err == nil || refusesProtocolVersion(err) {
+	if _, err := ListTools(t.Context(), server); err == nil || errors.Is(err, ErrVersionRefused) {
 		t.Fatalf("a server that does not answer: %v", err)
 	}
 }
@@ -198,5 +209,19 @@ func TestFingerprintDoesNotDependOnTheVersion(t *testing.T) {
 	mu.Unlock()
 	if old := read(ServerProtocolVersion); !discovered || len(newest) != 1 || !slices.Equal(newest, old) {
 		t.Fatalf("discovered %v: newest %v, older %v", discovered, newest, old)
+	}
+}
+
+// A newer version in the initialize answer is not spoken, and only the opening request's refusal counts.
+func TestNegotiatedVersionAndLaterErrors(t *testing.T) {
+	for name, f := range map[string]*fakeServer{
+		"newer version in the answer":   {speaks: []string{"2025-11-25"}, answer: "2026-07-28"},
+		"a refusal by tools/list alone": {speaks: []string{"2025-11-25"}, listed: -32022},
+	} {
+		s := httptest.NewServer(f)
+		defer s.Close()
+		if _, err := ListTools(t.Context(), v1.Server{Spec: v1.ServerSpec{URL: s.URL, Transport: "streamable-http"}}); err == nil || errors.Is(err, ErrVersionRefused) {
+			t.Errorf("%s: err %v", name, err)
+		}
 	}
 }

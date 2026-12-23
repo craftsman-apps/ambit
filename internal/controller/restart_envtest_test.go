@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,8 +13,6 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-var errVersion = fmt.Errorf("connect: %w", &jsonrpc.Error{Code: mcp.CodeUnsupportedProtocolVersion, Message: "the initialize handshake is not accepted"})
+var errVersion = fmt.Errorf("connect: %w", ErrVersionRefused)
 
 // failingPatch fails the first write of the MCPServer that carries the restart value.
 type failingPatch struct {
@@ -132,7 +132,7 @@ func TestLockedServerIsRestartedOnce(t *testing.T) {
 	w.later(r, time.Second)
 	same("while the pod is replaced")
 	w.later(r, restartGrace)
-	if c := w.ready(metav1.ConditionFalse, "NewestVersionOnly"); c.Message != newestVersionOnlyMessage {
+	if c := w.ready(metav1.ConditionFalse, "NewestVersionOnly"); c.Message != newestVersionOnlyMessage+" If the server does speak 2025-11-25, restart its pod: kubectl -n "+w.ns+" delete pod -l app=time,toolhive=true" {
 		t.Fatal(c.Message)
 	}
 	same("still refused")
@@ -209,5 +209,58 @@ func TestOwnersRestartEnvIsNotChanged(t *testing.T) {
 	}
 	if v, _ := w.env(); v != "mine" {
 		t.Fatalf("value %q", v)
+	}
+}
+
+// After the restart, no answer is not a refusal: only a refusal read after it says the server accepts nothing older.
+func TestNoAnswerAfterTheRestartIsNotNewestOnly(t *testing.T) {
+	w := newRestartWorld(t)
+	r := w.controller(envClient)
+	w.start(r)
+	w.ready(metav1.ConditionFalse, "Restarting")
+	w.answers = errors.New("context deadline exceeded")
+	for range 3 {
+		w.later(r, restartGrace)
+		if _, c := w.server(); c.Reason == "NewestVersionOnly" || c.Reason == "Restarting" {
+			t.Fatalf("Ready %+v", c)
+		}
+	}
+}
+
+// A server with a connection is read through the console: the refusal arrives as its own answer.
+func TestConsoleReaderReportsTheRefusedVersion(t *testing.T) {
+	needEnv(t)
+	ns := fmt.Sprintf("ambit-restart-conn-%d", time.Now().UnixNano())
+	namespace(t, ns)
+	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(VersionRefusedHeader, "true")
+		if strings.HasSuffix(r.URL.Path, "/chosen") {
+			w.Header().Set("X-Ambit-Reader-Chosen", "true")
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer console.Close()
+	read := ConsoleTools{URL: console.URL}
+	for _, name := range []string{"chosen", "plain"} {
+		if _, err := read.List(t.Context(), v1.Server{ObjectMeta: metav1.ObjectMeta{Name: name}}); !errors.Is(err, ErrVersionRefused) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	conn := boundConn(ns)
+	s := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "chosen", Namespace: ns}, Spec: v1.ServerSpec{URL: conn.Spec.ServerURL, Transport: "streamable-http", Connection: conn.Name}}
+	for _, o := range []client.Object{conn, s} {
+		if err := envClient.Create(t.Context(), o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, ListTools: read.List}
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := envClient.Get(t.Context(), client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(s.Status.Conditions, "Ready"); c == nil || c.Reason != "NewestVersionOnly" || c.Message != newestVersionOnlyMessage {
+		t.Fatalf("Ready %+v", c)
 	}
 }

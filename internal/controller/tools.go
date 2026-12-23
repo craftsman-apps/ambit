@@ -772,14 +772,23 @@ var ErrNoReader = errors.New("no tool reader")
 // ReaderChosenError: the console could not read a per-user server's tools, and an admin has chosen a reader for it (consent is stored).
 // Status 503: the chosen reader cannot be used (Reason says why and what to do); another status: the read itself failed.
 type ReaderChosenError struct {
-	Status int
-	Reason string
+	Status         int
+	Reason         string
+	VersionRefused bool // the server does not accept ServerProtocolVersion
+}
+
+func (e *ReaderChosenError) Is(target error) bool {
+	return target == ErrVersionRefused && e.VersionRefused
 }
 
 func (e *ReaderChosenError) Error() string { return fmt.Sprintf("console tools: status %d", e.Status) }
 
 // CannotUse: the chosen reader cannot be used now (broken or offboarded account, server not bound), as opposed to a failed read.
 func (e *ReaderChosenError) CannotUse() bool { return e.Status == http.StatusServiceUnavailable }
+
+// VersionRefusedHeader says on a failed answer of the console's tool reader that the server does not accept
+// ServerProtocolVersion: the answer's text is the vendor's and is not read for it.
+const VersionRefusedHeader = "X-Ambit-Protocol-Refused"
 
 // ConsoleTools asks the console (port 8083) for a per-user server's tools; the console reads them with
 // the consenting admin's grant and returns metadata only.
@@ -814,12 +823,16 @@ func (c ConsoleTools) List(ctx context.Context, s v1.Server) ([]v1.Tool, error) 
 	default:
 		// The console says in a header when an admin chose a reader for the server: then the server is pinned from now on, whatever the
 		// answer. The header comes before the body, so a body that is too long, or does not come, changes nothing.
+		refused := resp.Header.Get(VersionRefusedHeader) == "true"
 		if resp.Header.Get("X-Ambit-Reader-Chosen") == "true" {
 			var fail struct {
 				Reason string `json:"reason"`
 			}
 			_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&fail) // the text is a help; its failure is not an error
-			return nil, &ReaderChosenError{Status: resp.StatusCode, Reason: fail.Reason}
+			return nil, &ReaderChosenError{Status: resp.StatusCode, Reason: fail.Reason, VersionRefused: refused}
+		}
+		if refused {
+			return nil, fmt.Errorf("console tools: %w", ErrVersionRefused)
 		}
 		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict {
 			return nil, ErrNoReader

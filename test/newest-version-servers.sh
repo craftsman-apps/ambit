@@ -44,7 +44,13 @@ listed() { try_tools "$(token user09)"; [[ "$TOOLS" == *nv-time_* && "$TOOLS" ==
 
 ensure_llm_setup "$NS"
 setup
-[[ "$MODE" != setup ]] || { FINISHED=1; echo "applied the three servers"; exit 0; }
+if [[ "$MODE" == setup ]]; then
+  # The upgrade check needs 0.9.0 to have asked the servers (that is what locks them): wait until it has their tools.
+  for n in $NAMES; do
+    wait_for 600 "[[ -n \"\$(kubectl -n '$NS' get $S/$n -o jsonpath='{.status.tools[*].name}')\" ]]" || fail "0 $n: the tools are not read yet"
+  done
+  FINISHED=1; echo "applied the three servers, and their tools are read"; exit 0
+fi
 toolhive_settled "$NS" 300 || fail "the ToolHive proxies are still restarting"
 for n in $NAMES; do
   kubectl -n "$NS" wait "$S/$n" --for=condition=Ready --timeout=600s >/dev/null || fail "$n is not Ready: $(kubectl -n "$NS" get "$S/$n" -o yaml)"
@@ -76,6 +82,7 @@ echo "3 the open session, while nv-time restarts: $(head -c 600 <<<"$during")"
 wait_for 180 '[[ -n "$(pod_uid nv-time)" && "$(pod_uid nv-time)" != "'"$old"'" ]]' || fail "3 the pod was not replaced"
 kubectl -n "$NS" wait "$S/nv-time" --for=condition=Ready --timeout=600s >/dev/null || fail "3 nv-time is not Ready again"
 wait_for 180 listed || fail "3 the tools are not listed in a new session: $TOOLS"
+mcp_open "$(token user09)" # listed opens its session in a subshell, and the old session has no initialize at the new pod
 r=$(call nv-time_get_current_time '{"timezone":"UTC"}')
 [[ "$r" == ok* ]] || fail "3 a new session cannot call the restarted server: $r"
 pass "3 a deleted server pod: a new session lists and calls it"

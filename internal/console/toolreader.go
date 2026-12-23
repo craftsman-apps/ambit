@@ -390,6 +390,9 @@ func (t *ToolReader) read(ctx context.Context, s *v1.Server) (ToolsResult, error
 		return ToolsResult{}, err
 	}
 	tools, err := t.List(ctx, nil, controller.Endpoint(*s), s.Spec.Transport, tok)
+	if errors.Is(err, controller.ErrVersionRefused) {
+		return ToolsResult{}, fmt.Errorf("list tools of %s: %w", controller.Endpoint(*s), controller.ErrVersionRefused)
+	}
 	if err != nil {
 		return ToolsResult{}, fmt.Errorf("list tools of %s: %s", controller.Endpoint(*s), redactTokens(err.Error(), g))
 	}
@@ -446,6 +449,9 @@ func (t *ToolReader) Handler() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), t.budget())
 		defer cancel()
 		res, err := t.Tools(ctx, r.PathValue("server"))
+		if errors.Is(err, controller.ErrVersionRefused) {
+			w.Header().Set(controller.VersionRefusedHeader, "true")
+		}
 		var chosen *chosenErr
 		if errors.As(err, &chosen) {
 			// An admin chose a reader for this server. The controller reads the fact from this header, which the vendor's text cannot push out

@@ -72,7 +72,7 @@ wait_for 120 '[[ $(ch "$qlim1") == 1 ]]' || fail "1 the daily request refusal is
 # ratelimit service's numbers, not the Budget's).
 grep -qi '^retry-after: [0-9]' "$W/h" && grep -qi '^content-type: application/json' "$W/h" && ! grep -qi '^x-ratelimit-' "$W/h" ||
   fail "1 refusal headers: $(tr -d '\r' <"$W/h" | tr '\n' ' ')"
-grep -q '"type":"insufficient_quota"' "$W/llm" && grep -q 'A Budget limit was reached' "$W/llm" && grep -q 'Retry-After header' "$W/llm" || fail "1 refusal body: $(cat "$W/llm")"
+grep -q '"type":"insufficient_quota"' "$W/llm" && grep -q 'A Budget limit was reached' "$W/llm" && grep -Eq 'Try again in (about [0-9]+ (minutes|hours|days) \([0-9]+ seconds\)|[0-9]+ seconds?)\.' "$W/llm" || fail "1 refusal body: $(cat "$W/llm")"
 m=$(outcome "$M")
 [[ "$m" == passed* ]] || fail "1 user09 was counted against eng: $m"
 pass "1 user01: $r1, $r2, then blocked with 429 (limit 2/day), an error body, Retry-After and no x-ratelimit-*; user09 unaffected ($m)"

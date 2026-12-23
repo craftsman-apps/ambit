@@ -74,7 +74,7 @@ ORDER BY Timestamp DESC
 
 ### Addresses in the access log
 
-The console is served by the same gateway as the models and MCP servers, and the gateway's access log records the **path and the query** of each request (in `otel.otel_logs` as `url.path` and `url.query`, and in the line of the gateway pod's log). So an email address that an admin searches can be there: in an Audit or Usage search, in an audit export, in a Sessions link of one person, or in the decision on a held address (`POST /api/people/<email>/resolve`), and in the lookup that your identity provider sends over SCIM (`GET /scim/v2/Users?filter=...`). Such a record follows `evidence.retention`. One of the [erase statements](offboarding.md#stored-usage-data-of-the-person) empties `url.path` and `url.query` of the records that hold the address; the line of the gateway pod's log is outside Ambit. The person page is not affected: its address holds the person ID only.
+The console is served by the same gateway as the models and MCP servers, and the gateway's access log records the **path and the query** of each request (in `otel.otel_logs` as `url.path` and `url.query`, and in the line of the gateway pod's log). So an email address that an admin searches can be there: in an Audit or Usage search, in an audit export, in a Sessions link of one person, or in the decision on a held address (`POST /api/people/<email>/resolve`), and in the lookup that your identity provider sends over SCIM (`GET /scim/v2/Users?filter=...`). Such a record follows `evidence.retention`. The [erase statements](offboarding.md#stored-usage-data-of-the-person) empty `url.path`, `url.query` and the record's `Body` (method, path and status) where they hold the address; the line of the gateway pod's log is outside Ambit. The person page is not affected: its address holds the person ID only.
 
 ## Why a call was refused
 
@@ -118,6 +118,41 @@ The call detail also shows **Person**, the random person ID of the call (empty f
 **`mcp-version` and `event-stream` are not counted as calls.** A normal client can cause them: it tries the newest MCP version first, or asks for the event stream. So [Usage](usage.md), the Overview and the Sessions page leave these records out, from the requests and from the refused calls. The Audit page and the [evidence export](compliance.md#evidence-exports) keep them with their reason. To see how many there are, open **Audit** and set **Reason refused** to one of the two codes (or call `GET /api/audit?refusal=event-stream`; the `total` of the answer is the number). A client that repeats the request without end shows there.
 
 Every other refused call counts as **Refused by policy** in Audit, [Usage](usage.md), the Overview and the evidence export by the same rule: a status of 401 or 403, a 429 with a Budget limit, or a refusal reason together with a failed answer (an error, or a status of 400 and up). A tool call refused in an MCP answer (HTTP 200 with a JSON-RPC error) is a refusal when it has a reason and the error. A call that has a reason but was served (HTTP 200, no error) is not a refusal: for a short time after a rules change the access log still has the old rules, and a call the new rules allow can carry a reason from them. Other kinds of records (those with `ambit.kind` set) may use the same attribute names for their own meaning; the calls on this page are the records with no `ambit.kind`, so always filter on `ambit.kind` in your own SQL.
+
+## Times with missing records
+
+Audit records are kept when one part of Ambit restarts, and when Ambit is upgraded; a crash can lose the last seconds. If the audit database is away at the moment a collector stops, the records that wait in that collector are lost.
+
+Ambit does not say how many records a crash lost: the gateway counts nothing, and a killed process takes its counters with it, so no number would be honest. It names the **time** in which records can be missing. The console watches the pods of the audit path in its namespace (the gateways, `ambit-guard`, `ambit-controller`, `ambit-auth`, the collector and the bundled ClickHouse) and writes one record with `ambit.kind = 'audit-gap'` when:
+
+| What happened | `ambit.gap.reason` | Time in the record |
+|---|---|---|
+| A container of a gateway, the guard, the controller, `ambit-auth` or the collector ended with an exit code other than 0 | `unclean-stop` | from 2 seconds before the end until the end |
+| Such a pod was removed while its container ran, so there is no end state | `pod-lost` | from 2 seconds before the pod stopped being ready until the removal |
+| No collector was ready | `no-collector` | from the last ready moment until the next one |
+| A collector ended, cleanly or not, while the bundled ClickHouse had no ready pod | `store-away` | from the moment ClickHouse was away until the end |
+
+One event gives one record. When the collector ends and is then not ready, that is one record: it has the reason of the end and lasts until a collector is ready again. A clean stop, a rollout, a pod that never started and a part that you switch off give no record. A removal of the only collector pod (`kubectl delete pod`, a node drain) leaves a time without a ready collector, and that is recorded.
+
+The **Audit** page shows the times of the chosen period above the results: at most five lines, the newest first, then the number of the others. The record is also in the Audit log ZIP of the [evidence export](compliance.md#evidence-exports) (`audit-gaps.csv`), in the copy for [your monitoring](#send-records-to-your-monitoring) and in the metric `ambit_audit_gaps_total{part,reason}` (alert [`AmbitAuditGap`](alerts.md)). No record holds a pod log, an environment value or the name of a Secret.
+
+While no collector is ready the console keeps the record in the ConfigMap `ambit-audit-gaps` (up to 200 records; after that the oldest is given up and the console logs it) and sends it when a collector is ready. Only the console may write this ConfigMap (the admission policies fence it by name and by its label `ambitproject.dev/audit-gaps`, so a delete of many objects is refused too); it is not part of the Helm release and can be deleted after `helm uninstall`. So the page shows the time only after the collector is back; during the outage the alert `AmbitAuditCollectorDown` tells you. A record can reach your monitoring twice; the Audit page and the export count it once by `ambit.gap.id`.
+
+**Limits.** No line does not prove that no record is missing:
+
+- A pod that was deleted while the console was not running is not seen. After its own restart the console reads the last end state of the containers that still exist, and nothing else. A deletion that the console saw but had not yet written to the ConfigMap `ambit-audit-gaps` when the console stopped is lost too.
+- A time without a ready collector, or without ClickHouse, that begins and ends while the console is not running is not seen.
+- A collector that was never ready gives no record: a first install has no gap before the first ready collector.
+- A pod on a dead node shows only when its pod is removed: until then the console sees it as not ready, not gone.
+- The time in a record can be shorter than the real one. It is 2 seconds because a part normally hands its records on within 2 seconds. When a collector crashes while ClickHouse is slow, refuses inserts, or is an external one that is away, all records in that collector's queue are lost, and they can be many minutes old. When the guard, the controller or `ambit-auth` crashes while the collector refuses records, up to 60 seconds can be lost.
+- With an external ClickHouse, a collector that stops cleanly while the database is away gives no record.
+- When a node dies, Kubernetes marks its pods as not ready only after about 40 to 50 seconds (its default). The loss begins up to that much before the time in the record.
+- When a node crashes and starts again, the container runtime reports the time it came back as the end. The record starts when the pod stopped being ready, if the console saw that; else it names the time the node came back.
+- While the console cannot write the ConfigMap `ambit-audit-gaps`, it keeps up to 1,000 observations in memory and logs it; a restart of the console loses them.
+- A collector that crashes just after it took a record can lose it; the metric, the alert and the console log still have it.
+- The console does not watch itself, the Hydra public front or `ambit-capture`, and not an external ClickHouse.
+- Records that are lost while the parts run (memory pressure, full queues, a refused token) give no line here; they have their own alerts.
+- The watch needs `evidence.enabled`; with it the console's service account may `get`, `list` and `watch` pods in the release namespace only. The console can then read the specs of all pods in the namespace, including plain environment values and arguments.
 
 ## Session fields in the record
 
@@ -278,6 +313,11 @@ These are all the fields: the attributes in the tables below, and the other fiel
 | `ambit.app.tools` | The tools approved (a JSON array) |
 | `ambit.app.dropped_approvals` | How many old approvals were dropped |
 | `ambit.app.refused_reason` | Why the console refused an attempt: a fixed sentence, not a code (for example `role viewer may not add servers directly`). It can name a person or a role |
+| `ambit.gap.id` | A time with missing records: the name of the event, the same if the record is sent twice |
+| `ambit.gap.part` | The part of the audit path: `gateway`, `guard`, `controller`, `auth` or `collector` |
+| `ambit.gap.reason` | `unclean-stop`, `pod-lost`, `no-collector` or `store-away` |
+| `ambit.gap.from` | Start of the time (UTC, RFC 3339) |
+| `ambit.gap.to` | End of the time (UTC, RFC 3339); it is also the time of the record |
 | `ambit.test.action` | Console test record: the action |
 | `ambit.test.created` | Whether a test key was made |
 | `ambit.test.key_deleted` | Whether it was deleted |

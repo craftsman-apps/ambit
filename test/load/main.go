@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/signal"
 	"sort"
@@ -121,7 +122,8 @@ type senderStats struct {
 }
 
 // statsDoc is the JSON document of -stats-file: the totals of all cohorts, the status counts of the measured
-// requests (status "0" is a transport error or a timeout with no HTTP answer) and the merged percentiles.
+// requests (status "0" when nothing was written to a connection, "-1" when the request was written and no HTTP
+// answer came) and the merged percentiles.
 // statuses holds every answer of a measured request; completed counts HTTP 200 answers read whole and accepted
 // (also with -mcp, where a JSON-RPC error or a tool result with isError does not count as completed). A status 200
 // whose body was cut short is counted in statuses as 200 and in errors, not in completed.
@@ -155,6 +157,18 @@ func statsOf(offered, completed, errs []int, lat [][]float64, statuses map[int]i
 	return doc
 }
 
+// sessionLine is one line of -sessions-file: the 16 hex character session hash, the dispatch time (RFC 3339 UTC
+// with milliseconds), the result: the HTTP status; 0 when nothing of the request was written to a connection
+// (dial refused or failed); -1 when something was written (fully or partly) and no HTTP answer came; and 1 when the
+// tool counts the request as successful, else 0 (a 200 can carry an MCP error).
+func sessionLine(hash string, dispatched time.Time, status int, ok bool) string {
+	success := 0
+	if ok {
+		success = 1
+	}
+	return fmt.Sprintf("%s\t%s\t%d\t%d", hash, dispatched.UTC().Format("2006-01-02T15:04:05.000Z"), status, success)
+}
+
 // headers is a repeated -header "Name: value" flag (an MCP session id, an Accept header).
 type headers [][2]string
 
@@ -177,6 +191,9 @@ type requestSpec struct {
 	mcp           bool
 	sessionHeader string
 	sessionID     string
+	// mcpSessionFile, when set, is read at each request for the Mcp-Session-Id header (a caller can replace the
+	// session ID during a long run, for example after an upgrade restarted the gateway).
+	mcpSessionFile string
 	// scheduled is the tick time of the schedule; latency is measured from it to the first byte, so a delayed
 	// dispatch (a busy node) shows in the reported percentiles. Zero means now (a direct call in a test).
 	scheduled time.Time
@@ -254,6 +271,13 @@ func doRequest(client *http.Client, spec requestSpec) (ok bool, status int, ms f
 	if err != nil {
 		return false, 0, 0, nil, "request: " + err.Error()
 	}
+	var written atomic.Bool
+	trace := &httptrace.ClientTrace{
+		GotConn:      func(httptrace.GotConnInfo) { written.Store(true) },
+		WroteHeaders: func() { written.Store(true) },
+		WroteRequest: func(httptrace.WroteRequestInfo) { written.Store(true) },
+	}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	if spec.tokenFile != "" {
 		tok, _ := os.ReadFile(spec.tokenFile)
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
@@ -264,6 +288,13 @@ func doRequest(client *http.Client, spec requestSpec) (ok bool, status int, ms f
 	}
 	if spec.sessionHeader != "" && spec.sessionID != "" {
 		req.Header.Set(spec.sessionHeader, spec.sessionID)
+	}
+	if spec.mcpSessionFile != "" {
+		if b, rerr := os.ReadFile(spec.mcpSessionFile); rerr == nil {
+			if sid := strings.TrimSpace(string(b)); sid != "" {
+				req.Header.Set("Mcp-Session-Id", sid)
+			}
+		}
 	}
 	sent := spec.scheduled
 	if sent.IsZero() {
@@ -305,6 +336,9 @@ func doRequest(client *http.Client, spec requestSpec) (ok bool, status int, ms f
 		}
 	}
 	if err != nil {
+		if status == 0 && written.Load() {
+			status = -1
+		}
 		return false, status, ms, body, failure(err, status, body)
 	}
 	if status != 200 {
@@ -425,8 +459,9 @@ func main() {
 	mcp := flag.Bool("mcp", false, "the requests are MCP calls: an HTTP 200 whose answer is a JSON-RPC error or a tool result with isError is an error")
 	sessionHeader := flag.String("session-header", "", "if set, send a unique value <session-prefix>-<n> in this header for each measured request (the warm-up sends none)")
 	sessionPrefix := flag.String("session-prefix", "", "prefix for -session-header")
+	mcpSessionFile := flag.String("mcp-session-file", "", "optional: read the Mcp-Session-Id header from this file for each request")
 	maxInFlight := flag.Int("max-in-flight", 0, "maximum requests in flight; a measured request that arrives while the limit is reached is skipped and counted in sender.skipped (0 = no limit)")
-	sessionsFile := flag.String("sessions-file", "", "optional: write the 16 hex character session hash (SHA-256 prefix) of each measured request actually dispatched, one per line")
+	sessionsFile := flag.String("sessions-file", "", "optional: write the 16 hex character session hash (SHA-256 prefix), the dispatch time (RFC 3339 UTC with milliseconds) and the HTTP result (0 for no HTTP answer), tab-separated, of each measured request actually dispatched, one per line")
 	var extra headers
 	flag.Var(&extra, "header", "extra request header, Name: value (repeatable)")
 	flag.Parse()
@@ -517,7 +552,7 @@ func main() {
 	go func() { <-sig; close(stop) }()
 	i := 0
 	sessionSeq := 0
-	sender := runSchedule(start, interval, *dur, *warm, stop, tick.C, time.Now, func(scheduled, _ time.Time, measured bool) {
+	sender := runSchedule(start, interval, *dur, *warm, stop, tick.C, time.Now, func(scheduled, sent time.Time, measured bool) {
 		cohort := i % len(bodies)
 		body := bodyFor(i, bodies)
 		i++
@@ -532,6 +567,8 @@ func main() {
 			}
 		}
 		sessionID := ""
+		sessionHash := ""
+		var sessionTime time.Time
 		if measured {
 			offered[cohort]++
 			if *sessionHeader != "" {
@@ -539,14 +576,17 @@ func main() {
 				sessionSeq++
 				if sessionsW != nil {
 					h := sha256.Sum256([]byte(sessionID))
-					fmt.Fprintf(sessionsW, "%x\n", h[:8])
+					sessionHash = fmt.Sprintf("%x", h[:8])
+					// The dispatch time is the tick time the sender used for this request; the result (HTTP status or
+					// 0 for no answer) is written with it after the request returns.
+					sessionTime = sent
 				}
 			}
 		}
 		spec := requestSpec{url: *url, body: body, tokenFile: *tokenFile, headers: extra, mcp: *mcp,
-			sessionHeader: *sessionHeader, sessionID: sessionID, scheduled: scheduled}
+			sessionHeader: *sessionHeader, sessionID: sessionID, mcpSessionFile: *mcpSessionFile, scheduled: scheduled}
 		wg.Add(1)
-		go func(sent time.Time, cohort int, measured bool, spec requestSpec) {
+		go func(sent time.Time, cohort int, measured bool, sessionHash string, sessionTime time.Time, spec requestSpec) {
 			defer wg.Done()
 			if sem != nil {
 				defer func() { <-sem }()
@@ -556,6 +596,9 @@ func main() {
 			defer mu.Unlock()
 			if !measured {
 				return
+			}
+			if sessionsW != nil && sessionHash != "" {
+				fmt.Fprintln(sessionsW, sessionLine(sessionHash, sessionTime, status, ok))
 			}
 			statuses[status]++
 			if answers != nil {
@@ -568,7 +611,7 @@ func main() {
 				errs[cohort]++
 				causes[cause]++
 			}
-		}(scheduled, cohort, measured, spec)
+		}(scheduled, cohort, measured, sessionHash, sessionTime, spec)
 	})
 	wg.Wait()
 	if n := skipped.Load(); n > 0 {

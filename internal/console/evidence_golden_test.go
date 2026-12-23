@@ -21,6 +21,7 @@ func goldenCH() *fakeCH {
 		{evT0.Add(5 * time.Hour), "", "", "", "crm", "=cmd", "audit", "found", "=my-rule"}}
 	ch.app = [][]driver.Value{{evT0.Add(time.Hour), "approved", "=cmd@example.com", "admin", "github", "req-1", "ana@example.com", "ghcr.io/x/y@sha256:1", "", "ok", "", `["a","b"]`, ""}}
 	ch.refusals = [][]driver.Value{{evT0.Add(6 * time.Hour), "console-api", "not-signed-in", "ana@example.com", "admin", "GET /api/keys", "401", "", "", "10.0.0.9", "", "4"}}
+	ch.gaps = [][]driver.Value{{evT0.Add(7 * time.Hour), evT0.Add(7*time.Hour + 2*time.Second), "gateway", "unclean-stop"}}
 	return ch
 }
 

@@ -192,7 +192,7 @@ check 'e=one("Deployment","ambit-console")["spec"]["template"]["spec"]["containe
 assert {"name":"AMBIT_TEST_HOOKS","value":"true"} in e' "kind values enable the test hooks"
 check 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
 assert "passwordConnector" not in c["oauth2"] and "staticClients" not in c, c' "no password grant or ambit-cli without jwt.dex"
-# Dex on the console host: an allowlist of the paths that browsers and the CLI use, no Range header, only the grants Ambit uses,
+# Dex on the console host: an allowlist of the paths that browsers and the CLI use, no Range header, one content type set by the Gateway, only the grants Ambit uses,
 # and port 5556 only for the pods that need it.
 check 'r=one("HTTPRoute","ambit-console")["spec"]
 assert len(r["rules"])==2, r["rules"]
@@ -200,7 +200,7 @@ dex,rest=r["rules"]
 m=sorted((x.get("method",""),x["path"]["type"],x["path"]["value"]) for x in dex["matches"])
 assert m==[("","Exact","/dex/.well-known/openid-configuration"),("","Exact","/dex/approval"),("","Exact","/dex/keys"),("","PathPrefix","/dex/auth"),
   ("","PathPrefix","/dex/callback"),("","PathPrefix","/dex/static"),("","PathPrefix","/dex/theme"),("POST","Exact","/dex/token")], m
-assert dex["filters"]==[{"type":"RequestHeaderModifier","requestHeaderModifier":{"remove":["Range"]}}], dex["filters"]
+assert dex["filters"]==[{"type":"RequestHeaderModifier","requestHeaderModifier":{"remove":["Range"],"set":[{"name":"Content-Type","value":"application/x-www-form-urlencoded"}]}}], dex["filters"]
 assert dex["backendRefs"]==[{"name":"ambit-dex","port":5556}], dex["backendRefs"]
 # nothing else of Dex is routed: no path of the other rule is under /dex, and the console rule is the catch-all
 assert rest["matches"]==[{"path":{"type":"PathPrefix","value":"/"}}] and rest["backendRefs"]==[{"name":"ambit-console","port":8080}], rest
@@ -214,7 +214,7 @@ def routed(path):
 for bad in ("/dex","/dex/","/dex/userinfo","/dex/userinfo/","/dex/token/introspect","/dex/token/","/dex/device","/dex/device/code","/dex/device/token","/dex/authx","/dex/callbackx","/dex/keys/x","/dex//userinfo","//dex/userinfo","/dex/healthz","/dex/logout"):
     assert not routed(bad), bad
 for good in ("/dex/auth","/dex/auth/local","/dex/auth/local/login","/dex/callback","/dex/callback/oidc","/dex/approval","/dex/static/main.css","/dex/theme/styles.css","/dex/keys","/dex/token","/dex/.well-known/openid-configuration"):
-    assert routed(good), good' "Dex on the console host: the paths that browsers and the CLI use, no Range header, nothing else routed"
+    assert routed(good), good' "Dex on the console host: the paths that browsers and the CLI use, no Range header, the form content type, nothing else routed"
 check 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
 assert c["oauth2"]["grantTypes"]==["authorization_code","refresh_token"], c["oauth2"]' "Dex: no password, token exchange or device code grant without gateway tokens"
 check 'n=one("NetworkPolicy","ambit-dex")["spec"]
@@ -298,9 +298,9 @@ for s in ['system:serviceaccount:ambit-system:ambit-console','authentication.kub
   assert s in we, s
 assert [v['expression'] for v in w['validations']]==['variables.console || variables.cleanup'], w['validations']
 assert w['validations'][0]['message']=='only the Ambit console may write personal API key objects', w
-sel=['ambitproject.dev/key','ambitproject.dev/key-owner-record','ambitproject.dev/key-event','ambitproject.dev/agent','ambitproject.dev/agent-stops','ambitproject.dev/oauth-rotation']
+sel=['ambitproject.dev/key','ambitproject.dev/key-owner-record','ambitproject.dev/key-event','ambitproject.dev/agent','ambitproject.dev/agent-stops','ambitproject.dev/oauth-rotation','ambitproject.dev/audit-gaps']
 bs={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding'}
-assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-access-log-fence','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-capture-state-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators'}, list(bs)
+assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(7)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-access-log-fence','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-capture-state-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators'}, list(bs)
 assert all(('paramRef' in b)==(n=='ambit-mcpserver-secrets') for n,b in bs.items()), bs
 bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name'); bs.pop('ambit-access-mode-writer'); bs.pop('ambit-access-log-fence'); bs.pop('ambit-capture-writer'); bs.pop('ambit-capture-keys-writer'); bs.pop('ambit-capture-state-writer')
 bs.pop('ambit-sa-token-secrets'); bs.pop('ambit-mcpserver-pod-settings'); bs.pop('ambit-router-scale-only'); bs.pop('ambit-component-accounts'); bs.pop('ambit-workload-host-settings'); bs.pop('ambit-mcpserver-proxy-accounts'); bs.pop('ambit-mcpserver-secrets'); bs.pop('ambit-toolhive-workload-secrets'); bs.pop('ambit-toolhive-secret-refs'); bs.pop('ambit-workload-creators')
@@ -308,7 +308,7 @@ for n,b in bs.items():
   i=int(n[-1])
   assert b['policyName']=='ambit-keys-writer' and b['validationActions']==['Deny'], b
   assert b['matchResources']['namespaceSelector']=={'matchLabels':{'kubernetes.io/metadata.name':'ambit-system'}}, b
-  assert b['matchResources']['objectSelector']=={'matchExpressions':[{'key':sel[i],'operator':'Exists'}]}, b" "admission: console-only writes to key objects (six label bindings), cleanup exempt, no Lease-holder check"
+  assert b['matchResources']['objectSelector']=={'matchExpressions':[{'key':sel[i],'operator':'Exists'}]}, b" "admission: console-only writes to key objects (seven label bindings), cleanup exempt, no Lease-holder check"
 check_qs "p=one('ValidatingAdmissionPolicy','ambit-key-lease')['spec']
 assert p['failurePolicy']=='Fail' and 'paramKind' not in p, p
 r=p['matchConstraints']['resourceRules'][0]
@@ -324,6 +324,15 @@ rule=[x for x in r if x['apiGroups']==[''] and set(x['resources'])=={'secrets','
 assert any(set(x['verbs'])=={'get','list','watch','create','update','patch','delete'} for x in rule), r
 l=[x for x in r if x['apiGroups']==['coordination.k8s.io']]
 assert len(l)==1 and l[0]['resources']==['leases'] and set(l[0]['verbs'])=={'get','create','update'}, l" "console Role: key objects and Lease (no Lease delete)"
+# Audit gaps: the console watches the pods of the release namespace, only with the audit trail on, and never cluster-wide.
+check_qs "r=one('Role','ambit-console')['rules']
+assert [x for x in r if 'pods' in x['resources']]==[{'apiGroups':[''],'resources':['pods'],'verbs':['get','list','watch']}], r
+assert not [x for x in r if any(res == '*' or res.startswith('pods/') for res in x['resources'])], r
+assert not any(d['kind']=='ClusterRoleBinding' and any(s['name']=='ambit-console' for s in d['subjects']) and any('pods' in x.get('resources',[]) for x in one('ClusterRole',d['roleRef']['name'])['rules']) for d in docs)" "console Role: pods get, list, watch in the release namespace only, no wildcard and no pods/ subresource"
+helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=false |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+r=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='Role' and x['metadata']['name']=='ambit-console'][0]['rules']
+assert not any('pods' in x['resources'] for x in r), r" || { echo "FAIL chart: without the audit trail the console has no right on pods"; exit 1; }
 # The step-up password check reads the Secret the console made for the bootstrap admin: by name only, never list or watch by name.
 check_qs "r=one('Role','ambit-console')['rules']
 named=[x for x in r if x['apiGroups']==[''] and x.get('resources')==['secrets'] and x.get('resourceNames')]
@@ -856,8 +865,20 @@ for d in docs:
                 assert r.get("optional") is not True, (d["metadata"]["name"],e["name"],r)
 names={n for _,n in found}
 assert {"CLICKHOUSE_PASSWORD","AMBIT_CAPTURE_CLICKHOUSE_PASSWORD","AMBIT_COLLECTOR_CLICKHOUSE_READY"}<=names, found' "every ClickHouse password variable (the three users) is not optional"
+# The server's own config has both reports on; Ambit's file in config.d switches them off and removes the address.
+check 'import xml.etree.ElementTree as ET
+r=ET.fromstring(one("ConfigMap","ambit-clickhouse-config")["data"]["ambit-low-memory.xml"]).find("send_crash_reports")
+assert r is not None and r.findtext("enabled")=="false" and r.findtext("send_logical_errors")=="false" and r.find("endpoint").attrib=={"remove":"1"}, r' "ClickHouse sends no crash reports and no reports of logical errors to its maker"
 # every Go sender has the token file: the guard, the controller, the console, ambit-auth and the front of the Hydra pods (an optional Secret volume: no sender waits for the console to start)
 snd=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/frontdoor/values.yaml -f test/oauth/values.yaml --set evidence.enabled=true,protection.enabled=true,mcp.enabled=true)
+# Every route rule that reaches Dex, with every Gateway and sign-in setup, has the two header rules.
+for c in out qs snd bothgw; do
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+rules=[(d['metadata']['name'],ru) for d in yaml.safe_load_all(sys.stdin) if d and d['kind'].endswith('Route') for ru in d['spec'].get('rules',[]) if any(b['name']=='ambit-dex' for b in ru.get('backendRefs',[]))]
+assert rules
+for n,ru in rules:
+    assert ru.get('filters')==[{'type':'RequestHeaderModifier','requestHeaderModifier':{'remove':['Range'],'set':[{'name':'Content-Type','value':'application/x-www-form-urlencoded'}]}}], (n,ru.get('filters'))" <<<"${!c}" || { echo "FAIL chart: every route to Dex removes Range and sets the form content type ($c)"; exit 1; }
+done
 out=$snd check 'want={"ambit-guard","ambit-controller","ambit-console","ambit-auth","ambit-hydra"}
 got=set()
 for d in docs:
@@ -1233,9 +1254,9 @@ ar=[e["value"] for c in one("Deployment","ambit-auth")["spec"]["template"]["spec
 ar=ar[0]
 # The DSN and the system secret come from Secrets only, never as a value (the proxy reads only its namespace).
 for c in p["initContainers"]+p["containers"]:
-  for e in c.get("env",[]): assert ("valueFrom" in e and "secretKeyRef" in e["valueFrom"] and "value" not in e) or (c["name"]=="hydra-admin" and e=={"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}}) or (c["name"]=="hydra-public" and e in ({"name":"AMBIT_OTLP_ENDPOINT","value":"ambit-otel-collector:4317"},{"name":"AMBIT_OTEL_TOKEN_FILE","value":"/var/run/ambit/collector-token/token"},{"name":"AMBIT_AUTH_RESOURCE","value":ar})) or (c["name"]=="hydra" and e in ({"name":"SERVE_PUBLIC_HOST","value":"127.0.0.1"},{"name":"SERVE_PUBLIC_PORT","value":"4443"})), (c["name"],e)
+  for e in c.get("env",[]): assert ("valueFrom" in e and "secretKeyRef" in e["valueFrom"] and "value" not in e) or (c["name"]=="hydra-admin" and e=={"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}}) or (c["name"]=="hydra-public" and e in ({"name":"AMBIT_OTLP_ENDPOINT","value":"ambit-otel-collector:4317"},{"name":"AMBIT_OTEL_TOKEN_FILE","value":"/var/run/ambit/collector-token/token"},{"name":"AMBIT_AUTH_RESOURCE","value":ar})) or (c["name"]=="hydra" and e in ({"name":"SERVE_PUBLIC_HOST","value":"127.0.0.1"},{"name":"SERVE_PUBLIC_PORT","value":"4443"},{"name":"SQA_OPT_OUT","value":"true"})), (c["name"],e)
 hy=[c for c in p["containers"] if c["name"]=="hydra"][0]
-assert {e["name"] for e in hy["env"]}=={"DSN","SECRETS_SYSTEM","SERVE_PUBLIC_HOST","SERVE_PUBLIC_PORT"}, hy["env"]
+assert {e["name"] for e in hy["env"]}=={"DSN","SECRETS_SYSTEM","SERVE_PUBLIC_HOST","SERVE_PUBLIC_PORT","SQA_OPT_OUT"}, hy["env"]
 assert [c for c in p["containers"] if c["name"]=="hydra-keys"][0]["readinessProbe"]["httpGet"]["path"]=="/readyz"' "Hydra pods start one at a time, check the database first, migrate, run read-only and non-root, and take every secret from a Secret"
 check_oa 'import json
 cm=one("ConfigMap","ambit-hydra")["data"]["hydra.yml"]; c=yaml.safe_load(cm)

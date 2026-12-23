@@ -43,6 +43,13 @@ ap9_ch() {
   if (( n > total )); then n=$total; fi
   sed -n "${n}p" "$CH_ROWS"
 }
+ap9_ch_stdin() {
+  cat > "$SQL_FILE"
+  local n; n=$(cat "$POLLS_FILE" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$POLLS_FILE"
+  local total; total=$(wc -l < "$CH_ROWS" | tr -d ' ')
+  if (( n > total )); then n=$total; fi
+  sed -n "${n}p" "$CH_ROWS"
+}
 ap9_collector_metrics() { cat "$METRICS_FILE"; }
 metrics_drained() {
   cat > "$METRICS_FILE" <<'METRICS'
@@ -70,7 +77,7 @@ check "late: confirmed row" "$(printf '%s' "$row" | awk -F'\t' '{print $1" "$2" 
 check "late: polled until stable after the late record arrived" "$([[ $(cat "$POLLS_FILE") -ge 4 ]] && echo yes || echo no)" yes
 check_contains "late: SQL joins the dispatched hashes" "$(cat "$SQL_FILE")" "'aaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbb'"
 check "late: unrelated hash not in the join" "$(grep -c cccccccccccccccc "$SQL_FILE")" 0
-check_contains "late: SQL counts unrelated rows separately" "$(cat "$SQL_FILE")" "unrelated_rows"
+check_contains "late: SQL counts unrelated rows separately" "$(cat "$SQL_FILE")" "SELECT 'total'"
 
 # Late duplicate: counts look complete for two polls, then a duplicate row arrives before the stability window ends;
 # stability resets and the confirmed count reports the duplicate (it cannot be hidden).
@@ -95,6 +102,149 @@ printf '2\t2\t0\t0\t0\n' > "$CH_ROWS"
 ap9_wait_records deadline "$HASHES" '2026-12-16 00:00:00.000000' '2026-12-16 00:00:20.000000' >/dev/null
 row=$(cat "$RAW/counts.tsv")
 check "deadline: incomplete when the exporter is not drained" "$(printf '%s' "$row" | awk -F'\t' '{print $8" "$9}')" "false false"
+
+# 36,000 hashes (720 s at 50/s): the query script goes through stdin in blocks, no hash in an argument, and the
+# block rows add up.
+BIG_HASHES=$TMP/big.hashes
+python3 - "$BIG_HASHES" <<'PYBIG'
+import sys
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    for i in range(36000):
+        f.write("%016x\t2026-12-23T10:00:05.000Z\t200\n" % (i + 1))
+PYBIG
+start_counts big
+ap9_ch_stdin() {
+  cat > "$TMP/big.sql"
+  local i
+  for i in $(seq 1 9); do printf 'block\t4000\t4000\t0\t0\t0\n'; done
+  printf 'total\t0\t0\t0\t0\t36000\n'
+}
+DRAIN_STABLE=0
+ap9_wait_records big "$BIG_HASHES" '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000' >/dev/null
+row=$(cat "$RAW/counts.tsv")
+check "36k: count confirmed and summed from blocks" "$(printf '%s' "$row" | awk -F'\t' '{print $1" "$2" "$3" "$4" "$8}')" "big 36000 36000 36000 true"
+check "36k: script on stdin is large and has no hash in arguments" "$([[ $(wc -c < "$TMP/big.sql" | tr -d ' ') -gt 600000 ]] && echo yes || echo no)" yes
+check "36k: every statement below 128 KiB" "$(python3 -c 'import sys; s=open(sys.argv[1],encoding="utf-8").read(); print("yes" if max(len(x.encode()) for x in s.split(";\n")) < 128*1024 else "no")' "$TMP/big.sql")" yes
+unset -f ap9_ch_stdin
+
+# --- part 1b: ap9_wait_extras writes ok/gap/hash/console rows and error rows, never a zero on a failed query.
+# It waits until the results are stable (EXTRAS_STABLE); the test uses 0 so one successful poll is enough.
+RAW=$TMP/raw-extras
+mkdir -p "$RAW"
+: > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
+printf 'k1\t1\t1\t1\t0\t0\t0\ttrue\ttrue\t0\t0\n' > "$RAW/counts.tsv"
+printf 'aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\t200\n' > "$RAW/hashes-k1.txt"
+EXTRAS_STABLE=0 EXTRAS_POLL=0 EXTRAS_TIMEOUT=2
+export EXTRAS_STABLE EXTRAS_POLL EXTRAS_TIMEOUT
+ap9_ch() {
+  case "$1" in
+    *"audit-gap"*) printf 'gap-1\tgateway\tunclean-stop\t2026-12-23T10:00:08Z\t2026-12-23T10:00:10Z\t2026-12-23 10:00:10.000000000\n' ;;
+    *"count() AS records"*) printf '4\t0\n' ;;
+    *) return 1 ;;
+  esac
+}
+ap9_ch_stdin() {
+  local sql; sql=$(cat)
+  case "$sql" in
+    *"ifNull(sum(c)"*) printf 'block\t1\t1\t0\t0\t0\ntotal\t0\t0\t0\t0\t0\n' ;;
+    *) printf 'block\taaaaaaaaaaaaaaaa\ndone\t\n' ;;
+  esac
+}
+ap9_wait_extras k1 '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000' true >/dev/null
+check "extras: gaps ok and gap row" "$(cat "$RAW/gaps.tsv" | tr '\n' '|')" "k1	ok|k1	gap	gap-1	gateway	unclean-stop	2026-12-23T10:00:08Z	2026-12-23T10:00:10Z	2026-12-23 10:00:10.000000000|"
+check "extras: matched ok and hash row" "$(cat "$RAW/matched.tsv" | tr '\n' '|')" "k1	ok|k1	hash	aaaaaaaaaaaaaaaa|"
+check "extras: console ok row" "$(cat "$RAW/console.tsv")" "k1	ok	4	0"
+check "extras: refreshed counts row is written" "$(cat "$RAW/counts.tsv")" "k1	1	1	1	0	0	0	true	true	0	0"
+printf 'bbbbbbbbbbbbbbbb\t2026-12-23T10:01:08.100Z\t200\n' > "$RAW/hashes-k2.txt"
+ap9_ch() { return 1; }
+ap9_ch_stdin() { cat > /dev/null; return 1; }
+ap9_wait_extras k2 '2026-12-23 10:01:00.000000' '2026-12-23 10:01:40.000000' true >/dev/null
+check_contains "extras: failed gap query is an error row" "$(cat "$RAW/gaps.tsv")" "k2	error	"
+check_contains "extras: failed gap query names the gap query" "$(cat "$RAW/gaps.tsv")" "the audit-gap query failed"
+check_contains "extras: failed matched query names the matched query" "$(cat "$RAW/matched.tsv")" "the matched hash query failed"
+check_contains "extras: failed console query names the console query" "$(cat "$RAW/console.tsv")" "the console record query failed"
+
+# A result that arrives on a later poll is seen: the first poll has no gap, the second has one; with stability the
+# helper polls again instead of reading once.
+RAW=$TMP/raw-late; mkdir -p "$RAW"; : > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
+printf 'cccccccccccccccc\t2026-12-23T10:00:08.100Z\t200\n' > "$RAW/hashes-k3.txt"
+: > "$TMP/late.calls"
+EXTRAS_STABLE=1 EXTRAS_POLL=1 EXTRAS_TIMEOUT=6
+ap9_ch() {
+  local n; n=$(( $(cat "$TMP/late.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$TMP/late.calls"
+  case "$1" in
+    *"audit-gap"*) if (( n >= 2 )); then printf 'gap-late\tgateway\tunclean-stop\t2026-12-23T10:00:08Z\t2026-12-23T10:00:10Z\t2026-12-23 10:00:10.000000000\n'; fi ;;
+    *"count() AS records"*) printf '0\t0\n' ;;
+    *) return 1 ;;
+  esac
+}
+ap9_ch_stdin() {
+  local sql; sql=$(cat)
+  case "$sql" in
+    *"ifNull(sum(c)"*) printf 'block\t1\t1\t0\t0\t0\ntotal\t0\t0\t0\t0\t0\n' ;;
+    *) printf 'done\t\n' ;;
+  esac
+}
+ap9_wait_extras k3 '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000' false >/dev/null
+check_contains "extras: a late gap result is seen after another poll" "$(cat "$RAW/gaps.tsv")" "k3	gap	gap-late	gateway	unclean-stop"
+check "extras: polled more than once" "$([[ $(cat "$TMP/late.calls") -ge 2 ]] && echo yes || echo no)" yes
+
+# A late duplicate or a late record during the extra wait is read again and replaces the window's counts row.
+for case_name in dup record; do
+  RAW=$TMP/raw-late-$case_name; mkdir -p "$RAW"
+  : > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"; : > "$RAW/counts.tsv"
+  printf 'k-%s\t2\t2\t2\t0\t0\t0\ttrue\ttrue\t0\t0\n' "$case_name" > "$RAW/counts.tsv"
+  printf 'aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\t200\nbbbbbbbbbbbbbbbb\t2026-12-23T10:00:08.200Z\t200\n' > "$RAW/hashes-k-$case_name.txt"
+  : > "$TMP/late-$case_name.calls"
+  EXTRAS_STABLE=1 EXTRAS_POLL=1 EXTRAS_TIMEOUT=8
+  ap9_ch() { printf '0\t0\n'; }
+  ap9_ch_stdin() {
+    local sql n; sql=$(cat)
+    case "$sql" in
+      *"ifNull(sum(c)"*)
+        n=$(( $(cat "$TMP/late-$case_name.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$TMP/late-$case_name.calls"
+        if [[ "$case_name" == dup ]] && (( n >= 2 )); then printf 'block\t3\t2\t1\t1\t0\ntotal\t0\t0\t0\t0\t0\n'
+        elif [[ "$case_name" == record ]] && (( n >= 2 )); then printf 'block\t2\t2\t0\t0\t0\ntotal\t0\t0\t0\t0\t0\n'
+        else printf 'block\t%s\t%s\t0\t0\t0\ntotal\t0\t0\t0\t0\t0\n' "$([[ $case_name == dup ]] && echo 2 || echo 1)" "$([[ $case_name == dup ]] && echo 2 || echo 1)"; fi ;;
+      *) printf 'block\taaaaaaaaaaaaaaaa\nblock\tbbbbbbbbbbbbbbbb\ndone\t\n' ;;
+    esac
+  }
+  ap9_wait_extras "k-$case_name" '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000' false >/dev/null
+  if [[ "$case_name" == dup ]]; then
+    check "extras: a late duplicate is read again in the settled counts" "$(awk -F'\t' '{print $3" "$4" "$5}' "$RAW/counts.tsv")" "3 2 1"
+  else
+    check "extras: a late record is read again in the settled counts" "$(awk -F'\t' '{print $3" "$4" "$5}' "$RAW/counts.tsv")" "2 2 0"
+  fi
+  check "extras: late $case_name polled more than once" "$([[ $(cat "$TMP/late-$case_name.calls") -ge 2 ]] && echo yes || echo no)" yes
+done
+
+# Point 5: refreshed counts keep the confirmed, drained and error values of ap9_wait_records, never fixed true.
+RAW=$TMP/raw-keep; mkdir -p "$RAW"; : > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
+printf 'kstate\t2\t1\t1\t0\t0\t0\tfalse\tfalse\t3\t2\n' > "$RAW/counts.tsv"
+printf 'aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\t200\nbbbbbbbbbbbbbbbb\t2026-12-23T10:00:08.200Z\t200\n' > "$RAW/hashes-kstate.txt"
+EXTRAS_STABLE=0 EXTRAS_POLL=0 EXTRAS_TIMEOUT=2
+ap9_ch() { printf '0\t0\n'; }
+ap9_ch_stdin() {
+  local sql; sql=$(cat)
+  case "$sql" in
+    *"ifNull(sum(c)"*) printf 'block\t2\t2\t0\t0\t0\ntotal\t0\t0\t0\t0\t0\n' ;;
+    *) printf 'block\taaaaaaaaaaaaaaaa\nblock\tbbbbbbbbbbbbbbbb\ndone\t\n' ;;
+  esac
+}
+ap9_wait_extras kstate '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000' false >/dev/null
+check "extras: refreshed counts keep the original confirmed, drained and error values" "$(cat "$RAW/counts.tsv")" "kstate	2	2	2	0	0	0	false	false	3	2"
+
+# --- part 1c: ap9_wait_pod_gone only takes NotFound as gone, not any kubectl error
+NS=ambit-system
+kubectl() { echo "The connection to the server was refused" >&2; return 1; }
+if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: kubectl error is not gone" no yes; else check "pod-gone: kubectl error is not gone" yes yes; fi
+check_contains "pod-gone: the kubectl error is kept" "$AP9_POD_GONE_ERROR" "connection to the server was refused"
+kubectl() { echo 'Error from server (NotFound): deployments.apps "gone-pod" not found' >&2; return 1; }
+if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: another NotFound object is not gone" no yes; else check "pod-gone: another NotFound object is not gone" yes yes; fi
+kubectl() { echo 'Error from server (NotFound): pods "other-pod" not found' >&2; return 1; }
+if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: another pod NotFound is not gone" no yes; else check "pod-gone: another pod NotFound is not gone" yes yes; fi
+kubectl() { echo 'Error from server (NotFound): pods "gone-pod" not found' >&2; return 1; }
+if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: exact NotFound is gone" yes yes; else check "pod-gone: exact NotFound is gone" no yes; fi
 
 # --- part 2: test/restarts.sh flow with stubs
 STUB=$(mktemp -d)
@@ -141,11 +291,29 @@ ap9_restarts() { echo 0; }
 ap9_wait_new_pod() { AP9_READY_POD="stub-$1-pod-new"; return 0; }
 ap9_wait_restarted() { return 0; }
 ap9_crictl_kill() { return 0; }
+ap9_container_ended() { echo "2026-12-23T10:00:10.000Z"; }
 ap9_ch() { echo otel_logs; }
 ap9_wait_records() { # wid hashes_file ws we: every started request is stored
   local wid=$1 hf=$2 n=0
   [[ -s "$hf" ]] && n=$(wc -l < "$hf" | tr -d ' ')
   printf '%s\t%s\t%s\t%s\t0\t0\t0\ttrue\ttrue\t0\t0\n' "$wid" "$n" "$n" "$n" >> "$RAW/counts.tsv"
+}
+ap9_wait_extras() { # wid ws we console(true|false): current-format complete measurements
+  local wid=$1 hf="$RAW/hashes-$1.txt"
+  case "$wid" in
+    container-gateway)
+      printf '%s\tok\n' "$wid" >> "$RAW/gaps.tsv"
+      printf '%s\tgap\tgap-1\tgateway\tunclean-stop\t2026-12-23T10:00:08Z\t2026-12-23T10:00:10Z\t2026-12-23 10:00:10.000000\n' "$wid" >> "$RAW/gaps.tsv" ;;
+    *)
+      printf '%s\tok\n' "$wid" >> "$RAW/gaps.tsv" ;;
+  esac
+  printf '%s\tok\n' "$wid" >> "$RAW/matched.tsv"
+  if [[ -s "$hf" ]]; then
+    awk -v w="$wid" '{print w "\thash\t" $1}' "$hf" >> "$RAW/matched.tsv"
+  fi
+  if [[ "${4:-false}" == true ]]; then
+    printf '%s\tok\t0\t0\n' "$wid" >> "$RAW/console.tsv"
+  fi
 }
 LIBAP9
 cat > "$STUB/bin/go" <<'GO'
@@ -219,7 +387,7 @@ case "$*" in
           printf 'p50=5.0ms p95=6.0ms p99=7.0ms offered=2 completed=2 errors=0\n' > "$STATE/fs/${out#/tmp/}"
           : > "$STATE/fs/${err#/tmp/}"
           echo 12345 > "$STATE/fs/${pidf#/tmp/}"
-          python3 -c 'import hashlib,sys; t=sys.argv[1].encode(); print("\n".join(hashlib.sha256(t+b"-%d"%i).hexdigest()[:16] for i in range(2)))' "$tag" > "$STATE/fs/${hashes#/tmp/}"
+          python3 -c 'import hashlib,sys; t=sys.argv[1].encode(); print("\n".join(hashlib.sha256(t+b"-%d"%i).hexdigest()[:16] + "\t2026-12-23T10:00:05.000Z\t200" for i in range(2)))' "$tag" > "$STATE/fs/${hashes#/tmp/}"
         fi
         exit 0 ;;
       *"test -s "*|*"kill -TERM"*|*"kill -KILL"*) exit 0 ;;
@@ -287,6 +455,23 @@ check "mcpfail: exit code 0" "$rc" 0
 check "mcpfail: pass false" "$(json_field "$STUB/out-mcpfail/restarts.json" pass)" False
 check_contains "mcpfail: reason names the reopen failure" "$(json_field "$STUB/out-mcpfail/restarts.json" reason)" "no MCP session through the gateway after the pod became Ready"
 check "mcpfail: ready time recorded" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("yes" if d["stops"][0]["ready_after_seconds"] is not None else "no")' "$STUB/out-mcpfail/restarts.json")" yes
+
+# A successful planned stop: pass true, planned true, allow_duplicates recorded, and old missing extras say not measured.
+rc=0
+run_restarts ok || rc=$?
+check "ok: exit code 0" "$rc" 0
+check "ok: pass true" "$(json_field "$STUB/out-ok/restarts.json" pass)" True
+check "ok: planned true" "$(json_field "$STUB/out-ok/restarts.json" stops.0.planned)" True
+check "ok: allow_duplicates true" "$(json_field "$STUB/out-ok/restarts.json" allow_duplicates)" True
+check "ok: gap measured and console not measured is reported" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("yes" if d["stops"][0]["gap_ok"] is True and any("console records: not measured" in x for x in d["not_measured"]) else "no")' "$STUB/out-ok/restarts.json")" yes
+
+# A successful kill: planned false and the container end time recorded.
+rc=0
+run_restarts killok STOPS=kill:gateway || rc=$?
+check "killok: exit code 0" "$rc" 0
+check "killok: pass true" "$(json_field "$STUB/out-killok/restarts.json" pass)" True
+check "killok: planned false" "$(json_field "$STUB/out-killok/restarts.json" stops.0.planned)" False
+check "killok: container end recorded" "$(json_field "$STUB/out-killok/restarts.json" stops.0.container_ended)" "2026-12-23T10:00:10.000Z"
 
 # Failed sender finalization during the stop: stats cannot be read; the stop error is recorded, JSON pass false, exit 0.
 rc=0

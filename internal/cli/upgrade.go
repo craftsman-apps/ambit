@@ -83,6 +83,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.9.0", "To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)"},
 	{"0.9.0", "To the release where the chart refuses an empty gatewayNamespaces (0.9.0)"},
 	{"0.9.0", "To the release where the controller writes the collector target of the access log (0.9.0)"},
+	{"0.10.0", "To the release with the updated Go and web libraries (0.10.0)"},
 	{"0.10.0", "To the release where the gateway speaks one MCP version (0.10.0)"},
 	{"0.10.0", "To the release where a refused tool has a clear text (0.10.0)"},
 }

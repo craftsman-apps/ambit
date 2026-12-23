@@ -77,6 +77,17 @@ Checked on 2026-12-16 with `helm template` (Helm 4.3.0): the chart of v0.8.2 wit
 
 The same holds for every other value that the old chart set and the new chart changed: for example `evidence.enabled` (a value that the old chart set to `false`), ClickHouse and collector images and limits, and the agentgateway namespaces. If you must use `--reuse-values`, add `--set` for each value that you want to move.
 
+## To the release with cache prices in spending limits (0.10.0)
+
+- **A spending limit counts cache reads at the cached price.** A Model that already has
+  `spec.price.cachedInputPerMillionTokens` (Usage used it before) now uses it for Budgets too, so the same work uses
+  less of a dollar limit and the limit lasts longer. Lower the limit if you sized it with the old figures.
+- **A new optional price, `spec.price.cacheWriteInputPerMillionTokens`**, for input tokens that the provider writes to
+  its cache. Set it where the provider charges more for them than for other input (Anthropic models). The new `ambit-crds`
+  chart brings the field; `ambit upgrade` installs it first.
+- A Model with neither price costs what it did before.
+- The console adds one column to its Usage table when it starts. No action is needed.
+
 ## What you see while an upgrade runs
 
 Measured on a kind cluster for the move of ToolHive from 0.79.1 to 0.80.0 with `helm upgrade --wait`, in three upgrades. In each, one model call, one MCP `initialize` and one MCP `tools/call` ran every second through the upgrade, the test steps and the rollback (1,926 calls in all). In one of them, 8 more `initialize` requests ran every second (2,146). Other moves are described in their own sections below.
@@ -116,6 +127,10 @@ Without `--reuse-values`, `-f` replaces all values: your other settings would go
 the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
+
+## To the release with the updated Go and web libraries (0.10.0)
+
+This release updates the Go modules (Kubernetes libraries v0.37.4, golang.org/x/crypto v0.62.0, golang.org/x/net v0.65.0, golang.org/x/sys v0.51.0, golang.org/x/term v0.49.0, golang.org/x/text v0.45.0 and MCP Go SDK v1.9.1) and the web packages; no action is needed and no value changes. The Kubernetes libraries stay on the 0.37 line at v0.37.4 (it was v0.37.3): v0.38.0 does not build with Helm v4.3.2 or controller-runtime v0.25.3 yet (client-go v0.38.0 adds `DeleteWithResult` to the Secret and ConfigMap interfaces, and apimachinery v0.38.0 uses `structured-merge-diff/v7` in managedfields while controller-runtime v0.25.3 uses v6), and there is no newer release of either.
 
 ## To the release that keeps only a hash of the first admin password
 

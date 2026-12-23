@@ -45,7 +45,7 @@ func ownerRecords(t *testing.T, c client.Client) string {
 func TestSCIMRefusesTheServiceDomain(t *testing.T) {
 	mux, s, c := scimWithAccounts(t)
 	ctx := context.Background()
-	if _, err := s.Keys.CreateAccount(ctx, adminA, "ci-test", "eng", ""); err != nil {
+	if _, err := s.Keys.CreateAccount(ctx, adminA, "", "ci-test", "eng", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Keys.CreateAccountKey(ctx, adminA, "ci-test", "k", ScopeLLM, 90); err != nil {
@@ -104,7 +104,7 @@ func TestSCIMOffboardingAndServiceAccounts(t *testing.T) {
 	ctx := context.Background()
 	creator := Session{Email: "creator@example.com", Role: RoleAdmin}
 	issuer := Session{Email: "Issuer@Example.com", Role: RoleAdmin} // compared in canonical form
-	if _, err := s.Keys.CreateAccount(ctx, creator, "ci", "eng", ""); err != nil {
+	if _, err := s.Keys.CreateAccount(ctx, creator, "", "ci", "eng", ""); err != nil {
 		t.Fatal(err)
 	}
 	_, k1, err := s.Keys.CreateAccountKey(ctx, issuer, "ci", "k1", ScopeLLM, 90)
@@ -164,7 +164,7 @@ func TestSCIMOffboardingAndServiceAccounts(t *testing.T) {
 func TestSCIMEmailChangeExposes(t *testing.T) {
 	mux, s, _ := scimWithAccounts(t)
 	ctx := context.Background()
-	if _, err := s.Keys.CreateAccount(ctx, adminA, "ci", "eng", ""); err != nil {
+	if _, err := s.Keys.CreateAccount(ctx, adminA, "", "ci", "eng", ""); err != nil {
 		t.Fatal(err)
 	}
 	_, k, err := s.Keys.CreateAccountKey(ctx, Session{Email: "old@example.com"}, "ci", "k", ScopeLLM, 90)
@@ -210,7 +210,7 @@ func TestSCIMExposureFailureIsRetried(t *testing.T) {
 	s.Keys.Client = fc
 	s.Keys.Services = ServiceSettings{Enabled: true, MaxDays: 90, ExposureDays: 7}
 	ctx := context.Background()
-	if _, err := s.Keys.CreateAccount(ctx, adminA, "ci", "eng", ""); err != nil {
+	if _, err := s.Keys.CreateAccount(ctx, adminA, "", "ci", "eng", ""); err != nil {
 		t.Fatal(err)
 	}
 	_, k, err := s.Keys.CreateAccountKey(ctx, Session{Email: "leaver@example.com"}, "ci", "k", ScopeLLM, 90)

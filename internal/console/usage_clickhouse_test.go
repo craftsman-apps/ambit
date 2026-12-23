@@ -43,7 +43,7 @@ func usageSeed(t *testing.T, a *Audit) (from, to time.Time) {
 	put := func(ts time.Time, m rec) { insertLog(t, a, ts, m) }
 	// Day 1.
 	put(d1, gwLLM("mock/echo", "ana@example.com", "200", rec{"jwt.sub": "sub-ana", "ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "gen_ai.usage.input_tokens": "1000",
-		"gen_ai.usage.output_tokens": "100", "gen_ai.usage.cache_read.input_tokens": "400", "duration": "250ms", "ambit.ingress": "private", "ambit.platform_declared": "claude-code"}))
+		"gen_ai.usage.output_tokens": "100", "gen_ai.usage.cache_read.input_tokens": "400", "gen_ai.usage.cache_creation.input_tokens": "200", "duration": "250ms", "ambit.ingress": "private", "ambit.platform_declared": "claude-code"}))
 	put(d1.Add(time.Second), gwLLM("gpt-4o", "ana@example.com", "403", rec{"jwt.sub": "sub-ana", "error": "unauthorized model", "duration": "3ms", "ambit.ingress": "private"}))
 	put(d1.Add(2*time.Second), gwLLM("gpt-4o", "ana@example.com", "502", rec{"error": "upstream failed", "duration": "12000ms"}))
 	put(d1.Add(3*time.Second), gwLLM("mock/echo", "bob@example.com", "200", rec{"ambit.router": "auto", "gen_ai.usage.input_tokens": "2000", "gen_ai.usage.output_tokens": "50",
@@ -70,7 +70,7 @@ func usageSeed(t *testing.T, a *Audit) (from, to time.Time) {
 	return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 }
 
-var usagePrices = map[string]v1.ModelPrice{"mock/echo": {InputPerMillionTokens: "1", OutputPerMillionTokens: "2"}}
+var usagePrices = map[string]v1.ModelPrice{"mock/echo": {InputPerMillionTokens: "1", OutputPerMillionTokens: "2", CacheWriteInputPerMillionTokens: "3"}}
 
 func usageMux(a *Audit) *http.ServeMux {
 	mux := http.NewServeMux()
@@ -131,7 +131,7 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 	if before.InputTokens != 3510 || before.OutputTokens != 156 || before.CachedInputTokens != 400 || before.DurationMs != 250+3+12000+900+80 {
 		t.Errorf("sums %+v", before)
 	}
-	if before.UnpricedTokens != 505 || before.Cost == nil || fmt.Sprintf("%.6f", *before.Cost) != "0.003312" { // (3010*1 + 151*2)/1e6
+	if before.UnpricedTokens != 505 || before.Cost == nil || fmt.Sprintf("%.6f", *before.Cost) != "0.003712" { // (2810*1 + 200*3 + 151*2)/1e6
 		t.Errorf("cost %+v", before)
 	}
 	var l100, l500, l2000, l10000 uint64
@@ -484,5 +484,39 @@ func TestUsageCachedTokensAreCutPerRecord(t *testing.T) {
 	}
 	if in != 3000 || cached != 1000 { // 1500 is cut to 1000, -5 to 0
 		t.Errorf("input %d, cached %d, want 3000 and 1000", in, cached)
+	}
+}
+
+// A table and view of a console without the cache-write column get it at the next start, and new records fill it. The
+// rows from before keep their cost.
+func TestUsageTableOfAnOlderConsoleGetsCacheWrites(t *testing.T) {
+	a := clickhouseTestDB(t, "usage_summary")
+	ctx := context.Background()
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	old := callsSelect("")
+	line := old[strings.Index(old, cacheWriteSQL):]
+	old = strings.Replace(old, line[:strings.Index(line, "\n")+1], "", 1)
+	for _, q := range []string{"ALTER TABLE " + callsView + " MODIFY QUERY " + old, "ALTER TABLE " + callsView + " MODIFY COMMENT 'older'",
+		"ALTER TABLE " + callsTable + " DROP COLUMN cache_write_input_tokens"} {
+		if _, err := a.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	call := gwLLM("mock/echo", "ana@example.com", "200", rec{"gen_ai.usage.input_tokens": "1000", "gen_ai.usage.output_tokens": "0", "gen_ai.usage.cache_creation.input_tokens": "1000"})
+	insertLog(t, a, at, call)
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	insertLog(t, a, at.Add(time.Second), call)
+	rows, err := a.UsageRows(ctx, at, at, UsageFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := aggregateUsageRows(rows, "2026-12-01", "2026-12-01", usagePrices).Totals
+	if got.Cost == nil || fmt.Sprintf("%.6f", *got.Cost) != "0.004000" { // the old row at 1, the new one at 3
+		t.Errorf("cost %+v", got)
 	}
 }

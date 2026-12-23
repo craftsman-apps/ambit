@@ -181,3 +181,61 @@ func TestCachedInputPrice(t *testing.T) {
 		t.Fatalf("an empty value must clear it: %d, cached %q", code, cached())
 	}
 }
+
+func TestCacheWritePrice(t *testing.T) {
+	h, c, a, _ := priceFixture(t, false)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	put := func(body map[string]string) int {
+		return do(t, h, "PUT", "/api/models/gpt/price", admin, body).Code
+	}
+	price := func() v1.ModelPrice {
+		var m v1.Model
+		_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "gpt"}, &m)
+		if m.Spec.Price == nil {
+			return v1.ModelPrice{}
+		}
+		return *m.Spec.Price
+	}
+	base := map[string]string{"inputPerMillionTokens": "3", "outputPerMillionTokens": "15"}
+	with := func(k, v string) map[string]string {
+		m := map[string]string{k: v}
+		for k, v := range base {
+			m[k] = v
+		}
+		return m
+	}
+	if code := put(with("cacheWriteInputPerMillionTokens", "3.75")); code != http.StatusOK || price().CacheWriteInputPerMillionTokens != "3.75" {
+		t.Fatalf("set: %d, %+v", code, price())
+	}
+	if code := put(base); code != http.StatusOK || price().CacheWriteInputPerMillionTokens != "3.75" {
+		t.Fatalf("a request without the field must keep it: %d, %+v", code, price())
+	}
+	for _, bad := range []string{"-0.3", "abc", "1234567", "0.1234567"} {
+		if code := put(with("cacheWriteInputPerMillionTokens", bad)); code != http.StatusBadRequest {
+			t.Errorf("cache-write price %q: %d, want 400", bad, code)
+		}
+	}
+	if code := put(with("cacheWriteInputPerMillionTokens", "")); code != http.StatusOK || price().CacheWriteInputPerMillionTokens != "" {
+		t.Fatalf("an empty value must clear it: %d, %+v", code, price())
+	}
+}
+
+// A cluster whose Model definition is older than the console drops an unknown field and accepts the write: the console
+// asks for strict validation, so the person sees an error instead of a price that was not saved.
+func TestPriceIsNotLostOnAnOlderModelDefinition(t *testing.T) {
+	_, c, a := serversFixture(t)
+	_ = c.Create(t.Context(), &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gpt", Namespace: testNS},
+		Spec: v1.ModelSpec{Provider: "OpenAI", Model: "gpt-4.1", DisplayName: "GPT"}})
+	old := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		if o := (&client.UpdateOptions{}).ApplyOptions(opts); o.FieldValidation != "Strict" {
+			return c.Update(ctx, obj, opts...) // what the API server does without it: the field is dropped, the write succeeds
+		}
+		return apierrors.NewBadRequest(`strict decoding error: unknown field "spec.price.cacheWriteInputPerMillionTokens"`)
+	}})
+	h := NewServer(a, testSPA, LoginOptions{}, &Catalog{Client: old, Namespace: testNS, Prices: &PriceSource{}})
+	w := do(t, h, "PUT", "/api/models/gpt/price", user(a, "user10@example.com", RoleAdmin),
+		map[string]string{"inputPerMillionTokens": "3", "outputPerMillionTokens": "15", "cacheWriteInputPerMillionTokens": "3.75"})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "ambit-crds") {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}

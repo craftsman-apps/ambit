@@ -141,6 +141,7 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 		log.FromContext(ctx).Error(err, "capture: the tracing block is removed until the windows and the TLS policy can be read")
 		r.removeCaptureBlock(ctx)
 		r.publishBlockRemoved(ctx, captureUnreadable)
+		r.captureRetry()
 		return
 	}
 	if cb.fingerprint() == r.accessLog.captureFP {
@@ -159,6 +160,7 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 	}
 	if err := r.rewriteAccessLog(ctx); err != nil {
 		log.FromContext(ctx).Error(err, "the capture windows changed and the access-log policy could not be written; the next pass tries again")
+		r.captureRetry()
 	}
 }
 
@@ -390,6 +392,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	r.captureNext = time.Time{}
 	r.captureDeadline(ctx) // before anything that can fail: a pass that stops early must not leave the probe in the gateway
 	res, err := r.reconcileAll(ctx, req)
+	if err == nil && !res.Requeue { // a pass that ran to its end applied every object that still exists
+		r.forgetApplied()
+	}
 	return r.withCaptureRequeue(res), err
 }
 
@@ -628,6 +633,7 @@ func (r *Reconciler) restoreCaptureAttach(ctx context.Context) {
 	err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: capture.StateConfigMap}, &cm)
 	if err != nil && !apierrors.IsNotFound(err) {
 		log.FromContext(ctx).Error(err, "the state of the capture windows could not be read; the next pass tries again")
+		r.captureRetry()
 		return
 	}
 	r.captureAttachRestored = true
@@ -698,8 +704,12 @@ func (r *Reconciler) publishBlockRemoved(ctx context.Context, reason string) {
 	cm.Data = map[string]string{capture.StateKey: text}
 	if err := r.Update(ctx, &cm); err != nil {
 		log.FromContext(ctx).Error(err, "the state of the capture windows could not be written; the next pass tries again")
+		r.captureRetry()
 	}
 }
+
+// captureRetry asks for a pass soon, after a read or write of capture that failed: no event may follow it.
+func (r *Reconciler) captureRetry() { r.captureWake(r.now().Add(10 * time.Second)) }
 
 // captureWake asks for a pass at t (zero: none).
 func (r *Reconciler) captureWake(t time.Time) {
@@ -746,6 +756,7 @@ func (r *Reconciler) publishCaptureState(ctx context.Context) {
 	err = r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: capture.StateConfigMap}, &cm)
 	if err != nil && !apierrors.IsNotFound(err) {
 		log.FromContext(ctx).Error(err, "the state of the capture windows could not be read; the next pass tries again")
+		r.captureRetry()
 		return
 	}
 	missing := apierrors.IsNotFound(err)
@@ -773,5 +784,6 @@ func (r *Reconciler) publishCaptureState(ctx context.Context) {
 	}
 	if err != nil {
 		log.FromContext(ctx).Error(err, "the state of the capture windows could not be written; the next pass tries again")
+		r.captureRetry()
 	}
 }

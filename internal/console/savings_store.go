@@ -200,7 +200,8 @@ func (a *Audit) runSummaries(ctx context.Context, db execer, days, callDays int,
 // new records in a multi-entry flush on a partitioned table (ClickHouse 26.3), so the console waits for the collector
 // rollout to finish with the new configuration. If a.DedupAllowed is nil (tests), it applies the window at once.
 func (a *Audit) runDedupWindows(ctx context.Context, db execer, retry time.Duration) {
-	logged := false
+	logged, retryLogged, waitLogged := false, false, false
+	waitStart := time.Now()
 	for ctx.Err() == nil {
 		allowed := true
 		if a.DedupAllowed != nil {
@@ -215,8 +216,16 @@ func (a *Audit) runDedupWindows(ctx context.Context, db execer, retry time.Durat
 			}
 		}
 		if allowed {
-			ensureDedupWindows(ctx, db)
-			return
+			if err := ensureDedupWindows(ctx, db); err == nil {
+				return
+			} else if !retryLogged {
+				retryLogged = true
+				slog.Warn("audit duplicates: cannot set the deduplication window yet; it is tried again", "err", err)
+			}
+		} else if !waitLogged && time.Since(waitStart) >= dedupGateWaitLogAfter {
+			waitLogged = true
+			slog.Warn("audit duplicates: the collector is not ready for synchronous inserts yet; the deduplication window is not set",
+				"waited", dedupGateWaitLogAfter.Round(time.Second))
 		}
 		select {
 		case <-ctx.Done():

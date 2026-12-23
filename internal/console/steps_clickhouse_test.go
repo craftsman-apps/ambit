@@ -768,6 +768,26 @@ func TestStepsCheckpointOfAnotherSpan(t *testing.T) {
 }
 
 // ClickHouse goes on with an INSERT SELECT after its client has gone. A day is not replaced while such a copy still runs.
+// On an older external ClickHouse the backfill's INSERT SELECT is deduplicated by its block hash. After an ALTER DELETE
+// (the cutover day, before the checkpoint is written) the rows are gone but the block hash is not, so the same copy
+// must not be removed as a repeat: insert_deduplicate = 0 makes the copy write the rows again.
+func TestStepsBackfillCopyAfterAlterDelete(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	day := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	mcpStep(t, a, day.Add(time.Hour), "copy@example.com", "github", "copy1", nil)
+	for i := 1; i <= 2; i++ {
+		n, err := a.backfillDay(ctx, day, day.AddDate(0, 0, 1), true)
+		if err != nil || n != 1 {
+			t.Fatalf("copy %d: rows %d, err %v; want 1 row", i, n, err)
+		}
+	}
+	var n int
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE ts >= "+stepsTimeSQL(day.Format(stepsTimeLayout))+" AND ts < "+stepsTimeSQL(day.AddDate(0, 0, 1).Format(stepsTimeLayout))).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("rows after two copies with ALTER DELETE between: %d (%v), want 1", n, err)
+	}
+}
+
 func TestStepsBackfillWaitsForARunningCopy(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()

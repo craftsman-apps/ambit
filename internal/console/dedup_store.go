@@ -24,13 +24,21 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/yaml"
 )
 
 const dedupWindow = 1000
+
+// dedupRolloutMargin is added to the collector pod's termination grace period before the deduplication window is set.
+const dedupRolloutMargin = 5 * time.Second
+
+// dedupGateWaitLogAfter is how long the console waits for the collector before it logs one warning that it is still waiting.
+var dedupGateWaitLogAfter = 5 * time.Minute
 
 // dedupTables are otel_logs and the five tables that its materialized views fill.
 func dedupTables() []string {
@@ -59,16 +67,27 @@ func ownDedupEngine(engine string) bool {
 	return strings.HasPrefix(engine, "Replicated") || strings.HasPrefix(engine, "Shared")
 }
 
+// dedupNoAlter says whether err is ClickHouse refusing the ALTER because the console user may not change the table
+// (ACCESS_DENIED, code 497). That right is not retried; any other error can be temporary and is retried by the caller.
+func dedupNoAlter(err error) bool {
+	var ex *clickhouse.Exception
+	if errors.As(err, &ex) && ex.Code == 497 {
+		return true
+	}
+	s := err.Error()
+	return strings.Contains(s, "code: 497") || strings.Contains(s, "Not enough privileges") || strings.Contains(s, "ACCESS_DENIED")
+}
+
 // ensureDedupWindows sets non_replicated_deduplication_window on otel_logs and the five summary tables when they are not
-// Replicated or Shared and do not have the window yet. It never fails the console: a table that cannot be read or
-// changed is left as it is, and one warning names every such table with the reason.
-func ensureDedupWindows(ctx context.Context, db execer) {
+// Replicated or Shared and do not have the window yet. A missing ALTER right is logged once and left alone; a temporary
+// error is returned so the caller can try again.
+func ensureDedupWindows(ctx context.Context, db execer) error {
 	q, ok := db.(queryer)
 	if !ok { // the fake database of a unit test: nothing to alter
-		return
+		return nil
 	}
-	var failed []string
-	var firstErr error
+	var denied, failed []string
+	var deniedErr, firstErr error
 	for _, table := range dedupTables() {
 		var engine, engineFull string
 		err := q.QueryRowContext(ctx, `SELECT engine, engine_full FROM system.tables WHERE database = currentDatabase() AND name = '`+table+`'`).Scan(&engine, &engineFull)
@@ -76,6 +95,13 @@ func ensureDedupWindows(ctx context.Context, db execer) {
 			continue // not created (yet)
 		}
 		if err != nil {
+			if dedupNoAlter(err) {
+				denied = append(denied, table)
+				if deniedErr == nil {
+					deniedErr = err
+				}
+				continue
+			}
 			failed = append(failed, table)
 			if firstErr == nil {
 				firstErr = err
@@ -90,6 +116,13 @@ func ensureDedupWindows(ctx context.Context, db execer) {
 		}
 		stmt := "ALTER TABLE " + table + " MODIFY SETTING non_replicated_deduplication_window = " + strconv.Itoa(dedupWindow)
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			if dedupNoAlter(err) {
+				denied = append(denied, table)
+				if deniedErr == nil {
+					deniedErr = err
+				}
+				continue
+			}
 			failed = append(failed, table)
 			if firstErr == nil {
 				firstErr = err
@@ -97,9 +130,13 @@ func ensureDedupWindows(ctx context.Context, db execer) {
 		}
 	}
 	if len(failed) > 0 {
-		slog.Warn("audit duplicates: cannot set non_replicated_deduplication_window = "+strconv.Itoa(dedupWindow)+" on every table; a record written twice stays twice in those tables (the ClickHouse user needs ALTER on them)",
-			"tables", failed, "err", firstErr)
+		return fmt.Errorf("set non_replicated_deduplication_window = %d: %w", dedupWindow, firstErr)
 	}
+	if len(denied) > 0 {
+		slog.Warn("audit duplicates: cannot set non_replicated_deduplication_window = "+strconv.Itoa(dedupWindow)+" on every table; a record written twice stays twice in those tables (the ClickHouse user needs ALTER on them)",
+			"tables", denied, "err", deniedErr)
+	}
+	return nil
 }
 
 // CollectorReadyForDedup says whether the audit collector Deployment has finished its rollout and its mounted
@@ -117,6 +154,32 @@ func CollectorReadyForDedup(ctx context.Context, kube kubernetes.Interface, ns s
 	if d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedReplicas != desired || d.Status.ReadyReplicas != desired ||
 		d.Status.AvailableReplicas != desired || d.Status.UnavailableReplicas != 0 || d.Status.Replicas != desired {
 		return false, nil // the old collector pods may still run
+	}
+	// status.replicas does not count pods that are terminating. Wait until a pod of the previous rollout has finished its
+	// termination grace period (and a small margin) after the Deployment's Progressing condition says the rollout is done.
+	// The condition time stays the same across a console restart, so the wait does not start again.
+	progressingAt := time.Time{}
+	for _, c := range d.Status.Conditions {
+		if c.Type == "Progressing" && c.Status == "True" && c.Reason == "NewReplicaSetAvailable" {
+			progressingAt = c.LastUpdateTime.Time
+			if progressingAt.IsZero() {
+				progressingAt = c.LastTransitionTime.Time
+			}
+			break
+		}
+	}
+	if progressingAt.IsZero() {
+		return false, nil
+	}
+	grace := int64(30)
+	if d.Spec.Template.Spec.TerminationGracePeriodSeconds != nil {
+		grace = *d.Spec.Template.Spec.TerminationGracePeriodSeconds
+	}
+	if grace < 0 {
+		grace = 0
+	}
+	if time.Since(progressingAt) < time.Duration(grace)*time.Second+dedupRolloutMargin {
+		return false, nil
 	}
 	var cmName string
 	for _, v := range d.Spec.Template.Spec.Volumes {

@@ -878,7 +878,7 @@ func (a *Audit) backfillDay(ctx context.Context, day, end time.Time, cutoverDay 
 		return 0, err
 	}
 	// Low priority: the copy runs beside the console's own queries.
-	q := `INSERT INTO ` + stepsTable + ` ` + stepsSelect(" AND Timestamp >= "+lo+" AND Timestamp < "+hi) + ` SETTINGS max_threads = 2`
+	q := `INSERT INTO ` + stepsTable + ` ` + stepsSelect(" AND Timestamp >= "+lo+" AND Timestamp < "+hi) + ` SETTINGS max_threads = 2, insert_deduplicate = 0`
 	if _, err := a.DB.ExecContext(ctx, q); err != nil {
 		return 0, err
 	}

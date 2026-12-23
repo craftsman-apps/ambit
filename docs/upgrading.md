@@ -117,6 +117,19 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with deduplicated audit records (0.10.0)
+
+The collector sends synchronous inserts (`async_insert=0`), and the console sets `non_replicated_deduplication_window = 1000` on `otel_logs` and the five summary tables once the collector rollout with that configuration is done and the collector pods' termination grace period has passed. ClickHouse then removes a block of audit records that arrives twice.
+
+- **Your own ClickHouse.** The console's user needs `ALTER MODIFY SETTING` on those six tables (see [the audit trail](install.md#the-audit-trail-is-on-by-default)). A `Replicated...` or `Shared...` table is left alone. An external profile that constrains `async_insert` must allow `async_insert=0` for the collector's user.
+- **Before a rollback to a release with the old collector,** reset the setting on each of the six tables. An older collector sends asynchronous inserts again, and on ClickHouse 26.3 a repeat and a new block in one asynchronous flush of a partitioned table can lose the new block. An older console does not undo the setting. With the bundled ClickHouse:
+
+```sh
+kubectl -n <namespace> exec statefulset/ambit-clickhouse -- sh -c 'for t in otel_logs ambit_calls_daily_v3 ambit_steps_v1 ambit_llm_daily_v1 ambit_compress_daily_v1 ambit_classifier_daily_v1; do clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "ALTER TABLE otel.$t RESET SETTING non_replicated_deduplication_window"; done'
+```
+
+With your own ClickHouse, run `ALTER TABLE otel.<table> RESET SETTING non_replicated_deduplication_window` on each of the same six tables.
+
 ## To the release that keeps only a hash of the first admin password
 
 **No manual step.** Sign-in of the bootstrap admin (`admin@ambit.local`) keeps working with the same password. Earlier releases wrote the password of the bootstrap admin, in plain text, into the Secret `ambit-initial-admin` (key `password`). This release keeps only a salted bcrypt hash of it (key `hash`), so a person who can read Secrets in the namespace no longer reads the password.

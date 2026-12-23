@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -178,19 +179,12 @@ func (a *BudgetAlerts) Look(ctx context.Context) error {
 		}
 		alerts := cleanupAlerts(p.budget.Status.Alerts, p.watched)
 		alerts = append(alerts, p.adds...)
-		if err := a.writeAlerts(ctx, p.budget, alerts); err != nil {
+		stored, err := a.writeAlerts(ctx, p.budget, alerts)
+		if err != nil {
 			if !apierrors.IsConflict(err) {
 				slog.Warn("budget alerts: cannot write the alerts of a Budget", "budget", p.budget.Name, "err", err)
 			}
 			continue // a conflict sends nothing; the next look reads the status again
-		}
-		var stored v1.Budget
-		if err := a.Client.Get(ctx, client.ObjectKeyFromObject(p.budget), &stored); err != nil {
-			if !a.alertsNotStored {
-				a.alertsNotStored = true
-				slog.Warn("budget alerts: cannot read the Budget after writing its alerts", "budget", p.budget.Name, "err", err)
-			}
-			continue
 		}
 		if !alertsKept(stored.Status.Alerts, p.adds) {
 			if !a.alertsNotStored {
@@ -235,13 +229,16 @@ func thresholdPassed(counter int64, number uint32, percent int32) bool {
 }
 
 // usedRatio is the counter divided by the compiled limit number. A daily request limit of 1 is compiled as 0:
-// the ratio is counter / 1 there, so it has a defined value (0 at 0, 1 at the one answer it allows).
+// there the ratio is 0 at counter 0 and above 1 (counter + 1) once the counter is above 0, so AmbitBudgetReached
+// (above 1) fires when the gateway refuses the next request.
 func usedRatio(counter int64, number uint32) float64 {
-	denom := number
-	if denom == 0 {
-		denom = 1
+	if number == 0 {
+		if counter <= 0 {
+			return 0
+		}
+		return float64(counter) + 1
 	}
-	return float64(counter) / float64(denom)
+	return float64(counter) / float64(number)
 }
 
 func passedThresholds(spec v1.BudgetSpec, number uint32, counter int64) []int32 {
@@ -262,9 +259,9 @@ func eventFor(percent int32) notify.Event {
 }
 
 // alertEntryMatches says whether an entry was sent for this limit of this Budget as it is now: the same group, limit,
-// window, threshold and cap. Entries written before the group field existed (group "") still match.
+// window, threshold and cap.
 func alertEntryMatches(e v1.BudgetAlert, w watchedLimit) bool {
-	return (e.Group == "" || e.Group == w.budget.Spec.Group) && e.Limit == w.limit.Label() &&
+	return e.Group == w.budget.Spec.Group && e.Limit == w.limit.Label() &&
 		e.WindowStart.Time.Equal(w.windowStart) && e.Cap == w.limit.Cap
 }
 
@@ -304,11 +301,21 @@ func alertsKept(stored, want []v1.BudgetAlert) bool {
 	return true
 }
 
-func (a *BudgetAlerts) writeAlerts(ctx context.Context, b *v1.Budget, alerts []v1.BudgetAlert) error {
+// writeAlerts patches status.alerts and returns the Budget from the API server's answer (not a later read: a failed
+// read after a good patch would lose the message for ever while the entry is stored).
+func (a *BudgetAlerts) writeAlerts(ctx context.Context, b *v1.Budget, alerts []v1.BudgetAlert) (*v1.Budget, error) {
 	old := b.DeepCopy()
 	cur := b.DeepCopy()
 	cur.Status.Alerts = alerts
-	return a.Client.Status().Patch(ctx, cur, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
+	data, err := client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}).Data(cur)
+	if err != nil {
+		return nil, err
+	}
+	stored := &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: b.Name, Namespace: b.Namespace}}
+	if err := a.Client.Status().Patch(ctx, stored, client.RawPatch(types.MergePatchType, data)); err != nil {
+		return nil, err
+	}
+	return stored, nil
 }
 
 // watchedLimits lists the group limits of the day, week and month windows of the Budgets the gateway enforces, in a

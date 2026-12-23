@@ -1070,8 +1070,8 @@ func TestBudgetAlertDailyLimitOne(t *testing.T) {
 	if got := usedRatio(0, 0); got != 0 {
 		t.Fatalf("usedRatio(0, 0) = %v, want 0", got)
 	}
-	if got := usedRatio(1, 0); got != 1 {
-		t.Fatalf("usedRatio(1, 0) = %v, want 1", got)
+	if got := usedRatio(1, 0); got <= 1 {
+		t.Fatalf("usedRatio(1, 0) = %v, want above 1 (AmbitBudgetReached fires above 1)", got)
 	}
 	store := newAlertStore(t)
 	store.set(alertKey(t, b, "group:requests:day", now), 1)
@@ -1091,8 +1091,8 @@ func TestBudgetAlertDailyLimitOne(t *testing.T) {
 	v, found := gaugeMetric("ambit_budget_used_ratio", func(m *dto.Metric) bool {
 		return metricLabel(m, "budget") == "eng" && metricLabel(m, "limit") == "group:requests:day"
 	})
-	if !found || v != 1 {
-		t.Fatalf("daily limit 1 ratio = %v found %v, want 1", v, found)
+	if !found || v <= 1 {
+		t.Fatalf("daily limit 1 ratio = %v found %v, want above 1", v, found)
 	}
 }
 
@@ -1125,6 +1125,82 @@ func TestBudgetAlertGroupChangeSendsAgain(t *testing.T) {
 	stored := alertGet(t, c, "eng")
 	if len(stored.Status.Alerts) != 1 || stored.Status.Alerts[0].Group != "ml" || stored.Status.Alerts[0].Percent != 80 {
 		t.Fatalf("alerts after group change %+v", stored.Status.Alerts)
+	}
+}
+
+func TestBudgetAlertEntryWithoutGroupDoesNotCount(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
+	b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
+		Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}}
+	// An entry without a group (as round 1 wrote it) must not suppress the message for the group now.
+	b.Status.Alerts = []v1.BudgetAlert{{Limit: "group:requests:day", WindowStart: metav1.NewTime(time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)),
+		Percent: 80, Cap: "100", Time: metav1.NewTime(now)}}
+	store := newAlertStore(t)
+	store.set(alertKey(t, b, "group:requests:day", now), alertAtNumber(t, b, "group:requests:day", 80, now))
+	c := newAlertClient(t, nil, &b)
+	w, n := alertNotifier(t)
+	a := &BudgetAlerts{Client: c, Namespace: testNS, Valkey: Valkey{Addr: store.address}, Notify: n, Now: func() time.Time { return now }}
+	alertLook(t, a)
+	got := alertMessagesNow(w, 1)
+	if len(got) != 1 || got[0].Percent != 80 {
+		t.Fatalf("entry without group suppressed the message: %+v", got)
+	}
+	stored := alertGet(t, c, "eng")
+	if len(stored.Status.Alerts) != 1 || stored.Status.Alerts[0].Group != "eng" || stored.Status.Alerts[0].Percent != 80 {
+		t.Fatalf("alerts %+v", stored.Status.Alerts)
+	}
+}
+
+func TestBudgetAlertSendsWhenGetFailsAfterPatch(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 2, 11, 0, time.UTC)
+	b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS},
+		Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}}
+	store := newAlertStore(t)
+	store.set(alertKey(t, b, "group:requests:day", now), alertAtNumber(t, b, "group:requests:day", 80, now))
+	var mu sync.Mutex
+	patched, failGet, getCalls := false, true, 0
+	funcs := &interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, cl client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if err := cl.Status().Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			mu.Lock()
+			patched = true
+			mu.Unlock()
+			return nil
+		},
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1.Budget); ok {
+				mu.Lock()
+				getCalls++
+				deny := patched && failGet
+				mu.Unlock()
+				if deny {
+					return errors.New("Get failed after the patch")
+				}
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	}
+	c := newAlertClient(t, funcs, &b)
+	w, n := alertNotifier(t)
+	a := &BudgetAlerts{Client: c, Namespace: testNS, Valkey: Valkey{Addr: store.address}, Notify: n, Now: func() time.Time { return now }}
+	alertLook(t, a)
+	got := alertMessagesNow(w, 1)
+	time.Sleep(30 * time.Millisecond)
+	if len(got) != 1 || got[0].Percent != 80 {
+		t.Fatalf("a failed Get after the patch lost the message: %+v", got)
+	}
+	mu.Lock()
+	calls := getCalls
+	if calls != 0 {
+		t.Errorf("Get was called %d times; the patch answer is read instead", calls)
+	}
+	failGet = false
+	mu.Unlock()
+	stored := alertGet(t, c, "eng")
+	if len(stored.Status.Alerts) != 1 || stored.Status.Alerts[0].Percent != 80 || stored.Status.Alerts[0].Group != "eng" {
+		t.Fatalf("alerts %+v", stored.Status.Alerts)
 	}
 }
 

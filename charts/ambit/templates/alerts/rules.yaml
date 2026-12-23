@@ -81,7 +81,7 @@ spec:
           labels: { severity: critical }
           annotations:
             summary: "The budget counter store did not answer PING: budgets may not be counted or enforced"
-            description: "Valkey answered PING with an error (for example a full disk with appendfsync everysec, or a file that is still loading) or did not answer within 3 seconds (for example a volume that hangs). This also covers an external counter store and a store that refuses INFO. Check the store and the gateway's next requests: kubectl -n {{ $ns }} logs deploy/ambit-valkey; with limits.valkey.external.address check the external store; limits.failureMode decides whether requests pass uncounted or are refused."
+            description: "Valkey answered PING with an error, except NOPERM (which is unknown: no value and one log line), for example a full disk with appendfsync everysec, or a file that is still loading, or did not answer within 3 seconds (for example a volume that hangs). This also covers an external counter store and a store that refuses INFO. Check the store and the gateway's next requests: kubectl -n {{ $ns }} logs deploy/ambit-valkey; with limits.valkey.external.address check the external store; limits.failureMode decides whether requests pass uncounted or are refused."
         {{- end }}
         {{- if (.Values.capture | default dict).enabled }}
         - alert: AmbitCaptureWindowNearLimit

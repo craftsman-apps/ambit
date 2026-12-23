@@ -720,7 +720,7 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system }
             exp_annotations:
               summary: "The budget counter store did not answer PING: budgets may not be counted or enforced"
-              description: "Valkey answered PING with an error (for example a full disk with appendfsync everysec, or a file that is still loading) or did not answer within 3 seconds (for example a volume that hangs). This also covers an external counter store and a store that refuses INFO. Check the store and the gateway's next requests: kubectl -n ambit-system logs deploy/ambit-valkey; with limits.valkey.external.address check the external store; limits.failureMode decides whether requests pass uncounted or are refused."
+              description: "Valkey answered PING with an error, except NOPERM (which is unknown: no value and one log line), for example a full disk with appendfsync everysec, or a file that is still loading, or did not answer within 3 seconds (for example a volume that hangs). This also covers an external counter store and a store that refuses INFO. Check the store and the gateway's next requests: kubectl -n ambit-system logs deploy/ambit-valkey; with limits.valkey.external.address check the external store; limits.failureMode decides whether requests pass uncounted or are refused."
   # INFO refused (no write_ok series) with a PING failure still fires; no ping value at all is quiet.
   - interval: 1m
     input_series:
@@ -733,7 +733,7 @@ tests:
           - exp_labels: { severity: critical, namespace: ambit-system }
             exp_annotations:
               summary: "The budget counter store did not answer PING: budgets may not be counted or enforced"
-              description: "Valkey answered PING with an error (for example a full disk with appendfsync everysec, or a file that is still loading) or did not answer within 3 seconds (for example a volume that hangs). This also covers an external counter store and a store that refuses INFO. Check the store and the gateway's next requests: kubectl -n ambit-system logs deploy/ambit-valkey; with limits.valkey.external.address check the external store; limits.failureMode decides whether requests pass uncounted or are refused."
+              description: "Valkey answered PING with an error, except NOPERM (which is unknown: no value and one log line), for example a full disk with appendfsync everysec, or a file that is still loading, or did not answer within 3 seconds (for example a volume that hangs). This also covers an external counter store and a store that refuses INFO. Check the store and the gateway's next requests: kubectl -n ambit-system logs deploy/ambit-valkey; with limits.valkey.external.address check the external store; limits.failureMode decides whether requests pass uncounted or are refused."
   - interval: 1m
     input_series:
       - series: 'ambit_budget_store_ping_ok{namespace="ambit-system",pod="ambit-console-1"}'

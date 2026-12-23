@@ -25,7 +25,7 @@ import (
 const (
 	// maxSeenPersonal is how many entries for single persons the guard keeps. Above it, a new one holds for every person.
 	maxSeenPersonal = 10000
-	// maxSeenServer is how many entries one server has. Above it, every call to the server is refused.
+	// maxSeenServer is how many entries one server has. Above it, every call to the server is refused, and only an approved tool still gets an entry.
 	maxSeenServer = 10000
 	// clockMargin is how much later than the guard saw a definition a read must have begun, by the controller's clock,
 	// to count as a later read: the two can run on different nodes.
@@ -156,7 +156,8 @@ func (s *seenTools) add(name string, p ServerPins, person, tool, fingerprint str
 	if len(m.entries) >= maximum && (m.blockedAt.IsZero() || readSince(p, m.blockedAt)) {
 		s.expire(m, p)
 	}
-	if len(m.entries) >= maximum {
+	// The entry of an approved tool always fits: the Server object bounds how many there are.
+	if _, approved := p.Approved[tool]; !approved && len(m.entries) >= maximum {
 		overflow()
 		m.blockedAt = now
 		return full, log

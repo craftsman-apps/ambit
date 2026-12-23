@@ -16,6 +16,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 
 	ambitv1alpha1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/cli/kube"
@@ -428,4 +429,45 @@ func TestP4DeepSumsEveryCollectorPod(t *testing.T) {
 		return newHandler(10, 11)
 	}
 	want(t, one(t, "P4", f), Unknown, "the collector's metrics endpoint does not answer: HTTP 503")
+}
+
+// P4 --deep does not fail when one collector pod goes away after the first scrape: the other pod's record counts.
+func TestP4DeepSkipsACollectorThatGoesAway(t *testing.T) {
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+	}))
+	t.Cleanup(gw.Close)
+	labels := map[string]string{"app.kubernetes.io/name": "ambit-otel-collector"}
+	var cs *fake.Clientset
+	newHandler := func(before, after int) http.HandlerFunc {
+		var n atomic.Int32
+		return func(w http.ResponseWriter, _ *http.Request) {
+			v := after
+			if n.Add(1) == 1 {
+				v = before
+			}
+			fmt.Fprintf(w, "otelcol_exporter_sent_log_records_total{exporter=\"clickhouse\"} %d\n", v)
+		}
+	}
+	gone := newHandler(10, 10)
+	f := fx{helm: vals(map[string]any{"console": map[string]any{"url": gw.URL}, "llm": map[string]any{"host": "127.0.0.1"},
+		"evidence": map[string]any{"enabled": true, "clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}),
+		kubeObjs: []runtime.Object{readyPod("collector-a", labels), readyPod("collector-b", labels)},
+		ctrlObjs: []runtime.Object{model("local-test", "OpenAI", "ambit-llm-local", true)}, deep: true, token: "t", deepWait: time.Second,
+		kubeSetup: func(c *fake.Clientset) { cs = c },
+		forwardPod: func(pod string) http.HandlerFunc {
+			if pod == "collector-a" {
+				var n atomic.Int32
+				return func(w http.ResponseWriter, _ *http.Request) {
+					if n.Add(1) > 1 { // after the first scrape the pod goes away
+						_ = cs.CoreV1().Pods(ns).Delete(context.Background(), "collector-a", metav1.DeleteOptions{})
+						w.WriteHeader(503)
+						return
+					}
+					gone(w, nil)
+				}
+			}
+			return newHandler(20, 21)
+		}}
+	want(t, one(t, "P4", f), Pass, pinnedP4Line)
 }

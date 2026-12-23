@@ -136,6 +136,7 @@ ap9_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 ap9_epoch() { date +%s; }
 ap9_pod_for() { echo "stub-$1-pod"; }
 ap9_pod_uid() { echo old-uid; }
+ap9_pod_uids() { echo old-uid; }
 ap9_restarts() { echo 0; }
 ap9_wait_new_pod() { AP9_READY_POD="stub-$1-pod-new"; return 0; }
 ap9_wait_restarted() { return 0; }

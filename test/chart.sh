@@ -514,7 +514,7 @@ assert len(aff)==2 and sorted(x["weight"] for x in aff)==[50,100], aff
 assert all(x["podAffinityTerm"]["topologyKey"]=="kubernetes.io/hostname" for x in aff), aff
 assert {next(iter(x["podAffinityTerm"]["labelSelector"]["matchLabels"].values())) for x in aff}=={"ambit-otel-collector","ambit-clickhouse"}, aff
 pdb=one("PodDisruptionBudget","ambit-otel-collector")["spec"]
-assert pdb["minAvailable"]==1 and pdb["selector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"}, pdb
+assert "minAvailable" not in pdb and pdb["maxUnavailable"]==1 and pdb["unhealthyPodEvictionPolicy"]=="AlwaysAllow" and pdb["selector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"}, pdb
 assert c["exporters"]["clickhouse"]["retry_on_failure"]=={"enabled":True,"max_elapsed_time":0}, c["exporters"]["clickhouse"]
 assert c["exporters"]["clickhouse"]["sending_queue"]["batch"]=={"enabled":False}, c["exporters"]["clickhouse"]["sending_queue"]' "$(ex)" "two collectors: replicas 2, preferred spread and away from ClickHouse, preStop 5 s, grace 60 s, PDB, retry without a time limit"
 exq 'd=one("Deployment","ambit-otel-collector")["spec"]

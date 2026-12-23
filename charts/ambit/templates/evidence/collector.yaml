@@ -150,7 +150,11 @@ metadata:
   name: ambit-otel-collector
   labels: { app.kubernetes.io/name: ambit-otel-collector }
 spec:
-  minAvailable: 1
+  # maxUnavailable: 1 allows the eviction of one pod (with two pods one stays ready), and of the only pod if a budget was left
+  # behind (an Argo CD Application of your own without prune after a rollback to 0.9.0: minAvailable: 1 would block the drain).
+  # AlwaysAllow: a collector that is not Ready (for example restarted while ClickHouse is away) can be evicted too.
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels: { app.kubernetes.io/name: ambit-otel-collector }
 {{- end }}

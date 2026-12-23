@@ -421,7 +421,7 @@ if [[ -z "$quiet_error" ]]; then
     esac
     runid="${PREFIX}-${id}"
     echo "=== stop $id ($method on $comp)"
-    window_started=""; stop_started=""; ready_after=""; ready_pod=""; pod=""; old_uid=""; old_restarts=0
+    window_started=""; stop_started=""; ready_after=""; ready_pod=""; pod=""; old_uid=""; old_uids=""; old_restarts=0
     if [[ -z "$STOP_ERROR" ]]; then
       if ! prepare_mcp_try; then STOP_ERROR="no MCP session through the gateway before the stop"; fi
     fi
@@ -434,6 +434,8 @@ if [[ -z "$quiet_error" ]]; then
     fi
     if [[ -z "$STOP_ERROR" ]]; then
       old_uid=$(ap9_pod_uid "$pod" || true)
+      old_uids=$(ap9_pod_uids "$comp" || true)
+      [[ -n "$old_uids" ]] || old_uids=$old_uid
       [[ "$method" == crictl-kill ]] && old_restarts=$(ap9_restarts "$pod" || echo 0)
       window_started=$(ap9_time_sql)
       if ! start_load_tag llm "$id-during-llm" "$runid"; then STOP_ERROR="could not start the during load for $id ($comp)"; fi
@@ -450,7 +452,7 @@ if [[ -z "$quiet_error" ]]; then
       if [[ "$method" == delete-pod ]]; then
         if ! kubectl -n "$NS" delete pod "$pod" --wait=false >/dev/null 2>"$W/stop-err"; then
           STOP_ERROR="deleting pod $pod failed: $(head -c 180 "$W/stop-err" | tr '\n\t' '  ')"
-        elif ap9_wait_new_pod "$comp" "$pod" "$old_uid" "$READY_TIMEOUT"; then
+        elif ap9_wait_new_pod "$comp" "$pod" "$old_uids" "$READY_TIMEOUT"; then
           ready_pod=$AP9_READY_POD
         else
           STOP_ERROR="pod did not become Ready within ${READY_TIMEOUT}s"

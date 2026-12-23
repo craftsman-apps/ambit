@@ -114,18 +114,24 @@ ap9_ch() {
 
 ap9_sha16() { printf %s "$1" | shasum -a 256 | cut -c1-16; }
 
+# ap9_pod_selector COMPONENT: the label selector of a watched component.
+ap9_pod_selector() {
+  case "$1" in
+    clickhouse) echo app.kubernetes.io/name=ambit-clickhouse ;;
+    gateway) echo gateway.networking.k8s.io/gateway-name=ambit ;;
+    guard) echo app.kubernetes.io/name=ambit-guard ;;
+    collector) echo app.kubernetes.io/name=ambit-otel-collector ;;
+    console) echo app.kubernetes.io/name=ambit-console ;;
+    controller) echo app.kubernetes.io/name=ambit-controller ;;
+    *) return 1 ;;
+  esac
+}
+
 # ap9_pod_for COMPONENT: the name of the newest Running pod of a watched component.
 ap9_pod_for() {
   local comp=$1 sel
-  case "$comp" in
-    clickhouse) echo ambit-clickhouse-0; return 0 ;;
-    gateway) sel=gateway.networking.k8s.io/gateway-name=ambit ;;
-    guard) sel=app.kubernetes.io/name=ambit-guard ;;
-    collector) sel=app.kubernetes.io/name=ambit-otel-collector ;;
-    console) sel=app.kubernetes.io/name=ambit-console ;;
-    controller) sel=app.kubernetes.io/name=ambit-controller ;;
-    *) return 1 ;;
-  esac
+  [[ "$comp" == clickhouse ]] && { echo ambit-clickhouse-0; return 0; }
+  sel=$(ap9_pod_selector "$comp") || return 1
   kubectl -n "$NS" get pods -l "$sel" -o json 2>/dev/null | python3 -c 'import json, sys
 try:
     d = json.load(sys.stdin)
@@ -134,6 +140,22 @@ try:
     print((items[-1]["metadata"]["name"] if items else ""))
 except Exception:
     print("")'
+}
+
+# ap9_pod_uids COMPONENT: the UIDs of all Running pods of a watched component, one per line. A test records them before a
+# stop so that a surviving pod cannot pass for the replacement when the Deployment has two pods (the collectors).
+ap9_pod_uids() {
+  local comp=$1 sel
+  sel=$(ap9_pod_selector "$comp") || return 1
+  kubectl -n "$NS" get pods -l "$sel" -o json 2>/dev/null | python3 -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+    for p in d.get("items", []):
+        if (p.get("status") or {}).get("phase") == "Running":
+            uid = (p.get("metadata") or {}).get("uid", "")
+            if uid: print(uid)
+except Exception:
+    pass'
 }
 
 ap9_pod_uid() { kubectl -n "$NS" get pod "$1" -o jsonpath='{.metadata.uid}' 2>/dev/null || true; }
@@ -147,17 +169,19 @@ ap9_restarts() { # pod name -> sum of the restart counts of its containers
     awk '{s = 0; for (i = 1; i <= NF; i++) s += $i; print s}'
 }
 
-# ap9_wait_new_pod COMPONENT OLD_NAME OLD_UID TIMEOUT_SECONDS: waits until a pod other than the old one is Ready
-# (a new pod name or UID for a Deployment deleted pod; the same StatefulSet pod name with a new UID after deletion).
-# Sets AP9_READY_POD to the pod name. Returns 1 on timeout.
+# ap9_wait_new_pod COMPONENT OLD_NAME OLD_UIDS TIMEOUT_SECONDS: waits until a Running pod of the component whose UID is
+# not in OLD_UIDS (the space-separated UIDs of the Running pods before the stop, as ap9_pod_uids prints them; one UID also
+# works) is Ready. With two collector pods the surviving pod, whose UID is in OLD_UIDS, cannot pass for the replacement.
+# OLD_NAME is the deleted pod (the same name with a new UID is accepted for the ClickHouse StatefulSet); a Deployment
+# pod gets a new name. Sets AP9_READY_POD to the pod name. Returns 1 on timeout.
 ap9_wait_new_pod() {
-  local comp=$1 old_name=$2 old_uid=$3 end=$((SECONDS + $4)) name uid
+  local comp=$1 old_name=$2 old_uids=$3 end=$((SECONDS + $4)) name uid
   AP9_READY_POD=""
   while (( SECONDS < end )); do
     name=$(ap9_pod_for "$comp" || true)
     if [[ -n "$name" ]]; then
       uid=$(ap9_pod_uid "$name")
-      if [[ -n "$uid" && "$uid" != "$old_uid" ]] && { [[ "$name" != "$old_name" ]] || [[ "$comp" == clickhouse ]]; } && ap9_pod_is_ready "$name"; then
+      if [[ -n "$uid" && " $old_uids " != *" $uid "* ]] && { [[ "$name" != "$old_name" ]] || [[ "$comp" == clickhouse ]]; } && ap9_pod_is_ready "$name"; then
         # shellcheck disable=SC2034
         AP9_READY_POD=$name
         return 0

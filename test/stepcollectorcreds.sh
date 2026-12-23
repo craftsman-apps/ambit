@@ -240,7 +240,15 @@ tok=$(kubectl -n "$NS" get secret ambit-otel-collector-token -o jsonpath='{.data
 got=$(grpc_try cred-right app.kubernetes.io/name=ambit-console "Bearer $tok"); [[ "$got" == 0 ]] || fail "1 a pod with the right token got grpc-status '$got', want 0"
 pass "1 a pod with each sender's label and no token, a wrong token, or another scheme gets Unauthenticated; the right token is accepted"
 # counted at the collector, with the names that the alert reads
-scrape() { local pod; for pod in $(col_pods); do kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8888/proxy/metrics"; echo; done; }
+scrape() { # returns 1 when a collector pod's metrics cannot be read (never hides a failed scrape)
+  local pods pod out
+  pods=$(col_pods)
+  [[ -n "$pods" ]] || return 1
+  for pod in $pods; do
+    out=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8888/proxy/metrics") || return 1
+    printf '%s\n' "$out"
+  done
+}
 wait_for 60 'scrape | grep -E "^rpc_server_call_duration(_seconds)?_count\{.*rpc_response_status_code=\"UNAUTHENTICATED\"" >/dev/null' || fail "1 the collector does not count the refused calls (rpc_server_call_duration_count, UNAUTHENTICATED): $(scrape | grep -c '^rpc_server' ) rpc series"
 refused=$(scrape | awk '/^rpc_server_call_duration(_seconds)?_count\{/ && /rpc_response_status_code="UNAUTHENTICATED"/ {s += $NF} END {print s + 0}')
 (( refused >= 8 )) || fail "1 the collector counted $refused refused calls, want at least 8"

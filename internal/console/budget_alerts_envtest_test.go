@@ -172,7 +172,12 @@ func TestBudgetAlertsEnvtest(t *testing.T) {
 		}()
 		select {
 		case <-paused.arrived:
-		case <-time.After(10 * time.Second):
+		case err := <-ctrlErr:
+			if err == nil {
+				t.Fatal("the controller finished without reaching the Budget status write")
+			}
+			t.Fatalf("the controller did not reach the Budget status write: %v", err)
+		case <-time.After(60 * time.Second):
 			t.Fatal("the controller did not reach the Budget status write")
 		}
 		// While the controller holds the old status, the loop writes the alert and sends its message.

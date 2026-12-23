@@ -4,23 +4,23 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from refusal import token_refusal_line, unknown_resource_refusal  # noqa: E402
+from refusal import token_refusal_line, tool_refusal  # noqa: E402
 
-exact = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "unknown resource"}}
-assert unknown_resource_refusal(200, 400, exact)
-assert unknown_resource_refusal(200, 200, exact)
-assert unknown_resource_refusal(200, 403, None)
+exact = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "This tool is not available to you, or it does not exist. Ask your Ambit admin for access."}}
+assert tool_refusal(200, 400, exact)
+assert tool_refusal(200, 200, exact)
+assert tool_refusal(200, 403, None)
 for name, args in {
     "initialize failed": (500, 400, exact),
     "server error 500": (200, 500, exact),
     "unauthorized 401": (200, 401, exact),
     "no body": (200, 400, None),
     "other error message": (200, 400, {"error": {"code": -32602, "message": "other"}}),
-    "other error code": (200, 400, {"error": {"code": -32603, "message": "unknown resource"}}),
+    "other error code": (200, 400, {"error": {"code": -32603, "message": "This tool is not available to you, or it does not exist. Ask your Ambit admin for access."}}),
     "result instead of error": (200, 400, {"result": {"isError": True}}),
     "empty object": (200, 400, {}),
 }.items():
-    assert not unknown_resource_refusal(*args), name
+    assert not tool_refusal(*args), name
 
 # the log line of a refused token request (O3): a grant ID may end in "-" (this one failed a run of the e2e part g3)
 line = 'time=2026-12-18T23:11:40Z level=WARN msg=refused area=oauth-token reason=agent-inactive person=a@acme.test role="" route="" status=403 agent=legacygrant-tut2kd grant=g-tq9kgy-DKiJnlgwlo2- client=c1 source="" suppressed=0'

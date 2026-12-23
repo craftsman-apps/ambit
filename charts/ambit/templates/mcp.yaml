@@ -45,10 +45,21 @@ spec:
 # protocol versions, and "mcp: invalid request parameters: unknown service <target>" or "...: invalid resource name"
 # on 2026-07-28. The match is anchored at the start of the message: other errors echo caller text (an unsupported
 # MCP protocol version, for example) and must pass through unchanged.
-# The condition matches only a request whose name did not resolve (the parsed target is absent); a resolved call
-# keeps its own answer. The status and body evaluate to null when the error is another one, so nothing changes then.
+# A tool call has its own text (issue 1194): the gateway's denial of a tool and a name that does not resolve both get
+# one text, so the answer does not tell whether the tool exists. The first entry covers every tools/call, because a
+# denied tool has a resolved name; the second covers the other methods and keeps "unknown resource", only for a name
+# that did not resolve (the parsed target is absent). The status and body evaluate to null when the error is another
+# one, so a served call and every other error stay as they are.
 # ":status" takes an unsigned number (uint), not a string: a string value is ignored and the status stays 500.
-{{- $unknownHit := `has(metadata.ambit_unknown_id) && proxy.error != null && (proxy.error.message == "mcp: failed to send message: invalid request: invalid resource name" || proxy.error.message.startsWith("mcp: failed to send message: invalid request: unknown service ") || proxy.error.message == "mcp: invalid request parameters: invalid resource name" || proxy.error.message.startsWith("mcp: invalid request parameters: unknown service "))` }}
+{{- $unknownName := `proxy.error.message == "mcp: failed to send message: invalid request: invalid resource name" || proxy.error.message.startsWith("mcp: failed to send message: invalid request: unknown service ") || proxy.error.message == "mcp: invalid request parameters: invalid resource name" || proxy.error.message.startsWith("mcp: invalid request parameters: unknown service ")` }}
+{{- $refused := `has(metadata.ambit_unknown_id) && proxy.error != null && ` }}
+{{- $answers := list
+  (dict "when" `mcp.methodName == "tools/call"`
+    "hit" (printf `%s(proxy.error.message.startsWith("mcp: authorization denied for tool") || %s)` $refused $unknownName)
+    "text" "This tool is not available to you, or it does not exist. Ask your Ambit admin for access.")
+  (dict "when" `mcp.methodName in ["prompts/get", "resources/read", "resources/subscribe", "resources/unsubscribe", "tasks/get", "tasks/update", "tasks/cancel", "completion/complete", "skills/get", "resources/directory/read", "subscriptions/listen"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource) && !has(mcp.task)`
+    "hit" (printf `%s(%s)` $refused $unknownName)
+    "text" "unknown resource") }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -62,7 +73,8 @@ spec:
   traffic:
     transformation:
       conditional:
-        - condition: {{ `mcp.methodName in ["tools/call", "prompts/get", "resources/read", "resources/subscribe", "resources/unsubscribe", "tasks/get", "tasks/update", "tasks/cancel", "completion/complete", "skills/get", "resources/directory/read", "subscriptions/listen"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource) && !has(mcp.task)` | quote }}
+        {{- range $answers }}
+        - condition: {{ .when | quote }}
           policy:
             request:
               metadata:
@@ -70,10 +82,11 @@ spec:
             response:
               set:
                 - name: ":status"
-                  value: {{ printf `%s ? uint(400) : null` $unknownHit | quote }}
+                  value: {{ printf `%s ? uint(400) : null` .hit | quote }}
               # A whole number id sent as a JSON float (1.0, 1e2, -0) is accepted by the gateway as that integer and
               # answered as an integer; int() writes the same integer here. Strings and integers stay as they are.
-              body: {{ printf `%s ? {"jsonrpc": "2.0", "id": (type(metadata.ambit_unknown_id) == double ? int(metadata.ambit_unknown_id) : metadata.ambit_unknown_id), "error": {"code": -32602, "message": "unknown resource"}} : null` $unknownHit | quote }}
+              body: {{ printf `%s ? {"jsonrpc": "2.0", "id": (type(metadata.ambit_unknown_id) == double ? int(metadata.ambit_unknown_id) : metadata.ambit_unknown_id), "error": {"code": -32602, "message": "%s"}} : null` .hit .text | quote }}
+        {{- end }}
 ---
 # One MCP version and no open event streams (docs/mcp-gateway.md, "MCP versions"). The gateway answers these requests itself,
 # after authentication, authorization and rate limits (so a request without a key or token still gets the sign-in answer),

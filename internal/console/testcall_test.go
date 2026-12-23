@@ -221,7 +221,7 @@ func (g *mockGateway) serve(w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": *req.ID, "result": result})
 		fmt.Fprintf(w, "event: message\ndata: %s\n\n", b)
 	}
-	// The real gateway refuses a tool the rules do not allow with HTTP 400 and the JSON-RPC error -32602 "unknown resource"
+	// The real gateway refuses a tool the rules do not allow with HTTP 400 and the JSON-RPC error -32602
 	// (measured on kind, 2026-12-05); any other protocol error comes as HTTP 200 with the error in the stream.
 	denied := func(msg string) {
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": *req.ID, "error": map[string]any{"code": -32602, "message": msg}})

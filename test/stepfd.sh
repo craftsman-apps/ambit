@@ -554,8 +554,8 @@ T14=$(ch "SELECT now64(3)")
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":64,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH14[@]}")
 call_body=$(cat "$W/pubj")
 if [[ "$c" == 403 ]]; then :
-elif [[ "$c" == 400 && "$call_body" == *'unknown resource'* && "$call_body" == *'"error"'* ]]; then :
-else fail "14 the call to the removed server's tool was not refused as the unknown-name answer or 403: HTTP $c $(head -c 300 "$W/pub")"; fi
+elif [[ "$c" == 400 && "$call_body" == *'This tool is not available to you, or it does not exist.'* && "$call_body" == *'"error"'* ]]; then :
+else fail "14 the call to the removed server's tool was not refused with the refused-tool text or 403: HTTP $c $(head -c 300 "$W/pub")"; fi
 S14H=$(printf %s "$NEW14" | shasum -a 256 | cut -c1-16)
 Q14="SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$T14', 3) AND LogAttributes['ambit.key_id'] = '$KID14' AND LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.session.mcp'] = '$S14H' AND LogAttributes['ambit.refusal'] != ''"
 wait_for 90 '[[ $(ch "$Q14") -ge 1 ]]' || fail "14 no public refusal record of the new-session call after the server was taken off the front door: $(ch "$Q14")"

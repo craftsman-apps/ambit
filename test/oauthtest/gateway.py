@@ -10,7 +10,7 @@ Environment: as flow.py, plus GW_PORTS (comma separated local ports of the publi
 ONE_TOOL (the tool name that the front-door server has) and KUBECTL."""
 import base64, json, os, subprocess, sys, time, urllib.parse
 import e2efail  # an E2E-FAIL line for every failed check (test/lib.sh)
-from refusal import unknown_resource_refusal
+from refusal import tool_refusal
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "flow.py")).read().split("# 1 · discovery and registration")[0]
 sys.argv = sys.argv[:1]
 exec(src)
@@ -191,10 +191,10 @@ for p in PORTS:
     st, names = tools(p, tok2["access_token"])
     check_2_scope5(f"2 pod {p}: an empty scope lists no tool", st == 200 and names == [], (st, names))
     init_st, st, data = call_tool(p, tok2["access_token"], TOOL, {"timezone": "UTC"})
-    refused = unknown_resource_refusal(init_st, st, data)
+    refused = tool_refusal(init_st, st, data)
     check_2_scope5(f"2 pod {p}: the same tool, called with an empty scope, is refused", refused, (init_st, st, data))
     init_st, st, data = call_tool(p, tok1["access_token"], "everything_echo", {"message": "x"})
-    check_2_scope5(f"2 pod {p}: a tool of a server outside the consented scope is refused", unknown_resource_refusal(init_st, st, data), (init_st, st, data))
+    check_2_scope5(f"2 pod {p}: a tool of a server outside the consented scope is refused", tool_refusal(init_st, st, data), (init_st, st, data))
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3 · tokens that are not Ambit's, or not whole

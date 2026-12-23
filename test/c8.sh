@@ -3,10 +3,12 @@ c8_check() {
   local A M out
   A=$(token user01); M=$(token user09)
 # C8 · MCP tool names stay <server>_<tool>; an unknown server, an unknown tool and a tool a person may not use get one
-#      answer (issue 949): HTTP 400, content-type application/json, JSON-RPC -32602 "unknown resource" with the exact
-#      request id. Checked with raw HTTP in one session per person, at the same id as a denied tool, comparing every
-#      response header except Date and every body byte, for tools/call, prompts/get, resources/read,
-#      resources/subscribe and resources/unsubscribe, on protocol versions 2024-11-05 and 2025-11-25.
+#      answer (issue 949): HTTP 400, content-type application/json, JSON-RPC -32602 with the exact request id. A tool call
+#      says "This tool is not available to you, or it does not 
+#      exist. Ask your Ambit admin for access." (issue 1194), the other methods "unknown resource". Checked with
+#      raw HTTP in one session per person, at the same id as a denied tool or prompt, comparing every response header
+#      except Date and every body byte, for tools/call, prompts/get, resources/read, resources/subscribe and
+#      resources/unsubscribe, on protocol versions 2024-11-05 and 2025-11-25.
 #      An allowed call is not rewritten; a missing or invalid session id passes through unchanged.
 #      One MCP version (docs/mcp-gateway.md, "MCP versions"): every way to declare a version outside the list gets HTTP
 #      400 -32022 with the list, whatever the name; GET gets 405; subscriptions/listen is refused.
@@ -73,13 +75,15 @@ def open_session(token, pv):
     send(token, {"Mcp-Session-Id": sid}, {"jsonrpc": "2.0", "method": "notifications/initialized"})
     return {"Mcp-Session-Id": sid}
 
-def expected(rid):
-    return json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "unknown resource"}},
+TOOL_REFUSED = "This tool is not available to you, or it does not exist. Ask your Ambit admin for access."
+
+def expected(rid, message):
+    return json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": message}},
                       separators=(",", ":"), ensure_ascii=False).encode()
 
-def check(label, res, rid, ref=None):
+def check(label, res, rid, ref=None, message=TOOL_REFUSED):
     st, h, data = res
-    want = expected(rid)
+    want = expected(rid, message)
     if st != 400:
         raise SystemExit(f"{label}: HTTP {st}, want 400; body {data[:300]!r}")
     ct = header(h, "content-type").split(";")[0].strip().lower()
@@ -109,7 +113,8 @@ def same_response(label, res, ref, want_status, want_ct):
     return res
 
 def legacy(token, hdrs, rid, method, params, label, ref=None):
-    return check(label, send(token, hdrs, {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}), rid, ref)
+    res = send(token, hdrs, {"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+    return check(label, res, rid, ref, TOOL_REFUSED if method == "tools/call" else "unknown resource")
 
 def literal_id(token, hdrs, literal, want_id, method, params, label, ref=None):
     # The id literal is sent exactly as written (1.0, 1e2, -0); the gateway answers the integer it accepted.
@@ -161,8 +166,6 @@ ref = legacy(A, a, 41, "tools/call", denied, "denied tool")
 raw_ok(M, m, {"jsonrpc": "2.0", "id": 42, "method": "tools/call",
               "params": {"name": "time_convert_time", "arguments": CONVERT}}, "allowed tool")
 prompt_ref = legacy(A, a, 41, "prompts/get", {"name": "time_someprompt", "arguments": {}}, "denied prompt on a configured server")
-if headers_without_date(prompt_ref[1]) != headers_without_date(ref[1]) or prompt_ref[2] != ref[2]:
-    raise SystemExit(f"denied prompt differs from denied tool: {prompt_ref[1]} {prompt_ref[2]!r} vs {ref[1]} {ref[2]!r}")
 
 legacy(A, a, 41, "tools/call", {"name": "everything_echo", "arguments": {}}, "denied server", ref=ref)
 legacy(A, a, 41, "tools/call", {"name": "everything_nosuch", "arguments": {}}, "unknown tool on a fully denied server", ref=ref)
@@ -172,12 +175,12 @@ legacy(A, a, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "unknow
 legacy(M, m, 41, "tools/call", {"name": "time_nosuch", "arguments": {}}, "unknown tool of an allowed server", ref=ref)
 legacy(M, m, 41, "tools/call", {"name": "nosuchserver_x", "arguments": {}}, "unknown server of an allowed person", ref=ref)
 legacy(A, a, 41, "prompts/get", {"name": "nosuchserver_p", "arguments": {}}, "unknown prompt server", ref=prompt_ref)
-legacy(A, a, 41, "resources/read", {"uri": "nosuchserver+x"}, "unknown resource server", ref=ref)
-legacy(A, a, 41, "resources/subscribe", {"uri": "nosuchserver+x"}, "subscribe unknown resource server", ref=ref)
-legacy(A, a, 41, "resources/unsubscribe", {"uri": "nosuchserver+x"}, "unsubscribe unknown resource server", ref=ref)
+legacy(A, a, 41, "resources/read", {"uri": "nosuchserver+x"}, "unknown resource server", ref=prompt_ref)
+legacy(A, a, 41, "resources/subscribe", {"uri": "nosuchserver+x"}, "subscribe unknown resource server", ref=prompt_ref)
+legacy(A, a, 41, "resources/unsubscribe", {"uri": "nosuchserver+x"}, "unsubscribe unknown resource server", ref=prompt_ref)
 # Other name-resolving methods (issue 949, Opus L3): task methods and completion/complete.
-legacy(A, a, 41, "tasks/get", {"taskId": "nosuchserver+x"}, "unknown task server", ref=ref)
-legacy(A, a, 41, "completion/complete", {"ref": {"type": "ref/prompt", "name": "nosuchserver_p"}, "argument": {"name": "arg", "value": "v"}}, "unknown completion server", ref=ref)
+legacy(A, a, 41, "tasks/get", {"taskId": "nosuchserver+x"}, "unknown task server", ref=prompt_ref)
+legacy(A, a, 41, "completion/complete", {"ref": {"type": "ref/prompt", "name": "nosuchserver_p"}, "argument": {"name": "arg", "value": "v"}}, "unknown completion server", ref=prompt_ref)
 legacy(A, a, 41, "tools/call", {"name": "Time_convert_time", "arguments": {}}, "wrong-case server name", ref=ref)
 # A changed tool on a server user09 may not use: the guard defers the pin failure because no rule grants the tool
 # to her (issue 1088), so the answer is the same as a denied tool's.

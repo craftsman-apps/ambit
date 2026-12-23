@@ -140,6 +140,12 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 - **Audit** shows two new reasons, `mcp-version` and `event-stream` ([Why a call was refused](audit.md#why-a-call-was-refused)). Usage, the Overview and Sessions do not count these records.
 - **Rolling back** to 0.9.0 removes the new rule; no other step.
 
+## To the release where a refused tool has a clear text (0.10.0)
+
+**No manual step.** A `tools/call` to a tool that the person may not use, or that does not exist, is still answered HTTP 400 with the JSON-RPC error `-32602`. The message changes from "unknown resource" to "This tool is not available to you, or it does not exist. Ask your Ambit admin for access." It is the same in both cases.
+
+A script or an agent that looks for the text "unknown resource" after a tool call must look for the code `-32602` instead. The other methods (`prompts/get`, `resources/read` and so on) keep "unknown resource". Rolling back to 0.9.0 brings the old text back.
+
 ## To 0.9.0: what to do, in order (0.9.0)
 
 This is the short list for an upgrade from 0.8.2 or 0.8.3 to 0.9.0. Each point names the section below that has the details. `ambit upgrade` prints the sections that apply to your install.

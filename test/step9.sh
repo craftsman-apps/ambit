@@ -323,8 +323,8 @@ for i in range(3000):
     c.request("POST", u.path, b, {"Authorization": "Bearer " + tok, "Mcp-Session-Id": sid, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
     r = c.getresponse(); body = r.read()
     # Issue 949: the guard defers an unknown tool to the access check, which answers HTTP 400 with the JSON-RPC error
-    # -32602 "unknown resource". A 200 (served or the old refusal), 401, 429 or 5xx would mean the name was not looked at.
-    if r.status != 400 or b'"code":-32602' not in body or b'"message":"unknown resource"' not in body:
+    # -32602 and the refused-tool text. A 200 (served or the old refusal), 401, 429 or 5xx would mean the name was not looked at.
+    if r.status != 400 or b'"code":-32602' not in body or b'"message":"This tool is not available to you, or it does not exist. Ask your Ambit admin for access."' not in body:
         bad += 1
 print(bad)
 PY
@@ -338,7 +338,7 @@ if grew < 3000: print("ERR the gateway pods counted %d more tools/call requests 
 elif most < 1: print("ERR no resource label in the metrics of any pod")
 elif most > 1000: print("ERR a gateway pod counts %d different resource labels (cap 1000)" % most)
 else: print("OK %d %d" % (grew, most))')
-[[ "$bad" == 0 ]] || fail "1i $bad of 3000 calls with an unknown tool name were not answered 400 with -32602 unknown resource"
+[[ "$bad" == 0 ]] || fail "1i $bad of 3000 calls with an unknown tool name were not answered 400 with -32602 and the refused-tool text"
 [[ "$cap" == OK* ]] || fail "1i $cap"
 [[ "$(restarts)" == "$before" ]] || fail "1i a pod restarted: $before -> $(restarts)"
 [[ $(call crm_get_customer '{"id":"7"}') == ok* ]] || fail "1i the gateway did not answer after 3000 unknown tool names"
@@ -461,7 +461,7 @@ refused=$(raw_call crm_get_customer '{"id":"42"}')
 [[ "$refused" == *"changed since it was approved"* && "$refused" == *"approve it again"* && "$refused" != *minsu* ]] || fail "3 call to the changed tool was not refused with the pin reason: $refused"
 A9=$(token user09); mcp_open "$A9"
 r_changed=$(raw_call crm_get_customer '{"id":"42"}'); r_unknown=$(raw_call crm_no_such_tool '{"id":"42"}')
-[[ "$r_changed" == "$r_unknown" && "$r_changed" == *'"error"'* && "$r_changed" == *"unknown resource"* ]] ||
+[[ "$r_changed" == "$r_unknown" && "$r_changed" == *'"error"'* && "$r_changed" == *"This tool is not available to you, or it does not exist."* ]] ||
   fail "3 an unauthorized caller did not get the unknown-name answer: changed $r_changed / unknown $r_unknown"
 sign_in keycloak user10 user10-test-pass
 [[ $(api GET /api/servers) == 200 && $(field '[s["changedTools"] for s in d if s["name"]=="crm"][0]') == "['get_customer']" ]] || fail "3 console does not show the change: $(cat "$W/api")"

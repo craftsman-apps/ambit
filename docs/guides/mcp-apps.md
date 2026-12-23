@@ -114,7 +114,7 @@ mcp "$USER01_KEY" '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name
 ```
 
 ```text
-{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"unknown resource"}}
+{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"This tool is not available to you, or it does not exist. Ask your Ambit admin for access."}}
 HTTP 400
 ```
 

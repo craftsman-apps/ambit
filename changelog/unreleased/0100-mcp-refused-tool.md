@@ -1,1 +1,0 @@
-- Changed: a call to a tool that you may not use, or that does not exist, now says "This tool is not available to you, or it does not exist. Ask your Ambit admin for access." instead of "unknown resource". The HTTP status (400) and the JSON-RPC code (`-32602`) are the same. Issue [#1194](https://github.com/craftsman-apps/ambit/issues/1194).

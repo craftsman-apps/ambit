@@ -1,1 +1,0 @@
-- The rollback test now also measures audit records across the upgrade from the previous release under load (50 requests per second): it reports gateway, guard and console losses in rollback.json, requires 0 lost records and shows the upgrade audit as not measured for old reports.

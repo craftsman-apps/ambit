@@ -1,4 +1,0 @@
-- **ToolHive 0.81.0** (operator, proxy runner, vMCP and CRDs) and the **ToolHive registry API v1.9.0**. The proxy of every image MCP server restarts once and open MCP sessions end; the `VirtualMCPServer` CRD gains the optional field `incomingAuth.scopeAuthorization`. Ambit now switches ToolHive's update check and anonymous usage metrics off by default; if you set `toolhive-operator.operator.env` yourself, include both entries. To switch them on again, set both entries there, `TOOLHIVE_SKIP_UPDATE_CHECK: "false"` and `TOOLHIVE_USAGE_METRICS_ENABLED: "true"`.
-- **Valkey 9.2.2-alpine** (it was 9.1.5-alpine), pinned by its digest. The bundled Valkey restarts once and loses the budget counts of the current minute and day; it contains the same security fixes as 9.1.5.
-- **ClickHouse** stays at 26.3.80.13; Dependabot proposes updates only on the 26.3 LTS line.
-- **agentgateway** stays at v1.8.1; there is no newer patch on the 1.8 line.

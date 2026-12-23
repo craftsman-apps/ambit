@@ -1,1 +1,0 @@
-- A sender that stops while the collector is starting keeps its queued records through its 5-second stop window: it waits for the connection and keeps retrying, so a collector that comes back during that window receives them instead of losing them.

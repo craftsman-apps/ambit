@@ -1,2 +1,0 @@
-- A server from an image that also speaks a newer MCP version is asked in 2025-11-25. One that was locked to the newer version is restarted once; one that accepts only the newer version shows `Ready=False`, reason `NewestVersionOnly`.
-- A `stdio` server whose pod or container restarts can stop answering requests until its proxy restarts too (`kubectl -n <namespace> rollout restart deployment/<server name>`): calls fail with `-32602` and `ToolsRead=False` shows at the next read.

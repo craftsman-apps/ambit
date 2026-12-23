@@ -1,4 +1,0 @@
-- **Budgets page:** one line for each limit with what is used, the percent and the reset time in UTC and in your own time. Week and month dollar limits can be set in the form.
-- **The form counts the gateway's 16 limits** and refuses a change that would raise the number above 16, also before a pull request in GitOps mode.
-- After the counter store lost its counts, the page says from when it has counted.
-- Once a day the console has the bundled Valkey rewrite its file, so that an ended counter key leaves the volume.

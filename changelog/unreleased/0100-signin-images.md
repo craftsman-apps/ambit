@@ -1,3 +1,0 @@
-- Dex always gets the form content type from the Gateway.
-- With `oauth.enabled`, Hydra's anonymous usage reports to its maker, Ory, are now off (they were on from 0.6.0). Hydra still sends one start-up message for each start of a Hydra Pod. No chart value switches the reports on again. See [Upgrading](docs/upgrading.md#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).
-- The bundled ClickHouse no longer sends crash reports and reports of logical errors to its maker (they were on from 0.1.0). No chart value switches them on again. See [Upgrading](docs/upgrading.md#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).

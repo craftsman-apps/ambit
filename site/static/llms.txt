@@ -13,6 +13,7 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 - [The stack](https://ambitproject.dev/stack): the open-source parts Ambit installs and joins, with the version of each.
 - [Compare](https://ambitproject.dev/compare): Ambit next to LiteLLM, agentgateway, ToolHive, Obot and the cloud gateways, with dated sources.
 - [Security and status](https://ambitproject.dev/security): alpha and experimental status, the controls a security review asks for, how to verify a release.
+- [Servers we tested](https://ambitproject.dev/servers-tested): the 59 container servers in ToolHive's public list tested in Ambit 0.10.0: 45 start and show their tools, 6 also answered a tool call, and 14 do not start. The table shows each server, its result and the temporary folder setting some need.
 - [Ambit Proven](https://ambitproject.dev/proven): every check explained, with its tool and the result of each report.
 - [Glossary](https://ambitproject.dev/glossary): the technical terms of the site in plain words.
 

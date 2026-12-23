@@ -290,7 +290,7 @@ test('the sitemap has every published post and hides the Blog lists and /why, an
   for (const hidden of ['/blog/tags', '/blog/archive', '/blog/page', '/blog/authors', '/releases/archive', '/releases/page', '/search', '/why']) {
     assert.ok(!paths.some((p) => p === hidden || p.startsWith(`${hidden}/`)), `sitemap includes ${hidden}`);
   }
-  for (const page of ['/proven', '/agent-control', '/access', '/audit-trail', '/sign-in', '/stack', '/compare', '/security', '/glossary']) assert.ok(paths.includes(page), `sitemap misses ${page}`);
+  for (const page of ['/proven', '/agent-control', '/access', '/audit-trail', '/sign-in', '/stack', '/compare', '/security', '/servers-tested', '/glossary']) assert.ok(paths.includes(page), `sitemap misses ${page}`);
   assert.ok(paths.includes('/proven/v0.9.0'), 'sitemap misses /proven/v0.9.0');
   const llmsText = readFileSync(join(buildDir, 'llms.txt'), 'utf8');
   const llms = urlsIn(llmsText);
@@ -299,4 +299,38 @@ test('the sitemap has every published post and hides the Blog lists and /why, an
   assert.ok(llms.has('https://ambitproject.dev/why'));
   assert.ok(llms.has('https://ambitproject.dev/docs/attack-tests'), 'llms.txt misses the attack tests page');
   assert.ok(llms.has('https://ambitproject.dev/proven/v0.9.0'), 'llms.txt misses the Proven report');
+  assert.ok(llms.has('https://ambitproject.dev/servers-tested'), 'llms.txt misses the servers-tested page');
+});
+
+test('the servers-tested page has the exact answer, one canonical, and one table generated from its data file with counts that match the text', {skip: !hasBuild && 'run npm run build first'}, () => {
+  const file = join(buildDir, 'servers-tested.html');
+  assert.ok(existsSync(file), 'build/servers-tested.html missing');
+  const html = readFileSync(file, 'utf8');
+  assert.deepEqual(canonicalLinks(html), ['https://ambitproject.dev/servers-tested'], 'canonical');
+  const servers = JSON.parse(readFileSync(join(siteDir, 'src', 'data', 'servers-tested.json'), 'utf8'));
+  const counts = servers.reduce((n, s) => ({...n, [s.result]: (n[s.result] ?? 0) + 1}), {});
+  const total = servers.length;
+  const callWorks = counts['tool call works'] ?? 0;
+  const working = callWorks + (counts['shows its tools'] ?? 0);
+  const notWorking = (counts['needs your settings or account'] ?? 0) + (counts['does not start'] ?? 0);
+  const $ = load(html);
+  const text = $('main').text().replace(/\s+/g, ' ').trim();
+  assert.ok(text.includes(`${working} of the ${total} container servers in ToolHive's public list start and show their tools through Ambit 0.10.0.`), 'the exact opening answer is missing');
+  assert.ok(text.includes(`for ${callWorks} servers a tool call`), 'the tool call count is missing');
+  assert.ok(text.includes(`${notWorking} do not start`), 'the not-start count is missing');
+  assert.equal($('main table').length, 1, 'one table of servers expected');
+  const table = $('main table').first();
+  assert.deepEqual(table.find('thead th').map((_, el) => $(el).text().trim()).get(), ['Server', 'Result', 'Setting needed', 'Note']);
+  const rows = table.find('tbody tr').toArray().map((tr) => $(tr).children('th,td').toArray().map((c) => $(c).text().trim()));
+  assert.deepEqual(rows, servers.map((s) => [s.name, s.result, s.setting || 'None', s.note || '']));
+  const shown = rows.reduce((n, r) => ({...n, [r[1]]: (n[r[1]] ?? 0) + 1}), {});
+  assert.deepEqual(shown, counts);
+  assert.equal(shown['tool call works'], 6);
+  assert.equal(shown['shows its tools'], 39);
+  assert.equal(shown['needs your settings or account'], 9);
+  assert.equal(shown['does not start'], 5);
+  assert.equal(working, 45);
+  assert.equal(notWorking, 14);
+  const lower = text.toLowerCase();
+  for (const bad of ['supports 108 servers', 'certified', 'compatible with all', 'supports mcp 2026-07-28']) assert.ok(!lower.includes(bad), `page includes "${bad}"`);
 });

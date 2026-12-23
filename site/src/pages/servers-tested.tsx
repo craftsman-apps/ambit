@@ -5,7 +5,7 @@ import {Block, Limits, Steps, TableBox, TryIt} from '../components/site/blocks';
 import {Term} from '../components/terms/Term.ts';
 import data from '../data/servers-tested.json';
 
-type TestedServer = {name: string; result: string; setting: string; note: string};
+type TestedServer = {name: string; result: string; settingsRequired: boolean; setting: string; note: string};
 const SERVERS = data as TestedServer[];
 
 export default function ServersTested(): ReactNode {
@@ -21,26 +21,27 @@ export default function ServersTested(): ReactNode {
         Tested on 2026-12-24 with Ambit 0.10.0 and ToolHive's public list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>.
       </>}
     >
-      <Block alt mk="How we tested" title="Each server started in Ambit with the default limits.">
+      <Block alt mk="How we tested" title="Each server started in Ambit with the default limits."
+        lede={<><Link to="/docs/compare/toolhive">ToolHive</Link> is an open-source project that runs MCP servers as containers in your cluster. Ambit uses it to run container servers, and adds approvals, checks, the audit log and the console around them.</>}>
         <Steps items={[
           <><b>Start.</b> Ambit started each <Term id="container-image">container image</Term> from ToolHive's list, pinned by digest, in a test cluster.</>,
           <><b>List tools.</b> An MCP client connected through Ambit and asked each server for its list of tools. 45 servers answered.</>,
           <><b>Call one tool.</b> For 6 servers, a harmless read-only tool call was made and succeeded.</>,
         ]} />
-        <p className="tfoot">Six of the 45 needed the temporary folder setting below; the others started with no extra setting. The other 14 do not start: 9 need your settings or an account, and 5 stopped for another reason. The result and note in each row say which.</p>
+        <p className="tfoot">The list marks settings as required for 24 servers; the test supplied invented placeholder values for them, for example a token that is not real. Of the other 35 servers, 6 needed the temporary folder setting below and 29 ran with no extra setting. The other 14 do not start: 9 need your settings or an account, and 5 stopped for another reason. The result and note in each row say which.</p>
       </Block>
 
       <Block mk="The table" title="The 59 container servers, one row each."
         lede={<>
-          Results are in plain words: <code>tool call works</code> means the server listed its tools and a tool call succeeded; <code>shows its tools</code> means it started and listed its tools; <code>needs your settings or account</code> means it did not start without a config file, credentials or an outside system; <code>does not start</code> means it stopped for another reason and the note says which. Setting needed shows the temporary folder for the 6 servers that needed it; None means no setting from this test changed the result.
+          Results are in plain words: <code>tool call works</code> means the server listed its tools and a tool call succeeded; <code>shows its tools</code> means it started and listed its tools; <code>needs your settings or account</code> means it did not start without a config file, credentials or an outside system; <code>does not start</code> means it stopped for another reason and the note says which. Setting needed shows the temporary folder for the 6 servers that needed it and Your own settings (the list marks them as required) for the 24 servers whose list entry requires settings. All other rows show None: those servers started with no extra setting, or, for a server that did not start, no setting of this test made it start.
         </>}>
         <TableBox
           wide
           label="The 59 container servers from ToolHive's public list, tested in Ambit 0.10.0"
           head={['Server', 'Result', 'Setting needed', 'Note']}
-          rows={SERVERS.map((s) => [s.name, s.result, s.setting || 'None', s.note || ''])}
+          rows={SERVERS.map((s) => [s.name, s.result, s.setting || (s.settingsRequired ? 'Your own settings (the list marks them as required)' : 'None'), s.note || ''])}
         />
-        <p className="tfoot">Rows are sorted by server name. The table is generated from <code>site/src/data/servers-tested.json</code>. Tested on 2026-12-24 with Ambit 0.10.0 and ToolHive's list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>.</p>
+        <p className="tfoot">Rows are sorted by server name. Tested on 2026-12-24 with Ambit 0.10.0 and ToolHive's list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>.</p>
       </Block>
 
       <Block alt mk="The setting" title="One Server with a temporary folder."
@@ -55,15 +56,15 @@ spec:
   env: [{ name: HOME, value: /tmp }]
   temporaryFolder: { sizeMiB: 128 }`}</pre>
         </figure>
-        <p className="tfoot">This is the exact setting tested for <code>playwright</code>: 128 MiB at the default <code>/tmp</code> path, with <code>HOME=/tmp</code> so the image writes its cache under its home folder inside the folder. <code>sizeMiB</code> is required and is 1 to 1024. <code>mountPath</code> defaults to <code>/tmp</code>; <code>azure</code> and <code>dockerhub</code> set it to <code>/home/mcp</code> and <code>/app/logs</code>, and their rows show it. An admin sets the folder when they add the server or in GitOps; a server request cannot carry it. Checked against <Link to="/docs/presets#temporary-folder-for-a-server-that-saves-files">Temporary folder for a server that saves files</Link> in this checkout.</p>
+        <p className="tfoot">This is the exact setting tested for <code>playwright</code>: 128 MiB at the default <code>/tmp</code> path, with <code>HOME=/tmp</code> so the image writes its cache under its home folder inside the folder. <code>sizeMiB</code> is required and is 1 to 1024. <code>mountPath</code> defaults to <code>/tmp</code>; <code>azure</code> and <code>dockerhub</code> set it to <code>/home/mcp</code> and <code>/app/logs</code>, and their rows show it. An admin sets the folder when they add the server or in GitOps; a server request cannot carry it. The field names and rules are in <Link to="/docs/presets#temporary-folder-for-a-server-that-saves-files">Temporary folder for a server that saves files</Link>.</p>
       </Block>
 
       <Block mk="What we did not test" title="What the table does not tell you.">
         <Limits items={[
-          <><b>No real accounts or keys.</b> We used no real accounts, keys or vendor data. For most servers, no tool call was made; for 6 servers a harmless read-only tool call succeeded.</>,
+          <><b>No real accounts or keys.</b> We used no real accounts, keys or vendor data. For the 24 servers whose list entry marks settings as required, the test supplied invented placeholder values, for example a token that is not real. For most servers, no tool call was made; for 6 servers a harmless read-only tool call succeeded.</>,
           <><b>Servers at a vendor's address.</b> The 49 servers at a vendor's address were only looked at without a sign-in, so this page gives no result for them. They are not in the table.</>,
           <><b>Newer images can behave differently.</b> These results are for the image digests in the list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>, tested on 2026-12-24 with Ambit 0.10.0. A newer image or a changed list can give another result.</>,
-          <><b>Only the temporary folder setting was tried.</b> We did not supply config files, databases, accounts or keys. A server marked needs your settings or account was not started with yours; it may start with them.</>,
+          <><b>Only the temporary folder setting was tried.</b> We did not supply real config files, databases, accounts or keys. A server marked needs your settings or account was not started with yours; it may start with them.</>,
         ]} />
       </Block>
 

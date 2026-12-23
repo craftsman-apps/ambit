@@ -2,354 +2,413 @@
   {
     "name": "adb-mysql-mcp-server",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "apollo-mcp-server",
     "result": "needs your settings or account",
+    "settingsRequired": false,
     "setting": "",
     "note": "Needs a config file or Apollo credentials."
   },
   {
     "name": "astra-db-mcp",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "aws-api",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "temporaryFolder: {sizeMiB: 64} at /tmp; HOME=/tmp",
     "note": ""
   },
   {
     "name": "aws-documentation",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "aws-pricing",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "azure",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "temporaryFolder: {sizeMiB: 64, mountPath: /home/mcp}",
     "note": "A tool call also needs your Azure account and the --subscription option."
   },
   {
     "name": "brightdata-mcp",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "buildkite",
     "result": "does not start",
+    "settingsRequired": true,
     "setting": "",
     "note": "The image prints its help and exits; the list gives no command to run it."
   },
   {
     "name": "chroma-mcp",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "chrome-devtools-mcp",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "clarity-mcp-server",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "cloud-run",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "context7",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "crowdstrike-falcon",
     "result": "needs your settings or account",
+    "settingsRequired": true,
     "setting": "",
     "note": "Needs Falcon API credentials."
   },
   {
     "name": "database-toolbox",
     "result": "needs your settings or account",
+    "settingsRequired": false,
     "setting": "",
     "note": "Needs a tools.yaml config file."
   },
   {
     "name": "dockerhub",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "temporaryFolder: {sizeMiB: 64, mountPath: /app/logs}",
     "note": ""
   },
   {
     "name": "dolt",
     "result": "needs your settings or account",
+    "settingsRequired": true,
     "setting": "",
     "note": "Needs a running Dolt database server."
   },
   {
     "name": "elasticsearch",
     "result": "does not start",
+    "settingsRequired": true,
     "setting": "",
     "note": "The image cannot load the libssl.so.3 library."
   },
   {
     "name": "everything",
     "result": "tool call works",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "fetch",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "filesystem",
     "result": "tool call works",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "firecrawl",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "git",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "github",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "grafana",
     "result": "does not start",
+    "settingsRequired": true,
     "setting": "",
     "note": "Starts a web server instead of the stdin/stdout process the list describes."
   },
   {
     "name": "heroku",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "k8s",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "kyverno",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "launchdarkly",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "mcp-clickhouse",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "mcp-redfish",
     "result": "does not start",
+    "settingsRequired": true,
     "setting": "",
     "note": "Stops on a read-only path even with a temporary folder and HOME=/tmp."
   },
   {
     "name": "memory",
     "result": "tool call works",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "mongodb",
     "result": "tool call works",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "notion",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "oci-registry",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "okta",
     "result": "needs your settings or account",
+    "settingsRequired": true,
     "setting": "",
     "note": "Needs Okta organization settings and credentials."
   },
   {
     "name": "osv",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": "A tool call needs a package or commit argument."
   },
   {
     "name": "perplexity-ask",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "phoenix",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "pinecone",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "playwright",
     "result": "tool call works",
+    "settingsRequired": false,
     "setting": "temporaryFolder: {sizeMiB: 128} at /tmp; HOME=/tmp",
     "note": ""
   },
   {
     "name": "plotting",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "temporaryFolder: {sizeMiB: 64} at /tmp (default)",
     "note": ""
   },
   {
     "name": "redhat-linux",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "temporaryFolder: {sizeMiB: 64} at /tmp; HOME=/tmp",
     "note": ""
   },
   {
     "name": "redis",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "semgrep",
     "result": "does not start",
+    "settingsRequired": false,
     "setting": "",
     "note": "The image prints Semgrep help and exits; the list gives no command to run it."
   },
   {
     "name": "sentry",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "sequentialthinking",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "snyk",
     "result": "needs your settings or account",
+    "settingsRequired": true,
     "setting": "",
     "note": "Needs a project to scan and Snyk settings; a temporary folder and HOME=/tmp did not fix it."
   },
   {
     "name": "sonarqube",
     "result": "needs your settings or account",
+    "settingsRequired": true,
     "setting": "",
     "note": "Needs a SonarQube token and a running SonarQube server."
   },
   {
     "name": "sqlite",
     "result": "needs your settings or account",
+    "settingsRequired": false,
     "setting": "",
     "note": "Needs a SQLite database file that the list does not provide."
   },
   {
     "name": "stripe",
     "result": "needs your settings or account",
+    "settingsRequired": true,
     "setting": "",
     "note": "Needs a Stripe API key."
   },
   {
     "name": "supabase",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "suse-multi-linux-manager",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   },
   {
     "name": "tavily-mcp",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "terraform",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "time",
     "result": "tool call works",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "toolhive-doc-mcp",
     "result": "shows its tools",
+    "settingsRequired": false,
     "setting": "",
     "note": ""
   },
   {
     "name": "uyuni",
     "result": "shows its tools",
+    "settingsRequired": true,
     "setting": "",
     "note": ""
   }

@@ -16,6 +16,9 @@ const needs = count('needs your settings or account');
 const fails = count('does not start');
 const working = callWorks + shows;
 const notWorking = needs + fails;
+const settingsRequired = servers.filter((s) => s.settingsRequired);
+const YOUR_SETTINGS = 'Your own settings (the list marks them as required)';
+const settingCell = (s) => s.setting || (s.settingsRequired ? YOUR_SETTINGS : 'None');
 
 test('the servers-tested data file has 59 unique rows and the four plain results', () => {
   assert.equal(total, 59);
@@ -23,6 +26,7 @@ test('the servers-tested data file has 59 unique rows and the four plain results
   for (const s of servers) {
     assert.ok(typeof s.name === 'string' && s.name.trim().length > 0);
     assert.ok(['tool call works', 'shows its tools', 'needs your settings or account', 'does not start'].includes(s.result), s.name);
+    assert.ok(typeof s.settingsRequired === 'boolean', `${s.name}: settingsRequired`);
     assert.ok(typeof s.setting === 'string' && !s.setting.includes('\n'), `${s.name}: setting`);
     assert.ok(typeof s.note === 'string' && !s.note.includes('\n'), `${s.name}: note`);
     assert.ok(s.note.length <= 120, `${s.name}: note is not short`);
@@ -34,6 +38,17 @@ test('the servers-tested data file has 59 unique rows and the four plain results
   assert.equal(fails, 5);
   assert.equal(working, 45);
   assert.equal(notWorking, 14);
+});
+
+test('the 24 rows whose list entry requires settings come from the group 2 names in the CSV', () => {
+  assert.equal(settingsRequired.length, 24);
+  assert.deepEqual(settingsRequired.map((s) => s.name).sort(), [
+    'astra-db-mcp', 'brightdata-mcp', 'buildkite', 'clarity-mcp-server', 'crowdstrike-falcon', 'dolt',
+    'elasticsearch', 'firecrawl', 'github', 'grafana', 'heroku', 'launchdarkly', 'mcp-clickhouse', 'mcp-redfish',
+    'okta', 'perplexity-ask', 'redis', 'sentry', 'snyk', 'sonarqube', 'stripe', 'supabase', 'suse-multi-linux-manager', 'uyuni',
+  ]);
+  assert.equal(servers.filter((s) => settingCell(s) === YOUR_SETTINGS).length, 24);
+  assert.equal(servers.filter((s) => settingCell(s) === 'None').length, 29);
 });
 
 test('the six servers with a setting show a temporary folder size and path, and HOME=/tmp where used', () => {
@@ -49,13 +64,20 @@ test('the six servers with a setting show a temporary folder size and path, and 
   for (const name of ['azure', 'dockerhub', 'plotting']) assert.ok(!byName[name].setting.includes('HOME='), name);
 });
 
-test('the text numbers on the servers-tested page match the data file: 59, 45, 6 and 14', () => {
+test('the text numbers on the servers-tested page match the data file: 59, 45, 6, 14 and 24', () => {
   const answer = `${working} of the ${total} container servers in ToolHive's public list start and show their tools through Ambit 0.10.0.`;
   assert.equal(answer, "45 of the 59 container servers in ToolHive's public list start and show their tools through Ambit 0.10.0.");
   assert.ok(page.includes(answer), 'the page does not contain the exact opening answer');
   assert.ok(page.includes('for 6 servers a tool call'), 'the page does not state the 6 tool-call servers');
   assert.ok(page.includes(`${notWorking} do not start`), 'the page does not state the 14 servers that do not start');
   assert.ok(page.includes(`${callWorks + shows} servers answered`), 'the page does not state the 45 servers that answered');
+  assert.ok(page.includes('The list marks settings as required for 24 servers; the test supplied invented placeholder values for them'), 'How we tested does not state the 24 invented-value servers');
+  assert.ok(page.includes('For the 24 servers whose list entry marks settings as required, the test supplied invented placeholder values'), 'No real accounts does not state the 24 invented-value servers');
+  assert.ok(page.includes('Your own settings (the list marks them as required)'));
+  assert.ok(page.includes('ToolHive</Link> is an open-source project that runs MCP servers as containers in your cluster. Ambit uses it to run container servers'));
+  assert.ok(page.includes('no setting of this test made it start'));
+  assert.ok(!page.includes('in this checkout'), 'the page still says "in this checkout"');
+  assert.ok(!page.includes('The table is generated from'), 'the page still names the data file path');
   assert.ok(page.includes('ToolHive\'s public list at commit <code>ff8121f098abd57fead1cf282b117fded8ee0dfc</code>') || page.includes('ff8121f098abd57fead1cf282b117fded8ee0dfc'));
   assert.ok(page.includes('2026-12-24') && page.includes('Ambit 0.10.0'));
 });

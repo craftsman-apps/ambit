@@ -1090,8 +1090,11 @@ def test_upgrade_audit(tmp):
     # One record delivered twice (all columns equal) is a duplicate, allowed by default: not an extra record.
     d, _, _ = upgrade_audit_case(tmp, "ua-console-dup-delivery", console_records=[550, 550, 8050])
     con = d["parts"]["console"]
-    check(d["pass"] is True and con["stored"] == 2 and con["extra"] == 0 and con["lost"] == 0,
+    check(d["pass"] is True and con["stored"] == 2 and con["extra"] == 0 and con["lost"] == 0 and con["duplicate_records"] == 1,
           f"a delivered-twice console record is counted once: {d['reason']} {con}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-dup-fail", console_records=[550, 550, 8050], allow_duplicates="0")
+    check(d["pass"] is False and "1 console duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0" in d["reason"],
+          f"a console duplicate fails with ALLOW_DUPLICATES=0: {d['reason']}")
     # The measured clock difference moves the records; the tolerance is the only slack.
     d, _, _ = upgrade_audit_case(tmp, "ua-console-clock", clock=(-90000, 100))
     check(d["pass"] is True and d["parts"]["console"]["clock"] == {"offset_ms": -90000, "tolerance_ms": 100},

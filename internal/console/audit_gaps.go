@@ -308,9 +308,10 @@ func podNeverReady(p *corev1.Pod) bool {
 }
 
 // terminationSeen says whether prev already showed this end of the container (a pod update repeats the terminated state,
-// and a restarted container keeps it in LastTerminationState).
-func terminationSeen(prev *corev1.Pod, name string, at time.Time) bool {
-	if prev == nil || at.IsZero() {
+// and a restarted container keeps it in LastTerminationState). A clean stop is looked at again: it is a loss only once
+// the store is known to have been away.
+func terminationSeen(prev *corev1.Pod, name string, end *corev1.ContainerStateTerminated) bool {
+	if prev == nil || end.FinishedAt.IsZero() || end.ExitCode == 0 {
 		return false
 	}
 	for _, c := range prev.Status.ContainerStatuses {
@@ -318,7 +319,7 @@ func terminationSeen(prev *corev1.Pod, name string, at time.Time) bool {
 			continue
 		}
 		for _, t := range []*corev1.ContainerStateTerminated{c.State.Terminated, c.LastTerminationState.Terminated} {
-			if t != nil && t.FinishedAt.Time.Equal(at) {
+			if t != nil && t.ExitCode == end.ExitCode && t.FinishedAt.Equal(&end.FinishedAt) {
 				return true
 			}
 		}
@@ -345,7 +346,7 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 				lost = lost || ran(c.Name)
 			default:
 				at := t.FinishedAt.Time
-				if terminationSeen(prev, c.Name, at) {
+				if terminationSeen(prev, c.Name, t) {
 					continue
 				}
 				if at.IsZero() {
@@ -353,7 +354,7 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 				}
 				// A collector that ended before its pod was ever ready never received a record (the new pod starts while
 				// ClickHouse restarts and exits at start): no record. When the console cannot be sure it records it.
-				if part == partCollector && t.ExitCode != 0 && podNeverReady(p) {
+				if part == partCollector && t.ExitCode != 0 && podNeverReady(p) && (prev == nil || !podReady(prev)) {
 					continue
 				}
 				since := at

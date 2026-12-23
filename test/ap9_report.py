@@ -2087,7 +2087,7 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
     # source address is the gateway's), so a record belongs to the request whose time span contains it. The span is
     # widened only by the measured clock tolerance; spans that then overlap make the result ambiguous.
     console = {"actions_sent": None, "answered": None, "stored": None, "suppressed": None,
-               "lost": None, "extra": None, "mode": "matched by request time", "clock": None,
+               "lost": None, "extra": None, "duplicate_records": None, "mode": "matched by request time", "clock": None,
                "requests": [], "not_answered": [], "left_over": [], "lost_calls": []}
     console_action_list = []
     try:
@@ -2110,6 +2110,9 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
             if key not in seen_rows:
                 seen_rows.add(key)
                 unique.append(r)
+        console["duplicate_records"] = len(cr) - len(unique)
+        if console["duplicate_records"] > 0 and parse_allow_duplicates(allow_duplicates) is False:
+            problems.append(f"{console['duplicate_records']} console duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0")
         cr = unique
         console["stored"] = len(cr)
         console["suppressed"] = sum(r["suppressed"] for r in cr)

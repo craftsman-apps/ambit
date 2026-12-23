@@ -64,6 +64,32 @@ test("without the counter store the limits and reset times stay", async ({ page 
   await expect(card.getByRole("meter")).toHaveCount(0);
 });
 
+test("a cap is shown with its own decimals", async ({ page }) => {
+  await setup(page);
+  const week = "2026-12-28T00:00:00Z";
+  await list(page, [view("eng", { places: 2, limits: [
+    limit("week", "dollars", "group", 1.23456, week, { used: 1, percent: 81 }), limit("week", "dollars", "person", 1.5, week)] })]);
+  await page.goto("/budgets");
+  const lines = page.getByTestId("budget-eng").getByTestId("limit");
+  await expect(lines.nth(0)).toContainText("$1.00 of $1.23456 (estimated)");
+  await expect(lines.nth(1)).toContainText("Each person, dollars this week: $1.50");
+});
+
+test("a long group name fits a 390 px screen", async ({ page }) => {
+  await setup(page);
+  const group = "platform_engineering_europe_middle_east_and_africa_inference_team";
+  await list(page, [view(group, { places: 1 })]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/budgets");
+  const card = page.getByTestId(`budget-${group}`);
+  const fits = () => page.evaluate(() => [...document.querySelectorAll("html, main, section")].every((e) => e.scrollWidth <= e.clientWidth));
+  await expect(card.getByRole("button", { name: "Delete" })).toBeInViewport({ ratio: 1 });
+  expect(await fits()).toBe(true);
+  await card.getByRole("button", { name: "Delete" }).click();
+  await expect(card.getByRole("button", { name: "Keep it" })).toBeInViewport({ ratio: 1 });
+  expect(await fits()).toBe(true);
+});
+
 test("the form counts the 16 places while the admin types, and sends the week and month fields", async ({ page }) => {
   await setup(page);
   await list(page, [eng, ops, view("ml", { places: 5 }), view("dup", { places: 0, limits: ops.limits })]);

@@ -21,7 +21,7 @@ const nameFor = (g: string) => g.toLowerCase().replace(/[^a-z0-9]+/g, "-").repla
 // Under a cent, the exact amount (one unit is $0.00001), so a small spend does not read as $0.00.
 const dollars = (n: number) => (n > 0 && n < 0.01 ? n.toFixed(5).replace(/0+$/, "") : n.toFixed(2));
 // A cap is written as it was set: $50, not $50.00.
-const cap = (n: number) => (Number.isInteger(n) ? String(n) : dollars(n));
+const cap = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(5).replace(/0{1,3}$/, ""));
 
 // The used part of one limit: the meter, the percent and the amounts.
 function Used({ l, used, percent }: { l: BudgetLimit; used: number; percent: number }) {
@@ -190,8 +190,8 @@ export function BudgetsPage() {
         {q.data?.length === 0 && !form && <p className="text-muted">No budgets yet. Groups without a budget have no limit.{admin && " Add one with New budget."}</p>}
         {q.data?.map((b) => (
           <div key={b.name} className="rounded-md border border-line p-4" data-testid={`budget-${b.group}`}>
-            <div className="mb-2 flex items-center justify-between gap-3">
-              <h2 className="font-semibold">{b.group}{b.name !== b.group && <span className="ml-1.5 font-mono text-small font-normal text-muted">{b.name}</span>}</h2>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="min-w-0 break-all font-semibold">{b.group}{b.name !== b.group && <span className="ml-1.5 font-mono text-small font-normal text-muted">{b.name}</span>}</h2>
               <span className="flex items-center gap-3">
                 <Status ready={b.ready} text={b.ready === "True" ? "Enforced" : undefined} />
                 {admin && (b.gitManaged && !gitops
@@ -204,7 +204,7 @@ export function BudgetsPage() {
             </div>
             {confirm === b.name && (
               <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-bad p-2" role="alert">
-                <span>Remove the budget for {b.group}? The group will have no limit.</span>
+                <span className="min-w-0 break-all">Remove the budget for {b.group}? The group will have no limit.</span>
                 <Button className="w-auto" disabled={remove.isPending} onClick={() => remove.mutate(b.name)}>Remove budget</Button>
                 <Button variant="outline" className="w-auto" onClick={() => setConfirm(null)}>Keep it</Button>
               </div>

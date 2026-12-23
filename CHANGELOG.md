@@ -84,6 +84,35 @@ Every release file has a `.sigstore.json` file and a build provenance that `gh a
 - **The person page can list too little** for agents that were connected before the upgrade.
 - **After the pod or the container of a `stdio` server restarts,** some servers answer again only after a restart of their
   proxy. See [Server versions and restarts](docs/mcp-gateway.md#server-versions-and-restarts).
+- **MCP server proxies in one namespace can read each other's pod specs.** Run MCP servers that must not see each other in
+  separate namespaces. See [Pod Security and service accounts](docs/install.md#pod-security-and-service-accounts).
+- **Free text that an admin writes is stored as written.** The reason of a capture window and the case reference of a view
+  are not masked, and they appear in the capture records and in the audit export. Do not write personal data in them.
+- **Capture has limits.** One admin can start capture alone, and the captured person is not told. Masking is pattern-based.
+  A file that an admin downloads is outside the retention. Images, embeddings and the raw request to the model provider are
+  not captured. See [Compliance](docs/compliance.md#limits).
+- **The Sessions API and the Sessions page are experimental**, and they need the audit trail (`evidence.enabled`, on by default).
+- **Tool approval limits.** The earlier approvals of tools that a server no longer lists are kept up to 2000 approvals or
+  256 KiB of stored names and fingerprints. A tool whose definition is above 32 KiB waits until the server makes it shorter.
+  A per-person server with no reader chosen is not pinned: its tools pass without approval.
+- **The MCP guard does not see JSON-RPC errors, log and progress notifications, and sampling or elicitation requests from an
+  MCP server**; they reach the client unmasked, because agentgateway sends only successful results to the guard
+  ([agentgateway issue 4245](https://github.com/agentgateway/agentgateway/issues/4245), Ambit #333). This is why a server on
+  the front door needs the written acknowledgment.
+- **Delivery of audit records is best effort** (a record can be dropped). A connection refused before any HTTP request (no
+  PROXY protocol header, a wrong TLS name) is not recorded.
+- **MCP sessions end when an MCP server is added or removed** (agentgateway v1.8, #943). A client that follows the MCP
+  specification starts a new session.
+- **Tokens of your own identity provider** (`llm.jwt`, `mcp.jwt`) are still looked up by email for an address's current person
+  (see Upgrading, "binds each email address to one account").
+- Front door: an MCP session that is already open keeps a server that was taken off the front door until the session ends; its
+  tool calls are still refused (#401). The stop of an agent with a key has not been measured on the public gateway (#410).
+- **No hosted platform has been tested with a live account**, neither with a key nor with OAuth.
+- **Google presets:** Google's MCP servers refuse tokens of an OAuth client that is not marked "Use this client for an
+  AI-powered agent". A run of a Google preset through the console has not been done (#947). See [MCP servers and apps](docs/presets.md).
+- The monday.com, Databricks and PagerDuty presets are not offered in the console until they pass the live check again (#244).
+- winget and Scoop are available only when the maintainers have set them up; the release skips them with a notice otherwise.
+  On Windows, use `install.ps1` or npm.
 
 ### All changes
 

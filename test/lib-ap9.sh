@@ -334,6 +334,143 @@ ap9_wait_extras() { # wid ws we console(true|false)
   fi
 }
 
+# --- upgrade audit: load under the upgrade, using the restart suite's load tool, block queries and helpers.
+upgrade_time_sql() { python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f"))'; }
+UPGRADE_LLM_PID=""; UPGRADE_MCP_PID=""; UPGRADE_TOKEN_PID=""; UPGRADE_CONSOLE_PID=""
+upgrade_load_cleanup() {
+  local p
+  for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID" "$UPGRADE_TOKEN_PID" "$UPGRADE_CONSOLE_PID"; do
+    [[ -n "$p" ]] && kill -KILL "$p" 2>/dev/null || true
+  done
+  for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID" "$UPGRADE_TOKEN_PID" "$UPGRADE_CONSOLE_PID"; do
+    [[ -n "$p" ]] && wait "$p" 2>/dev/null || true
+  done
+  UPGRADE_LLM_PID=""; UPGRADE_MCP_PID=""; UPGRADE_TOKEN_PID=""; UPGRADE_CONSOLE_PID=""
+}
+# The collector metrics read through the API server pod proxy (rollback.sh has no sender pod).
+ap9_collector_metrics() {
+  local pods pod out
+  pods=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+  [[ -n "$pods" ]] || return 1
+  for pod in $pods; do
+    out=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8888/proxy/metrics" 2>/dev/null) || return 1
+    [[ -n "$out" ]] || return 1
+    printf '%s\n' "$out"
+  done
+}
+upgrade_mcp_session() {
+  local t code sid
+  t=$(token user01 2>/dev/null || true)
+  [[ -n "$t" ]] || return 1
+  printf '%s' "$t" > "$W/upgrade-jwt.tmp" && mv "$W/upgrade-jwt.tmp" "$W/upgrade-jwt" || return 1
+  code=$(command curl -s -D "$W/upgrade-mcp-hdr" -o /dev/null -w '%{http_code}' --max-time 15 -H "Authorization: Bearer $t" -H 'Content-Type: application/json' -H "$ACCEPT" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"upgrade-audit","version":"1"}}}' "$MCP" 2>/dev/null) || code=000
+  [[ "$code" == 200 ]] || return 1
+  sid=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$W/upgrade-mcp-hdr" | tr -d '\r')
+  [[ -n "$sid" ]] || return 1
+  printf '%s' "$sid" > "$W/upgrade-mcp-sid.tmp" && mv "$W/upgrade-mcp-sid.tmp" "$W/upgrade-mcp-sid" || return 1
+}
+upgrade_token_loop() {
+  local t
+  while [[ ! -f "$W/upgrade.stop-token" ]]; do
+    sleep "$JWT_REFRESH_SECONDS"
+    [[ -f "$W/upgrade.stop-token" ]] && break
+    t=$(token user01 2>/dev/null || true)
+    if [[ -n "$t" ]]; then printf '%s' "$t" > "$W/upgrade-jwt.tmp" && mv "$W/upgrade-jwt.tmp" "$W/upgrade-jwt" || true; fi
+  done
+}
+upgrade_console_start() {
+  local f=$1
+  : > "$f"
+  (
+    while [[ ! -f "$W/upgrade.stop-console" ]]; do
+      at=$(upgrade_time_sql)
+      code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE/api/keys" 2>/dev/null)
+      [[ -n "$code" ]] || code=000
+      printf '%s\t%s\n' "$at" "$code" >> "$f"
+      sleep "$CONSOLE_INTERVAL"
+    done
+  ) >/dev/null 2>&1 &
+  UPGRADE_CONSOLE_PID=$!
+}
+upgrade_load_start() { # runid
+  local runid=$1
+  rm -f "$W/upgrade.stop-load" "$W/upgrade.stop-token" "$W/upgrade.stop-console" \
+    "$RAW/upgrade-llm.hashes" "$RAW/upgrade-mcp.hashes" "$RAW/upgrade-llm.json" "$RAW/upgrade-mcp.json" "$RAW/upgrade-console.tsv"
+  upgrade_mcp_session || return 1
+  printf '%s' "$MODEL_KEY" > "$W/upgrade-model-key"
+  "$W/load" -url "$MODEL_GW" -rate "$UPGRADE_RATE" -duration 2h -warmup 0s -token-file "$W/upgrade-model-key" -body-file "$W/upgrade-llm.json" \
+    -session-header x-claude-code-session-id -session-prefix "${runid}-llm-key" -sessions-file "$RAW/upgrade-llm.hashes" \
+    -timeout 10s -max-in-flight 512 -stats-file "$RAW/upgrade-llm.json" > "$RAW/upgrade-llm.out" 2> "$RAW/upgrade-llm.err" &
+  UPGRADE_LLM_PID=$!
+  "$W/load" -url "$MCP" -rate "$UPGRADE_RATE" -duration 2h -warmup 0s -token-file "$W/upgrade-jwt" -body-file "$W/upgrade-mcp.json" -mcp \
+    -header "$ACCEPT" -mcp-session-file "$W/upgrade-mcp-sid" -session-header x-claude-code-session-id -session-prefix "${runid}-mcp-mask" \
+    -sessions-file "$RAW/upgrade-mcp.hashes" -timeout 10s -max-in-flight 512 -stats-file "$RAW/upgrade-mcp.json" > "$RAW/upgrade-mcp.out" 2> "$RAW/upgrade-mcp.err" &
+  UPGRADE_MCP_PID=$!
+  ( upgrade_token_loop ) >/dev/null 2>&1 &
+  UPGRADE_TOKEN_PID=$!
+  upgrade_console_start "$RAW/upgrade-console.tsv"
+  return 0
+}
+upgrade_load_stop() {
+  local p end alive
+  touch "$W/upgrade.stop-console" "$W/upgrade.stop-token" "$W/upgrade.stop-load"
+  for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID"; do [[ -n "$p" ]] && kill -TERM "$p" 2>/dev/null || true; done
+  end=$((SECONDS + 60))
+  while (( SECONDS < end )); do
+    alive=0
+    for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID"; do [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null && alive=1; done
+    (( alive == 0 )) && break
+    sleep 1
+  done
+  for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID"; do
+    if [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null; then kill -KILL "$p" 2>/dev/null || true; fi
+    [[ -n "$p" ]] && wait "$p" 2>/dev/null || true
+  done
+  for p in "$UPGRADE_TOKEN_PID" "$UPGRADE_CONSOLE_PID"; do [[ -n "$p" ]] && kill "$p" 2>/dev/null || true; done
+  for p in "$UPGRADE_TOKEN_PID" "$UPGRADE_CONSOLE_PID"; do [[ -n "$p" ]] && wait "$p" 2>/dev/null || true; done
+  UPGRADE_LLM_PID=""; UPGRADE_MCP_PID=""; UPGRADE_TOKEN_PID=""; UPGRADE_CONSOLE_PID=""
+  [[ -s "$RAW/upgrade-llm.json" && -s "$RAW/upgrade-mcp.json" && -s "$RAW/upgrade-llm.hashes" && -s "$RAW/upgrade-mcp.hashes" ]]
+}
+upgrade_audit_not_measured() { # reason
+  python3 test/ap9_report.py upgrade-audit --not-measured "$1" --previous-version "$PREVIOUS" --candidate-version "$CANDIDATE_VERSION" \
+    --started "${UPGRADE_AUDIT_STARTED:-}" --ended "${UPGRADE_AUDIT_ENDED:-}" --out "$RAW/upgrade-audit.json"
+}
+upgrade_audit_collect() {
+  local load_ok=$1 masking_sql out rc
+  UPGRADE_AUDIT_ENDED=$(ap9_now)
+  UPGRADE_AUDIT_ENDED_SQL=$(upgrade_time_sql)
+  if [[ "$load_ok" != 1 ]]; then
+    upgrade_audit_not_measured "the upgrade audit load did not write its stats"
+    return 0
+  fi
+  cat "$RAW/upgrade-llm.hashes" "$RAW/upgrade-mcp.hashes" > "$RAW/hashes-upgrade.txt"
+  : > "$RAW/counts.tsv"
+  printf 'llm-key\t%s\nmcp-mask\t%s\n' "$RAW/upgrade-llm.json" "$RAW/upgrade-mcp.json" > "$RAW/upgrade-load.tsv"
+  ap9_wait_records upgrade "$RAW/hashes-upgrade.txt" "$UPGRADE_AUDIT_STARTED_SQL" "$UPGRADE_AUDIT_ENDED_SQL"
+  : > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
+  ap9_wait_extras upgrade "$UPGRADE_AUDIT_STARTED_SQL" "$UPGRADE_AUDIT_ENDED_SQL" true
+  masking_sql=$(python3 test/ap9_report.py restarts-masking-sql --start "$UPGRADE_AUDIT_STARTED_SQL" --end "$UPGRADE_AUDIT_ENDED_SQL" \
+    --pad-seconds "$MATCH_WINDOW_PAD_SECONDS" 2>/dev/null) || masking_sql=""
+  if [[ -n "$masking_sql" ]] && out=$(ap9_ch "$masking_sql" 2>/dev/null) && [[ -n "$out" ]]; then
+    printf '%s\n' "$out" > "$RAW/upgrade-masking.txt"
+  else
+    printf 'error\n' > "$RAW/upgrade-masking.txt"
+  fi
+  if awk -F'\t' '$1=="upgrade" && $2=="ok"{found=1} END{exit !found}' "$RAW/console.tsv"; then
+    awk -F'\t' '$1=="upgrade" && $2=="ok"{print $3"\t"$4}' "$RAW/console.tsv" > "$RAW/upgrade-console-records.txt"
+  else
+    cp "$RAW/console.tsv" "$RAW/upgrade-console-records.txt"
+  fi
+  python3 test/ap9_report.py upgrade-audit --stats "$RAW/upgrade-load.tsv" --sessions "$RAW/hashes-upgrade.txt" \
+    --counts "$RAW/counts.tsv" --matched "$RAW/matched.tsv" --gaps "$RAW/gaps.tsv" --masking "$RAW/upgrade-masking.txt" \
+    --console-actions "$RAW/upgrade-console.tsv" --console-records "$RAW/upgrade-console-records.txt" \
+    --allow-duplicates "$ALLOW_DUPLICATES" --previous-version "$PREVIOUS" --candidate-version "$CANDIDATE_VERSION" \
+    --started "$UPGRADE_AUDIT_STARTED" --ended "$UPGRADE_AUDIT_ENDED" \
+    --upgrade-started "${UPGRADE_STARTED_AT:-}" --upgrade-ready "${UPGRADE_READY_AT:-}" --out "$RAW/upgrade-audit.json"
+}
+
+
 # ap9_wait_ready_all: waits for every Deployment and StatefulSet in NS to finish its rollout (up to TIMEOUT seconds).
 ap9_wait_ready_all() { # timeout
   local end=$((SECONDS + $1)) kind name

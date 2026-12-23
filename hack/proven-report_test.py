@@ -100,6 +100,12 @@ class Full(unittest.TestCase):
         self.assertIn("AMD EPYC 7763", m["cpu"])
         self.assertTrue(m["run"].endswith("/50300586887"))
 
+    def test_an_old_rollback_report_says_the_upgrade_audit_was_not_measured(self):
+        c = self.by["rollback"]
+        self.assertFalse(c["detail"]["upgradeAudit"]["measured"])
+        self.assertIn("Upgrade audit: not measured in this report", c["summary"])
+        self.assertIn("upgrade audit: not measured", c["detail"]["notMeasured"])
+
     def test_the_strip_has_the_eight_marks_in_order_with_the_launch_wording(self):
         got = [(m["id"], m["value"]) for m in self.report["marks"]]
         self.assertEqual(got, [("scorecard", "Score 6.6 / 10"), ("bestpractices", "Passing, Baseline 1"), ("slsa", "Build L3"),
@@ -647,6 +653,22 @@ class Failed(unittest.TestCase):
         self.assertTrue(allowed["bestpractices"].strip())
         _, by = self.build(best_practices=None, allow_not_run=os.path.join(HERE, "proven-allowed-not-run.json"))
         self.assertIn("allowedReason", by["bestpractices"])
+
+    def test_a_measured_upgrade_audit_is_shown_in_the_rollback_check(self):
+        def f(d):
+            d["upgrade_audit"] = {"measured": True, "pass": True, "reason": "", "previous_version": "0.9.0",
+                                  "candidate_version": "0.10.0", "started": "2026-12-23T10:00:00Z", "ended": "2026-12-23T10:05:00Z",
+                                  "calls_sent": 4, "answered": 4, "records_stored": 4, "lost_records": 0,
+                                  "lost_by_part": {"gateway": 0, "guard": 0, "console": 0}, "duplicate_records": 0,
+                                  "not_connected_requests": 0, "audit_gap_ok": True, "store_away_gap_records": 1,
+                                  "audit_gap_records": [{"part": "collector", "reason": "store-away"}]}
+        self.edit(os.path.join(self.proof, "suites", "rollback.json"), f)
+        _, by = self.build()
+        ua = by["rollback"]["detail"]["upgradeAudit"]
+        self.assertTrue(ua["measured"] and ua["pass"])
+        self.assertEqual(ua["lostByPart"], {"gateway": 0, "guard": 0, "console": 0})
+        self.assertIn("Upgrade audit: 4 requests sent, 4 answered, 4 records stored, 0 lost", by["rollback"]["summary"])
+        self.assertIn("1 store-away", by["rollback"]["summary"])
 
     def test_lost_records_warn_and_a_failed_restart_suite_fails(self):
         r, by = self.build()

@@ -757,6 +757,154 @@ def test_restarts_rules(tmp):
           f"a console query error fails: {d['reason']}")
 
 
+def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", confirmed=True,
+                       matched_rows=None, matched_distinct=None, gaps=None, masking=(2, 2),
+                       console_answered=2, console_stored=None, allow_duplicates="1",
+                       mcp_completed=2, llm_completed=2, not_measured=None):
+    """Build the raw files of one upgrade audit and run ap9_report.py upgrade-audit. Four requests by default
+    (2 llm-key, 2 mcp-mask), all matched and stored once, one masking record per completed MCP call and two
+    answered console actions stored once."""
+    d = os.path.join(tmp, name)
+    os.makedirs(d, exist_ok=True)
+    llm, mcp = [h16(1), h16(2)], [h16(3), h16(4)]
+    all_hashes = llm + mcp
+
+    def stats_file(path, hs, completed):
+        n = len(hs)
+        p = os.path.join(d, path + ".json")
+        st = {"offered": n, "skipped": 0, "completed": completed, "errors": n - completed, "p50_ms": 5.0,
+              "p95_ms": 6.0, "p99_ms": 7.0,
+              "statuses": {"200": completed, **({"0": n - completed} if n - completed > 0 else {})},
+              "sender": {"planned": n, "offered": n, "skipped": 0, "dispatched": n, "achieved_rate": 25,
+                         "max_lag_ms": 1, "p99_lag_ms": 1, "sustained": True}}
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        return p
+
+    stats = os.path.join(d, "stats.tsv")
+    with open(stats, "w", encoding="utf-8") as f:
+        f.write("llm-key\t%s\n" % stats_file("llm", llm, llm_completed))
+        f.write("mcp-mask\t%s\n" % stats_file("mcp", mcp, mcp_completed))
+    sessions = os.path.join(d, "sessions.txt")
+    if results == "default":
+        res = {h: 200 for h in all_hashes}
+    elif isinstance(results, dict):
+        res = {h: results.get(h, 200) for h in all_hashes}
+    else:
+        res = results
+    with open(sessions, "w", encoding="utf-8") as f:
+        for i, h in enumerate(all_hashes):
+            f.write("%s\t2026-12-23T10:00:%02d.000Z\t%d\n" % (h, i, res[h] if isinstance(res, dict) else 200))
+    mh = all_hashes if matched_hashes == "all" else list(matched_hashes)
+    if matched_rows is None:
+        matched_rows = len(all_hashes)
+    if matched_distinct is None:
+        matched_distinct = len(mh)
+    counts = os.path.join(d, "counts.tsv")
+    with open(counts, "w", encoding="utf-8") as f:
+        if confirmed:
+            f.write("upgrade\t%d\t%d\t%d\t%d\t0\t0\ttrue\ttrue\t0\t0\n" % (
+                len(all_hashes), matched_rows, matched_distinct, max(0, matched_rows - matched_distinct)))
+        else:
+            f.write("upgrade\t%d\t\t\t\t\t\tfalse\tfalse\t1\t0\n" % len(all_hashes))
+    matched = os.path.join(d, "matched.tsv")
+    with open(matched, "w", encoding="utf-8") as f:
+        f.write("upgrade\tok\n")
+        for h in mh:
+            f.write("upgrade\thash\t%s\n" % h)
+    gaps_f = os.path.join(d, "gaps.tsv")
+    with open(gaps_f, "w", encoding="utf-8") as f:
+        f.write("upgrade\tok\n")
+        for i, g in enumerate(gaps or []):
+            f.write("upgrade\tgap\t%s\t%s\t%s\t%s\t%s\t2026-12-23 10:01:00.000000\n" % (
+                g.get("id", "gap-%d" % i), g.get("part"), g.get("reason"), g.get("from"), g.get("to")))
+    masking_f = os.path.join(d, "masking.txt")
+    with open(masking_f, "w", encoding="utf-8") as f:
+        f.write("%d\t%d\n" % masking if masking is not None else "error\n")
+    actions = os.path.join(d, "console-actions.tsv")
+    with open(actions, "w", encoding="utf-8") as f:
+        for i in range(console_answered):
+            f.write("2026-12-23 10:00:%02d.000000\t401\n" % i)
+    rec = os.path.join(d, "console-records.tsv")
+    stored = console_answered if console_stored is None else console_stored
+    with open(rec, "w", encoding="utf-8") as f:
+        f.write("%d\t0\n" % stored)
+    out = os.path.join(d, "upgrade-audit.json")
+    args = ["upgrade-audit", "--stats", stats, "--sessions", sessions, "--counts", counts,
+            "--matched", matched, "--gaps", gaps_f, "--masking", masking_f, "--console-actions", actions,
+            "--console-records", rec, "--allow-duplicates", str(allow_duplicates),
+            "--previous-version", "0.9.0", "--candidate-version", "0.10.0",
+            "--started", "2026-12-23T10:00:00Z", "--ended", "2026-12-23T10:05:00Z",
+            "--out", out]
+    if not_measured is not None:
+        args = ["upgrade-audit", "--not-measured", not_measured, "--previous-version", "0.9.0",
+                "--candidate-version", "0.10.0", "--started", "2026-12-23T10:00:00Z",
+                "--ended", "2026-12-23T10:05:00Z", "--out", out]
+    run(*args)
+    return load(out), stats, out
+
+
+def test_upgrade_audit(tmp):
+    # 0 lost: all good, measured, versions and times present.
+    d, _, _ = upgrade_audit_case(tmp, "ua-ok")
+    check(d["measured"] is True and d["pass"] is True and d["reason"] == "", f"upgrade audit 0 lost passes: {d['reason']}")
+    check(d["previous_version"] == "0.9.0" and d["candidate_version"] == "0.10.0"
+          and d["started"] == "2026-12-23T10:00:00Z" and d["ended"] == "2026-12-23T10:05:00Z",
+          "upgrade audit records versions and start/end")
+    check(d["calls_sent"] == 4 and d["answered"] == 4 and d["records_stored"] == 4 and d["lost_records"] == 0
+          and d["duplicate_records"] == 0 and d["lost_by_part"] == {"gateway": 0, "guard": 0, "console": 0},
+          f"upgrade audit counts: {d.get('lost_by_part')}")
+    # 1 lost gateway record fails with a clear reason naming gateway.
+    d, _, _ = upgrade_audit_case(tmp, "ua-lost", matched_hashes=[h16(1), h16(2), h16(3)],
+                                 matched_rows=3, matched_distinct=3)
+    check(d["pass"] is False and d["lost_records"] == 1 and d["lost_by_part"]["gateway"] == 1
+          and "1 gateway audit record(s) lost during the upgrade" in d["reason"],
+          f"upgrade audit 1 lost record fails: {d['reason']}")
+    # No answer (result 0) is counted and shown, not a lost record.
+    d, _, _ = upgrade_audit_case(tmp, "ua-noanswer", matched_hashes=[h16(1), h16(2), h16(3)],
+                                 matched_rows=3, matched_distinct=3, results={h16(4): 0})
+    check(d["pass"] is True and d["lost_records"] == 0 and d["missing_records"] == 1
+          and d["not_connected_requests"] == 1 and d["not_connected_without_record"] == 1,
+          f"requests without an HTTP answer are shown and not lost: {d['reason']} {d}")
+    # No measurement fails with not measured.
+    d, _, _ = upgrade_audit_case(tmp, "ua-not-measured", not_measured="ambit upgrade exited 1")
+    check(d["measured"] is False and d["pass"] is False and "not measured: ambit upgrade exited 1" in d["reason"]
+          and "not measured" in d["reason"], f"upgrade audit not measured: {d['reason']}")
+    # Unconfirmed count fails.
+    d, _, _ = upgrade_audit_case(tmp, "ua-unconfirmed", confirmed=False)
+    check(d["pass"] is False and d["count_confirmed"] is False and "count was not confirmed" in d["reason"],
+          f"upgrade audit unconfirmed count fails: {d['reason']}")
+    # Audit-gap record: unclean-stop is shown with part and reason and fails; store-away is allowed and counted.
+    bad_gap = [{"part": "gateway", "reason": "unclean-stop", "from": "2026-12-23T10:00:00Z", "to": "2026-12-23T10:00:02Z"}]
+    d, _, _ = upgrade_audit_case(tmp, "ua-gap-bad", gaps=bad_gap)
+    check(d["pass"] is False and d["audit_gap_ok"] is False and len(d["audit_gap_records"]) == 1
+          and d["audit_gap_records"][0]["part"] == "gateway" and d["audit_gap_records"][0]["reason"] == "unclean-stop"
+          and "part=gateway reason=unclean-stop" in d["reason"],
+          f"an audit-gap record during the upgrade fails and shows part/reason: {d['reason']}")
+    sa_gap = [{"part": "collector", "reason": "store-away", "from": "2026-12-23T10:00:00Z", "to": "2026-12-23T10:00:02Z"}]
+    d, _, _ = upgrade_audit_case(tmp, "ua-gap-store-away", gaps=sa_gap)
+    check(d["pass"] is True and d["audit_gap_ok"] is True and d["store_away_gap_records"] == 1
+          and len(d["audit_gap_records"]) == 1, f"store-away gap during the upgrade is allowed and shown: {d['reason']}")
+    # Duplicates with ALLOW_DUPLICATES 1 and 0.
+    d, _, _ = upgrade_audit_case(tmp, "ua-dup-allowed", matched_rows=5, matched_distinct=4, allow_duplicates="1")
+    check(d["pass"] is True and d["duplicate_records"] == 1 and d["duplicate_ok"] is True
+          and d["allow_duplicates"] is True and "ALLOW_DUPLICATES=1" in d["duplicate_rule"],
+          f"upgrade audit duplicate allowed with 1: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-dup-fail", matched_rows=5, matched_distinct=4, allow_duplicates="0")
+    check(d["pass"] is False and d["duplicate_ok"] is False
+          and "1 duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0" in d["reason"],
+          f"upgrade audit duplicate fails with 0: {d['reason']}")
+    # Old parts: guard masking records and console refusal records lost are shown by part and fail.
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-lost", masking=(1, 1))
+    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and d["parts"]["guard"]["lost"] == 1
+          and "1 guard audit record(s) lost during the upgrade" in d["reason"],
+          f"guard record loss is shown by part and fails: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-lost", console_answered=2, console_stored=1)
+    check(d["pass"] is False and d["lost_by_part"]["console"] == 1 and d["parts"]["console"]["lost"] == 1
+          and "1 console audit record(s) lost during the upgrade" in d["reason"],
+          f"console record loss is shown by part and fails: {d['reason']}")
+
+
 def test_rollback_writer(tmp):
     out = os.path.join(tmp, "rollback.json")
     run("rollback", "--checks", f"{FIX}/rollback-checks-ok.tsv", "--meta", f"{FIX}/meta-rollback.json",
@@ -855,6 +1003,22 @@ def test_rollback_writer(tmp):
           and d6["rollback"]["helm"]["force_conflicts_needed"] is False
           and d6["rollback"]["helm"]["forced_retry"]["ambit"]["outcome"] == "failed"
           and d6["pass"] is False, "failed forced retry recorded as attempted, not needed")
+
+    # The upgrade audit of the extra fields fails the rollback suite with its reason; not measured fails too.
+    for tag, ua, want in (
+            ("ua-fail", {"measured": True, "pass": False, "reason": "1 gateway audit record(s) lost during the upgrade"},
+             "upgrade_audit: 1 gateway audit record(s) lost during the upgrade"),
+            ("ua-none", {"measured": False, "pass": False, "reason": "not measured: ambit upgrade exited 1"},
+             "upgrade_audit: not measured: ambit upgrade exited 1")):
+        ex = load(f"{FIX}/rollback-extra.json")
+        ex["upgrade_audit"] = ua
+        exf = os.path.join(tmp, "extra-%s.json" % tag)
+        open(exf, "w", encoding="utf-8").write(json.dumps(ex))
+        out = os.path.join(tmp, "rollback-%s.json" % tag)
+        run("rollback", "--checks", f"{FIX}/rollback-checks-ok.tsv", "--meta", f"{FIX}/meta-rollback.json",
+            "--extra", exf, "--out", out)
+        dd = load(out)
+        check(dd["pass"] is False and want in dd["reason"], f"rollback fails on upgrade audit ({tag}): {dd['reason']}")
 
 
 def test_controller_fields(tmp):
@@ -1241,6 +1405,7 @@ def main():
         test_restarts_writer(tmp)
         test_restarts_rules(tmp)
         test_rollback_writer(tmp)
+        test_upgrade_audit(tmp)
         test_controller_fields(tmp)
         test_parsers_and_crds(tmp)
         test_shell_helpers(tmp)

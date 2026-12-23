@@ -184,6 +184,9 @@ type requestSpec struct {
 	mcp           bool
 	sessionHeader string
 	sessionID     string
+	// mcpSessionFile, when set, is read at each request for the Mcp-Session-Id header (a caller can replace the
+	// session ID during a long run, for example after an upgrade restarted the gateway).
+	mcpSessionFile string
 	// scheduled is the tick time of the schedule; latency is measured from it to the first byte, so a delayed
 	// dispatch (a busy node) shows in the reported percentiles. Zero means now (a direct call in a test).
 	scheduled time.Time
@@ -271,6 +274,13 @@ func doRequest(client *http.Client, spec requestSpec) (ok bool, status int, ms f
 	}
 	if spec.sessionHeader != "" && spec.sessionID != "" {
 		req.Header.Set(spec.sessionHeader, spec.sessionID)
+	}
+	if spec.mcpSessionFile != "" {
+		if b, rerr := os.ReadFile(spec.mcpSessionFile); rerr == nil {
+			if sid := strings.TrimSpace(string(b)); sid != "" {
+				req.Header.Set("Mcp-Session-Id", sid)
+			}
+		}
 	}
 	sent := spec.scheduled
 	if sent.IsZero() {
@@ -432,6 +442,7 @@ func main() {
 	mcp := flag.Bool("mcp", false, "the requests are MCP calls: an HTTP 200 whose answer is a JSON-RPC error or a tool result with isError is an error")
 	sessionHeader := flag.String("session-header", "", "if set, send a unique value <session-prefix>-<n> in this header for each measured request (the warm-up sends none)")
 	sessionPrefix := flag.String("session-prefix", "", "prefix for -session-header")
+	mcpSessionFile := flag.String("mcp-session-file", "", "optional: read the Mcp-Session-Id header from this file for each request")
 	maxInFlight := flag.Int("max-in-flight", 0, "maximum requests in flight; a measured request that arrives while the limit is reached is skipped and counted in sender.skipped (0 = no limit)")
 	sessionsFile := flag.String("sessions-file", "", "optional: write the 16 hex character session hash (SHA-256 prefix), the dispatch time (RFC 3339 UTC with milliseconds) and the HTTP result (0 for no HTTP answer), tab-separated, of each measured request actually dispatched, one per line")
 	var extra headers
@@ -556,7 +567,7 @@ func main() {
 			}
 		}
 		spec := requestSpec{url: *url, body: body, tokenFile: *tokenFile, headers: extra, mcp: *mcp,
-			sessionHeader: *sessionHeader, sessionID: sessionID, scheduled: scheduled}
+			sessionHeader: *sessionHeader, sessionID: sessionID, mcpSessionFile: *mcpSessionFile, scheduled: scheduled}
 		wg.Add(1)
 		go func(sent time.Time, cohort int, measured bool, sessionHash string, sessionTime time.Time, spec requestSpec) {
 			defer wg.Done()

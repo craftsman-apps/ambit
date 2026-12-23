@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -56,6 +57,38 @@ func TestHeaderFlag(t *testing.T) {
 	}
 	if h.Set("no colon") == nil || h.Set(": empty name") == nil {
 		t.Fatal("a header without a name was accepted")
+	}
+}
+
+// -mcp-session-file is read for each request, so a caller can replace the MCP session ID during a long run (for
+// example after an upgrade restarted the gateway).
+func TestMCPSessionFileReadPerRequest(t *testing.T) {
+	got := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Get("Mcp-Session-Id")
+		w.WriteHeader(200)
+		w.Write([]byte(`{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+	}))
+	defer srv.Close()
+	f := filepath.Join(t.TempDir(), "sid")
+	if err := os.WriteFile(f, []byte("sid-one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec := requestSpec{url: srv.URL, body: []byte(`{}`), mcp: true, mcpSessionFile: f}
+	if ok, status, _, _, cause := doRequest(srv.Client(), spec); !ok || status != 200 {
+		t.Fatalf("first request: ok=%v status=%d cause=%q", ok, status, cause)
+	}
+	if sid := <-got; sid != "sid-one" {
+		t.Fatalf("first Mcp-Session-Id = %q, want sid-one", sid)
+	}
+	if err := os.WriteFile(f, []byte("sid-two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ok, status, _, _, cause := doRequest(srv.Client(), spec); !ok || status != 200 {
+		t.Fatalf("second request: ok=%v status=%d cause=%q", ok, status, cause)
+	}
+	if sid := <-got; sid != "sid-two" {
+		t.Fatalf("second Mcp-Session-Id = %q, want sid-two", sid)
 	}
 }
 

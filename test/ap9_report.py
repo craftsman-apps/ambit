@@ -1585,6 +1585,331 @@ def cmd_restarts(args):
 
 
 # --------------------------------------------------------------------------------------------------------------------
+# Upgrade audit: the same block queries and load tool as the restart suite, across an ambit upgrade in test/rollback.sh.
+
+def parse_masking_output(text):
+    """ClickHouse count of guard masking records: one row records, distinct call IDs."""
+    lines = [x for x in (text or "").strip().splitlines() if x.strip()]
+    if not lines:
+        raise ValueError("empty guard masking record result")
+    cols = lines[-1].strip().split("\t")
+    if len(cols) < 2 or not cols[0].isdigit() or not cols[1].isdigit():
+        raise ValueError(f"unexpected guard masking record row: {lines[-1]!r}")
+    return {"records": int(cols[0]), "distinct_call_ids": int(cols[1])}
+
+
+def parse_console_actions(text):
+    """The host console load file of the upgrade audit: one attempt per line, time TAB HTTP code (or only a code).
+    401 answers asked the console for a refusal record."""
+    sent = 0
+    answered = 0
+    codes = {}
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        code = parts[-1]
+        sent += 1
+        codes[code] = codes.get(code, 0) + 1
+        if code == "401":
+            answered += 1
+    return {"sent": sent, "answered": answered, "statuses": codes}
+
+
+def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, gaps_path, masking_path,
+                          console_actions_path, console_records_path, allow_duplicates, previous_version,
+                          candidate_version, started, ended, upgrade_started=None, upgrade_ready=None):
+    """Build the upgrade_audit object from the raw files. Every applicable measurement is required: a missing file,
+    an unconfirmed count, a failed query or a missing dispatch time/result fails the audit with a clear reason."""
+    problems = []
+    by_path = {}
+    calls_sent = calls_skipped = 0
+    statuses = {}
+    for path, path_file in stats_rows:
+        try:
+            with open(path_file, encoding="utf-8") as f:
+                st = json.load(f)
+        except Exception as e:
+            problems.append(f"load stats for {path} cannot be read: {e}")
+            continue
+        offered = int(st.get("offered", 0))
+        skipped = int(st.get("skipped", 0) or 0)
+        if skipped == 0 and isinstance(st.get("sender"), dict):
+            skipped = int(st["sender"].get("skipped", 0) or 0)
+        calls_sent += offered
+        calls_skipped += skipped
+        bp = {"calls_sent": offered, "calls_skipped": skipped,
+              "completed": int(st.get("completed", 0)), "errors": int(st.get("errors", 0)), "statuses": {}}
+        for k, v in (st.get("statuses") or {}).items():
+            bp["statuses"][str(k)] = bp["statuses"].get(str(k), 0) + int(v)
+            statuses[str(k)] = statuses.get(str(k), 0) + int(v)
+        by_path[path] = bp
+    answered = sum(v for k, v in statuses.items() if k != "0")
+    not_answered = int(statuses.get("0", 0))
+    for path_name in ("llm-key", "mcp-mask"):
+        bp = by_path.get(path_name)
+        if not bp or bp.get("completed", 0) <= 0:
+            problems.append(f"no successful calls on path {path_name} during the upgrade audit")
+    # Sessions file: hash, dispatch time, result (0 = no HTTP answer) for every measured request.
+    hashes, times, results = set(), {}, {}
+    hash_errors = []
+    time_missing = result_missing = 0
+    try:
+        lines = [x.strip() for x in open(sessions_path, encoding="utf-8") if x.strip()]
+    except Exception as e:
+        lines = []
+        hash_errors.append(f"session hashes file cannot be read: {e}")
+    for line in lines:
+        parts = line.split()
+        h = parts[0]
+        if not re.fullmatch(r"[0-9a-f]{16}", h):
+            hash_errors.append(f"invalid session hash {h!r}")
+            continue
+        if h in hashes:
+            hash_errors.append(f"session hash {h} appears more than once")
+            continue
+        hashes.add(h)
+        if len(parts) >= 2:
+            dt = parse_dispatch_time(parts[1])
+            if dt is None:
+                time_missing += 1
+                hash_errors.append(f"invalid dispatch time {parts[1]!r}")
+            else:
+                times[h] = dt
+        else:
+            time_missing += 1
+        if len(parts) >= 3:
+            try:
+                results[h] = int(parts[2])
+            except ValueError:
+                result_missing += 1
+                hash_errors.append(f"invalid request result {parts[2]!r}")
+        else:
+            result_missing += 1
+    for msg in hash_errors[:3]:
+        problems.append("upgrade audit session file: " + msg)
+    if time_missing:
+        problems.append(f"no dispatch time was recorded for {time_missing} upgrade audit request(s)")
+    if result_missing:
+        problems.append(f"no request result was recorded for {result_missing} upgrade audit request(s)")
+    dispatched_hashes = len(hashes)
+    if dispatched_hashes != calls_sent:
+        problems.append(f"the upgrade audit session file has {dispatched_hashes} hashes but the load sent {calls_sent} requests")
+    results_measured = all(h in results for h in hashes)
+    # Count row from ap9_wait_records.
+    c = {"dispatched": None, "matched_rows": None, "matched_distinct": None, "duplicate_rows": None,
+         "duplicate_hashes": None, "unrelated_rows": None, "confirmed": False, "exporter_drained": False,
+         "query_errors": 0, "metrics_errors": 0}
+    try:
+        rows = read_tsv(counts_path)
+        if rows:
+            c = parse_counts_row(rows[0])
+        else:
+            problems.append("the upgrade audit count row is missing")
+    except Exception as e:
+        problems.append(f"the upgrade audit count row cannot be read: {e}")
+    rows, distinct = c["matched_rows"], c["matched_distinct"]
+    count_error = None
+    confirmed = bool(c["confirmed"] and not hash_errors and calls_sent > 0)
+    if c["confirmed"] and (rows is None or distinct is None):
+        count_error = "the count is confirmed but matched_rows or matched_distinct is missing"
+        confirmed = False
+    if confirmed and c["dispatched"] is not None and c["dispatched"] != dispatched_hashes:
+        count_error = f"count query joined {c['dispatched']} dispatched hashes but the load has {dispatched_hashes}"
+        confirmed = False
+    # Matched hash result.
+    matched_set = None
+    matched_error = None
+    try:
+        ms = read_matched_file(matched_path)
+        st = ms.get("upgrade") or (next(iter(ms.values())) if ms else None)
+        if st is None:
+            matched_error = "no matched hash result was recorded"
+        elif not st["ok"]:
+            matched_error = st["error"]
+        else:
+            matched_set = st["hashes"]
+    except Exception as e:
+        matched_error = str(e)
+    if matched_error:
+        problems.append(f"the upgrade audit matched hash query failed: {matched_error}")
+    if confirmed and matched_set is not None and len(set(hashes) - matched_set) != dispatched_hashes - distinct:
+        count_error = (f"the matched hash set gives {len(set(hashes) - matched_set)} missing hashes but the counts give "
+                       f"{dispatched_hashes - distinct}")
+        confirmed = False
+    if not confirmed:
+        extra = f", count_error={count_error}" if count_error else ""
+        problems.append(f"the upgrade audit record count was not confirmed (query_errors={c['query_errors']}, "
+                        f"metrics_errors={c['metrics_errors']}, exporter_drained={c['exporter_drained']}, "
+                        f"rows={rows}, distinct={distinct}{extra})")
+    duplicate = missing = lost_records = not_connected_requests = not_connected_without_record = None
+    if confirmed and rows is not None and distinct is not None:
+        duplicate = rows - distinct
+        missing = dispatched_hashes - distinct
+        missing_hashes = sorted(set(hashes) - matched_set) if matched_set is not None else None
+        not_connected_requests = (sum(1 for h in hashes if results.get(h) == 0) if results_measured else None)
+        if missing_hashes is not None and results_measured:
+            not_connected_without_record = sum(1 for h in missing_hashes if results.get(h) == 0)
+            lost_records = missing - not_connected_without_record
+        elif missing_hashes is not None:
+            lost_records = missing
+    allow = parse_allow_duplicates(allow_duplicates)
+    if allow is None:
+        problems.append("ALLOW_DUPLICATES was not recorded")
+    duplicate_ok = None
+    if duplicate is not None:
+        if duplicate > 0 and allow is False:
+            duplicate_ok = False
+            problems.append(f"{duplicate} duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0")
+        else:
+            duplicate_ok = True
+    # Audit-gap records overlapping the upgrade window: any reason other than store-away fails.
+    audit_gap_records = []
+    store_away = 0
+    gap_ok = None
+    gap_problem = ""
+    try:
+        gs = read_gaps_file(gaps_path)
+        gst = gs.get("upgrade") or (next(iter(gs.values())) if gs else None)
+        if gst is None:
+            gap_problem = "no audit-gap query result was recorded"
+            problems.append("the upgrade audit audit-gap query did not run")
+        elif not gst["ok"]:
+            gap_problem = f"the audit-gap query failed: {gst['error']}"
+            problems.append("the upgrade audit " + gap_problem)
+        else:
+            audit_gap_records = gst["gaps"]
+            bad = [g for g in audit_gap_records if g.get("reason") != "store-away"]
+            store_away = sum(1 for g in audit_gap_records if g.get("reason") == "store-away")
+            gap_ok = len(bad) == 0
+            if bad:
+                desc = "; ".join(f"part={g.get('part')} reason={g.get('reason')} from={g.get('from')} to={g.get('to')}" for g in bad[:4])
+                gap_problem = "audit-gap record(s) during the upgrade: " + desc
+                problems.append(gap_problem)
+    except Exception as e:
+        gap_problem = str(e)
+        problems.append("the upgrade audit audit-gap result cannot be read: " + str(e))
+    # Guard masking records: one per completed MCP call (crm_get_rows masks personal data).
+    guard_expected = by_path.get("mcp-mask", {}).get("completed", 0)
+    guard = {"expected": guard_expected, "stored_records": None, "stored_distinct": None,
+             "duplicate_records": None, "lost": None}
+    try:
+        with open(masking_path, encoding="utf-8") as f:
+            mk = parse_masking_output(f.read())
+        guard["stored_records"] = mk["records"]
+        guard["stored_distinct"] = mk["distinct_call_ids"]
+        guard["duplicate_records"] = max(0, mk["records"] - mk["distinct_call_ids"])
+        guard["lost"] = max(0, guard_expected - mk["distinct_call_ids"])
+        if guard["lost"] > 0:
+            problems.append(f"{guard['lost']} guard audit record(s) lost during the upgrade (expected {guard_expected} "
+                            f"masking records, stored {mk['distinct_call_ids']})")
+    except Exception as e:
+        problems.append(f"the guard masking record result cannot be read: {e}")
+    # Console's own records (refusal records of GET /api/keys without a session).
+    console = {"actions_sent": None, "answered": None, "stored": None, "suppressed": None,
+               "lost": None, "extra": None}
+    try:
+        with open(console_actions_path, encoding="utf-8") as f:
+            ca = parse_console_actions(f.read())
+        console["actions_sent"] = ca["sent"]
+        console["answered"] = ca["answered"]
+        if ca["answered"] <= 0:
+            problems.append("no console request was answered during the upgrade audit")
+    except Exception as e:
+        problems.append(f"the console action file cannot be read: {e}")
+    try:
+        with open(console_records_path, encoding="utf-8") as f:
+            cr = parse_console_output(f.read())
+        console["stored"] = cr["records"]
+        console["suppressed"] = cr["suppressed"]
+        if console["answered"] is not None:
+            console["lost"] = max(0, console["answered"] - cr["records"] - cr["suppressed"])
+            console["extra"] = max(0, cr["records"] + cr["suppressed"] - console["answered"])
+            if console["lost"] > 0:
+                problems.append(f"{console['lost']} console audit record(s) lost during the upgrade (answered "
+                                f"{console['answered']}, stored {cr['records']}, suppressed {cr['suppressed']})")
+            if console["extra"] > 0:
+                problems.append(f"{console['extra']} console audit record(s) more than the actions answered during the upgrade")
+            if cr["suppressed"] > 0:
+                problems.append(f"the console load suppressed {cr['suppressed']} refusals during the upgrade")
+    except Exception as e:
+        problems.append(f"the console record result cannot be read: {e}")
+    lost_by_part = {"gateway": lost_records, "guard": guard["lost"], "console": console["lost"]}
+    if lost_records:
+        problems.append(f"{lost_records} gateway audit record(s) lost during the upgrade")
+    if allow is True:
+        duplicate_rule = "duplicates allowed (ALLOW_DUPLICATES=1)"
+    elif allow is False:
+        duplicate_rule = "a duplicate record fails the upgrade audit (ALLOW_DUPLICATES=0)"
+    else:
+        duplicate_rule = "not measured (ALLOW_DUPLICATES was not recorded)"
+    ok = len(problems) == 0
+    return {
+        "measured": True,
+        "pass": ok,
+        "reason": "" if ok else "; ".join(problems),
+        "problems": problems,
+        "previous_version": previous_version,
+        "candidate_version": candidate_version,
+        "started": started,
+        "ended": ended,
+        "upgrade_started": upgrade_started,
+        "upgrade_ready": upgrade_ready,
+        "calls_sent": calls_sent,
+        "calls_skipped": calls_skipped,
+        "answered": answered,
+        "not_answered": not_answered,
+        "statuses": dict(sorted(statuses.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)),
+        "by_path": by_path,
+        "dispatched_session_hashes": dispatched_hashes,
+        "records_stored": rows,
+        "records_distinct": distinct,
+        "missing_records": missing,
+        "lost_records": lost_records,
+        "not_connected_requests": not_connected_requests,
+        "not_connected_without_record": not_connected_without_record,
+        "duplicate_records": duplicate,
+        "duplicate_hashes": c["duplicate_hashes"],
+        "allow_duplicates": allow,
+        "duplicate_rule": duplicate_rule,
+        "duplicate_ok": duplicate_ok,
+        "count_confirmed": confirmed,
+        "count_error": count_error,
+        "query_errors": c["query_errors"],
+        "metrics_errors": c["metrics_errors"],
+        "exporter_drained": c["exporter_drained"],
+        "lost_by_part": lost_by_part,
+        "parts": {"gateway": {"lost": lost_records, "records_stored": rows, "records_distinct": distinct},
+                  "guard": guard, "console": console},
+        "audit_gap_records": audit_gap_records,
+        "audit_gap_ok": gap_ok,
+        "audit_gap_problem": gap_problem,
+        "store_away_gap_records": store_away,
+    }
+
+
+def cmd_upgrade_audit(args):
+    if args.not_measured is not None:
+        doc = {"measured": False, "pass": False,
+               "reason": "not measured: " + args.not_measured,
+               "previous_version": args.previous_version, "candidate_version": args.candidate_version,
+               "started": args.started, "ended": args.ended}
+        write_json(args.out, doc)
+        return
+    stats_rows = []
+    manifest_dir = os.path.dirname(os.path.abspath(args.stats)) if args.stats else ""
+    for cols in read_tsv(args.stats):
+        if len(cols) >= 2:
+            stats_rows.append((cols[0], resolve_path(cols[1], manifest_dir)))
+    doc = compute_upgrade_audit(stats_rows, args.sessions, args.counts, args.matched, args.gaps,
+                                args.masking, args.console_actions, args.console_records,
+                                args.allow_duplicates, args.previous_version, args.candidate_version,
+                                args.started, args.ended, args.upgrade_started, args.upgrade_ready)
+    write_json(args.out, doc)
+
+
+# --------------------------------------------------------------------------------------------------------------------
 # Rollback to the previous release.
 
 ROLLBACK_REQUIRED_CHECKS = {
@@ -1634,6 +1959,10 @@ def cmd_rollback(args):
                 phases[phase]["skipped_checks"].append(check)
             else:
                 phases[phase]["inconclusive_checks"].append(check)
+    extra_doc = {}
+    if args.extra:
+        with open(args.extra, encoding="utf-8") as f:
+            extra_doc = json.load(f)
     problems = []
     for phase in ROLLBACK_REQUIRED_CHECKS:
         if phase not in phases:
@@ -1649,6 +1978,14 @@ def cmd_rollback(args):
             problems.append(f"{phase} skipped: " + ", ".join(p["skipped_checks"]))
         if p["inconclusive_checks"]:
             problems.append(f"{phase} inconclusive: " + ", ".join(p["inconclusive_checks"]))
+    # The upgrade audit of a new report: measured false or failed fails the suite with its clear reason. Old reports
+    # have no upgrade_audit field; their reading side says "not measured".
+    ua = extra_doc.get("upgrade_audit")
+    if isinstance(ua, dict):
+        if ua.get("measured") is not True:
+            problems.append("upgrade_audit: " + str(ua.get("reason") or "not measured"))
+        elif ua.get("pass") is not True:
+            problems.append("upgrade_audit: " + str(ua.get("reason") or "the upgrade audit failed"))
     ok = len(problems) == 0
     doc = dict(meta)
     doc["suite"] = "rollback"
@@ -1656,12 +1993,10 @@ def cmd_rollback(args):
     doc["reason"] = "" if ok else "; ".join(problems)
     doc["phases"] = phases
     doc["checks"] = checks
-    if args.extra:
-        with open(args.extra, encoding="utf-8") as f:
-            extra = json.load(f)
-        doc.update(extra)
+    if extra_doc:
+        doc.update(extra_doc)
     # Only a completed check that found a specific incompatibility is a one-way change; a skipped rollback or an
-    # inconclusive check (for example a temporary query failure) is not.
+    # inconclusive check (for example a temporary ClickHouse query failure) is not.
     specific = [c for c in checks if c["passed"] is False and c["result"] == "failed" and c["check"] in ONE_WAY_CHECKS]
     one_way = None
     if specific:
@@ -2323,6 +2658,14 @@ def restarts_console_sql(ws, we):
             "AND Timestamp <= toDateTime64('" + we + "', 9, 'UTC')")
 
 
+def restarts_masking_sql(ws, we, pad=0):
+    """ClickHouse query for the guard masking records of the upgrade audit: rows and distinct call IDs for the
+    crm_get_rows calls that the guard masked (one masking record per completed MCP call)."""
+    where = _hash_window_where(ws, we, pad).split(" AND LogAttributes['ambit.kind'] = ''")[0]
+    return ("SELECT count(), uniqExact(LogAttributes['ambit.call_id']) FROM otel.otel_logs WHERE " + where +
+            " AND LogAttributes['ambit.kind'] = 'masking' AND LogAttributes['mcp.target'] = 'crm'")
+
+
 def parse_console_output(text):
     line = (text or "").strip().splitlines()
     if not line:
@@ -2411,6 +2754,14 @@ def cmd_restarts_gaps_parse(args):
         print("\n".join(rows))
     except Exception as e:
         print("%s\terror\t%s" % (wid, str(e).replace("\t", " ").replace("\n", " ")))
+
+
+def cmd_restarts_masking_sql(args):
+    try:
+        print(restarts_masking_sql(args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
 
 
 def cmd_restarts_console_sql(args):
@@ -2572,6 +2923,12 @@ def main():
     pcs.add_argument("--end", required=True)
     pcs.set_defaults(func=cmd_restarts_console_sql)
 
+    pms = sub.add_parser("restarts-masking-sql", help="print the ClickHouse query for guard masking records of the upgrade audit")
+    pms.add_argument("--start", required=True)
+    pms.add_argument("--end", required=True)
+    pms.add_argument("--pad-seconds", type=int, default=0)
+    pms.set_defaults(func=cmd_restarts_masking_sql)
+
     pcp = sub.add_parser("restarts-console-parse", help="parse the console refusal count row into wid ok records suppressed")
     pcp.add_argument("--wid", required=True)
     pcp.add_argument("--file", required=True)
@@ -2580,6 +2937,26 @@ def main():
     pcd = sub.add_parser("collector-drain", help="read collector exporter queue and in-flight metrics")
     pcd.add_argument("--file", required=True)
     pcd.set_defaults(func=cmd_collector_drain)
+
+    pua = sub.add_parser("upgrade-audit", help="build upgrade_audit for rollback.json from the load and ClickHouse results")
+    pua.add_argument("--stats", default="", help="TSV rows: path and load stats JSON file")
+    pua.add_argument("--sessions", default="")
+    pua.add_argument("--counts", default="")
+    pua.add_argument("--matched", default="")
+    pua.add_argument("--gaps", default="")
+    pua.add_argument("--masking", default="")
+    pua.add_argument("--console-actions", default="")
+    pua.add_argument("--console-records", default="")
+    pua.add_argument("--allow-duplicates", default="1")
+    pua.add_argument("--previous-version", default="")
+    pua.add_argument("--candidate-version", default="")
+    pua.add_argument("--started", default="")
+    pua.add_argument("--ended", default="")
+    pua.add_argument("--upgrade-started", default="")
+    pua.add_argument("--upgrade-ready", default="")
+    pua.add_argument("--not-measured", default=None, help="write measured=false with this reason instead")
+    pua.add_argument("--out", required=True)
+    pua.set_defaults(func=cmd_upgrade_audit)
 
     args = ap.parse_args()
     args.func(args)

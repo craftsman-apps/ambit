@@ -50,6 +50,7 @@ Never use `--admin`, never push to `main`, and never create tags: those rules do
 | "CI green on a head that contains the current `main`" | The queue's own run is that proof. |
 
 The kind cluster lock (`/tmp/ambit-kind.lock`) is for local clusters and does not change.
+Always pass `-k` to `lockf` (`lockf -k ...`): without it, `lockf` removes the lock file when its command ends, so a second job can start next to a running one; a kind cluster holds `/tmp/ambit-heavy.lock` from its creation to its deletion.
 
 ## What runs where
 
@@ -265,7 +266,7 @@ e2e parts this change touches: g1 g2 g3
 It runs every check even after one failed, and exits with 1 when a check failed (a SKIP is not a pass). The last 40 lines of a
 failed check are printed when it fails, and the file with its whole output is named. `make precheck PRECHECK_ARGS=--plan` lists the checks and runs nothing;
 `PRECHECK_ARGS="--base origin/release"` compares with another base. When several people share one computer, run it under
-the lock you use for other heavy steps (`lockf /tmp/ambit-heavy.lock make precheck`). Its test is `hack/precheck_test.sh`
+the lock you use for other heavy steps (`lockf -k /tmp/ambit-heavy.lock make precheck`). Its test is `hack/precheck_test.sh`
 (part of `make ci-scripts-test`).
 
 Without `make precheck`: run `make test-go` for Go changes, `make lint` for the chart, and `make ci-scripts-test` for changes

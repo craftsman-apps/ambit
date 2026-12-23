@@ -55,7 +55,7 @@
 # pass is true when every check of all three phases passed. Exit code: 0 when the suite ran and wrote its JSON, even
 # when pass is false; non-zero when it could not run (setup error) or could not write the JSON.
 # Run as one locked unit on a quiet, fresh cluster:
-#   lockf /tmp/ambit-kind.lock env BASE=http://console.localtest.me:19082 PREVIOUS=0.8.2 CANDIDATE_IMAGE=ambit-console:ap9 test/rollback.sh
+#   lockf -k /tmp/ambit-kind.lock env BASE=http://console.localtest.me:19082 PREVIOUS=0.8.2 CANDIDATE_IMAGE=ambit-console:ap9 test/rollback.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Resolve OUT and remove an old verdict before any validation can exit (a failed run never leaves an old report).

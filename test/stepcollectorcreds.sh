@@ -15,7 +15,7 @@
 #   3  the records of every sender arrive as before (the gateway, the console, the guard is covered by test/stepcompress.sh and
 #      test/stepevidence.sh): the console's refusal records are in otel_logs; the summary views work for the console.
 # Reinstalls Ambit: run under the shared kind lock, on a cluster of your own with its own kubeconfig (docs/maintainers/step-tests.md):
-#   lockf /tmp/ambit-kind.lock sh -c 'KIND_CLUSTER=<name> make image install && test/stepcollectorcreds.sh'
+#   lockf -k /tmp/ambit-kind.lock sh -c 'KIND_CLUSTER=<name> make image install && test/stepcollectorcreds.sh'
 #   AMBIT_PREVIOUS_VERSION  the release to upgrade from (default 0.8.2)
 #   AMBIT_EXTRA_VALUES      extra values for this checkout's chart (for example another image tag)
 #   CRED_STEPS              "0" (upgrade and rollback), "1" (steps 1-3 on the installed chart) or "0 1" (default)

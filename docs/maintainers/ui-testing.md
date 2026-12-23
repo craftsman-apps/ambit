@@ -41,7 +41,7 @@ AMBIT_E2E_CONTEXT=kind-<your cluster> AMBIT_E2E_KUBECONFIG=$KUBECONFIG AMBIT_ADM
 `test/adminpw.sh` sets a new password for the bootstrap admin of the cluster the first time and prints it (the cluster keeps only a hash; see [Step tests](step-tests.md)). `make test-ui` sets the context and the password (a password without a context is refused) and runs every spec; CI does the same
 in two shards (the e2e parts `ui` and `a`: `make test-ui UI_ARGS=--shard=1/2`, then `--shard=2/2`). Always give the file path:
 a bare word filter also matches live specs. The kind cluster is shared, so run it under
-`lockf /tmp/ambit-kind.lock` (see `CLAUDE.md`).
+`lockf -k /tmp/ambit-kind.lock` (see `CLAUDE.md`).
 
 ## Tests of the guards
 

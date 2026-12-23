@@ -125,7 +125,7 @@ install: $(DEPS) install-crds
 PRESIDIO_IMAGE ?= mcr.microsoft.com/presidio-analyzer:2.2.362
 PRESIDIO_PORT ?= 5302
 test-presidio:
-	lockf /tmp/ambit-kind.lock sh -c 'docker rm -f ambit-presidio-test >/dev/null 2>&1; \
+	lockf -k /tmp/ambit-kind.lock sh -c 'docker rm -f ambit-presidio-test >/dev/null 2>&1; \
 	  trap "docker rm -f ambit-presidio-test >/dev/null 2>&1" EXIT; \
 	  docker run -d --name ambit-presidio-test -p 127.0.0.1:$(PRESIDIO_PORT):3000 $(PRESIDIO_IMAGE) >/dev/null && \
 	  for i in $$(seq 1 90); do curl -sf http://127.0.0.1:$(PRESIDIO_PORT)/health >/dev/null && break; sleep 2; done && \

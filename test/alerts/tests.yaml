@@ -765,8 +765,36 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, namespace: ambit-system }
             exp_annotations:
-              summary: "The Ambit controller is failing: new access rules, budgets and models are not applied"
-              description: "Every pass of the controller has failed for 15 minutes, with no pass that succeeded: changes of access rules, budgets and models stay as they were. Read the error: kubectl -n ambit-system logs deploy/ambit-controller --tail=100 | grep -i error"
+              summary: "Every pass of the Ambit controller ends with an error: changes of access rules, budgets and models may not be applied"
+              description: "No pass has succeeded for 15 minutes. Read the error: kubectl -n ambit-system logs deploy/ambit-controller --tail=100 | grep -i error"
+  # A failure that lasts long, with passes every 5 minutes: the alert fires at 30 minutes and is still firing at 3 hours.
+  - interval: 5m
+    input_series:
+      - series: 'controller_runtime_reconcile_errors_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit"}'
+        values: '0+1x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="error"}'
+        values: '0+1x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="requeue_after"}'
+        values: '0x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="requeue"}'
+        values: '0x40'
+      - series: 'controller_runtime_reconcile_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit",result="success"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AmbitControllerFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system }
+            exp_annotations:
+              summary: "Every pass of the Ambit controller ends with an error: changes of access rules, budgets and models may not be applied"
+              description: "No pass has succeeded for 15 minutes. Read the error: kubectl -n ambit-system logs deploy/ambit-controller --tail=100 | grep -i error"
+      - eval_time: 3h
+        alertname: AmbitControllerFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system }
+            exp_annotations:
+              summary: "Every pass of the Ambit controller ends with an error: changes of access rules, budgets and models may not be applied"
+              description: "No pass has succeeded for 15 minutes. Read the error: kubectl -n ambit-system logs deploy/ambit-controller --tail=100 | grep -i error"
   - interval: 1m
     input_series:
       - series: 'controller_runtime_reconcile_errors_total{namespace="ambit-system",pod="ambit-controller-1",controller="ambit-agent-stops"}'

@@ -349,16 +349,14 @@ assert p['failurePolicy']=='Fail', p
 r=p['matchConstraints']['resourceRules']
 assert r==[{'apiGroups':['ambitproject.dev'],'apiVersions':['*'],'operations':['UPDATE'],'resources':['budgets/status']}], r
 e=p['validations'][0]['expression']
-assert 'request.userInfo.username !=' in e and 'system:serviceaccount:ambit-system:ambit-console' in e and 'object.?status.?conditions.orValue([]) == oldObject.?status.?conditions.orValue([])' in e, e
+assert e=='request.userInfo.username != "system:serviceaccount:ambit-system:ambit-console" || [object.?status.orValue({}), oldObject.?status.orValue({})].all(s, s.all(k, k == "alerts" || object.?status[?k].orValue(null) == oldObject.?status[?k].orValue(null)))', e
 assert p['validations'][0]['message']=='the Ambit console may change only status.alerts of a Budget', p
 b=one('ValidatingAdmissionPolicyBinding','ambit-console-budget-status')['spec']
 assert b=={'policyName':'ambit-console-budget-status','validationActions':['Deny'],'matchResources':{'namespaceSelector':{'matchLabels':{'kubernetes.io/metadata.name':'ambit-system'}}}}, b
 p=one('ValidatingAdmissionPolicy','ambit-console-server-status')['spec']
 assert p['failurePolicy']=='Fail' and p['matchConstraints']['resourceRules']==[{'apiGroups':['ambitproject.dev'],'apiVersions':['*'],'operations':['UPDATE'],'resources':['servers/status']}], p
 e=p['validations'][0]['expression']
-for f in ('tools','clashingTools','toolPinningRequired','conditions'):
-  assert 'object.?status.?%s'%f in e and 'oldObject.?status.?%s'%f in e, (f,e)
-assert 'request.userInfo.username !=' in e and 'system:serviceaccount:ambit-system:ambit-console' in e and 'approvedTools' not in e, e
+assert e=='request.userInfo.username != "system:serviceaccount:ambit-system:ambit-console" || [object.?status.orValue({}), oldObject.?status.orValue({})].all(s, s.all(k, k == "approvedTools" || object.?status[?k].orValue(null) == oldObject.?status[?k].orValue(null)))', e
 assert p['validations'][0]['message']=='the Ambit console may change only status.approvedTools of a Server', p
 b=one('ValidatingAdmissionPolicyBinding','ambit-console-server-status')['spec']
 assert b['policyName']=='ambit-console-server-status' and b['validationActions']==['Deny'] and b['matchResources']['namespaceSelector']=={'matchLabels':{'kubernetes.io/metadata.name':'ambit-system'}}, b" "admission: the console may change only the alerts of a Budget and the approved tools of a Server"
@@ -877,6 +875,11 @@ assert len(r)==1 and r[0]["for"]=="15m" and r[0]["labels"]["severity"]=="warning
 out=$al check 'pm=one("PodMonitor","ambit-otel-collector")["spec"]["podMetricsEndpoints"][0]
 rc=pm["metricRelabelings"]
 assert pm["port"]=="metrics" and rc[0]["targetLabel"]=="__name__" and rc[0]["replacement"].startswith("rpc_server_call_duration") and [x.get("action") for x in rc[1:]]==["labelmap","labeldrop"], pm' "the collector PodMonitor gives rpc.server.call.duration and its status label their underscore names (Prometheus 3 keeps the dots)"
+# The controller alert and its PodMonitor exist without evidence too: they read the controller's own reconcile metrics.
+alnoev=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set alerts.enabled=true,evidence.enabled=false)
+out=$alnoev check 'names=[x["alert"] for g in one("PrometheusRule","ambit")["spec"]["groups"] for x in g["rules"]]
+assert "AmbitControllerFailing" in names, names
+pm=one("PodMonitor","ambit-controller")["spec"]["podMetricsEndpoints"]; assert [e["port"] for e in pm]==["metrics"], pm' "without evidence: AmbitControllerFailing and the ambit-controller PodMonitor render"
 # external ClickHouse: no values for the collector keep today's render (the console's user and Secret, no gate); with them the collector uses its own user and Secret
 EXT=(--set evidence.enabled=true --set evidence.clickhouse.external.host=ch.example.com --set evidence.clickhouse.external.user=console_user --set evidence.clickhouse.external.passwordSecret=x-console-pw)
 ext=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "${EXT[@]}")

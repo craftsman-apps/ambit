@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -41,6 +42,47 @@ const (
 	msgServerStatus = "the Ambit console may change only status.approvedTools of a Server"
 )
 
+// statusTestCRDs copies the chart's CRDs and adds a string status field laterField to Budgets and Servers, standing for
+// a field that the status gets later: the console's Go types do not know it, and the policies must still protect it.
+func statusTestCRDs(t *testing.T) string {
+	t.Helper()
+	src := filepath.Join("..", "..", "charts", "ambit-crds", "templates", "ambit")
+	dst := t.TempDir()
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".yaml" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.Name() == "ambitproject.dev_budgets.yaml" || e.Name() == "ambitproject.dev_servers.yaml" {
+			var doc map[string]any
+			if err := yaml.Unmarshal(data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			spec := doc["spec"].(map[string]any)
+			for _, v := range spec["versions"].([]any) {
+				schema := v.(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)
+				status := schema["properties"].(map[string]any)["status"].(map[string]any)
+				status["properties"].(map[string]any)["laterField"] = map[string]any{"type": "string"}
+			}
+			data, err = yaml.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dst, e.Name()), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dst
+}
+
 func TestConsoleWritesOnlyItsStatusFields(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS not set (run make test-go)")
@@ -51,7 +93,7 @@ func TestConsoleWritesOnlyItsStatusFields(t *testing.T) {
 		t.Fatalf("helm template: %v\n%s", err, rendered)
 	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "charts", "ambit-crds", "templates", "ambit")},
+		CRDDirectoryPaths:     []string{statusTestCRDs(t)},
 		ErrorIfCRDPathMissing: true,
 	}
 	cfg, err := env.Start()
@@ -134,6 +176,36 @@ func TestConsoleWritesOnlyItsStatusFields(t *testing.T) {
 			ClashingTools: []string{"draft"},
 			Conditions:    readyCond("served"),
 		}
+	}
+	budgetGVK := v1.GroupVersion.WithKind("Budget")
+	serverGVK := v1.GroupVersion.WithKind("Server")
+	rawGet := func(c client.Client, gvk schema.GroupVersionKind, name string) *unstructured.Unstructured {
+		t.Helper()
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(gvk)
+		must(c.Get(ctx, client.ObjectKey{Namespace: statusNS, Name: name}, u))
+		return u
+	}
+	rawStatus := func(u *unstructured.Unstructured) map[string]any {
+		st, ok := u.Object["status"].(map[string]any)
+		if !ok || st == nil {
+			st = map[string]any{}
+			u.Object["status"] = st
+		}
+		return st
+	}
+	setLater := func(gvk schema.GroupVersionKind, name, value string) {
+		t.Helper()
+		u := rawGet(root, gvk, name)
+		rawStatus(u)["laterField"] = value
+		must(root.Status().Update(ctx, u))
+	}
+	later := func(gvk schema.GroupVersionKind, name string) string {
+		t.Helper()
+		u := rawGet(root, gvk, name)
+		st, _ := u.Object["status"].(map[string]any)
+		v, _ := st["laterField"].(string)
+		return v
 	}
 
 	// The policies reach the API server's admission plugin through informers and RBAC learns new Roles a moment later:
@@ -333,6 +405,113 @@ func TestConsoleWritesOnlyItsStatusFields(t *testing.T) {
 		}
 	}
 
+	// A field that the status gets later (laterField): the console cannot add, change or remove it, and its alerts still are accepted.
+	{
+		x := mkBudget("budget-later-add", readyCond("Enforced"))
+		u := rawGet(console, budgetGVK, x.Name)
+		rawStatus(u)["laterField"] = "added"
+		wantRefused("budget laterField add", console.Status().Update(ctx, u), msgBudgetStatus)
+		if got := later(budgetGVK, x.Name); got != "" {
+			t.Errorf("budget laterField after refused add: %q", got)
+		}
+
+		x = mkBudget("budget-later-change", readyCond("Enforced"))
+		setLater(budgetGVK, x.Name, "old")
+		u = rawGet(console, budgetGVK, x.Name)
+		rawStatus(u)["laterField"] = "new"
+		wantRefused("budget laterField change", console.Status().Update(ctx, u), msgBudgetStatus)
+		if got := later(budgetGVK, x.Name); got != "old" {
+			t.Errorf("budget laterField after refused change: %q", got)
+		}
+
+		x = mkBudget("budget-later-remove", readyCond("Enforced"))
+		setLater(budgetGVK, x.Name, "keep")
+		u = rawGet(console, budgetGVK, x.Name)
+		delete(rawStatus(u), "laterField")
+		wantRefused("budget laterField remove", console.Status().Update(ctx, u), msgBudgetStatus)
+		if got := later(budgetGVK, x.Name); got != "keep" {
+			t.Errorf("budget laterField after refused remove: %q", got)
+		}
+
+		// status.alerts is the console's own field and stays accepted while laterField is present.
+		x = mkBudget("budget-later-alerts", readyCond("Enforced"))
+		setLater(budgetGVK, x.Name, "keep")
+		cur := &v1.Budget{}
+		must(console.Get(ctx, client.ObjectKeyFromObject(x), cur))
+		before := cur.DeepCopy()
+		cur.Status.Alerts = []v1.BudgetAlert{{Group: "eng", Limit: "group:requests:day", WindowStart: now.Format(time.RFC3339), Percent: 80, Cap: "100", Time: now.Format(time.RFC3339)}}
+		if err := console.Status().Patch(ctx, cur, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+			t.Errorf("budget alerts with laterField present: %v", err)
+		}
+		if got := later(budgetGVK, x.Name); got != "keep" {
+			t.Errorf("budget laterField after alerts patch: %q", got)
+		}
+	}
+
+	// The same for a Server status: laterField cannot be added, changed or removed, approvedTools stays accepted, and an
+	// approval of a Server whose status has laterField is refused and leaves the field.
+	{
+		s := mkServer("server-later-add", freshServerStatus())
+		u := rawGet(console, serverGVK, s.Name)
+		rawStatus(u)["laterField"] = "added"
+		wantRefused("server laterField add", console.Status().Update(ctx, u), msgServerStatus)
+		if got := later(serverGVK, s.Name); got != "" {
+			t.Errorf("server laterField after refused add: %q", got)
+		}
+
+		s = mkServer("server-later-change", freshServerStatus())
+		setLater(serverGVK, s.Name, "old")
+		u = rawGet(console, serverGVK, s.Name)
+		rawStatus(u)["laterField"] = "new"
+		wantRefused("server laterField change", console.Status().Update(ctx, u), msgServerStatus)
+		if got := later(serverGVK, s.Name); got != "old" {
+			t.Errorf("server laterField after refused change: %q", got)
+		}
+
+		s = mkServer("server-later-remove", freshServerStatus())
+		setLater(serverGVK, s.Name, "keep")
+		u = rawGet(console, serverGVK, s.Name)
+		delete(rawStatus(u), "laterField")
+		wantRefused("server laterField remove", console.Status().Update(ctx, u), msgServerStatus)
+		if got := later(serverGVK, s.Name); got != "keep" {
+			t.Errorf("server laterField after refused remove: %q", got)
+		}
+
+		// A direct approvedTools patch stays accepted while laterField is present.
+		s = mkServer("server-later-approved", freshServerStatus())
+		setLater(serverGVK, s.Name, "keep")
+		cur := &v1.Server{}
+		must(console.Get(ctx, client.ObjectKeyFromObject(s), cur))
+		before := cur.DeepCopy()
+		cur.Status.ApprovedTools = []v1.ToolPin{{Name: "clock", Fingerprint: "fp-new", Definition: `{"name":"clock"}`}}
+		if err := console.Status().Patch(ctx, cur, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+			t.Errorf("server approvedTools patch with laterField present: %v", err)
+		}
+		if got := later(serverGVK, s.Name); got != "keep" {
+			t.Errorf("server laterField after approvedTools patch: %q", got)
+		}
+
+		// The real approval path reads and writes the whole typed status; with laterField in it the policy refuses the
+		// write (the typed status would drop the unknown field) and laterField stays.
+		approveLaterStatus := freshServerStatus()
+		approveLaterStatus.ClashingTools = nil
+		s = mkServer("server-later-approve", approveLaterStatus)
+		setLater(serverGVK, s.Name, "keep")
+		cur = &v1.Server{}
+		must(console.Get(ctx, client.ObjectKeyFromObject(s), cur))
+		body, _ := json.Marshal(ApproveToolsInput{ToolsVersion: toolsVersion(*cur)})
+		req := httptest.NewRequest("POST", "/api/servers/server-later-approve/approve-tools", bytes.NewReader(body))
+		req.SetPathValue("name", s.Name)
+		rec := httptest.NewRecorder()
+		(&Catalog{Client: console, Namespace: statusNS}).approveTools(rec, req, Session{Email: "admin@ambit.local", Role: RoleAdmin})
+		if rec.Code == 200 {
+			t.Errorf("approval of a Server whose status has laterField was accepted: %s", rec.Body.String())
+		}
+		if got := later(serverGVK, s.Name); got != "keep" {
+			t.Errorf("server laterField after refused approval: %q", got)
+		}
+	}
+
 	// 4. The controller (and every other account) still writes the whole status: conditions included.
 	{
 		x := mkBudget("controller-rights", readyCond("Enforced"))
@@ -359,6 +538,3 @@ func TestConsoleWritesOnlyItsStatusFields(t *testing.T) {
 		t.Errorf("the controller removes the Budget status: %v", err)
 	}
 }
-
-// The admission policy and its binding are rendered only where the console has the right: budgets only with budgets on;
-// the Server status policy always.

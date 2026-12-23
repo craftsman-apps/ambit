@@ -18,11 +18,12 @@ spec:
         operations: [UPDATE]
         resources: [budgets/status]
   validations:
-    # status.conditions (the controller's part) must stay as it was; status.alerts is the console's. A status or a field that is
-    # absent is the same as an empty one on that side.
+    # Every field of status except the console's own (alerts) must stay as it was: a field that the status gets later is
+    # protected without a change here. The lists of both sides find a field that was added, changed or removed.
     - expression: >-
         request.userInfo.username != {{ $console | quote }} ||
-        object.?status.?conditions.orValue([]) == oldObject.?status.?conditions.orValue([])
+        [object.?status.orValue({}), oldObject.?status.orValue({})].all(s, s.all(k, k == "alerts" ||
+        object.?status[?k].orValue(null) == oldObject.?status[?k].orValue(null)))
       message: "the Ambit console may change only status.alerts of a Budget"
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -50,14 +51,12 @@ spec:
         operations: [UPDATE]
         resources: [servers/status]
   validations:
-    # Only status.approvedTools belongs to the console; the tools, clashing tools, the pinning flag and the conditions (the
-    # controller's part) must stay as they were. A status or a field that is absent is the same as an empty one on that side.
+    # Only status.approvedTools belongs to the console; every other field of the status (the controller's part, and any field
+    # it gets later) must stay as it was. The lists of both sides find a field that was added, changed or removed.
     - expression: >-
         request.userInfo.username != {{ $console | quote }} ||
-        (object.?status.?tools.orValue([]) == oldObject.?status.?tools.orValue([]) &&
-        object.?status.?clashingTools.orValue([]) == oldObject.?status.?clashingTools.orValue([]) &&
-        object.?status.?toolPinningRequired.orValue(false) == oldObject.?status.?toolPinningRequired.orValue(false) &&
-        object.?status.?conditions.orValue([]) == oldObject.?status.?conditions.orValue([]))
+        [object.?status.orValue({}), oldObject.?status.orValue({})].all(s, s.all(k, k == "approvedTools" ||
+        object.?status[?k].orValue(null) == oldObject.?status[?k].orValue(null)))
       message: "the Ambit console may change only status.approvedTools of a Server"
 ---
 apiVersion: admissionregistration.k8s.io/v1

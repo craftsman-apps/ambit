@@ -61,8 +61,8 @@ spec:
           for: 15m
           labels: { severity: warning }
           annotations:
-            summary: "The Ambit controller is failing: new access rules, budgets and models are not applied"
-            description: "Every pass of the controller has failed for 15 minutes, with no pass that succeeded: changes of access rules, budgets and models stay as they were. Read the error: kubectl -n {{ $ns }} logs deploy/ambit-controller --tail=100 | grep -i error"
+            summary: "Every pass of the Ambit controller ends with an error: changes of access rules, budgets and models may not be applied"
+            description: "No pass has succeeded for 15 minutes. Read the error: kubectl -n {{ $ns }} logs deploy/ambit-controller --tail=100 | grep -i error"
         {{- if .Values.limits.enabled }}
         - alert: AmbitBudgetStoreDown
           expr: |
@@ -392,6 +392,19 @@ spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
   podMetricsEndpoints: [{ port: metrics }]
 {{- end }}
+---
+# The controller's /metrics (ambit_controller_record_dropped_total, controller_runtime_reconcile_errors_total and
+# controller_runtime_reconcile_total), on its metrics port.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ambit-controller
+  {{- with .Values.alerts.labels }}
+  labels: {{ toJson . }}
+  {{- end }}
+spec:
+  selector: { matchLabels: { app.kubernetes.io/name: ambit-controller } }
+  podMetricsEndpoints: [{ port: metrics }]
 {{- if .Values.evidence.enabled }}
 ---
 # The console's /metrics (ambit_console_audit_send_failures_total, and the budget and notification metrics), on its metrics port.
@@ -419,18 +432,6 @@ spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-auth } }
   podMetricsEndpoints: [{ port: ops }]
 {{- end }}
----
-# The controller's /metrics (ambit_controller_record_dropped_total), on its metrics port.
-apiVersion: monitoring.coreos.com/v1
-kind: PodMonitor
-metadata:
-  name: ambit-controller
-  {{- with .Values.alerts.labels }}
-  labels: {{ toJson . }}
-  {{- end }}
-spec:
-  selector: { matchLabels: { app.kubernetes.io/name: ambit-controller } }
-  podMetricsEndpoints: [{ port: metrics }]
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor

@@ -1,2 +1,2 @@
 - The console may write only its own part of a status: an admission policy limits its account to a Budget's alerts and a Server's approved tools, and refuses any other change of those statuses, conditions included.
-- New alert `AmbitControllerFailing` (warning) when every pass of the controller failed for 15 minutes with no pass that succeeded: new access rules, budgets and models are not applied.
+- New alert `AmbitControllerFailing` (warning) when every pass of the Ambit controller ends with an error for 15 minutes: changes of access rules, budgets and models may not be applied. A pass also ends with an error when only the status of one object could not be saved.

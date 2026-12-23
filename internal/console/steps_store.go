@@ -879,7 +879,8 @@ func (a *Audit) backfillDay(ctx context.Context, day, end time.Time, cutoverDay 
 	}
 	// Low priority: the copy runs beside the console's own queries. insert_deduplicate = 0 works on an older external
 	// ClickHouse; on 26.3 deduplicate_insert = enable overrides it, so a copy dropped by the block hash is caught below.
-	q := `INSERT INTO ` + stepsTable + ` ` + stepsSelect(" AND Timestamp >= "+lo+" AND Timestamp < "+hi) + ` SETTINGS max_threads = 2, insert_deduplicate = 0`
+	where := " AND Timestamp >= " + lo + " AND Timestamp < " + hi
+	q := `INSERT INTO ` + stepsTable + ` ` + stepsSelect(where) + ` SETTINGS max_threads = 2, insert_deduplicate = 0`
 	if _, err := a.DB.ExecContext(ctx, q); err != nil {
 		return 0, err
 	}
@@ -888,12 +889,14 @@ func (a *Audit) backfillDay(ctx context.Context, day, end time.Time, cutoverDay 
 		return 0, err
 	}
 	if n == 0 {
+		// Count over the same SELECT as the copy: other records of the day (refusals, snapshots, audit gaps, protocol
+		// requests) are no rows of the Sessions table and no error.
 		var source int64
-		if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM otel_logs WHERE Timestamp >= `+lo+` AND Timestamp < `+hi).Scan(&source); err != nil {
-			return 0, fmt.Errorf("count the rows of %s in otel_logs: %w", day.Format("2006-01-02"), err)
+		if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM (`+stepsSelect(where)+`)`).Scan(&source); err != nil {
+			return 0, fmt.Errorf("count the rows of %s for the Sessions table: %w", day.Format("2006-01-02"), err)
 		}
 		if source > 0 {
-			return 0, fmt.Errorf("the copy of %s left 0 rows in %s while otel_logs has %d rows for the day: ClickHouse removed the block as a duplicate (insert_deduplicate = 0 has no effect on 26.3, because deduplicate_insert = enable overrides it)", day.Format("2006-01-02"), stepsTable, source)
+			return 0, fmt.Errorf("the copy of %s left 0 rows in %s while its source has %d rows for the day: ClickHouse removed the block as a duplicate (insert_deduplicate = 0 has no effect on 26.3, because deduplicate_insert = enable overrides it)", day.Format("2006-01-02"), stepsTable, source)
 		}
 	}
 	return n, nil

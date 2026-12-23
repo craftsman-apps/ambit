@@ -827,6 +827,9 @@ func TestStepsBackfillDroppedCopyIsAnError(t *testing.T) {
 		t.Fatalf("the cutover %v is at the start of its day", cut)
 	}
 	mcpStep(t, a, seedAt, "dropped@example.com", "github", "dropped", nil)
+	// A day with only a record that is not a call (a protocol message): the copy leaves 0 rows on purpose.
+	other := day.AddDate(0, 0, -3)
+	insertLog(t, a, other.Add(12*time.Hour), gwMCP("github", "tools", "tools/list", "other@example.com", "200", nil))
 	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" MODIFY SETTING non_replicated_deduplication_window = 1000"); err != nil {
 		t.Fatalf("set non_replicated_deduplication_window on the Sessions table: %v", err)
 	}
@@ -857,6 +860,15 @@ func TestStepsBackfillDroppedCopyIsAnError(t *testing.T) {
 	}
 	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE ts >= "+lo+" AND ts < "+hi).Scan(&n); err != nil || n != 1 {
 		t.Errorf("rows after the retry: %d (%v), want 1", n, err)
+	}
+	otherLo, otherHi := stepsTimeSQL(other.Format(stepsTimeLayout)), stepsTimeSQL(other.AddDate(0, 0, 1).Format(stepsTimeLayout))
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE ts >= "+otherLo+" AND ts < "+otherHi).Scan(&n); err != nil || n != 0 {
+		t.Errorf("rows of the day with only a non-call record: %d (%v), want 0", n, err)
+	}
+	if v, err := stepsStateGet(ctx, a.DB, stateDay); err != nil {
+		t.Fatal(err)
+	} else if !strings.HasPrefix(v, day.Format("2006-01-02")+"|") {
+		t.Errorf("the day with only a non-call record was not checkpointed through: %q", v)
 	}
 	// A day without rows in otel_logs is no error.
 	empty := day.AddDate(0, 0, -2)

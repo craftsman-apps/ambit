@@ -77,6 +77,17 @@ Checked on 2026-12-16 with `helm template` (Helm 4.3.0): the chart of v0.8.2 wit
 
 The same holds for every other value that the old chart set and the new chart changed: for example `evidence.enabled` (a value that the old chart set to `false`), ClickHouse and collector images and limits, and the agentgateway namespaces. If you must use `--reuse-values`, add `--set` for each value that you want to move.
 
+## To the release with cache prices in spending limits (0.10.0)
+
+- **A spending limit counts cache reads at the cached price.** A Model that already has
+  `spec.price.cachedInputPerMillionTokens` (Usage used it before) now uses it for Budgets too, so the same work uses
+  less of a dollar limit and the limit lasts longer. Lower the limit if you sized it with the old figures.
+- **A new optional price, `spec.price.cacheWriteInputPerMillionTokens`**, for input tokens that the provider writes to
+  its cache. Set it where the provider charges more for them than for other input (Anthropic models). The new `ambit-crds`
+  chart brings the field; `ambit upgrade` installs it first.
+- A Model with neither price costs what it did before.
+- The console adds one column to its Usage table when it starts. No action is needed.
+
 ## What you see while an upgrade runs
 
 Measured on a kind cluster for the move of ToolHive from 0.79.1 to 0.80.0 with `helm upgrade --wait`, in three upgrades. In each, one model call, one MCP `initialize` and one MCP `tools/call` ran every second through the upgrade, the test steps and the rollback (1,926 calls in all). In one of them, 8 more `initialize` requests ran every second (2,146). Other moves are described in their own sections below.

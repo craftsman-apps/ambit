@@ -222,6 +222,7 @@ After a rollback to 0.9.0, a server with `temporaryFolder` loses its folder and 
 | Kubernetes libraries | v0.37.4, from v0.37.3 (stays on the 0.37 line; see [Upstream updates and the upstream fix rule](https://github.com/craftsman-apps/ambit/blob/main/docs/maintainers/upstream-updates.md)) |
 | golang.org/x/crypto, x/net, x/sys, x/term, x/text | v0.62.0, v0.65.0, v0.51.0, v0.49.0, v0.45.0 |
 | MCP Go SDK | v1.9.1 |
+| Helm Go library (in the CLI) | v4.3.3, from v4.3.2 |
 | Web packages | updated |
 | Bundled ClickHouse | 26.3.83.10, pinned by its digest, from 26.3.80.13 |
 | Unchanged | agentgateway v1.8.1, Gateway API CRDs v1.7.1, OpenTelemetry Collector 0.167.0 |

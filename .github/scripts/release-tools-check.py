@@ -11,7 +11,9 @@ that the action cannot install fails the pull request. This script keeps the two
   - every `with:` version input of a step of the release workflows (version, syft-version, node-version, cosign-release, ...) must
     appear in a step of the job changes-test with the same action@commit, the same input and the same value;
   - every step of changes-test that has a version input must be a pin of a release workflow (no step outlives its pin);
-  - such a step has no `if:` and no `continue-on-error:`, and neither has the job, so it cannot pass without installing the tool;
+  - such a step has no `if:` and no `continue-on-error:`, and neither has the job, so it cannot pass without installing the tool.
+    The one exception is a retry: two steps with the same pin, the first with an `id` and `continue-on-error: true`, the second
+    with `if: steps.<id>.outcome == 'failure'`, and otherwise the same step;
   - a pinned value is a literal: an expression (${{ ... }}) could mean one version in ci.yml and another in a release workflow;
   - a release step that uses a tool action without any version input would install the action's default version: it is refused.
 
@@ -44,8 +46,8 @@ def load(path: str) -> dict:
     return doc
 
 
-def pins(job: dict) -> dict[tuple[str, str, str], dict]:
-    """{(action@commit, input, value): step} for every step of the job that has a version input."""
+def pins(job: dict) -> dict[tuple[str, str, str], list[dict]]:
+    """{(action@commit, input, value): steps} for every step of the job that has a version input."""
     found = {}
     for step in job.get("steps") or []:
         uses, w = step.get("uses"), step.get("with")
@@ -53,8 +55,21 @@ def pins(job: dict) -> dict[tuple[str, str, str], dict]:
             continue
         for key, value in w.items():
             if INPUT.match(str(key)):
-                found[(uses, str(key), str(value))] = step
+                found.setdefault((uses, str(key), str(value)), []).append(step)
     return found
+
+
+def must_install(steps: list[dict]) -> bool:
+    """True when the job cannot pass without one of these steps of one pin installing the tool."""
+    if all("if" not in s and not s.get("continue-on-error") for s in steps):
+        return True
+    if len(steps) != 2:
+        return False
+    first, second = steps
+    # apart from these keys the two tries are the same step: another input could make the second one install nothing
+    same = [{k: v for k, v in s.items() if k not in ("name", "id", "if", "continue-on-error")} for s in steps]
+    return (same[0] == same[1] and "if" not in first and first.get("continue-on-error") is True and bool(first.get("id"))
+            and second.get("if") == f"steps.{first.get('id')}.outcome == 'failure'" and not second.get("continue-on-error"))
 
 
 def unpinned(job: dict, tool_actions: set[str]) -> list[str]:
@@ -102,10 +117,10 @@ def main(argv: list[str]) -> int:
     for pin in sorted(set(wanted) | set(have)):
         if "${{" in pin[2]:
             problems.append(f"FAIL {pin[0]} {pin[1]}: {pin[2]} is an expression; a pinned tool version must be a literal, so that ci.yml and the release workflow cannot differ")
-    for (action, key, value), step in sorted(have.items()):
+    for (action, key, value), steps in sorted(have.items()):
         if (action, key, value) not in wanted:
             problems.append(f"FAIL job {argv[2]} resolves {action} {key}: {value}, which no release workflow pins (remove the step or pin it)")
-        if "if" in step or step.get("continue-on-error"):
+        if not must_install(steps):
             problems.append(f"FAIL job {argv[2]}: the step for {action} {key}: {value} has an if: or continue-on-error:, so it can pass without installing the tool")
     for p in problems:
         print(p)

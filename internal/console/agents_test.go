@@ -304,7 +304,7 @@ func TestItselfAgent(t *testing.T) {
 		t.Errorf("the account's two keys: %v", err)
 	}
 	// a name taken by a service account leaves nothing behind
-	if _, err := s.CreateAccount(ctx, by, "taken", "eng", ""); err != nil {
+	if _, err := s.CreateAccount(ctx, by, "", "taken", "eng", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.CreateAgent(ctx, by, AgentInput{DisplayName: "x", Mode: ModeItself, Name: "taken", Group: "eng"}); !errors.Is(err, ErrNameTaken) {
@@ -701,7 +701,7 @@ func TestPlantedAgentRecordsAreNotAgents(t *testing.T) {
 func TestItselfAgentIsBoundToItsAccount(t *testing.T) {
 	s, clk := newAgentSvc(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, adminA, "ci", "eng", "an ordinary account"); err != nil {
+	if _, err := s.CreateAccount(ctx, adminA, "", "ci", "eng", "an ordinary account"); err != nil {
 		t.Fatal(err)
 	}
 	_, k, err := s.CreateAccountKey(ctx, adminA, "ci", "job", ScopeMCP, 30)

@@ -46,6 +46,7 @@ export const withheldText: Record<string, string> = {
   "injection-rejected": "The result matched the prompt-injection check (a rule, or the webhook), and the mode withholds",
   "injection-too-many": "The result had too many matches for the prompt-injection check to handle",
   "injection-webhook-failed": "The prompt-injection webhook did not answer (FailClosed)",
+  "unchecked-kind": "Ambit cannot check this kind of result",
 };
 export const kb = (n: number) => n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} KB`;
 export const modeHelp: Record<string, string> = { shorten: "shorten: parts were left out", lossless: "lossless: same information, fewer bytes" };

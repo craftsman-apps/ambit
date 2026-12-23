@@ -1,0 +1,1 @@
+- With `protection.enabled`, the guard refuses a tool call that carries `inputResponses` or `requestState` ("Ambit cannot check this kind of tool call"), and withholds a result whose `resultType` is not `complete` (Audit reason `unchecked-kind`).

@@ -1,0 +1,64 @@
+package guard
+
+import (
+	"testing"
+
+	"github.com/craftsman-apps/ambit/internal/extmcp"
+)
+
+func TestCallsAndResultsTheGuardCannotCheck(t *testing.T) {
+	g := &Guard{Pins: pinsOf("crm"), Masker: Builtin{}}
+	call := func(params string) *extmcp.McpRequestResult {
+		t.Helper()
+		res, err := g.CheckRequest(t.Context(), &extmcp.McpRequest{ServiceNames: []string{"crm"}, Method: "tools/call", McpRequest: []byte(params)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	for _, field := range []string{`"inputResponses":{"q":{"action":"accept"}}`, `"inputResponses":{}`, `"inputResponses":null`, `"requestState":"abc"`, `"requestState":""`} {
+		res := call(`{"name":"get_customer","arguments":{},` + field + `}`)
+		if e := res.GetError(); e == nil || e.Reason != uncheckedCall || e.Code != extmcp.AuthorizationError_PERMISSION_DENIED {
+			t.Errorf("%s: %v", field, res)
+		}
+	}
+	// An argument of the tool with one of those names is the tool's own.
+	if res := call(`{"name":"get_customer","arguments":{"inputResponses":1,"requestState":"x","resultType":"task","task":{}}}`); res.GetPass() == nil {
+		t.Errorf("arguments with these names: %v", res)
+	}
+}
+
+func TestResultTypeThatIsNotComplete(t *testing.T) {
+	sink := &allSink{}
+	g := &Guard{Masker: Builtin{}, Records: sink}
+	answer := func(method, result string) *extmcp.McpResponseResult {
+		t.Helper()
+		res, err := g.CheckResponse(t.Context(), &extmcp.McpResponse{ServiceNames: []string{"crm"}, Method: method, McpResponse: []byte(result)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	// The last one is what the gateway hands over of an answer in a stream: the result of its final message.
+	for _, result := range []string{`{"resultType":"input_required","inputRequests":{}}`, `{"resultType":"task","taskId":"1"}`, `{"resultType":null,"content":[]}`,
+		`{"resultType":"input_required","_meta":{"progressToken":1},"requestState":"abc"}`} {
+		for _, method := range []string{"tools/call", "resources/read", "prompts/get"} {
+			e := answer(method, result).GetError()
+			want := uncheckedCall
+			if method != "tools/call" {
+				want = "Ambit cannot check this kind of result"
+			}
+			if e == nil || e.Reason != want || e.Code != extmcp.AuthorizationError_PERMISSION_DENIED {
+				t.Errorf("%s %s: %v", method, result, e)
+			}
+		}
+	}
+	if len(sink.recs) != 12 || sink.recs[0].Reason != WithheldUnchecked {
+		t.Errorf("records: %+v", sink.recs)
+	}
+	for _, result := range []string{`{"content":[]}`, `{"resultType":"complete","content":[]}`, `{"content":[],"structuredContent":{"resultType":"task"}}`} {
+		if res := answer("tools/call", result); res.GetPass() == nil {
+			t.Errorf("%s: %v", result, res)
+		}
+	}
+}

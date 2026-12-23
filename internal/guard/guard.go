@@ -85,7 +85,7 @@ func pass() *extmcp.McpRequestResult {
 // that could not be checked (not an object, masking failed, colliding keys, the webhook failed) is a failure: UNKNOWN.
 func withholdErrorCode(reason string) extmcp.AuthorizationError_Code {
 	switch reason {
-	case WithheldInjectionRejected, WithheldInjectionTooMany, WithheldHiddenCharacters:
+	case WithheldInjectionRejected, WithheldInjectionTooMany, WithheldHiddenCharacters, WithheldUnchecked:
 		return extmcp.AuthorizationError_PERMISSION_DENIED
 	}
 	return extmcp.AuthorizationError_UNKNOWN
@@ -100,6 +100,10 @@ func deny(reason string) *extmcp.McpRequestResult {
 // yet, and the guard does not see task results or task notifications. Until it does, such a call is refused before
 // any other guard check (issue 941). PERMISSION_DENIED makes the gateway record it like every other guard refusal.
 const taskRefusal = "MCP tasks are not supported by this gateway yet; call the tool without the task parameter."
+
+// uncheckedCall refuses a tool call, and withholds a result, that carries parts the guard does not check: a call with
+// inputResponses or requestState, and a result whose resultType is not "complete". PERMISSION_DENIED, as for tasks.
+const uncheckedCall = "Ambit cannot check this kind of tool call"
 
 // deferTool passes a tool name the guard will not pass to the server (an unknown name or a pin failure that no
 // AccessRule allows anyway) to the gateway's access check with an empty name and no arguments, and sets the metadata
@@ -182,9 +186,11 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 		return pass(), nil
 	}
 	var p struct {
-		Name      string          `json:"name"`
-		Arguments map[string]any  `json:"arguments"`
-		Task      json.RawMessage `json:"task"`
+		Name           string          `json:"name"`
+		Arguments      map[string]any  `json:"arguments"`
+		Task           json.RawMessage `json:"task"`
+		InputResponses json.RawMessage `json:"inputResponses"`
+		RequestState   json.RawMessage `json:"requestState"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(req.McpRequest))
 	dec.UseNumber() // exact numbers for argument limits
@@ -197,6 +203,10 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 	if p.Task != nil {
 		slog.Warn("guard: refused tool call with the task parameter", "server", strings.Join(req.ServiceNames, ","))
 		return deny(taskRefusal), nil
+	}
+	if p.InputResponses != nil || p.RequestState != nil {
+		slog.Warn("guard: refused tool call with inputResponses or requestState", "server", strings.Join(req.ServiceNames, ","))
+		return deny(uncheckedCall), nil
 	}
 	// For tools/call the gateway sends the one target server and the tool's own (unprefixed) name.
 	server, tool := split(p.Name, req.ServiceNames)
@@ -449,6 +459,16 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		// would never see.
 		slog.Error("guard: result is not a JSON object; result withheld", "server", strings.Join(resp.ServiceNames, ","), "method", resp.Method)
 		return withhold(WithheldNotObject, "is not a JSON object, so it could not be checked for personal data and was withheld")
+	}
+	if t, ok := result["resultType"]; ok && t != "complete" {
+		slog.Warn("guard: result of a kind that is not checked; result withheld", "server", strings.Join(resp.ServiceNames, ","), "method", resp.Method)
+		g.recordWithheld(resp, WithheldUnchecked)
+		reason := uncheckedCall
+		if resp.Method != "tools/call" {
+			reason = "Ambit cannot check this kind of result"
+		}
+		return &extmcp.McpResponseResult{Result: &extmcp.McpResponseResult_Error{Error: &extmcp.AuthorizationError{
+			Code: withholdErrorCode(WithheldUnchecked), Reason: reason}}}, nil
 	}
 	// The decoded form is the only copy we need. Release the raw message now: a large result is held
 	// several times over while it is masked and encoded again, and the guard has a small memory limit.

@@ -178,9 +178,9 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 		if e.Part == partCollector {
 			switch {
 			case !s.AwayFrom.IsZero() && !e.At.Before(s.AwayFrom.Add(-gapStoreLag)):
-				from, reason, away = storeAwayFrom(from, s.AwayFrom, e.At), gapStoreAway, true
+				from, reason, away = earlier(from, s.AwayFrom.Add(-gapBefore)), gapStoreAway, true
 			case !s.AwayLastFrom.IsZero() && !e.At.Before(s.AwayLastFrom.Add(-gapStoreLag)) && !e.At.After(s.AwayLastTo):
-				from, reason, away = storeAwayFrom(from, s.AwayLastFrom, e.At), gapStoreAway, true
+				from, reason, away = earlier(from, s.AwayLastFrom.Add(-gapBefore)), gapStoreAway, true
 			}
 		}
 		if !e.Unclean && !away {
@@ -240,13 +240,11 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 	return added
 }
 
-// storeAwayFrom is where a store-away record starts: when ClickHouse went away, or before, when that was seen only after the
-// collector's end.
-func storeAwayFrom(before, away, end time.Time) time.Time {
-	if away.After(end) {
-		return before
+func earlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
 	}
-	return away
+	return a
 }
 
 func later(a, b time.Time) time.Time {

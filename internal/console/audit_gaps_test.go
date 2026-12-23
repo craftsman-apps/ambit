@@ -180,14 +180,14 @@ func TestAuditGapCollectorEndedWhileClickHouseWasAway(t *testing.T) {
 	r.see(col, col2, ch)
 	r.see(setReady(ch, false, gapAt(-60)))
 	r.see(ended(col, 0, gapAt(0))) // a clean end: what it still held for ClickHouse is gone
-	r.want(t, "collector store-away -60 0")
+	r.want(t, "collector store-away -63 0")
 	// with one collector the time without a ready one is part of the same record
 	r = newGapRig(fake.NewClientBuilder().Build())
 	r.see(col, ch)
 	r.see(setReady(ch, false, gapAt(-60)))
 	r.see(ended(col, 0, gapAt(0)))
 	r.see(setReady(gapPod("col-3", "ambit-otel-collector"), true, gapAt(9)))
-	r.want(t, "collector store-away -60 9")
+	r.want(t, "collector store-away -63 9")
 }
 
 // What must give no record.
@@ -372,14 +372,14 @@ func TestAuditGapLateReadyAfterCollectorEndDoesNotClose(t *testing.T) {
 	s.apply(gapObservation{Store: &readiness{Ready: false, At: gapAt(-60)}}, gapAt(-60))
 	s.apply(gapObservation{Collector: &readiness{Ready: false, At: gapAt(0)}}, gapAt(0))
 	s.apply(gapObservation{Ends: []podEnd{{ID: "col/1", Part: partCollector, Since: gapAt(0), At: gapAt(0), Unclean: true}}}, gapAt(0))
-	if s.Down == nil || !s.Down.From.Equal(gapAt(-60)) || s.Down.Reason != gapStoreAway {
+	if s.Down == nil || !s.Down.From.Equal(gapAt(-63)) || s.Down.Reason != gapStoreAway {
 		t.Fatalf("open outage %+v", s.Down)
 	}
 	if added := s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(-30)}}, gapAt(1)); len(added) != 0 || s.Down == nil {
 		t.Fatalf("a ready from before the collector stopped closed the outage: %v %+v", added, s.Down)
 	}
 	added := s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(5)}}, gapAt(5))
-	if len(added) != 1 || !added[0].From.Equal(gapAt(-60)) || !added[0].To.Equal(gapAt(5)) || added[0].Reason != gapStoreAway {
+	if len(added) != 1 || !added[0].From.Equal(gapAt(-63)) || !added[0].To.Equal(gapAt(5)) || added[0].Reason != gapStoreAway {
 		t.Errorf("gap %+v", added)
 	}
 }
@@ -712,7 +712,7 @@ func TestAuditGapCleanStopThenStoreAway(t *testing.T) {
 	again.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 		ExitCode: 0, StartedAt: metav1.NewTime(gapAt(0)), FinishedAt: metav1.NewTime(gapAt(5))}}
 	r.see(again)
-	r.want(t, "collector store-away 3 5")
+	r.want(t, "collector store-away 0 5")
 }
 
 // A pod the console has just seen Ready was Ready, whatever its Initialized time says (a node clock can be wrong):
@@ -749,10 +749,10 @@ func TestAuditGapCleanEndSeenBeforeStoreAway(t *testing.T) {
 		want  string
 		reuse bool // the pod stays and its container restarts, else it is deleted
 	}{
-		{"deleted, store away before", -1, "collector store-away -1 0", false},
-		{"deleted, store away in the same second", 0, "collector store-away 0 0", false},
+		{"deleted, store away before", -1, "collector store-away -4 0", false},
+		{"deleted, store away in the same second", 0, "collector store-away -3 0", false},
 		{"deleted, store away 2 s later", 2, "collector store-away -3 0", false},
-		{"restarted, store away before", -1, "collector store-away -1 0", true},
+		{"restarted, store away before", -1, "collector store-away -4 0", true},
 		{"restarted, store away 1 s later", 1, "collector store-away -3 0", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -792,7 +792,7 @@ func TestAuditGapCleanEndKeptOverConsoleRestart(t *testing.T) {
 	a.gone(ended(col, 0, gapAt(0)))
 	b := newGapRig(cl)
 	b.see(col2, setReady(ch, false, gapAt(-1)))
-	b.want(t, "collector store-away -1 0")
+	b.want(t, "collector store-away -4 0")
 }
 
 // With one collector the clean end joins the time without a ready collector.
@@ -803,7 +803,7 @@ func TestAuditGapCleanEndSeenBeforeStoreAwayOneCollector(t *testing.T) {
 	r.gone(ended(col, 0, gapAt(0)))
 	r.see(setReady(ch, false, gapAt(-1)))
 	r.see(setReady(gapPod("col-3", "ambit-otel-collector"), true, gapAt(9)))
-	r.want(t, "collector store-away -1 9")
+	r.want(t, "collector store-away -4 9")
 }
 
 // A clean end is not a loss when ClickHouse goes away later, also not in a normal rolling restart.

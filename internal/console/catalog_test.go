@@ -77,7 +77,7 @@ func TestCatalogRequiresSession(t *testing.T) {
 
 func TestListModelsShowsWhoMayUseThem(t *testing.T) {
 	h, _, auth := catalogFixture(t)
-	r := do(t, h, "GET", "/api/models", as(auth, RoleViewer), nil)
+	r := do(t, h, "GET", "/api/models", as(auth, RoleAdmin), nil)
 	var got []ModelView
 	json.NewDecoder(r.Body).Decode(&got)
 	if r.Code != 200 || len(got) != 2 || got[0].Name != "gemma-4-31b" || !got[0].AllSignedIn || got[1].AllowedGroups[0] != "ml-research" || got[0].Ready != "True" {
@@ -87,7 +87,7 @@ func TestListModelsShowsWhoMayUseThem(t *testing.T) {
 
 func TestListRulesMarksGitManaged(t *testing.T) {
 	h, _, auth := catalogFixture(t)
-	r := do(t, h, "GET", "/api/access-rules", as(auth, RoleApprover), nil)
+	r := do(t, h, "GET", "/api/access-rules", as(auth, RoleAdmin), nil)
 	var got []RuleView
 	json.NewDecoder(r.Body).Decode(&got)
 	if r.Code != 200 || len(got) != 2 {
@@ -101,14 +101,14 @@ func TestListRulesMarksGitManaged(t *testing.T) {
 
 func TestRuleDetailShowsEffectivePolicy(t *testing.T) {
 	h, _, auth := catalogFixture(t)
-	r := do(t, h, "GET", "/api/access-rules/ml-research-nemotron", as(auth, RoleViewer), nil)
+	r := do(t, h, "GET", "/api/access-rules/ml-research-nemotron", as(auth, RoleAdmin), nil)
 	var got RuleDetail
 	json.NewDecoder(r.Body).Decode(&got)
 	if r.Code != 200 || len(got.Effective) != 1 || got.Effective[0].Model != "nemotron-3-super" ||
 		got.Effective[0].CEL != identity.PrincipalGroups+`.exists(g, g in ["ml-research"])` || got.Effective[0].ModelName != "nvidia/nemotron:free" {
 		t.Fatalf("%d %+v", r.Code, got)
 	}
-	if r := do(t, h, "GET", "/api/access-rules/nope", as(auth, RoleViewer), nil); r.Code != 404 {
+	if r := do(t, h, "GET", "/api/access-rules/nope", as(auth, RoleAdmin), nil); r.Code != 404 {
 		t.Fatalf("missing rule: %d", r.Code)
 	}
 }

@@ -28,7 +28,7 @@ export function ModelsPage() {
         side={ql.selected !== undefined ? <ModelQuickLook name={ql.selected} onClose={ql.close} /> : null}>
         <section className="min-w-0 p-5">
           <h1 className="text-h1 font-semibold tracking-tight">Models</h1>
-          <p className="mb-4 text-muted">{closedWording(audit).models}</p>
+          <p className="mb-4 text-muted">{closedWording(audit, admin).models}</p>
           {admin && !adding && <Button className="mb-4 w-auto" onClick={() => setAdding(true)}>Add model</Button>}
           {admin && adding && <AddModel onDone={() => setAdding(false)} />}
           {admin && <UnfinishedModels />}
@@ -37,7 +37,7 @@ export function ModelsPage() {
             <thead>
               <tr className="border-b border-line text-left font-mono text-label uppercase tracking-[.1em] text-muted">
                 <th className={th}>Model</th><th className={th}>Name clients send</th>
-                <th className={th}>Provider</th><th className={th}>Who can use it</th>
+                <th className={th}>Provider</th><th className={th}>{admin ? "Who can use it" : "Open to you through"}</th>
                 <th className={th}>Price</th><th className={th}>Status</th>
                 {admin && <th className={th}>Key</th>}
                 <th className={th}><span className="sr-only">Actions</span></th>
@@ -51,7 +51,7 @@ export function ModelsPage() {
                   <td className="px-3 py-2.5">{providerName[m.provider] ?? m.provider}</td>
                   <td className="px-3 py-2.5">{m.allSignedIn ? "Everyone signed in" : m.allowedGroups.length || m.allowedUsers.length ? <>
                     {m.allowedGroups.join(", ")}
-                    {m.allowedUsers.length > 0 && <span className="block font-mono text-small">{m.allowedUsers.join(", ")}</span>}</> : <span className="text-muted">Nobody yet</span>}</td>
+                    {m.allowedUsers.length > 0 && <span className="block font-mono text-small">{m.allowedUsers.join(", ")}</span>}</> : <span className="text-muted">{admin ? "Nobody yet" : closedWording(audit, false).noServerRule}</span>}</td>
                   <td className="px-3 py-2.5">
                     {m.price ? <span className="font-mono text-small">{priceText(m.price)}</span> : <span className="text-muted">No price</span>}
                     {refusedText(m.message) && <span className="block text-small text-warn">{refusedText(m.message)}</span>}

@@ -1,0 +1,3 @@
+- Normal users see a catalogue without private fields. The console now sends a person who is not an admin only the models, servers and approved tools they can read about, their own requests, keys, agents and usage, and the access rules that apply to them; pages say "Not open to you" where something is not open. Approvers still see every server request. `GET /api/changes` is for admins only. See "What each person sees" in the console docs, and `docs/upgrading.md` if you have scripts that read the console API.
+- A server address that contains a user name and password is now refused when a server is added or asked for.
+- The approval card shows all settings of a request.

@@ -434,6 +434,10 @@ func (c *Catalog) config(w http.ResponseWriter, r *http.Request, s Session) {
 			cfg.Pending = &pm
 		}
 	}
+	if !decides(s) {
+		writeJSON(w, http.StatusOK, catalogConfig(cfg))
+		return
+	}
 	writeJSON(w, http.StatusOK, cfg)
 }
 
@@ -454,8 +458,14 @@ func (c *Catalog) publishedRulesVersion(r *http.Request) string {
 	return c.accessModeData(r).Data["rulesVersion"]
 }
 
+const changesForAdmins = "only admins can see the open configuration changes"
+
 // changes lists the console's open pull requests, so admins see what is waiting for review.
-func (c *Catalog) changes(w http.ResponseWriter, r *http.Request, _ Session) {
+func (c *Catalog) changes(w http.ResponseWriter, r *http.Request, s Session) {
+	if !seesAll(s) {
+		writeErr(w, http.StatusForbidden, changesForAdmins)
+		return
+	}
 	if c.GitOps == nil {
 		writeJSON(w, http.StatusOK, []PullRequest{})
 		return
@@ -584,7 +594,15 @@ func (c *Catalog) listModels(w http.ResponseWriter, r *http.Request, s Session) 
 		}
 		out = append(out, v)
 	}
-	writeJSON(w, http.StatusOK, out)
+	if seesAll(s) {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	own := []CatalogModel{}
+	for _, v := range out {
+		own = append(own, catalogModel(v, s))
+	}
+	writeJSON(w, http.StatusOK, own)
 }
 
 func ruleView(ar v1.AccessRule) RuleView {
@@ -600,10 +618,20 @@ func ruleView(ar v1.AccessRule) RuleView {
 	return v
 }
 
-func (c *Catalog) listRules(w http.ResponseWriter, r *http.Request, _ Session) {
+func (c *Catalog) listRules(w http.ResponseWriter, r *http.Request, s Session) {
 	_, rs, err := c.load(r)
 	if err != nil {
 		serverErr(w, err)
+		return
+	}
+	if !seesAll(s) {
+		own := []CatalogRule{}
+		for _, ar := range rs {
+			if ruleApplies(ar.Spec, s) {
+				own = append(own, catalogRule(ruleView(ar), s))
+			}
+		}
+		writeJSON(w, http.StatusOK, own)
 		return
 	}
 	out := []RuleView{}
@@ -613,15 +641,22 @@ func (c *Catalog) listRules(w http.ResponseWriter, r *http.Request, _ Session) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (c *Catalog) getRule(w http.ResponseWriter, r *http.Request, _ Session) {
+func (c *Catalog) getRule(w http.ResponseWriter, r *http.Request, s Session) {
 	ms, rs, err := c.load(r)
 	if err != nil {
 		serverErr(w, err)
 		return
 	}
-	i := slices.IndexFunc(rs, func(ar v1.AccessRule) bool { return ar.Name == r.PathValue("name") })
+	// A rule that does not apply to the reader answers like one that does not exist.
+	i := slices.IndexFunc(rs, func(ar v1.AccessRule) bool {
+		return ar.Name == r.PathValue("name") && (seesAll(s) || ruleApplies(ar.Spec, s))
+	})
 	if i < 0 {
 		writeErr(w, http.StatusNotFound, "no access rule named "+r.PathValue("name"))
+		return
+	}
+	if !seesAll(s) { // the merged expression names the groups and people of every rule
+		writeJSON(w, http.StatusOK, catalogRule(ruleView(rs[i]), s))
 		return
 	}
 	// The same Compile the controller runs, so the console shows exactly what the gateway enforces.

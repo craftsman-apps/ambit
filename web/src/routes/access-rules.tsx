@@ -46,12 +46,12 @@ export function AccessRulesPage() {
   const me = useMe();
   const rules = useRules();
   const config = useConfig();
-  const words = closedWording(config.data?.accessMode === "audit");
+  const isAdmin = me.data?.role === "admin";
+  const words = closedWording(config.data?.accessMode === "audit", isAdmin);
   const gitops = config.data?.mode === "gitops";
-  const changes = useChanges(gitops);
+  const changes = useChanges(gitops && isAdmin); // the open changes are for admins only
   // The filter is in the address, so Cancel and Save on the form pages come back to the same list.
   const filter = filterParam === "attention" ? "attention" : "all";
-  const isAdmin = me.data?.role === "admin";
 
   const columns = useMemo(() => col.columns([
     col.accessor("name", { header: "Rule", cell: (c) => (
@@ -63,10 +63,11 @@ export function AccessRulesPage() {
       {c.row.original.users.length > 0 && <span className="block text-small">{c.row.original.users.map((u, i, a) =>
         <Fragment key={u}><span className="whitespace-nowrap font-mono">{u}{i < a.length - 1 && ","}</span> </Fragment>)}</span>}</> }),
     col.accessor(canUse, { id: "models", header: "Can use" }),
-    col.accessor((r) => (r.gitManaged ? "Git" : r.createdBy ? "Console" : "Cluster"), { id: "source", header: "Source",
-      cell: (c) => <span className="font-mono text-small">{c.getValue()}</span> }),
+    // Who made a rule is sent to admins only, so only they get the column.
+    ...(isAdmin ? [col.accessor((r) => (r.gitManaged ? "Git" : r.createdBy ? "Console" : "Cluster"), { id: "source", header: "Source",
+      cell: (c) => <span className="font-mono text-small">{c.getValue()}</span> })] : []),
     col.accessor("ready", { header: "Status", cell: (c) => <Status ready={c.getValue()} /> }),
-  ]), []);
+  ]), [isAdmin]);
   const data = useMemo(() => (rules.data ?? []).filter((r) => filter === "all" || r.ready !== "True"), [rules.data, filter]);
   const table = useTable({ features, columns, data }, (state) => state);
   const attention = (rules.data ?? []).filter((r) => r.ready !== "True").length;
@@ -92,16 +93,16 @@ export function AccessRulesPage() {
             <div>
               <h1 className="text-h1 font-semibold tracking-tight">Access rules</h1>
               <p className="text-muted">{words.rules}</p>
-              {gitops && <p className="text-small text-muted">GitOps mode: changes open pull requests in <span className="font-mono">{config.data?.repository}</span>.</p>}
+              {gitops && isAdmin && <p className="text-small text-muted">GitOps mode: changes open pull requests in <span className="font-mono">{config.data?.repository}</span>.</p>}
             </div>
             {isAdmin && <Button className="w-auto" onClick={() => toForm()}>New rule</Button>}
           </div>
-          <div className="mb-3 flex gap-1.5 text-small">
+          {isAdmin && <div className="mb-3 flex gap-1.5 text-small">
             {([["all", `All ${rules.data?.length ?? 0}`], ["attention", `Needs attention ${attention}`]] as const).map(([k, label]) => (
               <button key={k} type="button" onClick={() => navigate({ search: (p: Record<string, unknown>) => ({ ...p, filter: k === "all" ? undefined : k }) as never, replace: true, state: true })} aria-pressed={filter === k}
                 className={cn("rounded-md border px-2.5 py-0.5", filter === k ? "border-ink text-ink" : "border-line text-muted")}>{label}</button>
             ))}
-          </div>
+          </div>}
           {gitops && !!changes.data?.length && (
             <div className="mb-4 rounded-md border border-line p-3" data-testid="pending-changes">
               <p className="mb-1 font-mono text-label uppercase tracking-[.12em] text-muted">Waiting for review in Git</p>
@@ -135,7 +136,7 @@ export function AccessRulesPage() {
                 </tr>
               ))}
               {rules.data?.length === 0 && (
-                <tr><td colSpan={5} className="px-3 py-6 text-muted">{words.noRules} {isAdmin && "Create one with New rule."}</td></tr>
+                <tr><td colSpan={isAdmin ? 5 : 4} className="px-3 py-6 text-muted">{words.noRules} {isAdmin && "Create one with New rule."}</td></tr>
               )}
             </tbody>
           </table>
@@ -164,12 +165,13 @@ function RuleDetailPanel({ name, isAdmin, gitops, repository, onEdit, onDeleted 
       <div>
         <TitleHeading level={2} className="text-h2 font-medium">{r.displayName || r.name}</TitleHeading>
         {r.displayName && <p className="font-mono text-small text-muted">{r.name}</p>}
-        <p className="text-small text-muted">AccessRule · {r.gitManaged ? "managed in Git" : r.createdBy ? `created in the console by ${r.createdBy}` : "applied directly to the cluster (for example with kubectl)"}</p>
+        <p className="text-small text-muted">AccessRule{r.gitManaged ? " · managed in Git" : !isAdmin ? "" : r.createdBy ? ` · created in the console by ${r.createdBy}` : " · applied directly to the cluster (for example with kubectl)"}</p>
       </div>
       <dl className="grid grid-cols-[76px_1fr] gap-x-3 gap-y-2">
         <dt className="text-muted">Who</dt><dd>{r.allSignedIn ? "Every signed-in person (not service accounts)" : <>
           {r.groups.length > 0 && <span className="block">Members of <b>{r.groups.join(", ")}</b></span>}
-          {r.users.length > 0 && <span className="block">People: <span className="font-mono">{r.users.map((u, i) => <Fragment key={u}>{i > 0 && ", "}<UserName email={u} agents={agents} /></Fragment>)}</span></span>}</>}</dd>
+          {r.users.length > 0 && <span className="block">People: <span className="font-mono">{r.users.map((u, i) => <Fragment key={u}>{i > 0 && ", "}<UserName email={u} agents={agents} /></Fragment>)}</span></span>}
+          {!isAdmin && <span className="block text-small text-muted">Only your own groups and address are shown.</span>}</>}</dd>
         <dt className="text-muted">Can use</dt>
         <dd>{r.models.map((m, i) => <Fragment key={m}>{i > 0 && ", "}<ModelLink name={m} /></Fragment>)}
           {r.servers.map((sa) => <span key={sa.name} className="block">MCP <ServerLink name={sa.name} />{serverAccessText(sa)}</span>)}</dd>
@@ -177,19 +179,20 @@ function RuleDetailPanel({ name, isAdmin, gitops, repository, onEdit, onDeleted 
       </dl>
       <div>
         <p className="mb-2 font-mono text-label uppercase tracking-[.12em] text-muted">Policy the gateway enforces</p>
-        {r.effective.map((e) => (
+        {!isAdmin && <p className="text-small text-muted">Only admins can see the policy text.</p>}
+        {r.effective?.map((e) => (
           <div key={e.model} className="mb-2">
             <p className="mb-1 text-small text-muted"><ModelLink name={e.model} /> · <span className="font-mono">{e.modelName}</span></p>
             <pre className="whitespace-pre-wrap break-all rounded-md border border-line-soft bg-surface p-3 font-mono text-small leading-relaxed text-accent-text">{e.cel}</pre>
           </div>
         ))}
-        {r.effectiveServers.map((e) => (
+        {r.effectiveServers?.map((e) => (
           <div key={e.server} className="mb-2">
             <p className="mb-1 text-small text-muted">MCP server <ServerLink name={e.server} /></p>
             <pre className="whitespace-pre-wrap break-all rounded-md border border-line-soft bg-surface p-3 font-mono text-small leading-relaxed text-accent-text">{e.cel}</pre>
           </div>
         ))}
-        <p className="text-small text-muted">Merged from every rule that names the model or server.</p>
+        {isAdmin && <p className="text-small text-muted">Merged from every rule that names the model or server.</p>}
       </div>
       {pr && <PullRequestNotice pr={pr} repository={repository} onDone={() => { setPR(null); setConfirm(false); }} />}
       {isAdmin && (!r.gitManaged || gitops) && !pr && (
@@ -200,7 +203,7 @@ function RuleDetailPanel({ name, isAdmin, gitops, repository, onEdit, onDeleted 
             : <Button variant="outline" className="w-auto" onClick={() => setConfirm(true)}>Delete</Button>}
         </div>
       )}
-      {r.gitManaged && !gitops && <p className="text-small text-muted">Change this rule with a pull request to your configuration repository.</p>}
+      {isAdmin && r.gitManaged && !gitops && <p className="text-small text-muted">Change this rule with a pull request to your configuration repository.</p>}
       {del.isError && <p className="text-bad">{del.error.message}</p>}
     </div>
   );

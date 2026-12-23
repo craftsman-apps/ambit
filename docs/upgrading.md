@@ -216,6 +216,19 @@ The Kubernetes libraries stay on the 0.37 line at v0.37.4 (it was v0.37.3): v0.3
 
 A script or an agent that looks for the text "unknown resource" after a tool call must look for the code `-32602` instead. The other methods (`prompts/get`, `resources/read` and so on) keep "unknown resource". Rolling back to 0.9.0 brings the old text back.
 
+## To the release where normal users see a catalogue without private fields (0.10.0)
+
+A person who is not an admin now gets from the console only what they need: a catalogue of models, servers and approved tools, their own requests, keys, agents and usage, and the access rules that apply to them ([What each person sees](console.md#what-each-person-sees)). Admins see what they saw before. Approvers still see every server request with its address.
+
+**What an admin must do:**
+
+- **Scripts.** A script that reads `/api/models`, `/api/servers`, `/api/access-rules`, `/api/changes`, `/api/config` or `/api/server-requests` with the session of a person who is not an admin now gets fewer fields and fewer items. `GET /api/changes` answers `403` to everyone but admins. Run such a script as an admin.
+- **Server addresses with a user name or password** (`https://name:secret@host`) are now refused when a server is added or asked for, in the server URL of an app preset, and in the addresses of an app. A `Server` that already has such an address keeps working, and nothing changes it. A waiting request with such an address cannot be approved: the person asks again without it. Find them in servers, server requests and app connections with the command below, then change each object to addresses without them, and replace the password at the vendor, because it was stored in the cluster (and in Git with GitOps).
+
+```sh
+kubectl get servers,serverrequests,connections.ambitproject.dev -A -o jsonpath='{range .items[*]}{.kind}{" "}{.metadata.name}{" "}{.spec.url}{" "}{.spec.server.url}{" "}{.spec.serverURL}{" "}{.spec.resource}{" "}{.spec.authorizationURL}{" "}{.spec.tokenURL}{" "}{.spec.revocationURL}{"\n"}{end}' | grep -E '://[^/ ]*@'
+```
+
 ## To 0.9.0: what to do, in order (0.9.0)
 
 This is the short list for an upgrade from 0.8.2 or 0.8.3 to 0.9.0. Each point names the section below that has the details. `ambit upgrade` prints the sections that apply to your install.

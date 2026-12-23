@@ -1,0 +1,419 @@
+{
+  "/api/access-rules": {
+    "body": [
+      {
+        "allSignedIn": true,
+        "displayName": "Everyone",
+        "gitManaged": false,
+        "groups": [],
+        "models": [
+          "gemma"
+        ],
+        "name": "all-rule",
+        "ready": "True",
+        "reason": "Ready",
+        "servers": [],
+        "users": []
+      }
+    ],
+    "status": 200
+  },
+  "/api/access-rules/eng-rule": {
+    "body": {
+      "error": "no access rule named eng-rule"
+    },
+    "status": 404
+  },
+  "/api/access-rules/no-such-rule": {
+    "body": {
+      "error": "no access rule named no-such-rule"
+    },
+    "status": 404
+  },
+  "/api/access-rules/private-rule": {
+    "body": {
+      "error": "no access rule named private-rule"
+    },
+    "status": 404
+  },
+  "/api/agents": {
+    "body": {
+      "agents": [],
+      "settings": {
+        "enabled": true,
+        "keyMaxDays": 90,
+        "maxPerPerson": 10,
+        "maxTotal": 2000
+      }
+    },
+    "status": 200
+  },
+  "/api/agents/AGENT": {
+    "body": {
+      "error": "no such agent"
+    },
+    "status": 404
+  },
+  "/api/agents/nightly-report": {
+    "body": {
+      "error": "no such agent"
+    },
+    "status": 404
+  },
+  "/api/agents/no-such-agent": {
+    "body": {
+      "error": "no such agent"
+    },
+    "status": 404
+  },
+  "/api/agents?all=true": {
+    "body": {
+      "error": "only admins can list every agent"
+    },
+    "status": 403
+  },
+  "/api/changes": {
+    "body": {
+      "error": "only admins can see the open configuration changes"
+    },
+    "status": 403
+  },
+  "/api/changes/7": {
+    "body": {
+      "author": "private-pr-author",
+      "branch": "ambit/add-server-billing-1700000000",
+      "closed": false,
+      "kind": "server",
+      "merged": false,
+      "name": "billing",
+      "number": 7,
+      "steps": [
+        {
+          "detail": "#7",
+          "name": "Pull request opened",
+          "state": "done"
+        },
+        {
+          "detail": "waiting for a reviewer",
+          "name": "Merged",
+          "state": "waiting"
+        }
+      ],
+      "title": "Ambit: add server billing",
+      "url": "https://git.example/acme/config/pull/7",
+      "verb": "add"
+    },
+    "status": 200
+  },
+  "/api/changes/8": {
+    "body": {
+      "error": "no pull request #8 of a server request"
+    },
+    "status": 404
+  },
+  "/api/config": {
+    "body": {
+      "accessMode": "enforce",
+      "branch": "private-branch",
+      "mode": "gitops",
+      "namespace": "ambit-system",
+      "repository": "private-org/config",
+      "version": "v0"
+    },
+    "status": 200
+  },
+  "/api/connections": {
+    "body": [
+      {
+        "checkedAt": "2026-10-11T09:00:00Z",
+        "connectURL": "https://console.example.com/connections/jira/connect",
+        "connectedAt": "2026-10-11T09:00:00Z",
+        "displayName": "Jira",
+        "error": "the provider refused to renew access; reconnect",
+        "name": "jira",
+        "revocable": true,
+        "servers": [
+          "crm"
+        ],
+        "state": "broken"
+      }
+    ],
+    "status": 200
+  },
+  "/api/keys": {
+    "body": {
+      "keys": [],
+      "settings": {
+        "enabled": true,
+        "inactivityDays": 30,
+        "lastUsedAvailable": false,
+        "maxDays": 365
+      },
+      "urls": {
+        "llm": "http://llm.localtest.me:8080",
+        "mcp": "http://mcp.localtest.me:8080/mcp"
+      }
+    },
+    "status": 200
+  },
+  "/api/keys?lastUsed=false": {
+    "body": {
+      "keys": [],
+      "settings": {
+        "enabled": true,
+        "inactivityDays": 30,
+        "lastUsedAvailable": false,
+        "maxDays": 365
+      },
+      "urls": {
+        "llm": "http://llm.localtest.me:8080",
+        "mcp": "http://mcp.localtest.me:8080/mcp"
+      }
+    },
+    "status": 200
+  },
+  "/api/login-options": {
+    "body": {
+      "bootstrap": false,
+      "namespace": "",
+      "sso": null
+    },
+    "status": 200
+  },
+  "/api/me": {
+    "body": {
+      "bootstrap": false,
+      "email": "approver@example.com",
+      "exp": "EXP",
+      "groups": [
+        "ambit-approvers"
+      ],
+      "id": "ID",
+      "name": "approver",
+      "person": "PERSON-approver@example.com",
+      "role": "approver",
+      "signedIn": 1791709200,
+      "sub": "sub-approver"
+    },
+    "status": 200
+  },
+  "/api/me/access": {
+    "body": {
+      "groups": [
+        "ambit-approvers"
+      ],
+      "models": [
+        "gemma"
+      ],
+      "servers": []
+    },
+    "status": 200
+  },
+  "/api/models": {
+    "body": [
+      {
+        "allSignedIn": true,
+        "allowedGroups": [],
+        "allowedUsers": [],
+        "displayName": "gemma display",
+        "model": "vendor/gemma",
+        "name": "gemma",
+        "price": {
+          "inputPerMillionTokens": "1",
+          "outputPerMillionTokens": "2"
+        },
+        "provider": "Openrouter",
+        "ready": "True"
+      },
+      {
+        "allSignedIn": false,
+        "allowedGroups": [],
+        "allowedUsers": [],
+        "displayName": "nemotron display",
+        "model": "vendor/nemotron",
+        "name": "nemotron",
+        "price": {
+          "inputPerMillionTokens": "1",
+          "outputPerMillionTokens": "2"
+        },
+        "provider": "Openrouter",
+        "ready": "True"
+      },
+      {
+        "allSignedIn": false,
+        "allowedGroups": [],
+        "allowedUsers": [],
+        "displayName": "secretive display",
+        "model": "vendor/secretive",
+        "name": "secretive",
+        "price": {
+          "inputPerMillionTokens": "1",
+          "outputPerMillionTokens": "2"
+        },
+        "provider": "Openrouter",
+        "ready": "True"
+      }
+    ],
+    "status": 200
+  },
+  "/api/prices/licence": {
+    "body": "(not JSON)",
+    "status": 200
+  },
+  "/api/server-requests": {
+    "body": [
+      {
+        "approvingBy": "",
+        "comment": "private-comment",
+        "connection": "",
+        "decidedAt": "2026-10-11T08:00:00Z",
+        "decidedBy": "private-decider@example.com",
+        "decision": "Denied",
+        "displayName": "private-billing-name",
+        "image": "",
+        "name": "billing-fghij",
+        "note": "",
+        "pullRequest": "https://git.example/acme/config/pull/7",
+        "reason": "private-reason",
+        "requestedAt": "2026-10-11T08:00:00Z",
+        "requestedBy": "private-asker@example.com",
+        "serverName": "billing",
+        "state": "",
+        "transport": "streamable-http",
+        "url": "https://private-billing.example/mcp"
+      },
+      {
+        "approvingBy": "",
+        "comment": "",
+        "connection": "",
+        "decidedAt": null,
+        "decidedBy": "",
+        "decision": "",
+        "displayName": "tickets display",
+        "image": "",
+        "name": "tickets-abcde",
+        "note": "",
+        "pullRequest": "",
+        "reason": "reason of tickets-abcde",
+        "requestedAt": "2026-10-11T08:00:00Z",
+        "requestedBy": "viewer@example.com",
+        "serverName": "tickets",
+        "settings": {
+          "args": [
+            "--private-argument"
+          ],
+          "env": [
+            {
+              "name": "MODE",
+              "value": "private-mode"
+            },
+            {
+              "name": "TOKEN",
+              "secretKeyRef": {
+                "key": "token",
+                "name": "private-env-secret"
+              }
+            }
+          ],
+          "mcpPort": 9000
+        },
+        "state": "PullRequestUnknown",
+        "transport": "streamable-http",
+        "url": "https://tickets.example/mcp"
+      }
+    ],
+    "status": 200
+  },
+  "/api/server-requests/approvers": {
+    "body": {
+      "approvers": [
+        {
+          "email": "admin@example.com",
+          "role": "admin"
+        }
+      ]
+    },
+    "status": 200
+  },
+  "/api/servers": {
+    "body": [
+      {
+        "changedTools": [
+          "update"
+        ],
+        "connection": "jira",
+        "displayName": "CRM",
+        "frontDoor": false,
+        "gitManaged": false,
+        "name": "crm",
+        "newTools": 1,
+        "ready": "True",
+        "rules": [],
+        "toolPinningOff": false,
+        "tools": [
+          {
+            "description": "Read a customer",
+            "name": "get",
+            "readOnlyHint": true
+          }
+        ],
+        "toolsRead": "False",
+        "toolsReadAt": "2026-10-11T08:00:00Z",
+        "toolsReadReason": "ReadFailed",
+        "transport": "streamable-http"
+      },
+      {
+        "changedTools": [],
+        "connection": "",
+        "displayName": "Local",
+        "frontDoor": false,
+        "gitManaged": false,
+        "name": "local",
+        "newTools": 1,
+        "ready": "True",
+        "rules": [],
+        "toolPinningOff": false,
+        "tools": [],
+        "transport": "stdio"
+      }
+    ],
+    "status": 200
+  },
+  "/api/settings/keys": {
+    "body": {
+      "enabled": true,
+      "inactivityDays": 30,
+      "lastUsedAvailable": false,
+      "maxDays": 365
+    },
+    "status": 200
+  },
+  "/api/usage/agents": {
+    "body": {
+      "agents": [],
+      "available": false,
+      "countedSince": "",
+      "days": 30,
+      "summary": false
+    },
+    "status": 200
+  },
+  "/api/usage/agents?agent=AGENT": {
+    "body": {
+      "error": "no such agent"
+    },
+    "status": 404
+  },
+  "/api/usage/agents?agent=no-such-agent": {
+    "body": {
+      "error": "no such agent"
+    },
+    "status": 404
+  },
+  "/api/usage/agents?all=true": {
+    "body": {
+      "error": "only admins can read the use of every agent"
+    },
+    "status": 403
+  }
+}

@@ -119,8 +119,11 @@ func checkAppWith(in AppInput, testHosts bool) error {
 		if u == "" && label == "revocation URL" {
 			continue
 		}
+		if hasUserInfo(u) {
+			return fmt.Errorf("the %s "+noUserInfo, label)
+		}
 		if !validURL(u) {
-			return fmt.Errorf("the %s must look like https://host/path, without a query string or fragment", label)
+			return fmt.Errorf("the %s must look like https://host/path, without a query string or fragment."+asciiOnly, label)
 		}
 		if strings.HasPrefix(u, "http://") && !plainHTTPOK(u) && !(testHosts && testHost(u)) {
 			return fmt.Errorf("the %s must use https: the client secret and users' tokens travel over it", label)

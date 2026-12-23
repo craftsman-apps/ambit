@@ -38,11 +38,13 @@ export function useLoginOptions() {
 export type ModelPrice = { inputPerMillionTokens: string; outputPerMillionTokens: string; cachedInputPerMillionTokens?: string; cacheWriteInputPerMillionTokens?: string };
 export type ModelView = {
   name: string; displayName: string; model: string; provider: string;
-  allowedGroups: string[]; allowedUsers: string[]; allSignedIn: boolean; ready: string; message: string;
+  // For everyone but an admin, allowedGroups and allowedUsers hold the reader's own group and address only: both empty
+  // means "not open to you", not "nobody".
+  allowedGroups: string[]; allowedUsers: string[]; allSignedIn: boolean; ready: string; message?: string;
   price: ModelPrice | null;
-  // keySecret: the Secret of credentialsRef ("" with the gateway's cloud identity). consoleKey: the console created it
-  // for this model, so an admin can change the key (always false for other roles).
-  keySecret: string; consoleKey: boolean;
+  // Admins only. keySecret: the Secret of credentialsRef ("" with the gateway's cloud identity). consoleKey: the console
+  // created it for this model, so an admin can change the key.
+  keySecret?: string; consoleKey?: boolean;
 };
 // A model's price and the suggestion from LiteLLM's list (admins only).
 export type PriceInfo = {
@@ -55,12 +57,12 @@ export type ArgumentRule = { name: string; oneOf?: string[]; notContains?: strin
 export type ServerAccess = { name: string; tools?: string[]; arguments?: ArgumentRule[] };
 export type RuleView = {
   name: string; displayName: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[];
-  ready: string; reason: string; message: string; gitManaged: boolean; createdBy: string;
-  version: string; // the edit form sends it back, so a form that is out of date is refused (409)
+  ready: string; reason?: string; message?: string; gitManaged: boolean; createdBy?: string;
+  version?: string; // admins: the edit form sends it back, so a form that is out of date is refused (409)
 };
-export type RuleDetail = RuleView & {
-  effective: { model: string; modelName: string; cel: string }[];
-  effectiveServers: { server: string; cel: string }[];
+export type RuleDetail = RuleView & { // the merged gateway expression is for admins: it names the groups of every rule
+  effective?: { model: string; modelName: string; cel: string }[];
+  effectiveServers?: { server: string; cel: string }[];
 };
 export type RuleInput = { displayName?: string; name?: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[]; version?: string };
 
@@ -69,14 +71,21 @@ export type Tool = { name: string; description?: string; readOnlyHint?: boolean;
 export type ToolField = { name: string; now: string; was?: string; changed: boolean };
 export type ToolChange = { name: string; kind: "new" | "changed"; fields: ToolField[]; noEarlier?: boolean; tooLarge?: number; notRecorded?: boolean };
 export type ServerView = {
-  name: string; displayName: string; image: string; url: string; connection: string; transport: string; ready: string; message: string;
-  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; toolsReadReason?: string; requestedBy: string; approvedBy: string; addedBy?: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolChanges?: ToolChange[]; toolsVersion: string; toolPinningOff: boolean; frontDoor?: boolean;
+  name: string; displayName: string; connection: string; transport: string; ready: string;
+  // Admins only: where it runs, the status text, who asked for it and who approved it.
+  image?: string; url?: string; message?: string; requestedBy?: string; approvedBy?: string; addedBy?: string; reader?: string;
   temporaryFolder?: TemporaryFolder;
+  toolsReadMessage?: string; toolChanges?: ToolChange[]; toolsVersion?: string;
+  // Everyone but an admin: the approved tools only, the changed ones by name, and newTools, the count of never approved ones.
+  tools: Tool[]; changedTools: string[]; newTools?: number;
+  toolsReadAt?: string; toolsRead?: string; toolsReadReason?: string; gitManaged: boolean; rules: string[]; toolPinningOff: boolean; frontDoor?: boolean;
 };
 export type RequestView = {
   name: string; serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string;
   requestedBy: string; requestedAt: string; decision: "" | "Approved" | "Denied" | "Withdrawn"; decidedBy: string; decidedAt: string | null; comment: string;
   pullRequest: string;
+  // Settings that an approval copies and the request form does not send; only approvers and admins get them.
+  settings?: { env?: { name: string; value?: string; secretKeyRef?: { name: string; key: string } }[]; args?: string[]; mcpPort?: number; resultCompression?: object };
   // GitOps: set while an approval waits for its pull request; note says why a request went back to waiting.
   state: "" | "PullRequestOpen" | "PullRequestUnknown"; note: string;
   // Who is approving the request right now (its claim); "" when nobody is. Decisions are not offered meanwhile.

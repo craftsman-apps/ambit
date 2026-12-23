@@ -637,8 +637,13 @@ func eraseStatementsFor(db, email string, identity ErasedIdentity) []string {
 	return []string{otel + ";", calls + ";", eraseURLStatement(db, email) + ";"}
 }
 
+// addressBounds are what can stand on either side of an address in a URL: the separators of a URL, and the quotation marks,
+// brackets, spaces and punctuation of a filter such as userName eq "ann@x.com". The apostrophe and the plus sign are not
+// among them: both can be part of an address.
+const addressBounds = `[]["/?&=#,;:<>()[:space:]]`
+
 // eraseURLStatement empties url.path and url.query in the access records whose path or query holds the address as a whole
-// value: between the separators of a URL, as written or percent-encoded (twice for a URL inside a URL), in any letter case,
+// value: between addressBounds, as written or percent-encoded (twice for a URL inside a URL), in any letter case,
 // and as the base64 segment of a Sessions address. The rows stay: each is the record of what an admin did. It is not
 // limited to a person's period. The comparison is a regular expression because its case folding also matches the letters
 // for which lower-casing in Go and in ClickHouse differ.
@@ -650,7 +655,7 @@ func eraseURLStatement(db, email string) string {
 		return "[" + v + ", decodeURLComponent(" + v + "), decodeURLComponent(decodeURLComponent(" + v + "))]"
 	}
 	return "ALTER TABLE " + db + ".otel_logs UPDATE LogAttributes = mapApply((k, v) -> (k, if(k IN ('url.path', 'url.query'), '', v)), LogAttributes) WHERE " +
-		"arrayExists(x -> match(x, concat('(?i)(^|[/?&=#])', " + address + ", '($|[/?&=#])')), arrayConcat(" + forms("url.path") + ", " + forms("url.query") + ")) OR " +
+		"arrayExists(x -> match(x, concat('(?i)(^|" + addressBounds + ")', " + address + ", '($|" + addressBounds + ")')), arrayConcat(" + forms("url.path") + ", " + forms("url.query") + ")) OR " +
 		"arrayExists(x -> match(tryBase64URLDecode(decodeURLComponent(x)), concat('(?i)^', " + address + ", '$')), splitByChar('/', LogAttributes['url.path'])) " +
 		"SETTINGS mutations_sync = 2"
 }

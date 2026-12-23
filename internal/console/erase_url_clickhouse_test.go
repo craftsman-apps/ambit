@@ -59,6 +59,10 @@ func TestEraseStatementsEmptyAnAddressInASearchedURL(t *testing.T) {
 		{"a percent sign of the address", "/api/audit", "email=ann%41@x.com", true},
 		{"capital Greek, encoded", "/api/audit", "email=%CE%9F%CE%A3%40x.com", true},
 		{"capital Greek as written", "/api/people/ΟΣ@x.com/resolve", "", true},
+		// The lookup of an identity provider has the address between quotation marks.
+		{"quoted in a filter, spaces as %20", "/scim/v2/Users", "filter=userName%20eq%20%22ann+ops@acme.com%22", true},
+		{"quoted in a filter, spaces as plus signs", "/scim/v2/Users", "filter=userName+eq+%22ann%2Bops%40acme.com%22", true},
+		{"another address quoted in a filter", "/scim/v2/Users", "filter=userName+eq+%22joann%2Bops%40acme.com%22", false},
 		{"another in a URL inside the query", "/auth/login", "return=%2Fsettings%2Foffboarding%3Fheld%3Djoann%252Bops%2540acme.com", false},
 		{"not UTF-8 once decoded", "/api/x/_w", "a=%FF", false},
 		{"a longer name before", "/api/people/joann+ops@acme.com/resolve", "email=joann%2Bops%40acme.com", false},

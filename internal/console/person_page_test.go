@@ -410,6 +410,17 @@ func TestPersonPageLeavesOutUnmarkedThingsThatAreNotAdopted(t *testing.T) {
 	if _, p, body := f.personPage(t, f.person[viewerEmail]); len(p.Connections) != 1 {
 		t.Fatalf("an adopted connection is missing: %s", body)
 	}
+	listed := func() bool { // on the App page of the same app
+		t.Helper()
+		r := do(t, f.h, "GET", "/api/apps/jira/page", f.cookies["admin"], nil)
+		if r.Code != http.StatusOK {
+			t.Fatal(r.Code, r.Body)
+		}
+		return slices.ContainsFunc(decodeAs[AppPage](t, r.Body.String()).People, func(p AppPerson) bool { return p.Email == viewerEmail })
+	}
+	if !listed() {
+		t.Error("an adopted connection is missing on the App page")
+	}
 	if _, _, err := f.keys.changeOwner(ctx, viewerEmail, nil, func(o *Owner, _ bool) (bool, error) {
 		o.AdoptPerson = ""
 		return true, nil
@@ -418,6 +429,9 @@ func TestPersonPageLeavesOutUnmarkedThingsThatAreNotAdopted(t *testing.T) {
 	}
 	if code, p, body := f.personPage(t, f.person[viewerEmail]); code != http.StatusOK || len(p.Connections) != 0 {
 		t.Errorf("%d %s", code, body)
+	}
+	if listed() {
+		t.Error("a connection that is not adopted is on the App page")
 	}
 }
 

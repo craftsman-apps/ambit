@@ -177,6 +177,8 @@ With your own ClickHouse, scale `deployment/ambit-console` to 0 the same way, th
 for t in otel_logs ambit_calls_daily_v3 ambit_steps_v1 ambit_llm_daily_v1 ambit_compress_daily_v1 ambit_classifier_daily_v1; do clickhouse-client --host <host> --user <user> --password "$CLICKHOUSE_PASSWORD" -q "ALTER TABLE <database>.$t RESET SETTING non_replicated_deduplication_window" || exit 1; done
 ```
 
+If ClickHouse could not write to its disk (disk full or a storage error) and inserts still fail with 'Cannot write to canceled buffer' after the disk has space again, restart ClickHouse. In that case a batch that was being written at the moment of the error can be missing.
+
 ## To the release where the bundled Valkey keeps its counters on a volume (0.10.0)
 
 Only installs with `limits.enabled: true` and without `limits.valkey.external.address` are affected. The volume is on by

@@ -800,6 +800,71 @@ func TestStepsBackfillCopyAfterAlterDelete(t *testing.T) {
 	}
 }
 
+// On ClickHouse 26.3 deduplicate_insert = enable overrides insert_deduplicate = 0, so a backfill copy can be dropped as
+// a duplicate of an earlier block while otel_logs holds rows for that day. backfillDay must return an error then, so
+// the day is not checkpointed and is tried again; a day without rows in otel_logs is no error.
+func TestStepsBackfillDroppedCopyIsAnError(t *testing.T) {
+	a := clickhouseTestDB(t, "steps_test")
+	ctx := context.Background()
+	oldGrace, oldLead := stepsGrace, stepsLead
+	stepsGrace, stepsLead = 0, 0
+	t.Cleanup(func() { stepsGrace, stepsLead = oldGrace, oldLead })
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsNow(ctx, a.DB)); err != nil {
+		t.Fatal(err)
+	}
+	cut, _, err := stepsCutover(ctx, a.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := cut.Truncate(24 * time.Hour)
+	end := day.AddDate(0, 0, 1)
+	if cut.Before(end) {
+		end = cut
+	}
+	lo, hi := stepsTimeSQL(day.Format(stepsTimeLayout)), stepsTimeSQL(end.Format(stepsTimeLayout))
+	seedAt := end.Add(-time.Millisecond)
+	if seedAt.Before(day) {
+		t.Fatalf("the cutover %v is at the start of its day", cut)
+	}
+	mcpStep(t, a, seedAt, "dropped@example.com", "github", "dropped", nil)
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" MODIFY SETTING non_replicated_deduplication_window = 1000"); err != nil {
+		t.Fatalf("set non_replicated_deduplication_window on the Sessions table: %v", err)
+	}
+	// deduplicate_insert = enable overrides insert_deduplicate = 0, and enable_even_for_bad_queries deduplicates this
+	// INSERT SELECT without ORDER BY: a second copy of the same day is dropped while otel_logs has its row.
+	dropCtx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+		"deduplicate_insert":        "enable",
+		"deduplicate_insert_select": "enable_even_for_bad_queries",
+	}))
+	if n, err := a.backfillDay(dropCtx, day, end, true); err != nil || n != 1 {
+		t.Fatalf("first copy: rows %d, err %v; want 1", n, err)
+	}
+	if err := a.BackfillSteps(dropCtx, 365); err == nil || !strings.Contains(err.Error(), "backfill of "+day.Format("2006-01-02")) {
+		t.Fatalf("BackfillSteps with a dropped copy: %v; want an error for %s", err, day.Format("2006-01-02"))
+	}
+	var n int
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE ts >= "+lo+" AND ts < "+hi).Scan(&n); err != nil || n != 0 {
+		t.Errorf("rows after the dropped copy: %d (%v), want 0", n, err)
+	}
+	if v, err := stepsStateGet(ctx, a.DB, stateDay); err != nil {
+		t.Fatal(err)
+	} else if strings.HasPrefix(v, day.Format("2006-01-02")+"|") {
+		t.Errorf("the dropped day was checkpointed: %q", v)
+	}
+	// The next run tries the day again; with the default settings the copy is stored.
+	if err := a.BackfillSteps(ctx, 365); err != nil {
+		t.Fatalf("BackfillSteps after the dropped copy: %v", err)
+	}
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE ts >= "+lo+" AND ts < "+hi).Scan(&n); err != nil || n != 1 {
+		t.Errorf("rows after the retry: %d (%v), want 1", n, err)
+	}
+	// A day without rows in otel_logs is no error.
+	empty := day.AddDate(0, 0, -2)
+	if n, err := a.backfillDay(ctx, empty, empty.AddDate(0, 0, 1), false); err != nil || n != 0 {
+		t.Errorf("a day without rows: rows %d, err %v; want 0, nil", n, err)
+	}
+}
+
 func TestStepsBackfillWaitsForARunningCopy(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()

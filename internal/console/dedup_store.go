@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// ClickHouse 26.3 stores two hashes for each block, so 1000 hashes are about 500 blocks.
 const dedupWindow = 1000
 
 // dedupRolloutMargin is added to the collector pod's termination grace period before the deduplication window is set.

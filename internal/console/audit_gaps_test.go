@@ -694,3 +694,38 @@ func TestAuditGapNeverReadyTwoEnds(t *testing.T) {
 	r.see(p)
 	r.want(t)
 }
+
+// A clean stop gives no record when first seen, but it is looked at again when ClickHouse is known to have been away:
+// the end is still reported as store-away from the moment ClickHouse was away.
+func TestAuditGapCleanStopThenStoreAway(t *testing.T) {
+	col, col2, ch := gapPod("col-1", "ambit-otel-collector"), gapPod("col-2", "ambit-otel-collector"), gapPod("ch-0", "ambit-clickhouse")
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(col, col2, ch)
+	clean := setReady(col, false, gapAt(5))
+	clean.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode: 0, StartedAt: metav1.NewTime(gapAt(0)), FinishedAt: metav1.NewTime(gapAt(5))}}
+	r.see(clean)
+	r.want(t)
+	r.see(setReady(ch, false, gapAt(3)))
+	again := setReady(col, true, gapAt(6))
+	again.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(gapAt(6))}}
+	again.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode: 0, StartedAt: metav1.NewTime(gapAt(0)), FinishedAt: metav1.NewTime(gapAt(5))}}
+	r.see(again)
+	r.want(t, "collector store-away 3 5")
+}
+
+// A pod the console has just seen Ready was Ready, whatever its Initialized time says (a node clock can be wrong):
+// its killed container still gives an unclean-stop record.
+func TestAuditGapReadyPodWithFutureInitializedThenKilled(t *testing.T) {
+	col, col2, ch := gapPod("col-1", "ambit-otel-collector"), gapPod("col-2", "ambit-otel-collector"), gapPod("ch-0", "ambit-clickhouse")
+	col.Status.Conditions = append(col.Status.Conditions, corev1.PodCondition{Type: corev1.PodInitialized, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(gapAt(600))})
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(col, col2, ch)
+	killed := col.DeepCopy()
+	killed.Status.Conditions[0] = corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(gapAt(0))}
+	killed.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode: 137, StartedAt: metav1.NewTime(gapAt(-100)), FinishedAt: metav1.NewTime(gapAt(0))}}
+	r.see(killed)
+	r.want(t, "collector unclean-stop -2 0")
+}

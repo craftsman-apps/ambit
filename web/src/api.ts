@@ -71,6 +71,7 @@ export type ToolChange = { name: string; kind: "new" | "changed"; fields: ToolFi
 export type ServerView = {
   name: string; displayName: string; image: string; url: string; connection: string; transport: string; ready: string; message: string;
   tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; toolsReadReason?: string; requestedBy: string; approvedBy: string; addedBy?: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolChanges?: ToolChange[]; toolsVersion: string; toolPinningOff: boolean; frontDoor?: boolean;
+  temporaryFolder?: TemporaryFolder;
 };
 export type RequestView = {
   name: string; serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string;
@@ -98,7 +99,8 @@ export type Config = {
 };
 // The answer to a press of a test button (docs/maintainers/console-test-key.md): plain words, never a key.
 export type TestResult = { kind: "tools" | "call"; outcome: "answered" | "refused" | "failed" | "reached"; text: string; ms: number; keyId?: string };
-export type RequestInput = { serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string };
+export type TemporaryFolder = { sizeMiB: number; mountPath?: string };
+export type RequestInput = { serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string; temporaryFolder?: TemporaryFolder };
 export type MyAccess = {
   groups: string[]; models: string[];
   servers: { server: string; allTools: boolean; tools: string[]; rules: string[] }[];

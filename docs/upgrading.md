@@ -159,10 +159,6 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
-## To the release with the updated Go and web libraries (0.10.0)
-
-This release updates the Go modules (Kubernetes libraries v0.37.4, golang.org/x/crypto v0.62.0, golang.org/x/net v0.65.0, golang.org/x/sys v0.51.0, golang.org/x/term v0.49.0, golang.org/x/text v0.45.0 and MCP Go SDK v1.9.1) and the web packages; no action is needed and no value changes. The Kubernetes libraries stay on the 0.37 line at v0.37.4 (it was v0.37.3): v0.38.0 does not build with Helm v4.3.2 or controller-runtime v0.25.3 yet (client-go v0.38.0 adds `DeleteWithResult` to the Secret and ConfigMap interfaces, and apimachinery v0.38.0 uses `structured-merge-diff/v7` in managedfields while controller-runtime v0.25.3 uses v6), and there is no newer release of either.
-
 ## To the release where the bundled Valkey keeps its counters on a volume (0.10.0)
 
 Only installs with `limits.enabled: true` and without `limits.valkey.external.address` are affected. The volume is on by
@@ -188,6 +184,20 @@ default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps V
 
 [Install](install.md#your-own-clickhouse-and-valkey) says what is on the volume.
 
+## To the release with a temporary folder for MCP servers (0.10.0)
+
+After a rollback to 0.9.0, a server with `temporaryFolder` loses its folder and can no longer save files.
+
+## To the release with ToolHive 0.81.0, Valkey 9.2.2-alpine and the updated Go and web libraries (0.10.0)
+
+This release moves ToolHive (operator, proxy runner and vMCP images, its chart dependency and the ToolHive CRDs) from 0.80.0 to 0.81.0 and the ToolHive registry API image from v1.5.4 to v1.9.0. It moves the bundled Valkey from 9.1.5-alpine to 9.2.2-alpine, pinned by its digest. It updates the Go modules (Kubernetes libraries v0.37.4, golang.org/x/crypto v0.62.0, golang.org/x/net v0.65.0, golang.org/x/sys v0.51.0, golang.org/x/term v0.49.0, golang.org/x/text v0.45.0 and MCP Go SDK v1.9.1) and the web packages. ClickHouse stays at 26.3.80.13, agentgateway at v1.8.1, the Gateway API CRDs at v1.7.1 and the OpenTelemetry Collector at 0.167.0. No action is needed and no value you set changes; the image pins and the ToolHive chart dependency move.
+
+The Kubernetes libraries stay on the 0.37 line at v0.37.4 (it was v0.37.3): v0.38.0 does not build with Helm v4.3.2 or controller-runtime v0.25.3 yet (client-go v0.38.0 adds `DeleteWithResult` to the Secret and ConfigMap interfaces, and apimachinery v0.38.0 uses `structured-merge-diff/v7` in managedfields while controller-runtime v0.25.3 uses v6), and there is no newer release of either.
+
+- **ToolHive 0.81.0.** If you apply the dependency CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), apply the ToolHive CRDs 0.81.0 first; `ambit upgrade` applies them in order. The VirtualMCPServer CRD gains one optional field, `spec.incomingAuth.scopeAuthorization`, with CEL rules that require OIDC and an explicit `incomingAuth.oidcConfigRef.resourceUrl` when it is set. The proxy of every image MCP server restarts once, about 20 s after `helm upgrade` returns, and an open MCP session ends: one call can fail with HTTP 500 while the restart runs (see [What you see while an upgrade runs](#what-you-see-while-an-upgrade-runs)). The operator Deployment gets the environment variable `TOOLHIVE_NODE_NAME` from `spec.nodeName`, and Ambit sets `TOOLHIVE_SKIP_UPDATE_CHECK: "true"` and `TOOLHIVE_USAGE_METRICS_ENABLED: "false"` in `toolhive-operator.operator.env`. In 0.9.0 (ToolHive 0.80.0) a normal cluster sent update checks to ToolHive's update service and anonymous usage metrics every 15 minutes: tool-call counts split by client name, a timestamp, two random IDs (one per process, one per installation), the ToolHive version and platform, and a fixed server profile (transport, server kind, registry source, the name of the entry in ToolHive's own catalog or `custom`, runtime, auth mode, authorization on or off, and vMCP backend and tool counts and features). The update check, every 30 minutes, sends the installation ID, the version and the platform. 0.10.0 switches both off by default. To switch them on again, set `toolhive-operator.operator.env` with both entries, `TOOLHIVE_SKIP_UPDATE_CHECK: "false"` and `TOOLHIVE_USAGE_METRICS_ENABLED: "true"`; Helm replaces a list as a whole: if you set `toolhive-operator.operator.env` for any reason, include both entries, or both are on again. `helm upgrade --reuse-values` does not add them. A rollback to 0.9.0 switches both on again, unless your own values set the two entries. In 0.9.0 the same two entries switched them off. For users of the embedded ToolHive auth server: the OAuth2 provider moved from Ory Fosite to Authelia with the same Redis format, admission of sessionless and delegated tokens is stricter, Workload Authorization Grant access tokens now last at most five minutes, and vMCP SSE passes messages only to the origin of the backend URL. The registry API image moves to v1.9.0; its server keeps claims mode by default and adds an optional Cedar authorization mode and an optional database schema. After a rollback to ToolHive 0.80.0, its operator ignores `incomingAuth.scopeAuthorization` on a `VirtualMCPServer` without an error, and the object still shows the field, because `helm rollback` does not change the CRDs. Ambit is not affected: its admission policy `ambit-toolhive-secret-refs` refuses a `VirtualMCPServer` in Ambit's namespaces for every requester. It concerns you only if you run a separate ToolHive installation in the same cluster.
+- **Valkey 9.2.2-alpine.** The bundled Valkey restarts once. The old one kept nothing on disk, so the budget counts of the current minute and the current day start again from zero, and a sign-in in progress must start again. With your own Valkey (`limits.valkey.external`), nothing changes. Valkey 9.2 changes some commands (strict score bounds, Path Hash deletion, large sorted sets report `btree`; the config `bgsave-default-method` is now `forkless-policy`, default `require-fork`); Ambit's own use of Valkey is not affected.
+- **Rollback.** `helm rollback` to 0.9.0 works and restarts the pods that run again. With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the image tags of the old release, so the ToolHive and Valkey images would stay on the old versions. If you copy images to your own registry, copy the new digests from `charts/ambit/values.yaml`.
+
 ## To the release that keeps only a hash of the first admin password
 
 **No manual step.** Sign-in of the bootstrap admin (`admin@ambit.local`) keeps working with the same password. Earlier releases wrote the password of the bootstrap admin, in plain text, into the Secret `ambit-initial-admin` (key `password`). This release keeps only a salted bcrypt hash of it (key `hash`), so a person who can read Secrets in the namespace no longer reads the password.
@@ -200,6 +210,22 @@ default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps V
 - **A script that reads the password from the Secret** (`kubectl get secret ambit-initial-admin -o jsonpath='{.data.password}'`) stops working. Make the password in the script: `PW=$(ambit admin reset-password --yes | tail -n 1)`.
 - **While the pods are replaced,** an old console pod that still runs cannot check the password of the bootstrap admin again (the fresh-password step of content capture and of the people decisions) because the plain key is gone. The sign-in itself is not affected. The step works again when the old pod has stopped.
 - **Rolling back.** `helm rollback` to 0.9.0 works, but the 0.9.0 console needs the plain key for the fresh-password step and does not make it again, because the Secret exists. Dex keeps the hash, so the bootstrap admin can still sign in. To get the step back after a rollback, delete the Secret and restart the console: the 0.9.0 console makes a new password and writes it into Dex and the Secret again.
+
+## To the release where the gateway speaks one MCP version (0.10.0)
+
+**One step after the upgrade: restart the gateway pods once (see below).** The usual clients and servers need no change. The MCP gateway now speaks MCP 2025-11-25 and older with clients, and offers no open event stream. Details: [MCP versions](mcp-gateway.md#mcp-versions).
+
+- **A client that is set to only a newer MCP version** (2026-07-28) stops working: it gets HTTP 400 with the JSON-RPC error `-32022`. Before the upgrade it could work. Set the client so that it may use 2025-11-25. A client that tries the newer version first goes back to 2025-11-25 by itself.
+- **A script that opens the event stream** (`GET` on `/mcp`) gets HTTP 405. MCP allows this answer.
+- **A stream that is open during the upgrade** was admitted before the new rule, so it stays open until the client or the gateway pod closes it; a new one is refused. The upgrade from 0.9.0 does not restart the gateway pods. Restart them once after the upgrade, so that no old stream stays open: `kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'`. Running requests get up to about a minute to finish.
+- **Audit** shows two new reasons, `mcp-version` and `event-stream` ([Why a call was refused](audit.md#why-a-call-was-refused)). Usage, the Overview and Sessions do not count these records.
+- **Rolling back** to 0.9.0 removes the new rule; no other step.
+
+## To the release where a refused tool has a clear text (0.10.0)
+
+**No manual step.** A `tools/call` to a tool that the person may not use, or that does not exist, is still answered HTTP 400 with the JSON-RPC error `-32602`. The message changes from "unknown resource" to "This tool is not available to you, or it does not exist. Ask your Ambit admin for access." It is the same in both cases. One exception is described in [MCP gateway](mcp-gateway.md).
+
+A script or an agent that looks for the text "unknown resource" after a tool call must look for the code `-32602` instead. The other methods (`prompts/get`, `resources/read` and so on) keep "unknown resource". Rolling back to 0.9.0 brings the old text back.
 
 ## To 0.9.0: what to do, in order (0.9.0)
 

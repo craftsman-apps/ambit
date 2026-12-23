@@ -320,6 +320,7 @@ type AccessRuleList struct {
 // server at a URL. Clients reach its tools only through the gateway, as "<server name>_<tool>".
 // +kubebuilder:validation:XValidation:rule="has(self.image) != has(self.url)",message="set either image (run by ToolHive) or url (a remote server), not both"
 // +kubebuilder:validation:XValidation:rule="has(self.image) || (!has(self.env) && !has(self.args))",message="env and args set up the container of an image; a remote server (url) has none"
+// +kubebuilder:validation:XValidation:rule="has(self.image) || !has(self.temporaryFolder)",message="temporaryFolder is a folder in the container of an image; a remote server (url) has none"
 // +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(a, !has(a.secretKeyRef) || self.env.exists_one(b, has(b.secretKeyRef) && b.secretKeyRef.name == a.secretKeyRef.name))",message="two variables cannot take their value from the same Secret (ToolHive mounts one key of a Secret); use one Secret for each"
 // +kubebuilder:validation:XValidation:rule="!has(self.connection) || has(self.url) || (has(self.transport) && self.transport != 'stdio')",message="connection needs a remote server (url), or an image whose transport is streamable-http or sse: a per-user token cannot reach a stdio server"
 type ServerSpec struct {
@@ -349,6 +350,10 @@ type ServerSpec struct {
 	// +listType=atomic
 	// +optional
 	Args []string `json:"args,omitempty"`
+	// TemporaryFolder gives the container of an image one folder it can write to; the rest of its file system stays
+	// read-only. Files in it are lost when the server restarts. Off unless set.
+	// +optional
+	TemporaryFolder *TemporaryFolder `json:"temporaryFolder,omitempty"`
 	// How the server itself talks MCP. stdio servers are wrapped by ToolHive's proxy.
 	// +kubebuilder:validation:Enum=stdio;streamable-http;sse
 	// +kubebuilder:default=stdio
@@ -370,6 +375,23 @@ type ServerSpec struct {
 	// hosted agents on the internet that present an API key. Experimental in 0.8.x. Off unless set.
 	// +optional
 	FrontDoor *ServerFrontDoor `json:"frontDoor,omitempty"`
+}
+
+// TemporaryFolder is an empty folder on the node's disk (an emptyDir) that lives as long as the pod of the server. It is
+// not a place for data to keep.
+type TemporaryFolder struct {
+	// SizeMiB is the size limit in MiB. Kubernetes evicts the pod of a server that writes more and starts a new one.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1024
+	SizeMiB int32 `json:"sizeMiB"`
+	// MountPath is where the folder appears in the container. It cannot be a system folder or a folder inside one.
+	// +kubebuilder:default=/tmp
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^(/[A-Za-z0-9._-]+)+$`
+	// +kubebuilder:validation:XValidation:rule="!self.split('/').exists(p, p == '.' || p == '..')",message="mountPath cannot have . or .. in it"
+	// +kubebuilder:validation:XValidation:rule="!(self.split('/').size() > 1 && self.split('/')[1] in ['bin','boot','dev','etc','lib','lib32','lib64','libx32','proc','run','sbin','sys','usr']) && self != '/var' && self != '/var/run' && !self.startsWith('/var/run/')",message="mountPath cannot be a system folder or a folder inside one"
+	// +optional
+	MountPath string `json:"mountPath,omitempty"`
 }
 
 // ServerFrontDoor says whether a Server is reachable through the public front door. Experimental in 0.8.x.
@@ -716,6 +738,7 @@ type BudgetList struct {
 // ServerRequestSpec asks for a new MCP server. It cannot change after it is made, so what was
 // approved is exactly what was asked for.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a server request cannot be changed; make a new one"
+// +kubebuilder:validation:XValidation:rule="!has(self.server.temporaryFolder)",message="a server request cannot ask for a temporaryFolder; an admin sets it when they add the server"
 type ServerRequestSpec struct {
 	// ServerName is the name the Server gets when the request is approved.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`

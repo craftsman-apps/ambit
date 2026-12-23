@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { serverProblems } from "../src/lib/forms";
 
 // The create forms (issue 474): a name with any characters, the Kubernetes name the console makes from it, and every
 // mistake shown next to its field with the reason. Every API answer is a mock (page.route), so this needs no data: it
@@ -453,4 +454,41 @@ test("the form's fields, errors and button fit inside the form at phone width", 
   const outside = await form.evaluate((f) => { const r = f.getBoundingClientRect(); return [...f.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > r.right + 1).map((e) => e.tagName); });
   expect(outside).toEqual([]);
   await snap(page, "form-model-phone");
+});
+
+test("server: an admin who adds an image server can give it a temporary folder; a request and a URL server cannot", async ({ page }) => {
+  const sent = await setup(page);
+  await signIn(page);
+  await page.goto("/servers/new");
+  const form = page.getByRole("form", { name: "Add server" });
+  await expect(form.getByText("Files are lost when the server restarts.")).toBeVisible();
+  await form.getByLabel("Name", { exact: true }).fill("Memory");
+  await form.getByLabel("Image, pinned by digest").fill(digest);
+  await form.getByLabel("Give the server a folder it can write to").check();
+  await form.getByLabel("Size limit (MiB)").fill("2000");
+  await form.getByLabel("Path").fill("/etc/x");
+  await form.getByRole("button", { name: "Add server" }).click();
+  await expect(form.getByRole("alert").filter({ hasText: "a whole number from 1 to 1024" })).toBeVisible();
+  await expect(form.getByRole("alert").filter({ hasText: "a system folder" })).toBeVisible();
+  expect(sent).toHaveLength(0);
+  await snap(page, "form-server-temporary-folder");
+  // the other two ways do not show the setting
+  await form.getByLabel("Already running elsewhere, reached by URL").check();
+  await expect(form.getByText("Temporary folder")).toHaveCount(0);
+  await page.getByLabel("Ask for it (another approver decides)").check();
+  await page.getByLabel("In the cluster, from a container image").check();
+  await expect(page.getByText("Temporary folder")).toHaveCount(0);
+  await page.getByLabel("Add the server now (no approval)").check();
+  await form.getByLabel("Image, pinned by digest").fill(digest);
+  await form.getByLabel("Size limit (MiB)").fill("32");
+  await form.getByLabel("Path").fill("/data");
+  await form.getByRole("button", { name: "Add server" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].body).toMatchObject({ temporaryFolder: { sizeMiB: 32, mountPath: "/data" } });
+});
+
+test("server: the form accepts the folders that public server images write to, and not /", () => {
+  const problems = (mountPath: string) => serverProblems({ displayName: "x", image: digest, url: "", remote: false, transport: "stdio", reason: "", folder: { sizeMiB: "64", mountPath } });
+  for (const path of ["/tmp", "/home/mcp", "/app/logs", "/.cache", "/home/node/.cache", "/var/lib/mcp/.local"]) expect(problems(path), path).toEqual([]);
+  expect(problems("/")).toHaveLength(1);
 });

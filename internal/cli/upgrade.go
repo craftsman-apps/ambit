@@ -83,8 +83,10 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.9.0", "To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)"},
 	{"0.9.0", "To the release where the chart refuses an empty gatewayNamespaces (0.9.0)"},
 	{"0.9.0", "To the release where the controller writes the collector target of the access log (0.9.0)"},
-	{"0.10.0", "To the release with the updated Go and web libraries (0.10.0)"},
 	{"0.10.0", "To the release where the bundled Valkey keeps its counters on a volume (0.10.0)"},
+	{"0.10.0", "To the release with ToolHive 0.81.0, Valkey 9.2.2-alpine and the updated Go and web libraries (0.10.0)"},
+	{"0.10.0", "To the release where the gateway speaks one MCP version (0.10.0)"},
+	{"0.10.0", "To the release where a refused tool has a clear text (0.10.0)"},
 }
 
 type upgradeFlags struct {
@@ -337,6 +339,9 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 		p.Line("Ambit %s is installed: the upgrade applies the same version again (a repair)", app.ChartVersion)
 	}
 	for _, l := range upgradeLinks(app.ChartVersion, charts.Version) {
+		p.Line("%s", l)
+	}
+	if l := restartNote(app.ChartVersion, charts.Version, ns); l != "" {
 		p.Line("%s", l)
 	}
 	a.warnServerNames(ctx, p, c, h)
@@ -601,6 +606,16 @@ func upgradeLinks(from, to string) []string {
 		return nil
 	}
 	return append([]string{"Read these notes of docs/upgrading.md before you upgrade:"}, lines...)
+}
+
+// restartNote is the one manual step of 0.10.0: the upgrade does not restart the gateway pods, so an event stream that a
+// client opened before it stays open until they do (docs/upgrading.md).
+func restartNote(from, to, ns string) string {
+	if !semverLess(from, "0.10.0") || semverLess(to, "0.10.0") {
+		return ""
+	}
+	return "After the upgrade, restart the gateway pods once, so that no open event stream stays: kubectl -n " + ns +
+		" rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'"
 }
 
 // anchor is the heading's link anchor as the docs site makes it: lower case, spaces to '-', other marks dropped.

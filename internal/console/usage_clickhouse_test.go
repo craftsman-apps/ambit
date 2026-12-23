@@ -624,3 +624,41 @@ func TestUsageAndAuditSayWhenCountsAreNotKnown(t *testing.T) {
 		}
 	}
 }
+
+// The two refusals that a normal client causes (another MCP version, an open event stream) are in Audit with their reason,
+// and are no call in Usage and Sessions (docs/audit.md, "Why a call was refused").
+func TestProtocolRefusalsAreNotCalls(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	d := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	// As the gateway writes them: it answers before it reads an MCP message, so the record has no method.
+	refusal := func(status, reason string) rec {
+		return rec{"http.status": status, "ambit.refusal": reason, "jwt.email": "ana@example.com", "jwt.groups": `["eng"]`,
+			"route": "ambit/mcp", "ambit.identity": "jwt", "protocol": "mcp"}
+	}
+	insertLog(t, a, d, refusal("405", "event-stream"))
+	insertLog(t, a, d.Add(time.Second), refusal("400", "mcp-version"))
+	insertLog(t, a, d.Add(2*time.Second), gwMCP("time", "convert_time", "tools/call", "ana@example.com", "400",
+		rec{"ambit.refusal": "no-rule", "error": "mcp: authorization denied for tool: convert_time"}))
+	for _, table := range []struct{ name, query string }{
+		{"Usage", "SELECT sum(calls), sumIf(calls, outcome = 'refused') FROM " + callsTable},
+		{"Sessions", "SELECT count(), countIf(outcome = 'refused') FROM " + stepsTable},
+	} {
+		var calls, refused uint64
+		if err := a.DB.QueryRowContext(ctx, table.query).Scan(&calls, &refused); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 1 || refused != 1 {
+			t.Errorf("%s: %d calls, %d refused; want only the denied tool (1, 1)", table.name, calls, refused)
+		}
+	}
+	for _, reason := range []string{"event-stream", "mcp-version"} {
+		n, err := a.CountCalls(ctx, "", d, d.Add(time.Hour), CallFilter{Refusal: reason, Outcome: "refused", CallsOnly: true})
+		if err != nil || n != 1 {
+			t.Errorf("Audit, reason %s: %d records, %v; want 1", reason, n, err)
+		}
+	}
+}

@@ -18,7 +18,7 @@
 #   8 a CA Secret of the OTLP export (evidence.export.otlp.tls.caSecret) that does not exist, has no key ca.crt or holds no PEM certificate
 #     does not stop the collector (#883): it stays ready, ClickHouse gets every call, the failed export is counted and says "unknown
 #     authority"; with the cluster's own CA in the Secret the export reaches the API server's TLS port (the error is then an HTTP one)
-# Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepevidence.sh'
+# Run as one locked unit (CLAUDE.md): lockf -k /tmp/ambit-kind.lock sh -c 'make image install && test/stepevidence.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."

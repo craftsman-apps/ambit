@@ -110,7 +110,7 @@ One event gives one record. When the collector ends and is then not ready, that 
 
 The **Audit** page shows the times of the chosen period above the results: at most five lines, the newest first, then the number of the others. The record is also in the Audit log ZIP of the [evidence export](compliance.md#evidence-exports) (`audit-gaps.csv`), in the copy for [your monitoring](#send-records-to-your-monitoring) and in the metric `ambit_audit_gaps_total{part,reason}` (alert [`AmbitAuditGap`](alerts.md)). No record holds a pod log, an environment value or the name of a Secret.
 
-While no collector is ready the console keeps the record in the ConfigMap `ambit-audit-gaps` (up to 200 records; after that the oldest is given up and the console logs it) and sends it when a collector is ready. So the page shows the time only after the collector is back; during the outage the alert `AmbitAuditCollectorDown` tells you. A record can reach your monitoring twice; the Audit page and the export count it once by `ambit.gap.id`.
+While no collector is ready the console keeps the record in the ConfigMap `ambit-audit-gaps` (up to 200 records; after that the oldest is given up and the console logs it) and sends it when a collector is ready. Only the console may write this ConfigMap (the admission policy `ambit-keys-writer-stops-name` fences it, like the stop list); it is not part of the Helm release and can be deleted after `helm uninstall`. So the page shows the time only after the collector is back; during the outage the alert `AmbitAuditCollectorDown` tells you. A record can reach your monitoring twice; the Audit page and the export count it once by `ambit.gap.id`.
 
 **Limits.** No line does not prove that no record is missing:
 
@@ -118,9 +118,15 @@ While no collector is ready the console keeps the record in the ConfigMap `ambit
 - A time without a ready collector, or without ClickHouse, that begins and ends while the console is not running is not seen.
 - A collector that was never ready gives no record: a first install has no gap before the first ready collector.
 - A pod on a dead node shows only when its pod is removed: until then the console sees it as not ready, not gone.
+- The time in a record can be shorter than the real one. It is 2 seconds because a part normally hands its records on within 2 seconds. When a collector crashes while ClickHouse is slow, refuses inserts, or is an external one that is away, all records in that collector's queue are lost, and they can be many minutes old. When the guard, the controller or `ambit-auth` crashes while the collector refuses records, up to 60 seconds can be lost.
+- With an external ClickHouse, a collector that stops cleanly while the database is away gives no record.
+- When a node dies, Kubernetes marks its pods as not ready only after about 40 to 50 seconds (its default). The loss begins up to that much before the time in the record.
+- When a node crashes and starts again, the container runtime reports the time it came back as the end. The record starts when the pod stopped being ready, if the console saw that; else it names the time the node came back.
+- While the console cannot write the ConfigMap `ambit-audit-gaps`, it keeps up to 1,000 observations in memory and logs it; a restart of the console loses them.
+- A collector that crashes just after it took a record can lose it; the metric, the alert and the console log still have it.
 - The console does not watch itself, the Hydra public front or `ambit-capture`, and not an external ClickHouse.
 - Records that are lost while the parts run (memory pressure, full queues, a refused token) give no line here; they have their own alerts.
-- The watch needs `evidence.enabled`; with it the console's service account may `get`, `list` and `watch` pods in the release namespace only.
+- The watch needs `evidence.enabled`; with it the console's service account may `get`, `list` and `watch` pods in the release namespace only. The console can then read the specs of all pods in the namespace, including plain environment values and arguments.
 
 ## Session fields in the record
 

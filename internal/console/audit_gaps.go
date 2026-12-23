@@ -308,7 +308,17 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 				if at.IsZero() {
 					at = now
 				}
-				out = append(out, podEnd{ID: id + strconv.FormatInt(t.FinishedAt.Unix(), 10), Part: part, Since: at, At: at, Unclean: t.ExitCode != 0})
+				since := at
+				if t.Reason == "Unknown" { // containerd did not see the end (the node restarted): FinishedAt is when it came back
+					for _, q := range []*corev1.Pod{prev, p} {
+						if q != nil {
+							if r := readyChanged(q, corev1.ConditionFalse); !r.IsZero() && r.Before(since) {
+								since = r
+							}
+						}
+					}
+				}
+				out = append(out, podEnd{ID: id + strconv.FormatInt(t.FinishedAt.Unix(), 10), Part: part, Since: since, At: at, Unclean: t.ExitCode != 0})
 			}
 		}
 		if lost { // the time from when the pod stopped being ready: a node can die long before its pod is removed
@@ -361,10 +371,17 @@ func (w *AuditGaps) observe(changes []podChange) {
 	lost := map[string]time.Time{}
 	for _, c := range changes {
 		part := auditPart(c.pod)
+		prev := w.pods[c.pod.UID]
+		if part == "" && prev != nil { // it lost its label: it is no longer a part
+			if podReady(prev) {
+				lost[auditPart(prev)] = later(lost[auditPart(prev)], now)
+			}
+			delete(w.pods, c.pod.UID)
+			continue
+		}
 		if part == "" || part == partStore && !w.BundledStore {
 			continue
 		}
-		prev := w.pods[c.pod.UID]
 		if part != partStore {
 			o.Ends = append(o.Ends, podEnds(prev, c.pod, c.deleted, now)...)
 		}
@@ -440,6 +457,7 @@ func (w *AuditGaps) update(ctx context.Context, f func(*gapState)) error {
 				s = gapState{}
 			}
 		}
+		s.Gaps = slices.DeleteFunc(s.Gaps, func(g gap) bool { return len(g.IDs) == 0 })
 		before, _ := json.Marshal(s)
 		f(&s)
 		after, err2 := json.Marshal(s)
@@ -499,22 +517,31 @@ func (w *AuditGaps) send(ctx context.Context) {
 	if !w.ready[partCollector] || w.Deliver == nil {
 		return
 	}
-	var claimed []gap
+	var claimed, closed []gap
 	if err := w.update(ctx, func(s *gapState) {
-		claimed = nil
+		claimed, closed = nil, nil
 		now := w.now().UTC()
+		if d := s.Down; d != nil && now.Sub(later(d.From, d.Last)) > gapClaim {
+			// the only ready that arrived was older than the outage and was ignored: close it now
+			closed = s.apply(gapObservation{Collector: &readiness{Ready: true, At: now}}, now)
+		}
 		for i := range s.Gaps {
 			g := &s.Gaps[i]
-			if g.Sent || len(g.IDs) == 0 || now.Sub(g.Claimed) <= gapClaim {
+			if g.Sent || len(g.IDs) == 0 || now.Sub(g.Claimed).Abs() <= gapClaim {
 				continue
 			}
 			g.Claimed = now
 			claimed = append(claimed, *g)
 		}
-	}); err != nil || len(claimed) == 0 {
-		if err != nil {
-			slog.Warn("audit gaps: the state was not written", "err", err)
-		}
+	}); err != nil {
+		slog.Warn("audit gaps: the state was not written", "err", err)
+		return
+	}
+	for _, g := range closed {
+		auditGaps.WithLabelValues(g.Part, g.Reason).Inc()
+		slog.Warn("audit records can be missing", "part", g.Part, "reason", g.Reason, "from", g.From, "to", g.To)
+	}
+	if len(claimed) == 0 {
 		return
 	}
 	sent := map[string]bool{}
@@ -549,14 +576,40 @@ func gapRecord(g gap) *logspb.LogRecord {
 		otlplog.Str("ambit.gap.from", g.From.Format(time.RFC3339)), otlplog.Str("ambit.gap.to", g.To.Format(time.RFC3339)))
 }
 
-// trimPod keeps of a pod what this watcher reads, so that the cache of the namespace's pods stays small.
+// trimPod keeps of a pod what this watcher reads, so that the cache of the namespace's pods stays small. A pod that is
+// not part of the audit path keeps only its identity (so a label that makes it a part is noticed); the messages of
+// terminated and waiting states are dropped.
 func trimPod(o any) (any, error) {
-	if p, ok := o.(*corev1.Pod); ok {
-		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace, UID: p.UID, ResourceVersion: p.ResourceVersion,
-			Labels: p.Labels, DeletionTimestamp: p.DeletionTimestamp, DeletionGracePeriodSeconds: p.DeletionGracePeriodSeconds},
-			Status: corev1.PodStatus{Conditions: p.Status.Conditions, ContainerStatuses: p.Status.ContainerStatuses}}, nil
+	p, ok := o.(*corev1.Pod)
+	if !ok {
+		return o, nil
 	}
-	return o, nil
+	meta := metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace, UID: p.UID, ResourceVersion: p.ResourceVersion}
+	if auditPart(p) == "" {
+		return &corev1.Pod{ObjectMeta: meta}, nil
+	}
+	meta.Labels = p.Labels
+	meta.DeletionTimestamp = p.DeletionTimestamp
+	meta.DeletionGracePeriodSeconds = p.DeletionGracePeriodSeconds
+	statuses := make([]corev1.ContainerStatus, len(p.Status.ContainerStatuses))
+	for i := range p.Status.ContainerStatuses {
+		c := p.Status.ContainerStatuses[i].DeepCopy()
+		if c.State.Terminated != nil {
+			c.State.Terminated.Message = ""
+		}
+		if c.State.Waiting != nil {
+			c.State.Waiting.Message = ""
+		}
+		if c.LastTerminationState.Terminated != nil {
+			c.LastTerminationState.Terminated.Message = ""
+		}
+		if c.LastTerminationState.Waiting != nil {
+			c.LastTerminationState.Waiting.Message = ""
+		}
+		statuses[i] = *c
+	}
+	return &corev1.Pod{ObjectMeta: meta, Status: corev1.PodStatus{
+		Conditions: append([]corev1.PodCondition(nil), p.Status.Conditions...), ContainerStatuses: statuses}}, nil
 }
 
 // Run watches until ctx ends.
@@ -640,7 +693,7 @@ var auditGapsHeader = []string{"from", "to", "part", "reason"}
 
 // Gaps lists the times in [from, to) in which records can be missing.
 func (a *Audit) Gaps(ctx context.Context, from, to time.Time) ([]AuditGap, error) {
-	ctx = clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"from": chTime(from), "to": chTime(to)}))
+	ctx = clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"from": chTime(from), "to": chTime(to)}), clickhouse.WithSettings(guardReadSettings))
 	rows, err := a.DB.QueryContext(ctx, auditGapsSQL+"\nLIMIT 1000")
 	if err != nil {
 		return nil, err

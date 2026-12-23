@@ -297,7 +297,8 @@ assert len(l)==1 and l[0]['resources']==['leases'] and set(l[0]['verbs'])=={'get
 # Audit gaps: the console watches the pods of the release namespace, only with the audit trail on, and never cluster-wide.
 check_qs "r=one('Role','ambit-console')['rules']
 assert [x for x in r if 'pods' in x['resources']]==[{'apiGroups':[''],'resources':['pods'],'verbs':['get','list','watch']}], r
-assert not any(d['kind']=='ClusterRoleBinding' and any(s['name']=='ambit-console' for s in d['subjects']) and any('pods' in x.get('resources',[]) for x in one('ClusterRole',d['roleRef']['name'])['rules']) for d in docs)" "console Role: pods get, list, watch in the release namespace only"
+assert not [x for x in r if any(res == '*' or res.startswith('pods/') for res in x['resources'])], r
+assert not any(d['kind']=='ClusterRoleBinding' and any(s['name']=='ambit-console' for s in d['subjects']) and any('pods' in x.get('resources',[]) for x in one('ClusterRole',d['roleRef']['name'])['rules']) for d in docs)" "console Role: pods get, list, watch in the release namespace only, no wildcard and no pods/ subresource"
 helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=false |
   uv run --no-project --with pyyaml python -c "import sys,yaml
 r=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='Role' and x['metadata']['name']=='ambit-console'][0]['rules']

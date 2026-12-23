@@ -3,6 +3,7 @@ package console
 import (
 	"net/http"
 	"regexp"
+	"strings"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -96,11 +97,16 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 		}
 		cur.Spec.Price = priceFor(cur.Spec.Price)
 		m = cur
-		return c.Client.Update(r.Context(), &m)
+		// Strict: a Model definition older than the console would drop a new price field and report success.
+		return c.Client.Update(r.Context(), &m, client.FieldValidation("Strict"))
 	})
 	if err != nil {
 		if apierrors.IsConflict(err) {
 			writeErr(w, http.StatusConflict, "the model kept changing while the price was saved; try again")
+			return
+		}
+		if apierrors.IsBadRequest(err) && strings.Contains(err.Error(), "unknown field") {
+			writeErr(w, http.StatusBadRequest, "the Model definition in this cluster is older than the console, so this price cannot be saved: upgrade the ambit-crds chart ("+err.Error()+")")
 			return
 		}
 		apiErr(w, err)

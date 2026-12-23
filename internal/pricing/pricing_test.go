@@ -109,7 +109,8 @@ func TestByModelCachedInputPrice(t *testing.T) {
 	}
 }
 
-// Issue 1193: the cache-write price is optional, like the cached-input price, and each is kept on its own.
+// Issue 1193: the cache-write price is optional, like the cached-input price, and each is kept on its own. When the Models of
+// one name disagree, reads are counted at the input price and writes at the highest of their prices, so neither is undercounted.
 func TestByModelCacheWritePrice(t *testing.T) {
 	model := func(name, read, write string) v1.Model {
 		return v1.Model{Spec: v1.ModelSpec{Model: name, Price: &v1.ModelPrice{InputPerMillionTokens: "3", OutputPerMillionTokens: "15",
@@ -119,8 +120,11 @@ func TestByModelCacheWritePrice(t *testing.T) {
 		model("agree", "0.3", "3.75"), model("agree", "0.3", "3.75"),
 		model("write-differs", "0.3", "3.75"), model("write-differs", "0.3", ""),
 		model("read-differs", "0.3", "3.75"), model("read-differs", "0.5", "3.75"),
+		model("write-two", "0.3", "3.75"), model("write-two", "0.3", "6"),
+		model("write-below-input", "0.3", "1"), model("write-below-input", "0.3", ""),
 	})
-	for name, want := range map[string][2]string{"agree": {"0.3", "3.75"}, "write-differs": {"0.3", ""}, "read-differs": {"", "3.75"}} {
+	for name, want := range map[string][2]string{"agree": {"0.3", "3.75"}, "write-differs": {"0.3", "3.75"}, "read-differs": {"", "3.75"},
+		"write-two": {"0.3", "6"}, "write-below-input": {"0.3", "3"}} {
 		p, ok := got[name]
 		if !ok || p.CachedInputPerMillionTokens != want[0] || p.CacheWriteInputPerMillionTokens != want[1] {
 			t.Errorf("%s: %+v %v, want cache prices %v", name, p, ok, want)

@@ -152,7 +152,7 @@ A model without a price cannot be counted, so it is **refused (403) to every gro
 (so is a Model whose name has a wildcard, such as `gpt-*`, because requests name the real model);
 other groups can still use it. The Models page says which groups it is refused to. A price of `0` is a price:
 a free in-house model can be priced at `0` and used. If several Models share one model name with different
-prices, that name counts as having no price. If they differ only in a cache price, those tokens are counted at the input price.
+prices, that name counts as having no price. If they differ only in the cached-input price, cache reads are counted at the input price; if only in the cache-write price, cache writes are counted at the highest of their prices.
 
 ## Prices
 

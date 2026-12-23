@@ -742,3 +742,76 @@ func TestPersonPageHidesAnUnpricedModelOnlyWhenEverySignInIsBudgeted(t *testing.
 		t.Error("a key of the console sign-in may call the model")
 	}
 }
+
+// An erasure removes the groups of the console sign-in from the record. The person's keys keep what they carry, also after
+// the repair that reads the record; the erasure of an earlier holder of the address changes nothing of the present one.
+func TestErasureRemovesTheSignInGroups(t *testing.T) {
+	f := newViewsFixture(t)
+	ctx := context.Background()
+	f.signedIn(t, viewerEmail, "eng")
+	if _, _, err := f.keys.Create(ctx, Session{Email: viewerEmail, Person: f.person[viewerEmail], Groups: []string{"eng"}, SignedIn: t0.Unix() + 60}, "laptop", ScopeLLM, 30); err != nil {
+		t.Fatal(err)
+	}
+	keys := func() string {
+		l, err := f.keys.list(ctx, viewerEmail)
+		if err != nil || len(l) == 0 {
+			t.Fatal(len(l), err)
+		}
+		var b strings.Builder
+		for _, k := range l {
+			fmt.Fprintln(&b, k.ID, k.Groups, k.SignedIn, k.Until)
+		}
+		return b.String()
+	}
+	record := func() Owner {
+		o, err := f.keys.owner(ctx, viewerEmail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	if err := f.keys.ClearErasedSubject(ctx, viewerEmail, unknownPerson); err != nil {
+		t.Fatal(err)
+	}
+	if o := record(); len(o.Groups) == 0 || o.SignedIn.IsZero() {
+		t.Errorf("the erasure of another holder removed the groups: %v %v", o.Groups, o.SignedIn)
+	}
+	before := keys()
+	if err := f.keys.ClearErasedSubject(ctx, viewerEmail, f.person[viewerEmail]); err != nil {
+		t.Fatal(err)
+	}
+	if o := record(); len(o.Groups) != 0 || !o.SignedIn.IsZero() {
+		t.Errorf("after the erasure: %v %v", o.Groups, o.SignedIn)
+	}
+	if _, err := f.keys.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := keys(); after != before {
+		t.Errorf("keys changed:\n%s\n%s", before, after)
+	}
+}
+
+// A console session from before an erasure carries the groups of its own sign-in: the erasure ends the sessions of the
+// address, so that no key can be made from them.
+func TestErasureEndsTheConsoleSessions(t *testing.T) {
+	f := newViewsFixture(t)
+	ctx := context.Background()
+	f.keys.Sessions = f.auth.Sessions // as cmd/ambit-console wires it
+	old, other := f.cookie(viewerEmail, RoleViewer, "eng", "ops"), f.cookie(ownerEmail, RoleViewer, "eng")
+	f.signedIn(t, viewerEmail, "eng") // a newer sign-in, without ops
+	if r := do(t, f.h, "GET", "/api/me", old, nil); r.Code != http.StatusOK {
+		t.Fatal(r.Code, r.Body)
+	}
+	if err := f.keys.ClearErasedSubject(ctx, ownerEmail, unknownPerson); err != nil {
+		t.Fatal(err)
+	}
+	if r := do(t, f.h, "GET", "/api/me", other, nil); r.Code != http.StatusOK {
+		t.Errorf("the erasure of another holder ended a session: %d", r.Code)
+	}
+	if err := f.keys.ClearErasedSubject(ctx, viewerEmail, f.person[viewerEmail]); err != nil {
+		t.Fatal(err)
+	}
+	if r := do(t, f.h, "GET", "/api/me", old, nil); r.Code != http.StatusUnauthorized {
+		t.Errorf("an older session after the erasure: %d %s", r.Code, r.Body)
+	}
+}

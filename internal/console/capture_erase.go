@@ -461,8 +461,8 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, person, reason s
 	}
 	db := chIdentifier(e.Database)
 	statements := eraseStatementsFor(db, email, identity)
-	return &EraseResult{CaptureRows: before, SessionRows: steps, Statements: statements, Note: "Run the statements as an admin of the ClickHouse: they remove the person from the audit records and the usage summary, which Ambit does not delete from by itself " +
-		"(docs/offboarding.md). A call that has no email, only the token's subject, is found by LogAttributes['jwt.sub'] and subject; the statements include the token subjects and issuers found for the person. Calls that were in a window stay in the " +
+	return &EraseResult{CaptureRows: before, SessionRows: steps, Statements: statements, Note: "Run the statements as an admin of the ClickHouse: they remove the person from the audit records and the usage summary, which Ambit does not delete from by itself, " +
+		"and the last one empties url.path and url.query of the access records that hold the address in a searched URL (docs/offboarding.md). A call that has no email, only the token's subject, is found by LogAttributes['jwt.sub'] and subject; the statements include the token subjects and issuers found for the person. Calls that were in a window stay in the " +
 		"customer's own ClickHouse backups until the backups expire. The Sessions copy deletes erased rows after each copied day and each person-row fill pass deletes tombstoned subjects; the person-row fill never adds a row. A call made after the erasure is recorded again, so offboarding comes first. " +
 		"The captured content is kept per email address: erasing one person of an address erases the captured content of the whole address and marks the address as never captured again."}, nil
 }
@@ -504,15 +504,15 @@ func sqlQuote(v string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(v) + "'"
 }
 
-// eraseStatements are the two statements for the stores the console does not delete by itself. They are issuer-aware and
-// compare the email with lowerUTF8 on both sides; the subjects branch matches only rows with no email.
+// eraseStatements are the statements for the stores the console does not delete by itself. The two DELETE statements are
+// issuer-aware and compare the email with lowerUTF8 on both sides; the subjects branch matches only rows with no email.
 func eraseStatements(db, email string, subjects []ErasedSubject) []string {
 	return eraseStatementsFor(db, email, ErasedIdentity{Subjects: subjects})
 }
 
 // eraseStatementsFor is eraseStatements with the person scope of FX8c. With a person record the otel_logs statement also
 // matches LogAttributes['ambit.person'] and, when present, LogAttributes['jwt.sub'] IN S (S = the raw subjects still kept
-// in the record for the person); with more than one person both statements are limited to that person's period, and the
+// in the record for the person); with more than one person both DELETE statements are limited to that person's period, and the
 // usage summary table is limited to the address with the UTC days of the period (the day of a change is erased for both
 // persons), without the no-email subject branch. The printed statements are for the admin to run; they are never run by
 // the console.
@@ -634,7 +634,30 @@ func eraseStatementsFor(db, email string, identity ErasedIdentity) []string {
 		callsComment = "-- The day of a change is erased for both persons: the days are the UTC days of the person's period.\n"
 	}
 	calls := callsComment + "ALTER TABLE " + db + ".ambit_calls_daily_v3 DELETE WHERE " + callsWhere
-	return []string{otel + ";", calls + ";"}
+	return []string{otel + ";", calls + ";", eraseURLStatement(db, email) + ";"}
+}
+
+// addressBounds are what can stand on either side of an address in a URL: the separators of a URL, and the quotation marks,
+// brackets, spaces and punctuation of a filter such as userName eq "ann@x.com". The apostrophe and the plus sign are not
+// among them: both can be part of an address.
+const addressBounds = `[]["/?&=#,;:<>()[:space:]]`
+
+// eraseURLStatement empties url.path and url.query in the access records whose path or query holds the address as a whole
+// value: between addressBounds, as written or percent-encoded (twice for a URL inside a URL), in any letter case,
+// and as the base64 segment of a Sessions address. The rows stay: each is the record of what an admin did. It is not
+// limited to a person's period. The comparison is a regular expression because its case folding also matches the letters
+// for which lower-casing in Go and in ClickHouse differ.
+func eraseURLStatement(db, email string) string {
+	// regexpQuoteMeta, so that the address stands in the statement as it is and can be edited by hand.
+	address := "regexpQuoteMeta(" + sqlQuote(email) + ")"
+	forms := func(field string) string {
+		v := "LogAttributes['" + field + "']"
+		return "[" + v + ", decodeURLComponent(" + v + "), decodeURLComponent(decodeURLComponent(" + v + "))]"
+	}
+	return "ALTER TABLE " + db + ".otel_logs UPDATE LogAttributes = mapApply((k, v) -> (k, if(k IN ('url.path', 'url.query'), '', v)), LogAttributes) WHERE " +
+		"arrayExists(x -> match(x, concat('(?i)(^|" + addressBounds + ")', " + address + ", '($|" + addressBounds + ")')), arrayConcat(" + forms("url.path") + ", " + forms("url.query") + ")) OR " +
+		"arrayExists(x -> match(tryBase64URLDecode(decodeURLComponent(x)), concat('(?i)^', " + address + ", '$')), splitByChar('/', LogAttributes['url.path'])) " +
+		"SETTINGS mutations_sync = 2"
 }
 
 // chIdentifier is a database name for a statement: "otel" when none is set, and in backticks when it is not a plain name.

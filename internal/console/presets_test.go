@@ -284,6 +284,25 @@ func TestBindOlderApp(t *testing.T) {
 	}
 }
 
+// An address with a user name or password is not copied into an app, in either mode.
+func TestBindRefusesAnAddressWithUserInfo(t *testing.T) {
+	for _, gitops := range []bool{false, true} {
+		e := presetFixture(t, gitops)
+		_ = e.cl.Create(t.Context(), &v1.Connection{ObjectMeta: metav1.ObjectMeta{Name: "jira", Namespace: testNS}, Spec: v1.ConnectionSpec{DisplayName: "Jira",
+			AuthorizationURL: "https://a.test/a", TokenURL: "https://a.test/t", ClientID: "c", ClientSecretRef: v1.SecretRef{Name: "ambit-conn-jira"}}})
+		_ = e.cl.Create(t.Context(), &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "jira", Namespace: testNS},
+			Spec: v1.ServerSpec{URL: "https://svc:pw-4711@mcp.jira.test/mcp", Connection: "jira"}})
+		rec := do(t, e.h, "PUT", "/api/apps/jira/bind", e.ck, map[string]string{})
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), noUserInfo) || strings.Contains(rec.Body.String(), "pw-4711") || (gitops && e.gh.pulls != 0) {
+			t.Fatalf("gitops %v: %d %s", gitops, rec.Code, rec.Body)
+		}
+		var conn v1.Connection
+		if err := e.cl.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn); err != nil || conn.Spec.ServerURL != "" {
+			t.Fatalf("gitops %v: %+v %v", gitops, conn.Spec, err)
+		}
+	}
+}
+
 // #611: in GitOps mode a bind is built on the file of the Connection in Git, and a file that is not there is refused.
 func TestBindOlderAppOnAFileInGit(t *testing.T) {
 	e := presetFixture(t, true)

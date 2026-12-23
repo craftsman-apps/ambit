@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -12,7 +11,7 @@ import (
 
 // applied is what the last apply of one object sent, and which object the API server answered with.
 type applied struct {
-	sent    [sha256.Size]byte
+	sent    string // as marshalled: a Secret never goes through apply, so this holds no secret value
 	uid     types.UID
 	version string
 	used    bool // applied, or left out, since the last forgetApplied
@@ -30,7 +29,7 @@ func (r *Reconciler) apply(ctx context.Context, current client.Object, desired *
 	if err != nil {
 		return err
 	}
-	sent := sha256.Sum256(body)
+	sent := string(body)
 	key := desired.GetAPIVersion() + "/" + desired.GetKind() + "/" + desired.GetName()
 	if last, ok := r.applied[key]; ok && last.sent == sent && last.uid == current.GetUID() && last.version == current.GetResourceVersion() {
 		if u, ok := current.(*unstructured.Unstructured); ok {

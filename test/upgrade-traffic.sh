@@ -17,7 +17,7 @@ traffic_body() {
 traffic_body_lengths() { local m out=""; for m in initialize tools/list tools/call; do local b; b=$(traffic_body "$m" 100000000); out+="${out:+,}'${#b}'"; done; echo "$out"; }
 
 # traffic_kind METHOD ID HTTP BODYFILE: prints ok, no-answer, http-<status>, rpc-error or wrong-result (no result for this id, a
-# cut-off body, no tools, or a tool call that says isError).
+# cut-off body, a tool list without a tool of each server of test/mcp/objects.yaml, or a tool call that says isError).
 traffic_kind() {
   case $3 in
     200) ;;
@@ -42,11 +42,13 @@ for doc in docs:
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or msg.get("id") != want:
         continue
     result = msg.get("result")
+    tools = result.get("tools") if isinstance(result, dict) else None
+    names = {t.get("name") for t in tools if isinstance(t, dict)} if isinstance(tools, list) else set()
     if "error" in msg:
         kind = "rpc-error"
     elif isinstance(result, dict) and (
             (method == "initialize" and result.get("protocolVersion"))
-            or (method == "tools/list" and result.get("tools"))
+            or (method == "tools/list" and {"time_get_current_time", "everything_echo"} <= names)
             or (method == "tools/call" and result.get("content") and not result.get("isError"))):
         kind = "ok"
     break
@@ -64,7 +66,8 @@ _traffic_post() {
 
 # _traffic_request METHOD: sends it, counts the answer, and opens or drops the session.
 _traffic_request() {
-  local kind new=""
+  local kind new="" began
+  began=$(date -u +%s)
   _id=$((_id + 1)); _traffic_post "$(traffic_body "$1" "$_id")"
   kind=$(traffic_kind "$1" "$_id" "$_code" "$_dir/b")
   if [[ "$1" == initialize && "$kind" == ok ]]; then
@@ -77,30 +80,35 @@ _traffic_request() {
     (( SECONDS - _last <= _gap )) || _gap=$((SECONDS - _last))
     _last=$SECONDS
   else
-    _bad=$((_bad + 1)); echo "$(date -u +%s) $kind" >> "$_dir/bad"
-    # The server says that the session is gone: the next round opens a new one.
-    if [[ "$_code" == 404 ]] && grep -qi 'session not found' "$_dir/b"; then _sid=""; _reopened=$((_reopened + 1)); fi
+    _bad=$((_bad + 1)); echo "$(date -u +%s) $kind $began" >> "$_dir/bad"
+    # The answer says that the session is gone, whatever its status: the next round opens a new one.
+    if [[ -n "$_sid" ]] && grep -qiE 'session (id )?(not found|expired|terminated)|unknown session' "$_dir/b"; then _sid=""; _reopened=$((_reopened + 1)); fi
   fi
   if [[ -n "$new" ]]; then
     _sid=$new; _traffic_post '{"jsonrpc":"2.0","method":"notifications/initialized"}'
   fi
 }
 
-# traffic_loop DIR URL USER: sends until the file DIR/stop exists. Writes DIR/bad ("<unix time> <kind>" for each failed request),
+# traffic_loop DIR URL USER: sends until the file DIR/stop exists. A session is also opened again after three rounds in a row
+# with a failure (a stdio server can lose it without saying so). Writes DIR/bad ("<unix time of the answer> <kind> <unix time
+# of the request>" for each failed request),
 # DIR/sent (the session-ID hash of each request that answered HTTP 200, good or not) and, at the end, DIR/traffic:
 # "<good answers> <failed> <sessions opened again> <longest time without a good answer, s>".
 traffic_loop() {
-  local _dir=$1 _url=$2 _user=$3 _tok _sid="" _id=100000000 _good=0 _bad=0 _reopened=0 _gap=0 _last=$SECONDS _code _sess renewed=$SECONDS new
+  local _dir=$1 _url=$2 _user=$3 _tok _sid="" _id=100000000 _good=0 _bad=0 _reopened=0 _gap=0 _last=$SECONDS _code _sess renewed=$SECONDS new before rounds=0
   : > "$_dir/bad"; : > "$_dir/sent"
   _tok=$(token "$_user") || _tok=
   while [[ ! -f "$_dir/stop" ]]; do
     # A token that cannot be renewed stays: the requests then fail with 401 and are counted, the traffic does not end.
     (( SECONDS - renewed > 60 )) && { new=$(token "$_user") && _tok=$new; renewed=$SECONDS; }
+    before=$_bad
     [[ -n "$_sid" ]] || _traffic_request initialize
     if [[ -n "$_sid" ]]; then
       _traffic_request tools/list
       [[ -z "$_sid" ]] || _traffic_request tools/call
     fi
+    if (( _bad > before )) && [[ -n "$_sid" ]]; then rounds=$((rounds + 1)); else rounds=0; fi
+    if (( rounds >= 3 )); then _sid=""; _reopened=$((_reopened + 1)); rounds=0; fi
     sleep "${TRAFFIC_PAUSE:-0.3}"
   done
   (( SECONDS - _last <= _gap )) || _gap=$((SECONDS - _last))

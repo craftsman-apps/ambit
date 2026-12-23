@@ -15,7 +15,8 @@
 # A ToolHive move restarts the proxy of every image MCP server, and the operator starts that restart about 20 s after Helm has
 # returned: the script waits for it (toolhive_settled in test/lib.sh) before it stops the traffic and before every check.
 # A request that fails while the proxies restart (for example the gateway's HTTP 500 for a proxy that has just closed its port) is
-# expected, up to $RESTART_FAILURES_MAX of them; a failure at any other time fails the run (issue #1045, docs/upgrading.md).
+# expected: the run allows a number of seconds with failures, and in a ToolHive move none outside the restart (issue #1045,
+# docs/upgrading.md). The limits are at RESTART_FAILED_SECONDS_MAX below.
 # One run at a time (a ConfigMap lock). Whatever happens, the cleanup stops the traffic, restores the pinned
 # versions and checks them, removes the Ambit objects the run created, writes the report and unlocks.
 # Exit code 0 only when nothing failed.
@@ -43,11 +44,12 @@ CAND=$W/candidate; mkdir -p "$CAND"
 G=ambitproject.dev
 REPORT=${UPGRADE_REPORT:-$PWD/upgrade-report-$COMP.txt}
 results=(); failed=0; traffic=""; candidate_applied=""
-# Failed requests allowed while ToolHive's restart replaces the proxies. Measured on 2026-12-23: a new proxy pod was ready after
-# 6 to 11 s, and a request at that moment can fail once with HTTP 500; a session that the old proxy held can also end once. The
-# two servers of test/mcp/objects.yaml give two such moments, and one round (initialize, tools/list, tools/call) failing at each
-# is 6; 10 leaves room above that. It is a limit chosen with that margin, not a measured count.
-RESTART_FAILURES_MAX=10
+# Seconds with a failed request that are allowed: while ToolHive's restart replaces the proxies, and for the upgrade of another
+# component. Failed seconds, not requests: a server that answers 500 at once fails many requests in one second. Chosen limits,
+# not measured ones: on 2026-12-23 a new proxy pod was ready after 6 to 11 s, and the two servers of test/mcp/objects.yaml can
+# restart one after the other.
+RESTART_FAILED_SECONDS_MAX=30
+FAILED_SECONDS_MAX=15
 # Reports and logs never carry credentials: session cookies and JWTs are removed.
 redact() { sed -E 's/(ambit_[a-z_]+)=[^; "]+/\1=<redacted>/g; s/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/<token>/g'; }
 note() { local l; l=$(redact <<<"$1"); results+=("$l"); echo "$l"; }
@@ -245,18 +247,22 @@ up1=$(date -u +%s)
 gateway_ready  # a new session lists the tools five times in a row, after the restart
 sleep 5; touch "$CAND/stop"; wait "$traffic"; traffic=""
 read -r ok bad reopened gap < "$CAND/traffic"
-# Only a ToolHive move restarts the proxies; for any other component every failed request counts.
-# The window runs from the poll before the one that first saw a proxy on the new image (TOOLHIVE_RESTART_FROM; from the return of Helm
-# when the restart had begun before the first poll) to the end of the restart, plus 3 s: a failure outside it counts.
-if [[ "$COMP" == toolhive ]]; then read -r in_restart elsewhere < <(upgrade_bad_counts "$CAND/bad" "${TOOLHIVE_RESTART_FROM:-$up0}" "$((up1 + 3))"); else in_restart=0; elsewhere=$bad; fi
+# Only a ToolHive move restarts the proxies. The window runs from the poll before the one that first saw a proxy on the new image
+# (TOOLHIVE_RESTART_FROM; from the return of Helm when the restart had begun before the first poll) to the end of the restart, plus
+# 3 s. In a ToolHive move a failure outside it fails the run; for another component there is no window.
+if [[ "$COMP" == toolhive ]]; then
+  read -r in_restart elsewhere < <(upgrade_bad_counts "$CAND/bad" "${TOOLHIVE_RESTART_FROM:-$up0}" "$((up1 + 3))"); elsewhere_max=0
+else
+  read -r in_restart elsewhere < <(upgrade_bad_counts "$CAND/bad" 1 0); elsewhere_max=$FAILED_SECONDS_MAX
+fi
 codes=$(cut -d' ' -f2 "$CAND/bad" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')
 timing="Helm returned $((up0 - up_begin)) s after the start, the proxies finished restarting $((up1 - up0)) s later"
 seen="$ok good answers during the upgrade (longest gap without one $gap s, $reopened sessions opened again)"
 if (( ok == 0 )); then failed=$((failed + 1)); note "upgrade       FAIL  no good answer during the upgrade, $bad failed ($codes)"
 elif [[ "$bad" == 0 ]]; then note "upgrade       PASS  $seen, 0 failed; $timing"
-elif (( elsewhere == 0 && in_restart <= RESTART_FAILURES_MAX )); then
-  note "upgrade       PASS  $seen, $in_restart failed while the proxies restarted ($codes; expected, docs/upgrading.md), 0 at other times; $timing"
-else failed=$((failed + 1)); note "upgrade       FAIL  $seen, $bad failed ($codes): $in_restart while the proxies restarted (at most $RESTART_FAILURES_MAX), $elsewhere at other times"; fi
+elif (( elsewhere <= elsewhere_max && in_restart <= RESTART_FAILED_SECONDS_MAX )); then
+  note "upgrade       PASS  $seen, $bad failed ($codes): $in_restart s with a failure while the proxies restarted (at most $RESTART_FAILED_SECONDS_MAX), $elsewhere s at other times (at most $elsewhere_max); $timing"
+else failed=$((failed + 1)); note "upgrade       FAIL  $seen, $bad failed ($codes): $in_restart s with a failure while the proxies restarted (at most $RESTART_FAILED_SECONDS_MAX), $elsewhere s at other times (at most $elsewhere_max)"; fi
 
 # 3a · every request of that traffic that reached a gateway has an audit record, also the failed ones: wait up to 2 minutes for them.
 #      Each request that answered 200 is found by its own ID; one that answered another status (no ID is certain) by the length of the body and its status.

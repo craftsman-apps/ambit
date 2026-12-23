@@ -11,7 +11,7 @@ check() { [[ "$2" == "$3" ]] || { echo "FAIL $1: got '$2', want '$3'"; fails=$((
 kind() { # label want method id status body
   printf %s "$6" > "$W/body"; check "$1" "$(traffic_kind "$3" "$4" "$5" "$W/body")" "$2"
 }
-list='{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"time_get_current_time"}]}}'
+list='{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"time_get_current_time"},{"name":"everything_echo"}]}}'
 kind "plain JSON" ok tools/list 7 200 "$list"
 kind "server-sent events" ok tools/list 7 200 "$(printf 'event: message\ndata: %s\n\n' "$list")"
 kind "a notification before the result" ok tools/list 7 200 "$(printf 'data: {"jsonrpc":"2.0","method":"notifications/message"}\n\ndata: %s\n' "$list")"
@@ -21,6 +21,8 @@ kind "another id" wrong-result tools/list 8 200 "$list"
 kind "the id as a string" wrong-result tools/list 7 200 '{"jsonrpc":"2.0","id":"7","result":{"tools":[{"name":"a"}]}}'
 kind "cut-off body" wrong-result tools/list 7 200 '{"jsonrpc":"2.0","id":7,"result":{"tools":[{"na'
 kind "empty body" wrong-result tools/list 7 200 ''
+kind "one server missing" wrong-result tools/list 7 200 '{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"time_get_current_time"},{"name":"time_convert_time"}]}}'
+kind "the other server missing" wrong-result tools/list 7 200 '{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"everything_echo"}]}}'
 kind "no tools" wrong-result tools/list 7 200 '{"jsonrpc":"2.0","id":7,"result":{"tools":[]}}'
 kind "no result" wrong-result tools/call 7 200 '{"jsonrpc":"2.0","id":7}'
 kind "a tool call that failed" wrong-result tools/call 7 200 '{"jsonrpc":"2.0","id":7,"result":{"isError":true,"content":[{"type":"text","text":"down"}]}}'
@@ -55,7 +57,7 @@ printf %s "$status"
 SH
 chmod +x "$W/bin/curl"
 init='{"jsonrpc":"2.0","id":ID,"result":{"protocolVersion":"2025-11-25"}}'
-tools='data: {"jsonrpc":"2.0","id":ID,"result":{"tools":[{"name":"time_get_current_time"}]}}'
+tools='data: {"jsonrpc":"2.0","id":ID,"result":{"tools":[{"name":"time_get_current_time"},{"name":"everything_echo"}]}}'
 called='{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"12:00"}]}}'
 cat > "$W/answers" <<EOF
 200 0 SID1 $init
@@ -85,5 +87,39 @@ check "answers with HTTP 200 have their ID hash" "$(grep -cE '^[0-9a-f]{16}$' "$
 # The first session stays through other failures; only "session not found" opens a second one, whose first initialize failed.
 check "requests and their sessions" "$(tr '\n' ';' < "$W/sent-log")" \
   "initialize ;initialized SID1;tools/list SID1;tools/call SID1;tools/list SID1;tools/call SID1;tools/list SID1;tools/call SID1;tools/list SID1;initialize ;initialize ;initialized SID2;tools/list SID2;tools/call SID2;"
+
+check "a failed line has the time of its request" "$(awk 'NF == 3 && $3 <= $1' "$W/run/bad" | wc -l | tr -d ' ')" 6
+
+# A session is opened again after any answer that says it is gone (here HTTP 200 with a JSON-RPC error), and after three rounds
+# in a row with a failure.
+rm -f "$W/run/stop" "$W/sent-log"
+error='{"jsonrpc":"2.0","id":ID,"error":{"code":-32603,"message":"backend"}}'
+cat > "$W/answers" <<EOF
+200 0 SID1 $init
+200 0 {"jsonrpc":"2.0","id":ID,"error":{"code":-32001,"message":"Session not found"}}
+200 0 SID2 $init
+200 0 $tools
+200 0 $error
+200 0 $tools
+200 0 $error
+200 0 $tools
+200 0 $error
+200 0 SID3 $init
+200 0 $tools
+200 0 $called
+EOF
+( set +e; PATH=$W/bin:$PATH TRAFFIC_PAUSE=0 traffic_loop "$W/run" http://mcp.invalid/mcp user09 )
+read -r good bad reopened gap < "$W/run/traffic"
+check "lost sessions: good and failed" "$good $bad" "8 4"
+check "lost sessions: opened again" "$reopened" 2
+check "lost sessions: requests" "$(tr '\n' ';' < "$W/sent-log")" \
+  "initialize ;initialized SID1;tools/list SID1;initialize ;initialized SID2;tools/list SID2;tools/call SID2;tools/list SID2;tools/call SID2;tools/list SID2;tools/call SID2;initialize ;initialized SID3;tools/list SID3;tools/call SID3;"
+
+# Failed seconds, not requests: many failures in one second count once, a request that hangs counts each second.
+printf '100 http-500 100\n100 http-500 100\n100 rpc-error 100\n111 no-answer 101\n200 http-500 200\n' > "$W/seconds"
+# test/lib.sh has its own $W, so the file's name is taken before it is sourced.
+# shellcheck disable=SC1091,SC2034
+got=$(export BASE=http://console.localtest.me:38080 AMBIT_ALLOW_DEFAULT_PORT=1; f=$W/seconds; source test/lib.sh; FINISHED=1; upgrade_bad_counts "$f" 100 150)
+check "failed seconds" "$got" "12 1"
 
 [[ $fails == 0 ]] && echo "PASS upgrade-traffic_test" || exit 1

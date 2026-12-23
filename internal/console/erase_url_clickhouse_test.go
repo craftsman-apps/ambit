@@ -96,7 +96,10 @@ func TestEraseStatementsEmptyAnAddressInASearchedURL(t *testing.T) {
 
 	at := time.Now().UTC().Add(-time.Hour).Format("2006-01-02 15:04:05")
 	for _, r := range rows {
-		attrs := "'test.row':" + sq(r.id) + ",'ambit.identity':'jwt','url.path':" + sq(r.path)
+		attrs := "'test.row':" + sq(r.id) + ",'ambit.identity':'jwt'"
+		if r.path != "" {
+			attrs += ",'url.path':" + sq(r.path)
+		}
 		if r.query != "" {
 			attrs += ",'url.query':" + sq(r.query)
 		}

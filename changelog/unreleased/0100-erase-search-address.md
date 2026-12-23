@@ -1,0 +1,1 @@
+- The statements that `POST /api/capture/erase` prints, and those in `docs/offboarding.md`, now also find an email address that was in a searched URL in the access records (`url.path`, `url.query`): the new statement empties those two fields and keeps the record.

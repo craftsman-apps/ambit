@@ -298,7 +298,7 @@ func TestRecorderCollectorDown(t *testing.T) {
 	if err != nil || res.GetMutated() == nil {
 		t.Fatalf("call failed: %v %v", res, err)
 	}
-	rec.Close() // flushes, so the failed export has happened
+	rec.Close() // retries until its Timeout, then counts the record
 	if d := testutil.ToFloat64(recordDropped.WithLabelValues(otlplog.DropSendFailed)) - before; d != 1 {
 		t.Errorf("send_failed %v, want 1", d)
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // TokenFileEnv names the variable that holds the path of the file with the collector's bearer token (the chart mounts the Secret
@@ -28,16 +30,37 @@ import (
 const TokenFileEnv = "AMBIT_OTEL_TOKEN_FILE"
 
 const (
-	Queue   = 1000            // records waiting to be sent; a full queue drops the new record
-	Batch   = 100             // records in one export call
-	Flush   = time.Second     // longest wait before a partly filled batch is sent
-	Timeout = 5 * time.Second // one export call
-	Retries = 2               // a periodic or full-batch export that fails is tried again this many times
+	Queue = 5000 // records held (queued or in the batch being sent); a full queue drops the new record
+	// QueueBytes limits the bytes held (queued or in the batch being sent, proto.Size): an access snapshot can be 1 MiB,
+	// so a queue limited by record count alone would not fit in a sender's memory. A drop for this limit counts as queue_full.
+	QueueBytes = 16 << 20
+	// HydraQueueBytes is QueueBytes for the public Hydra front, whose container has a 64 MiB memory limit.
+	HydraQueueBytes = 8 << 20
+	// HydraPublicService is the service name of the public Hydra front's sender (it selects HydraQueueBytes).
+	HydraPublicService = "ambit-hydra-public"
+	Batch              = 100 // records in one export call
+	// BatchBytes ends a batch before it reaches the gRPC receive limit of 4 MiB (the request wrapper adds a little).
+	// A record larger than this cannot go out alone and is dropped as queue_full when it is queued.
+	BatchBytes = 3 << 20
+	Flush      = time.Second     // longest wait before a partly filled batch is sent
+	Timeout    = 5 * time.Second // one export call, and the longest Close
+
+	// closeMargin leaves the last part of Timeout to count the records a Close cannot send before it returns.
+	closeMargin = 100 * time.Millisecond
 )
 
-// RetryWait is the wait before the first retry; each retry waits twice as long as the one before. A variable so that
-// tests can shorten it.
+// queuedRecord is a record in the queue with its serialized size, counted against QueueBytes while it waits.
+type queuedRecord struct {
+	rec  *logspb.LogRecord
+	size int
+}
+
+// RetryWait is the wait before the first retry; each retry waits twice as long as the one before, up to 8 times
+// RetryWait, then every 8 times RetryWait. A variable so that tests can shorten it.
 var RetryWait = time.Second
+
+// RetryWindow is how long a periodic or full-batch export is tried again. A variable so that tests can shorten it.
+var RetryWindow = 60 * time.Second
 
 // TokenWait is how long an export waits before it looks again for a token file that is missing or empty. A variable so that tests
 // can shorten it.
@@ -51,22 +74,34 @@ const (
 )
 
 // Exporter queues records and sends them in batches. Send never blocks and never fails: a record that cannot be
-// kept is dropped and counted in Dropped. A batch whose export fails is sent again up to Retries times (#415: the first
-// connection of a new pod, or a collector that restarts, must not lose a record); Flush and Close do not retry.
+// kept is dropped and counted in Dropped. A batch whose export fails is tried again for RetryWindow (waits 1, 2, 4, 8 s,
+// then every 8 s), so a collector that restarts or is briefly away does not lose a record. Flush sends once; Close tries
+// again until its Timeout is over.
 type Exporter struct {
-	conn    *grpc.ClientConn
-	logs    collogs.LogsServiceClient
-	service string
-	token   string // path of the file with the collector's bearer token; empty: send no token
-	dropped *prometheus.CounterVec
-	queue   chan *logspb.LogRecord
-	done    chan struct{}
-	stop    chan struct{}      // closed by Close; the queue itself is never closed, so a late Send cannot panic
-	flush   chan chan struct{} // Flush requests
-	once    sync.Once
-	mu      sync.RWMutex // Send holds it shared while it queues; Close holds it to refuse later records
-	closed  bool
-	warn    time.Time // last logged send failure
+	conn         *grpc.ClientConn
+	logs         collogs.LogsServiceClient
+	service      string
+	token        string // path of the file with the collector's bearer token; empty: send no token
+	dropped      *prometheus.CounterVec
+	queue        chan queuedRecord
+	heldBytes    atomic.Int64 // bytes held: queued plus the batch being sent
+	heldRecords  atomic.Int64 // records held: queued plus the batch being sent
+	queueBytes   int64        // 16 MiB, or 8 MiB for the public Hydra front
+	queueRecords int64        // Queue (or the queue size of a test)
+	done         chan struct{}
+	stop         chan struct{}      // closed by Close; the queue itself is never closed, so a late Send cannot panic
+	flush        chan chan struct{} // Flush requests
+	once         sync.Once
+	mu           sync.RWMutex // Send holds it shared while it queues; Close holds it to refuse later records
+	closed       bool
+	closeAt      time.Time // Close returns by then; closeDeadline is when retries stop
+	// closeDeadline is written before stop is closed and read only after the channel says it is closed.
+	closeDeadline time.Time
+	// callCtx is the parent of every export call; Close cancels it at closeDeadline, so a call that is in progress
+	// gets its full timeout (and is not sent again while the collector may have it) but never outlives Close's retry window.
+	callCtx       context.Context
+	cancelExports context.CancelFunc
+	warn          time.Time // last logged send failure
 }
 
 // New starts an exporter for the collector at endpoint (host:port, no TLS, as the gateway's own export). service is
@@ -97,7 +132,14 @@ func newExporter(service string, dropped *prometheus.CounterVec, queue int) *Exp
 	for _, r := range []string{DropQueueFull, DropSendFailed, DropClosed} {
 		dropped.WithLabelValues(r)
 	}
-	return &Exporter{service: service, dropped: dropped, queue: make(chan *logspb.LogRecord, queue), done: make(chan struct{}), stop: make(chan struct{}), flush: make(chan chan struct{})}
+	callCtx, cancelExports := context.WithCancel(context.Background())
+	limitBytes := int64(QueueBytes)
+	if service == HydraPublicService {
+		limitBytes = HydraQueueBytes
+	}
+	return &Exporter{service: service, dropped: dropped, queue: make(chan queuedRecord, queue), queueRecords: int64(queue),
+		queueBytes: limitBytes, done: make(chan struct{}), stop: make(chan struct{}), flush: make(chan chan struct{}),
+		callCtx: callCtx, cancelExports: cancelExports}
 }
 
 // Send queues rec. It returns at once.
@@ -108,11 +150,42 @@ func (e *Exporter) Send(rec *logspb.LogRecord) {
 		e.dropped.WithLabelValues(DropClosed).Inc()
 		return
 	}
-	select {
-	case e.queue <- rec:
-	default:
+	if !e.enqueue(rec) {
 		e.dropped.WithLabelValues(DropQueueFull).Inc()
 	}
+}
+
+// enqueue puts rec in the queue if both its record count and its bytes have room. Records already in the batch being
+// sent count too. It returns false when the queue is full or rec cannot fit in a batch; the caller counts the drop as
+// queue_full.
+func (e *Exporter) enqueue(rec *logspb.LogRecord) bool {
+	size := proto.Size(rec)
+	if int64(size) > e.queueBytes || size > BatchBytes {
+		return false
+	}
+	if e.heldBytes.Add(int64(size)) > e.queueBytes {
+		e.heldBytes.Add(-int64(size))
+		return false
+	}
+	if e.heldRecords.Add(1) > e.queueRecords {
+		e.heldRecords.Add(-1)
+		e.heldBytes.Add(-int64(size))
+		return false
+	}
+	select {
+	case e.queue <- queuedRecord{rec: rec, size: size}:
+		return true
+	default:
+		e.heldRecords.Add(-1)
+		e.heldBytes.Add(-int64(size))
+		return false
+	}
+}
+
+// release removes records that have been sent or dropped from the held totals.
+func (e *Exporter) release(records, bytes int) {
+	e.heldRecords.Add(-int64(records))
+	e.heldBytes.Add(-int64(bytes))
 }
 
 // Flush sends what is queued now and returns when that is done (for tests and for a shutdown that must not lose records).
@@ -126,50 +199,95 @@ func (e *Exporter) Flush() {
 	}
 }
 
-// Close sends what is queued and stops. It waits at most Timeout: with the collector down every batch would take
-// that long, and the process must still exit. Records not sent by then are lost, as when the collector is down.
+// Close sends what is queued and stops. It tries a failed batch again until Timeout is over and returns within Timeout:
+// with the collector down the process must still exit. Records not sent by then are lost, and counted as send_failed.
 func (e *Exporter) Close() {
 	e.once.Do(func() {
 		e.mu.Lock() // waits for Sends that are queuing now; the worker drains them after stop
 		e.closed = true
+		now := time.Now()
+		e.closeAt = now.Add(Timeout)
+		e.closeDeadline = e.closeAt.Add(-closeMargin)
 		e.mu.Unlock()
 		close(e.stop)
+		// A call in progress is not cancelled now: the collector may already have the batch. It may finish within
+		// its own timeout; this cancels it at closeDeadline, so it never outlives the Close retry window.
+		deadline := e.closeDeadline
+		time.AfterFunc(time.Until(deadline), e.cancelExports)
 	})
+	e.mu.RLock()
+	closeAt := e.closeAt
+	e.mu.RUnlock()
 	select {
 	case <-e.done:
-	case <-time.After(Timeout):
+	case <-time.After(time.Until(closeAt)):
 	}
+	e.cancelExports()
 	_ = e.conn.Close()
 }
 
-// batcher collects the queued records into batches of Batch and exports each full one.
+// batcher collects the queued records into batches of up to Batch records and BatchBytes bytes and exports each full one.
 type batcher struct {
-	e     *Exporter
-	batch []*logspb.LogRecord
+	e             *Exporter
+	batch         []*logspb.LogRecord
+	batchBytes    int
+	retryDeadline time.Time // zero: each export gets a fresh RetryWindow; Close sets one deadline for all its batches
 }
 
-// send exports what is collected, with retries when retry is true.
+// send exports what is collected, with retries when retry is true, and returns its records to the queue budget.
 func (b *batcher) send(retry bool) {
 	if len(b.batch) > 0 {
-		b.e.export(b.batch, retry)
+		records, bytes := len(b.batch), b.batchBytes
+		b.e.export(b.batch, retry, b.retryDeadline)
 		b.batch = b.batch[:0]
+		b.batchBytes = 0
+		b.e.release(records, bytes)
 	}
 }
 
-// add collects rec and exports the batch when it is full.
-func (b *batcher) add(rec *logspb.LogRecord, retry bool) {
-	if b.batch = append(b.batch, rec); len(b.batch) >= Batch {
+// add collects item and exports the batch when it is full by count or bytes. A batch ends before adding a record that
+// would make it larger than BatchBytes, so a batch of 1 MiB access snapshots stays under the gRPC receive limit.
+func (b *batcher) add(item queuedRecord, retry bool) {
+	if item.size > BatchBytes { // enqueue refuses such a record; keep the held totals right if it ever gets here
+		b.e.release(1, item.size)
+		b.e.dropped.WithLabelValues(DropQueueFull).Inc()
+		return
+	}
+	if len(b.batch) > 0 && b.batchBytes+item.size > BatchBytes {
+		b.send(retry)
+	}
+	b.batch = append(b.batch, item.rec)
+	b.batchBytes += item.size
+	if len(b.batch) >= Batch || b.batchBytes >= BatchBytes {
 		b.send(retry)
 	}
 }
 
-// drain collects everything queued now; Flush and Close drain without retries.
+// drain collects everything queued now. Flush sends the queue without retries; Close tries it again until its deadline.
 func (b *batcher) drain(retry bool) {
+	for !b.e.isClosing() {
+		select {
+		case item := <-b.e.queue:
+			b.add(item, retry)
+		default:
+			return
+		}
+	}
+}
+
+// stop drains the batch and the rest of the queue until Close's deadline; a batch that cannot be sent by then is
+// dropped and counted.
+func (b *batcher) stop() {
+	b.retryDeadline = b.e.closeDeadline // written before stop was closed
+	if len(b.batch) > 0 {
+		b.send(true)
+	}
 	for {
 		select {
-		case rec := <-b.e.queue:
-			b.add(rec, retry)
+		case item := <-b.e.queue:
+			b.add(item, true)
 		default:
+			b.send(true)
 			return
 		}
 	}
@@ -182,17 +300,22 @@ func (e *Exporter) run() {
 	b := &batcher{e: e}
 	for {
 		select {
-		case rec := <-e.queue:
-			b.add(rec, true)
+		case item := <-e.queue:
+			b.add(item, true)
 		case <-tick.C:
 			b.send(true)
 		case ack := <-e.flush:
 			b.drain(false)
+			if e.isClosing() {
+				// Close started during the Flush: let stop send the batch and the rest with retries until its deadline.
+				b.stop()
+				close(ack)
+				return
+			}
 			b.send(false)
 			close(ack)
 		case <-e.stop:
-			b.drain(false)
-			b.send(false)
+			b.stop()
 			return
 		}
 	}
@@ -210,42 +333,107 @@ func retryable(err error) bool {
 	return false
 }
 
-// export sends batch. With retry, a failed export is tried again after RetryWait, then twice as long, up to Retries
-// times; a stop during the wait ends the retries. The batch is dropped, and counted once, when the last try failed.
-func (e *Exporter) export(batch []*logspb.LogRecord, retry bool) {
+// export sends batch. With retry, a failed export is tried again for RetryWindow (or deadline when set): after the
+// waits RetryWait, 2*RetryWait, 4*RetryWait and 8*RetryWait, every 8*RetryWait. When Close starts, the batch and the
+// queue get one shared deadline (Close's Timeout, minus closeMargin) and the waits start again at RetryWait; a normal
+// 60 s deadline of the batch no longer applies. Waiting for the token file has the same deadline. The batch is dropped,
+// and counted once, when the last try failed or the collector rejected records in PartialSuccess (see result).
+func (e *Exporter) export(batch []*logspb.LogRecord, retry bool, deadline time.Time) {
 	req := &collogs.ExportLogsServiceRequest{ResourceLogs: []*logspb.ResourceLogs{{
 		Resource:  &resourcepb.Resource{Attributes: []*commonpb.KeyValue{Str("service.name", e.service)}},
 		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: batch}},
 	}}}
 	var err error
-	for try, wait := 0, RetryWait; ; try, wait = try+1, wait*2 {
-		auth, ok := e.authorization(retry)
-		if !ok { // no token, and none to wait for (Flush and Close do not wait): the batch cannot be sent
+	if retry && deadline.IsZero() {
+		deadline = time.Now().Add(RetryWindow)
+	}
+	wait, maxWait := RetryWait, 8*RetryWait
+	closing := false
+	for {
+		if retry {
+			e.applyClose(&closing, &wait, &deadline)
+			if !time.Now().Before(deadline) {
+				err = status.Error(codes.DeadlineExceeded, "the retry window is over")
+				break
+			}
+		}
+		auth, ok := e.authorization(retry, deadline)
+		if !ok {
 			err = status.Error(codes.Unauthenticated, "no collector token")
 			break
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+		if retry {
+			// The token wait may have seen Close start; use its deadline for the call as well.
+			e.applyClose(&closing, &wait, &deadline)
+			if !time.Now().Before(deadline) {
+				err = status.Error(codes.DeadlineExceeded, "the retry window is over")
+				break
+			}
+		}
+		timeout := Timeout
+		if retry && !deadline.IsZero() {
+			if left := time.Until(deadline); left < timeout {
+				timeout = left
+			}
+		}
+		if timeout <= 0 {
+			err = status.Error(codes.DeadlineExceeded, "the retry window is over")
+			break
+		}
+		ctx, cancel := context.WithTimeout(e.callCtx, timeout)
 		if auth != "" {
 			ctx = metadata.AppendToOutgoingContext(ctx, "authorization", auth)
 		}
-		_, err = e.logs.Export(ctx, req)
+		resp, callErr := e.logs.Export(ctx, req)
 		cancel()
-		if err == nil {
+		if callErr == nil {
+			if resp != nil {
+				if ps := resp.GetPartialSuccess(); ps != nil && ps.GetRejectedLogRecords() > 0 {
+					rejected := ps.GetRejectedLogRecords()
+					e.dropped.WithLabelValues(DropSendFailed).Add(float64(rejected))
+					if time.Since(e.warn) > time.Minute {
+						e.warn = time.Now()
+						slog.Warn("records rejected by the collector", "service", e.service, "rejected", rejected, "err", ps.GetErrorMessage())
+					}
+				}
+			}
 			return
 		}
-		if !retry || try >= Retries || !retryable(err) {
+		err = callErr
+		if !retry || !retryable(err) {
 			break
 		}
-		select {
-		case <-time.After(wait):
-			select {
-			case <-e.stop: // the timer and the stop were ready together: the stop wins
-			default:
-				continue
-			}
-		case <-e.stop: // Close must end within Timeout: no more tries
+		// Decide closing state once here too, and calculate the deadline and wait again from it; a Close that starts
+		// after this check closes stop, which wakes the select below (or the loop top applies it after the timer).
+		closingNow := e.applyClose(&closing, &wait, &deadline)
+		now := time.Now()
+		if !now.Before(deadline) {
+			break
 		}
-		break
+		d := wait
+		if left := deadline.Sub(now); d > left {
+			d = left
+		}
+		if d <= 0 {
+			break
+		}
+		timer := time.NewTimer(d)
+		if closingNow {
+			<-timer.C // e.stop is closed: wait until the shared deadline (d is capped to it), not past it
+		} else {
+			select {
+			case <-timer.C:
+			case <-e.stop:
+				timer.Stop()
+				continue // loop top sets Close's deadline and resets the wait
+			}
+		}
+		if wait < maxWait {
+			wait *= 2
+			if wait > maxWait {
+				wait = maxWait
+			}
+		}
 	}
 	e.dropped.WithLabelValues(DropSendFailed).Add(float64(len(batch)))
 	if time.Since(e.warn) > time.Minute { // one line a minute, not one per batch
@@ -254,26 +442,87 @@ func (e *Exporter) export(batch []*logspb.LogRecord, retry bool) {
 	}
 }
 
-// authorization is the header value of the next call: "" when no token file is configured, "Bearer <token>" otherwise. With a
-// file that is missing or empty it waits for a token while wait is true (and returns false when Close comes first), and
-// returns false at once when wait is false.
-func (e *Exporter) authorization(wait bool) (string, bool) {
+// applyClose is the one place that decides the connection is closing. When Close has started it switches the batch to
+// Close's shared deadline (even if the batch's own 60 s deadline is earlier) and resets the wait to RetryWait. It
+// returns whether Close has started.
+func (e *Exporter) applyClose(closing *bool, wait *time.Duration, deadline *time.Time) bool {
+	c, cd := e.closingState()
+	if !c {
+		return false
+	}
+	if !*closing {
+		*closing = true
+		*wait = RetryWait
+	}
+	*deadline = cd
+	return true
+}
+
+func (e *Exporter) closingState() (bool, time.Time) {
+	select {
+	case <-e.stop:
+		return true, e.closeDeadline // written before stop was closed
+	default:
+		return false, time.Time{}
+	}
+}
+
+func (e *Exporter) isClosing() bool {
+	c, _ := e.closingState()
+	return c
+}
+
+// authorization is the header value of the next call: "" when no token file is configured, "Bearer <token>" otherwise.
+// With a token file it never returns a header without a token. With wait (a retried batch), it looks again for a
+// missing or empty file until deadline, and keeps waiting at Close until Close's shared deadline; a Close does not give
+// the batch up at once. With wait false (Flush) it returns false at once when there is no token.
+func (e *Exporter) authorization(wait bool, deadline time.Time) (string, bool) {
 	if e.token == "" {
 		return "", true
 	}
-	for {
+	read := func() string {
 		if b, err := os.ReadFile(e.token); err == nil {
 			if t := strings.TrimSpace(string(b)); t != "" {
-				return "Bearer " + t, true
+				return "Bearer " + t
 			}
+		}
+		return ""
+	}
+	closing := false
+	for {
+		if c, cd := e.closingState(); c {
+			closing = true
+			deadline = cd
+		}
+		if auth := read(); auth != "" {
+			return auth, true
 		}
 		if !wait {
 			return "", false
 		}
-		select {
-		case <-time.After(TokenWait):
-		case <-e.stop:
+		now := time.Now()
+		if !deadline.IsZero() && !now.Before(deadline) {
 			return "", false
+		}
+		d := TokenWait
+		if !deadline.IsZero() {
+			if left := deadline.Sub(now); d > left {
+				d = left
+			}
+		}
+		if d <= 0 {
+			return "", false
+		}
+		timer := time.NewTimer(d)
+		if closing {
+			<-timer.C
+		} else {
+			select {
+			case <-timer.C:
+			case <-e.stop:
+				timer.Stop()
+				// loop top switches to Close's deadline and keeps waiting for the token until then
+			}
 		}
 	}
 }

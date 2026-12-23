@@ -1529,7 +1529,8 @@ sa=json.dumps(['system:serviceaccount:ambit-system:','system:serviceaccount:ambi
 m=pols['ambit-mcpserver-pod-settings']
 assert m['matchConstraints']['resourceRules']==[{'apiGroups':['toolhive.stacklok.dev'],'apiVersions':['*'],'operations':['CREATE','UPDATE'],'resources':['mcpservers']}], m
 assert var('ambit-mcpserver-pod-settings','ambitSA')==sa
-assert [v['expression'] for v in m['validations']]==['!variables.ambitSA || (!object.?spec.?serviceAccount.hasValue() && !object.?spec.?podTemplateSpec.hasValue() && !object.?spec.?volumes.hasValue()) || (request.operation == \"UPDATE\" && object.?spec.?serviceAccount == oldObject.?spec.?serviceAccount && object.?spec.?podTemplateSpec == oldObject.?spec.?podTemplateSpec && object.?spec.?volumes == oldObject.?spec.?volumes)'], m['validations']
+assert var('ambit-mcpserver-pod-settings','controller')=='request.userInfo.username == \"system:serviceaccount:ambit-system:ambit-controller\"'
+assert [v['expression'] for v in m['validations']]==['!variables.ambitSA || (!object.?spec.?serviceAccount.hasValue() && !object.?spec.?podTemplateSpec.hasValue() && !object.?spec.?volumes.hasValue()) || (variables.controller && !object.?spec.?serviceAccount.hasValue() && !object.?spec.?volumes.hasValue() && variables.temporaryFolderOnly) || (request.operation == \"UPDATE\" && object.?spec.?serviceAccount == oldObject.?spec.?serviceAccount && object.?spec.?podTemplateSpec == oldObject.?spec.?podTemplateSpec && object.?spec.?volumes == oldObject.?spec.?volumes)'], m['validations']
 assert 'serviceAccount, podTemplateSpec or volumes' in m['validations'][0]['message']
 assert bnd['ambit-mcpserver-pod-settings']['matchResources']['namespaceSelector']=={'matchExpressions':[{'key':'kubernetes.io/metadata.name','operator':'In','values':['ambit-system','ambit-system-grants']}]}, bnd
 r=pols['ambit-router-scale-only']

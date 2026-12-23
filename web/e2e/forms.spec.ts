@@ -454,3 +454,34 @@ test("the form's fields, errors and button fit inside the form at phone width", 
   expect(outside).toEqual([]);
   await snap(page, "form-model-phone");
 });
+
+test("server: an admin who adds an image server can give it a temporary folder; a request and a URL server cannot", async ({ page }) => {
+  const sent = await setup(page);
+  await signIn(page);
+  await page.goto("/servers/new");
+  const form = page.getByRole("form", { name: "Add server" });
+  await expect(form.getByText("Files are lost when the server restarts.")).toBeVisible();
+  await form.getByLabel("Name", { exact: true }).fill("Memory");
+  await form.getByLabel("Image, pinned by digest").fill(digest);
+  await form.getByLabel("Give the server a folder it can write to").check();
+  await form.getByLabel("Size limit (MiB)").fill("2000");
+  await form.getByLabel("Path").fill("/etc/x");
+  await form.getByRole("button", { name: "Add server" }).click();
+  await expect(form.getByRole("alert").filter({ hasText: "a whole number from 1 to 1024" })).toBeVisible();
+  await expect(form.getByRole("alert").filter({ hasText: "a system folder" })).toBeVisible();
+  expect(sent).toHaveLength(0);
+  await snap(page, "form-server-temporary-folder");
+  // the other two ways do not show the setting
+  await form.getByLabel("Already running elsewhere, reached by URL").check();
+  await expect(form.getByText("Temporary folder")).toHaveCount(0);
+  await page.getByLabel("Ask for it (another approver decides)").check();
+  await page.getByLabel("In the cluster, from a container image").check();
+  await expect(page.getByText("Temporary folder")).toHaveCount(0);
+  await page.getByLabel("Add the server now (no approval)").check();
+  await form.getByLabel("Image, pinned by digest").fill(digest);
+  await form.getByLabel("Size limit (MiB)").fill("32");
+  await form.getByLabel("Path").fill("/data");
+  await form.getByRole("button", { name: "Add server" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].body).toMatchObject({ temporaryFolder: { sizeMiB: 32, mountPath: "/data" } });
+});

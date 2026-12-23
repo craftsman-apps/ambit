@@ -614,3 +614,36 @@ func TestServerRequestRefusesATypedNameThatEndsInProxyOrHeadlessForAServerWithSe
 		}
 	}
 }
+
+// Only an admin's direct addition carries a temporary folder. A request that names one is refused and nothing is kept.
+func TestTemporaryFolderOnlyWhenAnAdminAdds(t *testing.T) {
+	h, c, a := serversFixture(t)
+	admin := user(a, "admin@example.com", RoleAdmin)
+	folder := &v1.TemporaryFolder{SizeMiB: 64, MountPath: "/data"}
+	r := do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer, "eng"), RequestInput{ServerName: "memory", Image: echoDigest, TemporaryFolder: folder})
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "A request cannot ask for a temporary folder") || !strings.Contains(r.Body.String(), `"field":"temporaryFolder"`) {
+		t.Fatalf("request: %d %s", r.Code, r.Body)
+	}
+	var qs v1.ServerRequestList
+	if err := c.List(t.Context(), &qs); err != nil || len(qs.Items) != 0 {
+		t.Fatalf("a refused request was kept: %v %d", err, len(qs.Items))
+	}
+	if r := do(t, h, "POST", "/api/servers", user(a, "user11@example.com", RoleApprover), RequestInput{ServerName: "memory", Image: echoDigest, TemporaryFolder: folder}); r.Code != http.StatusForbidden {
+		t.Fatalf("an approver added a server: %d", r.Code)
+	}
+	if r := do(t, h, "POST", "/api/servers", admin, RequestInput{ServerName: "memory", Image: echoDigest, TemporaryFolder: folder}); r.Code != http.StatusCreated {
+		t.Fatalf("add: %d %s", r.Code, r.Body)
+	}
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "memory"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	if f := srv.Spec.TemporaryFolder; f == nil || *f != *folder {
+		t.Fatalf("spec %+v", srv.Spec)
+	}
+	for _, s := range decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", admin, nil).Body.String()) {
+		if got := s.TemporaryFolder; (s.Name == "memory") != (got != nil) {
+			t.Errorf("%s: temporaryFolder %+v", s.Name, got)
+		}
+	}
+}

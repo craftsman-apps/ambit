@@ -84,15 +84,19 @@ function ServerForm({ how, admin, onHow, nameFromAddress }: { how: How; admin: b
   const approvers = useApprovers();
   const [remote, setRemote] = useState(false);
   const [pr, setPR] = useState<PullRequest | null>(null);
+  const [folder, setFolder] = useState({ on: false, sizeMiB: "64", mountPath: "/tmp" });
   const fromAddress = useMemo(() => addressName(nameFromAddress), [nameFromAddress]);
   const [f, setF] = useState<RequestInput>({ ...empty, displayName: fromAddress.name });
   const set = (k: keyof RequestInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
   const where = (r: boolean) => { setRemote(r); setF({ ...f, image: "", url: "", connection: "", transport: r ? "streamable-http" : "stdio" }); };
   // The console makes the server's name from the display name; the form sends only the display name.
-  const body = () => ({ ...f, serverName: undefined, displayName: f.displayName.trim() });
+  // Only an admin who adds an image server can set a temporary folder.
+  const withFolder = (h: How) => h === "add" && !remote && folder.on;
+  const body = (h: How) => ({ ...f, serverName: undefined, displayName: f.displayName.trim(),
+    temporaryFolder: withFolder(h) ? { sizeMiB: Number(folder.sizeMiB), mountPath: folder.mountPath } : undefined });
   const send = useMutation({
     // The choice is a variable of the call, not read later: a call that waits (offline) or is in flight keeps the endpoint it was sent to.
-    mutationFn: (h: How) => sendJSON("POST", h === "add" ? "/api/servers" : "/api/server-requests", body()),
+    mutationFn: (h: How) => sendJSON("POST", h === "add" ? "/api/servers" : "/api/server-requests", body(h)),
     onSuccess: (res, h) => {
       qc.invalidateQueries();
       if (h === "request") navigate({ to: "/servers" }); // the request shows in the queue, with Withdraw
@@ -102,9 +106,9 @@ function ServerForm({ how, admin, onHow, nameFromAddress }: { how: How; admin: b
   });
   // "new" is reserved: the page /servers/new adds a server, so the console never names a server "new".
   const taken = useMemo(() => new Set(["new", ...(servers.data ?? []).map((s) => s.name), ...(requests.data ?? []).filter((q) => !q.decision).map((q) => q.serverName)]), [servers.data, requests.data]);
-  const problems = serverProblems({ displayName: f.displayName, image: f.image, url: f.url, remote, transport: f.transport, reason: f.reason });
-  const form = useCreateForm({ problems, mutation: send, values: { f, remote, how }, send: () => send.mutate(how),
-    fields: ["displayName", "serverName", "transport", "reason", ...(remote ? ["url", "connection"] : ["image"])] }); // only the fields on the screen
+  const problems = serverProblems({ displayName: f.displayName, image: f.image, url: f.url, remote, transport: f.transport, reason: f.reason, folder: withFolder(how) ? folder : undefined });
+  const form = useCreateForm({ problems, mutation: send, values: { f, remote, how, folder }, send: () => send.mutate(how),
+    fields: ["displayName", "serverName", "transport", "reason", ...(remote ? ["url", "connection"] : ["image"]), ...(withFolder(how) ? ["sizeMiB", "mountPath"] : [])] }); // only the fields on the screen
   const e = form.errors;
   const others = approvers.data?.approvers ?? [];
   if (pr) return <PullRequestNotice pr={pr} repository={config?.repository} onDone={() => navigate({ to: "/servers" })} />;
@@ -160,6 +164,23 @@ function ServerForm({ how, admin, onHow, nameFromAddress }: { how: How; admin: b
           {!remote && <option value="stdio">stdio</option>}<option value="streamable-http">streamable-http</option><option value="sse">sse</option>
         </select>}
       </Field>
+      {how === "add" && !remote && (
+        <fieldset className="space-y-2">
+          <legend className="mb-1 text-muted">Temporary folder</legend>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={folder.on} disabled={send.isPending} onChange={(ev) => setFolder({ ...folder, on: ev.target.checked })} /> Give the server a folder it can write to</label>
+          <p className="text-small text-muted">Files are lost when the server restarts.</p>
+          {folder.on && (
+            <>
+              <Field name="sizeMiB" label="Size limit (MiB)" error={e.sizeMiB}>
+                {(p) => <input {...p} className={inputClass} inputMode="numeric" value={folder.sizeMiB} onChange={(ev) => setFolder({ ...folder, sizeMiB: ev.target.value })} />}
+              </Field>
+              <Field name="mountPath" label="Path" error={e.mountPath}>
+                {(p) => <input {...p} className={inputClass} value={folder.mountPath} onChange={(ev) => setFolder({ ...folder, mountPath: ev.target.value })} />}
+              </Field>
+            </>
+          )}
+        </fieldset>
+      )}
       <Field name="reason" label={how === "add" ? "Why the team needs it" : "Why your team needs it"} optional error={e.reason}>
         {(p) => <textarea {...p} className={cn(inputClass, "font-sans")} rows={3} value={f.reason} onChange={set("reason")} />}
       </Field>

@@ -80,6 +80,8 @@ type ServerView struct {
 	// FrontDoor: the server is marked for the public front door, acknowledged, and has no per-person sign-in (the
 	// controller's OnFrontDoor; experimental in 0.8.x). It is served there only while the install's front door is on.
 	FrontDoor bool `json:"frontDoor"`
+	// TemporaryFolder is the folder the server can write to, when it has one.
+	TemporaryFolder *v1.TemporaryFolder `json:"temporaryFolder,omitempty"`
 }
 
 type RequestView struct {
@@ -116,6 +118,8 @@ type RequestInput struct {
 	Connection  string `json:"connection"`
 	Transport   string `json:"transport"`
 	Reason      string `json:"reason"`
+	// TemporaryFolder is set only when an admin adds a server (addServer); a request cannot carry it.
+	TemporaryFolder *v1.TemporaryFolder `json:"temporaryFolder,omitempty"`
 }
 
 // remoteURLRE is the CRD's pattern: no query or fragment, where tokens tend to leak.
@@ -195,7 +199,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 			Ready: "Unknown", Tools: listedTools(s.Status.Tools), RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
 			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s), ToolChanges: toolChanges(s), ToolsVersion: toolsVersion(s),
 			ToolPinningOff: controller.PerPersonUnpinned(s),
-			FrontDoor:      controller.OnFrontDoor(s)}
+			FrontDoor:      controller.OnFrontDoor(s), TemporaryFolder: s.Spec.TemporaryFolder}
 		if v.Tools == nil {
 			v.Tools = []v1.Tool{}
 		}
@@ -675,6 +679,10 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 	if !decodeInto(w, r, &in) {
 		return
 	}
+	if in.TemporaryFolder != nil {
+		writeFieldErr(w, badField("temporaryFolder", "A request cannot ask for a temporary folder. Send the request without it, or ask an admin to add the server."))
+		return
+	}
 	derived := in.ServerName == "" // the console picks the name; with a name from the caller, a taken name is an error
 	transport := defaultTransport(in)
 	var q *v1.ServerRequest
@@ -1129,7 +1137,8 @@ func (c *Catalog) addServer(w http.ResponseWriter, r *http.Request, s Session) {
 	}
 	srv := &v1.Server{
 		ObjectMeta: metav1.ObjectMeta{Name: in.ServerName, Namespace: c.Namespace, Annotations: map[string]string{addedByKey: s.Email}},
-		Spec:       v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: defaultTransport(in), DisplayName: in.DisplayName},
+		Spec: v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: defaultTransport(in), DisplayName: in.DisplayName,
+			TemporaryFolder: in.TemporaryFolder},
 	}
 	ev := AppEvent{Action: AppAdded, Actor: s.Email, Role: s.Role, Server: in.ServerName, Image: in.Image, URL: in.URL, Comment: in.Reason}
 	if c.GitOps != nil {

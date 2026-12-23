@@ -286,7 +286,7 @@ noemail=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.
 grep -q -- '--require-email=false' <<<"$noemail" || { echo "FAIL chart: controller flag"; exit 1; }
 check_qs "pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy'}
 # No Lease-holder check in admission: the API server's parameter cache can go stale and lock out every key write.
-assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer','ambit-access-log-fence','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-capture-state-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators'}, list(pols)
+assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer','ambit-access-log-fence','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-capture-state-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators','ambit-console-server-status'}, list(pols)
 assert all(('paramKind' in p)==(n=='ambit-mcpserver-secrets') for n,p in pols.items()), pols
 w=pols['ambit-keys-writer']
 assert w['failurePolicy']=='Fail', w
@@ -300,10 +300,10 @@ assert [v['expression'] for v in w['validations']]==['variables.console || varia
 assert w['validations'][0]['message']=='only the Ambit console may write personal API key objects', w
 sel=['ambitproject.dev/key','ambitproject.dev/key-owner-record','ambitproject.dev/key-event','ambitproject.dev/agent','ambitproject.dev/agent-stops','ambitproject.dev/oauth-rotation']
 bs={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding'}
-assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-access-log-fence','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-capture-state-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators'}, list(bs)
+assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-access-log-fence','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-capture-state-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets','ambit-toolhive-workload-secrets','ambit-toolhive-secret-refs','ambit-workload-creators','ambit-console-server-status'}, list(bs)
 assert all(('paramRef' in b)==(n=='ambit-mcpserver-secrets') for n,b in bs.items()), bs
 bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name'); bs.pop('ambit-access-mode-writer'); bs.pop('ambit-access-log-fence'); bs.pop('ambit-capture-writer'); bs.pop('ambit-capture-keys-writer'); bs.pop('ambit-capture-state-writer')
-bs.pop('ambit-sa-token-secrets'); bs.pop('ambit-mcpserver-pod-settings'); bs.pop('ambit-router-scale-only'); bs.pop('ambit-component-accounts'); bs.pop('ambit-workload-host-settings'); bs.pop('ambit-mcpserver-proxy-accounts'); bs.pop('ambit-mcpserver-secrets'); bs.pop('ambit-toolhive-workload-secrets'); bs.pop('ambit-toolhive-secret-refs'); bs.pop('ambit-workload-creators')
+bs.pop('ambit-sa-token-secrets'); bs.pop('ambit-mcpserver-pod-settings'); bs.pop('ambit-router-scale-only'); bs.pop('ambit-component-accounts'); bs.pop('ambit-workload-host-settings'); bs.pop('ambit-mcpserver-proxy-accounts'); bs.pop('ambit-mcpserver-secrets'); bs.pop('ambit-toolhive-workload-secrets'); bs.pop('ambit-toolhive-secret-refs'); bs.pop('ambit-workload-creators'); bs.pop('ambit-console-server-status')
 for n,b in bs.items():
   i=int(n[-1])
   assert b['policyName']=='ambit-keys-writer' and b['validationActions']==['Deny'], b
@@ -342,6 +342,34 @@ print(bs)'; }
 [[ "$(role_bs --set limits.enabled=true --set notifications.enabled=true)" == "[{'apiGroups': ['ambitproject.dev'], 'resources': ['budgets/status'], 'verbs': ['patch']}]" ]] || { echo "FAIL chart: budgets and notifications on must render exactly the budgets/status patch rule: $(role_bs --set limits.enabled=true --set notifications.enabled=true)"; exit 1; }
 [[ "$(role_bs --set limits.enabled=true --set notifications.enabled=false)" == "[]" ]] || { echo "FAIL chart: only budgets on must render no budgets/status rule: $(role_bs --set limits.enabled=true --set notifications.enabled=false)"; exit 1; }
 [[ "$(role_bs --set limits.enabled=false --set notifications.enabled=true)" == "[]" ]] || { echo "FAIL chart: only notifications on must render no budgets/status rule: $(role_bs --set limits.enabled=false --set notifications.enabled=true)"; exit 1; }
+# Status admission: the console may change only its fields of a Budget status (alerts) and a Server status (approvedTools).
+lim=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set limits.enabled=true,notifications.enabled=true,notifications.webhook.existingSecret=x)
+qs=$lim check_qs "p=one('ValidatingAdmissionPolicy','ambit-console-budget-status')['spec']
+assert p['failurePolicy']=='Fail', p
+r=p['matchConstraints']['resourceRules']
+assert r==[{'apiGroups':['ambitproject.dev'],'apiVersions':['*'],'operations':['UPDATE'],'resources':['budgets/status']}], r
+e=p['validations'][0]['expression']
+assert 'request.userInfo.username !=' in e and 'system:serviceaccount:ambit-system:ambit-console' in e and 'object.?status.?conditions.orValue([]) == oldObject.?status.?conditions.orValue([])' in e, e
+assert p['validations'][0]['message']=='the Ambit console may change only status.alerts of a Budget', p
+b=one('ValidatingAdmissionPolicyBinding','ambit-console-budget-status')['spec']
+assert b=={'policyName':'ambit-console-budget-status','validationActions':['Deny'],'matchResources':{'namespaceSelector':{'matchLabels':{'kubernetes.io/metadata.name':'ambit-system'}}}}, b
+p=one('ValidatingAdmissionPolicy','ambit-console-server-status')['spec']
+assert p['failurePolicy']=='Fail' and p['matchConstraints']['resourceRules']==[{'apiGroups':['ambitproject.dev'],'apiVersions':['*'],'operations':['UPDATE'],'resources':['servers/status']}], p
+e=p['validations'][0]['expression']
+for f in ('tools','clashingTools','toolPinningRequired','conditions'):
+  assert 'object.?status.?%s'%f in e and 'oldObject.?status.?%s'%f in e, (f,e)
+assert 'request.userInfo.username !=' in e and 'system:serviceaccount:ambit-system:ambit-console' in e and 'approvedTools' not in e, e
+assert p['validations'][0]['message']=='the Ambit console may change only status.approvedTools of a Server', p
+b=one('ValidatingAdmissionPolicyBinding','ambit-console-server-status')['spec']
+assert b['policyName']=='ambit-console-server-status' and b['validationActions']==['Deny'] and b['matchResources']['namespaceSelector']=={'matchLabels':{'kubernetes.io/metadata.name':'ambit-system'}}, b" "admission: the console may change only the alerts of a Budget and the approved tools of a Server"
+nolim=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set limits.enabled=false,notifications.enabled=true,notifications.webhook.existingSecret=x --show-only templates/console/rbac.yaml --show-only templates/console/admission.yaml)
+! grep -q 'budgets/status' <<<"$nolim" || { echo "FAIL chart: limits.enabled=false renders a budgets/status policy or rule"; exit 1; }
+! grep -q 'ambit-console-budget-status' <<<"$nolim" || { echo "FAIL chart: limits.enabled=false renders the console budget status policy"; exit 1; }
+grep -q 'ambit-console-server-status' <<<"$nolim" || { echo "FAIL chart: the console Server status policy must render with limits off too"; exit 1; }
+nonotif=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set limits.enabled=true,notifications.enabled=false --show-only templates/console/admission.yaml)
+! grep -q 'budgets/status' <<<"$nonotif" || { echo "FAIL chart: notifications.enabled=false renders a budgets/status policy or rule"; exit 1; }
+! grep -q 'ambit-console-budget-status' <<<"$nonotif" || { echo "FAIL chart: notifications.enabled=false renders the console budget status policy"; exit 1; }
+grep -q 'ambit-console-server-status' <<<"$nonotif" || { echo "FAIL chart: the console Server status policy must render with notifications off too"; exit 1; }
 check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}

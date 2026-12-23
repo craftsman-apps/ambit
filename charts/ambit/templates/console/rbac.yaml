@@ -101,6 +101,7 @@ rules:
 {{- if and .Values.limits.enabled (.Values.notifications | default dict).enabled }}
   # Budget alerts: the console writes the alerts of a group limit into the Budget's status (a patch). The controller
   # writes the conditions of the same status; both use the resource version they read, so neither removes the other's part.
+  # The admission policy ambit-console-budget-status (console/admission.yaml) refuses any other change of the status by the console.
   - apiGroups: [ambitproject.dev]
     resources: [budgets/status]
     verbs: [patch]
@@ -115,7 +116,8 @@ rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, create, update]
-  # Approving changed tool definitions (journey A6) writes Server status.
+  # Approving changed tool definitions (journey A6) writes Server status. The admission policy ambit-console-server-status
+  # (console/admission.yaml) limits the console to status.approvedTools.
   - apiGroups: [ambitproject.dev]
     resources: [servers/status]
     verbs: [update]

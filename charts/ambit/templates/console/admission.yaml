@@ -1,0 +1,71 @@
+{{- $ns := .Release.Namespace }}
+{{- $console := printf "system:serviceaccount:%s:ambit-console" $ns }}
+# The console writes only its own part of a status: a Budget's alerts (the alert loop's merge patch of status.alerts) and a
+# Server's approved tools (the approval of changed tool definitions, a status update). The controller writes the conditions
+# and the other fields of both statuses; all other accounts are not touched.
+{{- if and .Values.limits.enabled (.Values.notifications | default dict).enabled }}
+# The console has patch on budgets/status only where budgets and notifications are enabled (console/rbac.yaml).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-console-budget-status
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [ambitproject.dev]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [budgets/status]
+  validations:
+    # status.conditions (the controller's part) must stay as it was; status.alerts is the console's. A status or a field that is
+    # absent is the same as an empty one on that side.
+    - expression: >-
+        request.userInfo.username != {{ $console | quote }} ||
+        object.?status.?conditions.orValue([]) == oldObject.?status.?conditions.orValue([])
+      message: "the Ambit console may change only status.alerts of a Budget"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-console-budget-status
+spec:
+  policyName: ambit-console-budget-status
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
+---
+{{- end }}
+# The console has update on servers/status in every mode (console/rbac.yaml).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-console-server-status
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [ambitproject.dev]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [servers/status]
+  validations:
+    # Only status.approvedTools belongs to the console; the tools, clashing tools, the pinning flag and the conditions (the
+    # controller's part) must stay as they were. A status or a field that is absent is the same as an empty one on that side.
+    - expression: >-
+        request.userInfo.username != {{ $console | quote }} ||
+        (object.?status.?tools.orValue([]) == oldObject.?status.?tools.orValue([]) &&
+        object.?status.?clashingTools.orValue([]) == oldObject.?status.?clashingTools.orValue([]) &&
+        object.?status.?toolPinningRequired.orValue(false) == oldObject.?status.?toolPinningRequired.orValue(false) &&
+        object.?status.?conditions.orValue([]) == oldObject.?status.?conditions.orValue([]))
+      message: "the Ambit console may change only status.approvedTools of a Server"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-console-server-status
+spec:
+  policyName: ambit-console-server-status
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }

@@ -800,7 +800,7 @@ func (s *KeyService) OffboardKeys(ctx context.Context, email, trigger string) (i
 		if exists && o.Offboarded {
 			return false, nil
 		}
-		o.Offboarded = true
+		o.Offboarded, o.OAuthGroups, o.OAuthSignedIn = true, nil, time.Time{}
 		return true, nil
 	})
 	if err != nil {

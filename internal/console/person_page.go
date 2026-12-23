@@ -37,18 +37,21 @@ type PersonRef struct {
 
 // PersonPage is the answer of GET /api/people/{id}.
 type PersonPage struct {
-	Email       string              `json:"email"`
-	Person      string              `json:"person"` // for the Audit filter
-	State       string              `json:"state"`  // active, held or offboarded
-	Groups      []string            `json:"groups"`
-	GroupsAsOf  *time.Time          `json:"groupsAsOf"` // the sign-in the groups are from; null: Ambit has not read them
-	Models      []PersonModel       `json:"models"`
-	Servers     []PersonServerView  `json:"servers"`
-	Keys        []KeyView           `json:"keys"` // never the key itself or its hash
-	Agents      []PersonAgent       `json:"agents"`
-	Connections []PersonConnection  `json:"connections"`
-	Budgets     []PersonBudget      `json:"budgets"`
-	Offboarding []PersonOffboarding `json:"offboarding"`
+	Email      string     `json:"email"`
+	Person     string     `json:"person"`     // for the Audit filter
+	State      string     `json:"state"`      // active, held or offboarded
+	Groups     []string   `json:"groups"`     // from the last console sign-in (also `ambit key create`)
+	GroupsAsOf *time.Time `json:"groupsAsOf"` // its date; null: Ambit has not read them from such a sign-in
+	// From the last OAuth sign-in: an agent or app that the person connected.
+	OAuthGroups     []string            `json:"oauthGroups"`
+	OAuthGroupsAsOf *time.Time          `json:"oauthGroupsAsOf"`
+	Models          []PersonModel       `json:"models"`
+	Servers         []PersonServerView  `json:"servers"`
+	Keys            []KeyView           `json:"keys"` // never the key itself or its hash
+	Agents          []PersonAgent       `json:"agents"`
+	Connections     []PersonConnection  `json:"connections"`
+	Budgets         []PersonBudget      `json:"budgets"`
+	Offboarding     []PersonOffboarding `json:"offboarding"`
 }
 
 type PersonModel struct {
@@ -159,8 +162,13 @@ func (c *Catalog) holder(ctx context.Context, email string) (holder, error) {
 	if people := personsOf(o); len(people) > 1 {
 		h.earlier, h.since = true, people[len(people)-1].Since
 	}
+	// A record that was bound to this holder before a bind cleared the groups still has the former holder's. A sign-in time has
+	// whole seconds, so the bind time is cut to them.
+	if h.earlier && !h.SignedIn.IsZero() && h.SignedIn.Before(h.BoundAt.Truncate(time.Second)) {
+		h.Groups, h.SignedIn = nil, time.Time{}
+	}
 	if o.Released { // the address was provisioned again and its next person has not signed in: nothing of the record is theirs
-		h.earlier, h.Person, h.Groups, h.SignedIn = true, "", nil, time.Time{}
+		h.earlier, h.Person, h.Groups, h.SignedIn, h.OAuthGroups, h.OAuthSignedIn = true, "", nil, time.Time{}, nil, time.Time{}
 	}
 	erased, err := erasedHolder(ctx, c.Erased, email, h.since)
 	if err != nil {
@@ -257,12 +265,21 @@ func (c *Catalog) recordPersonViewed(s Session, person string) {
 
 func (c *Catalog) describePerson(r *http.Request, email string, h holder) (PersonPage, error) {
 	ctx := r.Context()
-	p := PersonPage{Email: email, Person: h.Person, State: "active", Groups: nonNil(h.Groups), Models: []PersonModel{},
+	p := PersonPage{Email: email, Person: h.Person, State: "active", Groups: nonNil(h.Groups), OAuthGroups: nonNil(h.OAuthGroups), Models: []PersonModel{},
 		Servers: []PersonServerView{}, Keys: []KeyView{}, Agents: []PersonAgent{}, Connections: []PersonConnection{},
 		Budgets: []PersonBudget{}, Offboarding: []PersonOffboarding{}}
 	if !h.SignedIn.IsZero() {
 		p.GroupsAsOf = &h.SignedIn
 	}
+	if !h.OAuthSignedIn.IsZero() {
+		p.OAuthGroupsAsOf = &h.OAuthSignedIn
+	}
+	// The gateway allows what the groups of a key or of a token allow, so the page lists what either sign-in gave.
+	// ponytail: one union; a model without a price is hidden when any of these groups has a dollar budget, though the other
+	// sign-in's credentials may still call it. Compute per sign-in if that is ever asked.
+	groups := slices.Concat(h.Groups, h.OAuthGroups)
+	slices.Sort(groups)
+	groups = slices.Compact(groups)
 	switch {
 	case h.Offboarded && !h.Released:
 		p.State = "offboarded"
@@ -270,7 +287,7 @@ func (c *Catalog) describePerson(r *http.Request, email string, h holder) (Perso
 		p.State = "held"
 	}
 	if p.State == "active" {
-		if err := c.personAccess(r, email, h.Groups, &p); err != nil {
+		if err := c.personAccess(r, email, groups, &p); err != nil {
 			return p, err
 		}
 	}
@@ -292,7 +309,7 @@ func (c *Catalog) describePerson(r *http.Request, email string, h holder) (Perso
 	if err := c.personConnections(ctx, email, h, &p); err != nil {
 		return p, err
 	}
-	if err := c.personBudgets(ctx, email, h, &p); err != nil {
+	if err := c.personBudgets(ctx, email, h, groups, &p); err != nil {
 		return p, err
 	}
 	if c.SCIM != nil {
@@ -391,7 +408,7 @@ func (c *Catalog) personConnections(ctx context.Context, email string, h holder,
 
 // personBudgets lists the Budgets of the person's groups, and those that counted a call of theirs today. The counters are
 // kept per address: on the day the address moved, the person's own count is not shown.
-func (c *Catalog) personBudgets(ctx context.Context, email string, h holder, p *PersonPage) error {
+func (c *Catalog) personBudgets(ctx context.Context, email string, h holder, groups []string, p *PersonPage) error {
 	if c.Budgets == nil {
 		return nil
 	}
@@ -410,7 +427,7 @@ func (c *Catalog) personBudgets(ctx context.Context, email string, h holder, p *
 		if i >= 0 {
 			use = b.Users[i]
 		}
-		if !slices.Contains(h.Groups, b.Group) && (i < 0 || movedToday) {
+		if !slices.Contains(groups, b.Group) && (i < 0 || movedToday) {
 			continue
 		}
 		known := func(v float64, own bool) *float64 {

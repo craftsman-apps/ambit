@@ -252,7 +252,11 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		}
 		subject = claims.OID
 	}
-	person, err := s.Backend.Person(r.Context(), email, claims.Issuer, subject)
+	groups := claims.Groups
+	if len(groups) > 200 {
+		groups = groups[:200]
+	}
+	person, err := s.Backend.Person(r.Context(), email, claims.Issuer, subject, groups)
 	var refused ErrRefused
 	switch {
 	case errors.As(err, &refused):
@@ -264,10 +268,6 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		s.refuse(refusal.Event{Area: refusal.OAuthSignIn, Reason: "person-unavailable", Actor: who, Status: http.StatusServiceUnavailable})
 		plain(w, 503, "Sign-in is not available now. Try again in a minute.")
 		return
-	}
-	groups := claims.Groups
-	if len(groups) > 200 {
-		groups = groups[:200]
 	}
 	// The consent step belongs to this browser: Hydra hands the context back with the consent request, and a cookie that
 	// is sealed for this id is asked for there. (Hydra's own challenge strings change from step to step.)

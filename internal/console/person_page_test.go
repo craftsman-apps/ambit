@@ -413,3 +413,103 @@ func TestPersonPageLeavesOutUnmarkedThingsThatAreNotAdopted(t *testing.T) {
 		t.Errorf("%d %s", code, body)
 	}
 }
+
+// oauthSignIn is the person call that ambit-auth makes after it verified a sign-in at the identity provider.
+func (f *viewsFixture) oauthSignIn(t *testing.T, email string, groups ...string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"email": email, "issuer": srcAcme, "sub": "views-" + email, "groups": groups})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	(&OAuthAPI{Keys: f.keys}).person(w, httptest.NewRequest("POST", "/internal/oauth/v1/person", strings.NewReader(string(body))))
+	if w.Code != http.StatusOK {
+		t.Fatalf("person call: %d %s", w.Code, w.Body)
+	}
+}
+
+// The groups of an OAuth sign-in are on the page, with their own date. Nothing that keys or Budgets read changes.
+func TestPersonPageShowsTheGroupsOfAnOAuthSignIn(t *testing.T) {
+	f := newViewsFixture(t)
+	ctx := context.Background()
+	state := func() string {
+		o, err := f.keys.owner(ctx, viewerEmail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := f.keys.list(ctx, viewerEmail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var budgets v1.BudgetList
+		if err := f.c.List(ctx, &budgets); err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(map[string]any{"groups": o.Groups, "signedIn": o.SignedIn, "keys": keys, "budgets": budgets.Items})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	before := state()
+	f.oauthSignIn(t, viewerEmail, "eng")
+	if after := state(); after != before {
+		t.Errorf("the OAuth sign-in changed\n%s\ninto\n%s", before, after)
+	}
+	code, p, body := f.personPage(t, f.person[viewerEmail])
+	if code != http.StatusOK || len(p.Groups) != 0 || p.GroupsAsOf != nil || !slices.Equal(p.OAuthGroups, []string{"eng"}) || p.OAuthGroupsAsOf == nil {
+		t.Fatalf("%d %s", code, body)
+	}
+	if !slices.ContainsFunc(p.Models, func(m PersonModel) bool { return m.Name == "nemotron" }) {
+		t.Errorf("a model of the group is missing: %s", body)
+	}
+}
+
+// The groups of an OAuth sign-in go with a new holder of the address and with an offboarding or an erasure.
+func TestOAuthGroupsAreRemovedWithTheOldOnes(t *testing.T) {
+	ctx := context.Background()
+	for name, do := range map[string]func(*viewsFixture) error{
+		"released, then a new holder": func(f *viewsFixture) error {
+			if _, _, err := f.keys.changeOwner(ctx, viewerEmail, nil, func(o *Owner, _ bool) (bool, error) {
+				o.Released = true
+				return true, nil
+			}); err != nil {
+				return err
+			}
+			_, err := f.keys.BindPerson(ctx, viewerEmail, signIn1(srcAcme, "the-next-one"), ViaConsole)
+			return err
+		},
+		"offboarded": func(f *viewsFixture) error {
+			_, err := f.keys.OffboardKeys(ctx, viewerEmail, "scim DELETE")
+			return err
+		},
+		"erased": func(f *viewsFixture) error { return f.keys.ClearErasedSubject(ctx, viewerEmail, f.person[viewerEmail]) },
+	} {
+		f := newViewsFixture(t)
+		f.oauthSignIn(t, viewerEmail, "eng")
+		if err := do(f); err != nil {
+			t.Fatal(name, err)
+		}
+		o, err := f.keys.owner(ctx, viewerEmail)
+		if err != nil || len(o.OAuthGroups) != 0 || !o.OAuthSignedIn.IsZero() {
+			t.Errorf("%s: %v %v %v", name, o.OAuthGroups, o.OAuthSignedIn, err)
+		}
+	}
+}
+
+// A record that was bound to a new holder before the groups were cleared at a bind: they are not the new holder's.
+func TestPersonPageIgnoresGroupsFromBeforeTheBind(t *testing.T) {
+	f := newViewsFixture(t)
+	f.signedIn(t, viewerEmail, "eng")
+	if _, _, err := f.keys.changeOwner(context.Background(), viewerEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Previous = append(o.Previous, PersonPrevious{Person: o.Person, Until: o.SignedIn.Add(time.Hour)})
+		o.Person, o.BoundAt = nextPerson, o.SignedIn.Add(time.Hour)
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, p, body := f.personPage(t, nextPerson)
+	if code != http.StatusOK || len(p.Groups) != 0 || p.GroupsAsOf != nil {
+		t.Errorf("%d %s", code, body)
+	}
+}

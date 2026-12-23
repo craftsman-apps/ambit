@@ -85,7 +85,7 @@ spec:
           ambit_n: string(llmRequest.n)
           ambit_max_tokens: string(llmRequest.max_tokens)
           ambit_stored_input: |-
-            (has(llmRequest.previous_response_id) && llmRequest.previous_response_id != null) || (has(llmRequest.conversation) && llmRequest.conversation != null) || (has(llmRequest.prompt) && llmRequest.prompt != null) || toJson(llmRequest).matches('(?i)"(file_id|file_url)":"|"image_url":("|[{][^{}]*"url":")(https?|gs):|"source":[{][^{}]*"url":"|"type":"item_reference"') ? "1" : ""
+            (has(llmRequest.previous_response_id) && llmRequest.previous_response_id != null) || (has(llmRequest.conversation) && llmRequest.conversation != null) || (has(llmRequest.prompt) && llmRequest.prompt != null) || toJson(llmRequest).matches('(?i)"(file_id|file_url)":"|"file_data":"https?:|"(image|video|audio)_url":("|[{][^{}]*"url":")(https?|gs):|"source":[{][^{}]*"url":"|"type":"item_reference"') ? "1" : ""
 ---
 # The routing label (x-ambit-route) is set only by Ambit (ambit-router, PR 2). A client's own copy is removed at
 # the Gateway, before routing. PreRouting matters: a Gateway-level transformation in the normal phase is replaced
@@ -151,10 +151,9 @@ spec:
         remove: [x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset]
         {{- end }}
         {{- $noKey := printf "authorization failed: no Ambit key or token was sent. Send your Ambit key in the header \\\"Authorization: Bearer ambit_...\\\" or \\\"x-api-key: ambit_...\\\". Make a key on the Keys page of the Ambit console (%s/keys), or run \\\"ambit connect <tool>\\\"." .Values.console.url }}
-        {{- /* A refusal cannot say whether the limit counts requests or dollars: the gateway passes on the number of the
-        limit only, and this policy does not know the Budgets (ambit.limit in Audit does). The window is known from
-        Retry-After. In the last minute of a UTC day a daily refusal reads as a per-minute one: both reset at 00:00. */}}
-        {{- $budgetMsg := `(response.headers["retry-after"].matches("^([1-5]?[0-9]|60)$") ? "A Budget limit was reached (yours or your group''s). It resets at the next full minute." : "A daily Budget limit was reached (requests or spending, yours or your group''s). It resets at 00:00 UTC.")` }}
+        {{- /* A refusal cannot say which limit it was: the gateway passes on the number of the limit only, and this policy
+        does not know the Budgets (ambit.limit in Audit does). */}}
+        {{- $budgetMsg := `"A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group. Try again after the number of seconds in the Retry-After header."` }}
         body: 'has(metadata.ambitUnknownPath) && metadata.ambitUnknownPath ? {"error": {"type": "not_found", "message": "no such path on the Ambit LLM gateway: " + request.path + "; check the base URL"}} : (has(metadata.ambitNoKey) && metadata.ambitNoKey) ? (request.path == "/v1/messages" ? {"type": "error", "error": {"type": "authentication_error", "message": "{{ $noKey }}"}} : {"error": {"type": "invalid_request_error", "code": "no_api_key", "message": "{{ $noKey }}"}}) : {{ if .Values.limits.enabled }}((has(metadata.ambitBudgetRefusal) && metadata.ambitBudgetRefusal) ? (request.path == "/v1/messages" ? {"type": "error", "error": {"type": "rate_limit_error", "message": {{ $budgetMsg }}}} : {"error": {"message": {{ $budgetMsg }}, "type": "insufficient_quota", "code": "budget_exceeded"}}) : null){{ else }}null{{ end }}'
 ---
 # The gateway charges a streamed chat completion by the token counts in the stream. Send exactly include_usage as

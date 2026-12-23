@@ -299,10 +299,14 @@ type BudgetInput struct {
 	// Version (an update only): the version of the budget that the form was opened on (BudgetView.Version). When the budget has
 	// changed since, the update is refused with 409, so an out-of-date form cannot write back old limits. Required: an update without it is refused with 400.
 	Version string `json:"version,omitempty"`
+	// kept (an update only) is the Budget as it is: the form has no week or month fields, so a save keeps those.
+	kept v1.BudgetSpec
 }
 
 func (in BudgetInput) spec() v1.BudgetSpec {
-	return v1.BudgetSpec{Group: in.Group, GroupRequestsPerDay: in.GroupRequestsPerDay, UserRequestsPerDay: in.UserRequestsPerDay,
+	return v1.BudgetSpec{Group: in.Group,
+		GroupDollarsPerWeek: in.kept.GroupDollarsPerWeek, UserDollarsPerWeek: in.kept.UserDollarsPerWeek,
+		GroupDollarsPerMonth: in.kept.GroupDollarsPerMonth, UserDollarsPerMonth: in.kept.UserDollarsPerMonth, GroupRequestsPerDay: in.GroupRequestsPerDay, UserRequestsPerDay: in.UserRequestsPerDay,
 		GroupDollarsPerDay: in.GroupDollarsPerDay, UserDollarsPerDay: in.UserDollarsPerDay,
 		GroupRequestsPerMinute: in.GroupRequestsPerMinute, UserRequestsPerMinute: in.UserRequestsPerMinute}
 }
@@ -317,7 +321,8 @@ func (c *Catalog) checkBudget(r *http.Request, in BudgetInput, self string) (int
 	case !groupRE.MatchString(in.Group):
 		return http.StatusBadRequest, fmt.Errorf("group %q may only contain letters, digits and . _ @ / -", in.Group)
 	case in.GroupRequestsPerDay == nil && in.UserRequestsPerDay == nil && in.GroupDollarsPerDay == "" && in.UserDollarsPerDay == "" &&
-		in.GroupRequestsPerMinute == nil && in.UserRequestsPerMinute == nil:
+		in.GroupRequestsPerMinute == nil && in.UserRequestsPerMinute == nil &&
+		in.kept.GroupDollarsPerWeek+in.kept.UserDollarsPerWeek+in.kept.GroupDollarsPerMonth+in.kept.UserDollarsPerMonth == "":
 		return http.StatusBadRequest, errors.New("set at least one limit: requests per day or per minute, or dollars per day, for the whole group or for each person")
 	case (in.GroupRequestsPerDay != nil && *in.GroupRequestsPerDay < 1) || (in.UserRequestsPerDay != nil && *in.UserRequestsPerDay < 1):
 		return http.StatusBadRequest, errors.New("a limit must be at least 1 request per day")
@@ -414,6 +419,7 @@ func (c *Catalog) updateBudget(w http.ResponseWriter, r *http.Request, s Session
 	if refuseStale(w, r, s, "budget", b.Name, in.Version, objectVersion(b)) {
 		return
 	}
+	in.kept = b.Spec
 	if code, err := c.checkBudget(r, in, b.Name); err != nil {
 		if code == http.StatusInternalServerError {
 			serverErr(w, err)

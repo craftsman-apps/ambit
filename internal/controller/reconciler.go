@@ -542,9 +542,6 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		private: RefusalInputOf(enforced, refused, RefusalHosts{}, false, mode != "audit"),
 		public:  RefusalInputOf(enforced, refused, RefusalHosts{}, true, true),
 	}
-	if r.RateLimit.Service != "" {
-		r.refusal.limits = LimitFields(budgets.Items)
-	}
 	classify := dep != nil && len(routerCfg.Routers) > 0
 	if dep != nil {
 		res.Objects = append(res.Objects, configMapObject(r.Namespace, routerCfg))
@@ -559,6 +556,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	budgetsOver := map[string]bool{} // Budgets that do not fit in the gateway's policy
 	if r.RateLimit.Service != "" {
 		cfg, p, over := compileBudgets(budgets.Items, prices, r.Namespace, r.RateLimit, r.Route.Name)
+		r.refusal.limits = LimitFields(budgets.Items, over) // the access log names the enforced limits only
 		for _, n := range over {
 			budgetsOver[n] = true
 		}

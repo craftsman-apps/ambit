@@ -116,7 +116,7 @@ export const refusalText: Record<string, string> = {
   "unpriced-model": "The model has no price, and the person's group has a dollar limit",
   denied: "The gateway refused the call; none of the reasons Ambit can name applies",
 };
-// Which Budget limit refused a 429 (ambit.limit is "<group|user>:<requests|dollars>:<minute|day>", several joined by a comma when
+// Which Budget limit refused a 429 (ambit.limit is "<group|user>:<requests|dollars>:<minute|day|week|month>", several joined by a comma when
 // more than one limit has the number the gateway reported).
 export const limitText = (c: Pick<Call, "limit" | "limitGroup">) => !c.limit ? undefined : c.limit.split(",").map((l) => {
   const [scope, unit, window] = l.split(":");

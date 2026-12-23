@@ -62,7 +62,12 @@ def tools_ok(port, token):
     return st == 200 and (TOOL in t)
 
 
-def connect(user, tick, name):
+def hook_refused(st, tok):
+    """Exactly Hydra's answer when the token hook of ambit-auth refuses."""
+    return st == 403 and tok.get("error") == "access_denied" and str(tok.get("error_description", "")).startswith("The token hook target responded with an error.")
+
+
+def connect(user, tick, name, just_decided=False):
     st, _, reg = register(REDIRECT, name)
     cid = reg["client_id"]
     # ambit-auth keeps its last read of the offboarding and held lists for a few seconds: a sign-in right after an admin
@@ -77,6 +82,12 @@ def connect(user, tick, name):
         check(f"sign-in of {user} for {name}", False, (kind, res))
         return cid, {}
     st, tok = exchange(cid, res)
+    # Right after an admin's decision about a held address: each ambit-auth pod reads the list again every 3 s, so the pod that
+    # serves the token hook can still refuse what the pod of the sign-in already allows. "Not yet": the same exchange again, at most 10 s.
+    end = time.time() + 10
+    while just_decided and hook_refused(st, tok) and time.time() < end:
+        time.sleep(1)
+        st, tok = exchange(cid, res)
     if st != 200:
         check(f"token of {user} for {name}", False, (st, tok))
     return cid, tok
@@ -319,7 +330,7 @@ def hydra_admin(method, path, body=None):
 
 def o3a():
     # the address is bound to alice-new after O2's same-person decision
-    cid, tok = connect("person180-new", ("time",), "LegacyGrant")
+    cid, tok = connect("person180-new", ("time",), "LegacyGrant", just_decided=True)
     claims = jwt_claims(tok.get("access_token", "a.b.c"))
     check("O3 a current sign-in has ambit_person and an agent", _marker.fullmatch(claims.get("ambit_person", "")) is not None and claims.get("ambit_agent") and claims.get("ambit_grant"), sorted(claims))
     # A grant as a 0.8 consent had it: a normal dynamic client and sign-in to the consent page, then the consent accepted by

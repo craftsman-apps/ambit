@@ -221,3 +221,24 @@ export type PresetAddInput = { operation: string; preset: string; version: numbe
   clientID: string; clientSecret: string; values: Record<string, string>; overrides?: PresetOverrides };
 export type Unfinished = { operation: string; app: string; missing: string[]; pullRequest?: PullRequest };
 export type EffectiveAccess = { allSignedIn: boolean; groups: string[]; users: string[]; allTools: boolean; tools: Record<string, string[]>; toolUsers: Record<string, string[]> };
+
+// The person page (GET /api/people/{email}) and the App page (GET /api/apps/{name}), both for admins only.
+export type PersonGrant = { rule: string; via: "everyone" | "group" | "address"; group?: string };
+export type PersonPageData = {
+  email: string; person: string; state: "active" | "held" | "offboarded"; groups: string[]; groupsAsOf: string | null;
+  models: { name: string; displayName: string; router: boolean; grants: PersonGrant[] }[];
+  servers: { name: string; displayName: string; all: PersonGrant[]; tools: { name: string; grants: PersonGrant[] }[] }[];
+  keys: import("@/routes/keys").KeyView[];
+  agents: { name: string; displayName: string; mode: string; state: string }[];
+  connections: { app: string; displayName: string; connectedAt: string; state: string }[];
+  budgets: { name: string; group: string; limits: { window: string; kind: "requests" | "dollars"; per: "person" | "group"; limit: number; used: number | null }[] }[];
+  offboarding: { at: string; trigger: string; keysDeleted: number; sessionsEnded: number; gatewayBlocked: boolean; agentsStopRequested: number;
+    grants: { connection: string; revokedAtProvider: boolean; error?: string }[] }[];
+};
+export type AppPageData = {
+  name: string; displayName: string; authorizationURL: string; tokenURL: string; revocationURL: string; clientID: string; scopes: string[];
+  ready: string; message: string; gitManaged: boolean; createdBy: string; preset?: string; newerPreset?: { version: number; changes: string[] };
+  bound: boolean; bindTo?: string; callbackURL: string; clientSecretSet: boolean;
+  servers: { name: string; displayName: string }[];
+  people: { email: string; connectedAt: string; checkedAt: string; state: string }[];
+};

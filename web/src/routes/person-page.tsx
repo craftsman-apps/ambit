@@ -1,0 +1,178 @@
+// The person page (/people/<email>, admins only, issue 488): who a person is, what the access rules let them use and why, and
+// what is theirs. The console records each opening, so the page never reads again by itself: a new opening is a new read.
+import type { ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useParams } from "@tanstack/react-router";
+import { ApiError, getJSON, useMe, type PersonGrant, type PersonPageData } from "@/api";
+import { DetailHeader, DetailPage, DetailSkeleton, Empty, ErrorWithRetry, Facts, linkClass, Problems, Section, TitleHeading } from "@/components/detail";
+import { Shell, Status } from "@/components/shell";
+import { agentPath } from "@/lib/agent-detail";
+import { usd } from "@/lib/recent-use";
+import { day, scopeName, statusText } from "@/routes/keys";
+
+const th = "py-1.5 pr-3 text-left font-mono text-label font-medium uppercase tracking-[.1em] text-muted";
+const td = "py-1.5 pr-3 align-top [overflow-wrap:anywhere]";
+const stateText = { active: "Active", held: "Held: an admin has to say who has this address now", offboarded: "Offboarded" };
+const stateTone = { active: "True", held: "Unknown", offboarded: "False" };
+
+export const grantText = (g: PersonGrant) => (g.via === "everyone" ? "everyone signed in" : g.via === "group" ? `group ${g.group}` : "this address");
+
+function Grants({ grants }: { grants: PersonGrant[] }) {
+  return (
+    <ul>
+      {grants.map((g) => (
+        <li key={`${g.rule} ${g.via} ${g.group ?? ""}`}>
+          <Link to="/access-rules" search={{ rule: g.rule }} className={`font-mono ${linkClass}`}>{g.rule}</Link> <span className="text-muted">({grantText(g)})</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// A table that scrolls sideways inside its own box, so the page does not at phone width.
+function Table({ head, label, children }: { head: string[]; label: string; children: ReactNode }) {
+  return (
+    <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={label}>
+      <table className="w-full border-collapse text-body">
+        <thead><tr className="border-b border-line">{head.map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+        <tbody className="[&>tr]:border-b [&>tr]:border-line-soft">{children}</tbody>
+      </table>
+    </div>
+  );
+}
+
+function Access({ p }: { p: PersonPageData }) {
+  if (p.state !== "active") return <Empty>{p.state === "offboarded" ? "Nothing: this person is offboarded. Their keys are deleted." : "Nothing while the address is held: sign-ins with it are refused."}</Empty>;
+  if (p.models.length + p.servers.length === 0) return <Empty>No access rule includes this person.</Empty>;
+  return (
+    <div className="space-y-4">
+      {p.models.length > 0 && (
+        <Table label="Models" head={["Model", "Allowed by"]}>
+          {p.models.map((m) => (
+            <tr key={m.name} data-testid={`can-model-${m.name}`}>
+              <td className={td}>{m.router ? <span className="font-mono">{m.name}</span> : <Link to="/models/$name" params={{ name: m.name }} className={`font-mono ${linkClass}`}>{m.name}</Link>}
+                {m.router && <span className="block text-small text-muted">router</span>}</td>
+              <td className={td}><Grants grants={m.grants} /></td>
+            </tr>
+          ))}
+        </Table>
+      )}
+      {p.servers.length > 0 && (
+        <Table label="MCP servers" head={["MCP server and tool", "Allowed by"]}>
+          {p.servers.flatMap((s) => [
+            ...(s.all.length > 0 ? [{ tool: "", grants: s.all }] : []),
+            ...s.tools.map((t) => ({ tool: t.name, grants: t.grants })),
+          ].map((row) => (
+            <tr key={`${s.name}/${row.tool}`} data-testid={`can-server-${s.name}${row.tool && `-${row.tool}`}`}>
+              <td className={td}><Link to="/servers/$name" params={{ name: s.name }} className={`font-mono ${linkClass}`}>{s.name}</Link>
+                <span className="block text-small">{row.tool ? <span className="font-mono">{row.tool}</span> : "all tools, also tools it adds later"}</span></td>
+              <td className={td}><Grants grants={row.grants} /></td>
+            </tr>
+          )))}
+        </Table>
+      )}
+      <p className="text-small text-muted">A tool that waits for an admin's approval is refused until it is approved, whatever a rule says.</p>
+    </div>
+  );
+}
+
+function Body({ p }: { p: PersonPageData }) {
+  return (
+    <>
+      <DetailHeader name={p.email} status={<Status ready={stateTone[p.state]} text={stateText[p.state]} />}
+        actions={<Link to="/audit" search={{ email: p.email, person: p.person || undefined }} className={linkClass}>Audit of this person</Link>} />
+      <Problems items={p.state === "active" && !p.groupsAsOf ? ["Ambit has not read this person's groups: they have not signed in. Rules for a group are not counted below."] : []} />
+      <Facts items={[
+        ["Groups", p.groupsAsOf
+          ? <span data-testid="person-groups">{p.groups.join(", ") || "none"}<span className="block text-small text-muted">as of the last sign-in on {day(p.groupsAsOf)}. A change at the identity provider shows after the next sign-in.</span></span>
+          : <span data-testid="person-groups" className="text-muted">not known</span>],
+      ]} />
+      <Section id="access" title="What this person can use"><Access p={p} /></Section>
+      <Section id="keys" title="Keys">
+        {p.keys.length === 0 ? <Empty>No key.</Empty> : (
+          <Table label="Keys" head={["Name", "Starts with", "Scope", "Status", "Last used"]}>
+            {p.keys.map((k) => (
+              <tr key={k.id}>
+                <td className={td}><Link to="/settings/keys" search={{ key: k.id }} className={linkClass}>{k.name}</Link></td>
+                <td className={`${td} font-mono text-small`}>{k.prefix}</td>
+                <td className={td}>{scopeName[k.scope]}</td>
+                <td className={td}>{statusText(k)}</td>
+                <td className={td}>{k.lastUsed ? day(k.lastUsed) : "not known"}</td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Section>
+      <Section id="agents" title="Agents">
+        {p.agents.length === 0 ? <Empty>No agent.</Empty> : (
+          <Table label="Agents" head={["Agent", "Mode", "State"]}>
+            {p.agents.map((a) => (
+              <tr key={a.name}>
+                <td className={td}><Link to={agentPath(a.name)} className={linkClass}>{a.displayName || a.name}</Link></td>
+                <td className={td}>{a.mode === "itself" ? "acts as itself" : "acts for this person"}</td>
+                <td className={td}>{a.state}</td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Section>
+      <Section id="connections" title="App connections">
+        {p.connections.length === 0 ? <Empty>No app is connected.</Empty> : (
+          <Table label="App connections" head={["App", "Connected", "State"]}>
+            {p.connections.map((c) => (
+              <tr key={c.app}>
+                <td className={td}><Link to="/settings/apps/$name" params={{ name: c.app }} className={linkClass}>{c.displayName || c.app}</Link></td>
+                <td className={td}>{day(c.connectedAt)}</td>
+                <td className={td}>{c.state === "broken" ? "Needs a new connection" : c.state}</td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Section>
+      <Section id="budgets" title="Spend today against budgets">
+        {p.budgets.length === 0 ? <Empty>No budget counts this person.</Empty> : (
+          <Table label="Budgets" head={["Budget", "Limit", "Used today"]}>
+            {p.budgets.flatMap((b) => b.limits.map((l) => (
+              <tr key={`${b.name} ${l.window} ${l.kind} ${l.per}`} data-testid={`budget-${b.name}-${l.kind}-${l.per}`}>
+                <td className={td}><Link to="/budgets" className={linkClass}>{b.name}</Link><span className="block text-small text-muted">group {b.group}</span></td>
+                <td className={td}>{l.kind === "dollars" ? usd(l.limit) : `${l.limit} requests`} a {l.window}, {l.per === "person" ? "for this person" : "for the whole group"}</td>
+                <td className={td}>{l.used === null ? <span className="text-muted">not known</span> : l.kind === "dollars" ? usd(l.used) : l.used}</td>
+              </tr>
+            )))}
+          </Table>
+        )}
+      </Section>
+      {p.offboarding.length > 0 && (
+        <Section id="offboarding" title="Offboarding record">
+          {p.offboarding.map((o) => (
+            <p key={o.at} className="mb-2">{day(o.at)}: {o.trigger}. {o.keysDeleted} keys deleted, {o.sessionsEnded} console sessions ended,
+              {" "}{o.agentsStopRequested} agents told to stop, {o.gatewayBlocked ? "blocked at the gateway" : "not blocked at the gateway"}.
+              {o.grants.length > 0 && <span className="block text-small text-muted">Apps: {o.grants.map((g) => `${g.connection} (${g.revokedAtProvider ? "revoked at the provider" : g.error || "not revoked at the provider"})`).join(", ")}</span>}</p>
+          ))}
+        </Section>
+      )}
+    </>
+  );
+}
+
+export function PersonPage() {
+  const { email } = useParams({ strict: false }) as { email: string };
+  const role = useMe().data?.role;
+  // Each read is one recorded opening: no read on focus, on reconnect or on a timer, and nothing kept for the next visit.
+  const q = useQuery({
+    queryKey: ["person", email], enabled: role === "admin", queryFn: () => getJSON<PersonPageData>(`/api/people/${encodeURIComponent(email)}`),
+    retry: false, staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  });
+  const unknown = q.error instanceof ApiError && q.error.status === 404;
+  return (
+    <Shell crumb="Person">
+      <DetailPage nav={q.data ? [["access", "Access"], ["keys", "Keys"], ["agents", "Agents"], ["connections", "Apps"], ["budgets", "Budgets"]] : []} ready={!!q.data}>
+        {role && role !== "admin" ? <><TitleHeading>Person</TitleHeading><p role="alert">Only admins can see this page.</p></>
+          : q.data ? <Body p={q.data} />
+          : unknown ? <><TitleHeading>Person</TitleHeading><p role="alert">{q.error!.message}</p></>
+          : q.isError ? <><TitleHeading>Person</TitleHeading><ErrorWithRetry error={q.error} onRetry={() => q.refetch()} /></>
+          : <DetailSkeleton />}
+      </DetailPage>
+    </Shell>
+  );
+}

@@ -2,6 +2,7 @@
 // page adds the apps with the owner's sign-in, the keys, the tools used, the stop history and the danger zone.
 // Built on the detail kit (components/detail.tsx). Issue 482; last use and tools used are issue 407.
 // Experimental in 0.8.x (docs/agents.md): the agent API and these screens may change.
+import { PersonLink } from "@/components/person-link";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker, useNavigate, useParams } from "@tanstack/react-router";
@@ -77,7 +78,7 @@ function AgentTop({ a, actions, menu, afterHeader, afterBanner, scopeAction }:
       <Problems items={agentBanners(a)} />
       {afterBanner}
       <Facts items={[
-        ["Owner", <span className="font-mono">{a.owner}</span>],
+        ["Owner", <span className="font-mono"><PersonLink email={a.owner} /></span>],
         ["Kind", modeText(a.mode)],
         ["Declared platform", `${platformText(a.platform)} (declared, not proved)`],
         ["Calls as", as.serviceAccount

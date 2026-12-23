@@ -1,6 +1,7 @@
 // The MCP server page (/servers/<name>) and its quick look (?server=<name> on the list). Sections 1 to 4 are the quick
 // look; the page adds the tools, the test and the history. Built on the detail kit (components/detail.tsx).
 // There is no Danger zone: the console has no way to remove a server yet.
+import { PersonLink } from "@/components/person-link";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useRef, useState } from "react";
@@ -77,7 +78,7 @@ function ServerTop({ s, test }: { s: ServerView; test: React.ReactNode }) {
       <Facts items={[
         ...(admin ? [[s.url ? "URL" : "Image", <span className="font-mono">{s.url || s.image}</span>] as [string, React.ReactNode]] : []),
         ["Transport", s.transport],
-        ["Sign-in", s.connection ? `Each person signs in to ${app} with their own account` : "Shared: one identity for everyone"],
+        ["Sign-in", !s.connection ? "Shared: one identity for everyone" : <>Each person signs in to {admin ? <Link to="/settings/apps/$name" params={{ name: s.connection }} className={linkClass}>{app}</Link> : app} with their own account</>],
         ["Front door", s.frontDoor ? "On for this server. The public front door must also be on in the install." : "Off"],
         ["Tools", admin
           ? <>{s.tools.length}{s.changedTools.length > 0 && <>, {s.changedTools.length} changed or new. <Link to={pageHref(s.name)} hash="tools" className={linkClass}>Review changed tools</Link></>}</>
@@ -332,10 +333,10 @@ function History({ s }: { s: ServerView }) {
 function HistoryRow({ q }: { q: RequestView }) {
   return (
     <li>
-      <span className="font-mono text-small text-muted">{when(q.requestedAt)}</span> {q.requestedBy} asked for it
+      <span className="font-mono text-small text-muted">{when(q.requestedAt)}</span> <PersonLink email={q.requestedBy} /> asked for it
       {q.reason && <>: “{q.reason}”</>}
       <span className="block text-small text-muted">{q.url ? `URL ${q.url}` : `Image ${q.image}`}</span>
-      {q.decision && <span className="block"><span className="font-mono text-small text-muted">{when(q.decidedAt)}</span> {q.decidedBy} {q.decision.toLowerCase()} it{q.comment && <>: “{q.comment}”</>}</span>}
+      {q.decision && <span className="block"><span className="font-mono text-small text-muted">{when(q.decidedAt)}</span> <PersonLink email={q.decidedBy} /> {q.decision.toLowerCase()} it{q.comment && <>: “{q.comment}”</>}</span>}
       {!q.decision && q.state && <span className="block text-small text-muted">{q.state === "PullRequestOpen" ? "Waiting for its pull request" : "The state of its pull request is unknown"}</span>}
       {q.pullRequest && <a className={`block text-small ${linkClass}`} href={q.pullRequest} target="_blank" rel="noopener noreferrer">pull request</a>}
     </li>

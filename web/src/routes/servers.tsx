@@ -1,4 +1,5 @@
 import { Fragment, useState } from "react";
+import { PersonLink } from "@/components/person-link";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { sendJSON, useConfig, useConnections, useMe, useRequests, useServers, type RequestView, type ServerView } from "@/api";
@@ -148,7 +149,7 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
   return (
     <div className="rounded-md border border-line bg-surface p-3" data-testid={`request-${q.serverName}`}>
       <p className="font-medium [overflow-wrap:anywhere]">{q.displayName || q.serverName}</p>
-      <p className="text-small text-muted [overflow-wrap:anywhere]">{q.displayName && <><span className="font-mono">{q.serverName}</span> · </>}asked by {q.requestedBy} · {q.transport}</p>
+      <p className="text-small text-muted [overflow-wrap:anywhere]">{q.displayName && <><span className="font-mono">{q.serverName}</span> · </>}asked by <PersonLink email={q.requestedBy} /> · {q.transport}</p>
       <p className="mt-1 break-all font-mono text-small">{q.url || q.image}</p>
       {q.connection && <p className="text-small text-muted">Each user signs in to {app} with their own account.</p>}
       {q.settings && <Settings s={q.settings} />}

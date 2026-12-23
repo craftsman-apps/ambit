@@ -1,5 +1,6 @@
 // The Audit call panel (issue 480): a click on a row opens it (?call=<call ID>). It holds every fact of the call, so a row is one
 // line. Built on the detail kit; a call has no page of its own, so there is no "Open full page" link.
+import { PersonLink } from "@/components/person-link";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useModels } from "@/api";
@@ -42,7 +43,7 @@ function Where({ c }: { c: Call }) {
 function CallTop({ c, n = 1, of = 1 }: { c: Call; n?: number; of?: number }) {
   const facts = callFacts(c);
   const at = facts.findIndex(([l]) => l === "What") + 1; // the server or model comes right after what the call was
-  const items: [string, React.ReactNode][] = facts.map(([l, v]) => [l, l === "Call ID" || l === "Request path" ? <span className="font-mono">{v}</span> : v]);
+  const items: [string, React.ReactNode][] = facts.map(([l, v]) => [l, l === "Call ID" || l === "Request path" ? <span className="font-mono">{v}</span> : l === "Who" && c.email && v === c.email ? <PersonLink email={c.email} /> : v]);
   if (c.server || c.model) items.splice(at, 0, [c.server ? "MCP server" : "Model", <Where c={c} />]);
   return (
     <>

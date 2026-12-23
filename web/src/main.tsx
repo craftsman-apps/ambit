@@ -19,6 +19,8 @@ import { OffboardingPage } from "@/routes/offboarding";
 import { EvidencePage } from "@/routes/evidence";
 import { AppsPage } from "@/routes/apps";
 import { AppPresetPage } from "@/routes/app-preset";
+import { AppPage } from "@/routes/app-page";
+import { PersonPage } from "@/routes/person-page";
 import { AuditPage, auditSearch } from "@/routes/audit";
 import { UsagePage } from "@/routes/usage";
 import { SessionsPage } from "@/routes/sessions";
@@ -97,6 +99,8 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/capture/$name", component: CaptureWindowPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps", component: AppsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps/add/$id", component: AppPresetPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps/$name", component: AppPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/people/$email", component: PersonPage }),
   // A key's page is /keys/<key ID>. An old link /keys?key=<key ID> goes there. The console never takes a key in an address: a value that is
   // not a key ID is replaced at once (history.replaceState, by the router's replace) with /keys and a short message, so it stays neither
   // in the address bar nor in the Back history.

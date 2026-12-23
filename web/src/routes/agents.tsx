@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PersonLink } from "@/components/person-link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { getJSON, sendJSON, useGroups, useMe } from "@/api";
@@ -150,7 +151,7 @@ function AgentRow({ a, ql, last, audit, loaded }: { a: AgentView; ql: ReturnType
     <tr {...ql.rowProps(a.name)} className={ql.rowClass(a.name)} data-testid={`agent-row-${a.name}`}>
       <td className="py-1.5 pr-3"><Link to={agentPath(a.name)} className="text-accent-text underline">{a.displayName}</Link>
         <span className="block font-mono text-small text-muted">{a.name}</span></td>
-      <td className="pr-3 font-mono text-small">{a.owner}</td>
+      <td className="pr-3 font-mono text-small"><PersonLink email={a.owner} /></td>
       <td className="pr-3">{platformText(a.platform)}</td>
       <td className="pr-3">{a.mode === "itself" ? "Itself" : "Person"}</td>
       <td className="pr-3">{last ? day(last) : audit === false ? "unknown" : loaded ? "not yet" : ""}</td>

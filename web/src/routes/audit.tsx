@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PersonLink } from "@/components/person-link";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
@@ -300,7 +301,7 @@ export function AuditPage() {
                   {shown.map((c, i) => (
                     <tr key={callKey(c) + i} {...ql.rowProps(callKey(c))} {...(shown.findIndex((x) => callKey(x) === callKey(c)) < i ? { tabIndex: -1 } : {})} className={ql.rowClass(callKey(c))} data-testid="audit-row">
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-small">{utc(c.time)}</td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small" data-testid="audit-person">{c.person || <span className="text-muted">—</span>}</td>
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small" data-testid="audit-person">{c.person ? <PersonLink email={c.email}>{c.person}</PersonLink> : <span className="text-muted">—</span>}</td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono">{what(c)}{c.identity === "service account" && (
                         <span data-testid="sa-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={`Called with the service account key ${c.keyId ?? ""}`}>service account</span>)}
                         {c.agent && <span data-testid="agent-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted"
@@ -352,9 +353,9 @@ function AppEvents({ events, limited, onExport }: { events: AppEvent[]; limited:
               <td className="whitespace-nowrap px-3 py-2 font-mono text-small">{utc(e.time)}</td>
               <td className="px-3 py-2">{e.action.endsWith("-refused") ? <Status ready="False" text={actionLabel[e.action] ?? e.action} /> : (actionLabel[e.action] ?? e.action)}
                 {e.pullRequest && <a className="block text-small text-accent underline" href={e.pullRequest} target="_blank" rel="noreferrer">pull request</a>}</td>
-              <td className="px-3 py-2 font-mono text-small">{e.actor || (e.action === "removed" ? <span className="text-muted">not known</span> : "")}{e.role && <span className="block text-muted">{e.role}</span>}</td>
+              <td className="px-3 py-2 font-mono text-small">{e.actor ? <PersonLink email={e.actor} /> : e.action === "removed" ? <span className="text-muted">not known</span> : ""}{e.role && <span className="block text-muted">{e.role}</span>}</td>
               <td className="px-3 py-2 font-mono text-small">{e.server}{e.request && <span className="block text-muted">{e.request}</span>}</td>
-              <td className="px-3 py-2 font-mono text-small">{e.requestedBy}</td>
+              <td className="px-3 py-2 font-mono text-small">{e.requestedBy && <PersonLink email={e.requestedBy} />}</td>
               <td className="break-all px-3 py-2 font-mono text-small">{appWhat(e)}</td>
               <td className="px-3 py-2 text-small">{e.reason || e.comment}</td>
             </tr>
@@ -382,7 +383,7 @@ function RefusalList({ list, limited, onExport }: { list: Refusal[]; limited: bo
               <td className="whitespace-nowrap px-3 py-2 font-mono text-small">{utc(r.time)}</td>
               <td className="px-3 py-2"><Status ready="False" text={areaLabel[r.area] ?? r.area} />{r.status > 0 && <span className="block font-mono text-small text-muted">HTTP {r.status}</span>}</td>
               <td className="px-3 py-2 font-mono text-small">{r.reason}{r.suppressed > 0 && <span className="block text-muted">+{r.suppressed} more</span>}</td>
-              <td className="px-3 py-2 font-mono text-small">{r.actor || <span className="text-muted">not known</span>}{r.role && <span className="block text-muted">{r.role}</span>}</td>
+              <td className="px-3 py-2 font-mono text-small">{r.actor ? <PersonLink email={r.actor} /> : <span className="text-muted">not known</span>}{r.role && <span className="block text-muted">{r.role}</span>}</td>
               <td className="break-all px-3 py-2 font-mono text-small">{refusalWhat(r)}</td>
             </tr>
           ))}

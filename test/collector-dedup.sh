@@ -76,7 +76,7 @@ chq 'ALTER USER ambit_collector SETTINGS async_insert=1, wait_for_async_insert=0
 chq 'CREATE TABLE IF NOT EXISTS otel.dedup_ctl (x UInt8) ENGINE = MergeTree ORDER BY x' >/dev/null
 # Control: a direct asynchronous insert as the collector's user is recorded in asynchronous_insert_log.
 docker exec "$ch" clickhouse-client --user ambit_collector --password pw --database otel \
-  -q 'INSERT INTO dedup_ctl VALUES (1) SETTINGS async_insert=1, wait_for_async_insert=0' >/dev/null
+  -q 'INSERT INTO dedup_ctl SETTINGS async_insert=1, wait_for_async_insert=0 VALUES (1)' >/dev/null
 sleep 2
 chq 'SYSTEM FLUSH LOGS' >/dev/null
 ASYNC_BEFORE=$(chq 'SELECT count() FROM system.asynchronous_insert_log')
@@ -98,12 +98,12 @@ done
 chq 'ALTER TABLE otel.otel_logs MODIFY SETTING non_replicated_deduplication_window = 1000' >/dev/null
 
 RUN="dedup-$(date +%s)"
-uv run --no-project --with grpcio --with opentelemetry-proto python - "$pa" "$pb" "$W/token" "$RUN" <<'PY' || fail "sending the records failed"
-import sys, time, threading, datetime
+uv run --no-project --with grpcio --with opentelemetry-proto python - "$pa" "$pb" "$W/token" "$RUN" "$ch" <<'PY' || fail "sending the records failed"
+import sys, time, threading, datetime, subprocess
 import grpc
 from opentelemetry.proto.collector.logs.v1 import logs_service_pb2 as pb, logs_service_pb2_grpc as rpc
 from opentelemetry.proto.common.v1 import common_pb2
-port_a, port_b, token_file, run = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
+port_a, port_b, token_file, run, ch = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 token = "Bearer " + open(token_file).read().strip()
 a = rpc.LogsServiceStub(grpc.insecure_channel(f"127.0.0.1:{port_a}"))
 b = rpc.LogsServiceStub(grpc.insecure_channel(f"127.0.0.1:{port_b}"))
@@ -133,7 +133,17 @@ def send(stub, recs):
     stub.Export(m, timeout=10, metadata=(("authorization", token),))
 repeat = block(ts0, "repeat@example.com", "repeat")
 send(a, repeat)
-time.sleep(4)
+# Wait until the first block (2 rows) is stored before the repeat and the new block are sent.
+deadline = time.time() + 30
+while True:
+    out = subprocess.run(["docker", "exec", ch, "clickhouse-client", "--user", "default", "-q",
+                          f"SELECT count() FROM otel.otel_logs WHERE LogAttributes['test.run']='{run}' AND LogAttributes['test.kind']='repeat'"],
+                         capture_output=True, text=True)
+    if out.returncode == 0 and out.stdout.strip() == "2":
+        break
+    if time.time() > deadline:
+        raise SystemExit(f"the first block did not store 2 rows in 30 s: {out.stdout.strip()} {out.stderr.strip()}")
+    time.sleep(0.2)
 fresh = block(ts0 + 60_000_000_000, "new@example.com", "new")
 errs = []
 def go(stub, recs):

@@ -774,10 +774,30 @@ func TestStepsCheckpointOfAnotherSpan(t *testing.T) {
 func TestStepsBackfillCopyAfterAlterDelete(t *testing.T) {
 	a := stepsDB(t)
 	ctx := context.Background()
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" MODIFY SETTING non_replicated_deduplication_window = 1000"); err != nil {
+		t.Fatal(err)
+	}
+	// An older external ClickHouse deduplicates the backfill's INSERT SELECT block even without a stable order (no ORDER BY
+	// ALL). On 26.3 force_enable fails with code 764 for this SELECT; enable_even_for_bad_queries with backward_compatible_choice
+	// keeps the default insert_deduplicate = 1 deduplicating and lets insert_deduplicate = 0 in backfillDay turn it off.
+	const user = "steps_dedup"
+	for _, q := range []string{
+		"DROP USER IF EXISTS " + user,
+		"CREATE USER " + user + " IDENTIFIED WITH plaintext_password BY 'pw' SETTINGS deduplicate_insert = 'backward_compatible_choice', deduplicate_insert_select = 'enable_even_for_bad_queries'",
+		"GRANT ALL ON steps_test.* TO " + user,
+		"GRANT SELECT ON system.processes TO " + user,
+	} {
+		if _, err := a.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	t.Cleanup(func() { _, _ = a.DB.ExecContext(context.Background(), "DROP USER IF EXISTS "+user) })
+	dedup := OpenAudit(ClickHouse{Addr: os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR"), User: user, Password: "pw", Database: "steps_test"})
+	defer dedup.DB.Close() //nolint:errcheck
 	day := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	mcpStep(t, a, day.Add(time.Hour), "copy@example.com", "github", "copy1", nil)
 	for i := 1; i <= 2; i++ {
-		n, err := a.backfillDay(ctx, day, day.AddDate(0, 0, 1), true)
+		n, err := dedup.backfillDay(ctx, day, day.AddDate(0, 0, 1), true)
 		if err != nil || n != 1 {
 			t.Fatalf("copy %d: rows %d, err %v; want 1 row", i, n, err)
 		}

@@ -159,6 +159,22 @@ fails here, at install, instead of in the gateway. */}}
 {{- $_ := mustRegexMatch . "" }}
 {{- end }}
 ---
+# The gateway charges a streamed chat completion by the token counts in the stream. Send exactly include_usage as
+# stream_options, so the counts come once, at the end. Any other request keeps the field as sent: the expression reads
+# it, and a request without it gets none. A backend policy applies after a ModelRouter has picked the model; its fields
+# merge with ambit-llm-guard's, so no other policy of this route may set transformations.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: ambit-llm-stream-usage
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-llm }]
+  backend:
+    ai:
+      transformations:
+        - field: stream_options
+          expression: 'request.path == "/v1/chat/completions" && has(llmRequest.stream) && llmRequest.stream == true ? {"include_usage": true} : llmRequest.stream_options'
+---
 # Prompt guard (llm.promptGuard): checks the prompt of every request on the LLM route before it reaches a model.
 # Ambit sets no promptGuard on a model (AgentgatewayModel): a model's own would replace this one for that model.
 apiVersion: agentgateway.dev/v1alpha1

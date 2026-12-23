@@ -299,12 +299,27 @@ ap9_wait_extras() { # wid ws we console(true|false)
       if [[ -n "$counts_sql" ]] && out=$(printf '%s\n' "$counts_sql" | ap9_ch_stdin 2>/dev/null) && [[ -n "$out" ]]; then
         printf '%s\n' "$out" > "$W/ap9-match-row"
         if parsed=$(python3 test/ap9_report.py restarts-match-parse --file "$W/ap9-match-row" 2>/dev/null) && [[ -n "$parsed" ]]; then
-          cur_counts=$(python3 -c '
+          cur_counts=$(python3 - "$wid" "$RAW/counts.tsv" "$(wc -l < "$hf" | tr -d ' ')" "$parsed" <<'PYCOUNTSROW'
 import json, sys
-wid, n, d = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])
-print("\t".join([wid, str(n), str(d["matched_rows"]), str(d["matched_distinct"]), str(d["duplicate_rows"]),
-                 str(d["duplicate_hashes"]), str(d["unrelated_rows"]), "true", "true", "0", "0"]))
-' "$wid" "$(wc -l < "$hf" | tr -d ' ')" "$parsed")
+wid, counts_path, n, d = sys.argv[1], sys.argv[2], int(sys.argv[3]), json.loads(sys.argv[4])
+row = None
+try:
+    for line in open(counts_path, encoding="utf-8"):
+        cols = line.rstrip("\n").split("\t")
+        if cols and cols[0] == wid:
+            row = cols
+            break
+except FileNotFoundError:
+    pass
+if row is not None and len(row) >= 11:
+    dispatched, confirmed, drained, qerr, merr = row[1], row[7], row[8], row[9], row[10]
+else:
+    dispatched, confirmed, drained, qerr, merr = str(n), "false", "false", "0", "0"
+print("\t".join([wid, str(dispatched), str(d["matched_rows"]), str(d["matched_distinct"]),
+                 str(d["duplicate_rows"]), str(d["duplicate_hashes"]), str(d["unrelated_rows"]),
+                 confirmed, drained, qerr, merr]))
+PYCOUNTSROW
+)
         else
           cur_counts=""; err="${err:+$err; }cannot parse the count query result"
         fi

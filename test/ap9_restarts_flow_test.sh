@@ -132,6 +132,7 @@ unset -f ap9_ch_stdin
 RAW=$TMP/raw-extras
 mkdir -p "$RAW"
 : > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
+printf 'k1\t1\t1\t1\t0\t0\t0\ttrue\ttrue\t0\t0\n' > "$RAW/counts.tsv"
 printf 'aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\t200\n' > "$RAW/hashes-k1.txt"
 EXTRAS_STABLE=0 EXTRAS_POLL=0 EXTRAS_TIMEOUT=2
 export EXTRAS_STABLE EXTRAS_POLL EXTRAS_TIMEOUT
@@ -216,6 +217,22 @@ for case_name in dup record; do
   fi
   check "extras: late $case_name polled more than once" "$([[ $(cat "$TMP/late-$case_name.calls") -ge 2 ]] && echo yes || echo no)" yes
 done
+
+# Point 5: refreshed counts keep the confirmed, drained and error values of ap9_wait_records, never fixed true.
+RAW=$TMP/raw-keep; mkdir -p "$RAW"; : > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
+printf 'kstate\t2\t1\t1\t0\t0\t0\tfalse\tfalse\t3\t2\n' > "$RAW/counts.tsv"
+printf 'aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\t200\nbbbbbbbbbbbbbbbb\t2026-12-23T10:00:08.200Z\t200\n' > "$RAW/hashes-kstate.txt"
+EXTRAS_STABLE=0 EXTRAS_POLL=0 EXTRAS_TIMEOUT=2
+ap9_ch() { printf '0\t0\n'; }
+ap9_ch_stdin() {
+  local sql; sql=$(cat)
+  case "$sql" in
+    *"ifNull(sum(c)"*) printf 'block\t2\t2\t0\t0\t0\ntotal\t0\t0\t0\t0\t0\n' ;;
+    *) printf 'block\taaaaaaaaaaaaaaaa\nblock\tbbbbbbbbbbbbbbbb\ndone\t\n' ;;
+  esac
+}
+ap9_wait_extras kstate '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000' false >/dev/null
+check "extras: refreshed counts keep the original confirmed, drained and error values" "$(cat "$RAW/counts.tsv")" "kstate	2	2	2	0	0	0	false	false	3	2"
 
 # --- part 1c: ap9_wait_pod_gone only takes NotFound as gone, not any kubectl error
 NS=ambit-system

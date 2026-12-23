@@ -161,9 +161,9 @@ func TestServiceAccountCreateKeepsDisplayName(t *testing.T) {
 		}
 		return r.Code, decodeAs[struct{ Account accountView }](t, r.Body.String()).Account, r.Body.String()
 	}
-	code, a, body := post(map[string]any{"displayName": "Probe B", "name": "probe-b", "group": "g", "description": "x"})
-	if code != http.StatusCreated || a.Name != "probe-b" || a.DisplayName != "Probe B" {
-		t.Errorf("with name: %d %s; want name probe-b and displayName %q", code, body, "Probe B")
+	code, a, body := post(map[string]any{"displayName": "Probe B", "name": "ci-custom-42", "group": "g", "description": "x"})
+	if code != http.StatusCreated || a.Name != "ci-custom-42" || a.DisplayName != "Probe B" {
+		t.Errorf("with name: %d %s; want name ci-custom-42 and displayName %q", code, body, "Probe B")
 	}
 	code, a, body = post(map[string]any{"displayName": "Probe B two", "group": "g", "description": "x"})
 	if code != http.StatusCreated || a.Name != "probe-b-two" || a.DisplayName != "Probe B two" {
@@ -174,7 +174,7 @@ func TestServiceAccountCreateKeepsDisplayName(t *testing.T) {
 	for _, a := range list.Accounts {
 		seen[a.Name] = a.DisplayName
 	}
-	if seen["probe-b"] != "Probe B" || seen["probe-b-two"] != "Probe B two" {
+	if seen["ci-custom-42"] != "Probe B" || seen["probe-b-two"] != "Probe B two" {
 		t.Errorf("display names in the list: %v", seen)
 	}
 	r := f.call(t, "POST", "/api/admin/service-accounts", admin, map[string]any{"displayName": "Probe C", "name": "Bad Name", "group": "g"})

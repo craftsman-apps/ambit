@@ -153,7 +153,7 @@ all callers share one address: the limits count them together. With `proxyProtoc
 connection is refused. Check once after install.
 
 **Check the address once.** Call the front door from a machine whose public address you know, then read the stored record in
-ClickHouse (`LogAttributes['client.address']`). Audit does not show that address for a call with a valid credential. For the sign-in host, open a sign-in from that machine, and read `ambit-auth`'s log:
+ClickHouse (`LogAttributes['client.address']`). Audit does not show that address for a gateway call with a valid credential. For the sign-in host, open a sign-in from that machine, and read `ambit-auth`'s log:
 `kubectl -n ambit-system logs deploy/ambit-auth | grep "no client address"` must print nothing (the line appears when a request reaches it without
 the Gateway's header: then the limits count every caller together).
 

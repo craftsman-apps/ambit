@@ -502,7 +502,8 @@ func TestUsageTableOfAnOlderConsoleGetsCacheWrites(t *testing.T) {
 	}
 	old := callsSelect("")
 	line := old[strings.Index(old, cacheWriteSQL):]
-	old = strings.Replace(old, line[:strings.Index(line, "\n")+1], "", 1)
+	const column = "AS cache_write_input_tokens,\n" // the expression before it has more than one line
+	old = strings.Replace(old, line[:strings.Index(line, column)+len(column)], "", 1)
 	for _, q := range []string{"ALTER TABLE " + callsView + " MODIFY QUERY " + old, "ALTER TABLE " + callsView + " MODIFY COMMENT 'older'",
 		"ALTER TABLE " + callsTable + " DROP COLUMN cache_write_input_tokens"} {
 		if _, err := a.DB.ExecContext(ctx, q); err != nil {
@@ -550,6 +551,7 @@ func TestUsageAndAuditSayWhenCountsAreNotKnown(t *testing.T) {
 		{"403", chat, rec{"error": "model not allowed"}, false},        // refused: it used nothing
 		{"502", chat, rec{"error": "upstream failed"}, false},          // failed
 		{"200", "/v1/models", nil, false},                              // not a model call
+		{"", chat, rec{"http.response.status_code": "200"}, true},      // the newer name of the status
 	} {
 		extra := with(rec{"url.path": c.path, "ambit.call_id": fmt.Sprintf("c_%d", i)}, c.extra)
 		insertLog(t, a, d.Add(time.Duration(i)*time.Second), gwLLM("mock/echo", "ana@example.com", c.status, extra))
@@ -559,8 +561,13 @@ func TestUsageAndAuditSayWhenCountsAreNotKnown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := aggregateUsageRows(rows, "2026-12-03", "2026-12-03", nil).Totals.CallsWithoutCounts; got != 3 {
-		t.Errorf("Usage counts %d calls without counts, want 3", got)
+	totals := aggregateUsageRows(rows, "2026-12-03", "2026-12-03", nil).Totals
+	if totals.CallsWithoutCounts != 4 {
+		t.Errorf("Usage counts %d calls without counts, want 4", totals.CallsWithoutCounts)
+	}
+	// Their tokens are in no figure, the first counts of an Anthropic stream (c_3: 50 and 1) included.
+	if totals.InputTokens != 109 || totals.OutputTokens != 10 {
+		t.Errorf("Usage counts %d input and %d output tokens, want 109 and 10", totals.InputTokens, totals.OutputTokens)
 	}
 	dim, err := a.UsageDimRows(ctx, "model", from, from, UsageFilter{})
 	if err != nil {
@@ -570,8 +577,8 @@ func TestUsageAndAuditSayWhenCountsAreNotKnown(t *testing.T) {
 	for _, r := range dim {
 		n += r.Unknown
 	}
-	if n != 3 {
-		t.Errorf("by model: %d calls without counts, want 3", n)
+	if n != 4 {
+		t.Errorf("by model: %d calls without counts, want 4", n)
 	}
 	calls, err := a.Calls(ctx, "", from, to, 100, CallFilter{})
 	if err != nil {
@@ -584,8 +591,8 @@ func TestUsageAndAuditSayWhenCountsAreNotKnown(t *testing.T) {
 		}
 	}
 	slices.Sort(marked)
-	if fmt.Sprint(marked) != "[c_2 c_3 c_4]" {
-		t.Errorf("Audit marks %v, want [c_2 c_3 c_4]", marked)
+	if fmt.Sprint(marked) != "[c_2 c_3 c_4 c_8]" {
+		t.Errorf("Audit marks %v, want [c_2 c_3 c_4 c_8]", marked)
 	}
 
 	// The evidence export leaves the two token cells of those calls empty.
@@ -611,7 +618,7 @@ func TestUsageAndAuditSayWhenCountsAreNotKnown(t *testing.T) {
 	for _, l := range lines {
 		tokens[l[slices.Index(callsHeader, "call_id")]] = l[slices.Index(callsHeader, "input_tokens")] + "/" + l[slices.Index(callsHeader, "output_tokens")]
 	}
-	for id, want := range map[string]string{"c_0": "100/10", "c_1": "9/0", "c_2": "/", "c_3": "/", "c_4": "/", "c_5": "0/0"} {
+	for id, want := range map[string]string{"c_0": "100/10", "c_1": "9/0", "c_2": "/", "c_3": "/", "c_4": "/", "c_5": "0/0", "c_8": "/"} {
 		if tokens[id] != want {
 			t.Errorf("export %s: tokens %q, want %q", id, tokens[id], want)
 		}

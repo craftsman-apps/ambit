@@ -59,11 +59,11 @@ const callKindSQL = `multiIf(c_method = 'tools/call', 'mcp',
 const callOutcomeSQL = `multiIf(` + refusedSQL + `, 'refused', ` + failedSQL + `, 'failed', ` + allowedSQL + `, 'ok', c_outcome = 'would-refuse', 'would-refuse', 'other')`
 
 // cacheWriteSQL is the cache-write tokens of the records of a row.
-const cacheWriteSQL = `sum(greatest(0, least(toInt64OrZero(LogAttributes['gen_ai.usage.cache_creation.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']) - greatest(0, toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens'])))))`
+const cacheWriteSQL = `sumIf(greatest(0, least(toInt64OrZero(LogAttributes['gen_ai.usage.cache_creation.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']) - greatest(0, toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens'])))), NOT ` + unknownCountsSQL + `)`
 
 // unknownCountsSQL is true for a model call whose token counts are not known: the gateway marked it (a streamed answer
 // without both counts and a finish reason, evidence/collector.yaml), or a successful call of a model API has neither count.
-const unknownCountsSQL = `(LogAttributes['ambit.counts_unknown'] = 'true' OR (LogAttributes['http.status'] = '200' AND LogAttributes['error'] = ''
+const unknownCountsSQL = `(LogAttributes['ambit.counts_unknown'] = 'true' OR (` + auditsql.Status + ` = '200' AND LogAttributes['error'] = ''
        AND LogAttributes['url.path'] IN ('/v1/chat/completions', '/v1/messages', '/v1/responses', '/v1/embeddings')
        AND LogAttributes['gen_ai.usage.input_tokens'] = '' AND LogAttributes['gen_ai.usage.output_tokens'] = ''))`
 
@@ -90,12 +90,13 @@ SELECT toDate(Timestamp, 'UTC') AS day,
        ` + callOutcomeSQL + ` AS outcome,
        count() AS calls,
        countIf(c_outcome = 'would-refuse') AS would_refuse,
-       sum(toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens'])) AS input_tokens,
-       sum(toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens'])) AS output_tokens,
+       -- A call whose counts are not known adds no tokens: an Anthropic stream that ended early has only its first counts.
+       sumIf(toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']), NOT ` + unknownCountsSQL + `) AS input_tokens,
+       sumIf(toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens']), NOT ` + unknownCountsSQL + `) AS output_tokens,
        -- agentgateway v1.7.0 writes this built-in attribute for every LLM record that has cache reads (telemetry/log.rs).
        -- Cached tokens are part of the input tokens: a record that says more is cut to its input count, so no sum of rows can
        -- cost less than the records say (#523).
-       sum(greatest(0, least(toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens'])))) AS cached_input_tokens,
+       sumIf(greatest(0, least(toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']))), NOT ` + unknownCountsSQL + `) AS cached_input_tokens,
        -- Written to the cache: the built-in attribute of the same kind, cut to what the reads leave of the input tokens.
        ` + cacheWriteSQL + ` AS cache_write_input_tokens,
        countIf` + unknownCountsSQL + ` AS unknown_calls,

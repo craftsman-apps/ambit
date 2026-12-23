@@ -15,8 +15,9 @@ const UnitsPerDollar = 100000
 
 // ByModel maps the model name clients send to its price. A name that several Models share with different
 // prices, or where one of them has no price, has no price: it is never charged from the wrong Model. A
-// wildcard name ("gpt-*") has no price either. The cached-input price is optional and not part of that comparison: Models
-// that share a name and the input and output prices but differ in it have no cached-input price (every input token at the input price).
+// wildcard name ("gpt-*") has no price either. The two cache prices are optional and not part of that comparison: Models
+// that share a name and the input and output prices but differ in the cached-input price have none (those tokens are at the
+// input price), and Models that differ in the cache-write price take the highest of theirs, so no write is undercounted.
 func ByModel(models []v1.Model) map[string]v1.ModelPrice {
 	byName := map[string][]*v1.ModelPrice{}
 	for _, m := range models {
@@ -28,20 +29,39 @@ func ByModel(models []v1.Model) map[string]v1.ModelPrice {
 	out := map[string]v1.ModelPrice{}
 	for name, ps := range byName {
 		same := ps[0] != nil
-		cached := same
+		cached, written := same, same
 		for _, p := range ps[1:] {
 			same = same && p != nil && p.InputPerMillionTokens == ps[0].InputPerMillionTokens && p.OutputPerMillionTokens == ps[0].OutputPerMillionTokens
 			cached = cached && same && p.CachedInputPerMillionTokens == ps[0].CachedInputPerMillionTokens
+			written = written && same && p.CacheWriteInputPerMillionTokens == ps[0].CacheWriteInputPerMillionTokens
 		}
 		if same {
 			price := *ps[0]
 			if !cached {
 				price.CachedInputPerMillionTokens = ""
 			}
+			if !written {
+				price.CacheWriteInputPerMillionTokens = highestCacheWrite(ps)
+			}
 			out[name] = price
 		}
 	}
 	return out
+}
+
+// highestCacheWrite is the highest price at which one of these Models counts a cache write: its own, else its input price.
+func highestCacheWrite(ps []*v1.ModelPrice) (highest string) {
+	var top uint64
+	for _, p := range ps {
+		price := p.CacheWriteInputPerMillionTokens
+		if price == "" {
+			price = p.InputPerMillionTokens
+		}
+		if m, err := Micros(price); err == nil && (highest == "" || m > top) {
+			highest, top = price, m
+		}
+	}
+	return highest
 }
 
 // Units converts a dollar amount ("50", "0.00005") to whole units, exactly.

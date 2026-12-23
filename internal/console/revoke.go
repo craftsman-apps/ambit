@@ -46,7 +46,7 @@ func redactTokens(text string, g *Grant) string {
 	return text
 }
 
-// redactClient removes an app's client secret from a provider's text: raw, as JSON or a form writes it, and as the Basic
+// redactClient removes an app's client secret from a provider's text: raw, as JSON or a URL writes it, and as the Basic
 // header that carried it.
 func redactClient(text, id, secret string) string {
 	if len(secret) < 6 { // no real secret is shorter, and a short one would cut up the text
@@ -55,7 +55,18 @@ func redactClient(text, id, secret string) string {
 	basic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(id) + ":" + url.QueryEscape(secret)))
 	// The header first: redact also takes out the base64 form of the secret, which is a part of the header's value.
 	keys := append([]string{basic}, jsonForms(secret)...)
-	return redact(text, append(keys, url.QueryEscape(secret), secret)...)
+	return redact(text, append(append(keys, urlForms(secret)...), secret)...)
+}
+
+var percentEscape = regexp.MustCompile(`%[0-9A-F]{2}`)
+
+// urlForms are the ways a URL writes s: as a query (or form) value and as a path value, with the hex digits of either case.
+func urlForms(s string) []string {
+	var out []string
+	for _, e := range []string{url.QueryEscape(s), url.PathEscape(s)} {
+		out = append(out, e, percentEscape.ReplaceAllStringFunc(e, strings.ToLower))
+	}
+	return out
 }
 
 // jsonForms are the ways a JSON text writes s: with <, > and & as \u escapes or as they are, and with or without \/ for a slash.

@@ -4,7 +4,10 @@
 #   hack/wait-pr.sh NUMBER [--timeout 3h] [--interval 60] [--checks]
 #
 # Default: wait until the pull request is merged. Use it after `gh pr merge --auto`.
-# --checks: wait only until the pull request's own checks have all finished (green or failed).
+# --checks: wait only until the pull request's own checks have all finished (green or failed). Green also needs the check
+#   merge-gate of the workflow ci with conclusion SUCCESS: until that check exists and has finished, the wait goes on.
+# A cancelled "cli-unit macos, first try" does not count as failed when, in the same run, the second try and
+# "cli-unit (macos-latest)" are green; while one of those two has not finished, it counts as not finished.
 #
 # Exit codes (the first event that happens ends the wait):
 #   0 merged (with --checks: every check is green)   2 closed without a merge
@@ -57,7 +60,7 @@ in_queue() {
   echo "$out"
 }
 errfile=$(mktemp) || { echo "ERROR: mktemp failed"; exit 1; }; trap 'rm -f "$errfile"' EXIT
-start=$SECONDS; errors=0; qerrors=0; unqueued=0
+start=$SECONDS; errors=0; qerrors=0; unqueued=0; note=
 while :; do
   # gh prints hints (a new release, a login notice) on stderr: keep stderr out of the JSON that jq reads.
   if ! pr=$(gh pr view "$number" --json "$fields" 2>"$errfile") || ! jq -e . >/dev/null 2>&1 <<<"$pr"; then
@@ -70,7 +73,18 @@ while :; do
     pr=$(jq 'def run: ((.detailsUrl // "") | capture("/runs/(?<id>[0-9]+)").id | tonumber? ) // 0;
         .statusCheckRollup |= ((map({w: (.workflowName // ""), r: run}) | group_by(.w)
           | map({key: .[0].w, value: (map(.r) | max)}) | from_entries) as $newest
-          | map(select(run == $newest[.workflowName // ""])))' <<<"$pr")
+          | map(select(run == $newest[.workflowName // ""])))
+        # No macOS runner: the first try is cancelled and the second try replaces it. Judge the first try by the second one
+        # and by cli-unit (macos-latest) of the same run.
+        | .statusCheckRollup |= (. as $all | map(
+            if .workflowName == "ci" and .name == "cli-unit macos, first try" and .conclusion == "CANCELLED" then
+              run as $r
+              | [("cli-unit macos, second try", "cli-unit (macos-latest)") as $n
+                 | first($all[] | select(.workflowName == "ci" and .name == $n and run == $r)) // {}] as $next
+              | if all($next[]; .conclusion == "SUCCESS") then .conclusion = "SUCCESS"
+                elif all($next[]; .conclusion == "SUCCESS" or .status != "COMPLETED") then .status = "WAITING" | .conclusion = ""
+                else . end
+            else . end))' <<<"$pr")
     state=$(jq -r .state <<<"$pr")
     if [ "$state" = MERGED ] || [ "$(jq -r '.mergedAt // ""' <<<"$pr")" != "" ]; then
       [ "$checks_only" = true ] || { echo "MERGED #$number"; exit 0; }
@@ -87,7 +101,17 @@ while :; do
     if [ "$checks_only" = true ]; then
       pending=$(jq '[.statusCheckRollup[]? | select((.status // "COMPLETED") != "COMPLETED" or ((.state // "") | IN("PENDING","EXPECTED")))] | length' <<<"$pr")
       total=$(jq '.statusCheckRollup | length' <<<"$pr")
-      if [ "$pending" = 0 ] && [ "$total" -gt 0 ]; then echo "CHECKS GREEN #$number ($total checks)"; exit 0; fi
+      # merge-gate proves the whole ci run. It is created last, so a list without it is not a finished one.
+      gate=$(jq -r '[.statusCheckRollup[]? | select(.workflowName == "ci" and .name == "merge-gate")]
+        | if length == 0 then "missing" elif any(.[]; .status != "COMPLETED") then "running"
+          else (map(.conclusion | select(. != "SUCCESS")) | first) // "SUCCESS" end' <<<"$pr")
+      note=
+      case $gate in
+        missing) note=": merge-gate is missing" ;;
+        running) ;;
+        SUCCESS) if [ "$pending" = 0 ]; then echo "CHECKS GREEN #$number ($total checks)"; exit 0; fi ;;
+        *) echo "CHECK FAILED #$number: merge-gate (ci) is $gate"; exit 5 ;;
+      esac
     else
       if [ "$(jq -r '.mergeable' <<<"$pr")" = CONFLICTING ] || [ "$(jq -r '.mergeStateStatus' <<<"$pr")" = DIRTY ]; then
         echo "CONFLICT #$number: the branch conflicts with its base; update from main and resolve"; exit 4
@@ -112,6 +136,6 @@ while :; do
     fi
   fi
   left=$((timeout_s - (SECONDS - start)))
-  [ "$left" -gt 0 ] || { echo "TIMEOUT #$number after $timeout"; exit 6; }
+  [ "$left" -gt 0 ] || { echo "TIMEOUT #$number after $timeout$note"; exit 6; }
   sleep $((interval_s < left ? interval_s : left))
 done

@@ -14,7 +14,8 @@ spec:
     # Only the Dex paths that browsers and the CLI use. Every other Dex path (the user info, token introspection and device
     # endpoints, and the rest) is not routed: it falls to the console below, which answers 404 for everything under /dex/.
     # A prefix matches whole path segments (/dex/auth and /dex/auth/..., not /dex/authx). The Range header is removed:
-    # Dex serves /dex/static and /dex/theme from files and does not need partial requests.
+    # Dex serves /dex/static and /dex/theme from files and does not need partial requests. Dex always gets the form content
+    # type from the Gateway: each request body on these paths is a form.
     - matches:
         - path: { type: Exact, value: /dex/.well-known/openid-configuration }
         - path: { type: Exact, value: /dex/keys }
@@ -26,7 +27,7 @@ spec:
         - path: { type: PathPrefix, value: /dex/theme }
       filters:
         - type: RequestHeaderModifier
-          requestHeaderModifier: { remove: [Range] }
+          requestHeaderModifier: { remove: [Range], set: [{ name: Content-Type, value: application/x-www-form-urlencoded }] }
       backendRefs:
         - name: ambit-dex
           port: 5556

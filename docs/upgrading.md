@@ -270,6 +270,38 @@ kubectl get servers,serverrequests,connections.ambitproject.dev -A -o jsonpath='
 
 The command does not find a password that contains a slash.
 
+## To the release where usage and crash reports to makers are off (0.10.0)
+
+**No manual step.** This release switches off two sets of reports that bundled parts sent to their makers.
+
+### Hydra's usage reports
+
+Only an install with `oauth.enabled: true` runs Ory Hydra. From 0.10.0, Ambit sets `SQA_OPT_OUT: "true"` on Hydra: its anonymous usage reports to its maker, Ory (`https://sqa.ory.sh`), are off.
+
+From 0.6.0 to 0.9.0 they were on. Hydra sent them over HTTPS, in a batch every 6 hours:
+
+- at each start of the Hydra process and then every 6 hours: Hydra's version and build, the kind of database, how long the process has run, a random ID of the process, a hash of the ID that Hydra has for the installation in its database, and a "development" mark;
+- at each start and then every 12 hours: the number of CPUs, the operating system and processor type, and Go memory statistics;
+- for each request that Hydra answered: a host name of the install (only a name that resolves to a public address, else empty), the path, cut to one of Hydra's own endpoint paths (every other path is sent as `/`), the status code and the response time.
+
+No request body, query, token, client ID or user name was part of them. As with every connection, the receiver saw the address that it came from.
+
+Hydra still sends one start-up message, about six hours after each start of a Hydra Pod: the first list above, with the mark that reports are off. A firewall that blocks `sqa.ory.sh` stops it, and Hydra works without it. A rollback to 0.9.0 switches the reports on again.
+
+### ClickHouse's crash reports
+
+Only an install that runs the bundled ClickHouse (`evidence.enabled: true`, the default from 0.9.0, and no `evidence.clickhouse.external`) is affected. From 0.10.0, Ambit sets `send_crash_reports` off (`enabled` and `send_logical_errors` `false`, no `endpoint`): ClickHouse sends nothing to its maker.
+
+From 0.1.0 to 0.9.0 both were on, as in ClickHouse's own default config. ClickHouse sent a report over HTTPS to `https://crash.clickhouse.com/` when the server crashed, and at each internal error of the kind "logical error". A report held:
+
+- the signal or the error code and name, and a message: for a crash a description of the signal with the fault address and the type of access, for an error its message template;
+- a stack trace: addresses, function names, source files and lines;
+- the ClickHouse version and build, a random ID of the installation, the operating system name and version, the processor type, the total memory, the number of CPU cores and the free disk space of the data directory.
+
+No query text and no table data is a field of the report. As with every connection, the receiver saw the address that it came from.
+
+The upgrade starts the ClickHouse Pod again, one time. With your own ClickHouse, Ambit does not set this: check `send_crash_reports` in its config. A rollback to 0.9.0 switches the reports on again.
+
 ## To 0.9.0: what to do, in order (0.9.0)
 
 This is the short list for an upgrade from 0.8.2 or 0.8.3 to 0.9.0. Each point names the section below that has the details. `ambit upgrade` prints the sections that apply to your install.

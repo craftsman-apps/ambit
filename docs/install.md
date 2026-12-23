@@ -14,7 +14,7 @@ Ambit is installed with two Helm charts. The charts and the console image are pu
 
 - Kubernetes 1.30 or later. The chart refuses to install on an older cluster.
 - Helm 3 (3.14 or later to upgrade with `--reset-then-reuse-values`).
-- A public HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address must be reachable from the internet.
+- An HTTPS address for the console, and one for the LLM gateway (and one for MCP, if you use it). Cursor, for example, sends its requests from its own servers, so the address of the LLM gateway must be reachable from the internet for it.
 - An identity provider that Dex can connect to (OIDC, SAML, LDAP, GitHub and others), or one that issues OIDC tokens.
 - A default StorageClass, and about 2 GiB of free memory for the audit trail ([The audit trail is on by default](#the-audit-trail-is-on-by-default)). Without them, set `evidence.enabled: false` or use your own ClickHouse.
 
@@ -73,6 +73,8 @@ helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.9.0 -n 
 ```
 
 `console.host` must be the host of `console.url`. Point DNS for the three hosts at the gateway's Service (`kubectl -n ambit-system get service`; with `gateway.service.type: LoadBalancer` it has an external address).
+
+Keep the console host on a private network or behind your VPN; the sign-in and admin pages are there. An identity provider that sends SCIM requests must still reach `/scim/v2/` on it.
 
 The chart `values.yaml` lists every setting with a comment. The sections below cover the ones most installs change.
 
@@ -378,6 +380,14 @@ What changes with `Local`:
 - On some setups (for example a `NodePort` or a kind cluster with a fixed node port) a connection to a node without a Gateway pod fails.
 
 Use `Local` when your load balancer keeps the caller's address and people reach the console from outside the cluster, and you want the real address on the sign-in page and in the records. Keep `Cluster` when you cannot check the load balancer's health checks. The setting has no effect with `gateway.service.type: ClusterIP`. The public front door has the same setting, `frontDoor.service.externalTrafficPolicy` ([Front door](front-door.md)).
+
+## What an install sends outside
+
+Ambit sends what you set up, such as requests to your model providers, MCP servers and identity provider, your notifications and your audit export. About reports from the bundled parts to their makers, with the chart's default values:
+
+- **Ory Hydra** (only with `oauth.enabled`) sends one start-up message to its maker for each start of a Hydra Pod, about six hours after the start.
+- **Switched off by the chart:** Hydra's usage reports, ClickHouse's crash reports, and ToolHive's update check and usage metrics. See [Upgrading](upgrading.md#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).
+- **agentgateway, Dex, Valkey, the rate limit service, the OpenTelemetry Collector and the MCP registry API:** a search of their source found no report to their makers that is on by default. This was a search, not a full review of their code.
 
 ## HTTPS
 

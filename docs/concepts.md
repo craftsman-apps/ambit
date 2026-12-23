@@ -66,7 +66,7 @@ A `Server` is either a remote MCP server (`url`) or a container image that ToolH
 
 ### Budget
 
-A group has one `Budget`. Limits count requests, estimated dollars, or both, per day in UTC. A request over a limit gets HTTP 429. Dollars come from the `price` of the `Model`. See [Budgets](budgets.md).
+A group has one `Budget`. Limits count requests (per day or per minute), estimated dollars (per day, week or month), or both, in UTC. A request over a limit gets HTTP 429. Dollars come from the `price` of the `Model`. See [Budgets](budgets.md).
 
 ### ModelRouter
 

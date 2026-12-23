@@ -602,7 +602,8 @@ func run(ctx context.Context) error {
 		if valkeyPassword != "" {
 			vk.Username, vk.Password = "default", valkeyPassword
 		}
-		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk}
+		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk, Bundled: valkeyPassword != ""}
+		go budgets.Run(ctx)
 	}
 	if appAudit != nil || notifier != nil || captureSettings.Enabled || budgets != nil {
 		// ambit_capture_window_fill_ratio and ambit_capture_lost_calls (AmbitCaptureWindowNearLimit, AmbitCaptureCallsLost),

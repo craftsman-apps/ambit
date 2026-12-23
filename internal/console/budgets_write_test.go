@@ -135,7 +135,7 @@ func TestBudgetPerMinuteLimits(t *testing.T) {
 	}
 }
 
-// The form has no week or month fields yet: a save keeps the ones the Budget has (set with kubectl or in Git).
+// An input without week or month fields (a page loaded before the upgrade) keeps the ones the Budget has.
 func TestBudgetFormKeepsWeekAndMonthLimits(t *testing.T) {
 	h, c, auth := catalogFixture(t)
 	admin := as(auth, RoleAdmin)
@@ -160,6 +160,113 @@ func TestBudgetFormKeepsWeekAndMonthLimits(t *testing.T) {
 	}
 	if r := do(t, h, "POST", "/api/budgets", admin, BudgetInput{Name: "ops", Group: "ops"}); r.Code != http.StatusBadRequest {
 		t.Fatalf("a budget with no limit: %d %s", r.Code, r.Body)
+	}
+}
+
+// Week and month limits are set, checked and removed like the daily ones.
+func TestBudgetWeekAndMonthWrites(t *testing.T) {
+	h, c, auth := catalogFixture(t)
+	admin := as(auth, RoleAdmin)
+	for _, tc := range []struct {
+		in   BudgetInput
+		want string
+	}{
+		{BudgetInput{Name: "ml", Group: "ml", GroupDollarsPerWeek: ptr.To("42949.68")}, "at most 42949.67"},
+		{BudgetInput{Name: "ml", Group: "ml", UserDollarsPerWeek: ptr.To("0")}, "greater than 0"},
+		{BudgetInput{Name: "ml", Group: "ml", GroupDollarsPerMonth: ptr.To("429496.73")}, "a dollar limit per month must be at most 429496.72"},
+		{BudgetInput{Name: "ml", Group: "ml", UserDollarsPerMonth: ptr.To("1.00001")}, "a dollar limit per month has at most 4 decimals"},
+		{BudgetInput{Name: "ml", Group: "ml", GroupDollarsPerWeek: ptr.To("")}, "set at least one limit"},
+	} {
+		if r := do(t, h, "POST", "/api/budgets", admin, tc.in); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), tc.want) {
+			t.Errorf("%s: %d %s", tc.want, r.Code, r.Body)
+		}
+	}
+	in := BudgetInput{Name: "ml", Group: "ml", GroupDollarsPerWeek: ptr.To("100"), UserDollarsPerWeek: ptr.To("10"),
+		GroupDollarsPerMonth: ptr.To("429496.72"), UserDollarsPerMonth: ptr.To("30")}
+	if r := do(t, h, "POST", "/api/budgets", admin, in); r.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", r.Code, r.Body)
+	}
+	var b v1.Budget
+	want := v1.BudgetSpec{Group: "ml", GroupDollarsPerWeek: "100", UserDollarsPerWeek: "10", GroupDollarsPerMonth: "429496.72", UserDollarsPerMonth: "30"}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "ml"}, &b); err != nil || !reflect.DeepEqual(b.Spec, want) {
+		t.Fatalf("created: %+v %v", b.Spec, err)
+	}
+	up := BudgetInput{Version: budgetV(t, c, "ml"), Group: "ml", GroupDollarsPerWeek: ptr.To(""), UserDollarsPerWeek: ptr.To("12")}
+	if r := do(t, h, "PUT", "/api/budgets/ml", admin, up); r.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", r.Code, r.Body)
+	}
+	b = v1.Budget{}
+	want.GroupDollarsPerWeek, want.UserDollarsPerWeek = "", "12"
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "ml"}, &b); err != nil || !reflect.DeepEqual(b.Spec, want) {
+		t.Fatalf("updated: %+v %v", b.Spec, err)
+	}
+}
+
+// six uses six of the gateway's places.
+var six = v1.BudgetSpec{GroupDollarsPerDay: "5", UserDollarsPerDay: "1", GroupDollarsPerWeek: "20", UserDollarsPerWeek: "4",
+	GroupDollarsPerMonth: "80", UserDollarsPerMonth: "16"}
+
+func budgetWith(name string, spec v1.BudgetSpec) *v1.Budget {
+	spec.Group = name
+	return &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNS}, Spec: spec}
+}
+
+// The gateway takes 16 limits in all: a save that raises the number above 16 is refused, one that does not raise it is not.
+func TestBudgetGatewayPlaces(t *testing.T) {
+	h, c, auth := catalogFixture(t)
+	admin := as(auth, RoleAdmin)
+	for _, b := range []*v1.Budget{budgetWith("a", six), budgetWith("b", six), budgetWith("c", v1.BudgetSpec{UserRequestsPerDay: ptr.To[int64](1)})} {
+		if err := c.Create(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	four := BudgetInput{Name: "d", Group: "d", GroupDollarsPerDay: "5", UserDollarsPerDay: "1", GroupRequestsPerDay: ptr.To[int64](5), UserRequestsPerDay: ptr.To[int64](5)}
+	r := do(t, h, "POST", "/api/budgets", admin, four) // 13 used, 4 more
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "The gateway takes 16 limits in all. This change needs 17. Remove 1 limit first.") {
+		t.Fatalf("17 places: %d %s", r.Code, r.Body)
+	}
+	three := four
+	three.UserRequestsPerDay = nil
+	if r := do(t, h, "POST", "/api/budgets", admin, three); r.Code != http.StatusCreated {
+		t.Fatalf("16 places: %d %s", r.Code, r.Body)
+	}
+	// Above 16 already (set with kubectl): the same number or a lower one is saved, a higher one is not.
+	if err := c.Create(t.Context(), budgetWith("e", six)); err != nil {
+		t.Fatal(err)
+	}
+	put := func(in BudgetInput) int {
+		in.Group, in.Version = "c", budgetV(t, c, "c")
+		return do(t, h, "PUT", "/api/budgets/c", admin, in).Code
+	}
+	if code := put(BudgetInput{UserRequestsPerDay: ptr.To[int64](2)}); code != http.StatusOK {
+		t.Fatal("same number above 16:", code)
+	}
+	if code := put(BudgetInput{UserRequestsPerDay: ptr.To[int64](2), GroupRequestsPerDay: ptr.To[int64](2)}); code != http.StatusBadRequest {
+		t.Fatal("a higher number above 16:", code)
+	}
+}
+
+// GitOps mode checks the 16 places before it opens a pull request.
+func TestGitOpsBudgetPlacesAndLongWindows(t *testing.T) {
+	h, c, a, repo := gitopsFixture(t)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	for _, b := range []*v1.Budget{budgetWith("a", six), budgetWith("b", six)} {
+		if err := c.Create(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := BudgetInput{Name: "d", Group: "d", GroupDollarsPerDay: "5", UserDollarsPerDay: "1", GroupRequestsPerDay: ptr.To[int64](5),
+		UserRequestsPerDay: ptr.To[int64](5), GroupDollarsPerMonth: ptr.To("90")}
+	r := do(t, h, "POST", "/api/budgets", admin, in)
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "This change needs 17.") || len(repo.files) != 0 {
+		t.Fatalf("%d %s, %d files proposed", r.Code, r.Body, len(repo.files))
+	}
+	in.GroupRequestsPerDay = nil
+	if r := do(t, h, "POST", "/api/budgets", admin, in); r.Code >= 300 || len(repo.files) != 1 {
+		t.Fatalf("%d %s, %d files proposed", r.Code, r.Body, len(repo.files))
+	}
+	if content := string(repo.files[0].Content); !strings.Contains(content, "groupDollarsPerMonth: \"90\"") {
+		t.Fatalf("proposed:\n%s", content)
 	}
 }
 

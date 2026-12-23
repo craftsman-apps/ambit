@@ -23,6 +23,7 @@ cleanup() {
 rc=0
 trap 'rc=$?; cleanup; on_exit "$rc"' EXIT
 
+kubectl -n "$NS" delete "budgets.$G" alerts-ml --ignore-not-found >/dev/null 2>&1 || true
 ensure_llm_setup "$NS"
 kubectl -n "$NS" rollout status deploy/ambit-ratelimit deploy/ambit-valkey --timeout=180s >/dev/null
 
@@ -118,8 +119,20 @@ helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f tes
 kubectl -n "$NS" rollout status deploy/ambit-console --timeout=180s >/dev/null
 pass "1 notifications are on with budget_warning and budget_reached and the test CA"
 
+# The gateway may still be loading the model rule of the test setup: one call before the Budget counts nothing.
+M=$(token user09)
+for _ in $(seq 1 60); do
+  c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+    -d '{"model":"mock/echo","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}' "$LLM")
+  [[ "$c" == 200 ]] && break
+  sleep 2
+done
+[[ "$c" == 200 ]] || fail "2 warm-up call: mock/echo answered $c: $(head -c 300 "$W/llm")"
+
 # 2 · a group limit of 10 requests per day (compiled as 9): 8 answers are 80 %, 10 answers are 100 %.
 hold_for_midnight 420
+day=$(( $(date -u +%s) / 86400 * 86400 ))
+valkey_cli DEL "ambit-llm_group_ml-research_$day" >/dev/null 2>&1 || true
 kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: $G/v1alpha1
 kind: Budget
@@ -128,10 +141,8 @@ spec: { group: ml-research, groupRequestsPerDay: 10, alertAtPercent: [80, 100] }
 YAML
 kubectl -n "$NS" wait "budgets.$G" alerts-ml --for=condition=Ready --timeout=60s >/dev/null || fail "2 budget not enforced: $(kubectl -n "$NS" get "budgets.$G" alerts-ml -o yaml)"
 wait_rl "$NS" "ambit-llm.group_ml-research: unit=DAY requests_per_unit=9,"
-day=$(( $(date -u +%s) / 86400 * 86400 ))
 ctr() { valkey_cli GET "ambit-llm_group_ml-research_$day" 2>/dev/null | tr -d '\r'; }
 wait_ctr() { for _ in $(seq 1 30); do [[ $(ctr) == "$1" ]] && return 0; sleep 1; done; fail "$2: group counter $(ctr), want $1"; }
-M=$(token user09)
 ask() {
   local c; c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
     -d '{"model":"mock/echo","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}' "$LLM")

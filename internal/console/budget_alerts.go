@@ -1,13 +1,10 @@
 package console
 
 import (
-	"bufio"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -301,17 +298,6 @@ func (a *BudgetAlerts) watchedLimits(items []v1.Budget, now time.Time) []watched
 	return out
 }
 
-// windowEnd is when a window that began at start ends: the next day, the next Monday or the next 1st, in UTC.
-func windowEnd(window string, start time.Time) time.Time {
-	switch window {
-	case budget.Week:
-		return start.AddDate(0, 0, 7)
-	case budget.Month:
-		return start.AddDate(0, 1, 0)
-	}
-	return start.AddDate(0, 0, 1)
-}
-
 // persistence is what INFO persistence says about the append file: On is aof_enabled, OK is true only when the last
 // append write and the last rewrite both succeeded. Err is set when INFO itself failed (some external stores refuse it).
 type persistence struct {
@@ -346,33 +332,14 @@ func (v Valkey) mgetPersistence(ctx context.Context, keys []string) ([]int64, pe
 	if len(keys) > budget.GatewayLimits {
 		return nil, persistence{}, fmt.Errorf("valkey: %d keys, at most %d", len(keys), budget.GatewayLimits)
 	}
-	d := net.Dialer{Timeout: 2 * time.Second}
-	var conn net.Conn
-	var err error
-	if v.TLS != nil {
-		conn, err = (&tls.Dialer{NetDialer: &d, Config: v.TLS}).DialContext(ctx, "tcp", v.Addr)
-	} else {
-		conn, err = d.DialContext(ctx, "tcp", v.Addr)
-	}
+	conn, err := v.dial(ctx)
 	if err != nil {
 		return nil, persistence{}, err
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(3 * time.Second))
-	r := bufio.NewReader(conn)
-	if v.Password != "" {
-		auth := []string{"AUTH", v.Password}
-		if v.Username != "" {
-			auth = []string{"AUTH", v.Username, v.Password}
-		}
-		if _, err := respSend(conn, r, auth...); err != nil {
-			return nil, persistence{}, fmt.Errorf("valkey AUTH: %w", err)
-		}
-	}
 	counters := make([]int64, len(keys))
 	if len(keys) > 0 {
-		args := append([]string{"MGET"}, keys...)
-		raw, err := respSend(conn, r, args...)
+		raw, err := conn.send(append([]string{"MGET"}, keys...)...)
 		if err != nil {
 			return nil, persistence{}, err
 		}
@@ -396,7 +363,7 @@ func (v Valkey) mgetPersistence(ctx context.Context, keys []string) ([]int64, pe
 		}
 	}
 	p := persistence{}
-	raw, err := respSend(conn, r, "INFO", "persistence")
+	raw, err := conn.send("INFO", "persistence")
 	if err != nil {
 		p.Err = err
 		return counters, p, nil

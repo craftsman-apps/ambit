@@ -124,6 +124,16 @@ The server decides what each person gets, not the page, so the same holds for a 
 
 Keys, agents, usage and connections are each person's own, as before. Where something is not open to the reader, a page says **Not open to you** (in audit-only mode, **No rule for you**).
 
+The same pages for a person who is not an admin, then for an admin:
+
+![MCP servers for a person who is not an admin: no column for the address or the approver, a server that no rule of theirs names says Not open to you, and the queue holds only their own requests.](assets/console/normal-user-servers.png)
+
+![MCP servers for an admin: the address, the rules, who approved, and the queue of requests.](assets/console/admin-servers.png)
+
+![An MCP server page for a person who is not an admin: the approved tools, and a box that says how many tools wait for an admin.](assets/console/normal-user-server-page.png)
+
+![The same kind of page for an admin, with the image and who approved the server.](assets/console/admin-server-page.png)
+
 ## The Usage page
 
 ![The Usage page at 1280 pixels wide: period buttons, six tiles with changes from the previous period, a chart of requests per day stacked by model with one model marked "no price", and the cards LLM by model, MCP tool calls and Who.](assets/console/usage.png)

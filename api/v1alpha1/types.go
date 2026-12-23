@@ -444,6 +444,9 @@ type ServerStatus struct {
 	// Set by ambit-controller.
 	// +optional
 	ToolPinningRequired bool `json:"toolPinningRequired,omitempty"`
+	// When the controller last read the tools of this server.
+	// +optional
+	ToolsReadAt *metav1.MicroTime `json:"toolsReadAt,omitempty"`
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }

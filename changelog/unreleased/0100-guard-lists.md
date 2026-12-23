@@ -1,2 +1,4 @@
-- The guard uses the newest tool list when it decides on a call: a tool that a list shows with a definition that is not the approved one is refused at once.
+- The guard uses the newest tool list when it decides on a call: a tool that a list shows with a definition that is not the approved one is refused at once. For a shared server that goes back to the approved definition, the tool works again after the next read of its tools.
+- On a server with `connection`, a call is refused when the gateway cannot tell which person calls (for example an API key made before keys named their person).
+- `Server` has a new status field, `toolsReadAt`: upgrade `ambit-crds` before `ambit`.
 - A shared server whose tools could not be read shows it: the Server condition `ToolsRead=False` (`ReadFailed`) and a line on its page in the console. The next tool read is planned from the oldest last read.

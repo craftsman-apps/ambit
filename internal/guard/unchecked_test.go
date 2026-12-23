@@ -7,7 +7,7 @@ import (
 )
 
 func TestCallsAndResultsTheGuardCannotCheck(t *testing.T) {
-	g := &Guard{Pins: pinsOf("crm"), Masker: Builtin{}}
+	g := &Guard{Pins: pins, Masker: Builtin{}}
 	call := func(params string) *extmcp.McpRequestResult {
 		t.Helper()
 		res, err := g.CheckRequest(t.Context(), &extmcp.McpRequest{ServiceNames: []string{"crm"}, Method: "tools/call", McpRequest: []byte(params)})
@@ -56,9 +56,27 @@ func TestResultTypeThatIsNotComplete(t *testing.T) {
 	if len(sink.recs) != 12 || sink.recs[0].Reason != WithheldUnchecked {
 		t.Errorf("records: %+v", sink.recs)
 	}
-	for _, result := range []string{`{"content":[]}`, `{"resultType":"complete","content":[]}`, `{"content":[],"structuredContent":{"resultType":"task"}}`} {
+	for _, result := range []string{`{"content":[]}`, `{"resultType":"complete","content":[]}`, `{"content":[],"structuredContent":{"resultType":"task"}}`,
+		`{"content":[],"structuredContent":{"answer":1}}`, `{"content":[],"isError":true}`} {
 		if res := answer("tools/call", result); res.GetPass() == nil {
 			t.Errorf("%s: %v", result, res)
+		}
+	}
+	// An answer to a tool call without a content list is not a tool result: an initialize answer, a bare object.
+	for _, result := range []string{`{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"x","version":"1"}}`, `{}`,
+		`{"content":null}`, `{"content":"text"}`, `{"structuredContent":{"a":1}}`} {
+		if e := answer("tools/call", result).GetError(); e == nil || e.Reason != uncheckedCall {
+			t.Errorf("%s: %v", result, e)
+		}
+	}
+	for _, list := range []string{`{"resultType":"input_required","tools":[]}`, `{"resultType":null,"tools":[]}`} {
+		if res := answer("tools/list", list); res.GetError() == nil {
+			t.Errorf("%s: %v", list, res)
+		}
+	}
+	for _, list := range []string{`{"tools":[]}`, `{"resultType":"complete","tools":[]}`} {
+		if res := answer("tools/list", list); res.GetPass() == nil {
+			t.Errorf("%s: %v", list, res)
 		}
 	}
 }

@@ -157,12 +157,12 @@ func TestPinsFailClosedWhenTheServerCannotBeRead(t *testing.T) {
 		r      pinReader
 		server string
 	}{"read error": {pinReader{err: true}, "crm"}, "no such Server": {pinReader{obj: s}, "other"}} {
-		approved, _, pinned := KubePins{Client: c.r, Namespace: "ambit-system"}.Pins(t.Context(), c.server)
+		approved, _, pinned := pinMaps(t.Context(), KubePins{Client: c.r, Namespace: "ambit-system"}, c.server)
 		if !pinned || len(approved) != 0 {
 			t.Errorf("%s: pinned=%v approved=%v, want pinned with nothing approved", name, pinned, approved)
 		}
 	}
-	if approved, _, pinned := (KubePins{Client: pinReader{obj: s}, Namespace: "ambit-system"}).Pins(t.Context(), "crm"); !pinned || approved["get_customer"] != good {
+	if approved, _, pinned := pinMaps(t.Context(), KubePins{Client: pinReader{obj: s}, Namespace: "ambit-system"}, "crm"); !pinned || approved["get_customer"] != good {
 		t.Errorf("readable Server: %v %v", pinned, approved)
 	}
 	g := &Guard{Pins: KubePins{Client: pinReader{err: true}, Namespace: "ambit-system"}, Masker: Builtin{}}
@@ -197,7 +197,7 @@ func TestPinsSharedAndPerPersonServersWithoutApprovals(t *testing.T) {
 		{"per-person, approved tools", approvedPerPerson, true, 1},
 		{"per-person, read once, nothing approved", readPerPerson, true, 0},
 	} {
-		approved, _, pinned := KubePins{Client: pinReader{obj: c.s}, Namespace: "ambit-system"}.Pins(t.Context(), c.s.Name)
+		approved, _, pinned := pinMaps(t.Context(), KubePins{Client: pinReader{obj: c.s}, Namespace: "ambit-system"}, c.s.Name)
 		if pinned != c.wantPinned || len(approved) != c.wantApproved {
 			t.Errorf("%s: pinned=%v approved=%v", c.name, pinned, approved)
 		}
@@ -270,7 +270,7 @@ func TestPinsRefuseANameWithTwoDefinitions(t *testing.T) {
 	// a per-person server without pins is pinned once a reader has read it, whatever its condition says now
 	p := &v1.Server{Spec: v1.ServerSpec{URL: "https://mcp.example.com", Connection: "github"}, Status: v1.ServerStatus{ToolPinningRequired: true, Conditions: []metav1.Condition{{Type: "ToolsRead", Status: metav1.ConditionFalse, Reason: "DuplicateToolName"}}}}
 	p.Name = "github"
-	if approved, _, pinned := (KubePins{Client: pinReader{obj: p}, Namespace: "ambit-system"}).Pins(t.Context(), "github"); !pinned || len(approved) != 0 {
+	if approved, _, pinned := pinMaps(t.Context(), KubePins{Client: pinReader{obj: p}, Namespace: "ambit-system"}, "github"); !pinned || len(approved) != 0 {
 		t.Errorf("per-person server with a duplicate name: pinned=%v approved=%v", pinned, approved)
 	}
 }

@@ -73,7 +73,7 @@ type Reconciler struct {
 	// RateLimit is where Budgets are enforced; an empty Service turns budgets off.
 	RateLimit RateLimit
 
-	toolsRead   map[types.UID]time.Time // when each Server's tools were last read (single worker, no lock)
+	toolsRead   map[types.UID]time.Time // when the last successful read of each Server's tools began (single worker, no lock)
 	toolsFailed map[types.UID]time.Time // when a Server's tools last failed to be read
 	admitAt     map[types.UID]time.Time // when to ask a server that has not answered its MCP introduction again
 	admitWait   map[types.UID]time.Duration
@@ -454,6 +454,17 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	admitRetry, err := r.markRunning(ctx, servers.Items)
 	if err != nil {
 		return reconcile.Result{}, err
+	}
+	// The next tool read, retry or introduction, as a time: the wait is calculated right before the return, so that a
+	// slow pass does not push it back.
+	var wake time.Time
+	due := func(t time.Time) {
+		if wake.IsZero() || t.Before(wake) {
+			wake = t
+		}
+	}
+	if admitRetry > 0 {
+		due(r.now().Add(admitRetry))
 	}
 	boundServers, refusedServers := BindServers(servers.Items, conns.Items)
 	// The Secrets that Models, their endpoints and Connections name are Ambit's own, whatever their names.
@@ -859,7 +870,6 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		}
 	}
 	seen := map[types.UID]bool{}
-	var nextRead time.Duration // until the oldest tool list is due (0: none read)
 	var noReader []v1.Server
 	for i := range servers.Items {
 		s := &servers.Items[i]
@@ -895,15 +905,15 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			} else {
 				meta.RemoveStatusCondition(&next.Status.Conditions, "ToolsRead")
 			}
-			// Planned from the last read, not from now: a pass for another reason must not move the next read.
-			due := r.refresh()
-			if t, ok := r.toolsRead[s.UID]; ok {
-				if _, failed := r.toolsFailed[s.UID]; !failed { // a failed read has its own retry below
-					due = max(t.Add(r.refresh()).Sub(r.now()), time.Second)
-				}
-			}
-			if nextRead == 0 || due < nextRead {
-				nextRead = due
+			// Planned from the last read, not from now: a pass for another reason must not move the next read. A failed
+			// read is tried again after toolsRetry; a server with no reader is looked at again after the refresh time.
+			if t, failed := r.toolsFailed[s.UID]; failed {
+				due(t.Add(toolsRetry))
+			} else if t, ok := r.toolsRead[s.UID]; ok {
+				due(t.Add(r.refresh()))
+				next.Status.ToolsReadAt = &metav1.MicroTime{Time: t}
+			} else {
+				due(r.now().Add(r.refresh()))
 			}
 			// An admin chose a reader for this per-person server, or a reader has read it (even an empty list): from now on it
 			// is pinned. Approvals made before this field existed count the same.
@@ -924,17 +934,6 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		}
 	}
 	r.setWaitingReader(noReader)
-	if nextRead > 0 && (result.RequeueAfter == 0 || result.RequeueAfter > nextRead) {
-		result.RequeueAfter = nextRead
-	}
-	for uid, t := range r.toolsFailed { // a failed tool read is tried again after toolsRetry, not at the next refresh
-		if w := t.Add(toolsRetry).Sub(r.now()); w > 0 && (admitRetry == 0 || w < admitRetry) && seen[uid] {
-			admitRetry = w
-		}
-	}
-	if admitRetry > 0 && (result.RequeueAfter == 0 || result.RequeueAfter > admitRetry) {
-		result.RequeueAfter = admitRetry // a running server that does not answer yet: try it again soon
-	}
 	first := map[string]string{} // group -> the Budget that governs it (first by name)
 	sort.Slice(budgets.Items, func(i, j int) bool { return budgets.Items[i].Name < budgets.Items[j].Name })
 	for i := range budgets.Items {
@@ -1012,7 +1011,13 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			result.RequeueAfter = retry
 		}
 	}
-	return result, errors.Join(append(statusErrs, r.writeRuleStatuses(ctx, rules.Items, res.RuleConditions, stalled))...)
+	statusErrs = append(statusErrs, r.writeRuleStatuses(ctx, rules.Items, res.RuleConditions, stalled))
+	if !wake.IsZero() {
+		if w := max(wake.Sub(r.now()), time.Millisecond); result.RequeueAfter == 0 || result.RequeueAfter > w { // what is due runs at once
+			result.RequeueAfter = w
+		}
+	}
+	return result, errors.Join(statusErrs...)
 }
 
 const auditSuffix = "audit-only mode: recorded, not enforced"
@@ -1249,6 +1254,7 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, []s
 	if t, ok := r.toolsFailed[s.UID]; ok && r.now().Before(t.Add(toolsRetry)) {
 		return s.Status.Tools, s.Status.ClashingTools, last(), false
 	}
+	began := r.now().Truncate(time.Microsecond) // the precision of status.toolsReadAt
 	tools, err := r.ListTools(ctx, s)
 	if r.toolsFailed == nil {
 		r.toolsFailed = map[types.UID]time.Time{}
@@ -1282,23 +1288,17 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, []s
 	}
 	if err != nil {
 		log.FromContext(ctx).Error(err, "read tools", "server", s.Name)
-		if s.Spec.Connection == "" {
-			if c := last(); c != nil && c.Reason == "DuplicateToolName" {
-				return s.Status.Tools, s.Status.ClashingTools, c, false // a duplicate name that was found stays said until a read lists the name once
-			}
-			msg := "the last attempt to read this server's tools failed"
-			if len(s.Status.Tools) > 0 {
-				msg += "; the list shown is from an earlier read"
-			}
-			c := cond(metav1.ConditionFalse, "ReadFailed", msg)
-			c.Type = "ToolsRead"
-			return s.Status.Tools, s.Status.ClashingTools, &c, false
+		// The names that were listed twice stay said, with the failure, until a read lists each name once.
+		if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead"); c != nil && c.Reason == "DuplicateToolName" && c.ObservedGeneration == s.Generation {
+			both := cond(metav1.ConditionFalse, "DuplicateToolName", duplicateToolsMessage(s.Status.ClashingTools)+"; "+readFailedMessage(s))
+			both.Type = "ToolsRead"
+			return s.Status.Tools, s.Status.ClashingTools, &both, false
 		}
-		c := cond(metav1.ConditionFalse, "ReadFailed", "the last attempt to read this server's tools failed; the list shown is from an earlier read")
+		c := cond(metav1.ConditionFalse, "ReadFailed", readFailedMessage(s))
 		c.Type = "ToolsRead"
 		return s.Status.Tools, s.Status.ClashingTools, &c, false
 	}
-	r.toolsRead[s.UID] = r.now()
+	r.toolsRead[s.UID] = began
 	tools, clashing := dropDuplicateTools(tools)
 	if len(clashing) > 0 {
 		log.FromContext(ctx).Info("tool names listed twice with different definitions are hidden", "server", s.Name, "tools", len(clashing))
@@ -1312,6 +1312,14 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, []s
 	c := cond(metav1.ConditionTrue, "Read", fmt.Sprintf("%d tools", len(tools)))
 	c.Type = "ToolsRead"
 	return tools, nil, &c, false
+}
+
+func readFailedMessage(s v1.Server) string {
+	msg := "the last attempt to read this server's tools failed"
+	if len(s.Status.Tools) > 0 {
+		msg += "; the list shown is from an earlier read"
+	}
+	return msg
 }
 
 // cannotReadMessage is the ToolsRead message when the chosen reader cannot be used: the console's reason (bounded: it crosses a service
@@ -1446,6 +1454,7 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 		err   error
 	}
 	answers := make([]answer, len(ask))
+	began := r.now().Truncate(time.Microsecond)
 	var wg sync.WaitGroup
 	for k, i := range ask {
 		wg.Add(1)
@@ -1489,7 +1498,7 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 				if r.toolsRead == nil {
 					r.toolsRead = map[types.UID]time.Time{}
 				}
-				r.toolsRead[s.UID] = r.now()
+				r.toolsRead[s.UID] = began
 			}
 		}
 		setServing(s, "Answered", "answered its first MCP introduction")

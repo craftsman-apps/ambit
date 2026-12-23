@@ -538,7 +538,7 @@ protection:
   enabled: false
   # How often each server's tools are read again. The guard uses the newest tool list when it decides on a
   # call: a changed definition that a tool list showed is hidden and refused at once, any other from the
-  # next read. What lists showed is kept in the guard's memory: empty after a restart, one for each copy.
+  # next read. What a list showed of a shared server holds until a later read (docs/concepts.md).
   toolsRefresh: 10m
   # Records of compressed tool results (Server spec.resultCompression; written only with evidence.enabled).
   compressionAudit:

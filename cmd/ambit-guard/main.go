@@ -67,8 +67,17 @@ func main() {
 		slog.Info("injection guard on")
 	}
 	srv := grpc.NewServer(guard.ServerOptions()...)
-	extmcp.RegisterExtMcpServer(srv, &guard.Guard{Records: records, Pins: guard.KubePins{Client: mgr.GetClient(), Namespace: ns}, Masker: masker, Injection: injection,
-		Rules: guard.KubeRules{Client: mgr.GetClient(), Namespace: ns}, Compression: guard.KubeCompression{Client: mgr.GetClient(), Namespace: ns}})
+	g := &guard.Guard{Records: records, Pins: guard.KubePins{Client: mgr.GetClient(), Namespace: ns}, Masker: masker, Injection: injection,
+		Rules: guard.KubeRules{Client: mgr.GetClient(), Namespace: ns}, Compression: guard.KubeCompression{Client: mgr.GetClient(), Namespace: ns}}
+	servers, err := mgr.GetCache().GetInformer(ctx, &v1.Server{})
+	if err == nil {
+		_, err = servers.AddEventHandler(g.ServerEvents(ns))
+	}
+	if err != nil {
+		slog.Error("watch Servers", "err", err)
+		os.Exit(1)
+	}
+	extmcp.RegisterExtMcpServer(srv, g)
 	lis, err := net.Listen("tcp", ":9090")
 	if err != nil {
 		slog.Error("listen", "err", err)

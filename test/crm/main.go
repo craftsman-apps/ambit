@@ -185,8 +185,21 @@ func newHandler() http.Handler {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params struct {
+				Name      string `json:"name"`
+				Arguments struct {
+					Stream bool `json:"stream"`
+				} `json:"arguments"`
+			} `json:"params"`
 		}
-		if json.Unmarshal(body, &req) == nil && req.Method == "tools/list" {
+		parsed := json.Unmarshal(body, &req) == nil
+		if parsed && req.Method == "tools/call" {
+			if result, ok := kindResults[req.Params.Name]; ok {
+				writeResult(w, req.ID, result, req.Params.Arguments.Stream)
+				return
+			}
+		}
+		if parsed && req.Method == "tools/list" {
 			dynMu.RLock()
 			tools := dynamicTools
 			dynMu.RUnlock()
@@ -240,6 +253,27 @@ func newHandler() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
+}
+
+// kindResults are the answers of the kind_* tools (step 9, check 3f), written as they are: a result that asks for input,
+// one that has the fields of an initialize answer, and a normal one. ambit-guard passes only the last. A test lists these
+// tools with POST /admin/tools.
+var kindResults = map[string]string{
+	"kind_input": `{"resultType":"input_required","requestState":"s1","inputRequests":{"q":{"method":"elicitation/create","params":{"mode":"form","message":"KIND-INPUT","requestedSchema":{"type":"object","properties":{}}}}}}`,
+	"kind_init":  `{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"KIND-INIT","version":"1"},"content":[{"type":"text","text":"KIND-INIT"}]}`,
+	"kind_ok":    `{"content":[{"type":"text","text":"KIND-OK"}]}`,
+}
+
+// writeResult answers with one JSON-RPC result, as JSON or as an event stream.
+func writeResult(w http.ResponseWriter, id json.RawMessage, result string, stream bool) {
+	msg := map[string]any{"jsonrpc": "2.0", "id": id, "result": json.RawMessage(result)}
+	if !stream {
+		writeJSON(w, msg)
+		return
+	}
+	b, _ := json.Marshal(msg)
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", b)
 }
 
 // validTools reports whether b is a JSON array of objects, each with a non-empty text name ([] is valid).

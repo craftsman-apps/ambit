@@ -232,6 +232,18 @@ No Helm value changes. This section completes [the release that binds each email
 - **Erasure.** `POST /api/capture/erase` takes an optional `person` (the current person ID or one from `previous`). When the address had more than one person the API requires it and answers `400` without it; the console dialog asks "the current person (since …)" or "the former person (until …)". The Sessions rows and the two printed statements are then limited to that person's period and records; the captured content is keyed by the email address, so erasing either person erases the captured content of the address and marks it as never captured again. After erasing the current person, the owner record keeps only `subjectHash` for each identity (`subject` is cleared), so reuse detection still works and the held-address dialog shows "an earlier account": "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash." Rows before the upgrade keep their meaning; no table is changed.
 - **Rollback.** The 0.8.x gateway policy simply ignores `ambit.person`; the old console and exports ignore the new `person` fields and columns. The erasure API's `person` field is ignored by an older console, which erases by address only.
 
+## To the release where the guard uses the newest tool list (0.10.0)
+
+No Helm value changes. Upgrade `ambit-crds` first, then `ambit`, as always (`ambit upgrade` does both in this order):
+`Server` has a new status field, `toolsReadAt`, which `ambit-controller` writes with each read of the server's tools.
+With the older CRD the field is dropped, and a tool of a shared server that a list showed changed stays refused until an
+admin approves it or `ambit-guard` restarts. With `protection.enabled`:
+
+- After a server goes back to a tool's approved definition, the tool works again after a later read of the server's
+  tools (at most about two times `protection.toolsRefresh`): [Changed tools between two reads](concepts.md#changed-tools-between-two-reads).
+- On a server with `connection`, a call is refused when the gateway cannot tell which person calls, for example with an
+  API key made before keys named their person. Make a new key.
+
 ## To the release where MCP tasks are not supported yet (0.9.0)
 
 No Helm value changes. MCP tasks are not supported yet. The gateway removes the `task` parameter from a `tools/call` and

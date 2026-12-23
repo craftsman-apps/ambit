@@ -46,6 +46,33 @@ func redactTokens(text string, g *Grant) string {
 	return text
 }
 
+// redactClient removes an app's client secret from a provider's text: raw, as JSON or a form writes it, and as the Basic
+// header that carried it.
+func redactClient(text, id, secret string) string {
+	if len(secret) < 6 { // no real secret is shorter, and a short one would cut up the text
+		return text
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(id) + ":" + url.QueryEscape(secret)))
+	// The header first: redact also takes out the base64 form of the secret, which is a part of the header's value.
+	keys := append([]string{basic}, jsonForms(secret)...)
+	return redact(text, append(keys, url.QueryEscape(secret), secret)...)
+}
+
+// jsonForms are the ways a JSON text writes s: with <, > and & as \u escapes or as they are, and with or without \/ for a slash.
+func jsonForms(s string) []string {
+	var out []string
+	for _, html := range []bool{true, false} {
+		var b strings.Builder
+		e := json.NewEncoder(&b)
+		e.SetEscapeHTML(html)
+		_ = e.Encode(s) // a string always encodes
+		q := strings.TrimSuffix(b.String(), "\n")
+		q = q[1 : len(q)-1]
+		out = append(out, q, strings.ReplaceAll(q, "/", `\/`))
+	}
+	return out
+}
+
 // revokesAccessToken reports whether the format sends the access token, which must then be current.
 func revokesAccessToken(revURL string) bool {
 	u, err := url.Parse(revURL)
@@ -74,13 +101,7 @@ func revocationRequest(ctx context.Context, revURL, clientID, clientSecret strin
 	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(clientID)+":"+url.QueryEscape(clientSecret)))
 	// answer is the provider's text for an error: it may echo what it got, so what proves who Ambit is comes out before the cut.
 	answer := func(body []byte) string {
-		text := redactTokens(strings.TrimSpace(string(body)), g)
-		for _, secret := range []string{clientSecret, url.QueryEscape(clientSecret), strings.TrimPrefix(basic, "Basic ")} {
-			if clientSecret != "" {
-				text = strings.ReplaceAll(text, secret, "[secret]")
-			}
-		}
-		return short(text)
+		return short(redactClient(redactTokens(strings.TrimSpace(string(body)), g), clientID, clientSecret))
 	}
 	needAccess := func() error {
 		if g.AccessToken == "" {

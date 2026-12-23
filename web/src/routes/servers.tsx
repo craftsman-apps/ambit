@@ -128,7 +128,7 @@ function ServerRow({ s, ql, admin }: { s: ServerView; ql: ReturnType<typeof useQ
       {admin && <td className="whitespace-nowrap px-3 py-2.5">{s.approvedBy || <span className="text-muted">{s.gitManaged ? "pull request" : "added directly"}</span>}</td>}
       <td className="whitespace-nowrap px-3 py-2.5"><Status ready={s.ready} text={s.ready === "True" ? "Running" : undefined} />
         {s.ready === "False" && s.message && <span className="block max-w-56 whitespace-normal text-small text-bad">{s.message}</span>}
-        {s.changedTools.length > 0 && <span className="block text-small text-bad">{s.changedTools.length} tool(s) changed</span>}
+        {admin && s.changedTools.length > 0 && <span className="block text-small text-bad">{s.changedTools.length} tool(s) changed</span>}
         {s.toolPinningOff && <span className="block text-small text-warn" data-testid={`pinning-off-${s.name}`} title="No admin's account has read this server's tools, so a changed or new tool is not detected. Open the server and use an admin account to read its tools.">Tool pinning off</span>}</td>
       <td className="px-3 py-2.5"><Link to={page} hash="test" className="text-accent-text underline" aria-label={`Test ${s.name}`}>Test</Link></td>
     </tr>

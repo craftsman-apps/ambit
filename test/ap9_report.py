@@ -1664,10 +1664,9 @@ def parse_masking_ids_output(text):
 
 
 def parse_console_actions(text):
-    """The host console load file of the upgrade audit: one attempt per line, time TAB HTTP code (or only a code).
-    401 answers asked the console for a refusal record."""
-    sent = 0
-    answered = 0
+    """The host console load file of the upgrade audit: one attempt per line, time (milliseconds) TAB HTTP code.
+    401 answers asked the console for a refusal record; 000/0 means no answer came (listed, counted, not matched)."""
+    actions = []
     codes = {}
     for line in (text or "").splitlines():
         line = line.strip()
@@ -1675,11 +1674,52 @@ def parse_console_actions(text):
             continue
         parts = line.split()
         code = parts[-1]
-        sent += 1
+        try:
+            ms = int(float(parts[0])) if len(parts) >= 2 else None
+        except ValueError:
+            ms = None
+        actions.append({"time": ms, "code": code})
         codes[code] = codes.get(code, 0) + 1
-        if code == "401":
-            answered += 1
-    return {"sent": sent, "answered": answered, "statuses": codes}
+    actions.sort(key=lambda a: (a["time"] is None, a["time"] or 0))
+    return {"sent": len(actions), "answered": sum(1 for a in actions if a["code"] == "401"),
+            "statuses": codes, "actions": actions}
+
+
+def upgrade_console_times_sql(ws, we, pad=0):
+    """Query: console refusal record timestamps (milliseconds) and suppressed counts in the padded window."""
+    _check_window_times(ws, we)
+    pad = _check_pad(pad)
+    lo = "toDateTime64('" + ws + "', 9, 'UTC')"
+    hi = "toDateTime64('" + we + "', 9, 'UTC')"
+    if pad:
+        lo += f" - INTERVAL {pad} SECOND"
+        hi += f" + INTERVAL {pad} SECOND"
+    return ("SELECT 'row', toUnixTimestamp64Milli(Timestamp), toUInt32OrZero(LogAttributes['ambit.refusal.suppressed']) "
+            "FROM otel.otel_logs WHERE " + CONSOLE_REFUSAL_WHERE + " AND Timestamp >= " + lo +
+            " AND Timestamp <= " + hi + " ORDER BY Timestamp;\nSELECT 'done', 0, 0")
+
+
+def parse_console_record_rows(text):
+    """ClickHouse refusal record timestamps of the console load: row TAB milliseconds TAB suppressed, done row."""
+    records = []
+    done = False
+    for line in (text or "").splitlines():
+        line = line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        cols = line.split("\t")
+        kind = cols[0].strip()
+        if kind == "row":
+            if len(cols) < 3 or not cols[1].strip().isdigit() or not cols[2].strip().isdigit():
+                raise ValueError(f"unexpected console record row: {line!r}")
+            records.append({"time": int(cols[1].strip()), "suppressed": int(cols[2].strip())})
+        elif kind == "done":
+            done = True
+        else:
+            raise ValueError(f"unexpected console record row: {line!r}")
+    if not done:
+        raise ValueError("the console record result has no done row")
+    return records
 
 
 def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, gaps_path, masking_path,
@@ -1932,33 +1972,64 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
             guard["duplicate_ok"] = True
     else:
         guard["lost"] = None
-    # Console's own records (refusal records of GET /api/keys without a session).
+    # Console's own records: no per-request mark can be carried in a refusal record (the route pattern is fixed and
+    # the source address is the gateway's caller address), so records are counted in time slots around each console
+    # request ("counted, not matched"): one slot per action, slots split at the midpoint between actions.
     console = {"actions_sent": None, "answered": None, "stored": None, "suppressed": None,
-               "lost": None, "extra": None}
+               "lost": None, "extra": None, "mode": "counted, not matched", "slots": None,
+               "slot_results": [], "not_answered": [], "lost_calls": []}
     try:
         with open(console_actions_path, encoding="utf-8") as f:
             ca = parse_console_actions(f.read())
+        acts = ca["actions"]
         console["actions_sent"] = ca["sent"]
         console["answered"] = ca["answered"]
+        console["not_answered"] = [a["time"] for a in acts if a["code"] in ("000", "0")]
         if ca["answered"] <= 0:
             problems.append("no console request was answered during the upgrade audit")
-    except Exception as e:
-        problems.append(f"the console action file cannot be read: {e}")
-    try:
         with open(console_records_path, encoding="utf-8") as f:
-            cr = parse_console_output(f.read())
-        console["stored"] = cr["records"]
-        console["suppressed"] = cr["suppressed"]
-        if console["answered"] is not None:
-            console["lost"] = max(0, console["answered"] - cr["records"] - cr["suppressed"])
-            console["extra"] = max(0, cr["records"] + cr["suppressed"] - console["answered"])
-            if console["lost"] > 0:
-                problems.append(f"{console['lost']} console audit record(s) lost during the upgrade (answered "
-                                f"{console['answered']}, stored {cr['records']}, suppressed {cr['suppressed']})")
-            if console["extra"] > 0:
-                problems.append(f"{console['extra']} console audit record(s) more than the actions answered during the upgrade")
-            if cr["suppressed"] > 0:
-                problems.append(f"the console load suppressed {cr['suppressed']} refusals during the upgrade")
+            cr = parse_console_record_rows(f.read())
+        console["stored"] = len(cr)
+        console["suppressed"] = sum(r["suppressed"] for r in cr)
+        counts = [0] * len(acts)
+        for rec in cr:
+            if not acts or acts[0]["time"] is None or rec["time"] is None:
+                continue
+            best = min(range(len(acts)), key=lambda i: (abs(acts[i]["time"] - rec["time"]), i))
+            counts[best] += 1
+        lost = extra = 0
+        slot_results = []
+        for i, a in enumerate(acts):
+            n = counts[i] if acts and acts[0]["time"] is not None else 0
+            code = a["code"]
+            if code == "401":
+                if n == 0:
+                    lost += 1
+                    console["lost_calls"].append({"path": "console", "time": a["time"], "reason": "no refusal record in slot"})
+                elif n > 1:
+                    extra += n - 1
+            elif code in ("000", "0"):
+                if n > 1:
+                    extra += n - 1
+            else:
+                if n == 0:
+                    lost += 1
+                    console["lost_calls"].append({"path": "console", "time": a["time"], "reason": f"status {code} action has no refusal record in slot"})
+                elif n > 1:
+                    extra += n - 1
+            slot_results.append({"time": a["time"], "code": code, "records": n})
+        console["lost"] = lost
+        console["extra"] = extra
+        console["slots"] = len(acts)
+        console["slot_results"] = slot_results
+        if console["suppressed"] > 0:
+            problems.append(f"the console load suppressed {console['suppressed']} refusals during the upgrade")
+        if lost > 0:
+            problems.append(f"{lost} console audit record(s) lost during the upgrade (counted, not matched: "
+                            f"{len(acts)} time slots, {len(cr)} records)")
+        if extra > 0:
+            problems.append(f"{extra} console audit record(s) more than the actions answered during the upgrade "
+                            f"(counted, not matched: surplus records in a time slot)")
     except Exception as e:
         problems.append(f"the console record result cannot be read: {e}")
     lost_by_part = {"gateway": lost_records, "guard": guard["lost"], "console": console["lost"]}
@@ -2031,6 +2102,14 @@ def cmd_upgrade_gateway_calls_sql(args):
 def cmd_upgrade_masking_ids_sql(args):
     try:
         print(upgrade_masking_ids_sql(args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_upgrade_console_times_sql(args):
+    try:
+        print(upgrade_console_times_sql(args.start, args.end, args.pad_seconds))
     except Exception as e:
         print(str(e), file=sys.stderr)
         sys.exit(2)
@@ -3141,6 +3220,11 @@ def main():
     pmi.add_argument("--end", required=True)
     pmi.add_argument("--pad-seconds", type=int, default=0)
     pmi.set_defaults(func=cmd_upgrade_masking_ids_sql)
+    pct = sub.add_parser("upgrade-console-times-sql", help="print the ClickHouse query for console refusal record times")
+    pct.add_argument("--start", required=True)
+    pct.add_argument("--end", required=True)
+    pct.add_argument("--pad-seconds", type=int, default=0)
+    pct.set_defaults(func=cmd_upgrade_console_times_sql)
 
     pua = sub.add_parser("upgrade-audit", help="build upgrade_audit for rollback.json from the load and ClickHouse results")
     pua.add_argument("--stats", default="", help="TSV rows: path and load stats JSON file")

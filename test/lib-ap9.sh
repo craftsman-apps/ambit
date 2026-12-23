@@ -392,6 +392,7 @@ PYCOUNTS
 
 # --- upgrade audit: load under the upgrade, using the restart suite's load tool, block queries and helpers.
 upgrade_time_sql() { python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f"))'; }
+upgrade_time_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
 upgrade_wait_until() { # target_epoch
   python3 - "$1" <<'PYWAIT'
 import sys, time
@@ -446,15 +447,28 @@ upgrade_token_loop() {
     if [[ -n "$t" ]]; then printf '%s' "$t" > "$W/upgrade-jwt.tmp" && mv "$W/upgrade-jwt.tmp" "$W/upgrade-jwt" || true; fi
   done
 }
+upgrade_console_action() { # file
+  local f=$1 at code
+  at=$(upgrade_time_ms)
+  code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE/api/keys" 2>/dev/null)
+  [[ -n "$code" ]] || code=000
+  printf '%s\t%s\n' "$at" "$code" >> "$f"
+}
 upgrade_console_start() {
-  local f=$1
+  local f=$1 i
   : > "$f"
   (
     while [[ ! -f "$W/upgrade.stop-console" ]]; do
-      at=$(upgrade_time_sql)
-      code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE/api/keys" 2>/dev/null)
-      [[ -n "$code" ]] || code=000
-      printf '%s\t%s\n' "$at" "$code" >> "$f"
+      upgrade_console_action "$f"
+      if [[ -f "$W/upgrade-console-burst" ]]; then
+        rm -f "$W/upgrade-console-burst"
+        # More requests around the console restart, within the refusal burst (5 tokens): 4 more after this one.
+        for i in 1 2 3 4; do
+          [[ -f "$W/upgrade.stop-console" ]] && break
+          upgrade_console_action "$f"
+          sleep 0.5
+        done
+      fi
       sleep "$CONSOLE_INTERVAL"
     done
   ) >/dev/null 2>&1 &
@@ -534,10 +548,13 @@ upgrade_audit_collect() {
   else
     printf 'error\n' > "$RAW/upgrade-masking-ids.txt"
   fi
-  if awk -F'\t' '$1=="upgrade" && $2=="ok"{found=1} END{exit !found}' "$RAW/console.tsv"; then
-    awk -F'\t' '$1=="upgrade" && $2=="ok"{print $3"\t"$4}' "$RAW/console.tsv" > "$RAW/upgrade-console-records.txt"
+  local console_sql
+  console_sql=$(python3 test/ap9_report.py upgrade-console-times-sql --start "$UPGRADE_AUDIT_STARTED_SQL" --end "$UPGRADE_AUDIT_ENDED_SQL" \
+    --pad-seconds "$MATCH_WINDOW_PAD_SECONDS" 2>/dev/null) || console_sql=""
+  if [[ -n "$console_sql" ]] && out=$(ap9_ch "$console_sql" 2>/dev/null) && [[ -n "$out" ]]; then
+    printf '%s\n' "$out" > "$RAW/upgrade-console-records.txt"
   else
-    cp "$RAW/console.tsv" "$RAW/upgrade-console-records.txt"
+    printf 'error\n' > "$RAW/upgrade-console-records.txt"
   fi
   python3 test/ap9_report.py upgrade-audit --stats "$RAW/upgrade-load.tsv" --sessions "$RAW/hashes-upgrade.txt" \
     --path-sessions "$RAW/upgrade-path-sessions.tsv" --gateway-calls "$RAW/upgrade-gateway-calls.txt" --masking-ids "$RAW/upgrade-masking-ids.txt" \

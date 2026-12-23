@@ -801,7 +801,8 @@ def test_restarts_rules(tmp):
 def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", confirmed=True,
                        matched_rows=None, matched_distinct=None, gaps=None, masking=(2, 2),
                        gateway_calls=None, masking_ids=None,
-                       console_answered=2, console_stored=None, allow_duplicates="1",
+                       console_answered=2, console_stored=None, console_actions=None, console_records=None,
+                       allow_duplicates="1",
                        mcp_completed=2, llm_completed=2, not_measured=None):
     """Build the raw files of one upgrade audit and run ap9_report.py upgrade-audit. Four requests by default
     (2 llm-key, 2 mcp-mask), all matched and stored once, one masking record per completed MCP call and two
@@ -881,13 +882,21 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
     with open(masking_f, "w", encoding="utf-8") as f:
         f.write("%d\t%d\n" % masking if masking is not None else "error\n")
     actions = os.path.join(d, "console-actions.tsv")
+    acts = console_actions if console_actions is not None else [(1000000 + i * 10000, 401) for i in range(console_answered)]
     with open(actions, "w", encoding="utf-8") as f:
-        for i in range(console_answered):
-            f.write("2026-12-23 10:00:%02d.000000\t401\n" % i)
+        for ms, code in acts:
+            f.write("%d\t%s\n" % (ms, code))
     rec = os.path.join(d, "console-records.tsv")
-    stored = console_answered if console_stored is None else console_stored
+    if console_records is not None:
+        times = list(console_records)
+    elif console_stored is not None:
+        times = [ms for ms, code in acts if code == 401][:console_stored]
+    else:
+        times = [ms for ms, code in acts if code == 401]
     with open(rec, "w", encoding="utf-8") as f:
-        f.write("%d\t0\n" % stored)
+        for ms in times:
+            f.write("row\t%d\t0\n" % ms)
+        f.write("done\t\t0\n")
     out = os.path.join(d, "upgrade-audit.json")
     args = ["upgrade-audit", "--stats", stats, "--sessions", sessions, "--path-sessions", path_sessions,
             "--counts", counts, "--matched", matched, "--gaps", gaps_f, "--masking", masking_f,
@@ -976,6 +985,20 @@ def test_upgrade_audit(tmp):
     check(d["pass"] is False and d["duplicate_ok"] is False
           and "1 duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0" in d["reason"],
           f"upgrade audit duplicate fails with 0: {d['reason']}")
+    # Point 4: console requests have no per-request mark, so records are counted in time slots (counted, not matched).
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-slots", console_actions=[(1000, 401), (2000, 401)],
+                                 console_records=[1000, 1000])
+    check(d["pass"] is False and d["lost_by_part"]["console"] == 1 and d["parts"]["console"]["extra"] == 1
+          and d["parts"]["console"]["mode"] == "counted, not matched"
+          and "counted, not matched" in d["reason"], f"console surplus and shortage in different slots fail: {d['reason']} {d['parts']['console']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-noanswer", console_actions=[(1000, 401), (2000, 0), (3000, 401)],
+                                 console_records=[1000, 3000])
+    check(d["pass"] is True and d["parts"]["console"]["mode"] == "counted, not matched"
+          and d["parts"]["console"]["not_answered"] == [2000], f"a console request without an answer is listed: {d['reason']} {d['parts']['console']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-extra", console_actions=[(1000, 401), (2000, 401)],
+                                 console_records=[1000, 2000, 2000])
+    check(d["pass"] is False and d["parts"]["console"]["extra"] == 1 and "surplus" in d["reason"],
+          f"a console surplus record fails its slot: {d['reason']} {d['parts']['console']}")
     # Old parts: guard masking records and console refusal records lost are shown by part and fail.
     d, _, _ = upgrade_audit_case(tmp, "ua-guard-lost", masking_ids={"call-03": 1})
     check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and d["parts"]["guard"]["lost"] == 1

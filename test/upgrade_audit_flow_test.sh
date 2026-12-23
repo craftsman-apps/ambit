@@ -83,6 +83,7 @@ ap9_ch() {
   case "$1" in
     *"audit-gap"*) : ;;
     *"count() AS records"*) printf '1\t0\n' ;;
+    *"toUnixTimestamp64Milli"*) awk -F'\t' '{print "row\t" $1 "\t0"}' "$RAW/upgrade-console.tsv"; printf 'done\t0\t0\n' ;;
     *"LogAttributes['ambit.call_id'] AS id"*) if [[ -s "$W/upgrade-gw-id" ]]; then printf 'row\t%s\t1\ndone\t\t0\n' "$(cat "$W/upgrade-gw-id")"; else printf 'done\t\t0\n'; fi ;;
     *) return 1 ;;
   esac

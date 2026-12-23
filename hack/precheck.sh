@@ -288,6 +288,7 @@ if has 'test/collector*' 'charts/ambit/files/otel-*' 'charts/ambit/templates/evi
   # The session test also runs with OTELCOL (a collector binary) when Docker is not running; the export test needs Docker.
   add collector-session "[ -n \"\${OTELCOL:-}\" ] || { $nodocker; }; test/collector-session.sh"
   add collector-export "$nodocker; test/collector-export.sh"
+  add collector-dedup "$nodocker; test/collector-dedup.sh"
 fi
 # The test files are named, not the folders: Node 25 does not take a folder for `node --test` (Node 26 does).
 has 'scripts/*' && add node-scripts "node --test \$(find scripts/npm scripts/homebrew scripts/scoop scripts/winget -name '*.test.mjs' | sort)"

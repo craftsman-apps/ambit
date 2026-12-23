@@ -375,7 +375,7 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 				p.Line("    %s", l)
 			}
 			return &out.Error{What: "the workloads did not become ready", Why: fmt.Sprintf("%d not ready after %s", len(nr.Pods), nr.Timeout),
-				Next: fmt.Sprintf("kubectl -n %s get pods; helm rollback ambit <revision> -n %s goes back", ns, ns)}
+				Next: fmt.Sprintf("kubectl -n %s get pods; helm rollback ambit <revision> -n %s goes back; read the rollback steps in docs/upgrading.md first", ns, ns)}
 		}
 		return err
 	}

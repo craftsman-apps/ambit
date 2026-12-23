@@ -84,6 +84,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.9.0", "To the release where the chart refuses an empty gatewayNamespaces (0.9.0)"},
 	{"0.9.0", "To the release where the controller writes the collector target of the access log (0.9.0)"},
 	{"0.10.0", "To the release with cache prices in spending limits (0.10.0)"},
+	{"0.10.0", "To the release with deduplicated audit records (0.10.0)"},
 	{"0.10.0", "To the release where the bundled Valkey keeps its counters on a volume (0.10.0)"},
 	{"0.10.0", "To the release with a temporary folder for MCP servers (0.10.0)"},
 	{"0.10.0", "To the release with ToolHive 0.81.0, Valkey 9.2.2-alpine and the updated Go and web libraries (0.10.0)"},

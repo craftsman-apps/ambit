@@ -466,6 +466,34 @@ Settings, as environment variables: `SUITE` (`latency`, the default, or `guard`)
 
 To measure your own cluster, keep the method: send from a pod in the same cluster, and compare each case with a direct request to the same server.
 
+## Cost of duplicate audit records (0.10.0)
+
+The synchronous inserts (`async_insert=0`) and the deduplication window of [the audit trail](audit.md) change how ClickHouse writes audit records. The limit for them (owner decision, 2026-12-23): at most 20 % more CPU at 50 records a second, and no growing collector queue at 500 records a second; if it is worse, the pull request is dropped. `test/collector-cost.sh` measures both on a kind cluster: it sends `llm-key` model requests through the gateway with `test/load` (one call record per request, so the request rate is the record rate), samples `kubectl top pods` for the CPU of ClickHouse and of the collector pods, reads `otelcol_exporter_queue_size` from the collectors' metrics on port 8888, counts the rows stored in `otel_logs` and writes `collector-cost.json`. A run of the defaults (`RATES="50 500"`, `DURATION=60s`, `WARMUP=10s`) takes about 5 minutes after the install (setup 1 to 2 minutes, 2 cells of about 75 seconds, drain). Run it alone on the computer, under its heavy lock, and compare the two JSON results (the second run with `BASELINE` prints the limits and exits 1 when they fail):
+
+```sh
+# On the measurement computer, one time: a kind cluster of its own on its own host ports (not the shared ambit one).
+kind create cluster --name ambit-cost --config <(sed -e 's/^name: ambit/name: ambit-cost/' -e 's/hostPort: 8080/hostPort: 18080/' -e 's/hostPort: 8443/hostPort: 18443/' kind/cluster.yaml)
+kind get kubeconfig --name ambit-cost > /tmp/ambit-cost.kubeconfig
+export KUBECONFIG=/tmp/ambit-cost.kubeconfig KIND_CLUSTER=ambit-cost BASE=http://console.localtest.me:18080
+
+# Worktrees: without the change (the merge of PR 1251 into main) and with it (the pull request head).
+git fetch origin
+git worktree add ../ambit-cost-without 84cc488d6e1a1cde7b37f7f2235af506d8b52a5e
+git worktree add ../ambit-cost-with <PR head SHA>
+
+# Without the change: install, then measure at 50 and 500 records a second.
+cd ../ambit-cost-without
+lockf -k /tmp/ambit-heavy.lock sh -c 'make kind-up image install && OUT=results/without LABEL=without test/collector-cost.sh'
+
+# With the change: install, measure, and compare the limits with the first JSON.
+cd ../ambit-cost-with
+lockf -k /tmp/ambit-heavy.lock sh -c 'make image install && OUT=results/with LABEL=with BASELINE=../ambit-cost-without/results/without/collector-cost.json test/collector-cost.sh'
+
+kind delete cluster --name ambit-cost
+```
+
+A whole comparison (cluster, two images and installs, two measurements) takes about 20 to 25 minutes on the Mac mini M1. The JSON records the CPU of ClickHouse and of the collector pods (mean and maximum of the samples in the measured part), the queue size per sample (first, last, maximum, slope) and whether the queue grew, the rows stored per second, the load result and the drain time. `kubectl top` needs metrics-server: the script says so if `kubectl top pods` does not answer (`make metrics-server`).
+
 ## What these numbers do not show
 
 - The time of a real model. A model answer takes from hundreds of milliseconds to many seconds; the time the gateway adds is small next to it. The time of the provider's network is not in these numbers.

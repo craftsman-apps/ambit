@@ -285,12 +285,26 @@ probe() { # probe NAME [label=value ...]: a pod that can run Python, with the gi
   kubectl -n "${PROBE_NS:-$NS}" delete pod "$n" --ignore-not-found --wait=true >/dev/null 2>&1 || true
   kubectl -n "${PROBE_NS:-$NS}" run "$n" --image="$PYI" --restart=Never --labels="$(IFS=,; echo "ambitproject.dev/oauth-test=true${*:+,$*}")" ${PROBE_ARGS:-} --command -- sleep 600 >/dev/null
 }
-reach() { # reach POD URL [TOKEN_FILE]: prints the HTTP status, or "no" (no connection within 4 s), or "exec-failed". With TOKEN_FILE (in the pod): sent as a bearer token.
-  kubectl -n "${PROBE_NS:-$NS}" exec "$1" -- python -c 'import sys,urllib.request,urllib.error
+reach() { # reach POD URL [TOKEN_FILE]: sets REACH_STATUS to the HTTP status, "no" (no connection within 4 s) or "exec-failed", and REACH_BODY to the first 160 characters of an error answer.
+  local out
+  out=$(kubectl -n "${PROBE_NS:-$NS}" exec "$1" -- python -c 'import sys,urllib.request,urllib.error
 h={"Authorization":"Bearer "+open(sys.argv[2]).read().strip()} if len(sys.argv)>2 else {}
 try: print(urllib.request.urlopen(urllib.request.Request(sys.argv[1],headers=h), timeout=4).status)
-except urllib.error.HTTPError as e: print(e.code)
-except Exception as e: print("no")' "$2" ${3:+"$3"} 2>/dev/null || echo exec-failed
+except urllib.error.HTTPError as e: print(e.code); print((e.read(160) or b"").decode("utf-8","replace").replace("\n"," "), end="")
+except Exception as e: print("no")' "$2" ${3:+"$3"} 2>/dev/null) || { REACH_STATUS=exec-failed; REACH_BODY=""; return 0; }
+  if [[ "$out" == *$'\n'* ]]; then REACH_STATUS=${out%%$'\n'*}; REACH_BODY=${out#*$'\n'}; else REACH_STATUS=$out; REACH_BODY=""; fi
+}
+expect_reach() { # expect_reach WANT POD URL [TOKEN_FILE]: one reach call; on a mismatch fails with the status and the short answer body, never the token
+  local want=$1; shift
+  reach "$@"
+  [[ "$REACH_STATUS" == "$want" ]] || fail "3 $1 $2${3:+ ($3)}: got ${REACH_STATUS}${REACH_BODY:+ \"$REACH_BODY\"}, want $want"
+}
+put_token() { # put_token POD FILE TOKEN: sends TOKEN with the builtin printf through stdin (never on a command line or in the output); the pod must get every byte sent
+  local pod=$1 file=$2 tok=$3 want got
+  want=$(builtin printf '%s' "$tok" | wc -c | tr -d '[:space:]')
+  builtin printf '%s' "$tok" | kubectl -n "${PROBE_NS:-$NS}" exec -i "$pod" -- sh -c 'cat > "$1"' sh "$file" || fail "3 the token for $pod could not be sent to $file"
+  got=$(kubectl -n "${PROBE_NS:-$NS}" exec "$pod" -- sh -c 'wc -c < "$1"' sh "$file" 2>/dev/null | tr -d '[:space:]') || fail "3 the bytes of the token in $file of $pod could not be counted"
+  [[ "$got" == "$want" ]] || fail "3 the token sent to $file of $pod did not arrive whole: $want bytes sent, $got in the pod"
 }
 HPUB=http://ambit-hydra-public:4444/health/ready; HADM=http://ambit-hydra-admin:4445/health/ready; HKEYS=http://ambit-hydra-admin:4445/admin/keys/hydra.jwt.access-token
 probe np-other; probe np-auth app.kubernetes.io/name=ambit-auth; probe np-gw gateway.networking.k8s.io/gateway-name=ambit-public
@@ -302,40 +316,44 @@ HN=$(kubectl -n "$NS" get pod ambit-hydra-0 -o jsonpath='{.spec.nodeName}'); HIP
 PROBE_NS=kube-system PROBE_ARGS="--overrides={\"spec\":{\"hostNetwork\":true,\"nodeName\":\"$HN\"}}" probe np-host
 kubectl -n "$NS" wait pod -l "$L" --for=condition=Ready --timeout=180s >/dev/null
 kubectl -n kube-system wait pod np-host --for=condition=Ready --timeout=180s >/dev/null
-[[ $(reach np-other "$HPUB") == no && $(reach np-other "$HADM") == no ]] || fail "3 an unrelated pod reaches Hydra"
-[[ $(reach np-private "$HPUB") == no && $(reach np-private "$HADM") == no ]] || fail "3 a pod of the private Gateway reaches Hydra"
-[[ $(reach np-gw "$HPUB") == 200 && $(reach np-gw "$HADM") == no ]] || fail "3 the public Gateway must reach 4444 and not 4445"
-[[ $(reach np-agw "$HPUB") == 200 && $(reach np-agw "$HADM") == no ]] || fail "3 agentgateway's controller must reach 4444 and not 4445"
-[[ $(reach np-auth "$HPUB") == 200 ]] || fail "3 ambit-auth must reach 4444 (the authorize front)"
-[[ $(reach np-console "$HPUB") == 200 ]] || fail "3 the console must reach 4444 (the public key list)"
+expect_reach no np-other "$HPUB"; expect_reach no np-other "$HADM"
+expect_reach no np-private "$HPUB"; expect_reach no np-private "$HADM"
+expect_reach 200 np-gw "$HPUB"; expect_reach no np-gw "$HADM"
+expect_reach 200 np-agw "$HPUB"; expect_reach no np-agw "$HADM"
+expect_reach 200 np-auth "$HPUB"
+expect_reach 200 np-console "$HPUB"
 # The label opens the port, and the admin API still refuses: no token, or a token that is not for Hydra's admin API.
 for p in np-auth np-console; do
-  [[ $(reach $p "$HADM") == 401 && $(reach $p "$HKEYS") == 401 ]] || fail "3 a pod with the label of ambit-auth or the console and no token: $p got $(reach $p "$HKEYS"), want 401"
+  expect_reach 401 $p "$HADM"; expect_reach 401 $p "$HKEYS"
 done
-[[ $(reach np-auth-sa "$HKEYS" /var/run/secrets/kubernetes.io/serviceaccount/token) == 401 ]] || fail "3 ambit-auth's account with a token for the API server must get 401 on the admin API"
+expect_reach 401 np-auth-sa "$HKEYS" /var/run/secrets/kubernetes.io/serviceaccount/token
 # #880: a token of ambit-auth made for the right audience (ambit-hydra-admin) is accepted by the API server (TokenReview says authenticated, with that audience),
-# and the proxy still refuses it when it is bound to no pod: 401. The same account's token bound to a running pod passes (200). The tokens go to the pod through
-# stdin, never into a command line or the output.
-kubectl -n "$NS" create token ambit-auth --audience ambit-hydra-admin --duration 10m | kubectl -n "$NS" exec -i np-auth-sa -- sh -c 'cat > /tmp/token-unbound' || fail "3 the token of ambit-auth that is bound to no pod could not be made"
-kubectl -n "$NS" create token ambit-auth --audience ambit-hydra-admin --duration 10m --bound-object-kind Pod --bound-object-name np-auth-sa | kubectl -n "$NS" exec -i np-auth-sa -- sh -c 'cat > /tmp/token-pod' || fail "3 the token of ambit-auth that is bound to a pod could not be made"
-[[ $(reach np-auth-sa "$HKEYS" /tmp/token-unbound) == 401 && $(reach np-auth-sa "$HADM" /tmp/token-unbound) == 401 ]] || fail "3 a token of ambit-auth with the right audience that is bound to no pod must get 401 on the admin API (a real TokenReview)"
-[[ $(reach np-auth-sa "$HADM" /tmp/token-pod) == 200 ]] || fail "3 a token of ambit-auth with the right audience that is bound to a pod must pass the admin proxy: $(reach np-auth-sa "$HADM" /tmp/token-pod)"
+# and the proxy still refuses it when it is bound to no pod: 401. The same account's token bound to a running pod passes (200). The tokens stay in shell variables
+# and go to the pod with the builtin printf through stdin, never into a host file, a command line or the output; the pod's byte count is compared.
+tok_unbound=$(kubectl -n "$NS" create token ambit-auth --audience ambit-hydra-admin --duration 10m) || fail "3 the token of ambit-auth that is bound to no pod could not be made"
+put_token np-auth-sa /tmp/token-unbound "$tok_unbound"; unset tok_unbound
+tok_pod=$(kubectl -n "$NS" create token ambit-auth --audience ambit-hydra-admin --duration 10m --bound-object-kind Pod --bound-object-name np-auth-sa) || fail "3 the token of ambit-auth that is bound to a pod could not be made"
+put_token np-auth-sa /tmp/token-pod "$tok_pod"; unset tok_pod
+expect_reach 401 np-auth-sa "$HKEYS" /tmp/token-unbound
+expect_reach 401 np-auth-sa "$HADM" /tmp/token-unbound
+expect_reach 200 np-auth-sa "$HADM" /tmp/token-pod
 # From the node: Hydra's admin API is not on the pod's address (only on its loopback), and the proxy asks for the token.
-c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4445/admin/keys/hydra.jwt.access-token"); [[ "$c" == 401 ]] || fail "3 the admin port from the node, without a token: $c, want 401"
-c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4446/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's admin API answers on the pod address from the node: $c"
+PROBE_NS=kube-system expect_reach 401 np-host "http://$HIP:4445/admin/keys/hydra.jwt.access-token"
+PROBE_NS=kube-system expect_reach no np-host "http://$HIP:4446/health/ready"
 # Hydra's own public API is on loopback too: from the node and from ambit-auth's pod only the front (4444) answers
 for h in ambit-hydra-0 ambit-hydra-1; do # the front answers on the pod address (4444), Hydra's own port (4443) does not, on either pod
   ip=$(kubectl -n "$NS" get pod $h -o jsonpath='{.status.podIP}')
-  c=$(PROBE_NS=kube-system reach np-host "http://$ip:4443/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's public API answers on the pod address of $h from the node, past the front: $c"
+  PROBE_NS=kube-system expect_reach no np-host "http://$ip:4443/health/ready"
 done
-[[ $(reach np-auth "http://ambit-hydra-public:4443/health/ready") == no ]] || fail "3 Hydra's public API answers on port 4443 from ambit-auth's pod, past the front"
+expect_reach no np-auth "http://ambit-hydra-public:4443/health/ready"
 # The front is reached on the Service: it refuses a client assertion for a caller inside the cluster too, and passes the health and key set endpoints
 c=$(kubectl -n "$NS" exec np-auth -- python -c 'import urllib.request,urllib.error
 r=urllib.request.Request("http://ambit-hydra-public:4444/oauth2/token",data=b"grant_type=authorization_code&client_assertion=x&client_id=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab",headers={"Content-Type":"application/x-www-form-urlencoded"})
 try: print(urllib.request.urlopen(r,timeout=4).status)
 except urllib.error.HTTPError as e: print(e.code)' 2>/dev/null || echo exec-failed)
 [[ "$c" == 400 ]] || fail "3 a client assertion sent to the Service ambit-hydra-public:4444 from inside the cluster: $c, want 400 from the front"
-[[ $(reach np-auth "http://ambit-hydra-public:4444/health/alive") == 200 && $(reach np-auth "http://ambit-hydra-public:4444/.well-known/jwks.json") == 200 ]] || fail "3 the front must pass Hydra's health and key set endpoints"
+expect_reach 200 np-auth "http://ambit-hydra-public:4444/health/alive"
+expect_reach 200 np-auth "http://ambit-hydra-public:4444/.well-known/jwks.json"
 kubectl -n "$NS" delete pod -l "$L" --wait=false >/dev/null; kubectl -n kube-system delete pod np-host --wait=false >/dev/null
 pass "3 Hydra's public port is open to the public Gateway, the controller, ambit-auth and the console only; the admin port to ambit-auth and the console only, and it answers 401 to their labels without their token, and to a token of ambit-auth with the right audience that is bound to no pod (a real TokenReview; the same token bound to a pod passes; also from the node); Hydra's admin API itself is on loopback only"
 

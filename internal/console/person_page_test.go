@@ -776,3 +776,28 @@ func TestErasureRemovesTheSignInGroups(t *testing.T) {
 		t.Errorf("keys changed:\n%s\n%s", before, after)
 	}
 }
+
+// A console session from before an erasure carries the groups of its own sign-in: the erasure ends the sessions of the
+// address, so that no key can be made from them.
+func TestErasureEndsTheConsoleSessions(t *testing.T) {
+	f := newViewsFixture(t)
+	ctx := context.Background()
+	f.keys.Sessions = f.auth.Sessions // as cmd/ambit-console wires it
+	old, other := f.cookie(viewerEmail, RoleViewer, "eng", "ops"), f.cookie(ownerEmail, RoleViewer, "eng")
+	f.signedIn(t, viewerEmail, "eng") // a newer sign-in, without ops
+	if r := do(t, f.h, "GET", "/api/me", old, nil); r.Code != http.StatusOK {
+		t.Fatal(r.Code, r.Body)
+	}
+	if err := f.keys.ClearErasedSubject(ctx, ownerEmail, unknownPerson); err != nil {
+		t.Fatal(err)
+	}
+	if r := do(t, f.h, "GET", "/api/me", other, nil); r.Code != http.StatusOK {
+		t.Errorf("the erasure of another holder ended a session: %d", r.Code)
+	}
+	if err := f.keys.ClearErasedSubject(ctx, viewerEmail, f.person[viewerEmail]); err != nil {
+		t.Fatal(err)
+	}
+	if r := do(t, f.h, "GET", "/api/me", old, nil); r.Code != http.StatusUnauthorized {
+		t.Errorf("an older session after the erasure: %d %s", r.Code, r.Body)
+	}
+}

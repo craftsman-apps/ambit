@@ -13,10 +13,11 @@ const danaPage = `/people/${danaID}`;
 const noSuch = "Ambit knows no such person.";
 const person = {
   email: dana, person: danaID, state: "active", groups: ["eng", "ops"], groupsAsOf: "2026-12-20T09:00:00Z",
+  oauthGroups: ["platform"], oauthGroupsAsOf: "2026-12-22T09:00:00Z", rulesNotActive: false,
   models: [{ name: "z-ai-glm-5-3", displayName: "GLM 5.3", router: false, grants: [{ rule: "eng-models", via: "group", group: "eng" }] }],
-  servers: [{ name: "time", displayName: "Time", all: [{ rule: "all-time", via: "everyone" }], tools: [{ name: "get_current_time", grants: [{ rule: "eng-time", via: "address" }] }] }],
+  servers: [{ name: "time", displayName: "Time", all: [{ rule: "all-time", via: "everyone" }], tools: [{ name: "get_current_time", grants: [{ rule: "eng-time", via: "address", limited: true }] }] }],
   keys: [{ id: "k1", name: "laptop", prefix: "ambit_3f9a", scope: "llm+mcp", status: "active", lastUsed: "2026-12-22T10:00:00Z", created: "2026-11-01T10:00:00Z", expires: "2027-01-30T10:00:00Z", groups: ["eng"] }],
-  agents: [{ name: "grok-bot-x7k2pq", displayName: "Grok Bot for sales", mode: "person", state: "stopped" }],
+  agents: [{ name: "grok-bot-x7k2pq", displayName: "Grok Bot for sales", mode: "person", state: "stopped", useKnown: true, lastUsed: null }],
   connections: [{ app: "github", displayName: "GitHub", connectedAt: "2026-11-15T10:00:00Z", state: "broken" }],
   budgets: [{ name: "eng", group: "eng", limits: [
     { window: "day", kind: "requests", per: "person", limit: 5, used: 2 },
@@ -77,13 +78,15 @@ test.describe("person page", () => {
     await page.goto(danaPage);
     await expect(page.getByRole("heading", { level: 1, name: dana })).toBeVisible();
     await expect(page.getByTestId("person-groups")).toContainText("eng, ops");
-    await expect(page.getByTestId("person-groups")).toContainText("as of the last sign-in");
+    await expect(page.getByTestId("person-groups")).toContainText(/eng, ops\s*from the console sign-in on/);
+    await expect(page.getByTestId("person-groups")).toContainText(/platform\s*from the sign-in for an app or agent on/);
     await expect(page.getByTestId("can-model-z-ai-glm-5-3")).toContainText("eng-models (group eng)");
     await expect(page.getByTestId("can-server-time")).toContainText("all tools, also tools it adds later");
     await expect(page.getByTestId("can-server-time")).toContainText("all-time (everyone signed in)");
-    await expect(page.getByTestId("can-server-time-get_current_time")).toContainText("eng-time (this address)");
+    await expect(page.getByTestId("can-server-time-get_current_time")).toContainText("eng-time (this address, only with certain arguments)");
     await expect(page.getByTestId("section-keys")).toContainText("ambit_3f9a");
     await expect(page.getByTestId("section-agents")).toContainText("Grok Bot for sales");
+    await expect(page.getByTestId("section-agents")).toContainText("no call in the records");
     await expect(page.getByTestId("section-connections")).toContainText("Needs a new connection");
     await expect(page.getByTestId("budget-eng-requests-person")).toContainText("5 requests a day, for this person");
     await expect(page.getByTestId("budget-eng-dollars-group")).toContainText("not known");
@@ -109,14 +112,23 @@ test.describe("person page", () => {
   });
 
   test("says that groups are not known, and never guesses them", async ({ page }) => {
-    await mock(page, { person: () => ({ body: { ...person, groups: [], groupsAsOf: null, models: [], servers: [], keys: [], agents: [], connections: [], budgets: [] } }) });
+    await mock(page, { person: () => ({ body: { ...person, groups: [], groupsAsOf: null, oauthGroups: [], oauthGroupsAsOf: null, models: [], servers: [], keys: [], agents: [], connections: [], budgets: [] } }) });
     await page.goto(danaPage);
     await expect(page.getByTestId("person-groups")).toHaveText("not known");
-    await expect(main(page)).toContainText("Ambit has not read this person's groups");
+    await expect(main(page)).toContainText("Ambit has no groups for this person from any sign-in.");
     await expect(page.getByTestId("section-access")).toContainText("No access rule includes this person.");
     for (const [id, text] of [["keys", "No key."], ["agents", "No agent."], ["connections", "No app is connected."], ["budgets", "No budget counts this person."]]) {
       await expect(page.getByTestId(`section-${id}`)).toContainText(text);
     }
+  });
+
+  test("says when a rule change is not active, and when the last use of an agent cannot be known", async ({ page }) => {
+    await mock(page, { person: () => ({ body: { ...person, groups: [], groupsAsOf: null, rulesNotActive: true, agents: [{ ...person.agents[0], useKnown: false }] } }) });
+    await page.goto(danaPage);
+    await expect(main(page)).toContainText("The last rule change is not active at the gateway. This person may be able to use more or less than this list shows.");
+    await expect(page.getByTestId("section-agents")).toContainText("not known");
+    await expect(page.getByTestId("person-groups")).toContainText("platform");
+    await expect(main(page)).not.toContainText("Ambit has no groups for this person");
   });
 
   test("an unknown person, or an earlier holder of an address, gets one plain answer", async ({ page }) => {

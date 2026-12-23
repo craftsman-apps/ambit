@@ -15,7 +15,7 @@ const td = "py-1.5 pr-3 align-top [overflow-wrap:anywhere]";
 const stateText = { active: "Active", held: "Held: an admin has to say who has this address now", offboarded: "Offboarded" };
 const stateTone = { active: "True", held: "Unknown", offboarded: "False" };
 
-export const grantText = (g: PersonGrant) => (g.via === "everyone" ? "everyone signed in" : g.via === "group" ? `group ${g.group}` : "this address");
+export const grantText = (g: PersonGrant) => (g.via === "everyone" ? "everyone signed in" : g.via === "group" ? `group ${g.group}` : "this address") + (g.limited ? ", only with certain arguments" : "");
 
 function Grants({ grants }: { grants: PersonGrant[] }) {
   return (
@@ -41,8 +41,13 @@ function Table({ head, label, children }: { head: string[]; label: string; child
   );
 }
 
+// The groups of one sign-in, with its date. Nothing when there was no such sign-in.
+function Groups({ names, at, from }: { names: string[]; at: string | null; from: string }) {
+  return at && <span className="block">{names.join(", ") || "none"} <span className="text-small text-muted">from {from} on {day(at)}</span></span>;
+}
+
 function Access({ p }: { p: PersonPageData }) {
-  if (p.state !== "active") return <Empty>{p.state === "offboarded" ? "Nothing: this person is offboarded. Their keys are deleted." : "Nothing while the address is held: sign-ins with it are refused."}</Empty>;
+  if (p.state !== "active") return <Empty>{p.state === "offboarded" ? "Nothing: this person is offboarded. The offboarding record shows what was done." : "Nothing while the address is held: sign-ins with it are refused."}</Empty>;
   if (p.models.length + p.servers.length === 0) return <Empty>No access rule includes this person.</Empty>;
   return (
     <div className="space-y-4">
@@ -85,11 +90,16 @@ function Body({ p }: { p: PersonPageData }) {
         actions={<Link to="/audit" search={{ person: p.person }} className={linkClass}>Audit of this person</Link>} />
       <Problems items={[
         ...(active && audit ? ["Audit-only mode is on: the access rules are recorded and not enforced, so this person can use more than this list shows."] : []),
-        ...(active && !p.groupsAsOf ? ["Ambit has not read this person's groups: they have not signed in. Rules for a group are not counted below."] : []),
+        ...(active && p.rulesNotActive ? ["The last rule change is not active at the gateway. This person may be able to use more or less than this list shows."] : []),
+        ...(active && !p.groupsAsOf && !p.oauthGroupsAsOf ? ["Ambit has no groups for this person from any sign-in. Rules for a group are not counted below."] : []),
       ]} />
       <Facts items={[
-        ["Groups", p.groupsAsOf
-          ? <span data-testid="person-groups">{p.groups.join(", ") || "none"}<span className="block text-small text-muted">as of the last sign-in on {day(p.groupsAsOf)}. A change at the identity provider shows after the next sign-in.</span></span>
+        ["Groups", p.groupsAsOf || p.oauthGroupsAsOf
+          ? <span data-testid="person-groups">
+              <Groups names={p.groups} at={p.groupsAsOf} from="the console sign-in" />
+              <Groups names={p.oauthGroups} at={p.oauthGroupsAsOf} from="the sign-in for an app or agent" />
+              <span className="block text-small text-muted">A change at the identity provider shows after the next sign-in.</span>
+            </span>
           : <span data-testid="person-groups" className="text-muted">not known</span>],
       ]} />
       <Section id="access" title="What this person can use"><Access p={p} /></Section>
@@ -110,12 +120,13 @@ function Body({ p }: { p: PersonPageData }) {
       </Section>
       <Section id="agents" title="Agents">
         {p.agents.length === 0 ? <Empty>No agent.</Empty> : (
-          <Table label="Agents" head={["Agent", "Mode", "State"]}>
+          <Table label="Agents" head={["Agent", "Mode", "State", "Last used"]}>
             {p.agents.map((a) => (
               <tr key={a.name}>
                 <td className={td}><Link to={agentPath(a.name)} className={linkClass}>{a.displayName || a.name}</Link></td>
                 <td className={td}>{a.mode === "itself" ? "acts as itself" : "acts for this person"}</td>
                 <td className={td}>{a.state}</td>
+                <td className={td}>{!a.useKnown ? "not known" : a.lastUsed ? day(a.lastUsed) : "no call in the records"}</td>
               </tr>
             ))}
           </Table>

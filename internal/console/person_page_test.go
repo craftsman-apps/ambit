@@ -2,7 +2,9 @@ package console
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const nextPerson = "p-abcdefghijklmnopqrstuvwx"
@@ -511,5 +514,50 @@ func TestPersonPageIgnoresGroupsFromBeforeTheBind(t *testing.T) {
 	code, p, body := f.personPage(t, nextPerson)
 	if code != http.StatusOK || len(p.Groups) != 0 || p.GroupsAsOf != nil {
 		t.Errorf("%d %s", code, body)
+	}
+}
+
+// Agents have their last call, and the page says when that cannot be known.
+func TestPersonPageShowsTheLastUseOfAgents(t *testing.T) {
+	f := newViewsFixture(t)
+	_, p, body := f.personPage(t, f.person[ownerEmail])
+	if len(p.Agents) != 2 || p.Agents[0].UseKnown || p.Agents[1].UseKnown {
+		t.Fatalf("without an audit trail: %s", body)
+	}
+	f.cat.Audit = &Audit{DB: sql.OpenDB(&useDB{view: time.Unix(0, 0), lastOf: f.agent})}
+	_, p, body = f.personPage(t, f.person[ownerEmail])
+	for _, a := range p.Agents {
+		if !a.UseKnown || (a.LastUsed != nil) != (a.Name == f.agent) {
+			t.Errorf("%s: %s", a.Name, body)
+		}
+	}
+	f.cat.Audit = &Audit{DB: sql.OpenDB(&useDB{viewEr: errors.New("no answer")})}
+	if code, p, body := f.personPage(t, f.person[ownerEmail]); code != http.StatusOK || p.Agents[0].UseKnown {
+		t.Errorf("a store that does not answer: %d %s", code, body)
+	}
+}
+
+// While a rule change is not active, the gateway has other rules than the ones the page reads, and the page says so.
+func TestPersonPageSaysWhenARuleChangeIsNotActive(t *testing.T) {
+	f := newViewsFixture(t)
+	if _, p, body := f.personPage(t, f.person[viewerEmail]); p.RulesNotActive {
+		t.Fatal(body)
+	}
+	var rules v1.AccessRuleList
+	if err := f.c.List(context.Background(), &rules); err != nil || len(rules.Items) == 0 {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"RulesNotActive", "ModeSwitchStalled"} {
+		r := rules.Items[0]
+		if err := f.c.Get(context.Background(), client.ObjectKeyFromObject(&r), &r); err != nil {
+			t.Fatal(err)
+		}
+		r.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: reason, LastTransitionTime: viewsTime}}
+		if err := f.c.Status().Update(context.Background(), &r); err != nil {
+			t.Fatal(err)
+		}
+		if _, p, body := f.personPage(t, f.person[viewerEmail]); !p.RulesNotActive {
+			t.Errorf("%s: %s", reason, body)
+		}
 	}
 }

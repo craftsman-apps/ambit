@@ -16,6 +16,7 @@ import (
 	"github.com/craftsman-apps/ambit/internal/identity"
 	"github.com/craftsman-apps/ambit/internal/otlplog"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -43,15 +44,17 @@ type PersonPage struct {
 	Groups     []string   `json:"groups"`     // from the last console sign-in (also `ambit key create`)
 	GroupsAsOf *time.Time `json:"groupsAsOf"` // its date; null: Ambit has not read them from such a sign-in
 	// From the last OAuth sign-in: an agent or app that the person connected.
-	OAuthGroups     []string            `json:"oauthGroups"`
-	OAuthGroupsAsOf *time.Time          `json:"oauthGroupsAsOf"`
-	Models          []PersonModel       `json:"models"`
-	Servers         []PersonServerView  `json:"servers"`
-	Keys            []KeyView           `json:"keys"` // never the key itself or its hash
-	Agents          []PersonAgent       `json:"agents"`
-	Connections     []PersonConnection  `json:"connections"`
-	Budgets         []PersonBudget      `json:"budgets"`
-	Offboarding     []PersonOffboarding `json:"offboarding"`
+	OAuthGroups     []string   `json:"oauthGroups"`
+	OAuthGroupsAsOf *time.Time `json:"oauthGroupsAsOf"`
+	// RulesNotActive: the last rule change is not active at the gateway, so the lists below may not be what it allows.
+	RulesNotActive bool                `json:"rulesNotActive"`
+	Models         []PersonModel       `json:"models"`
+	Servers        []PersonServerView  `json:"servers"`
+	Keys           []KeyView           `json:"keys"` // never the key itself or its hash
+	Agents         []PersonAgent       `json:"agents"`
+	Connections    []PersonConnection  `json:"connections"`
+	Budgets        []PersonBudget      `json:"budgets"`
+	Offboarding    []PersonOffboarding `json:"offboarding"`
 }
 
 type PersonModel struct {
@@ -78,6 +81,9 @@ type PersonAgent struct {
 	DisplayName string `json:"displayName"`
 	Mode        string `json:"mode"`
 	State       string `json:"state"`
+	// UseKnown is false without an audit trail that answers; LastUsed is then null too.
+	UseKnown bool       `json:"useKnown"`
+	LastUsed *time.Time `json:"lastUsed"` // null with UseKnown: no call in the records
 }
 
 type PersonConnection struct {
@@ -300,12 +306,15 @@ func (c *Catalog) describePerson(r *http.Request, email string, h holder) (Perso
 	if err != nil {
 		return p, err
 	}
+	var refs []agentRef
 	for _, a := range agents {
 		if h.is(a.OwnerPerson) {
 			v := c.agentView(ctx, a, Session{Email: email, Person: h.Person})
 			p.Agents = append(p.Agents, PersonAgent{Name: v.Name, DisplayName: v.DisplayName, Mode: v.Mode, State: v.State})
+			refs = append(refs, agentRef{a.Name, a.Created})
 		}
 	}
+	c.personAgentUse(ctx, refs, p.Agents)
 	if err := c.personConnections(ctx, email, h, &p); err != nil {
 		return p, err
 	}
@@ -327,6 +336,25 @@ func (c *Catalog) describePerson(r *http.Request, email string, h holder) (Perso
 	return p, nil
 }
 
+// personAgentUse sets the last call of each agent. A store that does not answer leaves it not known; the rest of the page stays.
+func (c *Catalog) personAgentUse(ctx context.Context, refs []agentRef, agents []PersonAgent) {
+	if c.Audit == nil || len(refs) == 0 {
+		return
+	}
+	use, _, err := c.Audit.AgentUse(ctx, refs, time.Now())
+	if err != nil {
+		slog.Error("person page: agent use", "err", err)
+		return
+	}
+	last := map[string]*time.Time{}
+	for _, u := range use {
+		last[u.Name] = u.LastUsed
+	}
+	for i := range agents {
+		agents[i].UseKnown, agents[i].LastUsed = true, last[agents[i].Name]
+	}
+}
+
 // personAccess fills Models and Servers with controller.PersonAccessOf, which reads the rules as the gateway policy does.
 func (c *Catalog) personAccess(r *http.Request, email string, groups []string, p *PersonPage) error {
 	models, rules, err := c.load(r)
@@ -345,6 +373,10 @@ func (c *Catalog) personAccess(r *http.Request, email string, groups []string, p
 	if err := c.Client.List(r.Context(), &conns, client.InNamespace(c.Namespace)); err != nil {
 		return err
 	}
+	p.RulesNotActive = slices.ContainsFunc(rules, func(ar v1.AccessRule) bool {
+		ready := meta.FindStatusCondition(ar.Status.Conditions, "Ready")
+		return ready != nil && (ready.Reason == "RulesNotActive" || ready.Reason == "ModeSwitchStalled")
+	})
 	names, display := []string{}, map[string]string{}
 	for _, m := range routers.Items {
 		names = append(names, m.Name)

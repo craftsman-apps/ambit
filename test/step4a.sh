@@ -172,6 +172,45 @@ slowest=$(awk '$3>m{m=$3} END{print m+0}' "$W/probes")
 [[ "$n" -ge 20 && "$bad" -eq 0 ]] || fail "11 user01's sessions failed while another Server was deleted and created: $bad of $n (codes: $(grep ' fail ' "$W/probes" | cut -d' ' -f1 | sort | uniq -c | tr -s ' \n' ' '))"
 pass "11 tag-only image rejected: $(tr -d '\n' <"$W/err" | sed 's/.*spec.image//' | cut -c1-90); deleted Server's tools gone, restored; other users unaffected ($n sessions, 0 failed, slowest $slowest ms)"
 
+# 11b · temporaryFolder (issue 1197): a server that saves files works, and its pod keeps every restriction of a server
+# without the setting. The memory server writes its graph to a file; /tmp is the folder's default mount path.
+kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1alpha1
+kind: Server
+metadata: { name: memory }
+spec:
+  image: ghcr.io/stacklok/dockyard/npx/server-memory@sha256:4ad6e5960e34f9aceeb1dee88ebed235bebe1cc63f19f77f6f7544f3db80e584
+  env: [{ name: MEMORY_FILE_PATH, value: /tmp/memory.jsonl }]
+  temporaryFolder: { sizeMiB: 16 }
+---
+apiVersion: $G/v1alpha1
+kind: AccessRule
+metadata: { name: memory-eng }
+spec: { groups: [eng], servers: [{ name: memory, tools: [create_entities, read_graph] }] }
+YAML
+kubectl -n "$NS" wait "servers.$G" memory --for=condition=Ready --timeout=300s >/dev/null ||
+  fail "11b memory not Ready: $(kubectl -n "$NS" get "servers.$G" memory -o jsonpath='{.status.conditions}')"
+wait_for "11b user01 does not see the memory tools: $TOOLS" 'try_tools "$(token user01)"; [[ " $TOOLS " == *" memory_create_entities "* ]]'
+tools "$(token user01)"
+r=$(call memory_create_entities '{"entities":[{"name":"ambit-e2e","entityType":"test","observations":["kept in the temporary folder"]}]}')
+[[ "$r" == ok*ambit-e2e* ]] || fail "11b create_entities: $r"
+r=$(call memory_read_graph '{}')
+[[ "$r" == ok*ambit-e2e*"kept in the temporary folder"* ]] || fail "11b the entity was not read back: $r"
+restrictions() { # restrictions SERVER: the pod and container security settings of the server's StatefulSet
+  kubectl -n "$NS" get statefulset "$1" -o jsonpath='{.spec.template.spec.securityContext} {.spec.template.spec.containers[?(@.name=="mcp")].securityContext}'
+}
+[[ "$(restrictions memory)" == "$(restrictions time)" && "$(restrictions memory)" == *'"readOnlyRootFilesystem":true'* ]] ||
+  fail "11b the folder changed the restrictions: $(restrictions memory) / $(restrictions time)"
+for want in '"runAsNonRoot":true' '"allowPrivilegeEscalation":false' '"drop":["ALL"]' '"type":"RuntimeDefault"'; do
+  [[ "$(restrictions memory)" == *"$want"* ]] || fail "11b the server with a folder lacks $want: $(restrictions memory)"
+done
+vol=$(kubectl -n "$NS" get statefulset memory -o jsonpath='{.spec.template.spec.volumes}')
+[[ "$vol" == '[{"emptyDir":{"sizeLimit":"16Mi"},"name":"ambit-tmp"}]' ]] || fail "11b volumes: $vol"
+[[ -z "$(kubectl -n "$NS" get statefulset time -o jsonpath='{.spec.template.spec.volumes}')" ]] || fail "11b a Server without the setting has a volume"
+kubectl -n "$NS" delete "servers.$G/memory" "accessrules.$G/memory-eng" >/dev/null
+wait_for "11b MCPServer memory not garbage-collected" '! kubectl -n "$NS" get mcpserver memory >/dev/null 2>&1'
+pass "11b memory server with a temporary folder: entity created and read back; one emptyDir of 16Mi; same security settings as time"
+
 # 12 · chart renders identically with MCP on
 helm template ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml > "$W/r1"
 helm template ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml > "$W/r2"

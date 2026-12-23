@@ -263,8 +263,9 @@ helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml "${VAL
   fail "1 helm upgrade to this chart"
 wait_ready deploy/ambit-console deploy/ambit-dex deploy/ambit-controller deploy/ambit-guard deploy/ambit-ratelimit statefulset/ambit-valkey deploy/ambit-auth deploy/ambit-public \
   statefulset/ambit-clickhouse statefulset/ambit-hydra deploy/ambit-otel-collector deploy/ambit-oauth-idp deploy/ambit-oauth-console
-keys=$(kubectl -n "$NS" get secret ambit-initial-admin -o go-template='{{range $k, $v := .data}}{{$k}} {{end}}')
-[[ "$keys" == "email hash " ]] || fail "1 after the upgrade the Secret ambit-initial-admin should hold email and hash only, it holds: $keys"
+# The console writes the hash after it starts, and again later when Dex is not reachable yet: wait for it.
+admin_keys() { kubectl -n "$NS" get secret ambit-initial-admin -o go-template='{{range $k, $v := .data}}{{$k}} {{end}}'; }
+wait_for 180 '[[ $(admin_keys) == "email hash " ]]' || fail "1 after the upgrade the Secret ambit-initial-admin should hold email and hash only, it holds: $(admin_keys)"
 sign_in local admin@ambit.local "$PW" || true
 [[ $(me_status) == 200 ]] || fail "1 the old admin password does not work after the upgrade"
 kubectl -n "$NS" get secret ambit-valkey >/dev/null 2>&1 || fail "1 the console did not make Secret ambit-valkey"
@@ -381,24 +382,25 @@ done
 wait_ready statefulset/ambit-valkey
 pass "5 (E2) the bundled Valkey did not answer for about $gone s at a restart"
 
-# --- 6 · (E3) a full Valkey removes the keys that end soonest, whatever they count, and stays within its memory limit
+# --- 6 · (E3) a full Valkey removes the keys that end soonest, whatever they count, and stays within its memory limit while it rewrites its file
 valkey_info() { valkey_cli INFO "$1" | tr -d '\r' | awk -F: -v k="$2" '$1==k{print $2}'; }
-restarts=$(kubectl -n "$NS" get pod ambit-valkey-0 -o jsonpath='{.status.containerStatuses[0].restartCount}')
-valkey_sh 'for i in 1 2 3; do valkey-cli SET e2e:month:soon:$i 1 EX 300; valkey-cli SET e2e:month:late:$i 1 EX 72000; done
-i=0; while [ $i -lt 200 ]; do valkey-cli SETRANGE e2e:minute:$i 1048575 x; valkey-cli EXPIRE e2e:minute:$i 360; i=$((i+1)); done' >/dev/null
+valkey_state() { kubectl -n "$NS" get pod ambit-valkey-0 -o jsonpath="{.status.containerStatuses[0].$1}"; }
+# fill FROM TO: minute keys of random data. The file must get the data itself: a SETRANGE is written as a short command.
+fill() { valkey_sh "i=$1; while [ \$i -lt $2 ]; do head -c 1048576 /dev/urandom | base64 | valkey-cli -x SET e2e:minute:\$i; valkey-cli EXPIRE e2e:minute:\$i 360; i=\$((i+1)); done" >/dev/null; }
+restarts=$(valkey_state restartCount); rewrites=$(valkey_info persistence aof_rewrites)
+valkey_sh 'for i in 1 2 3; do valkey-cli SET e2e:month:soon:$i 1 EX 300; valkey-cli SET e2e:month:late:$i 1 EX 72000; done' >/dev/null
+fill 0 100  # about 135 MiB
+[[ "$(valkey_info persistence aof_rewrites)" -gt "$rewrites" ]] || valkey_cli BGREWRITEAOF >/dev/null
+fill 100 150  # about 200 MiB in all, written while the file may be rewritten
+wait_for 120 '[[ $(valkey_info persistence aof_rewrite_in_progress) == 0 && $(valkey_info persistence aof_rewrite_scheduled) == 0 ]]' || fail "6 the rewrite of the append-only file did not end"
+[[ "$(valkey_state restartCount)" == "$restarts" ]] || fail "6 the Valkey container restarted while about 200 MiB were written: $(valkey_state lastState)"
+[[ "$(valkey_state lastState.terminated.reason)" != OOMKilled ]] || fail "6 the Valkey container was OOMKilled while about 200 MiB were written"
+after=$(valkey_info persistence aof_rewrites); status=$(valkey_info persistence aof_last_bgrewrite_status)
+[[ "$after" -gt "$rewrites" && "$status" == ok ]] || fail "6 no rewrite of the append-only file: aof_rewrites $rewrites before and $after after, status $status"
 soon=$(valkey_cli EXISTS e2e:month:soon:1 e2e:month:soon:2 e2e:month:soon:3 | tr -d '\r')
 late=$(valkey_cli EXISTS e2e:month:late:1 e2e:month:late:2 e2e:month:late:3 | tr -d '\r')
 [[ "$late" == 3 ]] || fail "6 counters that end in 20 hours were removed before minute keys: $late of 3 left"
-[[ "$(kubectl -n "$NS" get pod ambit-valkey-0 -o jsonpath='{.status.containerStatuses[0].restartCount}')" == "$restarts" ]] || fail "6 the Valkey container restarted while 200 MiB were written (memory limit or OOM?): $(kubectl -n "$NS" get pod ambit-valkey-0 -o jsonpath='{.status.containerStatuses[0].lastState}')"
-[[ "$(kubectl -n "$NS" get pod ambit-valkey-0 -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}')" != "OOMKilled" ]] || fail "6 the Valkey container was OOMKilled while 200 MiB were written"
-rewrote=$(valkey_info persistence aof_last_bgrewrite_status); size=$(valkey_info persistence aof_current_size)
-if [[ "$rewrote" != ok || -z "$size" || "$size" -ge 209715200 ]]; then
-  valkey_cli BGREWRITEAOF >/dev/null
-  for _ in $(seq 1 30); do [[ "$(valkey_info persistence aof_rewrite_in_progress)" == 0 ]] && break; sleep 1; done
-  rewrote=$(valkey_info persistence aof_last_bgrewrite_status); size=$(valkey_info persistence aof_current_size)
-fi
-[[ "$rewrote" == ok && -n "$size" && "$size" -lt 209715200 ]] || fail "6 no rewrite of the append-only file above 64 MiB: status $rewrote, file $size bytes after 200 MiB were written"
-pass "6 (E3) after 200 MiB of minute keys: $late of 3 counters ending in 20 h are left, $soon of 3 ending in 5 minutes; no restart, no OOMKill, file rewritten to $size bytes ($rewrote)"
+pass "6 (E3) after about 200 MiB of minute keys: $late of 3 counters ending in 20 h are left, $soon of 3 ending in 5 minutes; no restart, no OOMKill, aof_rewrites $rewrites before and $after after, file now $(valkey_info persistence aof_current_size) bytes"
 
 # --- 7 · (E1) what appendfsync always costs inside the pod; the measurement through the gateway is done by hand
 for mode in always everysec; do

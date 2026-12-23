@@ -14,7 +14,7 @@
 # minus the same size without the guard, and the script prints whether it passes the gate at 100 KB (p50 < 2 ms,
 # p99 < 10 ms).
 # Run as one locked unit on a quiet machine (CLAUDE.md):
-#   lockf /tmp/ambit-kind.lock sh -c 'make image install && test/bench.sh'
+#   lockf -k /tmp/ambit-kind.lock sh -c 'make image install && test/bench.sh'
 # Noise is recorded for every run (columns of runs.tsv, also node-cpu.log): the scheduling lag of the sender (the time between the
 # scheduled tick and the real send; test/load -stats-file), which adds to every latency, and the CPU use of the node, sampled every
 # 10 s from /proc/stat in the sender pod (a pod sees the CPU of its node; no privilege is needed).

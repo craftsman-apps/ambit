@@ -92,15 +92,45 @@ assert t=={"set":[{"name":"x-ambit-client-address","value":"string(source.addres
 check 'p=one("AgentgatewayPolicy","ambit-mcp-unknown-names")["spec"]
 assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-mcp"}], p
 c=p["traffic"]["transformation"]["conditional"]
-assert len(c)==1, c
-hit="has(metadata.ambit_unknown_id) && proxy.error != null && (proxy.error.message == \"mcp: failed to send message: invalid request: invalid resource name\" || proxy.error.message.startsWith(\"mcp: failed to send message: invalid request: unknown service \") || proxy.error.message == \"mcp: invalid request parameters: invalid resource name\" || proxy.error.message.startsWith(\"mcp: invalid request parameters: unknown service \"))"
-assert c[0]["condition"]=="mcp.methodName in [\"tools/call\", \"prompts/get\", \"resources/read\", \"resources/subscribe\", \"resources/unsubscribe\", \"tasks/get\", \"tasks/update\", \"tasks/cancel\", \"completion/complete\", \"skills/get\", \"resources/directory/read\", \"subscriptions/listen\"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource) && !has(mcp.task)", c
-assert c[0]["policy"]["request"]["metadata"]=={"ambit_unknown_id":"json(request.body).id"}, c
-r=c[0]["policy"]["response"]
-assert r["set"]==[{"name":":status","value":hit+" ? uint(400) : null"}], r
-assert r["body"]==hit+" ? {\"jsonrpc\": \"2.0\", \"id\": (type(metadata.ambit_unknown_id) == double ? int(metadata.ambit_unknown_id) : metadata.ambit_unknown_id), \"error\": {\"code\": -32602, \"message\": \"unknown resource\"}} : null", r' "MCP unknown names: the response policy rewrites an unresolved name to HTTP 400 -32602 unknown resource with the request id, for every name-resolving method"
+assert len(c)==2, c
+names="proxy.error.message == \"mcp: failed to send message: invalid request: invalid resource name\" || proxy.error.message.startsWith(\"mcp: failed to send message: invalid request: unknown service \") || proxy.error.message == \"mcp: invalid request parameters: invalid resource name\" || proxy.error.message.startsWith(\"mcp: invalid request parameters: unknown service \")"
+# has(), not != null: a served call has no proxy.error, and reading it fails the answer with 503
+seen="has(metadata.ambit_unknown_id) && has(proxy.error) && has(proxy.error.message) && ("
+rid="(type(metadata.ambit_unknown_id) == double ? int(metadata.ambit_unknown_id) : metadata.ambit_unknown_id)"
+assert c[0]["condition"]=="mcp.methodName == \"tools/call\"", c[0]
+assert c[1]["condition"]=="mcp.methodName in [\"prompts/get\", \"resources/read\", \"resources/subscribe\", \"resources/unsubscribe\", \"tasks/get\", \"tasks/update\", \"tasks/cancel\", \"completion/complete\", \"skills/get\", \"resources/directory/read\", \"subscriptions/listen\"] && !has(mcp.tool) && !has(mcp.prompt) && !has(mcp.resource) && !has(mcp.task)", c[1]
+texts=["This tool is not available to you, or it does not exist. Ask your Ambit admin for access.", "unknown resource"]
+hits=[seen+"proxy.error.message.startsWith(\"mcp: authorization denied for tool\") || "+names+")", seen+names+")"]
+for x,hit,text in zip(c,hits,texts):
+    assert x["policy"]["request"]["metadata"]=={"ambit_unknown_id":"json(request.body).id"}, x
+    r=x["policy"]["response"]
+    assert r["set"]==[{"name":":status","value":hit+" ? uint(400) : null"}], r
+    assert r["body"]==hit+" ? {\"jsonrpc\": \"2.0\", \"id\": "+rid+", \"error\": {\"code\": -32602, \"message\": \""+text+"\"}} : null", r' "MCP refused names: a tool call that is denied or names nothing gets HTTP 400 -32602 with one text and the request id; for the other methods an unresolved name gets the gateway's denial answer"
 mcp_off=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set mcp.enabled=false)
 ! grep -q 'name: ambit-mcp-unknown-names' <<<"$mcp_off" || { echo "FAIL chart: mcp.enabled=false renders ambit-mcp-unknown-names"; exit 1; }
+# One MCP version and no event stream (docs/mcp-gateway.md, "MCP versions"). The expressions are pinned here; what they answer
+# is tested on a gateway (test/c8.sh, test/stepfd.sh).
+check 'p=one("AgentgatewayPolicy","ambit-mcp-version")["spec"]
+assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-mcp"}], p
+assert set(p["traffic"])=={"directResponse"}, p
+c=p["traffic"]["directResponse"]["conditional"]
+assert [x["policy"]["status"] for x in c]==[405,400,400], c
+V="[\"2025-11-25\", \"2025-06-18\", \"2025-03-26\", \"2024-11-05\"]"
+declared="request.headers[\"mcp-protocol-version\"], json(request.body).params._meta[\"io.modelcontextprotocol/protocolVersion\"]"
+assert c[0]["condition"]=="request.method == \"GET\" && !request.path.startsWith(\"/.well-known/\")", c[0]
+init="coalesce(json(request.body).params.protocolVersion, \"\")"
+newer="type("+init+") == string && "+init+" >= \"2026-07-28\""
+discover="coalesce(json(request.body).method, \"\") == \"server/discover\""
+assert c[1]["condition"]=="!(coalesce("+declared+", \"2025-11-25\") in "+V+") || ("+newer+") || "+discover, c[1]
+assert c[2]["condition"]=="coalesce(json(request.body).method, \"\") == \"subscriptions/listen\"", c[2]
+h=[{x["name"]:x["value"] for x in e["policy"]["headers"]} for e in c]
+assert h[0]=={"allow":"\"POST, DELETE\"","x-ambit-refusal":"\"event-stream\""}, h
+assert h[1]=={"content-type":"\"application/json\"","x-ambit-refusal":"\"mcp-version\""}, h
+assert h[2]=={"content-type":"\"application/json\"","x-ambit-refusal":"\"event-stream\""}, h
+rid="\"id\": coalesce(json(request.body).id, null)"
+assert c[1]["policy"]["bodyExpression"]=="{\"jsonrpc\": \"2.0\", "+rid+", \"error\": {\"code\": -32022, \"message\": \"Unsupported protocol version. This gateway speaks MCP 2025-11-25 and older.\", \"data\": {\"supported\": "+V+", \"requested\": ("+newer+") ? "+init+" : coalesce("+declared+", \"\")}}}", c[1]
+assert c[2]["policy"]["bodyExpression"]=="{\"jsonrpc\": \"2.0\", "+rid+", \"error\": {\"code\": -32601, \"message\": \"Method not found: subscriptions/listen. This gateway does not offer an event stream.\"}}", c[2]' "one MCP version: GET gets 405, a version outside the list gets 400 -32022 with the list, subscriptions/listen is refused"
+! grep -q 'name: ambit-mcp-version' <<<"$mcp_off" || { echo "FAIL chart: mcp.enabled=false renders ambit-mcp-version"; exit 1; }
 check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]
@@ -345,6 +375,9 @@ helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set
   uv run --no-project --with pyyaml python -c "import sys,yaml
 b=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name']=='ambit-sa-token-secrets'][0]['spec']
 assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','ambit-system-grants','th2'], b" || { echo "FAIL chart: token Secrets policy must cover the ToolHive operator's namespaces"; exit 1; }
+# ToolHive's own update check and anonymous usage metrics are off by default, in the operator Deployment.
+check 'c=one("Deployment","toolhive-operator")["spec"]["template"]["spec"]["containers"][0]; env={e["name"]:e.get("value") for e in c["env"]}
+assert env.get("TOOLHIVE_SKIP_UPDATE_CHECK")=="true" and env.get("TOOLHIVE_USAGE_METRICS_ENABLED")=="false", env' "toolhive-operator switches off ToolHive update check and usage metrics by default"
 # mcp.enabled must be a boolean: Helm switches the ToolHive subchart on for any other value, where the scope refusal would not see it.
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json mcp.enabled=0 --set toolhive-operator.operator.rbac.scope=cluster >/dev/null 2>&1 || { echo "FAIL chart: mcp.enabled=0 (not a boolean) must be refused"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'mcp.enabled=""' >/dev/null 2>&1 || { echo "FAIL chart: mcp.enabled=\"\" (not a boolean) must be refused"; exit 1; }
@@ -455,6 +488,12 @@ warn='JWTs without an email are accepted; offboarding cannot block them before t
 for g in llm mcp; do
   grep -qF "$warn" <<<"$(notes --set $g.jwt.requireEmail=false)" || { echo "FAIL chart: NOTES must warn when $g.jwt.requireEmail=false"; exit 1; }
 done
+# Helm replaces toolhive-operator.operator.env as a whole: a list without TOOLHIVE_SKIP_UPDATE_CHECK switches ToolHive's update check and usage metrics on, and NOTES warn.
+toolwarn='toolhive-operator.operator.env does not contain TOOLHIVE_SKIP_UPDATE_CHECK'
+! grep -qF "$toolwarn" <<<"$(notes)" || { echo "FAIL chart: no ToolHive opt-out warning by default"; exit 1; }
+grep -qF "$toolwarn" <<<"$(notes --set mcp.enabled=true --set-json 'toolhive-operator.operator.env=[{"name":"HTTPS_PROXY","value":"http://proxy.example:8080"}]')" || { echo "FAIL chart: NOTES must warn when the operator env list has only HTTPS_PROXY"; exit 1; }
+! grep -qF "$toolwarn" <<<"$(notes --set mcp.enabled=true --set-json 'toolhive-operator.operator.env=[{"name":"TOOLHIVE_SKIP_UPDATE_CHECK","value":"false"},{"name":"TOOLHIVE_USAGE_METRICS_ENABLED","value":"true"}]')" || { echo "FAIL chart: no ToolHive opt-out warning when both entries are set to the opposite values"; exit 1; }
+! grep -qF "$toolwarn" <<<"$(notes --set mcp.enabled=false --set-json 'toolhive-operator.operator.env=[{"name":"HTTPS_PROXY","value":"http://proxy.example:8080"}]')" || { echo "FAIL chart: no ToolHive opt-out warning when mcp.enabled=false"; exit 1; }
 # #934: with agentgateway RBAC on (agentgateway.rbac.create true or unset) and the subchart's service account, an empty or unset
 # agentgateway.rbac.gatewayNamespaces (helm upgrade --reuse-values from before 0.8.0) is refused, unless agentgateway.rbac.allowAllGatewayNamespaces
 # is true (then NOTES warn). The truth test of agentgateway.rbac.create is the subchart's (ambit.agentgateway.rbacOn, _agentgateway.tpl):
@@ -936,7 +975,8 @@ d=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='NetworkPolicy' 
 r=d['spec']['ingress']
 assert r==[{'from':[{'podSelector':{'matchLabels':{'gateway.networking.k8s.io/gateway-name':'ambit'}}}],'ports':[{'port':8081}]}], r  # no port 8080 rule without the front door, none open to all pods" <<<"$dflt" || { echo "FAIL chart: the ratelimit network policy opens only port 8081, to the gateway pods, without the front door"; exit 1; }
 ! grep -q '/json: the public front door' <<<"$dflt" || { echo "FAIL chart: the ratelimit Service publishes port 8080 only with the front door"; exit 1; }
-! grep -v 'ambit-public-session-key' <<<"$dflt" | grep -q 'ambit-public' || { echo "FAIL chart: nothing of the front door is rendered by default"; exit 1; }
+# no pipe into grep -q: with pipefail an early match ends the first grep with SIGPIPE, and ! would read that as "no match"
+! grep -q 'ambit-public' <<<"$(grep -v 'ambit-public-session-key' <<<"$dflt")" || { echo "FAIL chart: nothing of the front door is rendered by default"; exit 1; }
 ! grep -q 'ambit.ingress' <<<"$dflt" || { echo "FAIL chart: no ambit.ingress attribute without the front door"; exit 1; }
 ! grep -q -- '--public-gateway' <<<"$dflt" || { echo "FAIL chart: no controller flag without the front door"; exit 1; }
 fd=$(fdt) || { echo "FAIL chart: the front door values must render"; exit 1; }
@@ -1018,11 +1058,13 @@ s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])[
 assert {"name":"ambit.ingress","expression":"\"private\""} in s, s
 # Nothing rendered by the chart is a load balancer except through the gateways Parameters; no Service names the public gateway.
 assert all(x["spec"].get("type","ClusterIP")=="ClusterIP" for x in docs if x["kind"]=="Service"), [x["metadata"]["name"] for x in docs if x["kind"]=="Service" and x["spec"].get("type","ClusterIP")!="ClusterIP"]
-# The only policies aimed at the public Gateway or its route are the chart'"'"'s five; the controller adds its access-log and offboarding policies.
+# The only policies aimed at the public Gateway or its route are the chart'"'"'s six; the controller adds its access-log and offboarding policies.
 t=sorted(x["metadata"]["name"] for x in docs if x["kind"]=="AgentgatewayPolicy" and any(r["kind"] in ("Gateway","HTTPRoute") and r["name"] in ("ambit-public","ambit-mcp-public") for r in x["spec"].get("targetRefs",[])))
-assert t==["ambit-mcp-public-auth","ambit-mcp-unknown-names","ambit-public-limits","ambit-public-source-limit","ambit-route-headers"], t
+assert t==["ambit-mcp-public-auth","ambit-mcp-unknown-names","ambit-mcp-version","ambit-public-limits","ambit-public-source-limit","ambit-route-headers"], t
 u=one("AgentgatewayPolicy","ambit-mcp-unknown-names")["spec"]["targetRefs"]
-assert [r["name"] for r in u]==["ambit-mcp","ambit-mcp-public"], u' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only five chart policies target it, the unknown-name policy on both MCP routes"
+assert [r["name"] for r in u]==["ambit-mcp","ambit-mcp-public"], u
+v=one("AgentgatewayPolicy","ambit-mcp-version")["spec"]["targetRefs"]
+assert v==u, v' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only six chart policies target it, the unknown-name and version policies on both MCP routes, on the whole route"
 check_fd 'g=one("AgentgatewayPolicy","ambit-mcp-guard")["spec"]["targetRefs"]
 assert [t["name"] for t in g]==["ambit-mcp","ambit-mcp-public"], g
 n=one("NetworkPolicy","ambit-mcp-servers-front-door")["spec"]
@@ -1529,7 +1571,10 @@ sa=json.dumps(['system:serviceaccount:ambit-system:','system:serviceaccount:ambi
 m=pols['ambit-mcpserver-pod-settings']
 assert m['matchConstraints']['resourceRules']==[{'apiGroups':['toolhive.stacklok.dev'],'apiVersions':['*'],'operations':['CREATE','UPDATE'],'resources':['mcpservers']}], m
 assert var('ambit-mcpserver-pod-settings','ambitSA')==sa
-assert [v['expression'] for v in m['validations']]==['!variables.ambitSA || (!object.?spec.?serviceAccount.hasValue() && !object.?spec.?podTemplateSpec.hasValue() && !object.?spec.?volumes.hasValue()) || (request.operation == \"UPDATE\" && object.?spec.?serviceAccount == oldObject.?spec.?serviceAccount && object.?spec.?podTemplateSpec == oldObject.?spec.?podTemplateSpec && object.?spec.?volumes == oldObject.?spec.?volumes)'], m['validations']
+assert var('ambit-mcpserver-pod-settings','controller')=='request.userInfo.username == \"system:serviceaccount:ambit-system:ambit-controller\"'
+assert var('ambit-mcpserver-pod-settings','template')=='object.spec.podTemplateSpec'
+assert var('ambit-mcpserver-pod-settings','temporaryFolderOnly')=='has(variables.template.spec) && variables.template.all(k, k == \"spec\") && variables.template.spec.all(k, k in [\"volumes\", \"containers\"]) && has(variables.template.spec.volumes) && size(variables.template.spec.volumes) == 1 && variables.template.spec.volumes.all(v, v.all(k, k in [\"name\", \"emptyDir\"]) && has(v.name) && v.name == \"ambit-tmp\" && has(v.emptyDir) && v.emptyDir.all(k, k == \"sizeLimit\") && has(v.emptyDir.sizeLimit) && v.emptyDir.sizeLimit.matches(\"^([1-9][0-9]{0,2}|10[01][0-9]|102[0-4])Mi$\")) && has(variables.template.spec.containers) && size(variables.template.spec.containers) == 1 && variables.template.spec.containers.all(c, c.all(k, k in [\"name\", \"volumeMounts\"]) && has(c.name) && c.name == \"mcp\" && has(c.volumeMounts) && size(c.volumeMounts) == 1 && c.volumeMounts.all(m, m.all(k, k in [\"name\", \"mountPath\"]) && has(m.name) && m.name == \"ambit-tmp\" && has(m.mountPath) && size(m.mountPath) <= 256 && m.mountPath.matches(\"^(/[A-Za-z0-9._-]+)+$\") && !m.mountPath.split(\"/\").exists(e, e == \".\" || e == \"..\") && !(m.mountPath.split(\"/\")[1] in [\"bin\", \"boot\", \"dev\", \"etc\", \"lib\", \"lib32\", \"lib64\", \"libx32\", \"proc\", \"run\", \"sbin\", \"sys\", \"usr\"]) && m.mountPath != \"/var\" && m.mountPath != \"/var/run\" && !m.mountPath.startsWith(\"/var/run/\")))'
+assert [v['expression'] for v in m['validations']]==['!variables.ambitSA || (!object.?spec.?serviceAccount.hasValue() && !object.?spec.?podTemplateSpec.hasValue() && !object.?spec.?volumes.hasValue()) || (variables.controller && !object.?spec.?serviceAccount.hasValue() && !object.?spec.?volumes.hasValue() && variables.temporaryFolderOnly) || (request.operation == \"UPDATE\" && object.?spec.?serviceAccount == oldObject.?spec.?serviceAccount && object.?spec.?podTemplateSpec == oldObject.?spec.?podTemplateSpec && object.?spec.?volumes == oldObject.?spec.?volumes)'], m['validations']
 assert 'serviceAccount, podTemplateSpec or volumes' in m['validations'][0]['message']
 assert bnd['ambit-mcpserver-pod-settings']['matchResources']['namespaceSelector']=={'matchExpressions':[{'key':'kubernetes.io/metadata.name','operator':'In','values':['ambit-system','ambit-system-grants']}]}, bnd
 r=pols['ambit-router-scale-only']

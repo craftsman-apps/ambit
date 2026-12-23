@@ -55,7 +55,7 @@
 # pass is true when every check of all three phases passed. Exit code: 0 when the suite ran and wrote its JSON, even
 # when pass is false; non-zero when it could not run (setup error) or could not write the JSON.
 # Run as one locked unit on a quiet, fresh cluster:
-#   lockf /tmp/ambit-kind.lock env BASE=http://console.localtest.me:19082 PREVIOUS=0.8.2 CANDIDATE_IMAGE=ambit-console:ap9 test/rollback.sh
+#   lockf -k /tmp/ambit-kind.lock env BASE=http://console.localtest.me:19082 PREVIOUS=0.8.2 CANDIDATE_IMAGE=ambit-console:ap9 test/rollback.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Resolve OUT and remove an old verdict before any validation can exit (a failed run never leaves an old report).
@@ -497,8 +497,11 @@ if not d.get("valid"):
     print("invalid " + "; ".join((d.get("errors") or [])[:3]))
 elif d.get("compatible"):
     parts = ["%d CRDs" % d.get("after_count", 0)]
-    if d.get("changed"):
-        parts.append("description/text-only changes: " + ",".join(d["changed"]))
+    text_only = [x for x in d.get("changed", []) if x not in d.get("structural_changes", []) and x not in d.get("optional_additions", [])]
+    if text_only:
+        parts.append("description/text-only changes: " + ",".join(text_only))
+    if d.get("optional_additions"):
+        parts.append("added optional fields: " + ",".join(d["optional_additions"]))
     if d.get("extra"):
         parts.append("extra CRDs: " + ",".join(d["extra"]))
     print("compatible live CRDs are compatible with the previous release (" + "; ".join(parts) + ")")

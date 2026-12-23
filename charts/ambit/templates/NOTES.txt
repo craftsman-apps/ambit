@@ -25,3 +25,14 @@ WARNING: {{ $g }}.jwt.requireEmail is false. JWTs without an email are accepted;
 WARNING: agentgateway.rbac.allowAllGatewayNamespaces is true and agentgateway.rbac.gatewayNamespaces is empty. The agentgateway controller can write in every namespace, and the Ambit policies that name Ambit's namespaces (token Secrets, workload accounts) do not cover the namespaces of its gateways.
 To limit it to this namespace: --set 'agentgateway.rbac.gatewayNamespaces={{ "{" }}{{ .Release.Namespace }}{{ "}" }}' --set agentgateway.rbac.allowAllGatewayNamespaces=false
 {{- end }}
+{{- if .Values.mcp.enabled }}
+{{- $optOut := false }}
+{{- range (dig "operator" "env" (list) (index .Values "toolhive-operator")) }}
+{{- if eq .name "TOOLHIVE_SKIP_UPDATE_CHECK" }}{{ $optOut = true }}{{ end }}
+{{- end }}
+{{- if not $optOut }}
+
+WARNING: toolhive-operator.operator.env does not contain TOOLHIVE_SKIP_UPDATE_CHECK, so ToolHive can send update checks and anonymous usage metrics to its own service. Helm replaces this list as a whole.
+To switch both off, add TOOLHIVE_SKIP_UPDATE_CHECK: "true" and TOOLHIVE_USAGE_METRICS_ENABLED: "false" to your list.
+{{- end }}
+{{- end }}

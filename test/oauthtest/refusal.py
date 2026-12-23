@@ -1,10 +1,12 @@
 """The exact refusal for an MCP tool call outside the granted scope (test/oauthtest/gateway.py, AT-SCOPE-05), and the pod log line of a refused token request."""
 import re
 
+TOOL_REFUSED = "This tool is not available to you, or it does not exist. Ask your Ambit admin for access."
 
-def unknown_resource_refusal(init_status, status, data):
+
+def tool_refusal(init_status, status, data):
     """True only for the exact refusal: initialize answered 200 and the call answered HTTP 403, or a JSON-RPC error
-    -32602 'unknown resource' (HTTP 400, or HTTP 200 for an MCP server that carries the error in the body)."""
+    -32602 with the refused-tool text (HTTP 400, or HTTP 200 for an MCP server that carries the error in the body)."""
     if init_status != 200:
         return False
     if status == 403:
@@ -14,7 +16,7 @@ def unknown_resource_refusal(init_status, status, data):
     if not isinstance(data, dict) or not isinstance(data.get("error"), dict):
         return False
     error = data["error"]
-    return error.get("code") == -32602 and error.get("message") == "unknown resource"
+    return error.get("code") == -32602 and error.get("message") == TOOL_REFUSED
 
 
 def token_refusal_line(line, reason, agent, grant):

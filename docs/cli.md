@@ -271,7 +271,7 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | P3 | production | HTTPS: `console.url` uses HTTPS, `gateway.tls` is set, the certificate covers the hosts and is valid for 14 more days | values, Secret (certificate only) |
 | P4 | production | evidence is on and its pods are Ready; with `--deep`, the collector sends a test call's audit record to ClickHouse | values, pods; with `--deep`, collector metrics |
 | P5 | production | limits are on and `limits.failureMode` is set by you | values you supplied |
-| P6 | production | budgets use an external Valkey (warning only) | values |
+| P6 | production | the budget counts survive a restart: the chart's Valkey keeps them on a volume, or an external Valkey is set (warning only) | values; the chart version when the values do not say |
 | P7 | production | protection is on when any MCP Server exists | values, objects |
 | P8 | production | alerts are on when the Prometheus Operator is installed | values, CRDs |
 | P9 | production | one console replica, Ready | values, Deployment |

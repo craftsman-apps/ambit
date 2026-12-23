@@ -596,7 +596,7 @@ limits:
   ratelimit:
     image: envoyproxy/ratelimit:1a27121a@sha256:2eaa3f1e1d01f22352fc058624a6e98637f708e8bd6d53d6ef74a857afe8d6c2
   valkey:
-    image: valkey/valkey:9.1.5-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     # The memory the bundled Valkey may use (below its container limit, 256Mi with a volume and 128Mi without, so that it is never stopped
     # for memory) and what it does
     # when it is full. volatile-ttl removes the keys that expire soonest: OAuth sign-in tickets (11 minutes) and minute rate-limit
@@ -633,9 +633,13 @@ connections:
 # Passed to the ToolHive operator subchart (installed when mcp.enabled). Its CRDs are in deploy/crds.
 toolhive-operator:
   operator:
-    image: ghcr.io/stacklok/toolhive/operator:v0.80.0@sha256:5072e3518634f8e096c11bbaeed520e5c050af63169e46875f88fdeda89d6f7a
-    toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.80.0@sha256:243ab538f39f8a6e783fcbdecba81115ccca10733e49ee6985de1aa43ba4fda4
-    vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.80.0@sha256:f8876fd29969152fc892e6c236e641675372345f6a7eb4feb1bb8daeaa307afa
+    image: ghcr.io/stacklok/toolhive/operator:v0.81.0@sha256:3e27d8c87aff9e0cbea34a5cf32ed5013722892289ff4e1b2d764b33ae201a4e
+    toolhiveRunnerImage: ghcr.io/stacklok/toolhive/proxyrunner:v0.81.0@sha256:16fcae330cd239261e5edfc9072079cb14967b0534f1df46df646cd5d8ccb688
+    vmcpImage: ghcr.io/stacklok/toolhive/vmcp:v0.81.0@sha256:a9474721624185a9a72bd30338ac823978400e2bdce152440d037553166c123d
+    env:
+      # Helm replaces a list as a whole: a values file that sets operator.env must repeat these two entries or they are lost without notice.
+      - { name: TOOLHIVE_SKIP_UPDATE_CHECK, value: "true" }      # Ambit pins ToolHive, so the update check gives no value.
+      - { name: TOOLHIVE_USAGE_METRICS_ENABLED, value: "false" } # No anonymous usage metrics are sent to ToolHive.
     features:
       # Needs cluster-wide RBAC; Ambit keeps the operator inside its own namespace.
       storageVersionMigrator: false
@@ -644,7 +648,7 @@ toolhive-operator:
       # Must be the namespace Ambit is installed in; the chart refuses to render otherwise.
       allowedNamespaces: [ambit-system]
   registryAPI:
-    image: ghcr.io/stacklok/thv-registry-api:v1.5.4@sha256:404b8b8fc3dde3b0a07e5aad1b6ef08d9ecea0c3e5edabd9a701775efb2d16f9
+    image: ghcr.io/stacklok/thv-registry-api:v1.9.0@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c
 
 # Passed to the agentgateway subchart. Set agentgateway.image.registry for a private registry.
 agentgateway:

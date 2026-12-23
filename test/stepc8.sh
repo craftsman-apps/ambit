@@ -17,5 +17,5 @@ kubectl -n "$NS" apply -f test/mcp/objects.yaml >/dev/null
 kubectl -n "$NS" wait "servers.$G" --all --for=condition=Ready --timeout=300s >/dev/null || fail "C8 MCP servers not Ready"
 toolhive_settled "$NS" 300 || fail "C8 the ToolHive proxies are still restarting"
 c8_check
-pass "C8 MCP names: unknown, denied and deferred-pin calls get HTTP 400 application/json -32602 'unknown resource' with the exact id, headers except Date and bytes matching a denied call on every protocol version tested; session and protocol errors pass through unchanged"
+pass "C8 MCP names: unknown, denied and deferred-pin calls get HTTP 400 application/json -32602 with the exact id (a tool call: not available or does not exist), headers except Date and bytes matching a denied call on every protocol version tested; session and protocol errors pass through unchanged"
 done_step c8

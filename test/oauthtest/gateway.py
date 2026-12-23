@@ -10,7 +10,7 @@ Environment: as flow.py, plus GW_PORTS (comma separated local ports of the publi
 ONE_TOOL (the tool name that the front-door server has) and KUBECTL."""
 import base64, json, os, subprocess, sys, time, urllib.parse
 import e2efail  # an E2E-FAIL line for every failed check (test/lib.sh)
-from refusal import unknown_resource_refusal
+from refusal import tool_refusal
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "flow.py")).read().split("# 1 · discovery and registration")[0]
 sys.argv = sys.argv[:1]
 exec(src)
@@ -122,6 +122,12 @@ st, hd, body = Browser().req("GET", PRM)
 try: prm = json.loads(body)
 except Exception: prm = {}
 check("1 the resource metadata document: this MCP URL, Ambit's sign-in host as the authorization server", st == 200 and prm.get("resource") == MCP_URL and prm.get("authorization_servers") == [ISS], (st, body[:300]))
+# One MCP version and no event stream (docs/mcp-gateway.md): a GET without a token still gets the sign-in answer.
+for p in PORTS:
+    at(p)
+    st, hd, body = Browser().req("GET", MCP_URL, None, {"Accept": "text/event-stream"})
+    wa = {k.lower(): v for k, v in hd.items()}.get("www-authenticate", "")
+    check(f"1 GET without a token on pod {p}: 401 with the resource metadata challenge", st == 401 and 'resource_metadata="' + PRM + '"' in wa, (st, wa, body[:200]))
 cid1, tok1 = connect("alice", ("time",))
 claims1 = jwt_claims(tok1["access_token"])
 check("1 the token carries the verified email (AccessRules by email need it), the person's agent and grant and only the consented scope",
@@ -131,6 +137,10 @@ t_person = ch("SELECT now64(3)")
 ok = accepted_everywhere(tok1["access_token"], 400)
 first_ok = time.time() - t0
 check("1 the first token is accepted on every public pod (the gateway has Hydra's key; no five-minute refusal)", ok and first_ok < 240, f"first success after {first_ok:.0f} s")
+for p in PORTS:
+    at(p)
+    st, hd, body = Browser().req("GET", MCP_URL, None, {"Accept": "text/event-stream", "Authorization": "Bearer " + tok1["access_token"]})
+    check(f"1 GET with a token on pod {p}: 405, no event stream", st == 405, (st, body[:200]))
 # FX8c: a call with an Ambit OAuth token is recorded in ClickHouse with ambit.person set to the token's person ID.
 pA = claims1.get("ambit_person", "")
 person_ok = wait(lambda: int(ch("SELECT count() FROM otel.otel_logs WHERE Timestamp >= toDateTime64('%s', 3) AND LogAttributes['ambit.kind'] = '' AND LogAttributes['jwt.email'] = 'alice@acme.test' AND LogAttributes['ambit.person'] = '%s'" % (t_person, pA))) >= 1, 120, 2)
@@ -181,10 +191,10 @@ for p in PORTS:
     st, names = tools(p, tok2["access_token"])
     check_2_scope5(f"2 pod {p}: an empty scope lists no tool", st == 200 and names == [], (st, names))
     init_st, st, data = call_tool(p, tok2["access_token"], TOOL, {"timezone": "UTC"})
-    refused = unknown_resource_refusal(init_st, st, data)
+    refused = tool_refusal(init_st, st, data)
     check_2_scope5(f"2 pod {p}: the same tool, called with an empty scope, is refused", refused, (init_st, st, data))
     init_st, st, data = call_tool(p, tok1["access_token"], "everything_echo", {"message": "x"})
-    check_2_scope5(f"2 pod {p}: a tool of a server outside the consented scope is refused", unknown_resource_refusal(init_st, st, data), (init_st, st, data))
+    check_2_scope5(f"2 pod {p}: a tool of a server outside the consented scope is refused", tool_refusal(init_st, st, data), (init_st, st, data))
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3 · tokens that are not Ambit's, or not whole

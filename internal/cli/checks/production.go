@@ -315,7 +315,15 @@ func p6Valkey(_ context.Context, e *Env) Result {
 	if a := str(all, "limits.valkey.external.address"); a != "" {
 		return res(Pass, "values", "budgets are kept in the external Valkey %s", a)
 	}
-	if v, set := get(all, "limits.valkey.persistence.enabled"); !(set && (v == false || v == nil)) {
+	v, set := get(all, "limits.valkey.persistence.enabled")
+	if !set { // the values of a release before 0.10.0 do not have it, and that chart has no volume
+		app, err := e.Helm.Get("ambit")
+		if err != nil {
+			return releaseErr(err, e.Namespace)
+		}
+		set = app != nil && semverLess(app.ChartVersion, "0.10.0")
+	}
+	if !(set && (v == false || v == nil)) {
 		return res(Pass, "values", "budgets are kept in the chart's Valkey, one pod with one volume (%s); while it is away, budgets follow limits.failureMode", str(all, "limits.failureMode"))
 	}
 	return res(Warn, "values", "budgets are kept in the chart's Valkey, which loses the counts on a restart").

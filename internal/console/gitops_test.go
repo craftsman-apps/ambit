@@ -196,3 +196,16 @@ func TestProposeBranchNamesDifferInTheSameSecond(t *testing.T) {
 		seen[b] = true
 	}
 }
+
+// The repository check refuses a wrong temporaryFolder: that is the admin's input, not a failed repository.
+func TestGitOpsAddWithAWrongTemporaryFolderIsRefused(t *testing.T) {
+	h, _, a, repo := gitopsFixture(t)
+	r := do(t, h, "POST", "/api/servers", user(a, "admin@example.com", RoleAdmin), RequestInput{ServerName: "memory", Image: echoDigest,
+		TemporaryFolder: &v1.TemporaryFolder{SizeMiB: 64, MountPath: "/etc/x"}})
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "mountPath") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if len(repo.files) != 0 {
+		t.Fatalf("a pull request was opened: %+v", repo.files)
+	}
+}

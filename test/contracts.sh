@@ -113,7 +113,7 @@ pass "C7 every NetworkPolicy selector matches running pods"
 # C8 · MCP tool names stay <server>_<tool>; an unknown server, an unknown tool and a denied tool get one answer.
 at_case_where C8 AT-SCOPE-01
 c8_check
-pass "C8 tool names <server>_<tool>; an unknown server, an unknown tool, a denied tool and a changed tool of a server the person may not use get the same HTTP 400 application/json -32602 'unknown resource' with the exact id (string, 0, large number, whole-number floats), all headers except Date and bytes matching a denied tool/prompt, on every protocol version tested; session and protocol errors pass through unchanged"
+pass "C8 tool names <server>_<tool>; an unknown server, an unknown tool, a denied tool and a changed tool of a server the person may not use get the same HTTP 400 application/json -32602 (a tool call: not available or does not exist) with the exact id (string, 0, large number, whole-number floats), all headers except Date and bytes matching a denied tool/prompt, on every protocol version tested; session and protocol errors pass through unchanged"
 
 # C9 · a model a person may not use is refused with 403 (per-model rules on AgentgatewayModel).
 at_case_where C9 AT-SCOPE-01

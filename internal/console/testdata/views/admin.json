@@ -302,7 +302,7 @@
     },
     "status": 200
   },
-  "/api/apps/jira": {
+  "/api/apps/jira/page": {
     "body": {
       "authorizationURL": "https://jira.example/authorize",
       "bindTo": "https://private-host.example/mcp",
@@ -358,7 +358,7 @@
     },
     "status": 200
   },
-  "/api/apps/no-such-app": {
+  "/api/apps/no-such-app/page": {
     "body": {
       "error": "no app named no-such-app"
     },

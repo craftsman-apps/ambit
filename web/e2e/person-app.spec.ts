@@ -3,7 +3,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 import { agentOf, github, requests, setup, signInIfLive, snap, row, type Setup } from "./detail-mock";
 
 // The person page (/people/<person ID>, issue 488) and the App page (/settings/apps/<name>, issue 489), both for admins only.
-// No address is in any URL. The mocks are the answers of GET /api/people/{id}, POST /api/people/lookup and GET /api/apps/{name}; the Go tests hold the answers themselves.
+// No address is in any URL. The mocks are the answers of GET /api/people/{id}, POST /api/people/lookup and GET /api/apps/{name}/page; the Go tests hold the answers themselves.
 test.use({ viewport: { width: 1280, height: 900 }, colorScheme: "light" });
 test.beforeEach(async ({ page }) => { await signInIfLive(page); });
 
@@ -51,7 +51,8 @@ async function mock(page: Page, o: Setup & { person?: () => Answer; app?: () => 
   await page.route("**/api/people/lookup", (r) => fulfil(r, o.lookup?.(r.request().postDataJSON().email) ?? { body: { person: danaID } }));
   await page.route("**/api/apps", (r) => fulfil(r, { body: { callbackURL: app.callbackURL, apps: [app] } }));
   await page.route("**/api/apps/unfinished", (r) => fulfil(r, { body: [] }));
-  await page.route("**/api/apps/github", (r) => (r.request().method() === "GET" ? fulfil(r, o.app?.() ?? { body: app }) : r.fulfill({ status: 204 })));
+  await page.route("**/api/apps/github/page", (r) => fulfil(r, o.app?.() ?? { body: app }));
+  await page.route("**/api/apps/github", (r) => r.fulfill({ status: 204 }));
   await page.route("**/api/presets", (r) => fulfil(r, { body: [preset] }));
   return seen;
 }
@@ -63,6 +64,13 @@ const noSidewaysScroll = async (page: Page) =>
   expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 
 test.describe("person page", () => {
+  test("says that the lists do not limit the person while audit mode is on", async ({ page }) => {
+    await mock(page);
+    await page.route("**/api/config", (r) => fulfil(r, { body: { mode: "direct", accessMode: "audit", repository: "acme/platform" } }));
+    await page.goto(danaPage);
+    await expect(main(page)).toContainText("Audit-only mode is on: the access rules are recorded and not enforced, so this person can use more than this list shows.");
+  });
+
   test("shows what the person can use with the rule that allows it, and what is theirs", async ({ page }) => {
     const calls: string[] = [];
     await mock(page, { person: () => { calls.push("read"); return { body: person }; } });
@@ -181,7 +189,7 @@ test.describe("app page", () => {
     await expect(page.getByRole("heading", { level: 1, name: "GitHub" })).toBeVisible();
     await expect(page.getByTestId("section-provider")).toContainText("Create an OAuth app.");
     await expect(page.getByTestId("section-provider")).toContainText(app.callbackURL);
-    await expect(page.getByTestId("app-secret")).toHaveText("Set. It is never shown.");
+    await expect(page.getByTestId("app-secret")).toHaveText("The app refers to a Secret for it. It is never shown.");
     await expect(page.getByTestId("app-preset")).toContainText("github@2");
     await expect(page.getByTestId("section-servers").getByRole("link", { name: "GitHub" })).toHaveAttribute("href", "/servers/github");
     await expect(page.getByTestId("section-people")).toContainText("Needs a new connection");
@@ -255,7 +263,7 @@ test.describe("who sees the two pages", () => {
         await expect(main(page).getByRole("alert")).toHaveText("Only admins can see this page.");
       }
       await page.waitForLoadState("networkidle");
-      expect(seen.filter((s) => /\/api\/people\/(p-|lookup)/.test(s.path) || s.path === "/api/apps/github")).toEqual([]);
+      expect(seen.filter((s) => /\/api\/people\/(p-|lookup)/.test(s.path) || s.path === "/api/apps/github/page")).toEqual([]);
     });
 
     test(`${role}: no name and no app is a link`, async ({ page }) => {

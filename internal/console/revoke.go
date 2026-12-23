@@ -72,6 +72,16 @@ func revocationRequest(ctx context.Context, revURL, clientID, clientSecret strin
 		return nil, nil, fmt.Errorf("revocation URL %q: %w", revURL, err)
 	}
 	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(clientID)+":"+url.QueryEscape(clientSecret)))
+	// answer is the provider's text for an error: it may echo what it got, so what proves who Ambit is comes out before the cut.
+	answer := func(body []byte) string {
+		text := redactTokens(strings.TrimSpace(string(body)), g)
+		for _, secret := range []string{clientSecret, url.QueryEscape(clientSecret), strings.TrimPrefix(basic, "Basic ")} {
+			if clientSecret != "" {
+				text = strings.ReplaceAll(text, secret, "[secret]")
+			}
+		}
+		return short(text)
+	}
 	needAccess := func() error {
 		if g.AccessToken == "" {
 			return errors.New("the grant has no access token to revoke")
@@ -96,7 +106,7 @@ func revocationRequest(ctx context.Context, revURL, clientID, clientSecret strin
 					return nil
 				}
 			}
-			return fmt.Errorf("HTTP %d %s", got, short(strings.TrimSpace(string(body))))
+			return fmt.Errorf("HTTP %d %s", got, answer(body))
 		}
 	}
 	path := strings.TrimSuffix(u.Path, "/")
@@ -135,7 +145,7 @@ func revocationRequest(ctx context.Context, revURL, clientID, clientSecret strin
 				Error string `json:"error"`
 			}
 			if got != http.StatusOK || json.Unmarshal(body, &a) != nil || !a.OK {
-				return fmt.Errorf("HTTP %d %s", got, short(strings.TrimSpace(string(body))))
+				return fmt.Errorf("HTTP %d %s", got, answer(body))
 			}
 			return nil
 		}, nil

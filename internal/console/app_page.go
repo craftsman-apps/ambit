@@ -16,7 +16,7 @@ import (
 // The App page (issue 489), admins only: one app (a Connection), the servers that use it and the people who connected it.
 // Its actions are the routes that the Apps table already has.
 
-// AppPage is the answer of GET /api/apps/{name}.
+// AppPage is the answer of GET /api/apps/{name}/page.
 type AppPage struct {
 	AppView
 	CallbackURL     string      `json:"callbackURL"`

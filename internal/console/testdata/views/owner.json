@@ -210,13 +210,13 @@
     },
     "status": 403
   },
-  "/api/apps/jira": {
+  "/api/apps/jira/page": {
     "body": {
       "error": "only admins can manage apps"
     },
     "status": 403
   },
-  "/api/apps/no-such-app": {
+  "/api/apps/no-such-app/page": {
     "body": {
       "error": "only admins can manage apps"
     },

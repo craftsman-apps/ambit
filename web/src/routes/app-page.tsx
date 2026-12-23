@@ -52,7 +52,7 @@ function Body({ a }: { a: AppPageData }) {
       <Section id="ambit" title="In Ambit">
         <Facts items={[
           ["Client ID", <span className="font-mono">{a.clientID}</span>],
-          ["Client secret", <span data-testid="app-secret">{a.clientSecretSet ? "Set. It is never shown." : "Not set"}</span>],
+          ["Client secret", <span data-testid="app-secret">{a.clientSecretSet ? "The app refers to a Secret for it. It is never shown." : "Not set"}</span>],
           ["Scopes", a.scopes.length ? <span className="font-mono">{a.scopes.join(" ")}</span> : "none"],
           ["Authorization URL", <span className="font-mono text-small">{a.authorizationURL}</span>],
           ["Token URL", <span className="font-mono text-small">{a.tokenURL}</span>],
@@ -100,7 +100,7 @@ function Body({ a }: { a: AppPageData }) {
 export function AppPage() {
   const { name } = useParams({ strict: false }) as { name: string };
   const role = useMe().data?.role;
-  const q = useQuery({ queryKey: ["app", name], enabled: role === "admin", retry: false, queryFn: () => getJSON<AppPageData>(`/api/apps/${encodeURIComponent(name)}`) });
+  const q = useQuery({ queryKey: ["app", name], enabled: role === "admin", retry: false, queryFn: () => getJSON<AppPageData>(`/api/apps/${encodeURIComponent(name)}/page`) });
   const missing = q.error instanceof ApiError && q.error.status === 404;
   return (
     <Shell crumb={<Crumbs items={[{ label: "Settings" }, { label: "Apps", to: "/settings/apps" }, { label: name }]} />}>

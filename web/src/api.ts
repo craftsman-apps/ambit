@@ -222,7 +222,7 @@ export type PresetAddInput = { operation: string; preset: string; version: numbe
 export type Unfinished = { operation: string; app: string; missing: string[]; pullRequest?: PullRequest };
 export type EffectiveAccess = { allSignedIn: boolean; groups: string[]; users: string[]; allTools: boolean; tools: Record<string, string[]>; toolUsers: Record<string, string[]> };
 
-// The person page (GET /api/people/{id}) and the App page (GET /api/apps/{name}), both for admins only.
+// The person page (GET /api/people/{id}) and the App page (GET /api/apps/{name}/page), both for admins only.
 export type PersonGrant = { rule: string; via: "everyone" | "group" | "address"; group?: string };
 export type PersonPageData = {
   email: string; person: string; state: "active" | "held" | "offboarded"; groups: string[]; groupsAsOf: string | null;

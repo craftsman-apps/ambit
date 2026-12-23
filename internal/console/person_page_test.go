@@ -70,7 +70,7 @@ func (f *viewsFixture) move(t *testing.T, email string, at time.Time) {
 
 func TestPersonAndAppPagesAreForAdmins(t *testing.T) {
 	f := newViewsFixture(t)
-	for _, path := range []string{"/api/people/" + f.person[viewerEmail], "/api/people/" + unknownPerson, "/api/apps/jira", "/api/apps/no-such-app"} {
+	for _, path := range []string{"/api/people/" + f.person[viewerEmail], "/api/people/" + unknownPerson, "/api/apps/jira/page", "/api/apps/no-such-app/page"} {
 		var texts []string
 		for _, who := range []string{"viewer", "owner", "approver"} {
 			r := do(t, f.h, "GET", path, f.cookies[who], nil)
@@ -268,7 +268,7 @@ func TestPersonPageOfAnErasedPerson(t *testing.T) {
 		t.Errorf("after the erasure of an earlier holder: %d %s", code, body)
 	}
 	// The app page leaves the erased person out.
-	r := do(t, f.h, "GET", "/api/apps/jira", f.cookies["admin"], nil)
+	r := do(t, f.h, "GET", "/api/apps/jira/page", f.cookies["admin"], nil)
 	if r.Code != http.StatusOK || strings.Contains(r.Body.String(), viewerEmail) {
 		t.Errorf("app page: %d %s", r.Code, r.Body)
 	}
@@ -326,7 +326,7 @@ func TestAppPage(t *testing.T) {
 	if err := f.c.Create(context.Background(), wiki); err != nil {
 		t.Fatal(err)
 	}
-	r := do(t, f.h, "GET", "/api/apps/jira", f.cookies["admin"], nil)
+	r := do(t, f.h, "GET", "/api/apps/jira/page", f.cookies["admin"], nil)
 	if r.Code != http.StatusOK {
 		t.Fatal(r.Code, r.Body.String())
 	}
@@ -347,7 +347,15 @@ func TestAppPage(t *testing.T) {
 			t.Errorf("the answer holds %q", secret)
 		}
 	}
-	if r := do(t, f.h, "GET", "/api/apps/no-such-app", f.cookies["admin"], nil); r.Code != http.StatusNotFound {
+	if r := do(t, f.h, "GET", "/api/apps/no-such-app/page", f.cookies["admin"], nil); r.Code != http.StatusNotFound {
+		t.Error(r.Code, r.Body)
+	}
+	// "unfinished" is a valid app name: its page is not the list of the unfinished additions.
+	named := &v1.Connection{ObjectMeta: metav1.ObjectMeta{Name: "unfinished", Namespace: testNS}}
+	if err := f.c.Create(context.Background(), named); err != nil {
+		t.Fatal(err)
+	}
+	if r := do(t, f.h, "GET", "/api/apps/unfinished/page", f.cookies["admin"], nil); r.Code != http.StatusOK || decodeAs[AppPage](t, r.Body.String()).Name != "unfinished" {
 		t.Error(r.Code, r.Body)
 	}
 }
@@ -359,5 +367,49 @@ func TestPersonAndAppPageAddressesReachTheWebApp(t *testing.T) {
 		if r := do(t, f.h, "GET", path, f.cookies["admin"], nil); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "<") {
 			t.Errorf("%s: %d %s", path, r.Code, r.Body)
 		}
+	}
+}
+
+// An account that gets a released address is another person: nothing that the sign-ins of the former one wrote is theirs.
+func TestPersonPageOfTheNextHolderHasNoFormerGroups(t *testing.T) {
+	f := newViewsFixture(t)
+	ctx := context.Background()
+	f.signedIn(t, viewerEmail, "eng")
+	if _, _, err := f.keys.changeOwner(ctx, viewerEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Released = true
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.keys.BindPerson(ctx, viewerEmail, signIn1(srcAcme, "the-next-one"), ViaOAuth) // no console sign-in: nothing refreshes
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, p, body := f.personPage(t, next)
+	if code != http.StatusOK || len(p.Groups) != 0 || p.GroupsAsOf != nil {
+		t.Errorf("%d %s", code, body)
+	}
+}
+
+// A thing without a person ID is the holder's only while the console lets them use it: a person bound after the migration
+// window, or without adoption, gets nothing of it.
+func TestPersonPageLeavesOutUnmarkedThingsThatAreNotAdopted(t *testing.T) {
+	f := newViewsFixture(t)
+	ctx := context.Background()
+	grant := &Grant{Email: viewerEmail, Connection: "jira", State: grantConnectedState} // made before person IDs
+	if err := f.cat.Conns.Store.Put(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	if _, p, body := f.personPage(t, f.person[viewerEmail]); len(p.Connections) != 1 {
+		t.Fatalf("an adopted connection is missing: %s", body)
+	}
+	if _, _, err := f.keys.changeOwner(ctx, viewerEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.AdoptPerson = ""
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, p, body := f.personPage(t, f.person[viewerEmail]); code != http.StatusOK || len(p.Connections) != 0 {
+		t.Errorf("%d %s", code, body)
 	}
 }

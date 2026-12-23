@@ -114,12 +114,12 @@ type holder struct {
 	Owner
 	earlier bool      // another person held the address before
 	since   time.Time // when the present holder got it, if earlier
+	adopts  bool      // a thing without a person ID is theirs (legacyAllowed, as everywhere else in the console)
 }
 
-// is says whether a thing marked with a person ID is the present holder's. A thing without one is theirs by the address,
-// when nobody held the address before.
+// is says whether a thing marked with a person ID is the present holder's.
 func (h holder) is(person string) bool {
-	return person == h.Person && person != "" || person == "" && !h.earlier
+	return person == h.Person && person != "" || person == "" && h.adopts
 }
 
 // errNoPerson is a person or an address that has no person page.
@@ -169,7 +169,8 @@ func (c *Catalog) holder(ctx context.Context, email string) (holder, error) {
 	if erased {
 		return holder{}, errNoPerson
 	}
-	return h, nil
+	h.adopts, err = c.Keys.legacyAllowed(ctx, email, h.Person)
+	return h, err
 }
 
 // erasedHolder says whether the person who holds the address since then was erased (POST /api/capture/erase). The mark of
@@ -334,7 +335,16 @@ func (c *Catalog) personAccess(r *http.Request, email string, groups []string, p
 	for _, m := range models {
 		display[m.Name] = m.Spec.DisplayName
 	}
-	access := controller.PersonAccessOf(models, names, servers, conns.Items, rules, email, groups)
+	var dollarGroups []string
+	if c.Budgets != nil { // limits are on, as the controller's --ratelimit-service is
+		var budgets v1.BudgetList
+		if err := c.Client.List(r.Context(), &budgets, client.InNamespace(c.Namespace)); err != nil {
+			return err
+		}
+		dollarGroups = controller.DollarGroups(budgets.Items)
+	}
+	access := controller.PersonAccessOf(controller.PersonAccessInput{Models: models, Routers: routers.Items, Servers: servers,
+		Conns: conns.Items, Rules: rules, OwnSecrets: c.OwnSecrets, DollarGroups: dollarGroups, Email: email, Groups: groups})
 	for name, grants := range access.Models {
 		p.Models = append(p.Models, PersonModel{Name: name, DisplayName: display[name], Router: slices.Contains(names, name), Grants: grants})
 	}

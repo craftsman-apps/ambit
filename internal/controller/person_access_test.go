@@ -2,10 +2,12 @@ package controller
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/pricing"
 	"github.com/google/cel-go/cel"
 	celtypes "github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/ext"
@@ -70,7 +72,7 @@ func allows(t *testing.T, expr, email string, groups []string, server, tool stri
 }
 
 // What the person page lists is what the compiled gateway policy allows, for people whom rules name by address, by group,
-// by neither, and for the rule for everyone.
+// by neither, and for the rule for everyone; also where the reconciler takes something away before or after it compiles.
 func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 	om := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: "ns"} }
 	model := func(name string) v1.Model {
@@ -82,21 +84,53 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 	rule := func(name string, spec v1.AccessRuleSpec) v1.AccessRule {
 		return v1.AccessRule{ObjectMeta: om(name), Spec: spec}
 	}
-	models := []v1.Model{model("gemma"), model("nemotron"), model("secretive"), model("unused")}
-	routers := []string{"auto"}
+	models := []v1.Model{model("gemma"), model("nemotron"), model("secretive"), model("unused"),
+		// No price, and group ops has a dollar budget: refused to its members.
+		{ObjectMeta: om("unpriced"), Spec: v1.ModelSpec{Provider: "OpenAI", Model: "no-such-model"}}}
+	router := func(name, def string, targets ...string) v1.ModelRouter {
+		r := v1.ModelRouter{ObjectMeta: om(name), Spec: v1.ModelRouterSpec{Default: def}}
+		for _, m := range targets {
+			r.Spec.Routes = append(r.Spec.Routes, v1.RouterRoute{Model: m, Keywords: []string{"x"}})
+		}
+		return r
+	}
+	routers := []v1.ModelRouter{router("auto", "nemotron"), router("locked", "secretive", "unused"), router("partly", "secretive", "nemotron")}
 	servers := []v1.Server{server("crm", "https://crm.example/mcp", ""), server("wiki", "https://wiki.example/mcp", ""),
 		// Refused: the app is bound to another address, so nobody reaches it, whatever a rule says.
-		server("moved", "https://elsewhere.example/mcp", "jira")}
+		server("moved", "https://elsewhere.example/mcp", "jira"),
+		// Refused: a value from a Secret of Ambit's own.
+		{ObjectMeta: om("thief"), Spec: v1.ServerSpec{Image: "x", Env: []v1.ServerEnv{{Name: "K", SecretKeyRef: &v1.SecretKeyRef{Name: "ambit-own", Key: "k"}}}}},
+		// Refused: on the front door without the acknowledgment.
+		{ObjectMeta: om("front"), Spec: v1.ServerSpec{URL: "https://front.example/mcp", FrontDoor: &v1.ServerFrontDoor{Enabled: true}}}}
 	conns := []v1.Connection{{ObjectMeta: om("jira"), Spec: v1.ConnectionSpec{ServerURL: "https://jira.example/mcp"}}}
 	rules := []v1.AccessRule{
 		rule("all", v1.AccessRuleSpec{AllSignedIn: true, Models: []string{"gemma"}}),
-		rule("eng", v1.AccessRuleSpec{Groups: []string{"eng"}, Models: []string{"nemotron", "auto"},
-			Servers: []v1.ServerAccess{{Name: "crm", Tools: []string{"get"}}, {Name: "moved"}}}),
+		rule("eng", v1.AccessRuleSpec{Groups: []string{"eng"}, Models: []string{"nemotron", "auto", "locked", "partly"},
+			Servers: []v1.ServerAccess{{Name: "crm", Tools: []string{"get"}}, {Name: "moved"}, {Name: "thief"}, {Name: "front"}}}),
+		// The controller dropped the limited grant: protection is off.
+		{ObjectMeta: om("limited"), Spec: v1.AccessRuleSpec{Groups: []string{"ops"}, Models: []string{"unpriced"},
+			Servers: []v1.ServerAccess{{Name: "wiki", Tools: []string{"delete"}, Arguments: []v1.ArgumentRule{{Name: "id", OneOf: []string{"1"}}}}}},
+			Status: v1.AccessRuleStatus{Conditions: []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "ArgumentLimitsNeedProtection"}}}},
 		rule("ops", v1.AccessRuleSpec{Groups: []string{"ops", "eng"}, Servers: []v1.ServerAccess{{Name: "crm"}}}),
 		rule("bo", v1.AccessRuleSpec{Users: []string{"bo@x.com"}, Models: []string{"secretive"},
 			Servers: []v1.ServerAccess{{Name: "wiki", Tools: []string{"search"}}, {Name: "gone"}}}),
 	}
-	res := Compile(models, keptFor(servers, conns), rules, RouteRef{Name: "llm"}, routers...)
+	own, dollar := []string{"ambit-own"}, []string{"ops"}
+	kept, _ := BindServers(servers, conns)
+	kept, _ = RefuseOwnSecrets(kept, own)
+	kept, _ = GateFrontDoor(kept)
+	compiled, dropped := WithoutArgumentLimits(rules)
+	var routerNames []string
+	for _, r := range routers {
+		routerNames = append(routerNames, r.Name)
+	}
+	res := Compile(models, kept, compiled, RouteRef{Name: "llm"}, routerNames...)
+	ApplyDropped(&res, dropped)
+	RefuseUnpriced(&res, models, pricing.ByModel(models), dollar)
+	access := func(email string, groups ...string) PersonAccess {
+		return PersonAccessOf(PersonAccessInput{Models: models, Routers: routers, Servers: servers, Conns: conns, Rules: rules,
+			OwnSecrets: own, DollarGroups: dollar, Email: email, Groups: groups})
+	}
 	var mcpExpr string
 	modelExpr := map[string]string{}
 	for _, o := range res.Objects {
@@ -111,18 +145,26 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 	if mcpExpr == "" || len(modelExpr) != len(models) {
 		t.Fatalf("expressions not found: mcp %q, models %v", mcpExpr, modelExpr)
 	}
-	modelExpr["auto"] = CEL(res.Access["auto"]) // a router's policy is compiled from the same entry (routers.go)
+	for _, name := range routerNames { // a router's policy is compiled from the same entry (routers.go)
+		modelExpr[name] = CEL(res.Access[name])
+	}
 	for _, p := range []struct {
 		email  string
 		groups []string
 	}{{"ann@x.com", []string{"eng"}}, {"bo@x.com", nil}, {"cy@x.com", []string{"ops"}}, {"nobody@x.com", nil}} {
-		got := PersonAccessOf(models, routers, servers, conns, rules, p.email, p.groups)
-		for name, expr := range modelExpr {
-			if want := allows(t, expr, p.email, p.groups, "", ""); (len(got.Models[name]) > 0) != want {
+		got := access(p.email, p.groups...)
+		may := func(name string) bool { return allows(t, modelExpr[name], p.email, p.groups, "", "") }
+		for name := range modelExpr {
+			want := may(name)
+			// A router answers only through a model: with none that the person may use, every request is refused.
+			if i := slices.IndexFunc(routers, func(r v1.ModelRouter) bool { return r.Name == name }); i >= 0 {
+				want = want && (may(routers[i].Spec.Default) || slices.ContainsFunc(routers[i].Spec.Routes, func(rt v1.RouterRoute) bool { return may(rt.Model) }))
+			}
+			if (len(got.Models[name]) > 0) != want {
 				t.Errorf("%s, model %s: page %v, gateway %v", p.email, name, got.Models[name], want)
 			}
 		}
-		for _, s := range []string{"crm", "wiki", "moved", "gone"} {
+		for _, s := range []string{"crm", "wiki", "moved", "gone", "thief", "front"} {
 			for _, tool := range []string{"get", "search", "delete"} {
 				want := allows(t, mcpExpr, p.email, p.groups, s, tool)
 				listed := len(got.Servers[s].All) > 0 || len(got.Servers[s].Tools[tool]) > 0
@@ -133,7 +175,7 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 		}
 	}
 	// Each entry names the rule and how it lets the person in.
-	ann := PersonAccessOf(models, routers, servers, conns, rules, "ann@x.com", []string{"eng"})
+	ann := access("ann@x.com", "eng")
 	if want := []PersonGrant{{Rule: "eng", Via: "group", Group: "eng"}}; !reflect.DeepEqual(ann.Models["nemotron"], want) {
 		t.Errorf("nemotron: %+v", ann.Models["nemotron"])
 	}
@@ -146,20 +188,15 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 	if want := []PersonGrant{{Rule: "eng", Via: "group", Group: "eng"}}; !reflect.DeepEqual(ann.Servers["crm"].Tools["get"], want) {
 		t.Errorf("crm get: %+v", ann.Servers["crm"].Tools["get"])
 	}
-	bo := PersonAccessOf(models, routers, servers, conns, rules, "bo@x.com", nil)
+	bo := access("bo@x.com")
 	if want := []PersonGrant{{Rule: "bo", Via: "address"}}; !reflect.DeepEqual(bo.Models["secretive"], want) {
 		t.Errorf("secretive: %+v", bo.Models["secretive"])
 	}
 	for name, got := range map[string]PersonAccess{"ann": ann, "bo": bo} {
-		for _, server := range []string{"moved", "gone"} { // refused, and not there
+		for _, server := range []string{"moved", "gone", "thief", "front"} { // refused, and not there
 			if _, ok := got.Servers[server]; ok {
 				t.Errorf("%s: %s is listed: %+v", name, server, got.Servers[server])
 			}
 		}
 	}
-}
-
-func keptFor(servers []v1.Server, conns []v1.Connection) []v1.Server {
-	kept, _ := BindServers(servers, conns)
-	return kept
 }

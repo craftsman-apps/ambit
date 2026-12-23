@@ -330,6 +330,9 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 				}
 				o.Previous = append(o.Previous, prev)
 			}
+			if !first { // the groups of the former person are not the new person's: the next sign-in writes them
+				o.Groups, o.SignedIn = nil, time.Time{}
+			}
 			o.Person, o.Generation, o.BoundAt, o.Released, o.Held, o.Resolving = person, o.Generation+1, now, false, nil, nil
 			o.Identities = []PersonIdentity{{Source: NormalizeSource(id.Source), Subject: id.Subject, SubjectHash: hash, First: now, Last: now}}
 			// Adoption eligibility is fixed at the bind: only a first bind (not after released or "a new person") inside the

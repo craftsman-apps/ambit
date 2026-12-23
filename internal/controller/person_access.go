@@ -5,6 +5,8 @@ import (
 	"slices"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/pricing"
+	"k8s.io/apimachinery/pkg/api/meta"
 )
 
 // PersonGrant is one way one AccessRule lets a person in.
@@ -44,20 +46,49 @@ func grantsOf(a Access, rule, email string, groups []string) []PersonGrant {
 	return out
 }
 
+// PersonAccessInput is the person and the objects that the reconciler compiles the gateway policy from.
+type PersonAccessInput struct {
+	Models  []v1.Model
+	Routers []v1.ModelRouter
+	Servers []v1.Server
+	Conns   []v1.Connection
+	Rules   []v1.AccessRule // with their status: it says which limited grants the controller left out
+	// OwnSecrets are the Secrets that the install's values give to Ambit itself (AMBIT_OWN_SECRETS).
+	OwnSecrets []string
+	// DollarGroups are the groups with a dollar budget while limits are on; a model without a price is refused to them.
+	DollarGroups []string
+	Email        string
+	Groups       []string
+}
+
 // PersonAccessOf is Compile read for one person: the same merge of rules and the same Servers, one rule at a time, so that
-// each grant names its rule. The gateway policy allows the union of the rules, which is what the lists add up to.
-func PersonAccessOf(models []v1.Model, routers []string, servers []v1.Server, conns []v1.Connection, rules []v1.AccessRule, email string, groups []string) PersonAccess {
+// each grant names its rule. The gateway policy allows the union of the rules, which is what the lists add up to. Audit
+// mode, in which nothing is refused by a rule, is not read here.
+func PersonAccessOf(in PersonAccessInput) PersonAccess {
+	models, routers, email, groups := in.Models, in.Routers, in.Email, in.Groups
 	out := PersonAccess{Models: map[string][]PersonGrant{}, Servers: map[string]PersonServer{}}
 	known := map[string]bool{}
+	refuseUnpriced := slices.ContainsFunc(in.DollarGroups, func(g string) bool { return slices.Contains(groups, g) })
+	prices := pricing.ByModel(models)
 	for _, m := range models {
-		known[m.Name] = true
+		if _, priced := prices[m.Spec.Model]; priced || !refuseUnpriced {
+			known[m.Name] = true
+		}
 	}
-	for _, name := range routers {
-		known[name] = true
+	for _, r := range routers {
+		known[r.Name] = true
 	}
-	kept, _ := BindServers(servers, conns)
+	kept, _ := BindServers(in.Servers, in.Conns)
+	kept, _ = RefuseOwnSecrets(kept, append(slices.Clone(in.OwnSecrets), v1.ReferencedSecrets(models, in.Conns)...))
+	kept, _ = GateFrontDoor(kept)
 	kept = slices.DeleteFunc(slices.Clone(kept), func(s v1.Server) bool { _, ok := target(s); return !ok })
-	sorted := slices.Clone(rules)
+	sorted := slices.Clone(in.Rules)
+	for i, r := range sorted {
+		if c := meta.FindStatusCondition(r.Status.Conditions, "Ready"); c != nil && c.Reason == reasonArgumentLimits {
+			without, _ := WithoutArgumentLimits(sorted[i : i+1])
+			sorted[i] = without[0]
+		}
+	}
 	slices.SortFunc(sorted, func(a, b v1.AccessRule) int { return cmp.Compare(a.Name, b.Name) })
 	for _, r := range sorted {
 		if grants := grantsOf(merge(Access{}, r.Spec), r.Name, email, groups); len(grants) > 0 {
@@ -83,6 +114,14 @@ func PersonAccessOf(models []v1.Model, routers []string, servers []v1.Server, co
 			if len(s.All) > 0 || len(s.Tools) > 0 {
 				out.Servers[name] = s
 			}
+		}
+	}
+	// A router answers only through a model: one whose default and targets are all closed to the person refuses every request.
+	for _, r := range routers {
+		usable := len(out.Models[r.Spec.Default]) > 0 ||
+			slices.ContainsFunc(r.Spec.Routes, func(rt v1.RouterRoute) bool { return len(out.Models[rt.Model]) > 0 })
+		if !usable {
+			delete(out.Models, r.Name)
 		}
 	}
 	return out

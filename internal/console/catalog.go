@@ -330,8 +330,8 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 		mux.HandleFunc("GET /api/apps", adminRead(c.listApps))
 		mux.HandleFunc("GET /api/presets", adminRead(c.listPresets))
 		mux.HandleFunc("GET /api/apps/unfinished", adminRead(c.unfinished))
-		// ponytail: an app named "unfinished" has no page of its own; refuse the name if somebody uses it.
-		mux.HandleFunc("GET /api/apps/{name}", adminRead(c.appPage))
+		// Under /page so that an app named "unfinished" has a page too.
+		mux.HandleFunc("GET /api/apps/{name}/page", adminRead(c.appPage))
 		mux.HandleFunc("GET /api/servers/{name}/access", adminRead(c.serverAccess))
 		mux.HandleFunc("POST /api/apps/from-preset", apps(c.addFromPreset))
 		mux.HandleFunc("POST /api/apps/unfinished/{op}/finish", apps(c.finishUnfinished))

@@ -1541,11 +1541,11 @@ def parse_match_line(text):
 
 
 def collector_drained(metrics_text):
-    """Read the collector's internal Prometheus metrics: the clickhouse exporter is drained when its retry/sending
-    queue and its in-flight export requests (including retry backoff) are both 0. Returns a dict with available,
-    drained, queue_size, in_flight_requests."""
-    queue = None
-    inflight = None
+    """Read the internal Prometheus metrics of every collector pod: the clickhouse exporter is drained when the
+    retry/sending queue and the in-flight export requests (including retry backoff) are 0 on every pod. Returns a
+    dict with available, drained, queue_size and in_flight_requests (the largest of the pods)."""
+    queues = []
+    inflights = []
     for line in (metrics_text or "").splitlines():
         if not line or line.startswith("#"):
             continue
@@ -1561,13 +1561,14 @@ def collector_drained(metrics_text):
         except ValueError:
             continue
         if parts[0].startswith("otelcol_exporter_queue_size"):
-            queue = value
+            queues.append(value)
         elif parts[0].startswith("otelcol_exporter_in_flight_requests"):
-            inflight = value
-    available = queue is not None and inflight is not None
-    drained = available and queue <= 0 and inflight <= 0
-    return {"available": available, "drained": drained, "queue_size": queue,
-            "in_flight_requests": inflight}
+            inflights.append(value)
+    available = bool(queues) and bool(inflights)
+    drained = available and all(v <= 0 for v in queues) and all(v <= 0 for v in inflights)
+    return {"available": available, "drained": drained,
+            "queue_size": max(queues) if queues else None,
+            "in_flight_requests": max(inflights) if inflights else None}
 
 
 def cmd_restarts_match_sql(args):

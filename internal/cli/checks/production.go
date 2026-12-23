@@ -181,9 +181,9 @@ const collectorMetricsPort = 8888
 // maxDeepModels is how many Ready Models (in name order) the --deep test call tries before it gives up.
 const maxDeepModels = 3
 
-// p4Records makes one test call with the user's token and watches the collector's counter of log records the
-// ClickHouse exporter sent. No Secret is read. The chart runs one collector pod (replicas: 1), so one
-// port-forward sees every record.
+// p4Records makes one test call with the user's token and watches the collectors' counter of log records the
+// ClickHouse exporter sent. No Secret is read. The counter is read from every Ready collector pod and summed, so a
+// record that any collector pod sent makes the check pass.
 func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 	src := "values, pods, collector metrics"
 	var models ambitv1alpha1.ModelList
@@ -200,13 +200,43 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 	if len(ready) == 0 {
 		return res(Unknown, src, "evidence pods are Ready; no Ready Model to make the test call with")
 	}
-	port, stop, err := e.Forward(ctx, "app.kubernetes.io/name=ambit-otel-collector", collectorMetricsPort)
+	pods, err := e.Kube.CoreV1().Pods(e.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=ambit-otel-collector"})
 	if err != nil {
-		return unknownFor(err, "create", "pods/portforward", e.Namespace, src)
+		return unknownFor(err, "list", "pods", e.Namespace, src)
 	}
-	defer stop()
-	metricsURL := fmt.Sprintf("http://127.0.0.1:%d/metrics", port)
-	before, err := sentLogRecords(ctx, e.HTTP, metricsURL)
+	var collectors []string
+	for _, p := range pods.Items {
+		for _, c := range p.Status.Conditions {
+			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+				collectors = append(collectors, p.Name)
+			}
+		}
+	}
+	sort.Strings(collectors)
+	if len(collectors) == 0 {
+		return res(Fail, src, "no Ready pod for app.kubernetes.io/name=ambit-otel-collector")
+	}
+	urls := make([]string, 0, len(collectors))
+	for _, pod := range collectors {
+		port, stop, err := e.ForwardPod(ctx, pod, collectorMetricsPort)
+		if err != nil {
+			return unknownFor(err, "create", "pods/portforward", e.Namespace, src)
+		}
+		defer stop()
+		urls = append(urls, fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
+	}
+	sumSent := func() (float64, error) {
+		total := 0.0
+		for _, u := range urls {
+			v, err := sentLogRecords(ctx, e.HTTP, u)
+			if err != nil {
+				return 0, err
+			}
+			total += v
+		}
+		return total, nil
+	}
+	before, err := sumSent()
 	if err != nil {
 		return res(Unknown, src, "the collector's metrics endpoint does not answer: %v", err)
 	}
@@ -237,7 +267,7 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		after, err := sentLogRecords(ctx, e.HTTP, metricsURL)
+		after, err := sumSent()
 		if err == nil && after > before {
 			return res(Pass, src, "audit pipeline: the collector sent records to ClickHouse after the test call%s", via)
 		}

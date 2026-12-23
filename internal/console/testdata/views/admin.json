@@ -601,6 +601,7 @@
   },
   "/api/people/PERSON-viewer@example.com": {
     "body": {
+      "accessMode": "enforce",
       "agents": [],
       "budgets": [],
       "connections": [
@@ -611,7 +612,9 @@
           "state": "broken"
         }
       ],
+      "earlierAgentGroups": false,
       "email": "viewer@example.com",
+      "grantDays": 0,
       "groups": [],
       "groupsAsOf": null,
       "keys": [],
@@ -640,7 +643,7 @@
   },
   "/api/people/p-zzzzzzzzzzzzzzzzzzzzzzzz": {
     "body": {
-      "error": "Ambit knows no such person."
+      "error": "Ambit has no page for this ID or address. Either it is not known, or the data of the person was erased. An erased person who is not offboarded can still use Ambit: check Settings → Offboarding."
     },
     "status": 404
   },

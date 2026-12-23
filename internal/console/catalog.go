@@ -65,6 +65,8 @@ type Catalog struct {
 	Hydra *oauth.HydraAdmin
 	// OAuthIssuer and OAuthResource are the issuer (https://<authHost>) and the MCP URL of the public route: what the probe tokens of a key rotation name.
 	OAuthIssuer, OAuthResource string
+	// OAuthGrantDays is oauth.maxGrantDays, for the person page; 0: a grant has no age limit, or sign-in for apps is off.
+	OAuthGrantDays int
 	// HydraPublic is Hydra's public address (for the public key list of the status call).
 	HydraPublic string
 	LLMURL      string

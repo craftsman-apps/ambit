@@ -2,7 +2,6 @@ package console
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"sort"
@@ -79,14 +78,33 @@ func (c *Catalog) appPeople(ctx context.Context, app string) ([]AppPerson, error
 	if err != nil {
 		return nil, err
 	}
+	// What holder reads for one address is read once here, so that the reads do not grow with the number of people.
+	owners, err := c.Keys.ownerRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byEmail := map[string]Owner{}
+	for _, o := range owners {
+		byEmail[o.Email] = o
+	}
+	erased, err := readErasures(ctx, c.Erased)
+	if err != nil {
+		return nil, err
+	}
+	window, err := c.Keys.migrationWindowOpen(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, g := range slices.DeleteFunc(grants, func(g *Grant) bool { return g.Connection != app }) {
-		h, err := c.holder(ctx, g.Email)
-		if errors.Is(err, errNoPerson) {
+		o, ok := byEmail[g.Email]
+		if !ok || o.Kind != "" {
 			continue
 		}
-		if err != nil {
-			return nil, err
+		h := holderOf(o)
+		if erased.covers(g.Email, h.since) {
+			continue
 		}
+		h.adopts = window && adoptsLegacy(o, h.Person)
 		if h.is(g.Person) {
 			out = append(out, AppPerson{Email: g.Email, Person: h.Person, ConnectedAt: g.ConnectedAt, CheckedAt: g.CheckedAt, State: g.State})
 		}

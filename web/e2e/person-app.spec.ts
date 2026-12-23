@@ -10,10 +10,10 @@ test.beforeEach(async ({ page }) => { await signInIfLive(page); });
 const dana = "dana+ops@example.com";
 const danaID = "p-abcdefghijklmnopqrstuvwx";
 const danaPage = `/people/${danaID}`;
-const noSuch = "Ambit knows no such person.";
+const noSuch = "Ambit has no page for this ID or address. Either it is not known, or the data of the person was erased. An erased person who is not offboarded can still use Ambit: check Settings → Offboarding.";
 const person = {
   email: dana, person: danaID, state: "active", groups: ["eng", "ops"], groupsAsOf: "2026-12-20T09:00:00Z",
-  oauthGroups: ["platform"], oauthGroupsAsOf: "2026-12-22T09:00:00Z", rulesNotActive: false,
+  oauthGroups: ["platform"], oauthGroupsAsOf: "2026-12-22T09:00:00Z", rulesNotActive: false, accessMode: "enforce", earlierAgentGroups: false, grantDays: 0,
   models: [{ name: "z-ai-glm-5-3", displayName: "GLM 5.3", router: false, grants: [{ rule: "eng-models", via: "group", group: "eng" }] }],
   servers: [{ name: "time", displayName: "Time", all: [{ rule: "all-time", via: "everyone" }], tools: [{ name: "get_current_time", grants: [{ rule: "eng-time", via: "address", limited: true }] }] }],
   keys: [{ id: "k1", name: "laptop", prefix: "ambit_3f9a", scope: "llm+mcp", status: "active", lastUsed: "2026-12-22T10:00:00Z", created: "2026-11-01T10:00:00Z", expires: "2027-01-30T10:00:00Z", groups: ["eng"] }],
@@ -65,11 +65,24 @@ const noSidewaysScroll = async (page: Page) =>
   expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 
 test.describe("person page", () => {
-  test("says that the lists do not limit the person while audit mode is on", async ({ page }) => {
-    await mock(page);
-    await page.route("**/api/config", (r) => fulfil(r, { body: { mode: "direct", accessMode: "audit", repository: "acme/platform" } }));
+  test("says that the lists do not limit the person while audit mode is on, or when the mode is not known", async ({ page }) => {
+    let accessMode = "audit";
+    await mock(page, { person: () => ({ body: { ...person, accessMode } }) });
     await page.goto(danaPage);
     await expect(main(page)).toContainText("Audit-only mode is on: the access rules are recorded and not enforced, so this person can use more than this list shows.");
+    accessMode = "";
+    await page.reload();
+    await expect(main(page)).toContainText("Ambit cannot tell whether audit-only mode is on. In that mode the access rules are not enforced, so this person may be able to use more than this list shows.");
+  });
+
+  test("says that an agent connected earlier can have other groups", async ({ page }) => {
+    let grantDays = 30;
+    await mock(page, { person: () => ({ body: { ...person, earlierAgentGroups: true, grantDays } }) });
+    await page.goto(danaPage);
+    await expect(main(page)).toContainText("An agent that was connected earlier keeps the groups of its own sign-in, for up to 30 days. This person may be able to use more than this list shows.");
+    grantDays = 0;
+    await page.reload();
+    await expect(main(page)).toContainText("An agent that was connected earlier keeps the groups of its own sign-in until its grant ends. This person may be able to use more than this list shows.");
   });
 
   test("shows what the person can use with the rule that allows it, and what is theirs", async ({ page }) => {
@@ -207,6 +220,7 @@ test.describe("app page", () => {
     await expect(page.getByTestId("section-people")).toContainText("Needs a new connection");
     await expect(page.getByTestId("section-people").getByRole("link", { name: dana })).toBeVisible();
     await snap(page, "app-page");
+    await expect(page.getByTestId("section-people")).toContainText("Earlier holders of an address and erased people are not listed.");
   });
 
   test("removes the app after a confirmation and returns to the list", async ({ page }) => {

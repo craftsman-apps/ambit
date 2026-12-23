@@ -229,6 +229,7 @@ export type PersonGrant = { rule: string; via: "everyone" | "group" | "address";
 export type PersonPageData = {
   email: string; person: string; state: "active" | "held" | "offboarded"; groups: string[]; groupsAsOf: string | null;
   oauthGroups: string[]; oauthGroupsAsOf: string | null; rulesNotActive: boolean;
+  accessMode: "enforce" | "audit" | ""; earlierAgentGroups: boolean; grantDays: number;
   models: { name: string; displayName: string; router: boolean; grants: PersonGrant[] }[];
   servers: { name: string; displayName: string; all: PersonGrant[]; tools: { name: string; grants: PersonGrant[] }[] }[];
   keys: import("@/routes/keys").KeyView[];

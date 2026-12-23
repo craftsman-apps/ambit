@@ -150,7 +150,7 @@ func tokenOnce(ctx context.Context, hc *http.Client, conn *v1.Connection, secret
 		echo := func(s string) string {
 			for _, k := range []string{"refresh_token", "code", "code_verifier"} {
 				if v := form.Get(k); len(v) >= 6 { // no real one is shorter, and a short one would cut up the text
-					s = redact(s, url.QueryEscape(v), v)
+					s = redact(s, append(urlForms(v), v)...)
 				}
 			}
 			return redactClient(s, conn.Spec.ClientID, secret)

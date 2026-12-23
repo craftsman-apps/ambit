@@ -3,6 +3,7 @@ package console
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -124,5 +125,31 @@ func TestClientSecretIsRemovedFromEveryJSONWriting(t *testing.T) {
 		if got != `{"error_description":"bad secret [key]"}` {
 			t.Errorf("%s: %s", name, got)
 		}
+	}
+}
+
+// A provider can write what it got as a part of a URL: as a query or a path value, with the hex digits of either case.
+func TestProviderTextLosesEveryURLWriting(t *testing.T) {
+	const secret, token = `s3cret/a b+c=d`, `rt/x y+z=w`
+	written := func(v string) []string {
+		q, p := url.QueryEscape(v), url.PathEscape(v)
+		low := strings.NewReplacer("%2F", "%2f", "%2B", "%2b", "%3D", "%3d")
+		return []string{v, q, p, low.Replace(q), low.Replace(p)}
+	}
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		text := strings.Join(append(written(secret), written(token)...), " | ")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": text})
+	}))
+	t.Cleanup(echo.Close)
+	conn := &v1.Connection{Spec: v1.ConnectionSpec{ClientID: "client", TokenURL: echo.URL}}
+	_, err := TokenRequest(t.Context(), echo.Client(), conn, secret, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}}, t0)
+	var te *TokenError
+	if !errors.As(err, &te) {
+		t.Fatal(err)
+	}
+	if want := "[key] | [key] | [key] | [key] | [key] | [key] | [key] | [key] | [key] | [key]"; te.Description != want {
+		t.Errorf("%s", te.Description)
 	}
 }

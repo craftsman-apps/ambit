@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -595,5 +597,83 @@ func TestApprovalOfToolsUpdatesToolsPinned(t *testing.T) {
 		})
 		eventually(t, "ToolsPinned "+string(a.want), pinned(a.want))
 		c.quiet(t, live)
+	}
+}
+
+// What apply remembers: no Secret (the marshalled object is kept as it is), one entry for each object still wanted, and
+// little memory for an install of the size of the trial cluster.
+func TestAppliedKeepsNoSecretAndOnlyWantedObjects(t *testing.T) {
+	ns := fmt.Sprintf("ambit-idle-memory-%d", time.Now().UnixNano())
+	classifierSetup(t, ns) // 2 Models, a ModelRouter, its key Secret and ambit-router
+	setLLM(t, ns, "auto", "local", "coding")
+	ctx := t.Context()
+	var objects []client.Object
+	var names []string
+	for i := range 4 {
+		objects = append(objects, &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("m%d", i), Namespace: ns},
+			Spec: v1.ModelSpec{Provider: "Openrouter", Model: fmt.Sprintf("vendor/model-%d", i), CredentialsRef: &v1.SecretRef{Name: "ambit-llm-k"}}})
+	}
+	for i := range 4 {
+		names = append(names, fmt.Sprintf("image%d", i))
+		objects = append(objects, &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: names[i], Namespace: ns}, Spec: v1.ServerSpec{Image: digestImage}})
+	}
+	for i := range 5 {
+		names = append(names, fmt.Sprintf("url%d", i))
+		objects = append(objects, &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: names[4+i], Namespace: ns},
+			Spec: v1.ServerSpec{URL: fmt.Sprintf("https://url%d.example.com/mcp", i), Transport: "streamable-http"}})
+	}
+	for i := range 5 {
+		access := []v1.ServerAccess{}
+		for _, n := range names {
+			access = append(access, v1.ServerAccess{Name: n})
+		}
+		objects = append(objects, &v1.AccessRule{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("team%d", i), Namespace: ns},
+			Spec: v1.AccessRuleSpec{Groups: []string{fmt.Sprintf("team%d", i)}, Models: []string{"gemma", "m0", "m1"}, Servers: access}})
+	}
+	for i := range 8 {
+		objects = append(objects, &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("b%d", i), Namespace: ns},
+			Spec: v1.BudgetSpec{Group: fmt.Sprintf("team%d", i), UserRequestsPerDay: ptr.To(int64(1000))}})
+	}
+	for _, o := range objects {
+		if err := envClient.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	createBase(t, ns)
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"},
+		RateLimit:  RateLimit{Service: "ambit-ratelimit", Port: 8081, FailureMode: "FailOpen"},
+		Classifier: Classifier{Deployment: "ambit-router", Replicas: 2}}
+	pass := func() (entries, bytes int) {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+			t.Fatal(err)
+		}
+		for key, a := range r.applied {
+			if strings.Contains(key, "/Secret/") {
+				t.Fatalf("a Secret went through apply: %s", key)
+			}
+			bytes += len(key) + len(a.sent) + len(a.uid) + len(a.version)
+		}
+		return len(r.applied), bytes
+	}
+	entries, bytes := pass()
+	if _, ok := secretData(t, ns)["local"]; !ok {
+		t.Fatal("the credentials Secret was not written, so the test says nothing about it")
+	}
+	t.Logf("apply remembers %d entries, %d bytes", entries, bytes)
+	if entries < 20 || bytes > 1<<20 {
+		t.Fatalf("%d entries, %d bytes", entries, bytes)
+	}
+	// An object that is no longer wanted leaves no entry.
+	const gone = "agentgateway.dev/v1alpha1/AgentgatewayModel/m3"
+	if _, ok := r.applied[gone]; !ok {
+		t.Fatalf("no entry for %s: %v", gone, slices.Collect(maps.Keys(r.applied)))
+	}
+	if err := envClient.Delete(ctx, &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "m3", Namespace: ns}}); err != nil {
+		t.Fatal(err)
+	}
+	pass() // envtest collects no garbage, but the object is not generated any more
+	if _, ok := r.applied[gone]; ok {
+		t.Fatalf("the entry of a removed object stays: %s", gone)
 	}
 }

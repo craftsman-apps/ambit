@@ -28,6 +28,12 @@ func Forward(ctx context.Context, c *Clients, ns, selector string, port int) (lo
 	if err != nil {
 		return 0, nil, fmt.Errorf("%s: %w", selector, err)
 	}
+	return ForwardPod(ctx, c, ns, pod, port)
+}
+
+// ForwardPod opens a port-forward from a free port on 127.0.0.1 to port on the named pod and returns that local port.
+// stop ends it. It needs `create` on pods/portforward; it creates and changes no object.
+func ForwardPod(ctx context.Context, c *Clients, ns, pod string, port int) (local int, stop func(), err error) {
 	transport, upgrader, err := spdy.RoundTripperFor(c.Config)
 	if err != nil {
 		return 0, nil, err

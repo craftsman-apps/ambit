@@ -358,16 +358,20 @@ if not done:
 open(path, "w").write("\n".join(out) + "\n")
 PY
 }
-# ap9_collector_metrics: the collector's internal Prometheus metrics, read from the sender pod through the collector
-# pod IP (the NetworkPolicy leaves port 8888 open). Prints the metrics; returns 1 when no collector pod answers.
+# ap9_collector_metrics: the internal Prometheus metrics of every Running collector pod, read from the sender pod through
+# the pod IP (the NetworkPolicy leaves port 8888 open) and printed one after the other. Returns 1 when no collector pod
+# answers. With two collectors, a drained count needs every one of them to have an empty queue and no send in flight.
 # shellcheck disable=SC2329
 ap9_collector_metrics() {
-  local pod ip
-  pod=$(ap9_pod_for collector || true)
-  [[ -n "$pod" ]] || return 1
-  ip=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.podIP}' 2>/dev/null || true)
-  [[ -n "$ip" ]] || return 1
-  exec_pod curl -fsS --max-time 5 "http://$ip:8888/metrics" 2>/dev/null
+  local pods pod ip out
+  pods=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+  [[ -n "$pods" ]] || return 1
+  for pod in $pods; do
+    ip=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.podIP}' 2>/dev/null || true)
+    [[ -n "$ip" ]] || return 1
+    out=$(exec_pod curl -fsS --max-time 5 "http://$ip:8888/metrics" 2>/dev/null) || return 1
+    printf '%s\n' "$out"
+  done
 }
 
 # --- quiet run: the same count with no pod stopped must lose 0 records and have no duplicates
@@ -417,7 +421,7 @@ if [[ -z "$quiet_error" ]]; then
     esac
     runid="${PREFIX}-${id}"
     echo "=== stop $id ($method on $comp)"
-    window_started=""; stop_started=""; ready_after=""; ready_pod=""; pod=""; old_uid=""; old_restarts=0
+    window_started=""; stop_started=""; ready_after=""; ready_pod=""; pod=""; old_uid=""; old_uids=""; old_restarts=0
     if [[ -z "$STOP_ERROR" ]]; then
       if ! prepare_mcp_try; then STOP_ERROR="no MCP session through the gateway before the stop"; fi
     fi
@@ -430,6 +434,8 @@ if [[ -z "$quiet_error" ]]; then
     fi
     if [[ -z "$STOP_ERROR" ]]; then
       old_uid=$(ap9_pod_uid "$pod" || true)
+      old_uids=$(ap9_pod_uids "$comp" || true)
+      [[ -n "$old_uids" ]] || old_uids=$old_uid
       [[ "$method" == crictl-kill ]] && old_restarts=$(ap9_restarts "$pod" || echo 0)
       window_started=$(ap9_time_sql)
       if ! start_load_tag llm "$id-during-llm" "$runid"; then STOP_ERROR="could not start the during load for $id ($comp)"; fi
@@ -446,7 +452,7 @@ if [[ -z "$quiet_error" ]]; then
       if [[ "$method" == delete-pod ]]; then
         if ! kubectl -n "$NS" delete pod "$pod" --wait=false >/dev/null 2>"$W/stop-err"; then
           STOP_ERROR="deleting pod $pod failed: $(head -c 180 "$W/stop-err" | tr '\n\t' '  ')"
-        elif ap9_wait_new_pod "$comp" "$pod" "$old_uid" "$READY_TIMEOUT"; then
+        elif ap9_wait_new_pod "$comp" "$pod" "$old_uids" "$READY_TIMEOUT"; then
           ready_pod=$AP9_READY_POD
         else
           STOP_ERROR="pod did not become Ready within ${READY_TIMEOUT}s"

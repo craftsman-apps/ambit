@@ -49,7 +49,7 @@ kind: AccessRule
 metadata: { name: refusal-everyone-mock }
 spec: { allSignedIn: true, models: [mock-echo] }
 YAML
-kubectl -n "$NS" rollout status deploy/ambit-ratelimit deploy/ambit-valkey --timeout=180s >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-ratelimit statefulset/ambit-valkey --timeout=180s >/dev/null
 PW=$(admin_pw)
 as_admin
 [[ $(api POST /api/test/keys/reset-limits '{}') == 204 ]] || fail "0 reset-limits hook: $(cat "$W/api")"

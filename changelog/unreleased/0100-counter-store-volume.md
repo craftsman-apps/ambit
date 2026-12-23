@@ -1,0 +1,1 @@
+- The bundled Valkey keeps the budget counters on a volume (`limits.valkey.persistence`, on by default, 1Gi of the default StorageClass), so a restart no longer sets them to zero. `ambit-valkey` is now a StatefulSet; the counts of the current day are lost once at this upgrade. See [Upgrading](docs/upgrading.md).

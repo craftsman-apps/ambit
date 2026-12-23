@@ -172,8 +172,9 @@ spec:
   Not counted: `/v1/models` and MCP tool calls.
 - Each field is from 1 to 1,000,000. A Budget may have only per-minute limits. Daily and per-minute limits both
   apply: any limit that is over refuses the request.
-- The counts are kept in Valkey, which the chart installs without persistence. If Valkey restarts, the counts of the
-  current minute (and of the current day) are lost.
+- The counts are kept in Valkey. The one the chart installs keeps them on a volume, so a restart does not set them to
+  zero ([Install](install.md#your-own-clickhouse-and-valkey)). While Valkey is away, requests are not counted
+  (`limits.failureMode: FailOpen`) or are refused (`FailClosed`), and the cost of an answer that ends then is lost.
 - The console's Budgets page shows the use of the current minute. The count starts again at the next minute.
 
 ## The Budgets page
@@ -188,8 +189,9 @@ and in your own time. A limit for each person has one line per person who used s
   above 16. In GitOps mode the console checks this before it opens the pull request.
 - An external Valkey needs `GET`, `MGET`, `SCAN` and `SET` for the console's user.
 - Once a day the console sends `BGREWRITEAOF` to the Valkey that the chart installs, when that Valkey keeps a file. The
-  file then no longer holds the keys of ended windows, so an email address leaves the disk at most one day after its last
-  counter ends. The console never sends it to an external Valkey.
+  file then no longer holds the keys of ended windows, so an email address leaves the disk about a day (in a rare case two
+  days) after its last counter ends. `BGREWRITEAOF` by hand removes it at once ([Offboarding](offboarding.md#stored-usage-data-of-the-person)).
+  The console never sends it to an external Valkey.
 
 ## Service accounts
 

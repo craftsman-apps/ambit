@@ -130,6 +130,15 @@ spec:
             - { name: REDIS_AUTH, value: "default:$(VALKEY_PASSWORD)" }
             {{- end }}
             - { name: USE_STATSD, value: "false" }
+            # While Valkey is away, a call gets an answer at once, so that limits.failureMode applies (#1268). The default
+            # makes it wait 20 s for a connection. ERROR: an error when there is no connection at all; connections that are
+            # busy still count, so load alone does not cause it. 3s: the longest wait for a reply (6 s for a whole command),
+            # for a connection that stops answering without closing; a slow disk can hold a write back for 1 to 2 s, and
+            # a call that waits is better than one that is not counted. docs/upgrading.md gives the same two values.
+            # A release that changes one of these values must say in its upgrade notes that a server-side `helm upgrade`
+            # can stop with a field conflict with `kubectl-set`, for people who ran the step of 0.10.0.
+            - { name: REDIS_POOL_ON_EMPTY_BEHAVIOR, value: "ERROR" }
+            - { name: REDIS_TIMEOUT, value: "3s" }
             # A week begins on Monday and a month on its first day, both at 00:00 UTC. The window's start is part of the
             # counter's key, so these are not values: a change would set every week and month count to 0.
             - { name: WEEK_RATE_LIMIT_RESET_DAY, value: Monday }

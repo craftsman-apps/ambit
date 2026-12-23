@@ -78,7 +78,7 @@ images in `values.yaml` (Dependabot). They still need a maintainer's review.
 
 ### Why the Kubernetes libraries stay on the 0.37 line
 
-At 0.10.0 the Kubernetes libraries are on the 0.37 line at v0.37.4 (from v0.37.3). v0.38.0 does not build with Helm v4.3.2 or controller-runtime v0.25.3 yet (client-go v0.38.0 adds `DeleteWithResult` to the Secret and ConfigMap interfaces, and apimachinery v0.38.0 uses `structured-merge-diff/v7` in managedfields while controller-runtime v0.25.3 uses v6), and there is no newer release of either.
+At 0.10.0 the Kubernetes libraries are on the 0.37 line at v0.37.4 (from v0.37.3). v0.38.0 does not build with Helm v4.3.2 or controller-runtime v0.25.3 yet (client-go v0.38.0 adds `DeleteWithResult` to the Secret and ConfigMap interfaces, and apimachinery v0.38.0 uses `structured-merge-diff/v7` in managedfields while controller-runtime v0.25.3 uses v6). Ambit is now on Helm v4.3.3, which still requires the 0.37 line, and controller-runtime has no newer release.
 
 ### Who decides "applies to Ambit"
 

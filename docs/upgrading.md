@@ -282,11 +282,11 @@ From 0.6.0 to 0.9.0 they were on. Hydra sent them over HTTPS, in a batch every 6
 
 - at each start of the Hydra process and then every 6 hours: Hydra's version and build, the kind of database, how long the process has run, a random ID of the process, a hash of the ID that Hydra has for the installation in its database, and a "development" mark;
 - at each start and then every 12 hours: the number of CPUs, the operating system and processor type, and Go memory statistics;
-- for each request that Hydra answered: a host name of the install (only a name that resolves to a public address, else empty), the path, cut to one of Hydra's own endpoint paths (every other path is sent as `/`), the status code and the response time.
+- for each request that Hydra answered: a host name of the install (a name only when it resolves to a public address, and also a public IP address used as the host, else empty), the path, cut to one of Hydra's own endpoint paths (every other path is sent as `/`), the status code and the response time.
 
 No request body, query, token, client ID or user name was part of them. As with every connection, the receiver saw the address that it came from.
 
-Hydra still sends one start-up message, about six hours after each start of a Hydra Pod: the first list above, with the mark that reports are off. A firewall that blocks `sqa.ory.sh` stops it, and Hydra works without it. A rollback to 0.9.0 switches the reports on again.
+Hydra still sends one start-up message, about six hours after each start of a Hydra Pod: the first list above, with the mark that reports are off. A firewall that blocks `sqa.ory.sh` stops it, and Hydra works without it. No chart value switches the reports on again; a rollback to 0.9.0 does.
 
 ### ClickHouse's crash reports
 
@@ -300,7 +300,7 @@ From 0.1.0 to 0.9.0 both were on, as in ClickHouse's own default config. ClickHo
 
 No query text and no table data is a field of the report. As with every connection, the receiver saw the address that it came from.
 
-The upgrade starts the ClickHouse Pod again, one time. With your own ClickHouse, Ambit does not set this: check `send_crash_reports` in its config. A rollback to 0.9.0 switches the reports on again.
+The upgrade starts the ClickHouse Pod again, one time. With your own ClickHouse, Ambit does not set this: check `send_crash_reports` in its config. No chart value switches the bundled ClickHouse's reports on again; a rollback to 0.9.0 does.
 
 ## To 0.9.0: what to do, in order (0.9.0)
 

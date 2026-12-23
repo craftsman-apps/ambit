@@ -3,8 +3,8 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-23T13:27:08Z",
-  "version": 13,
+  "timestamp": "2026-12-23T15:08:14Z",
+  "version": 14,
   "statements": [
     {
       "vulnerability": {
@@ -1081,7 +1081,7 @@
       ],
       "status": "not_affected",
       "justification": "inline_mitigations_already_exist",
-      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex never parses a Content-Type header that a caller of the Gateway chose."
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex never parses a Content-Type header that a caller of the Gateway chose; gomplate in the same image only fills in Ambit's own config at start and reads no request."
     },
     {
       "vulnerability": {
@@ -1094,7 +1094,7 @@
       ],
       "status": "not_affected",
       "justification": "inline_mitigations_already_exist",
-      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex never parses a Content-Type header that a caller of the Gateway chose."
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex never parses a Content-Type header that a caller of the Gateway chose; gomplate in the same image only fills in Ambit's own config at start and reads no request."
     },
     {
       "vulnerability": {
@@ -1107,7 +1107,7 @@
       ],
       "status": "not_affected",
       "justification": "inline_mitigations_already_exist",
-      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex parses no multipart body from a caller of the Gateway."
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex parses no multipart body from a caller of the Gateway; gomplate in the same image only fills in Ambit's own config at start and reads no request."
     },
     {
       "vulnerability": {
@@ -1120,7 +1120,7 @@
       ],
       "status": "not_affected",
       "justification": "inline_mitigations_already_exist",
-      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex parses no multipart body from a caller of the Gateway."
+      "impact_statement": "Ambit's Gateway sets the Content-Type of every request that it passes to Dex to application/x-www-form-urlencoded (HTTPRoute ambit-console), and the network policy ambit-dex admits no other caller than the Gateway, the agentgateway controller, the console and Dex itself, so Dex parses no multipart body from a caller of the Gateway; gomplate in the same image only fills in Ambit's own config at start and reads no request."
     },
     {
       "vulnerability": {

@@ -15,7 +15,7 @@ const myRule = { name: "eng-time", groups: ["eng"], users: [], allSignedIn: fals
 
 async function asViewer(page: Page, o: { rules?: object[] } = {}) {
   const seen: { method: string; path: string }[] = [];
-  await setup(page, { role: "viewer", gitops: true, servers: [open, notMine], models: [model, closedModel], requests: [], seen });
+  await setup(page, { role: "viewer", gitops: true, servers: [open, notMine], models: [model, closedModel], requests: [], testCalls: true, seen });
   const json = (body: unknown) => (r: { fulfill: (o: object) => Promise<void> }) => r.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   await page.route("**/api/access-rules", json(o.rules ?? [myRule]));
   await page.route("**/api/access-rules/eng-time", json(myRule));
@@ -53,6 +53,8 @@ test("a server page shows the approved tools and that others wait, with no addre
 
   await page.goto("/servers/github");
   await expect(page.getByTestId("section-tools")).toContainText("No tool is open yet.");
+  await expect(page.getByTestId("test-buttons")).toContainText("No read-only tool is open to test yet");
+  await expect(page.getByTestId("test-buttons")).not.toContainText("marks no tool as read-only");
   await expect(page.getByTestId("section-who")).toContainText("No access rule includes you for this MCP server. It is not open to you.");
   await expect(page.locator("main")).not.toContainText(forAdminsOnly);
 });
@@ -87,6 +89,16 @@ test("with no rule that applies, the rules page says so", async ({ page }) => {
   await page.goto("/access-rules");
   await expect(page.locator("main")).toContainText("No access rule applies to you.");
   await expect(page.locator("main")).not.toContainText(forAdminsOnly);
+});
+
+test("the card of a waiting request shows every setting that the approval copies", async ({ page }) => {
+  const request = { name: "req-crm", serverName: "crm", displayName: "CRM", image: "ghcr.io/org/crm@sha256:ab", url: "", connection: "", transport: "stdio", reason: "",
+    requestedBy: "user07@example.com", requestedAt: "2026-12-02T10:00:00Z", decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: "",
+    settings: { env: [{ name: "MODE", value: "fast" }, { name: "TOKEN", secretKeyRef: { name: "crm-token", key: "token" } }], args: ["--verbose"], mcpPort: 9000 } };
+  await setup(page, { role: "approver", requests: [request] });
+  await page.goto("/servers");
+  const card = page.getByTestId("request-crm");
+  for (const text of ["MODE=fast", "TOKEN from the Secret crm-token, key token", "--verbose", "Port 9000"]) await expect(card).toContainText(text);
 });
 
 test("an admin still sees every column", async ({ page }) => {

@@ -57,7 +57,7 @@ A request cannot be changed after it is sent. If something is wrong, **withdraw*
 
 ## 2. Approve or deny
 
-An approver sees the request under **Waiting for an approver** on the **MCP servers** page. The card shows the name, who asked, the image digest or URL, the transport and the reason.
+An approver sees the request under **Waiting for an approver** on the **MCP servers** page. The card shows the name, who asked, the image digest or URL, the transport and the reason. A request that was made with `kubectl` can hold more settings, and the approval copies them all, so the card shows them too: the arguments, the environment variables (with the values as they are written; for a value from a Secret only the name of the Secret and the key), the port and the result compression. In direct mode, a request with a setting that the console does not show cannot be approved there (`409`, which names the setting).
 
 ![The MCP servers page, signed in as an approver. Under Waiting for an approver, two requests are shown: jira, reached by URL with each user signing in to Atlassian, and sentry, an image pinned by digest. Each card has a comment field and the buttons Approve and Deny. At the left, the list of servers and the Decisions list show one approved and one denied request.](../assets/console/server-request-approve.png)
 

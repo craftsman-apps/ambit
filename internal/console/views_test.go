@@ -18,9 +18,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // The answers of the console API for each kind of reader. Every value in the fixture that only some readers may see contains
@@ -104,7 +106,7 @@ func viewsObjects() []client.Object {
 		}}
 	local := &v1.Server{ObjectMeta: meta("local", map[string]string{addedByKey: "private-adder@example.com"}),
 		Spec:   v1.ServerSpec{DisplayName: "Local", Image: privateDigest, Transport: "stdio"},
-		Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "echo", Description: "Echo"}}, Conditions: ready("private-server-message")}}
+		Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "echo", Description: "private-never-approved"}}, Conditions: ready("private-server-message")}}
 
 	// eng may use nemotron and crm get; everyone may use gemma; private-rule is another team's.
 	eng := &v1.AccessRule{ObjectMeta: meta("eng-rule", map[string]string{createdByKey: "private-creator@example.com"}),
@@ -126,6 +128,10 @@ func viewsObjects() []client.Object {
 	theirs := request("billing-fghij", "billing", "private-asker@example.com", "https://private-billing.example/mcp",
 		v1.ServerRequestStatus{Decision: "Denied", DecidedBy: "private-decider@example.com", DecidedAt: &viewsTime, Comment: "private-comment",
 			PullRequest: viewsPRs[7].URL})
+	// Settings that the form does not send (a request written with kubectl): only the people who may approve read them.
+	mine.Spec.Server.Args = []string{"--private-argument"}
+	theirs.Spec.Server.Args, theirs.Spec.Server.MCPPort = []string{"--private-argument"}, 9000
+	theirs.Spec.Server.Env = []v1.ServerEnv{{Name: "MODE", Value: "private-mode"}, {Name: "TOKEN", SecretKeyRef: &v1.SecretKeyRef{Name: "private-env-secret", Key: "token"}}}
 	theirs.Spec.Reason = "private-reason"
 	theirs.Spec.Server.DisplayName = "private-billing-name"
 
@@ -147,7 +153,13 @@ func newViewsFixture(t *testing.T) *viewsFixture {
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = v1.AddToScheme(scheme)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(viewsObjects()...).
-		WithStatusSubresource(&v1.Model{}, &v1.AccessRule{}, &v1.Server{}, &v1.ServerRequest{}).Build()
+		WithStatusSubresource(&v1.Model{}, &v1.AccessRule{}, &v1.Server{}, &v1.ServerRequest{}).
+		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if obj.GetUID() == "" { // the fake client assigns none; an agent that runs by itself is bound to its account by it
+				obj.SetUID(types.UID(obj.GetName() + "-uid"))
+			}
+			return c.Create(ctx, obj, opts...)
+		}}).Build()
 	grants := &GrantStore{Client: c, Namespace: "ambit-grants", Key: []byte("fedcba9876543210fedcba9876543210")}
 	clk := &syncClock{t: t0}
 	keys := &KeyService{Client: c, Namespace: testNS, Settings: KeySettings{Enabled: true, InactivityDays: 30, MaxDays: 365},
@@ -195,6 +207,16 @@ func newViewsFixture(t *testing.T) *viewsFixture {
 		t.Fatalf("create agent: %d %s", r.Code, r.Body)
 	}
 	f.agent = decodeAs[agentView](t, r.Body.String()).Name
+	// An admin made an agent that runs by itself for the owner, with a key: the owner reads both.
+	r = do(t, f.h, "POST", "/api/agents", f.cookies["admin"], map[string]any{"mode": "itself", "name": "nightly-report", "displayName": "Nightly report",
+		"platform": "grok", "scope": []string{"crm/get"}, "owner": ownerEmail, "group": "eng"})
+	if r.Code != http.StatusCreated {
+		t.Fatalf("create agent that runs by itself: %d %s", r.Code, r.Body)
+	}
+	r = do(t, f.h, "POST", "/api/agents/nightly-report/keys", f.cookies["admin"], map[string]any{"name": "nightly", "days": 30})
+	if r.Code != http.StatusCreated {
+		t.Fatalf("create its key: %d %s", r.Code, r.Body)
+	}
 	return f
 }
 
@@ -217,7 +239,7 @@ func viewRoutes(agent string) map[string][]string {
 		"/api/settings/keys":             {"/api/settings/keys"},
 		"/api/keys":                      {"/api/keys", "/api/keys?lastUsed=false"},
 		"/api/agents":                    {"/api/agents", "/api/agents?all=true"},
-		"/api/agents/{name}":             {"/api/agents/" + agent, "/api/agents/no-such-agent"},
+		"/api/agents/{name}":             {"/api/agents/" + agent, "/api/agents/nightly-report", "/api/agents/no-such-agent"},
 		"/api/usage/agents":              {"/api/usage/agents", "/api/usage/agents?all=true", "/api/usage/agents?agent=" + agent, "/api/usage/agents?agent=no-such-agent"},
 		"/api/prices/licence":            {"/api/prices/licence"},
 	}
@@ -305,6 +327,8 @@ func (f *viewsFixture) answers(t *testing.T, who string) map[string]any {
 			}
 			if strings.HasPrefix(path, "/api/agents") {
 				replaceKey(body, "version", "VERSION")
+				replaceKey(body, "prefix", "PREFIX")
+				replaceKey(body, "id", "KEYID")
 			}
 			raw, _ := json.Marshal(map[string]any{"status": r.Code, "body": body})
 			var clean any
@@ -469,5 +493,64 @@ func TestServerAddressWithUserInfoIsRefused(t *testing.T) {
 	err := checkApp(AppInput{Name: "crm", DisplayName: "CRM", ClientID: "a", ClientSecret: "b", AuthorizationURL: "https://u:p@host.example/a", TokenURL: "https://host.example/t"})
 	if err == nil || !strings.Contains(err.Error(), "user name or password") {
 		t.Errorf("app address: %v", err)
+	}
+}
+
+// The owner of an agent reads it in full, but not the address of the admin who made it or gave it a key.
+func TestViewsAgentAnswersNameNoOtherPerson(t *testing.T) {
+	f := newViewsFixture(t)
+	for _, path := range []string{"/api/agents", "/api/agents/nightly-report"} {
+		r := do(t, f.h, "GET", path, f.cookies["owner"], nil)
+		if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "nightly-report") || strings.Contains(r.Body.String(), rootEmail) {
+			t.Errorf("owner %s: %d %s", path, r.Code, r.Body)
+		}
+	}
+	if r := do(t, f.h, "GET", "/api/agents/nightly-report", f.cookies["admin"], nil); !strings.Contains(r.Body.String(), rootEmail) {
+		t.Errorf("admin: %s", r.Body)
+	}
+}
+
+// The reason of a rule's state is a fixed word; a page needs it to say that a grant is not applied.
+func TestViewsRuleKeepsItsReason(t *testing.T) {
+	f := newViewsFixture(t)
+	if r := do(t, f.h, "GET", "/api/access-rules/eng-rule", f.cookies["viewer"], nil); !strings.Contains(r.Body.String(), `"reason":"Ready"`) {
+		t.Errorf("%d %s", r.Code, r.Body)
+	}
+}
+
+// An address can move to another person. That person does not get the requests of the one who held it before.
+func TestViewsRequestsStayWithThePersonWhoAsked(t *testing.T) {
+	f := newViewsFixture(t)
+	r := do(t, f.h, "POST", "/api/server-requests", f.cookies["viewer"], RequestInput{ServerName: "notes", URL: "https://notes.example/mcp"})
+	if r.Code != http.StatusCreated {
+		t.Fatalf("request: %d %s", r.Code, r.Body)
+	}
+	name := decodeAs[RequestView](t, r.Body.String()).Name
+	if got := do(t, f.h, "GET", "/api/server-requests", f.cookies["viewer"], nil).Body.String(); !strings.Contains(got, name) {
+		t.Errorf("their own request is missing: %s", got)
+	}
+	f.person[viewerEmail] = "p-the-next-holder"
+	next := f.cookie(viewerEmail, RoleViewer, "eng")
+	if got := do(t, f.h, "GET", "/api/server-requests", next, nil).Body.String(); strings.Contains(got, name) {
+		t.Errorf("the next holder of the address reads it: %s", got)
+	}
+	if r := do(t, f.h, "POST", "/api/server-requests/"+name+"/withdraw", next, map[string]any{}); r.Code != http.StatusNotFound {
+		t.Errorf("the next holder withdraws it: %d %s", r.Code, r.Body)
+	}
+}
+
+// An approval copies every setting of the requested server, so the people who may approve read all of them.
+func TestViewsRequestSettingsForThoseWhoApprove(t *testing.T) {
+	f := newViewsFixture(t)
+	for _, who := range []string{"approver", "admin"} {
+		got := do(t, f.h, "GET", "/api/server-requests", f.cookies[who], nil).Body.String()
+		for _, want := range []string{"--private-argument", `"name":"MODE","value":"private-mode"`, `"secretKeyRef":{"name":"private-env-secret","key":"token"}`, `"mcpPort":9000`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s does not read %s: %s", who, want, got)
+			}
+		}
+	}
+	if got := do(t, f.h, "GET", "/api/server-requests", f.cookies["viewer"], nil).Body.String(); strings.Contains(got, "settings") || strings.Contains(got, "private-") {
+		t.Errorf("viewer: %s", got)
 	}
 }

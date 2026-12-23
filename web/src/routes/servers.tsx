@@ -10,6 +10,7 @@ import { useLayout } from "@/lib/panels";
 import { cn } from "@/lib/utils";
 import { closedWording } from "@/lib/audit-mode";
 import { hostOf } from "@/lib/server-detail";
+import { showHidden } from "@/lib/tool-diff";
 import { ServerQuickLook } from "@/routes/server-detail";
 import { WithdrawButton } from "@/routes/server-new";
 
@@ -150,6 +151,7 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
       <p className="text-small text-muted [overflow-wrap:anywhere]">{q.displayName && <><span className="font-mono">{q.serverName}</span> · </>}asked by {q.requestedBy} · {q.transport}</p>
       <p className="mt-1 break-all font-mono text-small">{q.url || q.image}</p>
       {q.connection && <p className="text-small text-muted">Each user signs in to {app} with their own account.</p>}
+      {q.settings && <Settings s={q.settings} />}
       {q.reason && <p className="mt-2">“{q.reason}”</p>}
       {q.note && <p className="mt-2 text-small text-warn">Earlier approval: {q.note}.</p>}
       {q.approvingBy && <p role="status" className="mt-2 text-small text-warn" data-testid={`approving-${q.serverName}`}>Being approved by {q.approvingBy} now. The decision comes in a moment.</p>}
@@ -172,6 +174,22 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
       )}
       {decide.isError && <p className="mt-2 text-bad">{decide.error.message}</p>}
     </div>
+  );
+}
+
+// Settings that an approval copies and the request form does not send (a request made with kubectl can hold them), as
+// they are written in the object. A Secret is named, with its key; its content is never read.
+function Settings({ s }: { s: NonNullable<RequestView["settings"]> }) {
+  const lines = [
+    ...(s.args ?? []).map((a) => ["Argument", a]),
+    ...(s.env ?? []).map((e) => ["Environment", e.secretKeyRef ? `${e.name} from the Secret ${e.secretKeyRef.name}, key ${e.secretKeyRef.key}` : `${e.name}=${e.value ?? ""}`]),
+    ...(s.mcpPort ? [["Server setting", `Port ${s.mcpPort}`]] : []),
+    ...(s.resultCompression ? [["Server setting", `Result compression ${JSON.stringify(s.resultCompression)}`]] : []),
+  ];
+  return (
+    <dl className="mt-2 rounded-md border border-warn p-2 text-small" data-testid="request-settings">
+      {lines.map(([label, text], i) => <div key={i}><dt className="text-muted">{label}</dt><dd className="whitespace-pre-wrap break-all font-mono">{showHidden(text!)}</dd></div>)}
+    </dl>
   );
 }
 

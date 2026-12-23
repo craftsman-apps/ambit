@@ -35,7 +35,7 @@ export const callsAs = (a: Pick<AgentView, "mode" | "owner" | "identity">) =>
 // Section 8: what happened to the agent, oldest first, from the console's own record. Only the latest stop is kept.
 export type HistoryRow = { at: string; text: string };
 export function agentHistory(a: AgentView): HistoryRow[] {
-  const rows: HistoryRow[] = [{ at: a.created, text: `Created by ${a.createdBy}.` }];
+  const rows: HistoryRow[] = [{ at: a.created, text: a.createdBy ? `Created by ${a.createdBy}.` : "Created." }];
   if (a.orphanedAt) rows.push({ at: a.orphanedAt, text: "The owner left. The agent was marked orphaned." });
   if (a.stopRequestedAt) rows.push({ at: a.stopRequestedAt, text: "Stop requested. The keys are deleted first." });
   if (a.stopNotConfirmedAt) rows.push({ at: a.stopNotConfirmedAt, text: "Not confirmed on every gateway after 60 seconds. The steps are repeated until every gateway confirms." });

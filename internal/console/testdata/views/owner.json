@@ -11,6 +11,7 @@
         ],
         "name": "all-rule",
         "ready": "True",
+        "reason": "Ready",
         "servers": [],
         "users": []
       },
@@ -26,6 +27,7 @@
         ],
         "name": "eng-rule",
         "ready": "True",
+        "reason": "Ready",
         "servers": [
           {
             "arguments": [
@@ -58,6 +60,7 @@
       ],
       "name": "eng-rule",
       "ready": "True",
+      "reason": "Ready",
       "servers": [
         {
           "arguments": [
@@ -91,6 +94,25 @@
   "/api/agents": {
     "body": {
       "agents": [
+        {
+          "connectionConsent": [],
+          "created": "2026-10-11T09:00:00Z",
+          "createdBy": "",
+          "displayName": "Nightly report",
+          "group": "eng",
+          "identity": "nightly-report@svc.ambit.internal",
+          "manageable": false,
+          "mode": "itself",
+          "name": "nightly-report",
+          "owner": "owner@example.com",
+          "platform": "grok",
+          "rev": 1,
+          "scope": [
+            "crm/get"
+          ],
+          "state": "active",
+          "version": "VERSION"
+        },
         {
           "connectionConsent": [],
           "created": "2026-10-11T09:00:00Z",
@@ -128,6 +150,43 @@
       "manageable": true,
       "mode": "person",
       "name": "AGENT",
+      "owner": "owner@example.com",
+      "platform": "grok",
+      "rev": 1,
+      "scope": [
+        "crm/get"
+      ],
+      "state": "active",
+      "version": "VERSION"
+    },
+    "status": 200
+  },
+  "/api/agents/nightly-report": {
+    "body": {
+      "connectionConsent": [],
+      "created": "2026-10-11T09:00:00Z",
+      "createdBy": "",
+      "displayName": "Nightly report",
+      "group": "eng",
+      "identity": "nightly-report@svc.ambit.internal",
+      "keys": [
+        {
+          "agent": "nightly-report",
+          "created": "2026-10-11T09:00:00Z",
+          "expires": "2026-11-10T09:00:00Z",
+          "id": "KEYID",
+          "lastUsed": null,
+          "name": "nightly",
+          "prefix": "PREFIX",
+          "scope": "mcp",
+          "status": "active",
+          "stopsBecause": "end-date",
+          "until": "2026-11-10T09:00:00Z"
+        }
+      ],
+      "manageable": false,
+      "mode": "itself",
+      "name": "nightly-report",
       "owner": "owner@example.com",
       "platform": "grok",
       "rev": 1,
@@ -381,16 +440,11 @@
         "frontDoor": false,
         "gitManaged": false,
         "name": "local",
-        "newTools": 0,
+        "newTools": 1,
         "ready": "True",
         "rules": [],
         "toolPinningOff": false,
-        "tools": [
-          {
-            "description": "Echo",
-            "name": "echo"
-          }
-        ],
+        "tools": [],
         "transport": "stdio"
       }
     ],

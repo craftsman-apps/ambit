@@ -103,6 +103,8 @@ type RequestView struct {
 	Note  string `json:"note"`
 	// ApprovingBy is who is approving the request right now (its claim, #526): the page shows it and offers no decision meanwhile.
 	ApprovingBy string `json:"approvingBy"`
+	// Settings are sent to approvers and admins only (see RequestSettings).
+	Settings *RequestSettings `json:"settings,omitempty"`
 }
 
 // RequestInput asks for a server that runs in the cluster (Image) or one reached by URL, usually
@@ -578,6 +580,9 @@ func (c *Catalog) listRequests(w http.ResponseWriter, r *http.Request, s Session
 		state, note := c.followPR(r.Context(), &q)
 		v := requestView(q)
 		v.State, v.Note = state, note
+		if decides(s) {
+			v.Settings = requestSettings(q.Spec.Server)
+		}
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -710,7 +715,7 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 			return
 		}
 		q = &v1.ServerRequest{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace},
+			ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace, Annotations: map[string]string{requestedByPersonKey: s.Person}},
 			Spec: v1.ServerRequestSpec{ServerName: in.ServerName, Reason: in.Reason, RequestedBy: s.Email,
 				Server: v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: transport, DisplayName: in.DisplayName}},
 		}
@@ -996,6 +1001,20 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 	// The public front door is an admin's decision about a running server, never part of what a person asked for: a
 	// request written with kubectl cannot put its server on the internet through an approval.
 	srv.Spec.FrontDoor = nil
+	// Nobody approves what the page does not show. In GitOps mode the pull request shows the whole Server.
+	if c.GitOps == nil {
+		unshown, err := unshownSettings(srv.Spec)
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+		if len(unshown) > 0 {
+			msg := "This request has settings that the console does not show (" + strings.Join(unshown, ", ") + "), so it cannot be approved here. Upgrade the console, or deny the request."
+			c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, msg), q)
+			writeErr(w, http.StatusConflict, msg)
+			return
+		}
+	}
 	if c.GitOps != nil {
 		// GitOps mode: approval opens the pull request; merging it is the second review, and the
 		// Server appears when Argo CD syncs.
@@ -1109,7 +1128,7 @@ func (c *Catalog) withdrawRequest(w http.ResponseWriter, r *http.Request, s Sess
 	// Whose request it is comes before every other check: a person who may not read the request learns nothing about it, and
 	// gets the answer of a name that does not exist.
 	var other v1.ServerRequest
-	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &other); err == nil && !strings.EqualFold(other.Spec.RequestedBy, s.Email) {
+	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &other); err == nil && !ownRequest(&other, s) {
 		c.recordApp(r.Context(), requestEvent(AppWithdrawRefused, s, &other, "not the requester"), &other)
 		if !mayReadRequest(&other, s) {
 			writeErr(w, http.StatusNotFound, "no server request named "+r.PathValue("name"))

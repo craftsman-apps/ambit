@@ -252,6 +252,11 @@ function TestButtons({ s }: { s: ServerView }) {
   const on = useConfig().data?.testCalls;
   const deleted = useDeleted();
   const tools = readOnlyTools(s);
+  const admin = useMe().data?.role === "admin";
+  // A person who is not an admin does not get the tools that wait, so the page cannot say whether one of them is read-only.
+  const note = !admin && on && tools.length === 0 && waitingCount(s) > 0
+    ? "No read-only tool is open to test yet: some tools wait for an admin's approval. Use the test snippet below."
+    : testNote(on, tools, waitingReadOnly(s));
   const [tool, setTool] = useState("");
   const chosen = tools.includes(tool) ? tool : tools[0] ?? "";
   const base = `/api/test/server/${encodeURIComponent(s.name)}`;
@@ -261,7 +266,7 @@ function TestButtons({ s }: { s: ServerView }) {
   const can = !!on && tools.length > 0 && !deleted && !press.isPending;
   return (
     <div className="mb-4" data-testid="test-buttons">
-      <p className="mb-2 text-muted">{testNote(on, tools, waitingReadOnly(s))}</p>
+      <p className="mb-2 text-muted">{note}</p>
       {!!on && tools.length > 0 && (
         <div className="flex flex-wrap items-end gap-3">
           <Button variant="outline" className="w-auto" disabled={!can} onClick={() => press.mutate("tools")}>List tools</Button>

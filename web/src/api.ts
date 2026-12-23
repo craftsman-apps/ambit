@@ -83,6 +83,8 @@ export type RequestView = {
   name: string; serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string;
   requestedBy: string; requestedAt: string; decision: "" | "Approved" | "Denied" | "Withdrawn"; decidedBy: string; decidedAt: string | null; comment: string;
   pullRequest: string;
+  // Settings that an approval copies and the request form does not send; only approvers and admins get them.
+  settings?: { env?: { name: string; value?: string; secretKeyRef?: { name: string; key: string } }[]; args?: string[]; mcpPort?: number; resultCompression?: object };
   // GitOps: set while an approval waits for its pull request; note says why a request went back to waiting.
   state: "" | "PullRequestOpen" | "PullRequestUnknown"; note: string;
   // Who is approving the request right now (its claim); "" when nobody is. Decisions are not offered meanwhile.

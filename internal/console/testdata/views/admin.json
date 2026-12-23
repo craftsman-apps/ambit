@@ -208,6 +208,45 @@
     },
     "status": 200
   },
+  "/api/agents/nightly-report": {
+    "body": {
+      "connectionConsent": [],
+      "created": "2026-10-11T09:00:00Z",
+      "createdBy": "admin@example.com",
+      "displayName": "Nightly report",
+      "group": "eng",
+      "identity": "nightly-report@svc.ambit.internal",
+      "keys": [
+        {
+          "agent": "nightly-report",
+          "created": "2026-10-11T09:00:00Z",
+          "expires": "2026-11-10T09:00:00Z",
+          "id": "KEYID",
+          "issuedBy": "admin@example.com",
+          "lastUsed": null,
+          "name": "nightly",
+          "owner": "nightly-report@svc.ambit.internal",
+          "prefix": "PREFIX",
+          "scope": "mcp",
+          "status": "active",
+          "stopsBecause": "end-date",
+          "until": "2026-11-10T09:00:00Z"
+        }
+      ],
+      "manageable": true,
+      "mode": "itself",
+      "name": "nightly-report",
+      "owner": "owner@example.com",
+      "platform": "grok",
+      "rev": 1,
+      "scope": [
+        "crm/get"
+      ],
+      "state": "active",
+      "version": "VERSION"
+    },
+    "status": 200
+  },
   "/api/agents/no-such-agent": {
     "body": {
       "error": "no such agent"
@@ -217,6 +256,25 @@
   "/api/agents?all=true": {
     "body": {
       "agents": [
+        {
+          "connectionConsent": [],
+          "created": "2026-10-11T09:00:00Z",
+          "createdBy": "admin@example.com",
+          "displayName": "Nightly report",
+          "group": "eng",
+          "identity": "nightly-report@svc.ambit.internal",
+          "manageable": true,
+          "mode": "itself",
+          "name": "nightly-report",
+          "owner": "owner@example.com",
+          "platform": "grok",
+          "rev": 1,
+          "scope": [
+            "crm/get"
+          ],
+          "state": "active",
+          "version": "VERSION"
+        },
         {
           "connectionConsent": [],
           "created": "2026-10-11T09:00:00Z",
@@ -501,6 +559,25 @@
         "requestedAt": "2026-10-11T08:00:00Z",
         "requestedBy": "private-asker@example.com",
         "serverName": "billing",
+        "settings": {
+          "args": [
+            "--private-argument"
+          ],
+          "env": [
+            {
+              "name": "MODE",
+              "value": "private-mode"
+            },
+            {
+              "name": "TOKEN",
+              "secretKeyRef": {
+                "key": "token",
+                "name": "private-env-secret"
+              }
+            }
+          ],
+          "mcpPort": 9000
+        },
         "state": "",
         "transport": "streamable-http",
         "url": "https://private-billing.example/mcp"
@@ -521,6 +598,11 @@
         "requestedAt": "2026-10-11T08:00:00Z",
         "requestedBy": "viewer@example.com",
         "serverName": "tickets",
+        "settings": {
+          "args": [
+            "--private-argument"
+          ]
+        },
         "state": "PullRequestUnknown",
         "transport": "streamable-http",
         "url": "https://tickets.example/mcp"
@@ -624,7 +706,7 @@
         "toolPinningOff": false,
         "tools": [
           {
-            "description": "Echo",
+            "description": "private-never-approved",
             "name": "echo"
           }
         ],

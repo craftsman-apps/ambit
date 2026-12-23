@@ -1,6 +1,8 @@
 package console
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -18,9 +20,26 @@ func seesAll(s Session) bool { return s.Role == RoleAdmin }
 // decides says whether the person decides on server requests: they read every request.
 func decides(s Session) bool { return s.Role == RoleApprover || s.Role == RoleAdmin }
 
+// requestedByPersonKey keeps the person who asked for a server: an address can move to another person, who must not get
+// the requests of the one before. A request from before the annotation has the address only.
+const requestedByPersonKey = "ambitproject.dev/requested-by-person"
+
+// ownRequest says whether the signed-in person made the request.
+func ownRequest(q *v1.ServerRequest, s Session) bool {
+	who := q.Annotations[requestedByPersonKey]
+	return strings.EqualFold(q.Spec.RequestedBy, s.Email) && (who == "" || who == s.Person)
+}
+
 // mayReadRequest: your own requests, and every request when you decide on them.
-func mayReadRequest(q *v1.ServerRequest, s Session) bool {
-	return decides(s) || strings.EqualFold(q.Spec.RequestedBy, s.Email)
+func mayReadRequest(q *v1.ServerRequest, s Session) bool { return decides(s) || ownRequest(q, s) }
+
+// addressFor is the address of the person who made or issued one of the reader's own things: an admin reads it, everyone
+// else only when it is their own.
+func addressFor(s Session, email string) string {
+	if seesAll(s) || strings.EqualFold(email, s.Email) {
+		return email
+	}
+	return ""
 }
 
 // ruleApplies says whether the rule lets the signed-in person in: everyone, one of their groups, or their email address.
@@ -78,12 +97,13 @@ type CatalogRule struct {
 	Models      []string          `json:"models"`
 	Servers     []v1.ServerAccess `json:"servers"`
 	Ready       string            `json:"ready"`
+	Reason      string            `json:"reason"` // a fixed word; a page needs it to say that a grant is not applied
 	GitManaged  bool              `json:"gitManaged"`
 }
 
 func catalogRule(v RuleView, s Session) CatalogRule {
 	return CatalogRule{Name: v.Name, DisplayName: v.DisplayName, Groups: ownGroups(v.Groups, s), Users: ownUsers(v.Users, s),
-		AllSignedIn: v.AllSignedIn, Models: v.Models, Servers: v.Servers, Ready: v.Ready, GitManaged: v.GitManaged}
+		AllSignedIn: v.AllSignedIn, Models: v.Models, Servers: v.Servers, Ready: v.Ready, Reason: v.Reason, GitManaged: v.GitManaged}
 }
 
 // CatalogTool is an approved tool: its approved text and the server's own hints.
@@ -128,13 +148,13 @@ func catalogServer(srv v1.Server, v ServerView, rules []string) CatalogServer {
 	counted := map[string]bool{}
 	for _, t := range v.Tools {
 		switch {
-		case !slices.Contains(v.ChangedTools, t.Name):
-			out.Tools = append(out.Tools, CatalogTool{Name: t.Name, Description: t.Description, ReadOnlyHint: t.ReadOnlyHint, DestructiveHint: t.DestructiveHint})
 		case counted[t.Name]: // a name can be listed twice
-		case approved[t.Name]:
+		case !approved[t.Name]: // also when nothing is approved yet
+			out.NewTools++
+		case slices.Contains(v.ChangedTools, t.Name):
 			out.ChangedTools = append(out.ChangedTools, t.Name)
 		default:
-			out.NewTools++
+			out.Tools = append(out.Tools, CatalogTool{Name: t.Name, Description: t.Description, ReadOnlyHint: t.ReadOnlyHint, DestructiveHint: t.DestructiveHint})
 		}
 		counted[t.Name] = true
 	}
@@ -176,4 +196,49 @@ func grantErrorFor(s Session, msg string) string {
 		return grantRefused + "; reconnect"
 	}
 	return "the connection is broken; reconnect"
+}
+
+// RequestSettings are the settings of a requested server that the request form does not send and that an approval copies
+// into the Server (a request made with kubectl can hold them). The people who may approve read them. A reference to a
+// Secret is its name and key; the console never reads the Secret for this.
+type RequestSettings struct {
+	Env               []v1.ServerEnv        `json:"env,omitempty"`
+	Args              []string              `json:"args,omitempty"`
+	MCPPort           int32                 `json:"mcpPort,omitempty"`
+	ResultCompression *v1.ResultCompression `json:"resultCompression,omitempty"`
+}
+
+// requestSettings are those settings, or nil when the request has none.
+func requestSettings(s v1.ServerSpec) *RequestSettings {
+	if len(s.Env) == 0 && len(s.Args) == 0 && s.MCPPort == 0 && s.ResultCompression == nil {
+		return nil
+	}
+	return &RequestSettings{Env: s.Env, Args: s.Args, MCPPort: s.MCPPort, ResultCompression: s.ResultCompression}
+}
+
+// shownServerFields are the fields of a requested server that the approver sees (RequestView, RequestSettings and the card
+// on the Servers page); droppedServerFields are those that an approval leaves out. A test fails when ServerSpec gets a field
+// that is in neither list.
+var (
+	shownServerFields   = []string{"image", "url", "connection", "transport", "displayName", "env", "args", "mcpPort", "resultCompression"}
+	droppedServerFields = []string{"frontDoor"}
+)
+
+// unshownSettings are the fields that an approval would copy and that the approver does not see.
+func unshownSettings(spec v1.ServerSpec) ([]string, error) {
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		if !slices.Contains(shownServerFields, name) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
 }

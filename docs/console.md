@@ -122,7 +122,7 @@ The server decides what each person gets, not the page, so the same holds for a 
 | **Settings in the API** | No repository and no branch | Both (approvers too) |
 | **Errors of a test call or a connection** | A fixed text in plain words | The text of the server or provider |
 
-Keys, agents, usage and connections are each person's own, as before. Where something is not open to the reader, a page says **Not open to you** (in audit-only mode, **No rule for you**).
+Keys, agents, usage and connections are each person's own, as before; who created an agent or issued its key is shown only when it was the reader. Where something is not open to the reader, a page says **Not open to you** (in audit-only mode, **No rule for you**).
 
 The same pages for a person who is not an admin, then for an admin:
 

@@ -11,6 +11,7 @@
         ],
         "name": "all-rule",
         "ready": "True",
+        "reason": "Ready",
         "servers": [],
         "users": []
       }
@@ -48,6 +49,12 @@
     "status": 200
   },
   "/api/agents/AGENT": {
+    "body": {
+      "error": "no such agent"
+    },
+    "status": 404
+  },
+  "/api/agents/nightly-report": {
     "body": {
       "error": "no such agent"
     },
@@ -271,6 +278,25 @@
         "requestedAt": "2026-10-11T08:00:00Z",
         "requestedBy": "private-asker@example.com",
         "serverName": "billing",
+        "settings": {
+          "args": [
+            "--private-argument"
+          ],
+          "env": [
+            {
+              "name": "MODE",
+              "value": "private-mode"
+            },
+            {
+              "name": "TOKEN",
+              "secretKeyRef": {
+                "key": "token",
+                "name": "private-env-secret"
+              }
+            }
+          ],
+          "mcpPort": 9000
+        },
         "state": "",
         "transport": "streamable-http",
         "url": "https://private-billing.example/mcp"
@@ -291,6 +317,11 @@
         "requestedAt": "2026-10-11T08:00:00Z",
         "requestedBy": "viewer@example.com",
         "serverName": "tickets",
+        "settings": {
+          "args": [
+            "--private-argument"
+          ]
+        },
         "state": "PullRequestUnknown",
         "transport": "streamable-http",
         "url": "https://tickets.example/mcp"
@@ -343,16 +374,11 @@
         "frontDoor": false,
         "gitManaged": false,
         "name": "local",
-        "newTools": 0,
+        "newTools": 1,
         "ready": "True",
         "rules": [],
         "toolPinningOff": false,
-        "tools": [
-          {
-            "description": "Echo",
-            "name": "echo"
-          }
-        ],
+        "tools": [],
         "transport": "stdio"
       }
     ],

@@ -36,7 +36,8 @@ func serversFixtureOwn(t *testing.T, ownSecrets []string) (http.Handler, client.
 	timeSrv := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "time", Namespace: testNS},
 		Spec: v1.ServerSpec{Image: timeDigest, Transport: "stdio", DisplayName: "Time"},
 		Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "convert_time"}, {Name: "get_current_time"}},
-			Conditions: []metav1.Condition{{Type: "Ready", Status: "True", Reason: "Running", Message: "running"}}}}
+			ApprovedTools: []v1.ToolPin{{Name: "convert_time"}, {Name: "get_current_time"}}, // as the controller pins them at the first read
+			Conditions:    []metav1.Condition{{Type: "Ready", Status: "True", Reason: "Running", Message: "running"}}}}
 	engTime := &v1.AccessRule{ObjectMeta: metav1.ObjectMeta{Name: "eng-time", Namespace: testNS},
 		Spec: v1.AccessRuleSpec{Groups: []string{"eng"}, Servers: []v1.ServerAccess{{Name: "time", Tools: []string{"get_current_time"}}}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(timeSrv, engTime).

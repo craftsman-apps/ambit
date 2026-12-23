@@ -11,6 +11,7 @@
         ],
         "name": "all-rule",
         "ready": "True",
+        "reason": "Ready",
         "servers": [],
         "users": []
       },
@@ -26,6 +27,7 @@
         ],
         "name": "eng-rule",
         "ready": "True",
+        "reason": "Ready",
         "servers": [
           {
             "arguments": [
@@ -58,6 +60,7 @@
       ],
       "name": "eng-rule",
       "ready": "True",
+      "reason": "Ready",
       "servers": [
         {
           "arguments": [
@@ -101,6 +104,12 @@
     "status": 200
   },
   "/api/agents/AGENT": {
+    "body": {
+      "error": "no such agent"
+    },
+    "status": 404
+  },
+  "/api/agents/nightly-report": {
     "body": {
       "error": "no such agent"
     },
@@ -371,16 +380,11 @@
         "frontDoor": false,
         "gitManaged": false,
         "name": "local",
-        "newTools": 0,
+        "newTools": 1,
         "ready": "True",
         "rules": [],
         "toolPinningOff": false,
-        "tools": [
-          {
-            "description": "Echo",
-            "name": "echo"
-          }
-        ],
+        "tools": [],
         "transport": "stdio"
       }
     ],

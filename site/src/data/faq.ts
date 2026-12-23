@@ -84,7 +84,7 @@ export const GROUPS: Group[] = [
   ]},
   {id: 'limits', title: 'Limits and status', items: [
     {id: 'experimental', q: 'What is experimental?', a: [
-      'In 0.9.x: agents, the public front door for hosted platforms, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.8.x. The rest of Ambit is alpha: the API is `v1alpha1`.']},
+      'In 0.10.x: agents, the public front door for hosted platforms, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.8.x. The rest of Ambit is alpha: the API is `v1alpha1`.']},
     {id: 'latency', q: 'Does Ambit slow down calls?', a: [
       'A little. In the Ambit Proven report of 0.9.0, measured on a GitHub-hosted runner, Ambit added 0.8 to 1.5 ms at the median to a model call, and 2.1 to 3.1 ms at the median to an MCP tool call through the guard. Real clusters differ: [the method](/docs/performance) shows how to measure it on yours.']},
     {id: 'not-use', q: 'When should I not use Ambit?', a: [

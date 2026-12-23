@@ -170,8 +170,12 @@ export const useModels = (o?: Fresh) => useQuery({ queryKey: ["models"], ...o, q
 export const useRules = (o?: Fresh) => useQuery({ queryKey: ["rules"], ...o, queryFn: () => getJSON<RuleView[]>("/api/access-rules") });
 // The budgets (admins only: pass { enabled } for a page that others open too). One query key for every page that reads them.
 export type UserUse = { email: string; used: number; spent: number };
+// One limit of a Budget with what is used of it in the current window: used for the whole group, users for a person limit.
+export type BudgetLimit = { window: "month" | "week" | "day" | "minute"; kind: "dollars" | "requests"; per: "group" | "person"; limit: number;
+  used: number | null; percent: number | null; users?: { email: string; used: number; percent: number }[]; resetsAt: string; countedSince?: string };
 export type BudgetView = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: UserUse[];
   groupDollarLimit: string; userDollarLimit: string; groupSpent: number; groupMinuteLimit?: number | null; userMinuteLimit?: number | null;
+  groupWeekDollarLimit?: string; userWeekDollarLimit?: string; groupMonthDollarLimit?: string; userMonthDollarLimit?: string; limits?: BudgetLimit[]; places?: number;
   ready: string; reason?: string; message: string; resetsAt: string; countsMissing?: boolean; gitManaged: boolean; version: string };
 export const useBudgets = (o?: Fresh) => useQuery({ queryKey: ["budgets"], ...o, queryFn: () => getJSON<BudgetView[]>("/api/budgets") });
 // The gateway addresses for the setup steps and test calls (null when the console does not know them). It is the same request as

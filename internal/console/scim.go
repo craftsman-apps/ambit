@@ -879,7 +879,7 @@ func (s *SCIM) setBlocked(ctx context.Context, email string, blocked bool) (bool
 }
 
 // carryGrants adds the grants of this person's earlier incomplete attempts (newer than their last complete
-// record) to rec, so a retry's record still shows what the first attempt revoked.
+// record; not those of another holder of the address) to rec, so a retry's record still shows what the first attempt revoked.
 func (s *SCIM) carryGrants(ctx context.Context, rec *OffboardingRecord) {
 	var l corev1.SecretList
 	if err := s.Client.List(ctx, &l, client.InNamespace(s.store().Namespace), client.MatchingLabels{recordLabel: "true", grantUserLabel: userHash(rec.Email)}); err != nil {
@@ -892,6 +892,9 @@ func (s *SCIM) carryGrants(ctx context.Context, rec *OffboardingRecord) {
 		plain, err := s.store().open(l.Items[i].Data["record"])
 		var p OffboardingRecord
 		if err != nil || json.Unmarshal(plain, &p) != nil {
+			continue
+		}
+		if p.Person != "" && p.Person != rec.Person { // an earlier holder of the address
 			continue
 		}
 		if p.CompleteSuccess && p.At.After(lastComplete) {

@@ -117,8 +117,17 @@ func TestGuardLogsTheReasonOfEachRefusal(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("%d log lines, want 1: %+v", len(lines), lines)
 			}
+			if lines[0].msg != "service account token refused" {
+				t.Fatalf("message %q, want the neutral one", lines[0].msg)
+			}
 			if got := lines[0].attrs["reason"]; got != tc.reason {
 				t.Fatalf("reason %q, want %q", got, tc.reason)
+			}
+			if got := lines[0].attrs["audience"]; got != AdminAudience {
+				t.Fatalf("audience %q, want %q", got, AdminAudience)
+			}
+			if got := lines[0].attrs["left_out"]; got != "0" {
+				t.Fatalf("left_out %q, want 0 on the first line", got)
 			}
 			if got := lines[0].attrs["error"]; got != tc.errText {
 				t.Fatalf("error %q, want %q", got, tc.errText)
@@ -159,30 +168,39 @@ func TestGuardLogsOneLineForEachReasonInTenSeconds(t *testing.T) {
 			t.Fatalf("call %d: HTTP %d", i, code)
 		}
 	}
-	if n := len(c.all()); n != 1 {
-		t.Fatalf("8 refusals of one reason: %d log lines, want 1", n)
+	if lines := c.all(); len(lines) != 1 || lines[0].attrs["left_out"] != "0" {
+		t.Fatalf("8 refusals of one reason: log lines %+v, want 1 with left_out 0", lines)
 	}
-	if body := c.text(); strings.Contains(body, "49") || strings.Contains(body, "left out") || strings.Contains(body, "more") {
-		t.Fatalf("the log counts the refusals that were left out: %q", body)
-	}
-	// another reason in the same ten seconds
-	if code := guardCall(h, "unbound-auth"); code != 401 { // no pod
-		t.Fatalf("unbound token: HTTP %d", code)
-	}
-	if n := len(c.all()); n != 2 {
-		t.Fatalf("a second reason: %d log lines, want 2", n)
-	}
-	// just before the ten seconds the same reason is still left out
-	now = now.Add(guardLogEvery - time.Millisecond)
-	if guardCall(h, "bad-token") != 401 || len(c.all()) != 2 {
-		t.Fatalf("before %v: %d log lines, want 2", guardLogEvery, len(c.all()))
-	}
-	now = now.Add(time.Millisecond)
+	// one more before the ten seconds is left out too, and is counted in the next line of that reason
+	now = now.Add(guardLogEvery - 2*time.Millisecond)
 	if guardCall(h, "bad-token") != 401 {
 		t.Fatal("refused call failed")
 	}
-	if n := len(c.all()); n != 3 {
-		t.Fatalf("after %v: %d log lines, want 3", guardLogEvery, n)
+	// another reason in the same ten seconds is logged at once
+	if code := guardCall(h, "unbound-auth"); code != 401 { // no pod
+		t.Fatalf("unbound token: HTTP %d", code)
+	}
+	if lines := c.all(); len(lines) != 2 || lines[1].attrs["reason"] != "no pod" {
+		t.Fatalf("a second reason: log lines %+v, want 2", lines)
+	}
+	now = now.Add(2 * time.Millisecond) // ten seconds after the first line
+	if guardCall(h, "bad-token") != 401 {
+		t.Fatal("refused call failed")
+	}
+	lines := c.all()
+	if len(lines) != 3 || lines[2].attrs["reason"] != "not authenticated" || lines[2].attrs["left_out"] != "8" {
+		t.Fatalf("after %v: log lines %+v, want a third line for not authenticated with left_out 8", guardLogEvery, lines)
+	}
+	// once logged again the count starts from zero: 2 left out, then the next line says 2
+	guardCall(h, "bad-token")
+	guardCall(h, "bad-token")
+	now = now.Add(guardLogEvery)
+	if guardCall(h, "bad-token") != 401 {
+		t.Fatal("refused call failed")
+	}
+	lines = c.all()
+	if len(lines) != 4 || lines[3].attrs["left_out"] != "2" {
+		t.Fatalf("log lines %+v, want a fourth line with left_out 2", lines)
 	}
 }
 
@@ -322,5 +340,79 @@ func TestGuardLogNeverHoldsTheToken(t *testing.T) {
 	}
 	if w := guardCallFrom(h, tok, "10.0.0.9"); w.Code != 429 || strings.Contains(buf.String(), tok) {
 		t.Fatalf("busy: HTTP %d, log %q", w.Code, buf.String())
+	}
+}
+
+// The token is replaced in the API server's text before the cut to guardLogErrorMax, also where the text is cut.
+func TestGuardLogReplacesTheTokenInStatusErrorBeforeTheCut(t *testing.T) {
+	const tok = "made-up-token-XyZ-0123456789"
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	long := strings.Repeat("a", guardLogErrorMax-len(tok)/2) + tok + " tail " + tok + strings.Repeat("b", 30)
+	var buf bytes.Buffer
+	review := func(_ context.Context, tr *authnv1.TokenReview) error {
+		tr.Status.Authenticated = false
+		tr.Status.Error = long
+		return nil
+	}
+	g := ServiceAccountGuard{Review: review, Audience: AdminAudience, Subjects: []string{authSA},
+		Now: func() time.Time { return now }, log: slog.New(slog.NewTextHandler(&buf, nil))}
+	if code := guardCall(g.Wrap(okHandler()), tok); code != 401 {
+		t.Fatalf("HTTP %d, want 401", code)
+	}
+	out := buf.String()
+	if strings.Contains(out, tok) {
+		t.Fatalf("the log holds the token: %q", out)
+	}
+	for i := 0; i+8 <= len(tok); i += 4 {
+		if strings.Contains(out, tok[i:i+8]) {
+			t.Fatalf("the log holds a part of the token across the cut: %q", out)
+		}
+	}
+	// the replacement is in the text, counted before the cut
+	replaced := strings.ReplaceAll(long, tok, "[token]")
+	want := string([]rune(replaced)[:guardLogErrorMax])
+	quoted := strings.ReplaceAll(strings.ReplaceAll(want, `\`, `\\`), "\n", `\n`)
+	if !strings.Contains(out, `error="`+quoted+`"`) {
+		t.Fatalf("error value not the cut text with the token replaced: want %q in %q", quoted, out)
+	}
+}
+
+// The guard logs its expected audience and the same neutral message for every proxy that uses it.
+func TestGuardLogNamesItsAudience(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	for _, audience := range []string{AdminAudience, "ambit-dex-api", "ambit-console"} {
+		c := &logCapture{}
+		review := func(_ context.Context, tr *authnv1.TokenReview) error {
+			tr.Status.Authenticated = false
+			return nil
+		}
+		g := ServiceAccountGuard{Review: review, Audience: audience, Subjects: []string{authSA},
+			Now: func() time.Time { return now }, log: slog.New(c)}
+		g.Wrap(okHandler()).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+		// no token at all is refused before the review
+		lines := c.all()
+		if len(lines) != 1 || lines[0].msg != "service account token refused" || lines[0].attrs["audience"] != audience {
+			t.Fatalf("audience %q: log lines %+v", audience, lines)
+		}
+	}
+}
+
+// One refusal and ten thousand refusals of the same reason do not look the same: the next line gives the number left out.
+func TestGuardLogCountsManyRefusalsLeftOut(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	c := &logCapture{}
+	rv := newFakeReview()
+	h := guardWithLog(rv, &now, c)
+	for i := 0; i < 10001; i++ {
+		guardCall(h, "") // no token: no review, no limit, only the log limit
+	}
+	if lines := c.all(); len(lines) != 1 || lines[0].attrs["left_out"] != "0" {
+		t.Fatalf("log lines %+v, want one line with left_out 0", lines)
+	}
+	now = now.Add(guardLogEvery)
+	guardCall(h, "")
+	lines := c.all()
+	if len(lines) != 2 || lines[1].attrs["left_out"] != "10000" {
+		t.Fatalf("log lines %+v, want a second line with left_out 10000", lines)
 	}
 }

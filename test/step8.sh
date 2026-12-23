@@ -31,6 +31,8 @@ restore() {
   kubectl -n "$NS" delete "budgets.$G" eng --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "budgets.$G" ml --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p '{"spec":{"price":{"inputPerMillionTokens":"1.00","outputPerMillionTokens":"4.00","cachedInputPerMillionTokens":null,"cacheWriteInputPerMillionTokens":null}}}' >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete "models.$G" mock-native --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete accessrules.$G ml-research-mock-native --ignore-not-found >/dev/null 2>&1 || true
   flush
 }
 trap 'rc=$?; restore; on_exit $rc' EXIT
@@ -250,13 +252,91 @@ sleep 3
 pass "10 unpriced model refused to the capped group (403), allowed to others; a model priced 0 allowed and not charged"
 
 fresh
-# 11 · not charged: an answer without token counts, a stream cut off before them, embeddings; a normal one is
-n1=$(ask "$M" mock/echo NO-USAGE); ask "$M" mock/echo CUT true >/dev/null || true; e=$(ask "$M" mock/echo hi false /embeddings)
+# 11 · not charged: an answer without token counts that is not streamed, and embeddings (documented); a normal one is
+n1=$(ask "$M" mock/echo NO-USAGE); e=$(ask "$M" mock/echo hi false /embeddings)
 [[ "$n1" == 200 && "$e" == 200 ]] || fail "11 uncounted calls failed: no-usage $n1, embeddings $e"
 sleep 5
 [[ "$(spent)" =~ ^0?$ ]] || fail "11 uncounted calls were charged: $(spent)"   # the check before each answer adds 0, so 0 or no key
 ask "$M" mock/echo >/dev/null; wait_spent 3 "11 a normal answer after them"
-pass "11 not charged: no token counts, a stream cut off before them, embeddings (documented); a normal answer is (3 units)"
+pass "11 not charged: a buffered answer without token counts, embeddings (documented); a normal answer is (3 units)"
+
+# 11b · a streamed answer that ends without both token counts and a finish reason is charged an estimate: the input from
+#       the request's Content-Length / 4 (131072 tokens without one), the output from the request's maximum.
+kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1alpha1
+kind: Model
+metadata: { name: mock-native }
+spec:
+  displayName: Test model (messages and responses passed through, priced)
+  provider: OpenAI
+  model: mock/native
+  formats: [Completions, Messages, Responses]
+  baseURL: http://mock-llm.$NS.svc.cluster.local:8080/v1
+  credentialsRef: { name: ambit-llm-mock }
+  price: { inputPerMillionTokens: "1.00", outputPerMillionTokens: "4.00" }
+---
+apiVersion: $G/v1alpha1
+kind: AccessRule
+metadata: { name: ml-research-mock-native }
+spec: { groups: [ml-research], models: [mock-native] }
+YAML
+kubectl -n "$NS" wait "models.$G" mock-native --for=condition=Ready --timeout=120s >/dev/null
+kubectl -n "$NS" apply -f test/llm/router.yaml >/dev/null
+kubectl -n "$NS" wait modelrouters.ambitproject.dev/auto --for=condition=Ready --timeout=120s >/dev/null
+wait_policy '"mock/native": [1000000u, 4000000u]'
+fresh
+# est LENGTH OUT: the units of an estimate for a request of LENGTH bytes and OUT output tokens at $1 / $4 per million
+est() { echo $(( ($1 / 4 * 1000000 + $2 * 4000000 + 9999999) / 10000000 )); }
+chat() { printf '{"model":"%s","stream":true,"max_tokens":100,"messages":[{"role":"user","content":"%s"}]}' "$1" "$2"; }
+# cut_check NAME PATH BODY WANT [curl options]: one streamed request; the spend grows by exactly WANT units
+cut_check() {
+  local name=$1 path=$2 body=$3 want=$4 s0 c d; shift 4
+  s0=$(spent)
+  c=$(command curl -s -o "$W/cut" -w '%{http_code}' --max-time "${MAXT:-60}" -H "Authorization: Bearer $M" -H 'Content-Type: application/json' "$@" --data-binary "$body" "$MOCK$path" || true)
+  for _ in $(seq 1 30); do [[ "$(spent)" != "$s0" ]] && break; sleep 1; done
+  sleep 2   # a second charge would be there by now
+  d=$(( $(spent) - ${s0:-0} ))
+  [[ "$c" == 200 && "$d" == "$want" ]] || fail "$name: status $c, charged $d units (want 200, $want)"
+}
+since_cut=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
+b=$(chat mock/echo CUT); cut_check "11b chat completions, ends before any count" /chat/completions "$b" "$(est ${#b} 100)"
+b=$(chat mock/echo CUTFIN); cut_check "11b finish chunk sent, usage chunk not" /chat/completions "$b" "$(est ${#b} 100)"
+b=$(chat mock/echo STALL); MAXT=4 cut_check "11b the client leaves mid-answer" /chat/completions "$b" "$(est ${#b} 100)"
+b=$(chat mock/echo STALLFIN); MAXT=4 cut_check "11b the client leaves after the finish chunk, before the usage chunk" /chat/completions "$b" "$(est ${#b} 100)"
+b=$(chat mock/echo CUT); cut_check "11b Anthropic messages to an OpenAI-format provider" /messages "$b" "$(est ${#b} 100)"
+b=$(chat mock/echo CUTFIN); cut_check "11b Anthropic messages translated, finish chunk without usage" /messages "$b" "$(est ${#b} 100)"
+b='{"model":"mock/echo","stream":true,"max_output_tokens":100,"input":"CUT"}'; cut_check "11b responses" /responses "$b" "$(est ${#b} 100)"
+# A provider that speaks the format itself. Anthropic messages sends the input count first: that count is used (12
+# tokens), the output is the estimate.
+b=$(chat mock/native CUT); cut_check "11b messages passed through, ends after message_start" /messages "$b" "$(est 48 100)"
+b='{"model":"mock/native","stream":true,"max_output_tokens":100,"input":"CUT"}'; cut_check "11b responses passed through" /responses "$b" "$(est ${#b} 100)"
+b=$(chat auto "python CUT"); cut_check "11b a router name (auto → mock-echo)" /chat/completions "$b" "$(est ${#b} 100)"
+# A client cannot set the length: not with a header of the metadata's name, not with the body's metadata field.
+b='{"model":"mock/echo","stream":true,"max_tokens":100,"metadata":{"ambit_content_length":"1"},"messages":[{"role":"user","content":"CUT"}]}'
+cut_check "11b a client's own length is not read (chat)" /chat/completions "$b" "$(est ${#b} 100)" -H 'ambit_content_length: 1'
+cut_check "11b a client's own length is not read (messages)" /messages "$b" "$(est ${#b} 100)" -H 'ambit_content_length: 1'
+b=$(chat mock/echo CUT); cut_check "11b chunked upload: no length" /chat/completions "$b" "$(est 524288 100)" -H 'Transfer-Encoding: chunked'
+printf '%s' "$b" | gzip -c >"$W/cut.gz"; cut_check "11b compressed body" /chat/completions "@$W/cut.gz" "$(est 524288 100)" -H 'Content-Encoding: gzip'
+# Audit: each of those 14 calls is marked, and the kept length is in no record.
+q="SELECT countIf(LogAttributes['ambit.counts_unknown'] = 'true'), countIf(mapContains(LogAttributes, 'ambit_content_length')) FROM otel.otel_logs WHERE Timestamp >= '$since_cut' AND LogAttributes['jwt.email'] = 'user09@example.com'"
+wait_for 120 '[[ $(ch "$q") == 14$'"'"'\t'"'"'0 ]]' || fail "11b marked records and records with the length: $(ch "$q") (want 14 0)"
+pass "11b a streamed answer without counts is charged an estimate: chat completions, messages, responses and a router name; marked in Audit"
+# A complete streamed answer is charged once, by its counts, direct and by a router name.
+s0=$(spent); ask "$M" mock/echo hi true >/dev/null; wait_spent $(( s0 + 3 )) "11c a complete stream"
+s0=$(spent); ask "$M" auto python true >/dev/null; wait_spent $(( s0 + 3 )) "11c a complete routed stream"; sleep 2
+[[ "$(spent)" == $(( s0 + 3 )) ]] || fail "11c a complete routed stream was charged twice: $(spent) after $s0"
+pass "11c a complete streamed answer is charged once by its counts (3 units), direct and routed"
+# 11d · the model gets stream_options as include_usage alone, so the counts come once, at the end (3 units).
+s0=$(spent)
+c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+  -d '{"model":"mock/echo","stream":true,"stream_options":{"continuous_usage_stats":true,"include_usage":false},"messages":[{"role":"user","content":"hi"}]}' "$MOCK/chat/completions")
+[[ "$c" == 200 ]] || fail "11d status $c: $(cat "$W/llm")"
+wait_spent $(( s0 + 3 )) "11d a complete stream with the client's own stream_options"; sleep 2
+[[ "$(spent)" == $(( s0 + 3 )) ]] || fail "11d charged twice: $(spent) after $s0"
+pass "11d a client's stream_options are replaced: the answer is charged once by the real counts (3 units)"
+kubectl -n "$NS" delete -f test/llm/router.yaml >/dev/null
+kubectl -n "$NS" delete "models.$G" mock-native >/dev/null
+kubectl -n "$NS" delete accessrules.$G ml-research-mock-native >/dev/null
 
 fresh
 # 12 · a price change applies to new answers only (10 / 40 per million: 12 + 12 = 24 units an answer)
@@ -272,10 +352,16 @@ cache_prices() { kubectl -n "$NS" patch "models.$G" mock-echo --type=merge -p "{
 cache_prices '"0.10"' '"1.25"'; wait_policy '"mock/echo": [1000000u, 4000000u, 100000u, 1250000u]'
 s0=$(spent)
 ask "$M" mock/echo CACHED >/dev/null; wait_spent $(( ${s0:-0} + 55 )) "12b answer with cache reads and writes (earlier spend ${s0:-0} + 55)"
+# The same counts in a streamed answer and in Anthropic messages, buffered and streamed.
+for how in "true /chat/completions" "false /messages" "true /messages"; do
+  read -r stream path <<<"$how"
+  s0=$(spent)
+  ask "$M" mock/echo CACHED "$stream" "$path" >/dev/null; wait_spent $(( s0 + 55 )) "12b cache counts, stream $stream $path"
+done
 cache_prices null null; wait_policy '"mock/echo": [1000000u, 4000000u]'
 s0=$(spent)
 ask "$M" mock/echo CACHED >/dev/null; wait_spent $(( s0 + 102 )) "12b the same answer without cache prices: every input token at the input price"
-pass "12b cache prices: 55 units with them, 102 without"
+pass "12b cache prices: 55 units with them (chat completions and messages, buffered and streamed), 102 without"
 
 fresh
 # 14 · the price changes while a streamed answer is still running (its usage arrives 25 s after it starts):
@@ -324,12 +410,6 @@ for _ in $(seq 1 30); do [[ "$(spent)" != "$s0" ]] && break; sleep 1; done
 d=$(( $(spent) - ${s0:-0} ))
 [[ "$c" == 200 && "$d" == 3 ]] || fail "17 routed stream without usage: status $c, charged $d (want 3)"
 pass "17 a routed stream with include_usage false is charged (3 units)"
-# 18 · a routed stream cut off before its token counts is not charged, like a direct one (check 11)
-s0=$(spent)
-route_ask "$M" r18 '{"model":"auto","stream":true,"messages":[{"role":"user","content":"python CUT"}]}' >/dev/null || true
-sleep 5
-[[ "$(spent)" == "$s0" ]] || fail "18 a cut-off routed stream was charged: $(( $(spent) - ${s0:-0} ))"
-pass "18 a routed stream cut off before its token counts is not charged (same as a direct one)"
 at_case_where 19 AT-GHSA-xc9f-qph6-mm88
 # 19 · while a dollar cap exists (its route policy has a transformation), a client's x-ambit-route is still removed
 #      ("python" routes to the priced mock-echo; the default, mock-unpriced, is refused to the capped group)
@@ -379,7 +459,7 @@ new_minute; m=$(minute); codes=""
 for i in 1 2 3 4 5 6; do codes+="$(ask_m "$M" mock/echo "a$i") "; done
 ra=$(retry_after a4); used=$(rpm_used ml-research user09@example.com "$m"); left=$(( m + 60 - $(date -u +%s) + 1 ))
 [[ "$codes" == "200 200 200 429 429 429 " && "$used" == 6 ]] || fail "20a per minute 3: $codes counter $used (want 3 x 200, 3 x 429, 6)"
-grep -q '"code":"budget_exceeded"' "$W/m-a4" && grep -q 'per minute' "$W/m-a4" || fail "20a refusal body: $(cat "$W/m-a4")"
+grep -q '"code":"budget_exceeded"' "$W/m-a4" && grep -q 'resets at the next full minute' "$W/m-a4" || fail "20a refusal body: $(cat "$W/m-a4")"
 (( ra >= 1 && ra <= 60 && ra <= left + 3 )) || fail "20a Retry-After $ra, want 1..60 and at most the $left s left in the minute"
 qlim20="SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since_rpm' AND LogAttributes['ambit.limit'] = 'user:requests:minute' AND LogAttributes['ambit.limit_group'] = 'ml-research' AND LogAttributes['jwt.email'] = 'user09@example.com' AND (LogAttributes['http.status'] = '429' OR LogAttributes['http.response.status_code'] = '429')"
 wait_for 120 '[[ $(ch "$qlim20") == 3 ]]' || fail "20a the three minute refusals are not recorded exactly once each with limit user:requests:minute and group ml-research: $(ch "$qlim20")"

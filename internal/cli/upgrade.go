@@ -499,12 +499,21 @@ func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, 
 // valkeyVolumeOn is the first release whose bundled Valkey keeps its counters on a volume.
 const valkeyVolumeOn = "0.10.0"
 
-// warnValkeyVolume says, before the question, that this upgrade gives the bundled Valkey a volume, and when the cluster has
-// no default StorageClass for it (R4).
+// warnValkeyVolume says, before the question, that this upgrade gives the bundled Valkey a volume (and when the cluster has
+// no default StorageClass for it, R4), or that it removes the volume it has.
 func (a *app) warnValkeyVolume(ctx context.Context, p *out.Printer, c *kube.Clients, h helmx.Client, rel *helmx.Release, vals map[string]any) {
-	on, _ := lookup(vals, "limits.enabled").(bool)
-	host, _ := lookup(vals, "limits.valkey.external.address").(string)
-	if !semverLess(rel.ChartVersion, valkeyVolumeOn) || !on || host != "" || lookup(vals, "limits.valkey.persistence.enabled") == false {
+	now := !semverLess(rel.ChartVersion, valkeyVolumeOn)
+	if now {
+		// Does the release have the volume? Its computed values say; when they cannot be read, nothing is said.
+		all, err := h.Values(rel.Name, true)
+		now = err == nil && wantsValkeyVolume(all)
+	}
+	next := wantsValkeyVolume(vals)
+	switch {
+	case now && !next:
+		p.Line("%s This upgrade removes the volume of the bundled Valkey (ambit-valkey-data) and the data on it: the budget counts start again.", p.Mark("warn"))
+		return
+	case !semverLess(rel.ChartVersion, valkeyVolumeOn) || !next:
 		return
 	}
 	p.Line("%s The bundled Valkey keeps the budget counters on a volume since %s: %s of the default StorageClass. The counts of the current day start again once, at this upgrade.", p.Mark("warn"), valkeyVolumeOn, sizeOr(vals, "limits.valkey.persistence.size", "1Gi"))
@@ -513,6 +522,13 @@ func (a *app) warnValkeyVolume(ctx context.Context, p *out.Printer, c *kube.Clie
 		p.Line("%s %s %s", p.Mark("warn"), r.ID, r.Message)
 		p.Line("  The volume would stay pending: mark a StorageClass as default, or set limits.valkey.persistence.enabled to false.")
 	}
+}
+
+// wantsValkeyVolume says that the chart makes the volume of the bundled Valkey with these values.
+func wantsValkeyVolume(vals map[string]any) bool {
+	on, _ := lookup(vals, "limits.enabled").(bool)
+	host, _ := lookup(vals, "limits.valkey.external.address").(string)
+	return on && host == "" && lookup(vals, "limits.valkey.persistence.enabled") != false
 }
 
 // warnGatewayNamespaces says, before the question, that the chart of 0.9.0 refuses these values: agentgateway.rbac.gatewayNamespaces

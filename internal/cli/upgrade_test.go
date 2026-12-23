@@ -835,7 +835,34 @@ func TestUpgradeWarnsAboutTheValkeyVolume(t *testing.T) {
 			r.helm.list, r.helm.values = installed(tc.from, "deployed", time.Now()), map[string]map[string]any{"ambit/user": tc.values}
 			r.ctrl = fakeCtrl(nil)
 			code, s := r.run("upgrade", "--yes")
-			if got := strings.Contains(s, gets); code != 0 || got != tc.warn || strings.Contains(s, "no default StorageClass") != tc.warn {
+			if got := strings.Contains(s, gets); code != 0 || got != tc.warn || strings.Contains(s, "no default StorageClass") != tc.warn || strings.Contains(s, "removes the volume") {
+				t.Errorf("exit %d, warning = %v, want %v\n%s", code, got, tc.warn, s)
+			}
+		})
+	}
+}
+
+// An upgrade that turns the volume off says that its data goes.
+func TestUpgradeWarnsThatTheValkeyVolumeIsRemoved(t *testing.T) {
+	limits := func(valkey map[string]any) map[string]any {
+		return map[string]any{"evidence": map[string]any{"enabled": false}, "limits": map[string]any{"enabled": true, "valkey": valkey}}
+	}
+	for name, tc := range map[string]struct {
+		file string
+		warn bool
+	}{
+		"volume off":      {"evidence: {enabled: false}\nlimits: {enabled: true, valkey: {persistence: {enabled: false}}}\n", true},
+		"limits off":      {"evidence: {enabled: false}\nlimits: {enabled: false}\n", true},
+		"external Valkey": {"evidence: {enabled: false}\nlimits: {enabled: true, valkey: {external: {address: \"vk:6379\"}}}\n", true},
+		"volume kept":     {"evidence: {enabled: false}\nlimits: {enabled: true}\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRig(t)
+			version = "0.10.0"
+			r.helm.list, r.helm.values = installed("0.10.0", "deployed", time.Now()), map[string]map[string]any{"ambit/user": limits(nil), "ambit/all": limits(nil)}
+			os.WriteFile(r.path("f.yaml"), []byte(tc.file), 0o600)
+			code, s := r.run("upgrade", "--yes", "-f", r.path("f.yaml"))
+			if got := strings.Contains(s, "removes the volume of the bundled Valkey"); code != 0 || got != tc.warn {
 				t.Errorf("exit %d, warning = %v, want %v\n%s", code, got, tc.warn, s)
 			}
 		})

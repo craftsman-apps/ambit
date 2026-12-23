@@ -131,7 +131,11 @@ default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps V
   by side.
 - **With Argo CD** and no pruning, the old Deployment `ambit-valkey` stays and the Application shows `OutOfSync`
   (requires pruning). Its pod gets no traffic. Delete it: `kubectl -n <namespace> delete deployment ambit-valkey`.
-- **Rollback** to an earlier chart removes the volume claim with its data, and counts start again.
+- **Rollback** to an earlier chart with Helm removes the volume claim with its data, and counts start again.
+- **Rollback with Argo CD without pruning:** the StatefulSet and the claim stay, and the Service of the earlier chart also
+  selects the StatefulSet's pod, so two stores would count side by side (limits grow, sign-ins fail at random). Before the
+  rollback, or together with it, run `kubectl -n <namespace> delete statefulset ambit-valkey` and
+  `kubectl -n <namespace> delete pvc ambit-valkey-data`.
 
 [Install](install.md#your-own-clickhouse-and-valkey) says what is on the volume.
 

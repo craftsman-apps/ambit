@@ -164,7 +164,7 @@ A ticket lives 11 minutes: a step that waits longer is refused, and the person s
 request of a sign-in writes a ticket, so it has its own limit, `oauth.rateLimit.signInStartsPerMinute` (40 a minute per
 public address; see [Limits](#limits)). When a ticket cannot be written, the step is refused with **503** and recorded
 (`store-full`: Valkey is full and refuses writes; `store-unavailable`: Valkey does not answer). The bundled Valkey may use
-`limits.valkey.maxMemory` (96mb, below its container limit of 128Mi) and, when that is full, removes the keys that expire
+`limits.valkey.maxMemory` (96mb, below its container limit: 256Mi with a volume, 128Mi without) and, when that is full, removes the keys that expire
 soonest (`limits.valkey.maxMemoryPolicy: volatile-ttl`): the keys go in the order in which they end, so the minute
 rate-limit counters and the tickets go first and the longer budget counters last, and the gateways keep working. **During a flood that fills Valkey, the minute rate limits can restart
 early** (a caller's count for the current minute is removed, so the caller gets a full minute's limit again), and a sign-in

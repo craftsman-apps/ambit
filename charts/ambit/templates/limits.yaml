@@ -17,7 +17,7 @@
 {{- $vp := .Values.limits.valkey.persistence | default dict }}
 {{- $persist := ternary $vp.enabled true (hasKey $vp "enabled") }}
 {{- /* ambit-auth keeps one-use sign-in tickets here (docs/oauth.md): with OAuth, no write may be lost. */}}
-{{- $fsync := ternary "always" "everysec" (eq (toString (.Values.oauth | default dict).enabled) "true") }}
+{{- $fsync := ternary "always" "everysec" (not (empty (.Values.oauth | default dict).enabled)) }}
 {{- if $persist }}
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -39,6 +39,9 @@ metadata:
 spec:
   serviceName: ambit-valkey
   replicas: 1
+  # An update also replaces a pod that is not Ready (for example one that waits for a volume that cannot be made), so a
+  # corrected value takes effect without a step by hand. With one replica the old pod still stops first.
+  podManagementPolicy: Parallel
   selector:
     matchLabels: { app.kubernetes.io/name: ambit-valkey }
   template:

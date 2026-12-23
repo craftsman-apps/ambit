@@ -1928,6 +1928,7 @@ if want == "absent":
     sys.exit()
 sts = named["StatefulSet", "ambit-valkey"]["spec"]; pod = sts["template"]["spec"]; c = pod["containers"][0]
 labels = sts["template"]["metadata"]["labels"]; selector = named["Service", "ambit-valkey"]["spec"]["selector"]
+assert sts["podManagementPolicy"] == "Parallel"
 assert sts["replicas"] == 1 and sts.get("updateStrategy", {}).get("type", "RollingUpdate") == "RollingUpdate" and "volumeClaimTemplates" not in sts
 assert selector.items() <= labels.items() and not selector.items() <= {"app.kubernetes.io/name": "ambit-valkey"}.items(), selector
 assert named["Deployment", "ambit-ratelimit"]["spec"]["template"]["metadata"]["annotations"] == {"ambitproject.dev/store": "statefulset"}
@@ -1951,6 +1952,7 @@ vkcheck absent "external Valkey" --set limits.enabled=true --set limits.valkey.e
 vkcheck "1Gi everysec" "volume on, OAuth off" --set limits.enabled=true
 vkcheck "2Gi everysec" "volume size from the values" --set limits.enabled=true --set limits.valkey.persistence.size=2Gi
 vkcheck "1Gi always" "volume on, OAuth on" "${oav[@]}"
+vkcheck "1Gi always" "OAuth on as a text value" "${oav[@]}" --set-string oauth.enabled=True
 vkcheck none "volume off" --set limits.enabled=true --set limits.valkey.persistence.enabled=false
 vkcheck none "volume off, OAuth on" "${oav[@]}" --set limits.valkey.persistence.enabled=false
 # helm upgrade --reuse-values from 0.9.0 has no limits.valkey.persistence: the volume is on.

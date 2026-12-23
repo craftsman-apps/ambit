@@ -178,10 +178,12 @@ if [[ -n ${CLI_PREVIOUS:-} ]]; then
   kubectl delete validatingadmissionpolicybinding safe-upgrades.gateway.networking.k8s.io validatingadmissionpolicy safe-upgrades.gateway.networking.k8s.io --ignore-not-found >/dev/null || fail "5 delete the Gateway API upgrade policy"
   kubectl get crd -o name | grep 'gateway.networking.k8s.io$' | xargs -r kubectl delete --wait >/dev/null || fail "5 delete the kept Gateway API CRDs"
   R=https://github.com/craftsman-apps/ambit/releases/download/v$CLI_PREVIOUS
-  curl -fsSL "$R/crds.yaml" -o "$W/crds.yaml" && curl -fsSL "$R/quickstart.yaml" -o "$W/quickstart-prev.yaml" || fail "5 download v$CLI_PREVIOUS"
+  curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "$R/crds.yaml" -o "$W/crds.yaml" && curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "$R/quickstart.yaml" -o "$W/quickstart-prev.yaml" || fail "5 download v$CLI_PREVIOUS"
   kubectl apply --server-side --force-conflicts -f "$W/crds.yaml" >/dev/null
-  helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version "$CLI_PREVIOUS" -n "$NS" --create-namespace --wait >/dev/null || fail "5 helm install ambit-crds $CLI_PREVIOUS"
-  helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version "$CLI_PREVIOUS" -n "$NS" -f "$W/quickstart-prev.yaml" --wait --timeout 10m >/dev/null || fail "5 helm install ambit $CLI_PREVIOUS"
+  .github/scripts/retry-network.sh "helm pull ambit-crds $CLI_PREVIOUS" helm pull oci://ghcr.io/craftsman-apps/charts/ambit-crds --version "$CLI_PREVIOUS" -d "$W" >/dev/null || fail "5 helm install ambit-crds $CLI_PREVIOUS"
+  helm install ambit-crds "$W/ambit-crds-$CLI_PREVIOUS.tgz" -n "$NS" --create-namespace --wait >/dev/null || fail "5 helm install ambit-crds $CLI_PREVIOUS"
+  .github/scripts/retry-network.sh "helm pull ambit $CLI_PREVIOUS" helm pull oci://ghcr.io/craftsman-apps/charts/ambit --version "$CLI_PREVIOUS" -d "$W" >/dev/null || fail "5 helm install ambit $CLI_PREVIOUS"
+  helm install ambit "$W/ambit-$CLI_PREVIOUS.tgz" -n "$NS" -f "$W/quickstart-prev.yaml" --wait --timeout 10m >/dev/null || fail "5 helm install ambit $CLI_PREVIOUS"
   rc=0; "${A[@]}" upgrade "${VALUES[@]}" --chart-dir charts --yes > "$W/j3.log" 2>&1 || rc=$?
   cat "$W/j3.log"
   [[ $rc == 0 || $rc == 3 ]] || fail "5 ambit upgrade from $CLI_PREVIOUS exited $rc"

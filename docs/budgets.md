@@ -240,8 +240,11 @@ spec:
 - Each field is from 1 to 1,000,000. A Budget may have only per-minute limits. Daily and per-minute limits both
   apply: any limit that is over refuses the request.
 - The counts are kept in Valkey. The one the chart installs keeps them on a volume, so a restart does not set them to
-  zero ([Install](install.md#your-own-clickhouse-and-valkey)). While Valkey is away, requests are not counted
-  (`limits.failureMode: FailOpen`) or are refused (`FailClosed`), and the cost of an answer that ends then is lost.
+  zero ([Install](install.md#your-own-clickhouse-and-valkey)).
+- While Valkey is away, a request that a limit applies to is answered at once: with `limits.failureMode: FailOpen`
+  (the default) it passes and is not counted, with `FailClosed` it is refused. The cost of an answer that ends then is
+  lost. If Valkey stops answering without closing its connections, or needs more than 1 second for an answer, such a
+  request waits up to 2 seconds and is then handled the same way.
 - The console's Budgets page shows the use of the current minute. The count starts again at the next minute.
 
 ## The Budgets page

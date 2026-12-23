@@ -194,6 +194,18 @@ default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps V
   there is no store: requests are not counted (`FailOpen`) or are refused (`FailClosed`), the front door refuses every
   request with 400, and a sign-in step can be refused. The Service selects only the new pod, so the two never count side
   by side.
+- **Model calls of people with a Budget can wait about 20 seconds** while the store moves to its volume, and then pass
+  uncounted (`FailOpen`) or are refused (`FailClosed`). A client with a shorter time limit sees a failed call. The
+  rate limit service of the earlier release, which answers until the new store is ready, waits for a store that is away.
+  To avoid this, run these two commands before the upgrade; they restart `ambit-ratelimit` while the store is there:
+
+  ```sh
+  kubectl -n <namespace> set env deploy/ambit-ratelimit REDIS_POOL_ON_EMPTY_BEHAVIOR=ERROR REDIS_TIMEOUT=1s
+  kubectl -n <namespace> rollout status deploy/ambit-ratelimit
+  ```
+
+  The new chart sets the same two values, so the upgrade has no conflict with this step. With Argo CD and self-heal, the
+  step is undone before the upgrade and does not help.
 - **With Argo CD** and no pruning, the old Deployment `ambit-valkey` stays and the Application shows `OutOfSync`
   (requires pruning). Its pod gets no traffic. Delete it: `kubectl -n <namespace> delete deployment ambit-valkey`.
 - **Rollback** to an earlier chart with Helm removes the volume claim with its data, and counts start again.

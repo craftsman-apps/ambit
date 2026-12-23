@@ -130,6 +130,12 @@ spec:
             - { name: REDIS_AUTH, value: "default:$(VALKEY_PASSWORD)" }
             {{- end }}
             - { name: USE_STATSD, value: "false" }
+            # While Valkey is away, a call gets an answer at once, so that limits.failureMode applies (#1268). The default
+            # makes it wait 20 s for a connection. ERROR: an error when there is no connection at all; connections that are
+            # busy still count, so load alone does not cause it. 1s: the longest wait for a reply (2 s for a whole command),
+            # for a connection that stops answering without closing. docs/upgrading.md gives the same two values.
+            - { name: REDIS_POOL_ON_EMPTY_BEHAVIOR, value: "ERROR" }
+            - { name: REDIS_TIMEOUT, value: "1s" }
             # A week begins on Monday and a month on its first day, both at 00:00 UTC. The window's start is part of the
             # counter's key, so these are not values: a change would set every week and month count to 0.
             - { name: WEEK_RATE_LIMIT_RESET_DAY, value: Monday }

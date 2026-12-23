@@ -22,7 +22,6 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/apprecord"
 	"github.com/craftsman-apps/ambit/internal/controller"
-	"github.com/craftsman-apps/ambit/internal/identity"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -121,6 +120,15 @@ type RequestInput struct {
 // remoteURLRE is the CRD's pattern: no query or fragment, where tokens tend to leak.
 var remoteURLRE = regexp.MustCompile(`^https?://[^/?#]+(/[^?#]*)?$`)
 
+// hasUserInfo says whether the address has a user name or password before the host. Such an address is refused: addresses
+// are stored, shown and written to the audit, so they are no place for a secret.
+func hasUserInfo(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.User != nil
+}
+
+const noUserInfo = "must not contain a user name or password (the part before @): an address is not a safe place for a secret"
+
 // validURL parses a server or app URL fully: the pattern alone lets through a bad port ("host:bad"),
 // a bad escape ("%zz") or an empty host, which later code would trip over.
 func validURL(raw string) bool {
@@ -128,7 +136,7 @@ func validURL(raw string) bool {
 		return false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" {
+	if err != nil || u.Hostname() == "" || u.User != nil {
 		return false
 	}
 	if p := u.Port(); p != "" {
@@ -178,7 +186,7 @@ func (c *Catalog) servers(r *http.Request) ([]v1.Server, error) {
 	return l.Items, nil
 }
 
-func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session) {
+func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, sess Session) {
 	servers, err := c.servers(r)
 	if err != nil {
 		serverErr(w, err)
@@ -189,7 +197,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 		serverErr(w, err)
 		return
 	}
-	out := []ServerView{}
+	out, own := []ServerView{}, []CatalogServer{}
 	for _, s := range servers {
 		v := ServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, Image: s.Spec.Image, URL: s.Spec.URL, Connection: s.Spec.Connection, Transport: s.Spec.Transport,
 			Ready: "Unknown", Tools: listedTools(s.Status.Tools), RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
@@ -202,7 +210,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 		if cond := meta.FindStatusCondition(s.Status.Conditions, "Ready"); cond != nil {
 			v.Ready, v.Message = string(cond.Status), cond.Message
 		}
-		if s.Spec.Connection != "" && c.Tools != nil {
+		if seesAll(sess) && s.Spec.Connection != "" && c.Tools != nil {
 			if who, ok, err := c.Tools.readerOf(r.Context(), &s); err != nil {
 				slog.Warn("cannot look up the tool reader", "server", s.Name, "error", err)
 			} else if ok {
@@ -216,11 +224,19 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 			v.ToolsRead, v.ToolsReadMessage, v.ToolsReadReason = string(cond.Status), cond.Message, cond.Reason
 		}
 		for _, ar := range rules {
-			if slices.ContainsFunc(ar.Spec.Servers, func(sa v1.ServerAccess) bool { return sa.Name == s.Name }) {
+			if (seesAll(sess) || ruleApplies(ar.Spec, sess)) && slices.ContainsFunc(ar.Spec.Servers, func(sa v1.ServerAccess) bool { return sa.Name == s.Name }) {
 				v.Rules = append(v.Rules, ar.Name)
 			}
 		}
+		if !seesAll(sess) {
+			own = append(own, catalogServer(s, v, v.Rules))
+			continue
+		}
 		out = append(out, v)
+	}
+	if !seesAll(sess) {
+		writeJSON(w, http.StatusOK, own)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -547,7 +563,7 @@ func (c *Catalog) requests(r *http.Request) ([]v1.ServerRequest, error) {
 	return l.Items, nil
 }
 
-func (c *Catalog) listRequests(w http.ResponseWriter, r *http.Request, _ Session) {
+func (c *Catalog) listRequests(w http.ResponseWriter, r *http.Request, s Session) {
 	qs, err := c.requests(r)
 	if err != nil {
 		serverErr(w, err)
@@ -555,6 +571,9 @@ func (c *Catalog) listRequests(w http.ResponseWriter, r *http.Request, _ Session
 	}
 	out := []RequestView{}
 	for _, q := range qs {
+		if !mayReadRequest(&q, s) {
+			continue
+		}
 		// ponytail: one GitHub lookup per undecided request with a pull request, on every listing.
 		state, note := c.followPR(r.Context(), &q)
 		v := requestView(q)
@@ -593,6 +612,8 @@ func (c *Catalog) validateRequest(r *http.Request, in *RequestInput) error {
 		return badField("url", "Give either an image or a URL, not both: an image runs the server in the cluster; a URL reaches one already running elsewhere.")
 	case in.Image != "" && !digestRE.MatchString(in.Image):
 		return badField("image", "Pin the image by digest, like ghcr.io/org/server@sha256:<64 hex characters>. A tag can later point to different code.")
+	case hasUserInfo(in.URL):
+		return badField("url", "The URL "+noUserInfo+".")
 	case in.URL != "" && !validURL(in.URL):
 		return badField("url", "The URL must look like https://host/path, without a query string or a fragment (#).")
 	case in.URL != "" && strings.HasPrefix(in.URL, "http://") && !plainHTTPOK(in.URL):
@@ -920,6 +941,9 @@ func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v
 // approvalRefusal is the reason a request cannot be approved as it is written, or nil. The request itself cannot be changed
 // (its spec is fixed), so the way on is a new request.
 func approvalRefusal(q *v1.ServerRequest, ownSecrets []string) *fieldError {
+	if hasUserInfo(q.Spec.Server.URL) {
+		return badField("url", "The URL of this request "+noUserInfo+". Deny this request, and ask the requester to make a new one without them.")
+	}
 	if v1.ServerNameRefused(q.Spec.ServerName, q.Spec.Server) {
 		return badField("serverName", "The server name %q ends in -proxy or -headless. A server that runs from an image and speaks streamable-http or sse cannot have such a name: its Services would be named like those of another server. Deny this request, and ask the requester to make a new request under another name.", q.Spec.ServerName)
 	}
@@ -1082,13 +1106,20 @@ func (c *Catalog) withdrawRequest(w http.ResponseWriter, r *http.Request, s Sess
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	q, ok := c.waiting(w, r, s, AppWithdrawRefused)
-	if !ok {
+	// Whose request it is comes before every other check: a person who may not read the request learns nothing about it, and
+	// gets the answer of a name that does not exist.
+	var other v1.ServerRequest
+	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &other); err == nil && !strings.EqualFold(other.Spec.RequestedBy, s.Email) {
+		c.recordApp(r.Context(), requestEvent(AppWithdrawRefused, s, &other, "not the requester"), &other)
+		if !mayReadRequest(&other, s) {
+			writeErr(w, http.StatusNotFound, "no server request named "+r.PathValue("name"))
+			return
+		}
+		writeErr(w, http.StatusForbidden, "only the person who asked can withdraw it")
 		return
 	}
-	if !strings.EqualFold(q.Spec.RequestedBy, s.Email) {
-		c.recordApp(r.Context(), requestEvent(AppWithdrawRefused, s, q, "not the requester"), q)
-		writeErr(w, http.StatusForbidden, "only the person who made this request can withdraw it")
+	q, ok := c.waiting(w, r, s, AppWithdrawRefused)
+	if !ok {
 		return
 	}
 	if !c.decide(w, r, s, q, "Withdrawn", in.Comment) {
@@ -1202,10 +1233,8 @@ func (c *Catalog) myAccess(w http.ResponseWriter, r *http.Request, s Session) {
 	}
 	out := MyAccess{Groups: nonNil(s.Groups), Models: []string{}, Servers: []ServerAccess{}}
 	bySrv := map[string]*ServerAccess{}
-	email, hasEmail := identity.CanonicalEmail(s.Email)
 	for _, ar := range rules {
-		if !ar.Spec.AllSignedIn && !slices.ContainsFunc(ar.Spec.Groups, func(g string) bool { return slices.Contains(s.Groups, g) }) &&
-			(!hasEmail || !slices.Contains(ar.Spec.Users, email)) {
+		if !ruleApplies(ar.Spec, s) {
 			continue
 		}
 		for _, m := range ar.Spec.Models {

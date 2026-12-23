@@ -185,6 +185,9 @@ func (c *Catalog) build(in PresetAddInput, by string) (*v1.Connection, *v1.Serve
 			tag = "custom from " + tag
 		}
 		if serverURL != "" {
+			if hasUserInfo(serverURL) {
+				return nil, nil, errors.New("the server URL " + noUserInfo)
+			}
 			if !strings.HasPrefix(serverURL, "https://") || !validURL(serverURL) {
 				return nil, nil, errors.New("the server URL must be an https URL, without a query string or fragment")
 			}

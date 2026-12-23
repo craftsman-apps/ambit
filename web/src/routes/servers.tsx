@@ -9,6 +9,7 @@ import { SideLayout } from "@/components/side-layout";
 import { useLayout } from "@/lib/panels";
 import { cn } from "@/lib/utils";
 import { closedWording } from "@/lib/audit-mode";
+import { hostOf } from "@/lib/server-detail";
 import { ServerQuickLook } from "@/routes/server-detail";
 import { WithdrawButton } from "@/routes/server-new";
 
@@ -21,10 +22,11 @@ const shortImage = (image: string) => {
   return digest ? `${repo.split("/").slice(-1)[0]}@${digest.slice(0, 12)}` : image;
 };
 // Where a server runs: its image in the cluster, or the host of a server reached by URL.
-const runs = (x: { image: string; url: string }) => x.url ? new URL(x.url).host : shortImage(x.image);
+// Only an admin and an approver get the address of a server, and a person gets it for their own requests.
+const runs = (x: { image?: string; url?: string }) => x.url ? hostOf(x.url) : x.image ? shortImage(x.image) : "";
 
 export function ServersPage() {
-  const words = closedWording(useConfig().data?.accessMode === "audit");
+  const audit = useConfig().data?.accessMode === "audit";
   const me = useMe();
   const servers = useServers();
   const requests = useRequests();
@@ -34,19 +36,22 @@ export function ServersPage() {
   const decided = (requests.data ?? []).filter((q) => q.decision || q.state);
   const canDecide = me.data?.role === "admin" || me.data?.role === "approver";
   const admin = me.data?.role === "admin";
+  const words = closedWording(audit, admin);
+  // A person who cannot decide gets only their own requests, so the queue is theirs and not the approvers' one.
+  const queueTitle = canDecide ? "Waiting for an approver" : "Your requests that wait";
   const ql = useQuickLook("server", (servers.data ?? []).map((s) => s.name), (n) => `/servers/${encodeURIComponent(n)}`);
   // The column shows the quick look of the selected server, or else the approver queue. The form is the page /servers/new.
   const quick = ql.selected !== undefined && !queueOpen;
 
   return (
     <Shell crumb="Govern / MCP servers">
-      <SideLayout kind="servers" label={quick ? `Quick look: ${ql.selected}` : "Waiting for an approver"}
+      <SideLayout kind="servers" label={quick ? `Quick look: ${ql.selected}` : queueTitle}
         open={ql.selected !== undefined || queueOpen}
         onClose={() => { if (queueOpen) setQueueOpen(false); else ql.close(); }}
         side={quick ? <ServerQuickLook name={ql.selected!} onClose={ql.close} waiting={waiting.length}
           onShowQueue={() => { if (tablet) setQueueOpen(true); else ql.close(); }} /> : <div>
-            <h2 className="mb-2 text-h2 font-semibold">Waiting for an approver <span className="font-mono text-muted">{waiting.length}</span></h2>
-            {waiting.length === 0 && <p className="text-muted">Nothing is waiting.</p>}
+            <h2 className="mb-2 text-h2 font-semibold">{queueTitle} {(canDecide || waiting.length > 0) && <span className="font-mono text-muted">{waiting.length}</span>}</h2>
+            {waiting.length === 0 && <p className="text-muted">{canDecide ? "Nothing is waiting." : "You have no request that waits."}</p>}
             <div className="space-y-3">
               {waiting.map((q) => <PendingCard key={q.name} q={q} me={me.data?.email ?? ""} canDecide={canDecide} />)}
             </div>
@@ -58,7 +63,7 @@ export function ServersPage() {
               <p className="text-muted">{words.servers}</p>
             </div>
             <div className="flex flex-wrap gap-2">
-              {tablet && <Button variant="outline" className="w-auto whitespace-nowrap" onClick={() => setQueueOpen(true)}>Waiting for an approver {waiting.length}</Button>}
+              {tablet && <Button variant="outline" className="w-auto whitespace-nowrap" onClick={() => setQueueOpen(true)}>{queueTitle}{(canDecide || waiting.length > 0) && ` ${waiting.length}`}</Button>}
               {admin && <Button asChild className="w-auto whitespace-nowrap"><Link to="/servers/new">Add server</Link></Button>}
               <Button asChild variant={admin ? "outline" : "primary"} className="w-auto whitespace-nowrap"><Link to="/servers/new" search={{ how: "request" }}>Request a server</Link></Button>
             </div>
@@ -67,17 +72,17 @@ export function ServersPage() {
           <div className="relative overflow-x-auto"><table className="w-full border-collapse [&_td]:px-1.5 [&_th]:px-1.5 min-[1440px]:[&_td]:px-3 min-[1440px]:[&_th]:px-3">
             <thead>
               <tr className="border-b border-line">
-                <th className={th}>Server</th><th className={th}>Runs</th><th className={th}>Tools</th>
-                <th className={th}>Rules</th><th className={th}>Approved by</th><th className={th}>Status</th>
+                <th className={th}>Server</th>{admin && <th className={th}>Runs</th>}<th className={th}>Tools</th>
+                <th className={th}>{admin ? "Rules" : "Your rules"}</th>{admin && <th className={th}>Approved by</th>}<th className={th}>Status</th>
                 <th className={th}><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
               {servers.data?.map((s) => (
-                <ServerRow key={s.name} s={s} ql={ql} />
+                <ServerRow key={s.name} s={s} ql={ql} admin={admin} />
               ))}
               {servers.data?.length === 0 && (
-                <tr><td colSpan={7} className="px-3 py-6 text-muted">{admin ? "No MCP servers yet. Add one." : "No MCP servers yet. Request one; an approver decides."}</td></tr>
+                <tr><td colSpan={admin ? 7 : 5} className="px-3 py-6 text-muted">{admin ? "No MCP servers yet. Add one." : "No MCP servers yet. Request one; an approver decides."}</td></tr>
               )}
             </tbody>
           </table></div>
@@ -107,17 +112,20 @@ export function ServersPage() {
 
 // A row: a click opens the quick look (?server=), the name opens the page, Test opens the page at its test section.
 // Reading and approving tools, and the tools themselves, are on the page.
-function ServerRow({ s, ql }: { s: ServerView; ql: ReturnType<typeof useQuickLook> }) {
-  const noRule = closedWording(useConfig().data?.accessMode === "audit").noServerRule;
+function ServerRow({ s, ql, admin }: { s: ServerView; ql: ReturnType<typeof useQuickLook>; admin: boolean }) {
+  const noRule = closedWording(useConfig().data?.accessMode === "audit", admin).noServerRule;
+  // Tools that are not approved are not sent to a person who is not an admin: only the names of changed ones and a count of new ones.
+  const waitingTools = admin ? 0 : s.changedTools.length + (s.newTools ?? 0);
+  const account = s.connection && <span className="block font-sans text-small text-muted">each user's own {s.connection} account</span>;
   const page = `/servers/${encodeURIComponent(s.name)}`;
   return (
     <tr {...ql.rowProps(s.name)} className={ql.rowClass(s.name)} data-testid={`server-${s.name}`}>
-      <td className="whitespace-nowrap px-3 py-2.5"><Link to={page} className="text-accent-text underline">{s.displayName || s.name}</Link>{s.displayName && s.displayName !== s.name && <span className="block font-mono text-small text-muted">{s.name}</span>}</td>
-      <td className="min-w-[8.5rem] px-3 py-2.5 font-mono text-small [overflow-wrap:anywhere]" title={s.image || s.url}>{runs(s)}
-        {s.connection && <span className="block font-sans text-small text-muted">each user's own {s.connection} account</span>}</td>
-      <td className="px-3 py-2.5 tabular-nums">{s.tools.length || <span className="text-muted">–</span>}</td>
+      <td className="whitespace-nowrap px-3 py-2.5"><Link to={page} className="text-accent-text underline">{s.displayName || s.name}</Link>{s.displayName && s.displayName !== s.name && <span className="block font-mono text-small text-muted">{s.name}</span>}{!admin && account}</td>
+      {admin && <td className="min-w-[8.5rem] px-3 py-2.5 font-mono text-small [overflow-wrap:anywhere]" title={s.image || s.url}>{runs(s)}{account}</td>}
+      <td className="px-3 py-2.5 tabular-nums">{s.tools.length || <span className="text-muted">–</span>}
+        {waitingTools > 0 && <span className="block text-small text-muted">{waitingTools} {waitingTools === 1 ? "waits" : "wait"} for approval</span>}</td>
       <td className="px-3 py-2.5">{s.rules.length ? s.rules.map((r, i) => <Fragment key={r}><span className="whitespace-nowrap">{r}{i < s.rules.length - 1 && ","}</span> </Fragment>) : <span className="text-muted">{noRule}</span>}</td>
-      <td className="whitespace-nowrap px-3 py-2.5">{s.approvedBy || <span className="text-muted">{s.gitManaged ? "pull request" : "added directly"}</span>}</td>
+      {admin && <td className="whitespace-nowrap px-3 py-2.5">{s.approvedBy || <span className="text-muted">{s.gitManaged ? "pull request" : "added directly"}</span>}</td>}
       <td className="whitespace-nowrap px-3 py-2.5"><Status ready={s.ready} text={s.ready === "True" ? "Running" : undefined} />
         {s.ready === "False" && s.message && <span className="block max-w-56 whitespace-normal text-small text-bad">{s.message}</span>}
         {s.changedTools.length > 0 && <span className="block text-small text-bad">{s.changedTools.length} tool(s) changed</span>}

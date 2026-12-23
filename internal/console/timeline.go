@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -215,7 +216,12 @@ func conditionsOf(obj client.Object) []metav1.Condition {
 	return nil
 }
 
-func (c *Catalog) change(w http.ResponseWriter, r *http.Request, _ Session) {
+// An admin follows every change. An approver follows the pull request of a server request only: their approval opens it.
+func (c *Catalog) change(w http.ResponseWriter, r *http.Request, s Session) {
+	if !decides(s) {
+		writeErr(w, http.StatusForbidden, changesForAdmins)
+		return
+	}
 	if c.GitOps == nil {
 		writeErr(w, http.StatusNotFound, "the console is not in GitOps mode")
 		return
@@ -230,6 +236,17 @@ func (c *Catalog) change(w http.ResponseWriter, r *http.Request, _ Session) {
 		slog.Error("change timeline", "number", n, "err", err)
 		writeErr(w, http.StatusBadGateway, "could not read pull request #"+strconv.Itoa(n)+" in "+c.GitOps.Repository+": "+err.Error())
 		return
+	}
+	if !seesAll(s) {
+		qs, err := c.requests(r)
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+		if !slices.ContainsFunc(qs, func(q v1.ServerRequest) bool { return q.Status.PullRequest != "" && q.Status.PullRequest == ch.URL }) {
+			writeErr(w, http.StatusNotFound, "no pull request #"+strconv.Itoa(n)+" of a server request")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, ch)
 }

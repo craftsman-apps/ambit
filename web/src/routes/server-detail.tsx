@@ -37,10 +37,30 @@ function WhoCanUse({ s }: { s: ServerView }) {
   return (
     <Section id="who" title="Who can use it" query={rules}>
       {named.length === 0
-        ? <Empty>{noRuleText("server", audit)} {admin && <Link to="/access-rules/new" search={{ server: s.name }} className={linkClass}>New rule with this server</Link>}</Empty>
+        ? <Empty>{noRuleText("server", audit, admin)} {admin && <Link to="/access-rules/new" search={{ server: s.name }} className={linkClass}>New rule with this server</Link>}</Empty>
         : <ul className="space-y-1">{named.map((r) => <li key={r.rule}><Link to="/access-rules" search={{ rule: r.rule }} className={`font-mono ${linkClass}`}>{r.rule}</Link>{" "}
             <span className="text-muted">{r.none ? `names ${r.who}, but no grant of this server is applied. ${r.what}` : `lets in ${r.who}: ${r.what}`}</span></li>)}</ul>}
+      {!admin && named.length > 0 && <p className="mt-2 text-small text-muted">Only the rules that include you are shown.</p>}
     </Section>
+  );
+}
+
+// The tools of a server for a person who is not an admin: they get the approved ones, and only learn that others wait.
+const waitingCount = (s: ServerView) => s.changedTools.length + (s.newTools ?? 0);
+const openTools = (s: ServerView) => {
+  const n = waitingCount(s), wait = `${n} ${n === 1 ? "waits" : "wait"} for an admin's approval`;
+  if (n === 0) return s.tools.length || "None listed yet";
+  return s.tools.length ? `${s.tools.length} open, ${wait}` : `None open yet: ${wait}`;
+};
+function WaitingTools({ s }: { s: ServerView }) {
+  if (waitingCount(s) === 0) return null;
+  const added = s.newTools ?? 0;
+  return (
+    <div className="mb-4 rounded-md border border-warn p-3" data-testid="changed-tools">
+      {s.changedTools.length > 0 && <h3 className="font-medium">Changed, waiting for approval: {s.changedTools.map(showHidden).join(", ")}</h3>}
+      {added > 0 && <p className="font-medium">{added} new {added === 1 ? "tool waits" : "tools wait"} for approval.</p>}
+      <p className="text-small text-muted">The gateway hides these tools and refuses calls to them. An admin approves these tools.</p>
+    </div>
   );
 }
 
@@ -55,12 +75,14 @@ function ServerTop({ s, test }: { s: ServerView; test: React.ReactNode }) {
         actions={test} />
       <Problems items={serverProblems(s)} tone={s.ready === "False" ? "bad" : "warn"} />
       <Facts items={[
-        [s.url ? "URL" : "Image", <span className="font-mono">{s.url || s.image}</span>],
+        ...(admin ? [[s.url ? "URL" : "Image", <span className="font-mono">{s.url || s.image}</span>] as [string, React.ReactNode]] : []),
         ["Transport", s.transport],
         ["Sign-in", s.connection ? `Each person signs in to ${app} with their own account` : "Shared: one identity for everyone"],
         ["Front door", s.frontDoor ? "On for this server. The public front door must also be on in the install." : "Off"],
-        ["Tools", <>{s.tools.length}{s.changedTools.length > 0 && <>, {s.changedTools.length} changed or new. <Link to={pageHref(s.name)} hash="tools" className={linkClass}>Review changed tools</Link>{admin ? "" : " (an admin approves them)"}</>}</>],
-        ["Approved by", s.approvedBy || (s.gitManaged ? "A pull request" : "Added directly")],
+        ["Tools", admin
+          ? <>{s.tools.length}{s.changedTools.length > 0 && <>, {s.changedTools.length} changed or new. <Link to={pageHref(s.name)} hash="tools" className={linkClass}>Review changed tools</Link></>}</>
+          : openTools(s)],
+        ...(admin ? [["Approved by", s.approvedBy || (s.gitManaged ? "A pull request" : "Added directly")] as [string, React.ReactNode]] : []),
       ]} />
       <WhoCanUse s={s} />
     </>
@@ -126,7 +148,6 @@ function tooLargeHint(changes: ToolChange[]) {
 // approves from here and from nowhere else, so what the approval covers is on the screen when it is pressed. The page keeps the definitions
 // it first showed; if the server changes them again, it says so and offers the new ones instead of approving what was not read (issue 665).
 function ChangedTools({ s }: { s: ServerView }) {
-  const admin = useMe().data?.role === "admin";
   const deleted = useDeleted();
   const { approve } = useServerActions(s.name);
   const shown = useRef<ServerView>(undefined);
@@ -165,9 +186,8 @@ function ChangedTools({ s }: { s: ServerView }) {
       ))}
       {missing.length > 0 && <p className="mt-2 text-small text-warn" role="alert">The console has no definition to show for: {missing.map(showHidden).join(", ")}. {missing.length === 1 ? "This tool is" : "These tools are"} not approved by this button and stay{missing.length === 1 ? "s" : ""} hidden. The controller records them when it reads the tools again (within 10 minutes): reload the page then. If this stays so, the CRD chart (ambit-crds) is older than the controller: upgrade it.</p>}
       {tooLarge.length > 0 && <p className="mt-2 text-small text-warn" role="alert">Too large to show, so not approved by this button (they stay hidden): {tooLarge.map(showHidden).join(", ")}. {tooLargeHint(changes)}</p>}
-      {admin && (
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <Button className="w-auto" disabled={deleted || approve.isPending || stale || showable.length === 0} onClick={() => approve.mutate(read.toolsVersion, {
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button className="w-auto" disabled={deleted || approve.isPending || stale || showable.length === 0} onClick={() => approve.mutate(read.toolsVersion ?? "", {
             // After the answer (and the new list of servers, which the hook waits for) the page shows the tools that still wait, as they are now:
             // the approval itself changed the version, which is not a change by the server.
             onSuccess: (r) => { shown.current = undefined; setResult({ approved: r?.approved ?? [], waiting: r?.waiting ?? [], dropped: r?.dropped ?? 0 }); again((n) => n + 1); },
@@ -176,9 +196,7 @@ function ChangedTools({ s }: { s: ServerView }) {
             <span className="text-small text-warn" role="alert">The tools changed after this page showed them.</span>
             <Button variant="outline" className="w-auto" onClick={() => { shown.current = s; again((n) => n + 1); }}>Show the new definitions</Button>
           </>}
-        </div>
-      )}
-      {!admin && <p className="mt-3 text-small text-muted">An admin approves these tools.</p>}
+      </div>
       {approve.isError && <p className="mt-2 text-bad" role="alert">{approve.error.message}</p>}
     </div>
   );
@@ -195,23 +213,23 @@ function Tools({ s }: { s: ServerView }) {
     <Section id="tools" title="Tools">
       <p className="mb-2 text-small text-muted">Clients see these tools as <span className="font-mono">{s.name}_&lt;tool&gt;</span>.</p>
       {duplicate && <p className="mb-3 text-small text-warn" role="status" data-testid="tools-duplicate">{s.toolsReadMessage}</p>}
-      <ChangedTools key={s.name} s={s} />
-      {s.connection && (
+      {admin ? <ChangedTools key={s.name} s={s} /> : <WaitingTools s={s} />}
+      {admin && s.connection && (
         <p className="mb-3 flex flex-wrap items-center gap-2 text-small" data-testid={`reader-${s.name}`}>
           {s.reader && (s.toolsRead === "True" || duplicate) ? <span>Tools read with {s.reader}'s account{s.toolsReadAt && `, ${new Date(s.toolsReadAt).toLocaleString()}`}</span>
             : s.toolsRead === "False" && s.toolsReadReason === "ReaderCannotRead" ? <span className="text-warn" data-testid="reader-cannot-read">{s.toolsReadMessage}</span>
             : s.reader && s.toolsRead === "False" ? <span className="text-warn">{s.reader}'s account could not read the tools: {s.toolsReadMessage}</span>
             : s.reader ? <span className="text-muted">Waiting to read tools with {s.reader}'s account</span>
             : <span className="text-muted">No account reads this server's tools yet</span>}
-          {admin && <>
+          <>
             <Button className="w-auto" disabled={deleted || readTools.isPending} onClick={() => readTools.mutate()}>Use my account to read tools</Button>
             {s.reader && <Button variant="outline" className="w-auto" disabled={deleted || clearReader.isPending} onClick={() => clearReader.mutate()}>Clear</Button>}
-          </>}
+          </>
           {(readTools.isError || clearReader.isError) && <span className="text-bad" role="alert">{(readTools.error ?? clearReader.error)?.message}</span>}
         </p>
       )}
       {s.tools.length === 0
-        ? <Empty>{s.ready === "True" ? "Reading tools…" : s.message || "Tools appear once the server is running."}</Empty>
+        ? <Empty>{!admin && waitingCount(s) > 0 ? "No tool is open yet." : s.ready === "True" ? "Reading tools…" : s.message || "Tools appear once the server is running."}</Empty>
         : <ul className="divide-y divide-line-soft">
             {s.tools.map((t) => {
               const st = toolState(s, t.name);
@@ -294,11 +312,14 @@ function TestServer({ s }: { s: ServerView }) {
 // Git has no request.
 function History({ s }: { s: ServerView }) {
   const requests = useRequests();
+  const role = useMe().data?.role;
+  // A person who cannot decide gets only their own requests, so an empty list says nothing about how the server was added.
+  const all = role === "admin" || role === "approver";
   const mine = (requests.data ?? []).filter((q) => q.serverName === s.name).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
   return (
     <Section id="history" title="History" query={requests}>
       {mine.length === 0
-        ? <Empty>No request for this server is in the console. It was added directly or through Git{s.approvedBy ? `, approved by ${s.approvedBy}` : ""}.</Empty>
+        ? <Empty>{all ? <>No request for this server is in the console. It was added directly or through Git{s.approvedBy ? `, approved by ${s.approvedBy}` : ""}.</> : "You did not ask for this server. Only your own requests are shown here."}</Empty>
         : <ol className="space-y-2">{mine.map((q) => <HistoryRow key={q.name} q={q} />)}</ol>}
     </Section>
   );

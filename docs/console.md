@@ -58,7 +58,7 @@ While there is no model, no access rule, no first call, or you still sign in as 
 
 ### If you are not an admin
 
-You see your own areas: the models and MCP servers your access rules give you, your connections, keys and agents, and what you can use. There is no Health card, no Budgets card, no Refusals card and no chart. An approver also sees the server requests that wait. In 0.7.0 the chart of your own calls is not there yet.
+You see your own areas: the models and MCP servers your access rules give you, your connections, keys and agents, and what you can use. There is no Health card, no Budgets card, no Refusals card and no chart. An approver also sees the server requests that wait. In 0.7.0 the chart of your own calls is not there yet. See [What each person sees](#what-each-person-sees).
 
 ![The Overview at 390 pixels wide: one column, with the chart before the cards.](assets/console/overview-phone.png)
 
@@ -107,6 +107,22 @@ Every action needs a sign-in of the last 5 minutes. When the console answers tha
 ![The sign-in refusal page on a phone (390 pixels wide).](assets/console/sign-in-refused-phone-light.png)
 
 ![The sign-in refusal page on a phone in the dark color mode.](assets/console/sign-in-refused-phone-dark.png)
+
+## What each person sees
+
+The server decides what each person gets, not the page, so the same holds for a script that calls the console API with a console session. A person who is not an admin or an approver gets a catalogue without private fields, their own things, and the rules that apply to them.
+
+| What | A person who is not an admin | What only an admin also gets |
+|---|---|---|
+| **Models** | Name, provider, price, status, and which of their own groups (or their address) opens the model | The other groups and people, the key Secret, the provider's error text |
+| **MCP servers** | Name, transport, status, and the approved tools with their approved text. Of the tools that wait for approval: the names of changed tools, and the number of new ones | The address or image, who asked and who approved, the text of tools that are not approved |
+| **Access rules** | Only the rules that apply to them, with their own groups and address | The other rules, groups and people, who made a rule, the policy text |
+| **Server requests** | Their own requests | (an approver and an admin see every request, with its address) |
+| **Open configuration changes** (GitOps) | Nothing. An approver can follow the pull request of a server request | The list |
+| **Settings in the API** | No repository and no branch | Both (approvers too) |
+| **Errors of a test call or a connection** | A fixed text in plain words | The text of the server or provider |
+
+Keys, agents, usage and connections are each person's own, as before. Where something is not open to the reader, a page says **Not open to you** (in audit-only mode, **No rule for you**).
 
 ## The Usage page
 

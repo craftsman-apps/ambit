@@ -227,13 +227,13 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("problems")).not.toContainText("Tool pinning is off");
   });
 
-  test("a viewer does not get the approve button, and a server no rule names says it is closed", async ({ page }) => {
+  test("a viewer does not get the approve button, and a server no rule names says it is not open to them", async ({ page }) => {
     await setup(page, { role: "viewer" });
     await page.goto("/servers/github");
     await expect(page.getByTestId("changed-tools")).toContainText("An admin approves these tools.");
     await expect(page.getByRole("button", { name: "Approve changed tools" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Use my account to read tools" })).toHaveCount(0);
-    await expect(page.getByTestId("section-who")).toContainText("No access rule names this MCP server. It is closed to everyone until an access rule names it.");
+    await expect(page.getByTestId("section-who")).toContainText("No access rule includes you for this MCP server. It is not open to you.");
   });
 
   test("Request a server from the list opens the full-width page; after sending, the queue shows the new request and no quick look is open", async ({ page }) => {

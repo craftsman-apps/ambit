@@ -194,7 +194,7 @@ func TestDenyLeavesNoServer(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "everything"}, &srv); err == nil {
 		t.Fatal("denied request created a server")
 	}
-	list := decodeAs[[]RequestView](t, do(t, h, "GET", "/api/server-requests", user(a, "x@example.com", RoleViewer), nil).Body.String())
+	list := decodeAs[[]RequestView](t, do(t, h, "GET", "/api/server-requests", user(a, "user01@example.com", RoleViewer), nil).Body.String())
 	if len(list) != 1 || list[0].Decision != "Denied" || list[0].Comment != "use the internal fork" {
 		t.Fatalf("history %+v", list)
 	}
@@ -229,7 +229,7 @@ func TestInvalidRequestsAreRefusedWithReason(t *testing.T) {
 
 func TestServersListShowsToolsAndRules(t *testing.T) {
 	h, _, a := serversFixture(t)
-	list := decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user(a, "user01@example.com", RoleViewer), nil).Body.String())
+	list := decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user(a, "user01@example.com", RoleViewer, "eng"), nil).Body.String())
 	if len(list) != 1 || list[0].Name != "time" || len(list[0].Tools) != 2 || list[0].Ready != "True" || len(list[0].Rules) != 1 || list[0].Rules[0] != "eng-time" {
 		t.Fatalf("%+v", list)
 	}

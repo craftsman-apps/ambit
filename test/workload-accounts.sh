@@ -4,13 +4,13 @@
 # a clean cluster. After each: the labels and the admission policies are there, each refusal is shown (and the people
 # and tools that must not be refused are not), an MCP server starts, the LLM router scales, and every component restarts.
 # No request goes to any gateway: the test uses the Kubernetes API only, and a port that nothing listens on in the URLs.
-#   lockf /tmp/ambit-kind.lock env WA_LOCAL=yes WA_IMAGE=ambit-console:dev test/workload-accounts.sh
+#   lockf -k /tmp/ambit-kind.lock env WA_LOCAL=yes WA_IMAGE=ambit-console:dev test/workload-accounts.sh
 # Needs: kind, kubectl, helm, the console image (WA_IMAGE, default ambit-console:dev; never pulled), charts/ambit/charts
 # filled (helm dependency build charts/ambit), bin/ambit built with -tags dev (built here when missing), network for the
 # release 0.7.1 (WA_PREVIOUS=0.8.0 starts from that release instead) and the test MCP server image. WA_PART2_RUNS=N repeats the servers and the restart of part 2 N times. WA_ARCHIVES: image archives to load into kind (CI). The cluster is deleted at the end.
 set -euo pipefail
 [[ "${CI:-}" == true || "${WA_LOCAL:-}" == yes ]] || {
-  echo "test/workload-accounts.sh creates a cluster: run it in CI, or set WA_LOCAL=yes under lockf /tmp/ambit-kind.lock" >&2; exit 2; }
+  echo "test/workload-accounts.sh creates a cluster: run it in CI, or set WA_LOCAL=yes under lockf -k /tmp/ambit-kind.lock" >&2; exit 2; }
 cd "$(dirname "$0")/.."
 W=$(mktemp -d)
 NS=ambit-system GRANTS=ambit-system-grants OTHER=wa-other
@@ -191,7 +191,7 @@ refusals() {
   allowed "$t 1j toolhive-operator: changes an MCPServer of a person and keeps its podTemplateSpec" as "$NS:toolhive-operator" -n "$NS" label mcpserver wa-m7 wa=1
   allowed "$t 1k an account of another namespace (Argo CD, Flux): MCPServer with podTemplateSpec" as "$OTHER:wa-argo" -n "$NS" create -f - <<<"$(mcpserver wa-m8 ', podTemplateSpec: {spec: {containers: [{name: mcp}]}}')"
   kubectl -n "$NS" delete mcpserver wa-m6 wa-m7 wa-m8 --ignore-not-found >/dev/null
-  pass "$t 1: no service account of Ambit's namespaces sets serviceAccount, podTemplateSpec or volumes on an MCPServer; people, other namespaces and unchanged fields pass"
+  pass "$t 1: no service account of Ambit's namespaces sets serviceAccount, podTemplateSpec or volumes on an MCPServer, except the controller's temporary folder; people, other namespaces and unchanged fields pass"
   # 7 · The workloads that ToolHive's operator writes may not use a Secret of Ambit's, whatever ToolHive object asks for it. First dry-runs as
   # the operator; then, end to end, a person whose
   # Role has write on the ToolHive objects and no Secret read asks for ambit-console-keys in three ways; the operator's Deployment (or its
@@ -646,7 +646,7 @@ YAML
   refused "$t: the proxy account: its StatefulSet with a PersistentVolumeClaim" "ValidatingAdmissionPolicy 'ambit-" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's/containers:/volumes: [{ name: d, persistentVolumeClaim: { claimName: wa-ps-claim } }], containers:/')"
   # A volume of a type outside the allow list of policy 5 (emptyDir, configMap, downwardAPI, projected, secret), such as one that hands a Secret to a node
   # plugin (csi, flexVolume, cephfs, rbd, iscsi, ...), is refused for a proxy account also when the MCPServer does not exist (wa-nomcp has none, so
-  # policy 6 does not apply): Ambit-made MCP servers use no volume. #1025: with create and with patch, as ToolHive's proxy writes since 0.79.
+  # policy 6 does not apply): Ambit-made MCP servers use no volume except the emptyDir of a temporary folder. #1025: with create and with patch, as ToolHive's proxy writes since 0.79.
   kubectl -n "$NS" create rolebinding wa-px-wide-nomcp --role=wa-px-wide --serviceaccount="$NS:wa-nomcp-proxy-runner" >/dev/null
   local nv="may have only emptyDir, configMap, downwardAPI, projected and secret volumes" vol vk patch
   local vols=('"csi": {"driver": "x.example.com", "nodePublishSecretRef": {"name": "wa-nomcp-x"}}' '"flexVolume": {"driver": "x.example.com/flex", "secretRef": {"name": "wa-nomcp-x"}}' \

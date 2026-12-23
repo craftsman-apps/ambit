@@ -19,7 +19,7 @@
 #     does not stop the collector (#883): it stays ready, ClickHouse gets every call, the failed export is counted and says "unknown
 #     authority"; with the cluster's own CA in the Secret the export reaches the API server's TLS port (the error is then an HTTP one);
 #     with ClickHouse stopped for longer than the old 5-minute retry limit the collectors keep the records and deliver all of them
-# Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepevidence.sh'
+# Run as one locked unit (CLAUDE.md): lockf -k /tmp/ambit-kind.lock sh -c 'make image install && test/stepevidence.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
@@ -434,7 +434,7 @@ col_ch_failed() {
   col_metrics | awk '/^otelcol_exporter_send_failed_log_records(_total)?\{/ && /exporter="clickhouse"/ {s += $NF} END {print s + 0}'
 }
 before_down=$(user_calls)
-ch_failed_before=$(col_ch_failed)
+ch_failed_before=$(col_ch_failed) || fail "8 the collector's metrics cannot be read before ClickHouse stops"
 CH_DOWN=1
 kubectl -n "$NS" scale statefulset/ambit-clickhouse --replicas=0 >/dev/null
 for _ in $(seq 1 60); do [[ -z "$(kubectl -n "$NS" get pod ambit-clickhouse-0 -o name 2>/dev/null)" ]] && break; sleep 2; done
@@ -443,7 +443,8 @@ M=$(token user09)
 for _ in 1 2 3 4 5; do [[ $(mock "$M") == 200 ]] || fail "8 a model call did not answer 200 while ClickHouse was down"; done
 OUTAGE=${OUTAGE:-330}
 sleep "$OUTAGE"
-[[ $(col_ch_failed) == "$ch_failed_before" ]] || fail "8 the collector dropped records while ClickHouse was away for ${OUTAGE}s ($ch_failed_before -> $(col_ch_failed))"
+ch_failed_after=$(col_ch_failed) || fail "8 the collector's metrics cannot be read while ClickHouse is away"
+[[ "$ch_failed_after" == "$ch_failed_before" ]] || fail "8 the collector dropped records while ClickHouse was away for ${OUTAGE}s ($ch_failed_before -> $ch_failed_after)"
 kubectl -n "$NS" scale statefulset/ambit-clickhouse --replicas=1 >/dev/null
 kubectl -n "$NS" rollout status statefulset/ambit-clickhouse --timeout=300s >/dev/null || fail "8 ClickHouse did not come back after the audit-outage check"
 CH_DOWN=""

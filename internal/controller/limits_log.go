@@ -8,16 +8,16 @@ import (
 	"strings"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
-	"github.com/craftsman-apps/ambit/internal/pricing"
+	limitlist "github.com/craftsman-apps/ambit/internal/budget"
 )
 
 // Which limit refused a request (#564). The ratelimit service answers a 429 with the number of the limit that refused (the
 // x-ratelimit-limit header, in the service's own units: requests per window, one less than the Budget for a daily request
-// limit, and dollars in units of $0.00001). The gateway removes that header before the client sees it, so the chart's
+// limit, and dollars in units of $0.00001 for a day or week and $0.0001 for a month). The gateway removes that header before the client sees it, so the chart's
 // response policy first copies it into metadata.ambitLimit (charts/ambit/templates/llm.yaml). These two attributes
 // map the number back to the Budget that has it:
 //
-//	ambit.limit        what kind of limit: "<group|user>:<requests|dollars>:<minute|day>", several joined by "," when
+//	ambit.limit        what kind of limit: "<group|user>:<requests|dollars>:<minute|day|week|month>", several joined by "," when
 //	                   more than one limit of the person's groups has that number
 //	ambit.limit_group  the Budget groups the person is in whose limit has that number, joined by ","
 //
@@ -29,32 +29,21 @@ const (
 
 type limitEntry struct{ group, label string }
 
-// budgetLimits lists every limit of the effective Budgets by the number the ratelimit service reports for it.
+// budgetLimits lists every limit of the enforced Budgets by the number the ratelimit service reports for it: the effective
+// Budgets that fit in the gateway's policy (budget.EnforcedBudgets). The numbers are compiled from all effective
+// Budgets, as in the policy.
 func budgetLimits(budgets []v1.Budget) map[string][]limitEntry {
 	out := map[string][]limitEntry{}
-	add := func(n int64, group, scope, unit, window string) {
-		key := strconv.FormatInt(n, 10)
-		out[key] = append(out[key], limitEntry{group, scope + ":" + unit + ":" + window})
-	}
-	for _, b := range EffectiveBudgets(budgets) {
-		g, s := b.Spec.Group, b.Spec
-		if s.GroupRequestsPerDay != nil {
-			add(*s.GroupRequestsPerDay-1, g, "group", "requests", "day") // counted after the answer: the service's limit is one less
+	eff := limitlist.EffectiveBudgets(budgets)
+	limits := limitlist.Compile(eff)
+	enforced := limitlist.EnforcedBudgets(eff, limits)
+	for _, b := range eff {
+		if !enforced[b.Name] {
+			continue
 		}
-		if s.UserRequestsPerDay != nil {
-			add(*s.UserRequestsPerDay-1, g, "user", "requests", "day")
-		}
-		if s.GroupRequestsPerMinute != nil {
-			add(*s.GroupRequestsPerMinute, g, "group", "requests", "minute")
-		}
-		if s.UserRequestsPerMinute != nil {
-			add(*s.UserRequestsPerMinute, g, "user", "requests", "minute")
-		}
-		if u, err := pricing.Units(s.GroupDollarsPerDay); s.GroupDollarsPerDay != "" && err == nil {
-			add(int64(u), g, "group", "dollars", "day")
-		}
-		if u, err := pricing.Units(s.UserDollarsPerDay); s.UserDollarsPerDay != "" && err == nil {
-			add(int64(u), g, "user", "dollars", "day")
+		for _, l := range limits[b.Spec.Group] {
+			key := strconv.FormatUint(uint64(l.Number), 10)
+			out[key] = append(out[key], limitEntry{b.Spec.Group, l.Label()})
 		}
 	}
 	return out

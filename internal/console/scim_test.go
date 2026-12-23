@@ -746,3 +746,35 @@ func TestOffboardingRevokesAGrantStoredBeforeOffboardKeys(t *testing.T) {
 		t.Fatalf("the grant was not revoked at the provider: %v", revoked)
 	}
 }
+
+// An incomplete offboarding of an earlier holder of the address is not part of the record of the person who holds it now.
+func TestOffboardingCarriesOnlyTheSamePersonsGrants(t *testing.T) {
+	_, s, _, _ := scimFixture(t)
+	ctx := context.Background()
+	record := func(person, connection string, at time.Time) {
+		s.saveRecord(ctx, OffboardingRecord{Email: "user02@example.com", Person: person, At: at, Trigger: "scim DELETE",
+			Grants: []GrantResult{{Connection: connection}}})
+	}
+	record("p-earlier", "github", t0)
+	record("p-present", "jira", t0.Add(time.Hour))
+	record("p-present", "slack", t0.Add(2*time.Hour))
+	records, err := s.Records(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range records {
+		if !r.At.Equal(t0.Add(2 * time.Hour)) {
+			continue
+		}
+		var apps []string
+		for _, g := range r.Grants {
+			apps = append(apps, g.Connection)
+		}
+		slices.Sort(apps)
+		if !slices.Equal(apps, []string{"jira", "slack"}) {
+			t.Errorf("the record of the present person names %v", apps)
+		}
+		return
+	}
+	t.Fatalf("no record: %+v", records)
+}

@@ -48,6 +48,9 @@ const (
 
 	// closeMargin leaves the last part of Timeout to count the records a Close cannot send before it returns.
 	closeMargin = 100 * time.Millisecond
+	// closeResetInterval is how often Close resets gRPC's reconnect wait while a closing export waits for a
+	// collector that comes back.
+	closeResetInterval = 500 * time.Millisecond
 )
 
 // queuedRecord is a record in the queue with its serialized size, counted against QueueBytes while it waits.
@@ -236,9 +239,22 @@ func (e *Exporter) Close() {
 	e.mu.RLock()
 	closeAt := e.closeAt
 	e.mu.RUnlock()
-	select {
-	case <-e.done:
-	case <-time.After(time.Until(closeAt)):
+	ticker := time.NewTicker(closeResetInterval)
+	defer ticker.Stop()
+	deadline := time.NewTimer(time.Until(closeAt))
+	defer deadline.Stop()
+wait:
+	for {
+		select {
+		case <-e.done:
+			break wait
+		case <-deadline.C:
+			break wait
+		case <-ticker.C:
+			if e.conn != nil {
+				e.conn.ResetConnectBackoff()
+			}
+		}
 	}
 	e.cancelExports()
 	_ = e.conn.Close()
@@ -389,8 +405,20 @@ func (e *Exporter) export(batch []*logspb.LogRecord, retry bool, deadline time.T
 				break
 			}
 		}
+		waitReady := false
+		if _, closeDeadline := e.closingState(); !closeDeadline.IsZero() {
+			// While closing, wait for the connection until Close's deadline instead of failing fast; a collector
+			// that opens during Close's window must get the batch.
+			waitReady = true
+			deadline = closeDeadline
+		}
 		timeout := Timeout
 		if retry && !deadline.IsZero() {
+			if left := time.Until(deadline); left < timeout {
+				timeout = left
+			}
+		}
+		if waitReady {
 			if left := time.Until(deadline); left < timeout {
 				timeout = left
 			}
@@ -407,7 +435,13 @@ func (e *Exporter) export(batch []*logspb.LogRecord, retry bool, deadline time.T
 			// gRPC may be waiting in a long reconnect backoff after an outage; make this try dial now.
 			e.conn.ResetConnectBackoff()
 		}
-		resp, callErr := e.logs.Export(ctx, req)
+		var resp *collogs.ExportLogsServiceResponse
+		var callErr error
+		if waitReady {
+			resp, callErr = e.logs.Export(ctx, req, grpc.WaitForReady(true))
+		} else {
+			resp, callErr = e.logs.Export(ctx, req)
+		}
 		cancel()
 		if callErr == nil {
 			if resp != nil {
@@ -433,8 +467,16 @@ func (e *Exporter) export(batch []*logspb.LogRecord, retry bool, deadline time.T
 		if !now.Before(deadline) {
 			break
 		}
+		left := deadline.Sub(now)
+		if closingNow && wait >= left {
+			// Keep time for another try before Close's deadline instead of waiting the rest of the window away.
+			if left < 2*time.Millisecond {
+				break
+			}
+			wait = left / 2
+		}
 		d := wait
-		if left := deadline.Sub(now); d > left {
+		if d > left {
 			d = left
 		}
 		if d <= 0 {

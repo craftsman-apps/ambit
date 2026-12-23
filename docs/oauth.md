@@ -151,9 +151,10 @@ person and creates no agent.
 lets a rejected consent request be read and accepted again. Ambit writes a one-use ticket in Valkey when a step begins
 (when Hydra makes the login challenge, and when the login is accepted) and uses it up when it decides the step, so a
 second decision (a replay, two clicks at once, or another spelling of the same challenge) is refused and creates no
-agent. A step without a ticket is refused: the bundled Valkey has no persistence, so after a restart of Valkey a step that
-began before the restart and was not decided yet is refused (the person starts again from the platform), and a decided
-step is never decided again. With an external Valkey (`limits.valkey.external`), keep no snapshots (`save ""`), or use
+agent. A step without a ticket is refused. The bundled Valkey keeps the tickets on its volume and flushes every write to
+disk before it answers (`appendfsync always`), so a used ticket stays used after a restart and after a node crash; with
+`limits.valkey.persistence.enabled: false` it keeps nothing, so a step that was not decided before a restart is refused
+(the person starts again from the platform). With an external Valkey (`limits.valkey.external`), keep no snapshots (`save ""`), or use
 the append-only file with `appendfsync always`: a Valkey that loads an older snapshot after a restart, or a replica that
 takes over before it has seen the latest writes, can bring back a ticket that was used. Set its `maxmemory-policy` to
 `volatile-ttl` or `noeviction` (the chart cannot set it for an external Valkey; Amazon ElastiCache's default is
@@ -163,9 +164,9 @@ A ticket lives 11 minutes: a step that waits longer is refused, and the person s
 request of a sign-in writes a ticket, so it has its own limit, `oauth.rateLimit.signInStartsPerMinute` (40 a minute per
 public address; see [Limits](#limits)). When a ticket cannot be written, the step is refused with **503** and recorded
 (`store-full`: Valkey is full and refuses writes; `store-unavailable`: Valkey does not answer). The bundled Valkey may use
-`limits.valkey.maxMemory` (96mb, below its container limit of 128Mi) and, when that is full, removes the keys that expire
-soonest (`limits.valkey.maxMemoryPolicy: volatile-ttl`): the minute rate-limit counters and the tickets go first, the day
-budget counters last, and the gateways keep working. **During a flood that fills Valkey, the minute rate limits can restart
+`limits.valkey.maxMemory` (96mb, below its container limit: 256Mi with a volume, 128Mi without) and, when that is full, removes the keys that expire
+soonest (`limits.valkey.maxMemoryPolicy: volatile-ttl`): the keys go in the order in which they end, so the minute
+rate-limit counters and the tickets go first and the longer budget counters last, and the gateways keep working. **During a flood that fills Valkey, the minute rate limits can restart
 early** (a caller's count for the current minute is removed, so the caller gets a full minute's limit again), and a sign-in
 that is under way can lose its ticket and be refused (`challenge-used`; the person starts again). With `noeviction`, Valkey
 keeps every key and refuses new writes instead: sign-ins are refused with `store-full`, and the front door refuses every
@@ -425,8 +426,8 @@ you have tried a token on each public gateway pod); a gateway pod applies it wit
 end-to-end test: refused on every pod 0.1 s after the command). The protected-resource metadata document (`/.well-known/oauth-protected-resource/mcp`) stays public:
 it holds no secret and starts the sign-in of a platform.
 Platforms get 403 on `/mcp`: they stay connected, and work again when you lift the block.
-A request that a pod admitted before the block, and an open event stream, run on until they end. To cut them in an incident, restart the public gateway pods
-(`kubectl -n ambit-system rollout restart deploy -l gateway.networking.k8s.io/gateway-name=ambit-public`); a new request is refused either way.
+A request that a pod admitted before the block runs on until it ends (the gateway keeps no [event stream](mcp-gateway.md#mcp-versions) open). To cut running requests in an incident, restart the public gateway pods
+(`kubectl -n ambit-system rollout restart deploy -l gateway.networking.k8s.io/gateway-name=ambit-public`); they end within about a minute, and a new request is refused either way.
 
 What GitOps users do: the same. The block is an object that is not in Git, so no tool puts it back or removes it; do not add it to Git
 during the incident (a tool that prunes by Git would then own it, and a revert of the commit would lift the block). `oauth.emergencyBlock: true`

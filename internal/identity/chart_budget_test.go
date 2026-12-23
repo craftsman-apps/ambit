@@ -33,6 +33,10 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 		t.Fatalf("metadata %v", meta)
 	}
 	flagExpr := meta["ambitBudgetRefusal"].(string)
+	// The limit that Audit records follows the same rule.
+	if l := meta["ambitLimit"].(string); !strings.Contains(l, `response.headers["retry-after"].matches("^[0-9]+$")`) {
+		t.Errorf("ambitLimit accepts a Retry-After that is not a number: %s", l)
+	}
 	var ctExpr string
 	for _, h := range get(t, r, "set").([]any) {
 		if get(t, h, "name") == "content-type" {
@@ -82,7 +86,7 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 	}{
 		{"budget refusal", 429, refusal, true},
 		{"budget refusal of a per-minute limit", 429, merge(refusal, map[string]any{"retry-after": "60"}), true},
-		{"budget refusal with a Retry-After that is not a number", 429, merge(refusal, map[string]any{"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}), true},
+		{"a provider's 429 with a date as Retry-After (Ambit's own is a number)", 429, merge(refusal, map[string]any{"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}), false},
 		{"provider 429 (has a body and its content type)", 429, merge(refusal, map[string]any{"content-type": "application/json"}), false},
 		{"provider 429 without our headers", 429, map[string]any{"retry-after": "20"}, false},
 		{"answer", 200, map[string]any{"content-type": "application/json", "x-ratelimit-remaining": "0"}, false},
@@ -111,12 +115,9 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 			}
 			b, _ := json.Marshal(body)
 			s := string(b)
-			// Issue 1200: the message names the window and when it resets; the reader may not see the Retry-After header.
-			say := []string{"daily Budget limit", "requests or spending", "resets at 00:00 UTC"}
-			if c.headers["retry-after"] == "60" {
-				say = []string{"Budget limit of requests per minute", "resets at the next full minute"}
-			}
-			for _, part := range say {
+			// Issue 1200: the message says what was reached. The gateway passes on a number only, so one text names every
+			// kind of limit and window, and Retry-After says when to try again.
+			for _, part := range []string{"A Budget limit was reached: a request or spending limit per minute, day, week or month, for you or for your group.", "Retry-After header"} {
 				if !strings.Contains(s, part) {
 					t.Fatalf("%s %s: message lacks %q: %s", c.name, path, part, s)
 				}
@@ -126,6 +127,18 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 			if (path == "/v1/messages") != anthropic || anthropic == openai {
 				t.Fatalf("%s %s: not in the API's error format: %s", c.name, path, s)
 			}
+		}
+	}
+}
+
+// The ratelimit service begins a week on Monday and a month on its first day, as internal/budget computes the counter
+// keys. They are not values: a change would set every week and month count to 0.
+func TestRateLimitServiceWindows(t *testing.T) {
+	d := find(t, render(t, "--set", "limits.enabled=true"), "Deployment", "ambit-ratelimit")
+	containers := fmt.Sprint(get(t, d, "spec", "template", "spec", "containers"))
+	for _, env := range []string{"map[name:WEEK_RATE_LIMIT_RESET_DAY value:Monday]", "map[name:USE_CALENDAR_MONTH_RATE_LIMIT value:true]"} {
+		if !strings.Contains(containers, env) {
+			t.Errorf("the ratelimit service lacks %s", env)
 		}
 	}
 }

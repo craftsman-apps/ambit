@@ -5,6 +5,7 @@ package apprecord
 
 import (
 	"encoding/json"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -68,6 +69,31 @@ type Event struct {
 	Dropped     int       `json:"dropped"` // tools-approved: how many old approvals of unlisted tools the approval let go because of the limit
 }
 
+// HideUserInfo replaces a user name and password before the host of an address with ***. It reads the text, because an
+// address that no parser takes can still hold them.
+func HideUserInfo(address string) string {
+	scheme, rest, found := strings.Cut(address, "://")
+	if found {
+		scheme += "://"
+	} else {
+		scheme, rest = "", address
+	}
+	host, tail := rest, ""
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		host, tail = rest[:i], rest[i:]
+	}
+	if i := strings.LastIndex(host, "@"); i >= 0 {
+		return scheme + "***" + host[i:] + tail
+	}
+	// A password with "/", "?" or "#" in it ends the host early; such an address does not parse.
+	if i := strings.LastIndex(tail, "@"); i >= 0 {
+		if _, err := url.Parse(address); err != nil {
+			return scheme + "***" + tail[i:]
+		}
+	}
+	return address
+}
+
 // Record is the OTLP record of ev. It never sets jwt.email, so no query of gateway calls counts it.
 func Record(ev Event) *logspb.LogRecord {
 	tools := ""
@@ -82,7 +108,7 @@ func Record(ev Event) *logspb.LogRecord {
 	attrs := []*commonpb.KeyValue{otlplog.Str("ambit.kind", Kind), otlplog.Str("ambit.app.action", ev.Action),
 		otlplog.Str("ambit.actor", ev.Actor), otlplog.Str("ambit.actor.role", ev.Role), otlplog.Str("mcp.target", ev.Server)}
 	for _, kv := range [][2]string{{"ambit.app.request", ev.Request}, {"ambit.app.requested_by", ev.RequestedBy},
-		{"ambit.app.image", ev.Image}, {"ambit.app.url", ev.URL}, {"ambit.app.comment", ev.Comment},
+		{"ambit.app.image", ev.Image}, {"ambit.app.url", HideUserInfo(ev.URL)}, {"ambit.app.comment", ev.Comment},
 		{"ambit.app.pull_request", ev.PullRequest}, {"ambit.app.tools", tools}, {"ambit.app.refused_reason", ev.Reason}, {"ambit.app.dropped_approvals", dropped}} {
 		if kv[1] != "" {
 			attrs = append(attrs, otlplog.Str(kv[0], kv[1]))

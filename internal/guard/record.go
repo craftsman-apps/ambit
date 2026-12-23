@@ -33,6 +33,7 @@ const (
 	WithheldInjectionRejected = "injection-rejected"       // the injection guard (mode reject) found a rule
 	WithheldInjectionTooMany  = "injection-too-many"       // too many matches for the injection check
 	WithheldInjectionWebhook  = "injection-webhook-failed" // the injection webhook failed with FailClosed
+	WithheldUnchecked         = "unchecked-kind"           // its resultType is not "complete": the guard does not check such a result
 )
 
 // Drop reason of ambit_guard_record_dropped_total beside otlplog's queue_full and send_failed.

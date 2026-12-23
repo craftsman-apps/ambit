@@ -10,7 +10,7 @@
 #     refused and failed classes, masking and withheld fields, and Usage equal to Audit
 # A tools/call body that the guard cannot read is not made here: the gateway parses the body first, so only a unit test
 # reaches that refusal (internal/guard/deny_log_test.go).
-# Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepguardrec.sh'
+# Run as one locked unit (CLAUDE.md): lockf -k /tmp/ambit-kind.lock sh -c 'make image install && test/stepguardrec.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."

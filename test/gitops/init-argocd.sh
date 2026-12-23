@@ -3,11 +3,11 @@
 # dependency CRDs, the charts ambit-crds and ambit (the chart and image of release CLI_PREVIOUS, from ghcr.io, with
 # the values from the repository) and the objects directory; the console must become Ready. The configuration
 # repository is served from this machine (test/gitops/gitserve.go), so no GitHub repository or App is needed.
-# Runs in CI (CI=true), or locally with CLI_INSTALL_LOCAL=yes under lockf /tmp/ambit-kind.lock. Needs Go, git,
+# Runs in CI (CI=true), or locally with CLI_INSTALL_LOCAL=yes under lockf -k /tmp/ambit-kind.lock. Needs Go, git,
 # kind, kubectl, helm, docker and script(1).
 set -euo pipefail
 [[ "${CI:-}" == true || "${CLI_INSTALL_LOCAL:-}" == yes ]] || {
-  echo "test/gitops/init-argocd.sh creates a kind cluster: run it in CI, or set CLI_INSTALL_LOCAL=yes under lockf /tmp/ambit-kind.lock" >&2; exit 2; }
+  echo "test/gitops/init-argocd.sh creates a kind cluster: run it in CI, or set CLI_INSTALL_LOCAL=yes under lockf -k /tmp/ambit-kind.lock" >&2; exit 2; }
 cd "$(dirname "$0")/../.."
 PREV=${CLI_PREVIOUS:-0.4.0}
 NAME=${CLI_KIND_NAME:-ambit-gitops}

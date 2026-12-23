@@ -24,6 +24,7 @@ import (
 	"github.com/craftsman-apps/ambit/internal/jsonwalk"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/structpb"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // maxMessage is the largest gRPC message the guard accepts and sends. agentgateway buffers MCP bodies up
@@ -36,11 +37,22 @@ func ServerOptions() []grpc.ServerOption {
 	return []grpc.ServerOption{grpc.MaxRecvMsgSize(maxMessage), grpc.MaxSendMsgSize(maxMessage), grpc.UnaryInterceptor(recoverUnary)}
 }
 
-// Pins reports the approved fingerprints of a server's tools and the current ones the controller last
-// read. pinned is false only for a per-person server without pins (no admin has read its tools): nothing is
-// hidden. A shared server without pins, or one that cannot be read, is pinned with nothing approved.
+// ServerPins is what one Server object says about its tools, taken from one read of it.
+type ServerPins struct {
+	UID        types.UID // "" when the Server cannot be read
+	Connection string    // spec.connection: the server can send each person other definitions
+	Generation int64
+	// Approved and Current are the approved fingerprints and the ones the controller last read.
+	Approved, Current map[string]string
+	ReadAt            time.Time // when that read began; zero when the Server does not say
+	// Pinned is false only for a per-person server without pins (no admin has read its tools): nothing is hidden.
+	Pinned bool
+}
+
+// Pins reports the pins of a server's tools. A shared server without pins, or one that cannot be read, is pinned with
+// nothing approved.
 type Pins interface {
-	Pins(ctx context.Context, server string) (approved, current map[string]string, pinned bool)
+	Pins(ctx context.Context, server string) ServerPins
 }
 
 // Masker replaces personal data in text.
@@ -69,6 +81,8 @@ type Guard struct {
 	Records RecordSink
 	// Injection, when set, looks for prompt-injection text in a result after masking (injection.go).
 	Injection *Injector
+
+	seen seenTools // what tool lists showed, see seen.go
 }
 
 func pass() *extmcp.McpRequestResult {
@@ -81,7 +95,7 @@ func pass() *extmcp.McpRequestResult {
 // that could not be checked (not an object, masking failed, colliding keys, the webhook failed) is a failure: UNKNOWN.
 func withholdErrorCode(reason string) extmcp.AuthorizationError_Code {
 	switch reason {
-	case WithheldInjectionRejected, WithheldInjectionTooMany, WithheldHiddenCharacters:
+	case WithheldInjectionRejected, WithheldInjectionTooMany, WithheldHiddenCharacters, WithheldUnchecked:
 		return extmcp.AuthorizationError_PERMISSION_DENIED
 	}
 	return extmcp.AuthorizationError_UNKNOWN
@@ -96,6 +110,10 @@ func deny(reason string) *extmcp.McpRequestResult {
 // yet, and the guard does not see task results or task notifications. Until it does, such a call is refused before
 // any other guard check (issue 941). PERMISSION_DENIED makes the gateway record it like every other guard refusal.
 const taskRefusal = "MCP tasks are not supported by this gateway yet; call the tool without the task parameter."
+
+// uncheckedCall refuses a tool call, and withholds a result, that carries parts the guard does not check: a call with
+// inputResponses or requestState, and a result whose resultType is not "complete". PERMISSION_DENIED, as for tasks.
+const uncheckedCall = "Ambit cannot check this kind of tool call"
 
 // deferTool passes a tool name the guard will not pass to the server (an unknown name or a pin failure that no
 // AccessRule allows anyway) to the gateway's access check with an empty name and no arguments, and sets the metadata
@@ -178,9 +196,11 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 		return pass(), nil
 	}
 	var p struct {
-		Name      string          `json:"name"`
-		Arguments map[string]any  `json:"arguments"`
-		Task      json.RawMessage `json:"task"`
+		Name           string          `json:"name"`
+		Arguments      map[string]any  `json:"arguments"`
+		Task           json.RawMessage `json:"task"`
+		InputResponses json.RawMessage `json:"inputResponses"`
+		RequestState   json.RawMessage `json:"requestState"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(req.McpRequest))
 	dec.UseNumber() // exact numbers for argument limits
@@ -194,21 +214,29 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 		slog.Warn("guard: refused tool call with the task parameter", "server", strings.Join(req.ServiceNames, ","))
 		return deny(taskRefusal), nil
 	}
+	if p.InputResponses != nil || p.RequestState != nil {
+		slog.Warn("guard: refused tool call with inputResponses or requestState", "server", strings.Join(req.ServiceNames, ","))
+		return deny(uncheckedCall), nil
+	}
 	// For tools/call the gateway sends the one target server and the tool's own (unprefixed) name.
 	server, tool := split(p.Name, req.ServiceNames)
 	if len(req.ServiceNames) == 1 {
 		server, tool = req.ServiceNames[0], p.Name
 	}
-	if approved, current, pinned := g.Pins.Pins(ctx, server); pinned {
+	if p := g.Pins.Pins(ctx, server); p.Pinned {
+		approved, current := p.Approved, p.Current
 		_, inApproved := approved[tool]
 		_, inCurrent := current[tool]
 		// A name in neither map, when at least one map has tools, does not exist. Leave the refusal to the
-		// gateway's access check (issue 949): it answers "unknown resource" like a denied tool. The guard
+		// gateway's access check (issue 949): it answers the same text as for a denied tool. The guard
 		// clears the name and arguments so a policy that misses the unknownTool metadata cannot call a tool.
 		if !inApproved && !inCurrent && (len(approved) > 0 || len(current) > 0) {
 			return g.deferTool(server, tool, "1"), nil
 		}
-		if fp, ok := approved[tool]; !ok || current[tool] != fp {
+		person := metadataPerson(req.MetadataContext)
+		unknownPerson := p.Connection != "" && person == ""
+		newer := g.seen.refuses(p, person, tool)
+		if fp, ok := approved[tool]; !ok || current[tool] != fp || newer || unknownPerson {
 			// A changed, unapproved, once-approved or empty-pins tool that no AccessRule grants to this caller is
 			// refused by the gateway's access check instead of the pin text (issue 1088), so it gets the same answer
 			// as a tool the caller may not use and the pin text does not tell an unauthorized caller that it exists.
@@ -216,8 +244,14 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 				return g.deferTool(server, tool, "rule"), nil
 			}
 			slog.Warn("guard: refused unapproved tool", "server", server, "tool", tool)
+			if unknownPerson {
+				return deny(fmt.Sprintf("Ambit cannot tell which person is calling, so it cannot check tool %s on %s. A person signs in again or makes a new key; a service account cannot use a server with a connection", tool, server)), nil
+			}
 			if len(approved) == 0 {
 				return deny(fmt.Sprintf("%s has no approved tool definitions (none read yet, the last read listed none, or the Server could not be read), so tool %s is refused", server, tool)), nil
+			}
+			if fp, ok := approved[tool]; ok && newer && current[tool] == fp {
+				return deny(fmt.Sprintf("tool %s on %s changed since it was approved (a tool list showed another definition); if the Servers page shows no change, list the tools again later, otherwise an admin must approve it again", tool, server)), nil
 			}
 			return deny(fmt.Sprintf("tool %s on %s changed since it was approved; an admin must approve it again", tool, server)), nil
 		}
@@ -318,7 +352,8 @@ func mutated(v any) (*extmcp.McpResponseResult, error) {
 }
 
 // filterList drops every tool whose definition, as the server sends it now, is not the approved one.
-// It checks the live response, so a changed description is hidden on the very next tools/list.
+// It checks the live response, so a changed description is hidden on the very next tools/list, and it remembers what
+// it hid, so that CheckRequest refuses a call to it.
 func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extmcp.McpResponseResult, error) {
 	// A tool list that is not an object with a list of tools cannot be checked against the approved definitions, so it is
 	// withheld, not passed: the client would otherwise get tools the guard never compared (fail closed, like masking).
@@ -331,6 +366,11 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	if err := json.Unmarshal(resp.McpResponse, &result); err != nil || result == nil {
 		return withhold()
 	}
+	if t, ok := result["resultType"]; ok && string(t) != `"complete"` {
+		slog.Error("guard: tool list of a kind that is not checked; list withheld", "server", strings.Join(resp.ServiceNames, ","))
+		return &extmcp.McpResponseResult{Result: &extmcp.McpResponseResult_Error{Error: &extmcp.AuthorizationError{
+			Code: extmcp.AuthorizationError_UNKNOWN, Reason: "Ambit cannot check this kind of result"}}}, nil
+	}
 	var tools []map[string]json.RawMessage
 	if err := json.Unmarshal(result["tools"], &tools); err != nil || bytes.Equal(bytes.TrimSpace(result["tools"]), []byte("null")) {
 		return withhold()
@@ -339,9 +379,11 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	// entries count once.
 	firstFP := map[string]string{}
 	clash := map[string]bool{}
+	count := map[string]int{}
 	for _, t := range tools {
 		var name string
 		_ = json.Unmarshal(t["name"], &name)
+		count[name]++
 		fp := controller.Fingerprint(name, t)
 		if first, ok := firstFP[name]; !ok {
 			firstFP[name] = fp
@@ -351,12 +393,26 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	}
 	keep := tools[:0:0]
 	listed := map[string]bool{}
+	person := metadataPerson(resp.MetadataContext)
+	read := map[string]ServerPins{} // one read of each Server for the whole list
+	pinsOf := func(server string) ServerPins {
+		p, ok := read[server]
+		if !ok {
+			p = g.Pins.Pins(ctx, server)
+			read[server] = p
+		}
+		return p
+	}
 	for _, t := range tools {
 		var name, desc string
 		_ = json.Unmarshal(t["name"], &name)
 		_ = json.Unmarshal(t["description"], &desc)
 		if clash[name] {
 			slog.Warn("guard: hid a tool name that the server lists twice with different definitions", "tool", name)
+			server, tool := split(name, resp.ServiceNames)
+			if p := pinsOf(server); p.Pinned && p.UID != "" {
+				g.seen.hide(server, p, person, tool, "")
+			}
 			continue
 		}
 		if listed[name] {
@@ -364,19 +420,28 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		}
 		listed[name] = true
 		server, tool := split(name, resp.ServiceNames)
-		approved, current, pinned := g.Pins.Pins(ctx, server)
+		p := pinsOf(server)
+		approved, current, pinned := p.Approved, p.Current, p.Pinned
+		// A legacy approval (made before 0.5.0) is accepted until the controller moves it to the new fingerprint, which it does on its next
+		// read of the server's tools if the legacy fingerprint still matches (issue 299). Only for a tool that has no title, output schema or
+		// annotations beyond the defaults: the legacy approval did not cover those, so a tool with them waits for an approval (#676).
+		fp, live := approved[tool], controller.Fingerprint(tool, t)
+		legacyOK := fp == controller.LegacyFingerprint(tool, desc, t["inputSchema"]) && controller.DefaultsOnly(t)
+		changed := fp != live && !legacyOK
+		if pinned && p.UID != "" {
+			if changed {
+				g.seen.hide(server, p, person, tool, live)
+			} else if count[name] == 1 {
+				g.seen.shown(p, person, tool)
+			}
+		}
 		if pinned && current[tool] == "" {
 			// The controller did not list this name in its last read (it lists a name that has two definitions in no way), so a call to it
 			// is refused: the list must not offer it either (a second page of the list can hold the other definition, #675).
 			slog.Warn("guard: hid a tool that the controller did not list", "server", server, "tool", tool)
 			continue
 		}
-		// A legacy approval (made before 0.5.0) is accepted until the controller moves it to the new fingerprint, which it does on its next
-		// read of the server's tools if the legacy fingerprint still matches (issue 299). Only for a tool that has no title, output schema or
-		// annotations beyond the defaults: the legacy approval did not cover those, so a tool with them waits for an approval (#676).
-		fp := approved[tool]
-		legacyOK := fp == controller.LegacyFingerprint(tool, desc, t["inputSchema"]) && controller.DefaultsOnly(t)
-		if pinned && fp != controller.Fingerprint(tool, t) && !legacyOK {
+		if pinned && changed {
 			slog.Warn("guard: hid changed or unapproved tool", "server", server, "tool", tool)
 			continue
 		}
@@ -401,6 +466,13 @@ var maskRoots = map[string][]struct {
 	"prompts/get":    {{"messages", true, false}, {"description", false, false}, {"_meta", false, false}},
 }
 
+// resultRoots are the parts a result can have, per method; the first is the list that every such result has.
+var resultRoots = map[string][]string{
+	"tools/call":     {"content", "structuredContent", "isError", "resultType", "_meta"},
+	"resources/read": {"contents", "resultType", "ttlMs", "cacheScope", "_meta"},
+	"prompts/get":    {"messages", "description", "resultType", "_meta"},
+}
+
 // maskResult masks personal data in every text of a result: strings, numbers in decimal form (a masked number becomes the
 // placeholder text), uri values, and the object keys of structuredContent. If masking fails the result is
 // withheld: better a failed call than an unmasked national ID number in a model's context.
@@ -422,6 +494,26 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		// would never see.
 		slog.Error("guard: result is not a JSON object; result withheld", "server", strings.Join(resp.ServiceNames, ","), "method", resp.Method)
 		return withhold(WithheldNotObject, "is not a JSON object, so it could not be checked for personal data and was withheld")
+	}
+	// Only an answer with the list that its method has is a result the guard can check.
+	_, hasList := result[resultRoots[resp.Method][0]].([]any)
+	if t, ok := result["resultType"]; (ok && t != "complete") || !hasList {
+		slog.Warn("guard: result of a kind that is not checked; result withheld", "server", strings.Join(resp.ServiceNames, ","), "method", resp.Method)
+		g.recordWithheld(resp, WithheldUnchecked)
+		reason := uncheckedCall
+		if resp.Method != "tools/call" {
+			reason = "Ambit cannot check this kind of result"
+		}
+		return &extmcp.McpResponseResult{Result: &extmcp.McpResponseResult_Error{Error: &extmcp.AuthorizationError{
+			Code: withholdErrorCode(WithheldUnchecked), Reason: reason}}}, nil
+	}
+	// Any other part is not checked, so it is not sent (the gateway drops it too, from a result that it can read).
+	dropped := false
+	for k := range result {
+		if !slices.Contains(resultRoots[resp.Method], k) {
+			delete(result, k)
+			dropped = true
+		}
 	}
 	// The decoded form is the only copy we need. Release the raw message now: a large result is held
 	// several times over while it is masked and encoded again, and the guard has a small memory limit.
@@ -452,7 +544,7 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		slog.Error("guard: masking failed; result withheld", "server", strings.Join(resp.ServiceNames, ","), "err", maskErr)
 		return withhold(WithheldMaskingFailed, "could not be checked for personal data, so it was withheld")
 	}
-	changed := total > 0 || compressed || len(hidden) > 0
+	changed := total > 0 || compressed || dropped || len(hidden) > 0
 	var inj InjectionResult
 	if g.Injection != nil {
 		// After masking: a webhook never receives personal data.

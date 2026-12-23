@@ -86,7 +86,38 @@ The same holds for every other value that the old chart set and the new chart ch
   its cache. Set it where the provider charges more for them than for other input (Anthropic models). The new `ambit-crds`
   chart brings the field; `ambit upgrade` installs it first.
 - A Model with neither price costs what it did before.
-- The console adds one column to its Usage table when it starts. No action is needed.
+- **A streamed answer without token counts is charged [an estimate](budgets.md#streamed-answers-without-token-counts)**
+  (before: nothing), so a dollar limit can be used up faster. Usage and Audit show its counts as not known.
+- **A client's own `stream_options` are no longer forwarded** on a streamed `/v1/chat/completions` request: the model
+  receives `{"include_usage": true}`.
+- **`background` on `/v1/responses` is not supported**: the gateway sends the model `background: false`, so the
+  answer comes in the response to the request.
+- After a downgrade, check the cache-write prices of your Models: an older console removes a cache-write price when it
+  saves a price, and counts cache writes at the input price in Usage.
+- The console adds two columns to its Usage table when it starts (`cache_write_input_tokens`, `unknown_calls`). No
+  action is needed.
+- The Usage CSV has a new last column, `calls_without_counts`. In `calls.csv` the two token cells are empty, not 0,
+  when the counts are not known.
+- **Budgets can limit dollars per [week and per month](budgets.md#week-and-month-limits).** The new `ambit-crds` chart
+  brings the fields. They need a counter store that keeps its data.
+- **The message of a Budget refusal changed**: one text for every limit, which points to the `Retry-After` header. Change
+  anything that looks for "A daily Budget limit was reached".
+- **Budgets send threshold messages** (`alertAtPercent`, default 80 and 100; events `budget_warning` and `budget_reached`),
+  with a new right on `budgets/status` for the console, granted only with `limits.enabled` and `notifications.enabled`: the
+  new `ambit-crds` chart brings the field and must be upgraded first (with an older CRD the API server drops
+  `status.alerts`; the console then sends no budget message and logs it once). An install that sets its own
+  `notifications.events` list gets the new messages only after it adds the two names.
+- The console's metrics port (8084) is open to the whole cluster, now also when only `limits.enabled` is on.
+  `ambit_budget_used_ratio` shows the names of the Budgets and how much of each group limit is used, without amounts and
+  without persons.
+- **An external Valkey user of the console now needs `PING`** for `ambit_budget_store_ping_ok`; without it (NOPERM) the
+  metric has no value and the console logs it once, while counting still works. `INFO` stays optional (no
+  `ambit_budget_store_write_ok` value when it is refused).
+- Before a rollback to 0.9.0 or older, check every Budget that has a week or month limit: the older version ignores
+  them, and a save in its console removes them. Set daily limits that keep the spend you want. The older version
+  still shows these Budgets as Ready. A rollback of `ambit-crds` also removes the fields from a stored Budget at its next
+  write, so they can be missing after you upgrade again. Save the Budgets before the rollback
+  (`kubectl -n <namespace> get budgets -o yaml`), and set the week and month limits again after the next upgrade.
 
 ## What you see while an upgrade runs
 
@@ -146,17 +177,66 @@ With your own ClickHouse, scale `deployment/ambit-console` to 0 the same way, th
 for t in otel_logs ambit_calls_daily_v3 ambit_steps_v1 ambit_llm_daily_v1 ambit_compress_daily_v1 ambit_classifier_daily_v1; do clickhouse-client --host <host> --user <user> --password "$CLICKHOUSE_PASSWORD" -q "ALTER TABLE <database>.$t RESET SETTING non_replicated_deduplication_window" || exit 1; done
 ```
 
-## To the release with the updated Go and web libraries (0.10.0)
+## To the release where the bundled Valkey keeps its counters on a volume (0.10.0)
 
-This release updates the Go modules (Kubernetes libraries v0.37.4, golang.org/x/crypto v0.62.0, golang.org/x/net v0.65.0, golang.org/x/sys v0.51.0, golang.org/x/term v0.49.0, golang.org/x/text v0.45.0 and MCP Go SDK v1.9.1) and the web packages; no action is needed and no value changes. The Kubernetes libraries stay on the 0.37 line at v0.37.4 (it was v0.37.3): v0.38.0 does not build with Helm v4.3.2 or controller-runtime v0.25.3 yet (client-go v0.38.0 adds `DeleteWithResult` to the Secret and ConfigMap interfaces, and apimachinery v0.38.0 uses `structured-merge-diff/v7` in managedfields while controller-runtime v0.25.3 uses v6), and there is no newer release of either.
+Only installs with `limits.enabled: true` and without `limits.valkey.external.address` are affected. The volume is on by
+default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps Valkey without one.
+
+- **A default StorageClass is needed** for a 1Gi volume (`ambit check` R4 looks for it). `ambit upgrade` stops before it
+  changes anything when there is none. `helm upgrade` and Argo CD do not check it: the old Valkey is removed and the new
+  one never starts. Then budgets are not enforced (`FailOpen`) or every model call is refused (`FailClosed`), the front
+  door refuses every request with 400, and hosted sign-ins are refused. Run `ambit check --pre -f values.yaml` first.
+  If it already happened, set `limits.valkey.persistence.enabled: false` or mark a default StorageClass, or roll back.
+- **The counts of the current day are lost once,** at this upgrade: the old Valkey has nothing on disk.
+- **`ambit-valkey` changes from a Deployment to a StatefulSet,** and `ambit-ratelimit` restarts once. For some seconds
+  there is no store: requests are not counted (`FailOpen`) or are refused (`FailClosed`), the front door refuses every
+  request with 400, and a sign-in step can be refused. The Service selects only the new pod, so the two never count side
+  by side.
+- **With Argo CD** and no pruning, the old Deployment `ambit-valkey` stays and the Application shows `OutOfSync`
+  (requires pruning). Its pod gets no traffic. Delete it: `kubectl -n <namespace> delete deployment ambit-valkey`.
+- **Rollback** to an earlier chart with Helm removes the volume claim with its data, and counts start again.
+- **Rollback with Argo CD without pruning:** the StatefulSet and the claim stay, and the Service of the earlier chart also
+  selects the StatefulSet's pod, so two stores would count side by side (limits grow, sign-ins fail at random). Before the
+  rollback, or together with it, run `kubectl -n <namespace> delete statefulset ambit-valkey` and
+  `kubectl -n <namespace> delete pvc ambit-valkey-data`.
+
+[Install](install.md#your-own-clickhouse-and-valkey) says what is on the volume.
+
+## To the release with a temporary folder for MCP servers (0.10.0)
+
+After a rollback to 0.9.0, a server with `temporaryFolder` loses its folder and can no longer save files.
+
+## To the release with ToolHive 0.81.0, Valkey 9.2.2-alpine and the updated Go and web libraries (0.10.0)
+
+**What you do:** nothing, and no value you set changes; the image pins and the ToolHive chart dependency move. If you apply the dependency CRDs yourself (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), apply the ToolHive CRDs 0.81.0 first; `ambit upgrade` applies them in order.
+
+**What you notice.** The proxy of every image MCP server restarts once, about 20 s after `helm upgrade` returns, and an open MCP session ends: one call can fail with HTTP 500 while the restart runs (see [What you see while an upgrade runs](#what-you-see-while-an-upgrade-runs)). The bundled Valkey restarts once: the budget counts of the current minute and the current day start again from zero, and a sign-in in progress must start again (with your own Valkey, `limits.valkey.external`, nothing changes). Update checks and anonymous usage metrics to ToolHive are off unless you switch them on (see below).
+
+| Part | Version |
+|---|---|
+| ToolHive (operator, proxy runner and vMCP images, chart dependency, CRDs) | 0.81.0, from 0.80.0 |
+| ToolHive registry API image | v1.9.0, from v1.5.4 |
+| Bundled Valkey | 9.2.2-alpine, pinned by its digest, from 9.1.5-alpine |
+| Kubernetes libraries | v0.37.4, from v0.37.3 (stays on the 0.37 line; see [Upstream updates and the upstream fix rule](https://github.com/craftsman-apps/ambit/blob/main/docs/maintainers/upstream-updates.md)) |
+| golang.org/x/crypto, x/net, x/sys, x/term, x/text | v0.62.0, v0.65.0, v0.51.0, v0.49.0, v0.45.0 |
+| MCP Go SDK | v1.9.1 |
+| Web packages | updated |
+| Unchanged | ClickHouse 26.3.80.13, agentgateway v1.8.1, Gateway API CRDs v1.7.1, OpenTelemetry Collector 0.167.0 |
+
+- **ToolHive 0.81.0.** The VirtualMCPServer CRD gains one optional field, `spec.incomingAuth.scopeAuthorization`, with CEL rules that require OIDC and an explicit `incomingAuth.oidcConfigRef.resourceUrl` when it is set. After a rollback to ToolHive 0.80.0, its operator ignores that field on a `VirtualMCPServer` without an error, and the object still shows it, because `helm rollback` does not change the CRDs. Ambit is not affected: its admission policy `ambit-toolhive-secret-refs` refuses a `VirtualMCPServer` in Ambit's namespaces for every requester. It concerns you only if you run a separate ToolHive installation in the same cluster. The operator Deployment gets the environment variable `TOOLHIVE_NODE_NAME` from `spec.nodeName`, and Ambit sets `TOOLHIVE_SKIP_UPDATE_CHECK: "true"` and `TOOLHIVE_USAGE_METRICS_ENABLED: "false"` in `toolhive-operator.operator.env`.
+- **Updates and usage metrics sent to ToolHive are off.** In 0.9.0 (ToolHive 0.80.0) a normal cluster sent update checks to ToolHive's update service and anonymous usage metrics every 15 minutes: tool-call counts split by client name, a timestamp, two random IDs (one per process, one per installation), the ToolHive version and platform, and a fixed server profile (transport, server kind, registry source, the name of the entry in ToolHive's own catalog or `custom`, runtime, auth mode, authorization on or off, and vMCP backend and tool counts and features). The update check, every 30 minutes, sends the installation ID, the version and the platform. 0.10.0 switches both off by default. To switch them on again, set `toolhive-operator.operator.env` with both entries, `TOOLHIVE_SKIP_UPDATE_CHECK: "false"` and `TOOLHIVE_USAGE_METRICS_ENABLED: "true"`; Helm replaces a list as a whole: if you set `toolhive-operator.operator.env` for any reason, include both entries, or both are on again. `helm upgrade --reuse-values` does not add them. A rollback to 0.9.0 switches both on again, unless your own values set the two entries. In 0.9.0 the same two entries switched them off.
+- **The embedded ToolHive auth server.** The OAuth2 provider moved from Ory Fosite to Authelia with the same Redis format; admission of sessionless and delegated tokens is stricter; Workload Authorization Grant access tokens now last at most five minutes; and vMCP SSE passes messages only to the origin of the backend URL.
+- **ToolHive registry API v1.9.0.** Its server keeps claims mode by default and adds an optional Cedar authorization mode and an optional database schema.
+- **Valkey 9.2.2-alpine.** Valkey 9.2 changes some commands (strict score bounds, Path Hash deletion, large sorted sets report `btree`; the config `bgsave-default-method` is now `forkless-policy`, default `require-fork`); Ambit's own use of Valkey is not affected.
+- **Rollback.** `helm rollback` to 0.9.0 works and restarts the pods that run again. With Helm, use `helm upgrade --reset-then-reuse-values` (`ambit upgrade` does): `--reuse-values` keeps the image tags of the old release, so the ToolHive and Valkey images would stay on the old versions. If you copy images to your own registry, copy the new digests from `charts/ambit/values.yaml`.
 
 ## To the release with two audit collectors (0.10.0)
 
 No manual step. The audit tables and the values keep their meaning; the collector Deployment restarts with two pods by default.
 
 - **Two collector pods by default.** `evidence.collector.replicas` is `2` (set `1` to keep one). Each pod has its own memory limit (`evidence.collector.resources`): 256Mi without the export, 512Mi with it; requests are 50m CPU and 64Mi memory. Measured on kind: two collector pods idle used 101.7 MiB of working set together (48.9 and 52.8 MiB), and up to 119.8 MiB together under 50 OTLP records a second; one pod after that load used 66.9 MiB. The default sets 512Mi of memory limits on the nodes (1024Mi with the export on) and about 128Mi of requests. If your nodes are tight on memory, set `evidence.collector.replicas: 1`: a restart of the collector then leaves no second pod to take its records.
-- **Clean restarts and short crashes.** Audit records are kept when one part of Ambit restarts, and when Ambit is upgraded; a crash can lose the last seconds. Each collector pod waits 5 seconds before it stops (preStop) and has 60 seconds to stop (`terminationGracePeriodSeconds`), and the ClickHouse exporter retries a failed batch until it is written or the queue is full (64 MiB per pod), instead of giving up after 5 minutes (`retry_on_failure.max_elapsed_time: 0`). Measured on kind: 10 upgrades at 50 records a second lost nothing and stored 76 rows twice (delivery is at least once); 10 killed collector pods lost 712 of 24,200 records (about 1.4 seconds for each kill); with ClickHouse away for 12 minutes, the old 5-minute limit lost 1,950 of 37,000 records and no limit lost none. If the audit database is away at the moment a collector stops, the records that wait in that collector are lost: that includes an upgrade that restarts ClickHouse and the collectors at the same time. The ClickHouse templates are the same as in 0.9.0. At the default 256 MiB memory limit a full 64 MiB queue was not measured: the memory limiter can refuse records before the queue is full, and the alert `AmbitAuditLogsDropped` fires for those refusals.
-- **Draining a node.** The new PodDisruptionBudget `ambit-otel-collector` allows one collector pod to be evicted at a time (`maxUnavailable: 1`) and also allows evicting a pod that is not Ready (`unhealthyPodEvictionPolicy: AlwaysAllow`). On a one-node cluster a drain waits at the second collector pod, because its replacement cannot start while the node is cordoned: set `evidence.collector.replicas: 1` before the maintenance, or use `kubectl drain --disable-eviction`.
+- **Clean restarts and short crashes.** Audit records are kept when one part of Ambit restarts, and when Ambit is upgraded; a crash can lose the last seconds. Each collector pod waits 5 seconds before it stops (preStop) and has 60 seconds to stop (`terminationGracePeriodSeconds`), and the ClickHouse exporter retries a failed batch until it is written or the queue is full (64 MiB per pod), instead of giving up after 5 minutes (`retry_on_failure.max_elapsed_time: 0`). Measured on kind: 10 upgrades at 50 records a second lost nothing and stored 76 rows twice (a record can be stored twice); 10 killed collector pods lost 712 of 24,200 records (about 1.4 seconds for each kill); with ClickHouse away for 12 minutes, the old 5-minute limit lost 1,950 of 37,000 records and no limit lost none. If the audit database is away at the moment a collector stops, the records that wait in that collector are lost: that includes an upgrade that restarts ClickHouse and the collectors at the same time. The ClickHouse templates are the same as in 0.9.0. At the default 256 MiB memory limit a full 64 MiB queue was not measured: the memory limiter can refuse records before the queue is full, and the alert `AmbitAuditLogsDropped` fires for those refusals.
+- **Draining a node.** The new PodDisruptionBudget `ambit-otel-collector` allows one collector pod to be evicted at a time (`maxUnavailable: 1`) and also allows evicting a pod that is not Ready (`unhealthyPodEvictionPolicy: AlwaysAllow`). A drain waits at the second collector pod on a one-node cluster (the replacement cannot start while the node is cordoned), and on a larger cluster when the replacement cannot start (no capacity, or ClickHouse is away so a restarted collector is not Ready): set `evidence.collector.replicas: 1` before the maintenance, or use `kubectl drain --disable-eviction`.
 - **Rolling back to 0.9.0** works: one collector pod, the 5-minute retry limit and the old 256Mi limit (512Mi with the export) come back, and the PodDisruptionBudget is removed. An Argo CD Application of your own (not the one `ambit init` makes) needs `prune: true` to remove the budget; without it the budget `maxUnavailable: 1` still allows the single pod of 0.9.0 to be evicted. A batch that waits for ClickHouse is lost after 5 minutes again.
 - **Alerts.** A new warning alert `AmbitAuditQueueWaiting` fires when a collector pod's queue for ClickHouse has not been empty for 15 minutes. `AmbitAuditSenderRefused` sums the refusals of all collector pods by namespace, so a sender whose refusals alternate between the pods still fires.
 
@@ -172,6 +252,41 @@ No manual step. The audit tables and the values keep their meaning; the collecto
 - **A script that reads the password from the Secret** (`kubectl get secret ambit-initial-admin -o jsonpath='{.data.password}'`) stops working. Make the password in the script: `PW=$(ambit admin reset-password --yes | tail -n 1)`.
 - **While the pods are replaced,** an old console pod that still runs cannot check the password of the bootstrap admin again (the fresh-password step of content capture and of the people decisions) because the plain key is gone. The sign-in itself is not affected. The step works again when the old pod has stopped.
 - **Rolling back.** `helm rollback` to 0.9.0 works, but the 0.9.0 console needs the plain key for the fresh-password step and does not make it again, because the Secret exists. Dex keeps the hash, so the bootstrap admin can still sign in. To get the step back after a rollback, delete the Secret and restart the console: the 0.9.0 console makes a new password and writes it into Dex and the Secret again.
+
+## To the release where the gateway speaks one MCP version (0.10.0)
+
+**One step after the upgrade: restart the gateway pods once (see below).** The usual clients and servers need no change. The MCP gateway now speaks MCP 2025-11-25 and older with clients, and offers no open event stream. Details: [MCP versions](mcp-gateway.md#mcp-versions).
+
+- **A client that is set to only a newer MCP version** (2026-07-28) stops working: it gets HTTP 400 with the JSON-RPC error `-32022`. Before the upgrade it could work. Set the client so that it may use 2025-11-25. A client that tries the newer version first goes back to 2025-11-25 by itself.
+- **A script that opens the event stream** (`GET` on `/mcp`) gets HTTP 405. MCP allows this answer.
+- **A stream that is open during the upgrade** was admitted before the new rule, so it stays open until the client or the gateway pod closes it; a new one is refused. The upgrade from 0.9.0 does not restart the gateway pods. Restart them once after the upgrade, so that no old stream stays open: `kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'`. Running requests get up to about a minute to finish.
+- **Audit** shows two new reasons, `mcp-version` and `event-stream` ([Why a call was refused](audit.md#why-a-call-was-refused)). Usage, the Overview and Sessions do not count these records.
+- **Rolling back** to 0.9.0 removes the new rule; no other step.
+
+## To the release where a refused tool has a clear text (0.10.0)
+
+**No manual step.** A `tools/call` to a tool that the person may not use, or that does not exist, is still answered HTTP 400 with the JSON-RPC error `-32602`. The message changes from "unknown resource" to "This tool is not available to you, or it does not exist. Ask your Ambit admin for access." It is the same in both cases. One exception is described in [MCP gateway](mcp-gateway.md).
+
+A script or an agent that looks for the text "unknown resource" after a tool call must look for the code `-32602` instead. The other methods (`prompts/get`, `resources/read` and so on) keep "unknown resource". Rolling back to 0.9.0 brings the old text back.
+
+## To the release with a page for each person (0.10.0)
+
+**No manual step.** Agents that were connected before the upgrade have no recorded groups from their sign-in: until their grants end (`oauth.maxGrantDays`), the person page says that the person may be able to use more than it lists.
+
+## To the release where normal users see a catalogue without private fields (0.10.0)
+
+A person who is not an admin now gets from the console only what they need: a catalogue of models, servers and approved tools, their own requests, keys, agents and usage, and the access rules that apply to them ([What each person sees](console.md#what-each-person-sees)). Admins see what they saw before. Approvers still see every server request with its address.
+
+**What an admin must do:**
+
+- **Scripts.** A script that reads `/api/models`, `/api/servers`, `/api/access-rules`, `/api/changes`, `/api/config` or `/api/server-requests` with the session of a person who is not an admin now gets fewer fields and fewer items. `GET /api/changes` answers `403` to everyone but admins. Run such a script as an admin.
+- **Server addresses with a user name or password** (`https://name:secret@host`) are now refused when a server is added or asked for, in the server URL of an app preset, and in the addresses of an app. A `Server` that already has such an address keeps working, and nothing changes it. A waiting request with such an address cannot be approved: the person asks again without it. Find them in servers, server requests and app connections with the command below, then change each object to addresses without them, and replace the password at the vendor, because it was stored in the cluster (and in Git with GitOps).
+
+```sh
+kubectl get servers,serverrequests,connections.ambitproject.dev -A -o jsonpath='{range .items[*]}{.kind}{" "}{.metadata.name}{" "}{.spec.url}{" "}{.spec.server.url}{" "}{.spec.serverURL}{" "}{.spec.resource}{" "}{.spec.authorizationURL}{" "}{.spec.tokenURL}{" "}{.spec.revocationURL}{"\n"}{end}' | grep -E '://[^/ ]*@'
+```
+
+The command does not find a password that contains a slash.
 
 ## To 0.9.0: what to do, in order (0.9.0)
 
@@ -275,6 +390,32 @@ No Helm value changes. This section completes [the release that binds each email
 - **Erasure.** `POST /api/capture/erase` takes an optional `person` (the current person ID or one from `previous`). When the address had more than one person the API requires it and answers `400` without it; the console dialog asks "the current person (since …)" or "the former person (until …)". The Sessions rows and the two printed statements are then limited to that person's period and records; the captured content is keyed by the email address, so erasing either person erases the captured content of the address and marks it as never captured again. After erasing the current person, the owner record keeps only `subjectHash` for each identity (`subject` is cleared), so reuse detection still works and the held-address dialog shows "an earlier account": "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash." Rows before the upgrade keep their meaning; no table is changed.
 - **Rollback.** The 0.8.x gateway policy simply ignores `ambit.person`; the old console and exports ignore the new `person` fields and columns. The erasure API's `person` field is ignored by an older console, which erases by address only.
 
+## To the release that asks servers in MCP 2025-11-25 (0.10.0)
+
+No Helm value changes. `ambit-controller` now reads the tools of a server in MCP 2025-11-25. A server from an image that
+0.9.0 locked to a newer version restarts once after the upgrade, and calls that are in progress on it end. See
+[Server versions and restarts](mcp-gateway.md#server-versions-and-restarts).
+
+If a server describes a tool differently in 2025-11-25 than in the newer version, the tool shows as changed after the
+upgrade. With `protection.enabled` it is refused until an admin approves it. If a policy of your cluster checks the
+variables of `MCPServer` objects or pods, allow `AMBIT_SERVER_RESTART`. After a rollback to 0.9.0 these servers restart
+once more, and 0.9.0 locks them again.
+
+## To the release where the guard uses the newest tool list (0.10.0)
+
+No Helm value changes. Upgrade `ambit-crds` first, then `ambit`, as always (`ambit upgrade` does both in this order):
+`Server` has a new status field, `toolsReadAt`, which `ambit-controller` writes with each read of the server's tools.
+With the older CRD the field is dropped, and a tool of a shared server that a list showed changed stays refused until an
+admin approves it or `ambit-guard` restarts. With `protection.enabled`:
+
+- After a server goes back to a tool's approved definition, the tool works again after a later read of the server's
+  tools (at most about two times `protection.toolsRefresh`) and a new tool list: [Changed tools between two reads](concepts.md#changed-tools-between-two-reads).
+- On a server with `connection`, a call is refused when the gateway cannot tell which person calls: an API key made
+  before keys named their person (make a new key), and service accounts and agents that act as themselves.
+
+With `protection.enabled`, tools that ask for more input during a call (`resultType: input_required`) are not supported
+yet: the answer is withheld, and Audit shows `unchecked-kind`.
+
 ## To the release where MCP tasks are not supported yet (0.9.0)
 
 No Helm value changes. MCP tasks are not supported yet. The gateway removes the `task` parameter from a `tools/call` and
@@ -336,10 +477,10 @@ No Helm value changes. The bundled Valkey (`limits.enabled` with no `limits.valk
 
   ```sh
   kubectl -n <namespace> get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d |
-    kubectl -n <namespace> exec -i deploy/ambit-valkey -- valkey-cli --askpass INFO server
+    kubectl -n <namespace> exec -i statefulset/ambit-valkey -- valkey-cli --askpass INFO server
   ```
 
-  For interactive use, run `kubectl -n <namespace> exec -it deploy/ambit-valkey -- valkey-cli --askpass` and paste the value at the masked prompt.
+  For interactive use, run `kubectl -n <namespace> exec -it statefulset/ambit-valkey -- valkey-cli --askpass` and paste the value at the masked prompt. (A StatefulSet from 0.10.0 on; before, `deploy`.)
 - **With your own Valkey** (`limits.valkey.external`), nothing changes: the console makes no `ambit-valkey` Secret, and `limits.valkey.external.passwordSecret` works as before.
 - **Rollback.** `helm rollback` to 0.8.2 works: the bundled Valkey restarts again without a password, loses the budget counts of the current minute and day once more, and the 0.8.2 clients connect without authentication. Secret `ambit-valkey` stays in the namespace. Delete it after the rollback (`kubectl -n <namespace> delete secret ambit-valkey`); the next upgrade makes a new password.
 

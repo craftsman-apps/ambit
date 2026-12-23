@@ -36,7 +36,8 @@ func serversFixtureOwn(t *testing.T, ownSecrets []string) (http.Handler, client.
 	timeSrv := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "time", Namespace: testNS},
 		Spec: v1.ServerSpec{Image: timeDigest, Transport: "stdio", DisplayName: "Time"},
 		Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "convert_time"}, {Name: "get_current_time"}},
-			Conditions: []metav1.Condition{{Type: "Ready", Status: "True", Reason: "Running", Message: "running"}}}}
+			ApprovedTools: []v1.ToolPin{{Name: "convert_time"}, {Name: "get_current_time"}}, // as the controller pins them at the first read
+			Conditions:    []metav1.Condition{{Type: "Ready", Status: "True", Reason: "Running", Message: "running"}}}}
 	engTime := &v1.AccessRule{ObjectMeta: metav1.ObjectMeta{Name: "eng-time", Namespace: testNS},
 		Spec: v1.AccessRuleSpec{Groups: []string{"eng"}, Servers: []v1.ServerAccess{{Name: "time", Tools: []string{"get_current_time"}}}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(timeSrv, engTime).
@@ -194,7 +195,7 @@ func TestDenyLeavesNoServer(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "everything"}, &srv); err == nil {
 		t.Fatal("denied request created a server")
 	}
-	list := decodeAs[[]RequestView](t, do(t, h, "GET", "/api/server-requests", user(a, "x@example.com", RoleViewer), nil).Body.String())
+	list := decodeAs[[]RequestView](t, do(t, h, "GET", "/api/server-requests", user(a, "user01@example.com", RoleViewer), nil).Body.String())
 	if len(list) != 1 || list[0].Decision != "Denied" || list[0].Comment != "use the internal fork" {
 		t.Fatalf("history %+v", list)
 	}
@@ -229,7 +230,7 @@ func TestInvalidRequestsAreRefusedWithReason(t *testing.T) {
 
 func TestServersListShowsToolsAndRules(t *testing.T) {
 	h, _, a := serversFixture(t)
-	list := decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user(a, "user01@example.com", RoleViewer), nil).Body.String())
+	list := decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user(a, "user01@example.com", RoleViewer, "eng"), nil).Body.String())
 	if len(list) != 1 || list[0].Name != "time" || len(list[0].Tools) != 2 || list[0].Ready != "True" || len(list[0].Rules) != 1 || list[0].Rules[0] != "eng-time" {
 		t.Fatalf("%+v", list)
 	}
@@ -335,7 +336,7 @@ func TestRemoteServerRequest(t *testing.T) {
 		t.Fatalf("server %+v %v", srv.Spec, err)
 	}
 	var list []ServerView
-	list = decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user01, nil).Body.String())
+	list = decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user(a, "admin@ambit.local", RoleAdmin), nil).Body.String())
 	for _, s := range list {
 		if s.Name == "jira" && (s.URL != req.URL || s.Connection != "jira") {
 			t.Fatalf("server view %+v", s)
@@ -612,5 +613,64 @@ func TestServerRequestRefusesATypedNameThatEndsInProxyOrHeadlessForAServerWithSe
 		if r := do(t, h, "POST", "/api/server-requests", user01, in); r.Code != http.StatusCreated {
 			t.Errorf("case %d: %d %s", i, r.Code, r.Body)
 		}
+	}
+}
+
+// Only an admin's direct addition carries a temporary folder. A request that names one is refused and nothing is kept.
+func TestTemporaryFolderOnlyWhenAnAdminAdds(t *testing.T) {
+	h, c, a := serversFixture(t)
+	admin := user(a, "admin@example.com", RoleAdmin)
+	folder := &v1.TemporaryFolder{SizeMiB: 64, MountPath: "/data"}
+	r := do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer, "eng"), RequestInput{ServerName: "memory", Image: echoDigest, TemporaryFolder: folder})
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "A request cannot ask for a temporary folder") || !strings.Contains(r.Body.String(), `"field":"temporaryFolder"`) {
+		t.Fatalf("request: %d %s", r.Code, r.Body)
+	}
+	var qs v1.ServerRequestList
+	if err := c.List(t.Context(), &qs); err != nil || len(qs.Items) != 0 {
+		t.Fatalf("a refused request was kept: %v %d", err, len(qs.Items))
+	}
+	if r := do(t, h, "POST", "/api/servers", user(a, "user11@example.com", RoleApprover), RequestInput{ServerName: "memory", Image: echoDigest, TemporaryFolder: folder}); r.Code != http.StatusForbidden {
+		t.Fatalf("an approver added a server: %d", r.Code)
+	}
+	if r := do(t, h, "POST", "/api/servers", admin, RequestInput{ServerName: "memory", Image: echoDigest, TemporaryFolder: folder}); r.Code != http.StatusCreated {
+		t.Fatalf("add: %d %s", r.Code, r.Body)
+	}
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "memory"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	if f := srv.Spec.TemporaryFolder; f == nil || *f != *folder {
+		t.Fatalf("spec %+v", srv.Spec)
+	}
+	for _, s := range decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", admin, nil).Body.String()) {
+		if got := s.TemporaryFolder; (s.Name == "memory") != (got != nil) || (got != nil && *got != *folder) {
+			t.Errorf("%s: temporaryFolder %+v", s.Name, got)
+		}
+	}
+	// A person without a role that decides sees the server, and nothing about its folder.
+	list := do(t, h, "GET", "/api/servers", user(a, "user01@example.com", RoleViewer, "eng"), nil).Body.String()
+	if !strings.Contains(list, `"name":"memory"`) || strings.Contains(list, "temporaryFolder") || strings.Contains(list, folder.MountPath) {
+		t.Errorf("normal user's list: %s", list)
+	}
+}
+
+// A request written with kubectl on a cluster whose CRD lets it through: the approval leaves the folder out.
+func TestApprovalNeverCarriesTheTemporaryFolder(t *testing.T) {
+	h, c, a := serversFixture(t)
+	q := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: "memory-abc", Namespace: testNS},
+		Spec: v1.ServerRequestSpec{ServerName: "memory", RequestedBy: "user01@example.com", Server: v1.ServerSpec{Image: echoDigest, Transport: "stdio",
+			TemporaryFolder: &v1.TemporaryFolder{SizeMiB: 64, MountPath: "/data"}}}}
+	if err := c.Create(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	if r := do(t, h, "POST", "/api/server-requests/memory-abc/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != 200 {
+		t.Fatalf("approve: %d %s", r.Code, r.Body)
+	}
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "memory"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	if srv.Spec.TemporaryFolder != nil {
+		t.Fatalf("the approved server has a temporary folder: %+v", srv.Spec.TemporaryFolder)
 	}
 }

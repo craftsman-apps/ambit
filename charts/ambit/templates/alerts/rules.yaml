@@ -51,16 +51,40 @@ spec:
             description: "kubectl -n {{ $ns }} get pods; kubectl -n {{ $ns }} get events --sort-by=.lastTimestamp"
         {{- if .Values.limits.enabled }}
         - alert: AmbitBudgetStoreDown
-          expr: kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment=~"ambit-ratelimit|ambit-valkey"} == 0
+          expr: |
+            kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="ambit-ratelimit"} == 0
+              or
+            kube_statefulset_status_replicas_ready{namespace="{{ $ns }}", statefulset="ambit-valkey"} == 0
           for: 1m
           labels: { severity: critical }
           annotations:
-            summary: "{{`{{ $labels.deployment }}`}} is down: budgets are not enforced"
+            summary: "{{`{{ $labels.deployment }}{{ $labels.statefulset }}`}} is down: budgets are not enforced"
             {{- if eq .Values.limits.failureMode "FailClosed" }}
             description: "limits.failureMode is FailClosed: the gateway refuses LLM and MCP requests until it is back."
             {{- else }}
             description: "limits.failureMode is FailOpen: requests pass uncounted until it is back."
             {{- end }}
+        - alert: AmbitBudgetReached
+          expr: max by (namespace, budget, limit) (ambit_budget_used_ratio{namespace="{{ $ns }}"}) > 1
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "Budget {{`{{ $labels.budget }}`}} is over its {{`{{ $labels.limit }}`}} limit"
+            description: "New requests of the group are refused until the window starts again. Raise the limit, or wait; see the Budget and its use on the Budgets page (docs/budgets.md)."
+        - alert: AmbitBudgetStoreWriteFailing
+          expr: min by (namespace) (ambit_budget_store_write_ok{namespace="{{ $ns }}"}) == 0
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "The budget counter store cannot write its append file: budgets still work, but a restart can lose their counters"
+            description: "The counter store answered INFO persistence with a failed append write or rewrite. Budgets stay enforced from memory, so nothing is refused now; a restart of the store can lose the day, week and month counters. Check its disk and memory: kubectl -n {{ $ns }} logs statefulset/ambit-valkey (or the external store when limits.valkey.external.address is set)."
+        - alert: AmbitBudgetStorePingFailing
+          expr: min by (namespace) (ambit_budget_store_ping_ok{namespace="{{ $ns }}"}) == 0
+          for: 1m
+          labels: { severity: critical }
+          annotations:
+            summary: "The budget counter store did not answer PING: budgets may not be counted or enforced"
+            description: "Valkey answered PING with an error, except NOPERM (which is unknown: no value and one log line), for example a full disk with appendfsync everysec, or a file that is still loading, or did not answer within 3 seconds (for example a volume that hangs). This also covers an external counter store and a store that refuses INFO. Check the store and the gateway's next requests: kubectl -n {{ $ns }} logs statefulset/ambit-valkey; with limits.valkey.external.address check the external store; limits.failureMode decides whether requests pass uncounted or are refused."
         {{- end }}
         {{- if (.Values.capture | default dict).enabled }}
         - alert: AmbitCaptureWindowNearLimit
@@ -189,7 +213,8 @@ spec:
           # A collector pod's ClickHouse queue has not been empty for 15 minutes: ClickHouse is slow, away or refuses writes.
           # The queue holds up to 64 MiB per pod; a stop of that pod loses what waits in it. Records dropped by a full queue or
           # refused near the memory limit fire AmbitAuditLogsDropped; this warning fires while records only wait.
-          expr: max by (namespace, pod) (min_over_time(otelcol_exporter_queue_size{namespace="{{ $ns }}", exporter="clickhouse"}[15m])) > 0
+          expr: max by (namespace, pod) (otelcol_exporter_queue_size{namespace="{{ $ns }}", exporter="clickhouse"}) > 0
+          for: 15m
           labels: { severity: warning }
           annotations:
             summary: "The audit collector pod {{`{{ $labels.pod }}`}} has records waiting for ClickHouse for 15 minutes"
@@ -350,9 +375,9 @@ spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-guard } }
   podMetricsEndpoints: [{ port: health }]
 {{- end }}
-{{- if and (.Values.notifications | default dict).enabled (not .Values.evidence.enabled) }}
+{{- if and (or .Values.limits.enabled (.Values.notifications | default dict).enabled) (not .Values.evidence.enabled) }}
 ---
-# The console's /metrics (ambit_console_notify_total), on its metrics port.
+# The console's /metrics (ambit_budget_used_ratio, ambit_budget_store_write_ok, ambit_console_notify_total), on its metrics port.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -366,7 +391,7 @@ spec:
 {{- end }}
 {{- if .Values.evidence.enabled }}
 ---
-# The console's /metrics (ambit_console_audit_send_failures_total), on its metrics port.
+# The console's /metrics (ambit_console_audit_send_failures_total, and the budget and notification metrics), on its metrics port.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:

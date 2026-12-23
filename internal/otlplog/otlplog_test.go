@@ -741,6 +741,148 @@ func TestCloseAfterLongClosedPortDeliversWhenPortOpens(t *testing.T) {
 	}
 }
 
+// newClosedPortExporter starts an exporter for a port that is closed; its dialer reports every failed dial on
+// attempts when not nil.
+func newClosedPortExporter(t *testing.T, name string, attempts chan<- struct{}) (*Exporter, string, *prometheus.CounterVec) {
+	t.Helper()
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	probe.Close()
+	dropped := prometheus.NewCounterVec(prometheus.CounterOpts{Name: name}, []string{"reason"})
+	dialer := &net.Dialer{}
+	dial := func(ctx context.Context, address string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, "tcp", address)
+		if err != nil && attempts != nil {
+			select {
+			case attempts <- struct{}{}:
+			default:
+			}
+		}
+		return conn, err
+	}
+	e, err := newWithTokenFileOptions(addr, "test", dropped, "", grpc.WithContextDialer(dial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	return e, addr, dropped
+}
+
+// A collector that opens at any moment of Close's 5 s window gets all queued records: the closing call waits for
+// the connection and keeps resetting gRPC's reconnect wait while it waits.
+func TestCloseDeliversWhenPortOpensAtDifferentTimes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+	}{{"1s", time.Second}, {"2s", 2 * time.Second}, {"3s", 3 * time.Second}, {"4s", 4 * time.Second}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			attempts := make(chan struct{}, 64)
+			e, addr, dropped := newClosedPortExporter(t, "test_closeopens_"+tc.name+"_dropped_total", attempts)
+			for range Batch {
+				e.Send(Record(time.Now(), "x"))
+			}
+			timeout := time.After(20 * time.Second)
+			for range 5 {
+				select {
+				case <-attempts:
+				case <-timeout:
+					t.Fatal("gRPC did not make five failed connection attempts")
+				}
+			}
+			done := make(chan struct{})
+			start := time.Now()
+			go func() { e.Close(); close(done) }()
+			time.Sleep(tc.delay)
+			c := &countingCollector{}
+			lis, err := net.Listen("tcp", addr)
+			if err != nil {
+				t.Fatalf("cannot open the collector listener again on %s: %v", addr, err)
+			}
+			s := grpc.NewServer()
+			collogs.RegisterLogsServiceServer(s, c)
+			go func() { _ = s.Serve(lis) }()
+			t.Cleanup(s.Stop)
+			select {
+			case <-done:
+			case <-time.After(Timeout + 2*time.Second):
+				s.Stop()
+				t.Fatal("Close did not return")
+			}
+			if took := time.Since(start); took > Timeout {
+				t.Errorf("Close took %v, want at most %v", took, Timeout)
+			}
+			if _, got := c.state(); got != Batch {
+				t.Errorf("collector got %d records, want %d", got, Batch)
+			}
+			if d := testutil.ToFloat64(dropped.WithLabelValues(DropSendFailed)); d != 0 {
+				t.Errorf("send failures %v, want 0", d)
+			}
+		})
+	}
+}
+
+// Close returns within Timeout when the port never opens, and counts every queued record as a send failure.
+func TestCloseClosedPortNeverOpensCountsLost(t *testing.T) {
+	e, _, dropped := newClosedPortExporter(t, "test_closeneverseen_dropped_total", nil)
+	for range Batch {
+		e.Send(Record(time.Now(), "x"))
+	}
+	start := time.Now()
+	e.Close()
+	if took := time.Since(start); took > Timeout {
+		t.Errorf("Close took %v, want at most %v", took, Timeout)
+	}
+	if d := testutil.ToFloat64(dropped.WithLabelValues(DropSendFailed)); d != Batch {
+		t.Errorf("send failures %v, want %d", d, Batch)
+	}
+	if rec, bytes := e.heldRecords.Load(), e.heldBytes.Load(); rec != 0 || bytes != 0 {
+		t.Errorf("records/bytes still held after Close: %d/%d", rec, bytes)
+	}
+}
+
+// An export that failed and waits in its retry pause when Close starts stops that pause at once; a collector that
+// refuses the first call and accepts 500 ms later gets the records while Close's window is still open.
+func TestCloseInRetryPauseDeliversWhenServerAccepts(t *testing.T) {
+	old := RetryWait
+	RetryWait = time.Hour
+	t.Cleanup(func() { RetryWait = old })
+	f, addr := startFlaky(t, 1)
+	dropped := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_closepause_dropped_total"}, []string{"reason"})
+	e, err := New(addr, "test", dropped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	e.Send(Record(time.Now(), "x"))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if calls, _ := f.state(); calls == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no export call")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // the worker is in its hour-long retry pause
+	f.setUntil(time.Now().Add(500 * time.Millisecond))
+	start := time.Now()
+	e.Close()
+	if took := time.Since(start); took > Timeout {
+		t.Errorf("Close took %v, want at most %v", took, Timeout)
+	}
+	if _, got := f.state(); got != 1 {
+		t.Errorf("collector got %d records, want 1 (a closing call that returns Unavailable must be tried again while time is left)", got)
+	}
+	if d := testutil.ToFloat64(dropped.WithLabelValues(DropSendFailed)); d != 0 {
+		t.Errorf("send failures %v, want 0", d)
+	}
+}
+
 // Close does not cancel an export call in progress: a collector that answers after 500 ms gets the batch once and
 // no retry sends it again.
 func TestCloseLetsACallInProgressFinishOnce(t *testing.T) {

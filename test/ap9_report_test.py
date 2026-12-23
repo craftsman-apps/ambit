@@ -513,22 +513,28 @@ def test_shell_helpers(tmp):
     p = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True)
     check(p.returncode == 0 and "timeout" in p.stdout, f"ap9_wait_new_pod timeout: rc={p.returncode} out={p.stdout!r} err={p.stderr!r}")
     # With two collector pods, a surviving Ready pod that was there before the stop must not pass for the replacement:
-    # its UID is in OLD_UIDS, so the wait does not end at once and times out with no Ready pod set.
+    # OLD_UIDS is the output of ap9_pod_uids with two pods (one UID per line), so its newline-separated list must be read
+    # as ids; the wait does not end at once and times out with no Ready pod set.
     stub2 = os.path.join(tmp, "stub2")
     os.makedirs(stub2)
     k2 = os.path.join(stub2, "kubectl")
     open(k2, "w", encoding="utf-8").write("""#!/bin/sh
 case "$*" in
-  *"get pods -l"*) echo '{"items":[{"metadata":{"name":"collector-survivor","uid":"u-survivor","creationTimestamp":"2026-01-01T00:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}' ;;
+  *"get pods -l"*) echo '{"items":[
+    {"metadata":{"name":"collector-survivor","uid":"u-survivor","creationTimestamp":"2026-01-02T00:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+    {"metadata":{"name":"collector-deleted","uid":"u-deleted","creationTimestamp":"2026-01-01T00:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}' ;;
   *"get pod collector-survivor"*"metadata.uid"*) echo u-survivor ;;
   *"get pod collector-survivor"*) echo True ;;
+  *"get pod collector-deleted"*"metadata.uid"*) echo u-deleted ;;
+  *"get pod collector-deleted"*) echo True ;;
 esac
 exit 0
 """)
     os.chmod(k2, 0o755)
     env2 = dict(os.environ, PATH=stub2 + os.pathsep + os.environ["PATH"], NS="ambit-system", OUT=os.path.join(tmp, "out"))
-    script = ("set -euo pipefail; source test/lib-ap9.sh; "
-              "if ap9_wait_new_pod collector collector-old 'u-survivor u-gone' 1; then echo ready:$AP9_READY_POD; exit 1; else echo timeout:${AP9_READY_POD:-none}; fi")
+    script = ("set -euo pipefail; source test/lib-ap9.sh; old_uids=$(ap9_pod_uids collector); "
+              "[[ $(printf '%s\\n' \"$old_uids\" | wc -l | tr -d ' ') == 2 ]] || { echo bad-uids; exit 2; }; "
+              "if ap9_wait_new_pod collector collector-deleted \"$old_uids\" 1; then echo ready:$AP9_READY_POD; exit 1; else echo timeout:${AP9_READY_POD:-none}; fi")
     p = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env2, capture_output=True, text=True)
     check(p.returncode == 0 and "timeout:none" in p.stdout, f"ap9_wait_new_pod skips a surviving pod: rc={p.returncode} out={p.stdout!r} err={p.stderr!r}")
     check(not os.path.exists(old), "ap9_out_init removes an old suite JSON before the run")
@@ -625,6 +631,143 @@ def test_crds_strict(tmp):
     props = ap9_report.strip_crd_docs(spec)["versions"][0]["schema"]["openAPIV3Schema"]["properties"]
     check("description" in props and "description" not in props["description"] and props["description"]["type"] == "string",
           f"properties.description schema kept without its doc text: {props}")
+
+
+def test_crds_optional_field(tmp):
+    # An added optional field is compatible; a removed field, a new required field, a changed type or a stricter
+    # validation rule is not.
+    cases = [
+        ("crds-after-optional-added.json", True, []),
+        ("crds-after-optional-removed.json", False, ["x.example.dev"]),
+        ("crds-after-optional-required.json", False, ["x.example.dev"]),
+        ("crds-after-optional-type-changed.json", False, ["x.example.dev"]),
+        ("crds-after-optional-stricter-rule.json", False, ["x.example.dev"]),
+    ]
+    for fixture, ok, structural in cases:
+        out = os.path.join(tmp, "crds-" + fixture)
+        run("crds-check", "--before", f"{FIX}/crds-before-optional.json", "--after", f"{FIX}/{fixture}", "--out", out)
+        d = load(out)
+        check(d["valid"] is True and d["compatible"] is ok and d["structural_changes"] == structural,
+              f"{fixture}: {d}")
+        if ok:
+            check(d["match"] is True and d["optional_additions"] == ["x.example.dev"]
+                  and d["optional_fields"]["x.example.dev"]
+                  and all(p.endswith("/properties/scopeAuthorization") for p in d["optional_fields"]["x.example.dev"]),
+                  f"added optional field recorded: {d}")
+        else:
+            check(d["match"] is False and bool(d["structural_reasons"].get("x.example.dev")), f"refusal reason: {d}")
+
+
+def test_crds_toolhive_vmcp(tmp):
+    name = "virtualmcpservers.toolhive.stacklok.dev"
+    out = os.path.join(tmp, "crds-toolhive-vmcp.json")
+    run("crds-check", "--before", f"{FIX}/crds-toolhive-vmcp-0.80.0.json",
+        "--after", f"{FIX}/crds-toolhive-vmcp-0.81.0.json", "--out", out)
+    d = load(out)
+    check(d["valid"] is True and d["compatible"] is True and d["match"] is True
+          and d["structural_changes"] == [] and d["optional_additions"] == [name],
+          f"real ToolHive 0.80.0 -> 0.81.0 VirtualMCPServer CRD is compatible: {d}")
+    fields = d["optional_fields"].get(name, [])
+    want = {
+        "versions[0]/schema/openAPIV3Schema/properties/spec/properties/incomingAuth/properties/scopeAuthorization",
+        "versions[0]/schema/openAPIV3Schema/properties/spec/properties/config/properties/incomingAuth/properties/scopeAuthorization",
+        "versions[1]/schema/openAPIV3Schema/properties/spec/properties/incomingAuth/properties/scopeAuthorization",
+        "versions[1]/schema/openAPIV3Schema/properties/spec/properties/config/properties/incomingAuth/properties/scopeAuthorization",
+    }
+    check(set(fields) == want, f"scopeAuthorization additions of the real CRD reported: {fields}")
+
+
+def test_crds_validation_rules(tmp):
+    # The added CEL rules of ToolHive 0.81.0 pass for every old object; an added rule with other forms, a rule on
+    # an old or defaulted field, or a changed or removed old rule is refused.
+    old_props = {
+        "count": {"type": "integer"},
+        "name": {"type": "string"},
+        "parent": {"type": "object", "properties": {"old": {"type": "string"}}},
+    }
+
+    def spec(properties, required, rules=None):
+        s = {"type": "object", "properties": properties}
+        if required is not None:
+            s["required"] = required
+        if rules is not None:
+            s["x-kubernetes-validations"] = rules
+        return s
+
+    def crd(spec_schema):
+        return {
+            "group": "x.example.dev",
+            "names": {"kind": "X", "plural": "xs", "singular": "x"},
+            "scope": "Namespaced",
+            "versions": [{"name": "v1", "served": True, "storage": True, "schema": {"openAPIV3Schema": {
+                "type": "object",
+                "properties": {
+                    "spec": spec_schema,
+                    "status": {"type": "object", "properties": {"ready": {"type": "boolean"}}},
+                }}}}]}
+
+    def snap(structure):
+        h = hashlib.sha256(json.dumps(structure, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return {"crds": {"x.example.dev": {"spec_sha256": h, "structure_sha256": h, "structure": structure}}}
+
+    def rule(text):
+        return [{"rule": text, "message": "test rule"}]
+
+    def old_schema(rules=None, required=("name",)):
+        return spec(copy.deepcopy(old_props), list(required), rules)
+
+    def new_field_schema(rule_text, new_field=None, required=("name",)):
+        props = copy.deepcopy(old_props)
+        props["new"] = new_field or {"type": "string"}
+        return spec(props, list(required), rule(rule_text))
+
+    def check_case(label, old_spec, new_spec, want):
+        d = ap9_report.crds_check(snap(crd(old_spec)), snap(crd(new_spec)))
+        check(d["valid"] is True and d["compatible"] is want, f"{label}: {d}")
+        if want:
+            check(d["optional_additions"] == ["x.example.dev"]
+                  and d["optional_fields"]["x.example.dev"], f"{label}: added optional field recorded: {d}")
+        else:
+            check(d["structural_changes"] == ["x.example.dev"]
+                  and bool(d["structural_reasons"].get("x.example.dev")), f"{label}: refusal reason: {d}")
+
+    check(ap9_report.rule_parts("a || b || c") == ["a", "b", "c"], "rule_parts splits top-level alternatives")
+    check(ap9_report.rule_parts("a || (b || c)") == ["a", "(b || c)"], "rule_parts keeps bracketed || together")
+    check(ap9_report.rule_parts("a || 'x || y'") == ["a", "'x || y'"], "rule_parts keeps quoted || together")
+    check(ap9_report.rule_parts("!has(self.new) || a ? b : c") == [], "rule_parts refuses a top-level ternary")
+
+    # Accepted: the guard of a new optional field is the whole first alternative.
+    check_case("new optional field guarded by !has(self.new)", old_schema(),
+               new_field_schema("!has(self.new) || self.count >= 0"), True)
+    parent_new = copy.deepcopy(old_props)
+    parent_new["parent"]["properties"]["new"] = {"type": "string"}
+    check_case("new optional child guarded by !has(self.parent) and !has(self.parent.new)", old_schema(),
+               spec(parent_new, ["name"],
+                    rule("!has(self.parent) || !has(self.parent.new) || self.parent.new == 'x'")), True)
+    check_case("new optional child of a required parent needs no !has(self.parent)", old_schema(required=("name", "parent")),
+               spec(parent_new, ["name", "parent"], rule("!has(self.parent.new) || self.parent.new == 'x'")), True)
+
+    # Refused: a rule that can refuse an old object or lacks the guarded new-field form.
+    check_case("new rule without a !has(...) part", old_schema(),
+               new_field_schema("self.new == 'x'"), False)
+    check_case("new rule guarding an old field", old_schema(),
+               new_field_schema("!has(self.count) || self.new == 'x'"), False)
+    check_case("new rule with && instead of ||", old_schema(),
+               new_field_schema("!has(self.new) && self.count > 0"), False)
+    check_case("new rule with a ternary after ||", old_schema(),
+               new_field_schema("!has(self.new) || self.count > 0 ? true : false"), False)
+    parent_optional = copy.deepcopy(old_props)
+    parent_optional["parent"]["properties"]["new"] = {"type": "string"}
+    check_case("new child of an optional parent without !has(self.parent)", old_schema(),
+               spec(parent_optional, ["name"], rule("!has(self.parent.new) || self.parent.new == 'x'")), False)
+    check_case("new field with a default and a !has(self.new) rule", old_schema(),
+               new_field_schema("!has(self.new) || self.new == 'x'", {"type": "string", "default": "x"}), False)
+    check_case("old rule changed", old_schema(rule("self.count >= 0")),
+               spec(copy.deepcopy(old_props), ["name"], rule("self.count >= 1")), False)
+    check_case("old rule changed to a guarded new-field rule", old_schema(rule("self.count >= 0")),
+               new_field_schema("!has(self.new) || self.count >= 0"), False)
+    check_case("old rule removed", old_schema(rule("self.count >= 0") + rule("self.name != ''")),
+               old_schema(rule("self.count >= 0")), False)
 
 
 def test_restarts_helpers(tmp):
@@ -764,6 +907,9 @@ def main():
         test_shell_helpers(tmp)
         test_mcp_probe_cases(tmp)
         test_crds_strict(tmp)
+        test_crds_optional_field(tmp)
+        test_crds_toolhive_vmcp(tmp)
+        test_crds_validation_rules(tmp)
         test_restarts_helpers(tmp)
         test_cluster_guard(tmp)
     if fails:

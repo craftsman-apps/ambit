@@ -1,14 +1,14 @@
 ---
 title: "Notifications: webhook messages from Ambit"
 sidebar_label: Notifications
-description: Ambit posts a short webhook message to one channel when something waits for an admin, and for capture events when capture is on; off by default.
+description: Webhook messages from Ambit for admin requests, Budget thresholds and capture events when capture is on; off by default.
 ---
 
 # Notifications
 
-Ambit can post a short message to one channel when something waits for an admin, and (when capture is on) when a capture
-window starts or stops or when captured content is read. The channel is a web address that you set in the Helm values. It
-is off by default.
+Ambit can post a short message to one channel when something waits for an admin, when a Budget passes a threshold (at
+80 % and 100 % of a group limit by default), and (when capture is on) when a capture window starts or stops or when
+captured content is read. The channel is a web address that you set in the Helm values. It is off by default.
 
 **Why it exists.** An admin can change things in the console alone. A message in a channel that other people read is the
 only control they see at once. For that reason the address is set in Helm and in a Secret only: no console screen shows it
@@ -41,7 +41,7 @@ The console reads the address from a mounted file when it starts. A new address 
 | `notifications.enabled` | `false` | `false` sends nothing and starts nothing. |
 | `notifications.webhook.existingSecret` | empty | Name of your Secret. Required when `enabled` is `true`. |
 | `notifications.webhook.key` | `url` | The key in the Secret that holds the address. |
-| `notifications.events` | all nine | The events that are sent (names below). An empty list sends none. |
+| `notifications.events` | all event names | The events that are sent (names below). An empty list sends none. An install that sets its own list gets the budget messages only after it adds `budget_warning` and `budget_reached`. |
 | `notifications.rateLimitPerHour` | `1` | Messages for each merged "Needs you" kind in one hour. It does not apply to `address_held` or capture events. |
 
 ## What is sent, and when
@@ -57,6 +57,8 @@ The console reads the address from a mounted file when it starts. A new address 
 | `capture_viewed` | An admin opened captured content. |
 | `capture_downloaded` | An admin downloaded captured content. |
 | `capture_bulk_limit_reached` | An admin reached the limit of content items per hour. |
+| `budget_warning` | A group limit of a Budget passed a threshold below 100 % (80 % by default; see [Budgets](budgets.md#alerts-when-a-limit-is-reached)). |
+| `budget_reached` | A group limit of a Budget passed 100 %: the gateway refuses new requests of that group for that limit. Never merged with `budget_warning`. |
 
 The first three are the "Needs you" items of the Overview (a held address is decided on **Settings → Offboarding**, see [The console](console.md#held-addresses)). The console looks at the
 cluster every 30 seconds, so a message comes within about 30 seconds after the item appears. Items that already wait when the
@@ -64,7 +66,47 @@ console starts are not announced again. The capture events are sent by the captu
 
 **Merging.** For a merged "Needs you" kind (`server_request_waiting`, `server_tools_changed`), the first trigger in an hour is sent at once, with `count` 1. Further triggers of the
 same kind in the next hour are sent as one message at the end of that hour, with their number in `count` ("3 MCP server
-requests came in and wait for approval."). The summary counts as the first message of the next hour, so a kind never sends more than `notifications.rateLimitPerHour` messages in an hour. With a rate of 1, a kind that triggers all the time gives one message an hour. `address_held` and capture events are never merged and have no limit: each one is one message.
+requests came in and wait for approval."). The summary counts as the first message of the next hour, so a kind never sends more than `notifications.rateLimitPerHour` messages in an hour. With a rate of 1, a kind that triggers all the time gives one message an hour. `address_held`, the budget events and capture events are never merged and have no limit: each one is one message.
+
+## Budget alerts
+
+A Budget's `alertAtPercent` lists one to three whole numbers from 1 to 100: the percentages of a **group** limit of the
+day, week or month window (requests or dollars) at which a message is sent. Without it, the thresholds are 80 and 100.
+A threshold below 100 sends `budget_warning`; 100 sends `budget_reached`. Person limits and per-minute limits are not
+watched.
+
+- The console looks at the counters once a minute, so a message comes up to about a minute after the threshold is
+  passed. Answers that are already running can still go over the limit.
+- What was sent is recorded in `Budget.status.alerts` before the message is put in the queue. A restart of the console
+  and two consoles do not send the same threshold again in the same window. A console that stops between the write and
+  the send loses that message; this is accepted, and the entry stays in the status. A message that the channel does not
+  take is lost too (see [Delivery](#delivery)): it is not sent again in the same window. The alert
+  `AmbitConsoleNotifyFailing` fires when the channel does not take messages.
+- A changed limit (another `cap`) or a new window can send again. A threshold added later that is already passed sends
+  once at the next look. Several thresholds passed at one look send one message, for the highest, and all are recorded
+  as sent. A lost counter (the store started empty) does not send a second message in that window.
+- With notifications off (or the event not in `notifications.events`) no entry is written; after notifications are turned
+  on, thresholds already passed are sent once.
+- When the counter store is not reachable, no message and no entry are written, and the console logs one warning for the
+  outage (not one a minute). An external store that refuses `INFO` gives no `ambit_budget_store_write_ok` value and one
+  warning.
+- Do not put a person's name in the name of a Budget: the Budget's name is in the message, and other people read the
+  channel. The message holds no person, no email and no amount. The Budget name passes the same cleaning as admin and
+  window names (see [The format](#the-format)). The console makes the name of a Budget from the name of its group. For a
+  group that is named after a person, create the Budget with `kubectl` or in Git and give it a neutral name.
+
+```json
+{"text":"Budget eng: 80% of the group's dollar limit for this month is used. The month ends 2027-01-01 00:00 UTC.","event":"budget_warning","time":"2026-12-19T10:02:11Z","count":1,"link":"https://console.example.com/budgets","budget":"eng","percent":80,"limit":"group:dollars:month"}
+```
+
+`link` is the Budgets page. `limit` is the label of the limit: `group:dollars:month`, `group:dollars:week`,
+`group:dollars:day` or `group:requests:day`. The message has no field named `window`: `window` is a capture window's
+name.
+
+The console publishes `ambit_budget_used_ratio{budget,limit}` and `ambit_budget_store_write_ok`; [Alerts](alerts.md)
+lists the rules `AmbitBudgetReached` and `AmbitBudgetStoreWriteFailing`. `ambit_budget_store_write_ok` comes from
+`INFO persistence` of the counter store: 1 when the last append-file write and rewrite succeeded, 0 when one failed, and
+no value when persistence is off or the store refuses `INFO`.
 
 ## The format
 
@@ -80,6 +122,9 @@ One HTTP `POST` with `Content-Type: application/json`. The body has these fields
 | `actor` | Capture events only: the email of the admin who acted. Not present when the window ended by itself. |
 | `scope` | Capture events only: the kind of scope, one of `people`, `groups`, `agents`, `servers`, `models`. |
 | `window` | Capture events only: the name of the capture window. |
+| `budget` | Budget events only: the Budget's name (cleaned). |
+| `percent` | Budget events only: the threshold that was passed, from 1 to 100. |
+| `limit` | Budget events only: the label of the limit, for example `group:dollars:month`. |
 
 Examples:
 
@@ -95,9 +140,14 @@ Examples:
 {"text":"sec.lead@corp.example started capture window cw-4411-a7k2 (scope: people).","event":"capture_started","time":"2026-12-08T09:30:00Z","count":1,"link":"https://console.example.com/settings/capture/cw-4411-a7k2","actor":"sec.lead@corp.example","scope":"people","window":"cw-4411-a7k2"}
 ```
 
+```json
+{"text":"Budget eng: 100% of the group's request limit for today is used. The day ends 2026-12-20 00:00 UTC.","event":"budget_reached","time":"2026-12-19T10:05:00Z","count":1,"link":"https://console.example.com/budgets","budget":"eng","percent":100,"limit":"group:requests:day"}
+```
+
 A message never holds the text of a session, a key, the name of a server or the name of the person who is captured.
-Ambit never sends a message to a captured person. Characters other than letters, digits and `- _ . @ +` in the admin and
-window names are replaced with `?`, so a name cannot add a link or mention a whole channel.
+Ambit never sends a message to a captured person. Characters other than letters, digits and `- _ . @ +` in the admin,
+window and Budget names (and `:` in the limit label) are replaced with `?`, so a name cannot add a link or mention a
+whole channel.
 
 ## Delivery
 

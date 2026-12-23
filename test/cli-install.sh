@@ -9,13 +9,13 @@
 # cluster (k3s in CI) whose context must be CLI_CONTEXT. The script prints the target and refuses any context
 # other than the expected one; it never uses the kind cluster `ambit`.
 # Runs in CI (CI=true), or on a developer machine with CLI_INSTALL_LOCAL=yes under the kind lock:
-#   lockf /tmp/ambit-kind.lock env CLI_INSTALL_LOCAL=yes CLI_ARCHIVES=<console image archive> test/cli-install.sh
+#   lockf -k /tmp/ambit-kind.lock env CLI_INSTALL_LOCAL=yes CLI_ARCHIVES=<console image archive> test/cli-install.sh
 # Needs bin/ambit built with -tags dev, kind (for a kind target), kubectl and helm; charts/ambit/charts filled
 # (helm dependency build charts/ambit). CLI_ARCHIVES: image archives to load into kind (the branch image).
 # CLI_CONSOLE_IMAGE: the console image as repository:tag (default ambit-console:dev, never pulled).
 set -euo pipefail
 [[ "${CI:-}" == true || "${CLI_INSTALL_LOCAL:-}" == yes ]] || {
-  echo "test/cli-install.sh creates a cluster: run it in CI, or set CLI_INSTALL_LOCAL=yes under lockf /tmp/ambit-kind.lock" >&2; exit 2; }
+  echo "test/cli-install.sh creates a cluster: run it in CI, or set CLI_INSTALL_LOCAL=yes under lockf -k /tmp/ambit-kind.lock" >&2; exit 2; }
 cd "$(dirname "$0")/.."
 W=$(mktemp -d)
 AMBIT=$PWD/bin/ambit

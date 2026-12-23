@@ -1399,16 +1399,138 @@ def crds_snapshot():
             continue
         spec = item.get("spec") or {}
         raw = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
-        struct = json.dumps(strip_crd_docs(spec), sort_keys=True, separators=(",", ":")).encode()
+        stripped = strip_crd_docs(spec)
+        struct = json.dumps(stripped, sort_keys=True, separators=(",", ":")).encode()
         crds[name] = {"spec_sha256": hashlib.sha256(raw).hexdigest(),
-                      "structure_sha256": hashlib.sha256(struct).hexdigest()}
+                      "structure_sha256": hashlib.sha256(struct).hexdigest(),
+                      "structure": stripped}
     return {"crds": crds}
 
 
 def crd_entry(v):
     if isinstance(v, dict):
-        return v.get("spec_sha256", ""), v.get("structure_sha256", "")
-    return v, v  # old fixture format: one hash for both
+        return v.get("spec_sha256", ""), v.get("structure_sha256", ""), v.get("structure")
+    return v, v, None  # old fixture format: one hash for both
+
+
+def rule_parts(rule):
+    """Split a CEL rule on its top-level "||", outside quotes and brackets. [] when it has a top-level "?" (a ? b : c)."""
+    out, depth, quote, cur, i = [], 0, None, "", 0
+    while i < len(rule):
+        c = rule[i]
+        if quote:
+            cur += c
+            if c == "\\" and i + 1 < len(rule):
+                cur += rule[i + 1]; i += 1
+            elif c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c; cur += c
+        elif c in "([{":
+            depth += 1; cur += c
+        elif c in ")]}":
+            depth -= 1; cur += c
+        elif depth == 0 and c == "?":
+            return []
+        elif depth == 0 and rule.startswith("||", i):
+            out.append(cur.strip()); cur = ""; i += 1
+        else:
+            cur += c
+        i += 1
+    return out + [cur.strip()]
+
+
+def rule_ignores_old_objects(rule, old, new):
+    """True when the rule passes for every object that has no new field: one part is exactly !has(self.a.b), b is a new
+    optional field without a default, and each parent is required or has its own part !has(self.a)."""
+    parts = rule_parts(rule)
+    for part in parts:
+        m = re.fullmatch(r"!has\(self((?:\.[A-Za-z_][A-Za-z0-9_]*)+)\)", part)
+        if not m:
+            continue
+        names, o, n, ok = m[1][1:].split("."), old, new, True
+        for depth, name in enumerate(names[:-1], 1):
+            guarded = "!has(self." + ".".join(names[:depth]) + ")" in parts
+            if name not in (o.get("properties") or {}) or not (guarded or name in (o.get("required") or [])):
+                ok = False; break
+            o, n = o["properties"][name], (n.get("properties") or {}).get(name, {})
+        last = names[-1]
+        field = (n.get("properties") or {}).get(last)
+        if ok and field is not None and last not in (o.get("properties") or {}) \
+                and last not in (n.get("required") or []) and "default" not in field:
+            return True
+    return False
+
+
+def drop_new_rules(old, new):
+    """Return new without the added validation rules that cannot refuse an object of the old schema."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = {}
+        for k, v in new.items():
+            if k == "x-kubernetes-validations" and isinstance(v, list):
+                had = old.get(k) or []
+                kept = [x for x in v if x in had or not rule_ignores_old_objects(x.get("rule", ""), old, new)]
+                if kept or k in old:
+                    out[k] = kept
+            else:
+                out[k] = drop_new_rules(old[k], v) if k in old else v
+        return out
+    if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+        return [drop_new_rules(a, b) for a, b in zip(old, new)]
+    return new
+
+
+def structure_additions(before, after, path=""):
+    """Return (added_optional_field_paths, problem) for two stripped CRD specs.
+
+    The only structural change accepted is an added optional property in a schema's `properties` map, together with
+    added validation rules that cannot refuse an object of the old schema (drop_new_rules removes those before the
+    comparison). A removed field, a new required field, a changed type, a changed or removed old validation rule or
+    any other added or removed schema entry is refused with a one-line reason. Documentation texts are already
+    stripped from both specs."""
+    if before == after:
+        return [], None
+    if isinstance(before, dict) and isinstance(after, dict):
+        for key in sorted(set(before) - set(after)):
+            where = f"{path}/{key}" if path else key
+            return [], f"{where} was removed"
+        for key in sorted(set(after) - set(before)):
+            where = f"{path}/{key}" if path else key
+            return [], f"{where} was added"
+        added = []
+        for key in sorted(before):
+            here = f"{path}/{key}" if path else key
+            if key == "properties" and isinstance(before[key], dict) and isinstance(after[key], dict):
+                old_props, new_props = before[key], after[key]
+                for name in sorted(set(old_props) - set(new_props)):
+                    return [], f"{here}/{name} was removed"
+                required = after.get("required") if isinstance(after.get("required"), list) else []
+                for name in sorted(set(new_props) - set(old_props)):
+                    if name in required:
+                        return [], f"{here}/{name} is a new required field"
+                    added.append(f"{here}/{name}")
+                for name in sorted(set(old_props) & set(new_props)):
+                    sub_added, problem = structure_additions(old_props[name], new_props[name], f"{here}/{name}")
+                    if problem:
+                        return [], problem
+                    added.extend(sub_added)
+                continue
+            sub_added, problem = structure_additions(before[key], after[key], here)
+            if problem:
+                return [], problem
+            added.extend(sub_added)
+        return added, None
+    if isinstance(before, list) and isinstance(after, list):
+        if len(before) != len(after):
+            return [], f"{path} changed (list length {len(before)} -> {len(after)})"
+        added = []
+        for i, (a, b) in enumerate(zip(before, after)):
+            sub_added, problem = structure_additions(a, b, f"{path}[{i}]")
+            if problem:
+                return [], problem
+            added.extend(sub_added)
+        return added, None
+    return [], f"{path} changed type or value"
 
 
 def crds_check(before, after, expected=None):
@@ -1433,6 +1555,8 @@ def crds_check(before, after, expected=None):
                 if not (isinstance(v.get("spec_sha256"), str) and v.get("spec_sha256") and
                         isinstance(v.get("structure_sha256"), str) and v.get("structure_sha256")):
                     errors.append(f"{label} snapshot CRD {name} has no hashes")
+                if "structure" in v and not isinstance(v.get("structure"), dict):
+                    errors.append(f"{label} snapshot CRD {name} has an invalid structure")
             elif not (isinstance(v, str) and v):
                 errors.append(f"{label} snapshot CRD {name} has an invalid entry")
         return crds
@@ -1448,12 +1572,26 @@ def crds_check(before, after, expected=None):
     missing = sorted(k for k in b if k not in a)
     extra = sorted(k for k in a if k not in b)
     changed = sorted(k for k in b if k in a and crd_entry(b[k])[0] != crd_entry(a[k])[0])
-    structural = sorted(k for k in b if k in a and crd_entry(b[k])[1] != crd_entry(a[k])[1])
+    structural, optional_additions, optional_fields, reasons = [], [], {}, {}
+    for name in sorted(k for k in b if k in a and crd_entry(b[k])[1] != crd_entry(a[k])[1]):
+        old_spec, new_spec = crd_entry(b[name])[2], crd_entry(a[name])[2]
+        if isinstance(old_spec, dict) and isinstance(new_spec, dict):
+            added, problem = structure_additions(old_spec, drop_new_rules(old_spec, new_spec))
+            if problem is None:
+                optional_additions.append(name)
+                optional_fields[name] = added
+                continue
+            reasons[name] = problem
+        else:
+            reasons[name] = "only structure hashes are recorded and they differ"
+        structural.append(name)
     valid = not errors
     compatible = valid and not missing and not structural
     return {"valid": valid, "match": compatible, "compatible": compatible,
             "exact_match": valid and not missing and not extra and not changed,
             "missing": missing, "extra": extra, "changed": changed, "structural_changes": structural,
+            "optional_additions": optional_additions, "optional_fields": optional_fields,
+            "structural_reasons": reasons,
             "errors": errors, "error": "; ".join(errors),
             "expected_count": len(expected), "before_count": len(b), "after_count": len(a)}
 

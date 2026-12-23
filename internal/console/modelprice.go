@@ -1,6 +1,7 @@
 package console
 
 import (
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -89,12 +90,14 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 	}
 	// The controller writes the Model's status whenever budgets or rules change; a write between a read and an
 	// update is a conflict. The price applies to the newest object too, so read it again and retry.
+	was := before.Price
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		// A fresh object: decoding into m would keep a field that the newest object no longer has (a cleared cached price).
 		var cur v1.Model
 		if err := c.Client.Get(r.Context(), client.ObjectKeyFromObject(&m), &cur); err != nil {
 			return err
 		}
+		was = cur.Spec.Price
 		cur.Spec.Price = priceFor(cur.Spec.Price)
 		m = cur
 		// Strict: a Model definition older than the console would drop a new price field and report success.
@@ -112,7 +115,19 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 		apiErr(w, err)
 		return
 	}
+	// A price changes what a dollar limit counts, so a change made here leaves a record (GitOps: the pull request).
+	slog.Info("model price changed", "model", m.Name, "by", s.Email, priceAttr("old", was), priceAttr("new", m.Spec.Price))
 	writeJSON(w, http.StatusOK, map[string]any{"price": m.Spec.Price})
+}
+
+// priceAttr is the four prices of a Model for a log line; all empty without a price.
+func priceAttr(key string, p *v1.ModelPrice) slog.Attr {
+	var v v1.ModelPrice
+	if p != nil {
+		v = *p
+	}
+	return slog.Group(key, "input", v.InputPerMillionTokens, "output", v.OutputPerMillionTokens,
+		"cachedInput", v.CachedInputPerMillionTokens, "cacheWrite", v.CacheWriteInputPerMillionTokens)
 }
 
 // priceRE is the Model CRD's price pattern.

@@ -129,7 +129,7 @@ sign_in() {
   follow
 }
 # token USER: an access token from the Keycloak test realm (password grant, client ambit-cli-test).
-token() { command curl -s -d grant_type=password -d client_id=ambit-cli-test -d username="$1" -d password="$1-test-pass" \
+token() { command curl -s --max-time 10 -d grant_type=password -d client_id=ambit-cli-test -d username="$1" -d password="$1-test-pass" \
   "${KEYCLOAK:-http://keycloak.localtest.me:$HOST_PORT}/realms/acme/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])'; }
 # api METHOD PATH [JSON]: console API call with the signed-in cookie jar; body in $W/api
 api() {
@@ -142,13 +142,13 @@ api() {
 # one command only.
 valkey_cli() {
   local pw; pw=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d)
-  printf '%s\n' "$pw" | kubectl -n "$NS" exec -i deploy/ambit-valkey -- sh -c 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec valkey-cli "$@"' sh "$@"
+  printf '%s\n' "$pw" | kubectl -n "$NS" exec -i statefulset/ambit-valkey -- sh -c 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec valkey-cli "$@"' sh "$@"
 }
 # valkey_sh SCRIPT: a shell command in the bundled Valkey pod with REDISCLI_AUTH set (for example a pipeline of
 # valkey-cli commands).
 valkey_sh() {
   local pw; pw=$(kubectl -n "$NS" get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d)
-  printf '%s\n' "$pw" | kubectl -n "$NS" exec -i deploy/ambit-valkey -- sh -c 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec sh -c "$1"' sh "$1"
+  printf '%s\n' "$pw" | kubectl -n "$NS" exec -i statefulset/ambit-valkey -- sh -c 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec sh -c "$1"' sh "$1"
 }
 # object_version PATH: the version that an edit form opened now would send, from GET PATH. It works for a rule
 # (GET /api/access-rules/NAME) and for an agent (GET /api/agents/NAME). A budget has no route of its own: read it from the list
@@ -374,12 +374,19 @@ toolhive_candidate_values() {
     [[ -n "$v" ]] || { echo "toolhive_candidate_values: no operator.$k in $1" >&2; return 1; }
     out+="    $k: $v"$'\n'
   done
+  v=$(tar -xzOf "$1" toolhive-operator/values.yaml 2>/dev/null | awk '
+    /^registryAPI:/ { in_reg = 1; next }
+    in_reg && /^[^[:space:]]/ { exit }
+    in_reg && /^  image:[[:space:]]*/ { sub(/^  image:[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); gsub(/"/, ""); print; exit }')
+  [[ -n "$v" ]] || { echo "toolhive_candidate_values: no registryAPI.image in $1" >&2; return 1; }
+  out+="  registryAPI:"$'\n'"    image: $v"$'\n'
   printf %s "$out"
 }
-# upgrade_bad_counts FILE FROM TO: FILE has one line "<unix time> <HTTP status>" for every request that failed (test/upgrade.sh).
-# Prints "<failed from FROM to TO> <failed at any other time>".
+# upgrade_bad_counts FILE FROM TO: FILE has one line "<unix time of the answer> <kind> [<unix time of the request>]" for every
+# request that failed (test/upgrade.sh). Prints "<seconds with a failure from FROM to TO> <seconds with a failure at any other
+# time>": each second from the request to its answer counts once, however many requests failed in it.
 upgrade_bad_counts() {
-  awk -v from="$2" -v to="$3" 'NF >= 2 { if ($1 >= from && $1 <= to) i++; else o++ } END { print i + 0, o + 0 }' "$1" 2>/dev/null || echo "0 0"
+  awk -v from="$2" -v to="$3" 'NF >= 2 { for (t = (NF >= 3 ? $3 : $1) + 0; t <= $1 + 0; t++) if (!(t in seen)) { seen[t] = 1; if (t >= from && t <= to) i++; else o++ } } END { print i + 0, o + 0 }' "$1" 2>/dev/null || echo "0 0"
 }
 tools() {
   mcp_open "$1"

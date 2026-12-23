@@ -214,7 +214,7 @@ func (a *app) oauthBlock(ctx context.Context, on bool) error {
 		// command asks to try a token. Without acceptance it exits with an error: the policy is made, but nobody may rely on it yet.
 		if waitAccepted(ctx, c, ns, made.GetUID()) {
 			p.Line("%s OAuth tokens are blocked: policy %s created in namespace %s, and the gateway has accepted it. Try a token on each public gateway pod (docs/oauth.md): a pod answers within a second of the acceptance.", p.Mark("ok"), oauthBlockPolicy, ns)
-			p.Line("Requests and event streams that were admitted before the block run on until they end; to cut them, restart the public gateway pods (docs/oauth.md).")
+			p.Line("Requests that were admitted before the block run on until they end; to cut them within about a minute, restart the public gateway pods (docs/oauth.md).")
 			p.Line("Helm and Argo CD do not own this policy: an upgrade or self-heal leaves it. Lift it with: ambit oauth block off")
 			return nil
 		}

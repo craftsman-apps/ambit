@@ -119,4 +119,7 @@ func TestCompressTextCancelRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	for len(compressing) > 0 { // the cut compressors still hold their slots for a moment: the next test needs them
+		time.Sleep(time.Millisecond)
+	}
 }

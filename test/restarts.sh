@@ -54,7 +54,7 @@
 # Exit code: 0 when the suite ran and wrote its JSON, even when pass is false; non-zero when it could not run
 # (setup error) or could not write the JSON.
 # Run as one locked unit on a quiet machine:
-#   lockf /tmp/ambit-kind.lock sh -c 'make image IMAGE=ambit-console:ap9 install && CANDIDATE_IMAGE=ambit-console:ap9 test/restarts.sh'
+#   lockf -k /tmp/ambit-kind.lock sh -c 'make image IMAGE=ambit-console:ap9 install && CANDIDATE_IMAGE=ambit-console:ap9 test/restarts.sh'
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Resolve OUT and remove an old verdict before any validation can exit (a failed run never leaves an old report).
@@ -434,8 +434,8 @@ if [[ -z "$quiet_error" ]]; then
     fi
     if [[ -z "$STOP_ERROR" ]]; then
       old_uid=$(ap9_pod_uid "$pod" || true)
-      old_uids=$(ap9_pod_uids "$comp" || true)
-      [[ -n "$old_uids" ]] || old_uids=$old_uid
+      old_uids=$(ap9_pod_uids "$comp" | tr '\n' ' ' || true)
+      [[ -n "${old_uids// /}" ]] || old_uids=$old_uid
       [[ "$method" == crictl-kill ]] && old_restarts=$(ap9_restarts "$pod" || echo 0)
       window_started=$(ap9_time_sql)
       if ! start_load_tag llm "$id-during-llm" "$runid"; then STOP_ERROR="could not start the during load for $id ($comp)"; fi

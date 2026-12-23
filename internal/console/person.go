@@ -295,6 +295,30 @@ func (s *KeyService) BindPerson(ctx context.Context, email string, id SignInIden
 	return s.bindWrite(ctx, email, id, hash, boot, via)
 }
 
+// SetOAuthGroups keeps the groups of the person's last OAuth sign-in for the person page. It never touches Groups or SignedIn,
+// which the person's keys carry and count their inactivity from.
+func (s *KeyService) SetOAuthGroups(ctx context.Context, email, person string, groups []string) error {
+	email, ok := identity.CanonicalEmail(email)
+	if !ok || person == "" {
+		return ErrBadInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, cancel, err := s.opCtx(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	_, _, err = s.changeOwner(ctx, email, nil, func(o *Owner, exists bool) (bool, error) {
+		if !exists || o.Person != person || o.Released || o.Offboarded || o.Held != nil {
+			return false, nil
+		}
+		o.OAuthGroups, o.OAuthSignedIn = groups, s.now()
+		return true, nil
+	})
+	return err
+}
+
 // bindWrite runs the rule under the key lock and inside the leadership term, and writes what it decides.
 func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdentity, hash string, boot bool, via string) (string, error) {
 	s.mu.Lock()
@@ -329,6 +353,9 @@ func (s *KeyService) bindWrite(ctx context.Context, email string, id SignInIdent
 					prev.Accounts = append(prev.Accounts, PersonAccount{Source: idn.Source, SubjectHash: idn.SubjectHash})
 				}
 				o.Previous = append(o.Previous, prev)
+			}
+			if !first { // the groups of the former person are not the new person's: the next sign-in writes them
+				o.Groups, o.SignedIn, o.OAuthGroups, o.OAuthSignedIn = nil, time.Time{}, nil, time.Time{}
 			}
 			o.Person, o.Generation, o.BoundAt, o.Released, o.Held, o.Resolving = person, o.Generation+1, now, false, nil, nil
 			o.Identities = []PersonIdentity{{Source: NormalizeSource(id.Source), Subject: id.Subject, SubjectHash: hash, First: now, Last: now}}
@@ -857,7 +884,7 @@ func (s *KeyService) FinishNewPerson(ctx context.Context, email, id string) (for
 		o.Previous = append(o.Previous, prev)
 		h := o.Held
 		o.Person, o.Generation, o.BoundAt = newID, o.Generation+1, now
-		o.Groups, o.SignedIn = nil, time.Time{} // the groups of the former person are not the new person's: the next sign-in writes them
+		o.Groups, o.SignedIn, o.OAuthGroups, o.OAuthSignedIn = nil, time.Time{}, nil, time.Time{} // the groups of the former person are not the new person's: the next sign-in writes them
 		o.Identities = []PersonIdentity{{Source: NormalizeSource(h.Source), Subject: h.Subject, SubjectHash: h.SubjectHash, First: now, Last: now}}
 		o.Held, o.Resolving, o.Released = nil, nil, false
 		o.AdoptPerson, o.LegacyStamp, o.LegacyRetire = "", nil, nil // a new person adopts nothing
@@ -925,7 +952,9 @@ func (s *KeyService) PeopleAt(ctx context.Context, email string) ([]PersonAt, er
 
 // ClearErasedSubject removes the raw identity provider account IDs (subject) after an erasure (owner decision D6 B): from
 // every identity when person is the current person, and from a held-address dialog when the held account is one of that
-// person's current or previous accounts (the keyed SubjectHash stays, so reuse detection and the dialog still work). It is
+// person's current or previous accounts (the keyed SubjectHash stays, so reuse detection and the dialog still work). Of the
+// current person it also removes the groups and times of their sign-ins (their keys keep their own copy) and ends the console
+// sessions of the address: with no sign-in time in the record, an older session could write its groups there again. It is
 // safe to repeat. It does not wait for the key Lease: an erasure may reach any console replica; the owner record write is
 // version-checked and fenced by admission (only the console writes owner records).
 func (s *KeyService) ClearErasedSubject(ctx context.Context, email, person string) error {
@@ -944,6 +973,12 @@ func (s *KeyService) ClearErasedSubject(ctx context.Context, email, person strin
 		}
 		changed := false
 		if o.Person == person {
+			if s.Sessions != nil { // before the write, so that no request of an older session comes after it
+				s.Sessions.RevokeUser(email)
+			}
+			if !o.SignedIn.IsZero() || !o.OAuthSignedIn.IsZero() || len(o.Groups) > 0 {
+				o.Groups, o.SignedIn, o.OAuthGroups, o.OAuthSignedIn, changed = nil, time.Time{}, nil, time.Time{}, true
+			}
 			for i := range o.Identities {
 				if o.Identities[i].Subject != "" {
 					o.Identities[i].Subject = ""

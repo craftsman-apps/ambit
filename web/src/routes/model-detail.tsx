@@ -19,7 +19,7 @@ import { KeyFields, emptyKeys, keyBody, type KeyValues } from "@/routes/add-mode
 const field = "w-28 rounded-md border border-line bg-surface px-2 py-1 font-mono text-small outline-none focus:border-accent";
 export const priceText = (p: ModelPrice) => `$${p.inputPerMillionTokens} / $${p.outputPerMillionTokens} per million${p.cachedInputPerMillionTokens ? `, cached input $${p.cachedInputPerMillionTokens}` : ""}${p.cacheWriteInputPerMillionTokens ? `, cache write $${p.cacheWriteInputPerMillionTokens}` : ""}`;
 // The controller appends "refused for groups …: no price" to the Ready message when a dollar budget applies.
-export const refusedText = (message: string) => message.match(/refused for groups [^;]*/)?.[0];
+export const refusedText = (message?: string) => message?.match(/refused for groups [^;]*/)?.[0];
 
 // Edit a model's price (admins): type it, use LiteLLM's suggestion, or remove it. Saving changes the Model
 // in Direct mode, or opens a pull request in GitOps mode.
@@ -134,8 +134,9 @@ function WhoCanUse({ m }: { m: ModelView }) {
   return (
     <Section id="who" title="Who can use it" query={rules}>
       {named.length === 0
-        ? <Empty>{noRuleText("model", audit)} {admin && <Link to="/access-rules/new" search={{ model: m.name }} className={linkClass}>New rule with this model</Link>}</Empty>
+        ? <Empty>{noRuleText("model", audit, admin)} {admin && <Link to="/access-rules/new" search={{ model: m.name }} className={linkClass}>New rule with this model</Link>}</Empty>
         : <ul className="space-y-1">{named.map((r) => <li key={r.rule}><Link to="/access-rules" search={{ rule: r.rule }} className={`font-mono ${linkClass}`}>{r.rule}</Link> <span className="text-muted">lets in {r.who}</span></li>)}</ul>}
+      {!admin && named.length > 0 && <p className="mt-2 text-small text-muted">Only the rules that include you are shown.</p>}
     </Section>
   );
 }

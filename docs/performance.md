@@ -414,10 +414,10 @@ Method:
 
 ```sh
 make kind-up image install
-lockf /tmp/ambit-kind.lock test/bench.sh
+lockf -k /tmp/ambit-kind.lock test/bench.sh
 ```
 
-To measure the prompt guard instead (the table under [Prompt guard](#prompt-guard), about 30 minutes): `lockf /tmp/ambit-kind.lock env SUITE=guard test/bench.sh`.
+To measure the prompt guard instead (the table under [Prompt guard](#prompt-guard), about 30 minutes): `lockf -k /tmp/ambit-kind.lock env SUITE=guard test/bench.sh`.
 
 Settings, as environment variables: `SUITE` (`latency`, the default, or `guard`), `RATES` (default `10 50 100`; `10` for `guard`), `RUNS` (default `3`), `DURATION` (default `70s`, warm-up included), `WARMUP` (default `10s`) and `OUT` (a directory for the raw results). A complete run with the defaults took about 65 minutes on the reference machine, setup included.
 

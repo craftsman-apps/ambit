@@ -220,10 +220,11 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 		return out, nil
 	}
 	type collectorTarget struct {
-		uid  string
-		url  string
-		stop func()
-		base float64
+		uid   string
+		url   string
+		stop  func()
+		base  float64
+		based bool // base was set by a scrape that answered
 	}
 	targets := map[string]*collectorTarget{}
 	defer func() {
@@ -263,7 +264,7 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 		if err != nil {
 			return res(Unknown, src, "the collector's metrics endpoint does not answer: %v", err)
 		}
-		t.base = v
+		t.base, t.based = v, true
 	}
 	// sentSinceStart reads every Ready collector pod and returns how many records all of them sent since before the test
 	// call. A pod that went away is skipped. A pod that appeared after the call counts from 0; one that was already there
@@ -278,7 +279,7 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 		}
 		total := 0.0
 		for _, p := range ready {
-			known := targets[p.Name] != nil && targets[p.Name].uid == string(p.UID)
+			known := targets[p.Name] != nil && targets[p.Name].uid == string(p.UID) && targets[p.Name].based
 			t, err := ensure(p)
 			if err != nil {
 				return 0, err
@@ -292,12 +293,13 @@ func p4Records(ctx context.Context, e *Env, all map[string]any) Result {
 				}
 				return 0, err
 			}
-			if !known {
+			if !known { // its first scrape that answered sets its baseline: the history before the call is not counted
 				if p.CreationTimestamp.Time.After(callAt) {
 					t.base = 0
 				} else {
 					t.base = v
 				}
+				t.based = true
 			}
 			if v < t.base { // the container restarted and its counter began again
 				t.base = 0
@@ -399,7 +401,7 @@ func p5Limits(_ context.Context, e *Env) Result {
 	return res(Pass, src, "limits are on, failureMode %s", str(all, "limits.failureMode"))
 }
 
-// P6: the budget store is an external Valkey (the chart's has no persistence). A warning, not a failure.
+// P6: where the budget store is. The chart's Valkey keeps the counters on a volume unless persistence is turned off.
 func p6Valkey(_ context.Context, e *Env) Result {
 	_, all, err := e.values()
 	if err != nil {
@@ -411,8 +413,19 @@ func p6Valkey(_ context.Context, e *Env) Result {
 	if a := str(all, "limits.valkey.external.address"); a != "" {
 		return res(Pass, "values", "budgets are kept in the external Valkey %s", a)
 	}
+	v, set := get(all, "limits.valkey.persistence.enabled")
+	if !set { // the values of a release before 0.10.0 do not have it, and that chart has no volume
+		app, err := e.Helm.Get("ambit")
+		if err != nil {
+			return releaseErr(err, e.Namespace)
+		}
+		set = app != nil && semverLess(app.ChartVersion, "0.10.0")
+	}
+	if !(set && (v == false || v == nil)) {
+		return res(Pass, "values", "budgets are kept in the chart's Valkey, one pod with one volume (%s); while it is away, budgets follow limits.failureMode", str(all, "limits.failureMode"))
+	}
 	return res(Warn, "values", "budgets are kept in the chart's Valkey, which loses the counts on a restart").
-		next("set limits.valkey.external.address to a Valkey or Redis with persistence")
+		next("set limits.valkey.persistence.enabled to true, or limits.valkey.external.address to a Valkey or Redis with persistence")
 }
 
 // P7: protection is on when any MCP Server exists.

@@ -201,7 +201,7 @@
     },
     {
       "id": "AT-TOOL-01",
-      "title": "A tool that changes after approval is hidden until an admin approves it again.",
+      "title": "A tool that changes after approval is hidden and refused until an admin approves it again.",
       "lists": ["ASI04", "ASI07", "MCP03", "MCP04"],
       "atlas": ["AML.T0010.005", "AML.T0011.002", "AML.T0109", "AML.T0110.000"],
       "kind": "tag",

@@ -95,7 +95,7 @@ track_call() {
 }
 
 ensure_llm_setup "$NS"
-kubectl -n "$NS" rollout status deploy/ambit-ratelimit deploy/ambit-valkey --timeout=180s >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-ratelimit statefulset/ambit-valkey --timeout=180s >/dev/null
 fresh
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 

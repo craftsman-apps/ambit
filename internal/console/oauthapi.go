@@ -123,7 +123,10 @@ func (a *OAuthAPI) frontDoorServersFor(ctx context.Context, email string, groups
 // person ID. 409: the address belonged to another account, or is held. 503: the console cannot say now (no key Lease, an unreadable
 // record): ambit-auth then refuses the sign-in. The sub is never logged or answered.
 func (a *OAuthAPI) person(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Email, Issuer, Sub string }
+	var in struct {
+		Email, Issuer, Sub string
+		Groups             []string // of the sign-in that ambit-auth verified; none from an older ambit-auth
+	}
 	if err := readJSON(r, &in); err != nil || in.Issuer == "" || in.Sub == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -136,6 +139,10 @@ func (a *OAuthAPI) person(w http.ResponseWriter, r *http.Request) {
 	p, err := a.Keys.BindPerson(r.Context(), email, SignInIdentity{Source: in.Issuer, Subject: in.Sub}, ViaOAuth)
 	switch {
 	case err == nil:
+		// Only the person page reads them, so a sign-in does not fail when they cannot be written.
+		if err := a.Keys.SetOAuthGroups(r.Context(), email, p, in.Groups); err != nil {
+			slog.Warn("oauth api: keep the groups of the sign-in", "email", email, "err", err)
+		}
 		reply(w, http.StatusOK, map[string]string{"person": p})
 	case errors.Is(err, ErrAddressReused), errors.Is(err, ErrAddressHeld):
 		reply(w, http.StatusConflict, map[string]string{"error": "address-reused"})

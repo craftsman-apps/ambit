@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	ambitv1alpha1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/cli/helmx"
 	"github.com/craftsman-apps/ambit/internal/cli/kube"
 )
 
@@ -191,8 +192,17 @@ func TestP5Limits(t *testing.T) {
 
 func TestP6Valkey(t *testing.T) {
 	want(t, one(t, "P6", fx{helm: vals(map[string]any{})}), NA, "limits.enabled is false")
-	want(t, one(t, "P6", fx{helm: vals(map[string]any{"limits": map[string]any{"enabled": true}})}), Warn, "chart's Valkey")
+	want(t, one(t, "P6", fx{helm: vals(map[string]any{"limits": map[string]any{"enabled": true}})}), Pass, "one pod with one volume")
+	want(t, one(t, "P6", fx{helm: vals(map[string]any{"limits": map[string]any{"enabled": true, "valkey": map[string]any{"persistence": map[string]any{"enabled": false}}}})}), Warn, "loses the counts on a restart")
 	want(t, one(t, "P6", fx{helm: vals(map[string]any{"limits": map[string]any{"enabled": true, "valkey": map[string]any{"external": map[string]any{"address": "valkey:6379"}}}})}), Pass, "external Valkey valkey:6379")
+	// A release before 0.10.0 has no persistence value and no volume.
+	installed := func(v string) *fakeHelm {
+		h := vals(map[string]any{"limits": map[string]any{"enabled": true}})
+		h.rel = map[string]*helmx.Release{"ambit": {ChartVersion: v, Status: "deployed"}}
+		return h
+	}
+	want(t, one(t, "P6", fx{helm: installed("0.9.0")}), Warn, "loses the counts on a restart")
+	want(t, one(t, "P6", fx{helm: installed("0.10.0")}), Pass, "one pod with one volume")
 }
 
 func TestP7Protection(t *testing.T) {
@@ -470,4 +480,40 @@ func TestP4DeepSkipsACollectorThatGoesAway(t *testing.T) {
 			return newHandler(20, 21)
 		}}
 	want(t, one(t, "P4", f), Pass, pinnedP4Line)
+}
+
+// P4 --deep does not count the old history of a collector pod whose first scrape fails: its baseline is set only after a
+// scrape that answers.
+func TestP4DeepDoesNotCountHistoryOfNewCollector(t *testing.T) {
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+	}))
+	t.Cleanup(gw.Close)
+	labels := map[string]string{"app.kubernetes.io/name": "ambit-otel-collector"}
+	var cs *fake.Clientset
+	f := fx{helm: vals(map[string]any{"console": map[string]any{"url": gw.URL}, "llm": map[string]any{"host": "127.0.0.1"},
+		"evidence": map[string]any{"enabled": true, "clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}),
+		kubeObjs: []runtime.Object{readyPod("collector-a", labels)},
+		ctrlObjs: []runtime.Object{model("local-test", "OpenAI", "ambit-llm-local", true)}, deep: true, token: "t", deepWait: 200 * time.Millisecond,
+		kubeSetup: func(c *fake.Clientset) { cs = c },
+		forwardPod: func(pod string) http.HandlerFunc {
+			if pod == "collector-a" {
+				var n atomic.Int32
+				return func(w http.ResponseWriter, _ *http.Request) {
+					if n.Add(1) == 1 { // after the before-scrape, a second collector comes up with old history
+						_, _ = cs.CoreV1().Pods(ns).Create(context.Background(), readyPod("collector-b", labels), metav1.CreateOptions{})
+					}
+					fmt.Fprintln(w, `otelcol_exporter_sent_log_records_total{exporter="clickhouse"} 10`)
+				}
+			}
+			var m atomic.Int32
+			return func(w http.ResponseWriter, _ *http.Request) {
+				if m.Add(1) == 1 { // its first scrape fails
+					w.WriteHeader(503)
+					return
+				}
+				fmt.Fprintln(w, `otelcol_exporter_sent_log_records_total{exporter="clickhouse"} 99`)
+			}
+		}}
+	want(t, one(t, "P4", f), Fail, "sent no record to ClickHouse within 200ms of a test call")
 }

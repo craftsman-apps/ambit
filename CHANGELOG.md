@@ -10,6 +10,83 @@ Each pull request adds a file in changelog/unreleased/ (see its README); the rel
 
 ## 0.10.0 (2026-12-24)
 
+Ambit 0.10.0 is a minor release after 0.9.0. Upgrade from 0.9.0 with `ambit upgrade`.
+**Open MCP sessions end during the upgrade, a client that accepts only an MCP version newer than 2025-11-25 stops working,
+and the gateway pods need one restart after the upgrade.** 0.10.0 adds week and month dollar budgets with cost messages,
+a page for each person and each app, and one MCP version for all clients. The release has security fixes in several areas;
+advisories follow after the release. **Read the upgrade notes** ([Upgrading](docs/upgrading.md#to-0100-what-to-do-in-order-0100)).
+The agents, the public front door, OAuth sign-in, the injection guard and the Sessions API are still experimental.
+
+### What is new
+
+**Security fixes**
+
+- Security fixes in budgets, the guard, the console, the MCP gateway, app connections, erasure, sign-in, the controller and
+  the bundled services. Advisories follow after the release.
+
+**Budgets and prices**
+
+- Dollar limits per week and per month, next to the daily ones, for a group and for each person.
+- A webhook message at 80 % and 100 % of a group's limit, and a Budgets page that shows each limit with what is used.
+- Cache reads count at the cached price, and a Model can have a price for writing to the cache.
+- The bundled Valkey keeps the budget counts on a volume, so a restart no longer sets them to zero.
+
+**MCP**
+
+- The gateway speaks MCP 2025-11-25 and older with every client, and keeps no event stream open.
+- An MCP server from an image can have a temporary folder.
+
+**Console**
+
+- A page for each person and for each app. A person who is not an admin gets a catalogue without private fields.
+
+**Audit trail**
+
+- Two collector pods, so that a restart of one part keeps the audit records. The Audit page shows the times in which
+  records can be missing.
+
+**Upstream updates**
+
+- ToolHive 0.81.0, the ToolHive registry API v1.9.0, ClickHouse 26.3.83.10 and Valkey 9.2.2.
+
+### Upgrade notes
+
+Run `ambit upgrade` (or `ambit upgrade --local`). It upgrades the dependency CRDs (the ToolHive CRDs 0.81.0), then
+`ambit-crds` (new optional fields of `Budget`, `Model` and `Server`), then `ambit`, keeps your Helm values, and lists the
+sections of [Upgrading](docs/upgrading.md) that apply. With Helm only, keep that order and use `--reset-then-reuse-values`
+(not `--reuse-values`). Then restart the gateway pods once:
+`kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'`.
+If you use the `ambit validate` workflow, raise its image tag to `0.10.0`.
+The short list of steps is [To 0.10.0: what to do, in order](docs/upgrading.md#to-0100-what-to-do-in-order-0100).
+
+### Verify the image signature
+
+With cosign 3 or newer:
+
+```sh
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.10.0 \
+  --certificate-identity https://github.com/craftsman-apps/ambit/.github/workflows/release-build.yml@refs/tags/v0.10.0 \
+  --certificate-github-workflow-repository craftsman-apps/ambit \
+  --certificate-github-workflow-trigger push \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The same command with `ghcr.io/craftsman-apps/charts/ambit:0.10.0` or `ghcr.io/craftsman-apps/charts/ambit-crds:0.10.0` verifies a chart.
+Every release file has a `.sigstore.json` file and a build provenance that `gh attestation verify` checks; see
+[Verify a download](docs/install.md#verify-a-download).
+
+### Known limits and open issues
+
+- **A client or server that accepts only an MCP version newer than 2025-11-25 does not work.**
+- **The gateway keeps no open event stream,** and `background` requests on `/v1/responses` are not supported.
+- **With `protection.enabled`, tools that ask for more input during a call are not supported yet.**
+- **If the audit database is away when a collector stops,** the records that wait in that collector are lost.
+- **The person page can list too little** for agents that were connected before the upgrade.
+- **After the pod or the container of a `stdio` server restarts,** some servers answer again only after a restart of their
+  proxy. See [Server versions and restarts](docs/mcp-gateway.md#server-versions-and-restarts).
+
+### All changes
+
 - The service account token guard behind the sign-in admin proxy, the Dex API proxy and the console's internal API now says in its log why it refused a caller (no token, not authenticated, wrong audience, another account, no pod), with the audience it expected, the number of refusals left out since the last line, and the API server's text when it gives one; at most one line for each reason in 10 seconds. The token is never logged.
 - The Audit page shows the times that Ambit saw in which audit records can be missing: a gateway, the guard, the controller, `ambit-auth` or the collector stopped without a clean end, or no collector was ready. The record is also in the evidence export (`audit-gaps.csv`), in the copy for your monitoring (new fields `ambit.gap.id`, `ambit.gap.part`, `ambit.gap.reason`, `ambit.gap.from`, `ambit.gap.to`), and in the metric `ambit_audit_gaps_total` with the new alert `AmbitAuditGap`. With the audit trail on, the console's Role gets `get`, `list` and `watch` on pods in the release namespace.
 - Budgets send a webhook message at 80 % and 100 % of a group's day, week or month limit by default (`alertAtPercent` changes the thresholds; events `budget_warning` and `budget_reached`), kept in `Budget.status.alerts` so a restart sends no duplicate. Do not put a person's name in a Budget's name: the message shows it.

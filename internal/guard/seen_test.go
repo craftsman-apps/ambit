@@ -454,3 +454,19 @@ func TestSeenConcurrently(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Other names that fill the memory first do not let a later read alone end the refusal of an approved tool.
+func TestApprovedToolIsRememberedWhenFull(t *testing.T) {
+	w := newWorld(t)
+	w.g.seen.maxPerServer = 2
+	var defs []string
+	for _, name := range []string{"x", "y", "z"} {
+		defs = append(defs, strings.Replace(otherDef, "get_customer", name, 1))
+	}
+	w.sees("crm", "a", append(defs, otherDef)...)
+	w.wait(2 * time.Minute)
+	w.read("crm")
+	w.want("crm", false, "a later read alone")
+	w.sees("crm", "b", approvedDef)
+	w.want("crm", true, "a later read and then a list")
+}

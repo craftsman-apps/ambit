@@ -1,16 +1,21 @@
 package console
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 )
 
@@ -43,7 +48,7 @@ func usageSeed(t *testing.T, a *Audit) (from, to time.Time) {
 	put := func(ts time.Time, m rec) { insertLog(t, a, ts, m) }
 	// Day 1.
 	put(d1, gwLLM("mock/echo", "ana@example.com", "200", rec{"jwt.sub": "sub-ana", "ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "gen_ai.usage.input_tokens": "1000",
-		"gen_ai.usage.output_tokens": "100", "gen_ai.usage.cache_read.input_tokens": "400", "duration": "250ms", "ambit.ingress": "private", "ambit.platform_declared": "claude-code"}))
+		"gen_ai.usage.output_tokens": "100", "gen_ai.usage.cache_read.input_tokens": "400", "gen_ai.usage.cache_creation.input_tokens": "200", "duration": "250ms", "ambit.ingress": "private", "ambit.platform_declared": "claude-code"}))
 	put(d1.Add(time.Second), gwLLM("gpt-4o", "ana@example.com", "403", rec{"jwt.sub": "sub-ana", "error": "unauthorized model", "duration": "3ms", "ambit.ingress": "private"}))
 	put(d1.Add(2*time.Second), gwLLM("gpt-4o", "ana@example.com", "502", rec{"error": "upstream failed", "duration": "12000ms"}))
 	put(d1.Add(3*time.Second), gwLLM("mock/echo", "bob@example.com", "200", rec{"ambit.router": "auto", "gen_ai.usage.input_tokens": "2000", "gen_ai.usage.output_tokens": "50",
@@ -70,7 +75,7 @@ func usageSeed(t *testing.T, a *Audit) (from, to time.Time) {
 	return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 }
 
-var usagePrices = map[string]v1.ModelPrice{"mock/echo": {InputPerMillionTokens: "1", OutputPerMillionTokens: "2"}}
+var usagePrices = map[string]v1.ModelPrice{"mock/echo": {InputPerMillionTokens: "1", OutputPerMillionTokens: "2", CacheWriteInputPerMillionTokens: "3"}}
 
 func usageMux(a *Audit) *http.ServeMux {
 	mux := http.NewServeMux()
@@ -131,7 +136,7 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 	if before.InputTokens != 3510 || before.OutputTokens != 156 || before.CachedInputTokens != 400 || before.DurationMs != 250+3+12000+900+80 {
 		t.Errorf("sums %+v", before)
 	}
-	if before.UnpricedTokens != 505 || before.Cost == nil || fmt.Sprintf("%.6f", *before.Cost) != "0.003312" { // (3010*1 + 151*2)/1e6
+	if before.UnpricedTokens != 505 || before.Cost == nil || fmt.Sprintf("%.6f", *before.Cost) != "0.003712" { // (2810*1 + 200*3 + 151*2)/1e6
 		t.Errorf("cost %+v", before)
 	}
 	var l100, l500, l2000, l10000 uint64
@@ -484,5 +489,176 @@ func TestUsageCachedTokensAreCutPerRecord(t *testing.T) {
 	}
 	if in != 3000 || cached != 1000 { // 1500 is cut to 1000, -5 to 0
 		t.Errorf("input %d, cached %d, want 3000 and 1000", in, cached)
+	}
+}
+
+// A table and view of a console without the cache-write column get it at the next start, and new records fill it. The
+// rows from before keep their cost.
+func TestUsageTableOfAnOlderConsoleGetsCacheWrites(t *testing.T) {
+	a := clickhouseTestDB(t, "usage_summary")
+	ctx := context.Background()
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	old := callsSelect("")
+	line := old[strings.Index(old, cacheWriteSQL):]
+	const column = "AS cache_write_input_tokens,\n" // the expression before it has more than one line
+	old = strings.Replace(old, line[:strings.Index(line, column)+len(column)], "", 1)
+	for _, q := range []string{"ALTER TABLE " + callsView + " MODIFY QUERY " + old, "ALTER TABLE " + callsView + " MODIFY COMMENT 'older'",
+		"ALTER TABLE " + callsTable + " DROP COLUMN cache_write_input_tokens"} {
+		if _, err := a.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	call := gwLLM("mock/echo", "ana@example.com", "200", rec{"gen_ai.usage.input_tokens": "1000", "gen_ai.usage.output_tokens": "0", "gen_ai.usage.cache_creation.input_tokens": "1000"})
+	insertLog(t, a, at, call)
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	insertLog(t, a, at.Add(time.Second), call)
+	rows, err := a.UsageRows(ctx, at, at, UsageFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := aggregateUsageRows(rows, "2026-12-01", "2026-12-01", usagePrices).Totals
+	if got.Cost == nil || fmt.Sprintf("%.6f", *got.Cost) != "0.004000" { // the old row at 1, the new one at 3
+		t.Errorf("cost %+v", got)
+	}
+}
+
+// A model call whose token counts the gateway does not have is not a call with 0 tokens: Usage says how many there are and
+// Audit marks each one.
+func TestUsageAndAuditSayWhenCountsAreNotKnown(t *testing.T) {
+	a := clickhouseTestDB(t, "usage_unknown")
+	ctx := context.Background()
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	d := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	const chat, messages = "/v1/chat/completions", "/v1/messages"
+	in, out, mark := "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "ambit.counts_unknown"
+	for i, c := range []struct {
+		status, path string
+		extra        rec
+		unknown      bool
+	}{
+		{"200", chat, rec{in: "100", out: "10"}, false},
+		{"200", "/v1/embeddings", rec{in: "9"}, false},                 // embeddings have no output
+		{"200", chat, rec{mark: "true"}, true},                         // a stream that ended before its counts
+		{"200", messages, rec{in: "50", out: "1", mark: "true"}, true}, // Anthropic: the first counts only
+		{"200", chat, nil, true},                                       // no counts at all, and no mark (an older configuration)
+		{"403", chat, rec{"error": "model not allowed"}, false},        // refused: it used nothing
+		{"502", chat, rec{"error": "upstream failed"}, false},          // failed
+		{"200", "/v1/models", nil, false},                              // not a model call
+		{"", chat, rec{"http.response.status_code": "200"}, true},      // the newer name of the status
+	} {
+		extra := with(rec{"url.path": c.path, "ambit.call_id": fmt.Sprintf("c_%d", i)}, c.extra)
+		insertLog(t, a, d.Add(time.Duration(i)*time.Second), gwLLM("mock/echo", "ana@example.com", c.status, extra))
+	}
+	from, to := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	rows, err := a.UsageRows(ctx, from, from, UsageFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	totals := aggregateUsageRows(rows, "2026-12-03", "2026-12-03", nil).Totals
+	if totals.CallsWithoutCounts != 4 {
+		t.Errorf("Usage counts %d calls without counts, want 4", totals.CallsWithoutCounts)
+	}
+	// Their tokens are in no figure, the first counts of an Anthropic stream (c_3: 50 and 1) included.
+	if totals.InputTokens != 109 || totals.OutputTokens != 10 {
+		t.Errorf("Usage counts %d input and %d output tokens, want 109 and 10", totals.InputTokens, totals.OutputTokens)
+	}
+	dim, err := a.UsageDimRows(ctx, "model", from, from, UsageFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n uint64
+	for _, r := range dim {
+		n += r.Unknown
+	}
+	if n != 4 {
+		t.Errorf("by model: %d calls without counts, want 4", n)
+	}
+	calls, err := a.Calls(ctx, "", from, to, 100, CallFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marked []string
+	for _, c := range calls {
+		if c.CountsUnknown {
+			marked = append(marked, c.CallID)
+		}
+	}
+	slices.Sort(marked)
+	if fmt.Sprint(marked) != "[c_2 c_3 c_4 c_8]" {
+		t.Errorf("Audit marks %v, want [c_2 c_3 c_4 c_8]", marked)
+	}
+
+	// The evidence export leaves the two token cells of those calls empty.
+	var buf bytes.Buffer
+	total := int64(0)
+	w := &csvWriter{w: bufio.NewWriter(&buf), total: &total, max: 1000}
+	params := clickhouse.Parameters{"from": chTime(from), "to": chTime(to), "email": "", "subjects": arrayLiteral(nil)}
+	if err := (&Catalog{Audit: a}).writeCalls(ctx, w, evidenceCallsSQL, params, func(k Call) {
+		if k.InputTokens < 0 || k.OutputTokens < 0 {
+			t.Errorf("%s: negative counts in the export's sums", k.CallID)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := csv.NewReader(&buf).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := map[string]string{}
+	for _, l := range lines {
+		tokens[l[slices.Index(callsHeader, "call_id")]] = l[slices.Index(callsHeader, "input_tokens")] + "/" + l[slices.Index(callsHeader, "output_tokens")]
+	}
+	for id, want := range map[string]string{"c_0": "100/10", "c_1": "9/0", "c_2": "/", "c_3": "/", "c_4": "/", "c_5": "0/0", "c_8": "/"} {
+		if tokens[id] != want {
+			t.Errorf("export %s: tokens %q, want %q", id, tokens[id], want)
+		}
+	}
+}
+
+// The two refusals that a normal client causes (another MCP version, an open event stream) are in Audit with their reason,
+// and are no call in Usage and Sessions (docs/audit.md, "Why a call was refused").
+func TestProtocolRefusalsAreNotCalls(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	d := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	// As the gateway writes them: it answers before it reads an MCP message, so the record has no method.
+	refusal := func(status, reason string) rec {
+		return rec{"http.status": status, "ambit.refusal": reason, "jwt.email": "ana@example.com", "jwt.groups": `["eng"]`,
+			"route": "ambit/mcp", "ambit.identity": "jwt", "protocol": "mcp"}
+	}
+	insertLog(t, a, d, refusal("405", "event-stream"))
+	insertLog(t, a, d.Add(time.Second), refusal("400", "mcp-version"))
+	insertLog(t, a, d.Add(2*time.Second), gwMCP("time", "convert_time", "tools/call", "ana@example.com", "400",
+		rec{"ambit.refusal": "no-rule", "error": "mcp: authorization denied for tool: convert_time"}))
+	for _, table := range []struct{ name, query string }{
+		{"Usage", "SELECT sum(calls), sumIf(calls, outcome = 'refused') FROM " + callsTable},
+		{"Sessions", "SELECT count(), countIf(outcome = 'refused') FROM " + stepsTable},
+	} {
+		var calls, refused uint64
+		if err := a.DB.QueryRowContext(ctx, table.query).Scan(&calls, &refused); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 1 || refused != 1 {
+			t.Errorf("%s: %d calls, %d refused; want only the denied tool (1, 1)", table.name, calls, refused)
+		}
+	}
+	for _, reason := range []string{"event-stream", "mcp-version"} {
+		n, err := a.CountCalls(ctx, "", d, d.Add(time.Hour), CallFilter{Refusal: reason, Outcome: "refused", CallsOnly: true})
+		if err != nil || n != 1 {
+			t.Errorf("Audit, reason %s: %d records, %v; want 1", reason, n, err)
+		}
 	}
 }

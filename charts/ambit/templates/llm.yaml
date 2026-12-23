@@ -79,6 +79,13 @@ spec:
       request:
         metadata:
           ambit_requested_model: llm.requestModel
+          # For the estimate of a streamed answer that has no token counts (budgets.go): n, the field max_tokens, and "1"
+          # when the request refers to input that is not in its body. A client cannot set metadata. A field that the body
+          # does not have gives no key.
+          ambit_n: string(llmRequest.n)
+          ambit_max_tokens: string(llmRequest.max_tokens)
+          ambit_stored_input: |-
+            (has(llmRequest.previous_response_id) && llmRequest.previous_response_id != null) || (has(llmRequest.conversation) && llmRequest.conversation != null) || (has(llmRequest.prompt) && llmRequest.prompt != null) || toJson(llmRequest).matches('(?i)"(file_id|file_url)":"|"image_url":("|[{][^{}]*"url":")(https?|gs):|"source":[{][^{}]*"url":"|"type":"item_reference"') ? "1" : ""
 ---
 # The routing label (x-ambit-route) is set only by Ambit (ambit-router, PR 2). A client's own copy is removed at
 # the Gateway, before routing. PreRouting matters: a Gateway-level transformation in the normal phase is replaced
@@ -95,6 +102,12 @@ spec:
     transformation:
       request:
         remove: [x-ambit-route, x-ambit-route-reason, x-ambit-config, x-ambit-classifier-input-tokens, x-ambit-classifier-output-tokens]
+        # The client's Content-Length, for the estimate of a streamed answer that has no token counts (budgets.go). It is
+        # read here, before the model router: the router rewrites the body of some requests and drops the header. A number
+        # only, and no log reads it. Empty for a compressed body, which looks too small. Without the header the expression
+        # fails: the gateway then sets no value and serves the request, and the estimate takes its default.
+        metadata:
+          ambit_content_length: '"content-encoding" in request.headers ? "" : string(request.headers["content-length"])'
       # An unknown path on the LLM host is refused by the authorization policy above (403, or 401 without a valid
       # token), which reads as a bad key when the base URL is wrong (a doubled /v1). Such a refusal becomes a 404
       # with a body that names the path. The route must match "/" (see above) and agentgateway v1.6.0 applies a
@@ -123,10 +136,10 @@ spec:
           ambitUnknownPath: 'response.code in [401, 403] && !(request.path in [{{ $paths }}]) && has(destination.hostname) && destination.hostname == {{ .Values.llm.host | lower | quote }}'
           ambitNoKey: 'response.code == 403 && request.path in [{{ $paths }}] && has(destination.hostname) && destination.hostname == {{ .Values.llm.host | lower | quote }} && !has(jwt.sub) && !has(apiKey.keyId) && !("x-api-key" in request.headers && request.headers["x-api-key"].trim() != "") && !("authorization" in request.headers && request.headers["authorization"].replace("Bearer", "").trim() != "")'
           {{- if .Values.limits.enabled }}
-          ambitBudgetRefusal: 'response.code == 429 && !("content-type" in response.headers) && "retry-after" in response.headers && "x-ratelimit-remaining" in response.headers && response.headers["x-ratelimit-remaining"] == "0" && request.path in ["/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/messages"]'
+          ambitBudgetRefusal: 'response.code == 429 && !("content-type" in response.headers) && "retry-after" in response.headers && "x-ratelimit-remaining" in response.headers && response.headers["x-ratelimit-remaining"] == "0" && response.headers["retry-after"].matches("^[0-9]+$") && request.path in ["/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/messages"]'
           # The number of the limit that refused, for the access log (ambit.limit says which Budget limit it is): the header is
           # removed below, before the client sees it. Empty for every other response.
-          ambitLimit: 'response.code == 429 && !("content-type" in response.headers) && "retry-after" in response.headers && "x-ratelimit-remaining" in response.headers && response.headers["x-ratelimit-remaining"] == "0" && "x-ratelimit-limit" in response.headers && request.path in ["/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/messages"] ? response.headers["x-ratelimit-limit"] : ""'
+          ambitLimit: 'response.code == 429 && !("content-type" in response.headers) && "retry-after" in response.headers && "x-ratelimit-remaining" in response.headers && response.headers["x-ratelimit-remaining"] == "0" && response.headers["retry-after"].matches("^[0-9]+$") && "x-ratelimit-limit" in response.headers && request.path in ["/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/messages"] ? response.headers["x-ratelimit-limit"] : ""'
           {{- end }}
         # The CRD takes a list of {name, value} here (agentgateway's standalone config takes a map).
         set:
@@ -138,7 +151,30 @@ spec:
         remove: [x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset]
         {{- end }}
         {{- $noKey := printf "authorization failed: no Ambit key or token was sent. Send your Ambit key in the header \\\"Authorization: Bearer ambit_...\\\" or \\\"x-api-key: ambit_...\\\". Make a key on the Keys page of the Ambit console (%s/keys), or run \\\"ambit connect <tool>\\\"." .Values.console.url }}
-        body: 'has(metadata.ambitUnknownPath) && metadata.ambitUnknownPath ? {"error": {"type": "not_found", "message": "no such path on the Ambit LLM gateway: " + request.path + "; check the base URL"}} : (has(metadata.ambitNoKey) && metadata.ambitNoKey) ? (request.path == "/v1/messages" ? {"type": "error", "error": {"type": "authentication_error", "message": "{{ $noKey }}"}} : {"error": {"type": "invalid_request_error", "code": "no_api_key", "message": "{{ $noKey }}"}}) : {{ if .Values.limits.enabled }}(metadata.ambitBudgetRefusal ? (request.path == "/v1/messages" ? {"type": "error", "error": {"type": "rate_limit_error", "message": "A Budget limit was reached: a request or spending limit per minute or per day, for you or for your group. Try again after the number of seconds in the Retry-After header."}} : {"error": {"message": "A Budget limit was reached: a request or spending limit per minute or per day, for you or for your group. Try again after the number of seconds in the Retry-After header.", "type": "insufficient_quota", "code": "budget_exceeded"}}) : null){{ else }}null{{ end }}'
+        {{- /* A refusal cannot say whether the limit counts requests or dollars: the gateway passes on the number of the
+        limit only, and this policy does not know the Budgets (ambit.limit in Audit does). The window is known from
+        Retry-After. In the last minute of a UTC day a daily refusal reads as a per-minute one: both reset at 00:00. */}}
+        {{- $budgetMsg := `(response.headers["retry-after"].matches("^([1-5]?[0-9]|60)$") ? "A Budget limit was reached (yours or your group''s). It resets at the next full minute." : "A daily Budget limit was reached (requests or spending, yours or your group''s). It resets at 00:00 UTC.")` }}
+        body: 'has(metadata.ambitUnknownPath) && metadata.ambitUnknownPath ? {"error": {"type": "not_found", "message": "no such path on the Ambit LLM gateway: " + request.path + "; check the base URL"}} : (has(metadata.ambitNoKey) && metadata.ambitNoKey) ? (request.path == "/v1/messages" ? {"type": "error", "error": {"type": "authentication_error", "message": "{{ $noKey }}"}} : {"error": {"type": "invalid_request_error", "code": "no_api_key", "message": "{{ $noKey }}"}}) : {{ if .Values.limits.enabled }}((has(metadata.ambitBudgetRefusal) && metadata.ambitBudgetRefusal) ? (request.path == "/v1/messages" ? {"type": "error", "error": {"type": "rate_limit_error", "message": {{ $budgetMsg }}}} : {"error": {"message": {{ $budgetMsg }}, "type": "insufficient_quota", "code": "budget_exceeded"}}) : null){{ else }}null{{ end }}'
+---
+# The gateway charges a streamed chat completion by the token counts in the stream. Send exactly include_usage as
+# stream_options, so the counts come once, at the end. Any other request keeps the field as sent: the expression reads
+# it, and a request without it gets none. A backend policy applies after a ModelRouter has picked the model; its fields
+# merge with ambit-llm-guard's, so no other policy of this route may set transformations.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: ambit-llm-stream-usage
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-llm }]
+  backend:
+    ai:
+      transformations:
+        - field: stream_options
+          expression: 'request.path == "/v1/chat/completions" && has(llmRequest.stream) && llmRequest.stream == true ? {"include_usage": true} : llmRequest.stream_options'
+        # Ambit answers Responses requests directly: background is not supported.
+        - field: background
+          expression: 'request.path == "/v1/responses" && has(llmRequest.background) ? false : llmRequest.background'
 {{- with .Values.llm.promptGuard }}{{ if .enabled }}
 {{- if not (or .builtins .patterns .webhook.service) }}
 {{- fail "llm.promptGuard.enabled=true needs builtins, patterns or webhook.service: a guard with nothing to check would only look like protection" }}

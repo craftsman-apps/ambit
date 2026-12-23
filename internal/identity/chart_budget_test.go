@@ -33,6 +33,10 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 		t.Fatalf("metadata %v", meta)
 	}
 	flagExpr := meta["ambitBudgetRefusal"].(string)
+	// The limit that Audit records follows the same rule.
+	if l := meta["ambitLimit"].(string); !strings.Contains(l, `response.headers["retry-after"].matches("^[0-9]+$")`) {
+		t.Errorf("ambitLimit accepts a Retry-After that is not a number: %s", l)
+	}
 	var ctExpr string
 	for _, h := range get(t, r, "set").([]any) {
 		if get(t, h, "name") == "content-type" {
@@ -81,6 +85,8 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 		want    bool
 	}{
 		{"budget refusal", 429, refusal, true},
+		{"budget refusal of a per-minute limit", 429, merge(refusal, map[string]any{"retry-after": "60"}), true},
+		{"a provider's 429 with a date as Retry-After (Ambit's own is a number)", 429, merge(refusal, map[string]any{"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}), false},
 		{"provider 429 (has a body and its content type)", 429, merge(refusal, map[string]any{"content-type": "application/json"}), false},
 		{"provider 429 without our headers", 429, map[string]any{"retry-after": "20"}, false},
 		{"answer", 200, map[string]any{"content-type": "application/json", "x-ratelimit-remaining": "0"}, false},
@@ -109,8 +115,16 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 			}
 			b, _ := json.Marshal(body)
 			s := string(b)
-			if !strings.Contains(s, "Budget") || !strings.Contains(s, "request or spending limit") || !strings.Contains(s, "per minute or per day") {
-				t.Fatalf("%s %s: message does not say what was reached: %s", c.name, path, s)
+			// Issue 1200: the message names the window and when it resets; the reader may not see the Retry-After header.
+			say := []string{"daily Budget limit", "requests or spending", "resets at 00:00 UTC"}
+			if c.headers["retry-after"] == "60" {
+				// The last minute of a UTC day reads the same for a daily limit, so no limit is named.
+				say = []string{"A Budget limit was reached", "resets at the next full minute"}
+			}
+			for _, part := range say {
+				if !strings.Contains(s, part) {
+					t.Fatalf("%s %s: message lacks %q: %s", c.name, path, part, s)
+				}
 			}
 			anthropic := strings.Contains(s, `"type":"error"`) && strings.Contains(s, `"type":"rate_limit_error"`)
 			openai := strings.Contains(s, `"code":"budget_exceeded"`) && strings.Contains(s, `"type":"insufficient_quota"`)

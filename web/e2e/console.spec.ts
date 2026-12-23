@@ -402,7 +402,7 @@ test("Budgets page sets a dollar limit and shows estimated spend", async ({ page
   const key = `ambit-llm_spend_group_ui-dollars_${Math.floor(Date.now() / 86_400_000) * 86_400}`;
   const valkey = (...a: string[]) => {
     const pw = Buffer.from(kubectlOn(["-n", "ambit-system", "get", "secret", "ambit-valkey", "-o", "jsonpath={.data.password}"], { encoding: "utf8" }), "base64").toString();
-    return kubectlOn(["-n", "ambit-system", "exec", "-i", "deploy/ambit-valkey", "--", "sh", "-c",
+    return kubectlOn(["-n", "ambit-system", "exec", "-i", "statefulset/ambit-valkey", "--", "sh", "-c",
       'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec valkey-cli "$@"', "sh", ...a], { input: pw + "\n" });
   };
   valkey("SET", key, "3");

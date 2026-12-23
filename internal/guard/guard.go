@@ -228,7 +228,7 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 		_, inApproved := approved[tool]
 		_, inCurrent := current[tool]
 		// A name in neither map, when at least one map has tools, does not exist. Leave the refusal to the
-		// gateway's access check (issue 949): it answers "unknown resource" like a denied tool. The guard
+		// gateway's access check (issue 949): it answers the same text as for a denied tool. The guard
 		// clears the name and arguments so a policy that misses the unknownTool metadata cannot call a tool.
 		if !inApproved && !inCurrent && (len(approved) > 0 || len(current) > 0) {
 			return g.deferTool(server, tool, "1"), nil

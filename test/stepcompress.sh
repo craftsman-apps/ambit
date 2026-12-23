@@ -4,7 +4,7 @@
 #   2 lossless: JSON rows smaller, same rows, email masked     6 the guard's /metrics counts it per server
 #   3 shorten: marker, hint, every ERROR line, email masked    7 kill switch: off restores the original size
 #   4 HTML is not changed in any mode                          8 memory: two 4 MiB results at once, no OOMKilled
-# Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepcompress.sh'
+# Run as one locked unit (CLAUDE.md): lockf -k /tmp/ambit-kind.lock sh -c 'make image install && test/stepcompress.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."

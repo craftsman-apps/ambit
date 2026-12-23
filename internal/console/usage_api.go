@@ -19,7 +19,7 @@ const (
 	usageMaxDays   = 1100 // the longest period; the table is never older than evidence.retention
 	usageDefTop    = 10
 	usageMaxTop    = 100
-	usageCostNote  = "Cost is an estimate at the current Model prices. Input tokens are priced at the input price; cached input tokens at the cached-input price of the Model, or at the input price when the Model has none."
+	usageCostNote  = "Cost is an estimate at the current Model prices. Input tokens are priced at the input price; cache reads and cache writes at the Model's prices for them, or at the input price when the Model has none."
 	usageNoSummary = "The usage summary table does not exist yet (the console creates it after the collector has created otel_logs). The answer is the old Usage answer: LLM requests and tokens per group and day."
 )
 
@@ -169,10 +169,10 @@ func costCell(c *float64) string {
 }
 
 func (u UsageFigures) csvCells() []any {
-	return []any{u.Requests, u.Refused, u.Failed, u.WouldRefuse, u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.DurationMs, u.UnpricedTokens, costCell(u.Cost)}
+	return []any{u.Requests, u.Refused, u.Failed, u.WouldRefuse, u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.DurationMs, u.UnpricedTokens, costCell(u.Cost), u.CallsWithoutCounts}
 }
 
-var usageCSVFigures = []any{"requests", "refused", "failed", "would_refuse", "input_tokens", "output_tokens", "cached_input_tokens", "duration_ms", "unpriced_tokens", "cost_usd"}
+var usageCSVFigures = []any{"requests", "refused", "failed", "would_refuse", "input_tokens", "output_tokens", "cached_input_tokens", "duration_ms", "unpriced_tokens", "cost_usd", "calls_without_counts"}
 
 // storeDown tells a missing table from a store that does not answer: the first is a note, the second a 502.
 func (a *Audit) storeDown(r *http.Request) error {

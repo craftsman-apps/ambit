@@ -719,7 +719,7 @@ if not os.environ.get("NO_RESTART"):
         cont4h = None
     vpods = lambda: kube("get", "pod", "-l", "app.kubernetes.io/name=ambit-valkey", "-o", "jsonpath={.items[*].metadata.uid}")
     before = vpods()
-    kube("rollout", "restart", "deploy/ambit-valkey"); kube("rollout", "status", "deploy/ambit-valkey", "--timeout=180s")
+    kube("rollout", "restart", "statefulset/ambit-valkey"); kube("rollout", "status", "statefulset/ambit-valkey", "--timeout=180s")
     # the ratelimit service answers 400 until it reconnects to Valkey (docs/front-door.md), and the Gateway passes that on: restart it as check 19 does
     kube("rollout", "restart", "deploy/ambit-ratelimit"); kube("rollout", "status", "deploy/ambit-ratelimit", "--timeout=180s")
     check_7_4hcr("7 Valkey restarted (a new pod), and ambit-auth answers again", before != "" and wait(lambda: vpods() not in ("", before) and " " not in vpods()
@@ -761,7 +761,7 @@ if not os.environ.get("NO_RESTART"):
     #      tickets go before the day budget counters (the test keys copy their TTLs). A sign-in whose ticket was removed is refused and recorded.
     def vk(*a, input=None):
         pw = base64.b64decode(kube("get", "secret", "ambit-valkey", "-o", "jsonpath={.data.password}")).decode()
-        return kube("exec", "-i", "deploy/ambit-valkey", "--", "sh", "-c",
+        return kube("exec", "-i", "statefulset/ambit-valkey", "--", "sh", "-c",
                     'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec valkey-cli "$@"', "sh", *a,
                     input=pw + "\n" + (input or ""))
     info = lambda key: int(re.search(rf"^{key}:(\d+)", vk("INFO", "all"), re.M).group(1))

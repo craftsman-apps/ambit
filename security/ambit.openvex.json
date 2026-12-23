@@ -3,8 +3,8 @@
   "@id": "https://github.com/craftsman-apps/ambit/blob/main/security/ambit.openvex.json",
   "author": "Ambit maintainers",
   "role": "document creator",
-  "timestamp": "2026-12-23T01:14:31Z",
-  "version": 8,
+  "timestamp": "2026-12-23T11:14:42Z",
+  "version": 10,
   "statements": [
     {
       "vulnerability": {
@@ -3146,6 +3146,32 @@
     },
     {
       "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c?repository_url=ghcr.io/stacklok/thv-registry-api&arch=amd64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-116587"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/thv-registry-api@sha256:3586e14cd5c0172ce17d476a79fc721e747d11b240bdad4a76e146fdce66169c?repository_url=ghcr.io/stacklok/thv-registry-api&arch=arm64"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The functions affected by this vulnerability are not compiled into any program in this image."
+    },
+    {
+      "vulnerability": {
         "name": "CVE-2026-97044"
       },
       "products": [
@@ -3361,8 +3387,9 @@
           "@id": "pkg:oci/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695?repository_url=cr.agentgateway.dev/agentgateway&arch=amd64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "C library finding in the agentgateway proxy image; triage before the next release."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The flaw is in the definitions of the CP1255 and CP1258 character sets, and this image contains neither: its only installed locale is C.UTF-8, and it has none of the C library's character set conversion modules. The proxy also does not import the affected C library functions."
     },
     {
       "vulnerability": {
@@ -3373,8 +3400,9 @@
           "@id": "pkg:oci/agentgateway@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695?repository_url=cr.agentgateway.dev/agentgateway&arch=arm64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "C library finding in the agentgateway proxy image; triage before the next release."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The flaw is in the definitions of the CP1255 and CP1258 character sets, and this image contains neither: its only installed locale is C.UTF-8, and it has none of the C library's character set conversion modules. The proxy also does not import the affected C library functions."
     },
     {
       "vulnerability": {
@@ -3385,8 +3413,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "grpc-gateway finding in Hydra; triage before the next release."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected function, the request handler of grpc-gateway (ServeMux.ServeHTTP), is not compiled into any program in this image. Hydra, the only Go program in it, contains only the start-up code of that package and helpers for path patterns and value conversion."
     },
     {
       "vulnerability": {
@@ -3397,8 +3426,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "grpc-gateway finding in Hydra; triage before the next release."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected function, the request handler of grpc-gateway (ServeMux.ServeHTTP), is not compiled into any program in this image. Hydra, the only Go program in it, contains only the start-up code of that package and helpers for path patterns and value conversion."
     },
     {
       "vulnerability": {
@@ -3409,8 +3439,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=amd64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "Docker library finding in Hydra; triage before the next release."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected functions, in the registry code of the Docker daemon, are not compiled into any program in this image. Hydra, the only Go program in it, contains only small parts of Docker's API type, client and helper packages."
     },
     {
       "vulnerability": {
@@ -3421,8 +3452,9 @@
           "@id": "pkg:oci/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9?repository_url=index.docker.io/oryd/hydra&arch=arm64"
         }
       ],
-      "status": "under_investigation",
-      "status_notes": "Docker library finding in Hydra; triage before the next release."
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected functions, in the registry code of the Docker daemon, are not compiled into any program in this image. Hydra, the only Go program in it, contains only small parts of Docker's API type, client and helper packages."
     }
   ]
 }

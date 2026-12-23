@@ -12,7 +12,7 @@
 #     scratch database, own test user)
 #   3 also the steps table and the Sessions API on this ClickHouse (go test ^TestSteps, scratch database)
 #   4 only with SAVINGS_BENCH=1: the 30-day query-cost check and the Sessions list and replay cost (go test, numbers from system.query_log)
-# Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepsavings.sh'
+# Run as one locked unit (CLAUDE.md): lockf -k /tmp/ambit-kind.lock sh -c 'make image install && test/stepsavings.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."

@@ -130,7 +130,7 @@ func TestConsentChallengesOfOneSignInShareOneDecision(t *testing.T) {
 	}
 }
 
-// restartValkey forgets every ticket, as a restart of the bundled Valkey (no persistence) does.
+// restartValkey forgets every ticket, as a restart of a Valkey without persistence does.
 func (e *env) restartValkey() { e.srv.Clients = &MemRegistry{} }
 
 func TestADecidedConsentStaysDecidedAfterValkeyRestarts(t *testing.T) {

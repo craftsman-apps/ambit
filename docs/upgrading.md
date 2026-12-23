@@ -152,6 +152,31 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 This release updates the Go modules (Kubernetes libraries v0.37.4, golang.org/x/crypto v0.62.0, golang.org/x/net v0.65.0, golang.org/x/sys v0.51.0, golang.org/x/term v0.49.0, golang.org/x/text v0.45.0 and MCP Go SDK v1.9.1) and the web packages; no action is needed and no value changes. The Kubernetes libraries stay on the 0.37 line at v0.37.4 (it was v0.37.3): v0.38.0 does not build with Helm v4.3.2 or controller-runtime v0.25.3 yet (client-go v0.38.0 adds `DeleteWithResult` to the Secret and ConfigMap interfaces, and apimachinery v0.38.0 uses `structured-merge-diff/v7` in managedfields while controller-runtime v0.25.3 uses v6), and there is no newer release of either.
 
+## To the release where the bundled Valkey keeps its counters on a volume (0.10.0)
+
+Only installs with `limits.enabled: true` and without `limits.valkey.external.address` are affected. The volume is on by
+default, also for an upgrade: `limits.valkey.persistence.enabled: false` keeps Valkey without one.
+
+- **A default StorageClass is needed** for a 1Gi volume (`ambit check` R4 looks for it). `ambit upgrade` stops before it
+  changes anything when there is none. `helm upgrade` and Argo CD do not check it: the old Valkey is removed and the new
+  one never starts. Then budgets are not enforced (`FailOpen`) or every model call is refused (`FailClosed`), the front
+  door refuses every request with 400, and hosted sign-ins are refused. Run `ambit check --pre -f values.yaml` first.
+  If it already happened, set `limits.valkey.persistence.enabled: false` or mark a default StorageClass, or roll back.
+- **The counts of the current day are lost once,** at this upgrade: the old Valkey has nothing on disk.
+- **`ambit-valkey` changes from a Deployment to a StatefulSet,** and `ambit-ratelimit` restarts once. For some seconds
+  there is no store: requests are not counted (`FailOpen`) or are refused (`FailClosed`), the front door refuses every
+  request with 400, and a sign-in step can be refused. The Service selects only the new pod, so the two never count side
+  by side.
+- **With Argo CD** and no pruning, the old Deployment `ambit-valkey` stays and the Application shows `OutOfSync`
+  (requires pruning). Its pod gets no traffic. Delete it: `kubectl -n <namespace> delete deployment ambit-valkey`.
+- **Rollback** to an earlier chart with Helm removes the volume claim with its data, and counts start again.
+- **Rollback with Argo CD without pruning:** the StatefulSet and the claim stay, and the Service of the earlier chart also
+  selects the StatefulSet's pod, so two stores would count side by side (limits grow, sign-ins fail at random). Before the
+  rollback, or together with it, run `kubectl -n <namespace> delete statefulset ambit-valkey` and
+  `kubectl -n <namespace> delete pvc ambit-valkey-data`.
+
+[Install](install.md#your-own-clickhouse-and-valkey) says what is on the volume.
+
 ## To the release that keeps only a hash of the first admin password
 
 **No manual step.** Sign-in of the bootstrap admin (`admin@ambit.local`) keeps working with the same password. Earlier releases wrote the password of the bootstrap admin, in plain text, into the Secret `ambit-initial-admin` (key `password`). This release keeps only a salted bcrypt hash of it (key `hash`), so a person who can read Secrets in the namespace no longer reads the password.
@@ -328,10 +353,10 @@ No Helm value changes. The bundled Valkey (`limits.enabled` with no `limits.valk
 
   ```sh
   kubectl -n <namespace> get secret ambit-valkey -o jsonpath='{.data.password}' | base64 -d |
-    kubectl -n <namespace> exec -i deploy/ambit-valkey -- valkey-cli --askpass INFO server
+    kubectl -n <namespace> exec -i statefulset/ambit-valkey -- valkey-cli --askpass INFO server
   ```
 
-  For interactive use, run `kubectl -n <namespace> exec -it deploy/ambit-valkey -- valkey-cli --askpass` and paste the value at the masked prompt.
+  For interactive use, run `kubectl -n <namespace> exec -it statefulset/ambit-valkey -- valkey-cli --askpass` and paste the value at the masked prompt. (A StatefulSet from 0.10.0 on; before, `deploy`.)
 - **With your own Valkey** (`limits.valkey.external`), nothing changes: the console makes no `ambit-valkey` Secret, and `limits.valkey.external.passwordSecret` works as before.
 - **Rollback.** `helm rollback` to 0.8.2 works: the bundled Valkey restarts again without a password, loses the budget counts of the current minute and day once more, and the 0.8.2 clients connect without authentication. Secret `ambit-valkey` stays in the namespace. Delete it after the rollback (`kubectl -n <namespace> delete secret ambit-valkey`); the next upgrade makes a new password.
 

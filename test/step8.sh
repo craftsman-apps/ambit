@@ -247,7 +247,9 @@ pass "9c embeddings: two pass (count 1, 2), the third is refused and not counted
 
 # 9d · week and month limits: the week counts in units of $0.00001 from Monday, the month in units of $0.0001 from the
 #      1st, so one answer ($0.000024) counts 3 and 1. A month limit refuses; Retry-After is the time to the next 1st.
-set_ml '{ group: ml-research, groupDollarsPerWeek: "100", groupDollarsPerMonth: "0.0001" }' 'spend_month_group_ml-research: unit=MONTH requests_per_unit=1,'
+#      The cap $0.0001 is 1 unit, but eng's 1 request a day per person already has the number 1: the month cap is loaded
+#      as 2 units (docs/budgets.md), so one more answer passes and the fourth request is refused.
+set_ml '{ group: ml-research, groupDollarsPerWeek: "100", groupDollarsPerMonth: "0.0001" }' 'spend_month_group_ml-research: unit=MONTH requests_per_unit=2,'
 read -r month_start month_end <<<"$(uv run --no-project python -c '
 import datetime as d
 s = d.datetime.now(d.timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -257,16 +259,17 @@ mk="ambit-llm_spend_month_group_ml-research_$month_start"; wk="ambit-llm_spend_w
 wait_key() { for _ in $(seq 1 30); do [[ "$(vget "$1")" == "$2" ]] && return 0; sleep 1; done; fail "$3: $1 is $(vget "$1"), want $2"; }
 w1=$(ask "$M" mock/echo); wait_key "$mk" 1 "9d month, first answer"; wait_key "$wk" 3 "9d week, first answer"
 w2=$(ask "$M" mock/echo); wait_key "$mk" 2 "9d month, second answer"; wait_key "$wk" 6 "9d week, second answer"
+w3=$(ask "$M" mock/echo); wait_key "$mk" 3 "9d month, third answer"; wait_key "$wk" 9 "9d week, third answer"
 since_lim9d=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
-w3=$(command curl -s -D "$W/h" -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
+w4=$(command curl -s -D "$W/h" -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
   -d '{"model":"mock/echo","messages":[{"role":"user","content":"hi"}]}' "$MOCK/chat/completions")
-[[ "$w1" == 200 && "$w2" == 200 && "$w3" == 429 ]] || fail "9d month cap: $w1 $w2 $w3 (want 200 200 429)"
+[[ "$w1 $w2 $w3 $w4" == "200 200 200 429" ]] || fail "9d month cap: $w1 $w2 $w3 $w4 (want 200 200 200 429)"
 grep -q 'per minute, day, week or month' "$W/llm" || fail "9d refusal body: $(cat "$W/llm")"
 ra=$(tr -d '\r' <"$W/h" | awk 'tolower($1)=="retry-after:"{print $2}'); left=$(( month_end - $(date -u +%s) ))
 (( ra >= left - 5 && ra <= left + 5 )) || fail "9d Retry-After $ra, want about $left (the end of the month)"
 qlim9d="SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since_lim9d' AND LogAttributes['ambit.limit'] = 'group:dollars:month' AND LogAttributes['ambit.limit_group'] = 'ml-research' AND LogAttributes['jwt.email'] = 'user09@example.com' AND (LogAttributes['http.status'] = '429' OR LogAttributes['http.response.status_code'] = '429')"
 wait_for 120 '[[ $(ch "$qlim9d") == 1 ]]' || fail "9d the month refusal is not recorded exactly once with limit group:dollars:month and group ml-research: $(ch "$qlim9d")"
-pass "9d a month limit counts 1 unit of \$0.0001 for each answer (the week 3 of \$0.00001), refuses the third request with Retry-After $ra s to the next month, and is recorded as group:dollars:month"
+pass "9d a month limit counts 1 unit of \$0.0001 for each answer (the week 3 of \$0.00001), refuses the fourth request (the cap of 1 unit is loaded as 2: the number 1 is taken) with Retry-After $ra s to the next month, and is recorded as group:dollars:month"
 
 # 10 · models: unpriced refused to the capped group, allowed to others; a model priced 0 is allowed and costs 0
 set_ml '{ group: ml-research, groupDollarsPerDay: "1" }' 'spend_group_ml-research: unit=DAY requests_per_unit=100000,'

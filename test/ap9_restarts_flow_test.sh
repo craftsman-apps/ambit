@@ -21,6 +21,24 @@ fail() { echo "FAIL $*" >&2; exit 1; }
 source test/lib-ap9.sh
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+
+# Load tags: every tag made from the default stops has only allowed characters (the gateway records a session only
+# then), no two stops get the same tag, and the special stop ids are sanitized. The default stop list stays in one
+# place in lib-ap9.sh and the stop ids are manifest.tsv ids (kill:PART has the id container-PART).
+default_stops=${AP9_RESTARTS_DEFAULT_STOPS:-}
+check "tags: default stops are defined" "$([[ -n $default_stops ]] && echo yes || echo no)" yes
+seen_tags=""; tag_count=0
+for spec in $default_stops; do
+  case "$spec" in kill:*) sid="container-${spec#kill:}" ;; *) sid=$spec ;; esac
+  tag=$(ap9_load_tag "$sid" 2>/dev/null || true)
+  tag_count=$((tag_count + 1))
+  check "tags: tag for $spec matches allowed characters" "$([[ "$tag" =~ ^[A-Za-z0-9_-]+$ ]] && echo yes || echo no)" yes
+  seen_tags+="$tag"$'\n'
+done
+check "tags: every default stop was checked" "$tag_count" 10
+check "tags: no two stops share a tag" "$(printf '%s' "$seen_tags" | sort | uniq -d | wc -l | tr -d ' ')" 0
+check "tags: clickhouse:12m sanitized" "$(ap9_load_tag 'clickhouse:12m' 2>/dev/null || true)" "clickhouse-12m"
+check "tags: collector+clickhouse sanitized" "$(ap9_load_tag 'collector+clickhouse' 2>/dev/null || true)" "collector-clickhouse"
 # shellcheck disable=SC2034
 W=$TMP
 # shellcheck disable=SC2034
@@ -272,6 +290,8 @@ token() { echo stub-token; }
 LIB
 cat > "$STUB/test/lib-ap9.sh" <<'LIBAP9'
 #!/usr/bin/env bash
+AP9_RESTARTS_DEFAULT_STOPS="gateway guard collector clickhouse clickhouse:12m collector+clickhouse console controller kill:gateway kill:collector"
+ap9_load_tag() { local t=$1; LC_ALL=C; printf '%s' "${t//[^A-Za-z0-9_-]/-}"; }
 ap9_require_kind_cluster() { :; }
 ap9_chart_version() { echo 0.0.1; }
 ap9_check_chart_deps() { :; }
@@ -291,7 +311,12 @@ ap9_restarts() { echo 0; }
 ap9_wait_new_pod() { AP9_READY_POD="stub-$1-pod-new"; return 0; }
 ap9_wait_restarted() { return 0; }
 ap9_crictl_kill() { return 0; }
-ap9_container_ended() { echo "2026-12-23T10:00:10.000Z"; }
+ap9_container_ended() {
+  local end
+  end=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z"))')
+  printf '%s' "$end" > "$STUB_STATE/container-ended"
+  printf '%s\n' "$end"
+}
 ap9_ch() { echo otel_logs; }
 ap9_wait_records() { # wid hashes_file ws we: every started request is stored
   local wid=$1 hf=$2 n=0
@@ -302,8 +327,11 @@ ap9_wait_extras() { # wid ws we console(true|false): current-format complete mea
   local wid=$1 hf="$RAW/hashes-$1.txt"
   case "$wid" in
     container-gateway)
+      local end from
+      end=$(cat "$STUB_STATE/container-ended")
+      from=$(python3 -c 'import datetime,sys; t=datetime.datetime.fromisoformat(sys.argv[1].replace("Z","+00:00"))-datetime.timedelta(seconds=2); print(t.strftime("%Y-%m-%dT%H:%M:%SZ"))' "$end")
       printf '%s\tok\n' "$wid" >> "$RAW/gaps.tsv"
-      printf '%s\tgap\tgap-1\tgateway\tunclean-stop\t2026-12-23T10:00:08Z\t2026-12-23T10:00:10Z\t2026-12-23 10:00:10.000000\n' "$wid" >> "$RAW/gaps.tsv" ;;
+      printf '%s\tgap\tgap-1\tgateway\tunclean-stop\t%s\t%s\t%s\n' "$wid" "$from" "$end" "$end" >> "$RAW/gaps.tsv" ;;
     *)
       printf '%s\tok\n' "$wid" >> "$RAW/gaps.tsv" ;;
   esac
@@ -350,6 +378,10 @@ case "$*" in
     exit 0 ;;
 esac
 case "$*" in
+  *" rollout restart "*)
+    if [ "${STUB_ROLLOUT_FAIL:-0}" = 1 ]; then echo "simulated rollout restart failure" >&2; exit 1; fi ;;
+esac
+case "$*" in
   *" exec -i "ap9-restarts-load*|*" exec -i "*)
     case "$*" in
       *"cat > /tmp/"*)
@@ -371,6 +403,7 @@ case "$*" in
   *" exec "ap9-restarts-load*)
     case "$*" in
       *"nohup /tmp/load"*)
+        printf '%s\n' "$*" >> "$STATE/load-calls.log"
         out=""; err=""; stats=""; pidf=""; hashes=""
         for a in "$@"; do
           case "$a" in
@@ -471,7 +504,39 @@ run_restarts killok STOPS=kill:gateway || rc=$?
 check "killok: exit code 0" "$rc" 0
 check "killok: pass true" "$(json_field "$STUB/out-killok/restarts.json" pass)" True
 check "killok: planned false" "$(json_field "$STUB/out-killok/restarts.json" stops.0.planned)" False
-check "killok: container end recorded" "$(json_field "$STUB/out-killok/restarts.json" stops.0.container_ended)" "2026-12-23T10:00:10.000Z"
+check "killok: container end recorded" "$(json_field "$STUB/out-killok/restarts.json" stops.0.container_ended)" "$(cat "$STUB/state-killok/container-ended")"
+
+# A stop id with a character the gateway does not accept puts only allowed characters in the session prefix and the
+# load file names; collect_window_hashes still finds the hash file through stats.tsv.
+rc=0
+run_restarts plustag STOPS=collector+clickhouse || rc=$?
+check "plustag: exit code 0" "$rc" 0
+check "plustag: pass true" "$(json_field "$STUB/out-plustag/restarts.json" pass)" True
+prefixes=$(grep -o -- '-session-prefix [^ ]*' "$STUB/state-plustag/load-calls.log" 2>/dev/null | awk '{print $2}' | sort -u)
+check "plustag: six session prefixes recorded (quiet, during, after)" "$(printf '%s\n' "$prefixes" | grep -c . )" 6
+check "plustag: session prefixes have only allowed characters" \
+  "$([[ -n "$prefixes" && -z "$(printf '%s\n' "$prefixes" | grep -vE '^[A-Za-z0-9_.-]+$')" ]] && echo yes || echo no)" yes
+check "plustag: session prefixes use the sanitized stop tag" "$(printf '%s\n' "$prefixes" | grep -c -- '-collector-clickhouse-' )" 4
+check "plustag: load file names have no plus" \
+  "$([[ -z "$(grep -E '/tmp/(out|err|stats|pid|hashes)-[^ ]*\+' "$STUB/state-plustag/load-calls.log" 2>/dev/null)" ]] && echo yes || echo no)" yes
+check "plustag: stop id in restarts.json is unchanged" "$(json_field "$STUB/out-plustag/restarts.json" stops.0.id)" "collector+clickhouse"
+
+# A failed stop whose id has such a character: the running during load is still ended and its calls are counted.
+rc=0
+run_restarts plusfail STOPS=collector+clickhouse STUB_ROLLOUT_FAIL=1 || rc=$?
+check "plusfail: exit code 0" "$rc" 0
+check_contains "plusfail: reason names the stop error" "$(json_field "$STUB/out-plusfail/restarts.json" reason)" "rollout restart of collector and ClickHouse failed"
+for p in llm mcp; do
+  check_contains "plusfail: the during $p load got SIGTERM" "$(grep -F 'kill -TERM' "$STUB/state-plusfail/kubectl.calls")" "/tmp/pid-collector-clickhouse-during-$p"
+done
+check "plusfail: during calls counted" "$(json_field "$STUB/out-plusfail/restarts.json" stops.0.calls_sent)" 4
+
+# Two stops of one run cannot get the same load tag: the second stop fails with a tag collision.
+rc=0
+run_restarts duptag STOPS='gateway gateway' || rc=$?
+check "duptag: exit code 0" "$rc" 0
+check "duptag: pass false" "$(json_field "$STUB/out-duptag/restarts.json" pass)" False
+check_contains "duptag: reason names the same load tag" "$(json_field "$STUB/out-duptag/restarts.json" reason)" "same load tag"
 
 # Failed sender finalization during the stop: stats cannot be read; the stop error is recorded, JSON pass false, exit 0.
 rc=0

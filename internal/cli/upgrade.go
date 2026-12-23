@@ -494,7 +494,7 @@ func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, 
 		mem, vol := sizeOr(vals, "evidence.clickhouse.resources.limits.memory", "2048Mi"), sizeOr(vals, "evidence.clickhouse.storage", "10 GiB")
 		p.Line("  It starts ClickHouse and the collector: about 2 GiB more memory (the ClickHouse limit is %s) and a %s volume of the default StorageClass.", mem, vol)
 	} else {
-		p.Line("  It sends the audit records to your ClickHouse (evidence.clickhouse.external.host); the collector starts (256Mi memory limit).")
+		p.Line("  It sends the audit records to your ClickHouse (evidence.clickhouse.external.host); the collector starts (512Mi memory limit).")
 	}
 	p.Line("  To keep it off, set evidence.enabled to false: add `evidence: {enabled: false}` to your values file, or write only that line into a new file")
 	p.Line("  and run ambit upgrade --reuse-values -f <that file> (helm upgrade: --reuse-values --set evidence.enabled=false).")

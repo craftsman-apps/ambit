@@ -167,7 +167,8 @@ func TestUpgradeAuditWarningWithAnExternalClickHouse(t *testing.T) {
 	r.helm.list = installed("0.4.0", "deployed", time.Now())
 	r.helm.values = map[string]map[string]any{"ambit/user": {"evidence": map[string]any{"clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}}}}
 	code, s := r.run("upgrade", "--yes")
-	if code != 0 || !strings.Contains(s, "The audit trail turns on with this upgrade") || strings.Contains(s, "2 GiB") || strings.Contains(s, "StorageClass") {
+	if code != 0 || !strings.Contains(s, "The audit trail turns on with this upgrade") || !strings.Contains(s, "the collector starts (512Mi memory limit)") ||
+		strings.Contains(s, "2 GiB") || strings.Contains(s, "StorageClass") {
 		t.Fatalf("exit %d\n%s", code, s)
 	}
 	if strings.Contains(s, "ch.example.com") {

@@ -664,9 +664,10 @@ l=yaml.safe_load(open("charts/ambit/files/otel-export-fields.yaml"))
 assert json.loads(re.match(r"keep_keys\(log.attributes, (.*)\)$",s[0]).group(1))==l["attributes"]  # the list in the chart is the one in the render
 assert not any(k.startswith("ambit.capture") for k in l["attributes"]+l["resource"])  # the capture mark and capture fields are never exported
 assert not any(re.search("prompt|completion|arguments|result",k) for k in l["attributes"] if k!="ambit.promptGuard")' "$on" "the export render: own pipeline from a forward connector, the allow-list before the exporter, header from a Secret, CA from a Secret"
-exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi", dep["containers"][0]["resources"]' "$on" "the export raises the default collector memory limit to 512Mi"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi", dep["containers"][0]["resources"]' "$on" "with the export the default collector memory limit stays 512Mi"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi"' "$(ex "${ON[@]}" --set evidence.collector.resources.limits.memory=256Mi)" "with the export an older 256Mi limit becomes 512Mi"
 exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="768Mi"' "$(ex "${ON[@]}" --set evidence.collector.resources.limits.memory=768Mi)" "a memory limit set by the user is kept"
-exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="256Mi"' "$(ex)" "without the export the collector limit stays 256Mi"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi"' "$(ex)" "without the export the collector limit stays 512Mi"
 # the protocol picks the exporter
 exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"], c' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set-string evidence.export.otlp.endpoint=https://siem.example.com:4318)" "protocol http uses the otlphttp exporter"
 # a header value never is a value of the chart: the render holds the Secret's name only (the test passes a token as a value that must not exist)

@@ -798,6 +798,152 @@ def test_restarts_rules(tmp):
           f"a console query error fails: {d['reason']}")
 
 
+
+def restarts_stops_case(tmp, name, stops):
+    """Build a quiet run and several stops in tmp/name for the audit-gap ownership tests."""
+    d = os.path.join(tmp, name)
+    os.makedirs(d, exist_ok=True)
+
+    def stats_file(tag, path, hashes, ts):
+        st = {"offered": len(hashes), "skipped": 0, "completed": len(hashes), "errors": 0,
+              "p50_ms": 5.0, "p95_ms": 6.0, "p99_ms": 7.0, "statuses": {"200": len(hashes)},
+              "sender": {"planned": len(hashes), "offered": len(hashes), "skipped": 0,
+                         "dispatched": len(hashes), "achieved_rate": 1, "max_lag_ms": 1,
+                         "p99_lag_ms": 1, "sustained": True}}
+        pj = os.path.join(d, "%s-%s.json" % (tag, path))
+        with open(pj, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        with open(os.path.join(d, "%s-%s.hashes" % (tag, path)), "w", encoding="utf-8") as f:
+            for h in hashes:
+                f.write("%s\t%s\t200\n" % (h, ts))
+        return pj
+
+    qh = [h16(9001), h16(9002)]
+    qllm = stats_file("quiet", "llm", [qh[0]], "2026-12-23T15:59:05.000Z")
+    qmcp = stats_file("quiet", "mcp", [qh[1]], "2026-12-23T15:59:06.000Z")
+    stats = os.path.join(d, "stats.tsv")
+    with open(stats, "w", encoding="utf-8") as f:
+        f.write("quiet\tbase\tllm-key\t%s\n" % qllm)
+        f.write("quiet\tbase\tmcp-mask\t%s\n" % qmcp)
+    counts = os.path.join(d, "counts.tsv")
+    matched = os.path.join(d, "matched.tsv")
+    gaps = os.path.join(d, "gaps.tsv")
+    console = os.path.join(d, "console.tsv")
+    manifest = os.path.join(d, "manifest.tsv")
+    with open(counts, "w", encoding="utf-8") as f:
+        f.write("quiet\t2\t2\t2\t0\t0\t0\ttrue\ttrue\t0\t0\n")
+    with open(matched, "w", encoding="utf-8") as f:
+        f.write("quiet\tok\n")
+        for h in qh:
+            f.write("quiet\thash\t%s\n" % h)
+    with open(gaps, "w", encoding="utf-8") as f:
+        f.write("quiet\tok\n")
+    open(console, "w", encoding="utf-8").close()
+    with open(manifest, "w", encoding="utf-8") as f:
+        f.write("\t".join(["quiet", "quiet", "none", "", "quietrun", "", "", "",
+                           "2026-12-23 15:59:00.000000", "2026-12-23 15:59:10.000000", "", "", "", "", "", "", ""]) + "\n")
+    with open(stats, "a", encoding="utf-8") as fs, open(counts, "a", encoding="utf-8") as fc, \
+            open(matched, "a", encoding="utf-8") as fm, open(gaps, "a", encoding="utf-8") as fg, \
+            open(console, "a", encoding="utf-8") as fco, open(manifest, "a", encoding="utf-8") as fman:
+        for i, sp in enumerate(stops):
+            wid = sp["id"]
+            hs = [h16(10000 + i * 10 + 1), h16(10000 + i * 10 + 2)]
+            ts = sp.get("dispatch_time", "2026-12-23T16:00:05.000Z")
+            safe = wid.replace(":", "-").replace("+", "-")
+            llm = stats_file(safe, "llm", [hs[0]], ts)
+            mcp = stats_file(safe, "mcp", [hs[1]], ts)
+            fs.write("%s\tduring\tllm-key\t%s\n" % (wid, llm))
+            fs.write("%s\tduring\tmcp-mask\t%s\n" % (wid, mcp))
+            fc.write("%s\t2\t2\t2\t0\t0\t0\ttrue\ttrue\t0\t0\n" % wid)
+            fm.write("%s\tok\n" % wid)
+            for h in hs:
+                fm.write("%s\thash\t%s\n" % (wid, h))
+            fg.write("%s\tok\n" % wid)
+            for g in sp.get("gaps", []):
+                fg.write("%s\tgap\t%s\t%s\t%s\t%s\t%s\t%s\n" % (
+                    wid, g["id"], g["part"], g["reason"], g["from"], g["to"],
+                    sp.get("written", "2026-12-23 16:38:00.000000")))
+            ca = sp.get("console_answered")
+            if ca is not None:
+                c_sent, c_ans, c_before, c_after = str(ca), str(ca), "1", str(ca - 1)
+                fco.write("%s\tok\t%d\t0\n" % (wid, ca))
+            else:
+                c_sent = c_ans = c_before = c_after = ""
+            vals = [wid, "stop", sp["method"], sp["target"], "run-" + safe,
+                    sp.get("stop_started", "2026-12-23T16:00:10Z"), "3.0", "pod", sp["ws"], sp["we"], "",
+                    sp.get("container_ended", ""), sp.get("away_seconds", ""),
+                    c_sent, c_ans, c_before, c_after]
+            fman.write("\t".join(vals) + "\n")
+    meta = load(f"{FIX}/meta-restarts.json")
+    meta["settings"] = {"recorded": True, "format_version": 2, "allow_duplicates": "1"}
+    meta_path = os.path.join(d, "meta.json")
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+    out = os.path.join(d, "restarts.json")
+    run("restarts", "--manifest", manifest, "--stats", stats, "--counts", counts, "--matched", matched,
+        "--gaps", gaps, "--console", console, "--meta", meta_path, "--out", out)
+    return load(out), out
+
+
+def test_restarts_gap_ownership(tmp):
+    # A store-away record of collector+clickhouse is in the widened query window of the following stops; it must be
+    # counted only at the stop it belongs to (the record began before console/controller started).
+    store_key = "ef83374d-fc20-48b5-81d2-4df38e8ac86b/collector/1798043854"
+    store_away = {"id": store_key, "part": "collector", "reason": "store-away",
+                  "from": "2026-12-23T16:37:33Z", "to": "2026-12-23T16:37:35Z"}
+    d, _ = restarts_stops_case(tmp, "gap-ownership-store-away", [
+        {"id": "collector+clickhouse", "method": "rollout", "target": "collector+clickhouse",
+         "ws": "2026-12-23 16:37:20.000000", "we": "2026-12-23 16:38:10.000000",
+         "stop_started": "2026-12-23T16:37:31Z", "gaps": [store_away]},
+        {"id": "console", "method": "delete-pod", "target": "console",
+         "ws": "2026-12-23 16:39:00.000000", "we": "2026-12-23 16:39:45.000000",
+         "stop_started": "2026-12-23T16:39:15Z", "console_answered": 3, "gaps": [store_away]},
+        {"id": "controller", "method": "delete-pod", "target": "controller",
+         "ws": "2026-12-23 16:40:30.000000", "we": "2026-12-23 16:41:10.000000",
+         "stop_started": "2026-12-23T16:40:45Z", "gaps": [store_away]},
+    ])
+    by_id = {s["id"]: s for s in d["stops"]}
+    check(d["pass"] is True, f"store-away record only at its own stop passes: {d['reason']}")
+    check(by_id["collector+clickhouse"]["gap_records_count"] == 1
+          and by_id["collector+clickhouse"]["store_away_gap_records"] == 1
+          and by_id["collector+clickhouse"]["gap_records"][0]["id"] == store_key
+          and by_id["console"]["gap_records_count"] == 0
+          and by_id["controller"]["gap_records_count"] == 0
+          and d["totals"]["audit_gap_records"] == 1 and d["totals"]["store_away_gap_records"] == 1,
+          f"the store-away record is counted once: {[(s['id'], s['gap_records']) for s in d['stops']]}")
+
+    # A gateway kill record listed at the collector kill too belongs only to the gateway kill.
+    gw_key = "839cd513-2284-43bd-ab32-3ebff77c3dbf/agentgateway/1798044487"
+    gw_gap = {"id": gw_key, "part": "gateway", "reason": "unclean-stop",
+              "from": "2026-12-23T16:48:05Z", "to": "2026-12-23T16:48:07Z"}
+    col_gap = {"id": "gap-collector-kill", "part": "collector", "reason": "unclean-stop",
+               "from": "2026-12-23T16:49:33Z", "to": "2026-12-23T16:49:35Z"}
+    d, _ = restarts_stops_case(tmp, "gap-ownership-kill", [
+        {"id": "container-gateway", "method": "crictl-kill", "target": "gateway",
+         "ws": "2026-12-23 16:47:50.000000", "we": "2026-12-23 16:48:40.000000",
+         "stop_started": "2026-12-23T16:48:04Z", "container_ended": "2026-12-23T16:48:07.000Z",
+         "gaps": [gw_gap]},
+        {"id": "container-collector", "method": "crictl-kill", "target": "collector",
+         "ws": "2026-12-23 16:49:20.000000", "we": "2026-12-23 16:50:05.000000",
+         "stop_started": "2026-12-23T16:49:32Z", "container_ended": "2026-12-23T16:49:35.000Z",
+         "gaps": [col_gap, gw_gap]},
+    ])
+    by_id = {s["id"]: s for s in d["stops"]}
+    check(d["pass"] is True, f"kill records are owned by their stop: {d['reason']}")
+    check([g["id"] for g in by_id["container-gateway"]["gap_records"]] == [gw_key]
+          and [g["id"] for g in by_id["container-collector"]["gap_records"]] == ["gap-collector-kill"]
+          and d["totals"]["audit_gap_records"] == 2,
+          f"the gateway kill record is not counted at the collector kill: {[(s['id'], [g['id'] for g in s['gap_records']]) for s in d['stops']]}")
+
+    # A record that began before every stop that lists it belongs to no stop: it is not lost silently, the run fails.
+    orphan = {"id": "gap-orphan", "part": "gateway", "reason": "unclean-stop",
+              "from": "2026-12-23T09:58:00Z", "to": "2026-12-23T09:58:02Z"}
+    d, _ = restarts_case(tmp, "gap-orphan", dispatched=2, matched_rows=2, matched_distinct=2, gaps=[orphan])
+    check(d["pass"] is False and "gap-orphan" in d["reason"] and "belongs to no stop" in d["reason"]
+          and d["stops"][0]["gap_records_count"] == 0,
+          f"a gap record that belongs to no stop fails: {d['reason']} {d['stops'][0].get('gap_records')}")
+
+
 def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", confirmed=True,
                        matched_rows=None, matched_distinct=None, gaps=None, masking=(2, 2),
                        gateway_calls=None, masking_ids=None,
@@ -1822,6 +1968,7 @@ def main():
         test_pods_aggregate(tmp)
         test_restarts_writer(tmp)
         test_restarts_rules(tmp)
+        test_restarts_gap_ownership(tmp)
         test_rollback_writer(tmp)
         test_upgrade_audit(tmp)
         test_controller_fields(tmp)

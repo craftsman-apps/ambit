@@ -1,10 +1,13 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { signInIfLive } from "./detail-mock";
 
 // The line above the Audit page's results for the times in which records can be missing (issue 1136). Every API answer is a
-// mock, so this runs against the local Vite server.
+// mock. A live console serves no page without a sign-in, so it signs in there first.
 const gap = (i: number, extra: Record<string, string> = {}) => ({
   from: `2026-12-23T10:${String(50 - i).padStart(2, "0")}:05Z`, to: `2026-12-23T10:${String(50 - i).padStart(2, "0")}:07Z`, part: "gateway", reason: "unclean-stop", ...extra,
 });
+
+test.beforeEach(async ({ page }) => { await signInIfLive(page); });
 
 async function open(page: Page, gaps: unknown[]) {
   const json = (route: Route, body: unknown) => route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });

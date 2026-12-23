@@ -1017,6 +1017,41 @@ def cmd_restarts(args):
     console_measured_any = False
     if current_format and allow_duplicates is None:
         problems.append("ALLOW_DUPLICATES was not recorded in settings")
+    # Audit-gap records are queried over a wider window, so a record can be listed at later stops too. A record
+    # belongs to one stop only: the latest-started stop that listed it and began at or before the record's from time
+    # (1 s tolerance for whole-second record times). A record that belongs to no stop still fails the run.
+    stop_starts = []
+    for wid in order:
+        w = windows[wid]
+        if w["kind"] == "quiet":
+            continue
+        ws_dt = parse_time(w["window_started"]) if w["window_started"] else None
+        stop_starts.append((wid, ws_dt))
+    gap_occurrences = {}
+    for wid, st in gap_status.items():
+        if not st or not st["ok"]:
+            continue
+        for g in st["gaps"]:
+            gid = g.get("id")
+            info = gap_occurrences.setdefault(gid, {"record": g, "wids": []})
+            if wid not in info["wids"]:
+                info["wids"].append(wid)
+    gap_owner = {}
+    for gid, info in gap_occurrences.items():
+        g = info["record"]
+        from_dt = parse_time(g.get("from"))
+        candidates = []
+        if from_dt is not None:
+            for wid, ws_dt in stop_starts:
+                if wid in info["wids"] and ws_dt is not None and from_dt >= ws_dt - datetime.timedelta(seconds=KILL_END_TOLERANCE_SECONDS):
+                    candidates.append((ws_dt, wid))
+        if candidates:
+            candidates.sort()
+            gap_owner[gid] = candidates[-1][1]
+        else:
+            listed = ", ".join(info["wids"]) or "no stop"
+            problems.append(f"audit-gap record {gid} ({g.get('part')}/{g.get('reason')}, from {g.get('from')}) "
+                            f"belongs to no stop (listed at {listed})")
     for wid in order:
         w = windows[wid]
         c = counts.get(wid)
@@ -1260,7 +1295,13 @@ def cmd_restarts(args):
                 gap_fields["gap_problem"] = f"the audit-gap query failed: {gap_st['error']}"
                 stop_problem(f"stop {w['id']}: {gap_fields['gap_problem']}")
             else:
-                recs = gap_st["gaps"]
+                recs = []
+                seen_gap_ids = set()
+                for g in gap_st["gaps"]:
+                    gid = g.get("id")
+                    if gap_owner.get(gid) == wid and gid not in seen_gap_ids:
+                        seen_gap_ids.add(gid)
+                        recs.append(g)
                 gap_fields["gap_measured"] = True
                 gap_fields["gap_records_count"] = len(recs)
                 gap_fields["gap_records"] = recs

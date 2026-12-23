@@ -120,7 +120,7 @@ DRAIN_STABLE=${DRAIN_STABLE:-35}
 READY_TIMEOUT=${READY_TIMEOUT:-300}
 REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-10s}
 MAX_IN_FLIGHT=${MAX_IN_FLIGHT:-512}
-STOPS=${STOPS:-"gateway guard collector clickhouse clickhouse:12m collector+clickhouse console controller kill:gateway kill:collector"}
+STOPS=${STOPS:-"$AP9_RESTARTS_DEFAULT_STOPS"}
 ALLOW_DUPLICATES=${ALLOW_DUPLICATES:-1}
 CONSOLE_INTERVAL=${CONSOLE_INTERVAL:-10}
 JWT_REFRESH_SECONDS=${JWT_REFRESH_SECONDS:-60}
@@ -264,19 +264,29 @@ r=$(one "$MCP_GW" jwt mcp.json "$ACCEPT" "Mcp-Session-Id: $SID")
 # --- load control in the sender pod: the load tool stops on SIGTERM and writes its result line, stats JSON and the
 # session hashes of the requests it dispatched.
 ACTIVE_TAGS=()
-tag_active() { local t; for t in ${ACTIVE_TAGS[@]+"${ACTIVE_TAGS[@]}"}; do [[ "$t" == "$1" ]] && return 0; done; return 1; }
+SEEN_STOP_TAGS=("quiet=quiet")
+seen_stop_tag() { # tag: sets SEEN_STOP_TAG_OWNER and returns 0 when tag is already used by a stop of this run
+  local e
+  for e in "${SEEN_STOP_TAGS[@]}"; do
+    if [[ "${e%%=*}" == "$1" ]]; then SEEN_STOP_TAG_OWNER=${e#*=}; return 0; fi
+  done
+  return 1
+}
+# ACTIVE_TAGS holds cleaned tags (start_load_tag), so a raw stop id is cleaned here before the comparison.
+tag_active() { local t want; want=$(ap9_load_tag "$1"); for t in ${ACTIVE_TAGS[@]+"${ACTIVE_TAGS[@]}"}; do [[ "$t" == "$want" ]] && return 0; done; return 1; }
 tag_remove() { local -a n=(); local t; for t in ${ACTIVE_TAGS[@]+"${ACTIVE_TAGS[@]}"}; do [[ "$t" == "$1" ]] || n+=("$t"); done; ACTIVE_TAGS=(${n[@]+"${n[@]}"}); }
 start_load() { # path tag runid [sid]
   local path=$1 tag=$2 runid=$3 sid=${4:-}
   local out="/tmp/out-$tag" err="/tmp/err-$tag" stats="/tmp/stats-$tag.json" pidf="/tmp/pid-$tag" hashes="/tmp/hashes-$tag"
+  local session_prefix; session_prefix=$(ap9_load_tag "${runid}-${tag}")
   local -a a
   if [[ "$path" == llm ]]; then
     a=(-url "$LLM_GW" -rate "$RATE" -duration 1h -warmup 0s -token-file /tmp/key -body-file /tmp/llm.json
-      -session-header x-claude-code-session-id -session-prefix "${runid}-${tag}" -sessions-file "$hashes"
+      -session-header x-claude-code-session-id -session-prefix "$session_prefix" -sessions-file "$hashes"
       -timeout "$REQUEST_TIMEOUT" -max-in-flight "$MAX_IN_FLIGHT" -stats-file "$stats")
   else
     a=(-url "$MCP_GW" -rate "$RATE" -duration 1h -warmup 0s -token-file /tmp/jwt -body-file /tmp/mcp.json -mcp
-      -header "$ACCEPT" -header "Mcp-Session-Id: $sid" -session-header x-claude-code-session-id -session-prefix "${runid}-${tag}"
+      -header "$ACCEPT" -header "Mcp-Session-Id: $sid" -session-header x-claude-code-session-id -session-prefix "$session_prefix"
       -sessions-file "$hashes" -timeout "$REQUEST_TIMEOUT" -max-in-flight "$MAX_IN_FLIGHT" -stats-file "$stats")
   fi
   # shellcheck disable=SC2016
@@ -284,8 +294,10 @@ start_load() { # path tag runid [sid]
     sh "$out" "$err" "$stats" "$pidf" "$hashes" "${a[@]}" >/dev/null
 }
 start_load_tag() { # path tag runid [sid]
-  local tag=$2
-  if start_load "$@"; then ACTIVE_TAGS+=("$tag"); return 0; fi
+  local path=$1 raw=$2 tag
+  shift 2
+  tag=$(ap9_load_tag "$raw")
+  if start_load "$path" "$tag" "$@"; then ACTIVE_TAGS+=("$tag"); return 0; fi
   return 1
 }
 # stop_load TAG DEST-without-extension: sends SIGTERM, waits for the result line and stats JSON, copies the stats,
@@ -330,7 +342,8 @@ stop_load() { # tag dest-without-json
 # that were started (even when their stats are incomplete: the writer reports load_errors) and prints a summary.
 # Returns 1 when a load did not stop or its stats could not be read.
 stop_pair() { # wid phase prefix
-  local wid=$1 phase=$2 prefix=$3
+  local wid=$1 phase=$2 prefix
+  prefix=$(ap9_load_tag "$3")
   local -a errs=()
   local path tag msg l
   mkdir -p "$RAW/stats"
@@ -526,7 +539,15 @@ if [[ -z "$quiet_error" ]]; then
     is_kill=false; [[ "$method" == crictl-kill ]] && is_kill=true
     measure_console=false
     if [[ "$comp" == console && "$method" == delete-pod ]]; then measure_console=true; fi
-    runid="${PREFIX}-${id}"
+    stop_tag=$(ap9_load_tag "$id")
+    if [[ -z "$STOP_ERROR" ]]; then
+      if seen_stop_tag "$stop_tag"; then
+        STOP_ERROR="stop $id: two stops of this run get the same load tag $stop_tag (already used by stop $SEEN_STOP_TAG_OWNER)"
+      else
+        SEEN_STOP_TAGS+=("$stop_tag=$id")
+      fi
+    fi
+    runid="${PREFIX}-${stop_tag}"
     echo "=== stop $id ($method on $comp)"
     window_started=""; stop_started=""; ready_after=""; ready_pod=""; pod=""; old_uid=""; old_uids=""; old_restarts=0
     container_ended=""; stop_away=""; console_sent=""; console_answered=""; console_before=""; console_after=""

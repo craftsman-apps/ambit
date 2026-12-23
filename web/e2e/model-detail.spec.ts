@@ -61,7 +61,7 @@ test.describe("model page", () => {
     await expect(page).toHaveURL(/\/models\/z-ai-glm-5-3#test$/);
   });
 
-  test("an admin sets a cached input price: it is sent with the price (#523)", async ({ page }) => {
+  test("an admin sets the two cache prices: they are sent with the price (#523, #1193)", async ({ page }) => {
     const seen: NonNullable<Setup["seen"]> = [];
     await setup(page, { seen });
     await page.goto("/models/z-ai-glm-5-3");
@@ -70,9 +70,10 @@ test.describe("model page", () => {
     await form.getByLabel("Input $ per million").fill("3");
     await form.getByLabel("Output $ per million").fill("15");
     await form.getByLabel("Cached input price $ per million (optional)").fill("0.30");
-    await expect(form.getByText("Leave the cached price empty to count every input token at the input price.")).toBeVisible();
+    await form.getByLabel("Cache write price $ per million (optional)").fill("3.75");
+    await expect(form.getByText("Leave a cache price empty to count those tokens at the input price.")).toBeVisible();
     await form.getByRole("button", { name: "Save price" }).click();
-    await expect.poll(() => seen.find((s) => s.method === "PUT" && s.path === "/api/models/z-ai-glm-5-3/price")?.body).toEqual({ inputPerMillionTokens: "3", outputPerMillionTokens: "15", cachedInputPerMillionTokens: "0.30" });
+    await expect.poll(() => seen.find((s) => s.method === "PUT" && s.path === "/api/models/z-ai-glm-5-3/price")?.body).toEqual({ inputPerMillionTokens: "3", outputPerMillionTokens: "15", cachedInputPerMillionTokens: "0.30", cacheWriteInputPerMillionTokens: "3.75" });
   });
 
   test("an admin edits the price from the page header and deletes from the danger zone, which is last and names the model", async ({ page }) => {
@@ -84,7 +85,7 @@ test.describe("model page", () => {
     await form.getByLabel("Input $ per million").fill("1.00");
     await form.getByLabel("Output $ per million").fill("4.00");
     await form.getByRole("button", { name: "Save price" }).click();
-    expect(seen.find((s) => s.method === "PUT" && s.path === "/api/models/z-ai-glm-5-3/price")?.body).toEqual({ inputPerMillionTokens: "1.00", outputPerMillionTokens: "4.00", cachedInputPerMillionTokens: "" });
+    expect(seen.find((s) => s.method === "PUT" && s.path === "/api/models/z-ai-glm-5-3/price")?.body).toEqual({ inputPerMillionTokens: "1.00", outputPerMillionTokens: "4.00", cachedInputPerMillionTokens: "", cacheWriteInputPerMillionTokens: "" });
     // sections in the order of the kit: header, facts, who, price, test, danger
     const ids = await page.locator("main section[id]").evaluateAll((els) => els.map((e) => e.id));
     expect(ids).toEqual(["who", "price", "budgets", "test", "recent", "danger"]);

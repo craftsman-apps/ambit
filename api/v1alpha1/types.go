@@ -111,11 +111,16 @@ type ModelPrice struct {
 	InputPerMillionTokens string `json:"inputPerMillionTokens"`
 	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,6})?$`
 	OutputPerMillionTokens string `json:"outputPerMillionTokens"`
-	// CachedInputPerMillionTokens is the price of input tokens that the provider served from its cache. Without it, every
-	// input token is priced at InputPerMillionTokens. Usage uses it for cost; spending limits do not.
+	// CachedInputPerMillionTokens is the price of input tokens that the provider served from its cache. Without it, they are
+	// priced at InputPerMillionTokens. Usage and spending limits use it.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,6})?$`
 	CachedInputPerMillionTokens string `json:"cachedInputPerMillionTokens,omitempty"`
+	// CacheWriteInputPerMillionTokens is the price of input tokens that the provider wrote to its cache. Without it, they
+	// are priced at InputPerMillionTokens. Usage and spending limits use it.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,6}(\.[0-9]{1,6})?$`
+	CacheWriteInputPerMillionTokens string `json:"cacheWriteInputPerMillionTokens,omitempty"`
 }
 
 // AzureSettings name the Azure resource; agentgateway builds the endpoint from them.

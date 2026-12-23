@@ -3,6 +3,7 @@ package console
 import (
 	"net/http"
 	"regexp"
+	"strings"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -17,7 +18,9 @@ type PriceInput struct {
 	Output string `json:"outputPerMillionTokens"`
 	// Cached is the price of cached input tokens (#523). Absent: the Model keeps the one it has. Empty: the Model has none.
 	Cached *string `json:"cachedInputPerMillionTokens"`
-	Remove bool    `json:"remove"`
+	// CacheWrite is the price of input tokens written to the cache, with the same rule as Cached.
+	CacheWrite *string `json:"cacheWriteInputPerMillionTokens"`
+	Remove     bool    `json:"remove"`
 }
 
 func (c *Catalog) modelPrice(w http.ResponseWriter, r *http.Request, _ Session) {
@@ -43,8 +46,10 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 		return
 	}
 	prices := []string{in.Input, in.Output}
-	if in.Cached != nil && *in.Cached != "" {
-		prices = append(prices, *in.Cached)
+	for _, p := range []*string{in.Cached, in.CacheWrite} {
+		if p != nil && *p != "" {
+			prices = append(prices, *p)
+		}
 	}
 	if !in.Remove {
 		for _, p := range prices {
@@ -54,17 +59,20 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 			}
 		}
 	}
-	// priceFor is the price to store; old is the Model's price now, whose cached-input price stays when the request has none.
+	// priceFor is the price to store; old is the Model's price now, whose cache prices stay when the request has none.
 	priceFor := func(old *v1.ModelPrice) *v1.ModelPrice {
 		if in.Remove {
 			return nil
 		}
 		p := &v1.ModelPrice{InputPerMillionTokens: in.Input, OutputPerMillionTokens: in.Output}
-		switch {
-		case in.Cached != nil:
+		if old != nil {
+			p.CachedInputPerMillionTokens, p.CacheWriteInputPerMillionTokens = old.CachedInputPerMillionTokens, old.CacheWriteInputPerMillionTokens
+		}
+		if in.Cached != nil {
 			p.CachedInputPerMillionTokens = *in.Cached
-		case old != nil:
-			p.CachedInputPerMillionTokens = old.CachedInputPerMillionTokens
+		}
+		if in.CacheWrite != nil {
+			p.CacheWriteInputPerMillionTokens = *in.CacheWrite
 		}
 		return p
 	}
@@ -89,11 +97,16 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 		}
 		cur.Spec.Price = priceFor(cur.Spec.Price)
 		m = cur
-		return c.Client.Update(r.Context(), &m)
+		// Strict: a Model definition older than the console would drop a new price field and report success.
+		return c.Client.Update(r.Context(), &m, client.FieldValidation("Strict"))
 	})
 	if err != nil {
 		if apierrors.IsConflict(err) {
 			writeErr(w, http.StatusConflict, "the model kept changing while the price was saved; try again")
+			return
+		}
+		if apierrors.IsBadRequest(err) && strings.Contains(err.Error(), "unknown field") {
+			writeErr(w, http.StatusBadRequest, "the Model definition in this cluster is older than the console, so this price cannot be saved: upgrade the ambit-crds chart ("+err.Error()+")")
 			return
 		}
 		apiErr(w, err)

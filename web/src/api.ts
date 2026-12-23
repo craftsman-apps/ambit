@@ -35,7 +35,7 @@ export function useLoginOptions() {
   });
 }
 
-export type ModelPrice = { inputPerMillionTokens: string; outputPerMillionTokens: string; cachedInputPerMillionTokens?: string };
+export type ModelPrice = { inputPerMillionTokens: string; outputPerMillionTokens: string; cachedInputPerMillionTokens?: string; cacheWriteInputPerMillionTokens?: string };
 export type ModelView = {
   name: string; displayName: string; model: string; provider: string;
   // For everyone but an admin, allowedGroups and allowedUsers hold the reader's own group and address only: both empty

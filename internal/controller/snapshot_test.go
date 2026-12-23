@@ -1,9 +1,12 @@
 package controller
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +15,9 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/otlplog"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	collogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	"google.golang.org/grpc"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -131,7 +136,7 @@ func TestSnapshotOverOneMiBIsDroppedAndCounted(t *testing.T) {
 	}
 }
 
-// A collector that is down costs the record, counted once: one send, no retries.
+// A collector that is down costs the record, counted once after Close's retries.
 func TestSnapshotCollectorDownIsCountedOnce(t *testing.T) {
 	exp, err := otlplog.New("127.0.0.1:1", "ambit-controller", RecordDropped)
 	if err != nil {
@@ -140,7 +145,7 @@ func TestSnapshotCollectorDownIsCountedOnce(t *testing.T) {
 	before := testutil.ToFloat64(RecordDropped.WithLabelValues(otlplog.DropSendFailed))
 	s := &Snapshots{Send: exp.Send}
 	s.Observe(t.Context(), "enforce", "v", []v1.AccessRule{snapRule("eng", []string{"eng"}, "gemma")})
-	exp.Close() // flushes: the one failed export has happened
+	exp.Close() // retries until its Timeout, then counts the record
 	if d := testutil.ToFloat64(RecordDropped.WithLabelValues(otlplog.DropSendFailed)) - before; d != 1 {
 		t.Errorf("send_failed %v, want 1", d)
 	}
@@ -158,4 +163,42 @@ func TestNextDaily(t *testing.T) {
 			t.Errorf("nextDaily(%s) = %s, want %s", c.now, got, c.want)
 		}
 	}
+}
+
+// A blocked collector must never slow down a controller pass: Observe returns at once even with a hanging collector.
+func TestSnapshotPassDoesNotWaitForBlockedCollector(t *testing.T) {
+	release := make(chan struct{})
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := grpc.NewServer()
+	collogs.RegisterLogsServiceServer(s, &blockedLogs{release: release})
+	go func() { _ = s.Serve(lis) }()
+	exp, err := otlplog.New(lis.Addr().String(), "ambit-controller", RecordDropped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { close(release); exp.Close(); s.Stop() })
+	snaps := &Snapshots{Send: exp.Send}
+	start := time.Now()
+	for i := range 100 {
+		snaps.Observe(t.Context(), "enforce", fmt.Sprintf("v%d", i), []v1.AccessRule{snapRule("eng", []string{"eng"}, "gemma")})
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("100 controller passes took %v with a collector that does not answer", d)
+	}
+}
+
+type blockedLogs struct {
+	collogs.UnimplementedLogsServiceServer
+	release chan struct{}
+}
+
+func (b *blockedLogs) Export(ctx context.Context, _ *collogs.ExportLogsServiceRequest) (*collogs.ExportLogsServiceResponse, error) {
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+	}
+	return &collogs.ExportLogsServiceResponse{}, nil
 }

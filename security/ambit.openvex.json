@@ -3389,7 +3389,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_not_present",
-      "impact_statement": "The affected function, the request handler of grpc-gateway (ServeMux.ServeHTTP), is not compiled into any program in this image. Hydra, the only Go program in it, contains only path pattern and value conversion helpers of grpc-gateway."
+      "impact_statement": "The affected function, the request handler of grpc-gateway (ServeMux.ServeHTTP), is not compiled into any program in this image. Hydra, the only Go program in it, contains only the start-up code of that package and helpers for path patterns and value conversion."
     },
     {
       "vulnerability": {
@@ -3402,7 +3402,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_not_present",
-      "impact_statement": "The affected function, the request handler of grpc-gateway (ServeMux.ServeHTTP), is not compiled into any program in this image. Hydra, the only Go program in it, contains only path pattern and value conversion helpers of grpc-gateway."
+      "impact_statement": "The affected function, the request handler of grpc-gateway (ServeMux.ServeHTTP), is not compiled into any program in this image. Hydra, the only Go program in it, contains only the start-up code of that package and helpers for path patterns and value conversion."
     },
     {
       "vulnerability": {

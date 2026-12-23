@@ -375,6 +375,9 @@ helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set
   uv run --no-project --with pyyaml python -c "import sys,yaml
 b=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name']=='ambit-sa-token-secrets'][0]['spec']
 assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','ambit-system-grants','th2'], b" || { echo "FAIL chart: token Secrets policy must cover the ToolHive operator's namespaces"; exit 1; }
+# ToolHive's own update check and anonymous usage metrics are off by default, in the operator Deployment.
+check 'c=one("Deployment","toolhive-operator")["spec"]["template"]["spec"]["containers"][0]; env={e["name"]:e.get("value") for e in c["env"]}
+assert env.get("TOOLHIVE_SKIP_UPDATE_CHECK")=="true" and env.get("TOOLHIVE_USAGE_METRICS_ENABLED")=="false", env' "toolhive-operator switches off ToolHive update check and usage metrics by default"
 # mcp.enabled must be a boolean: Helm switches the ToolHive subchart on for any other value, where the scope refusal would not see it.
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json mcp.enabled=0 --set toolhive-operator.operator.rbac.scope=cluster >/dev/null 2>&1 || { echo "FAIL chart: mcp.enabled=0 (not a boolean) must be refused"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'mcp.enabled=""' >/dev/null 2>&1 || { echo "FAIL chart: mcp.enabled=\"\" (not a boolean) must be refused"; exit 1; }
@@ -485,6 +488,12 @@ warn='JWTs without an email are accepted; offboarding cannot block them before t
 for g in llm mcp; do
   grep -qF "$warn" <<<"$(notes --set $g.jwt.requireEmail=false)" || { echo "FAIL chart: NOTES must warn when $g.jwt.requireEmail=false"; exit 1; }
 done
+# Helm replaces toolhive-operator.operator.env as a whole: a list without TOOLHIVE_SKIP_UPDATE_CHECK switches ToolHive's update check and usage metrics on, and NOTES warn.
+toolwarn='toolhive-operator.operator.env does not contain TOOLHIVE_SKIP_UPDATE_CHECK'
+! grep -qF "$toolwarn" <<<"$(notes)" || { echo "FAIL chart: no ToolHive opt-out warning by default"; exit 1; }
+grep -qF "$toolwarn" <<<"$(notes --set mcp.enabled=true --set-json 'toolhive-operator.operator.env=[{"name":"HTTPS_PROXY","value":"http://proxy.example:8080"}]')" || { echo "FAIL chart: NOTES must warn when the operator env list has only HTTPS_PROXY"; exit 1; }
+! grep -qF "$toolwarn" <<<"$(notes --set mcp.enabled=true --set-json 'toolhive-operator.operator.env=[{"name":"TOOLHIVE_SKIP_UPDATE_CHECK","value":"false"},{"name":"TOOLHIVE_USAGE_METRICS_ENABLED","value":"true"}]')" || { echo "FAIL chart: no ToolHive opt-out warning when both entries are set to the opposite values"; exit 1; }
+! grep -qF "$toolwarn" <<<"$(notes --set mcp.enabled=false --set-json 'toolhive-operator.operator.env=[{"name":"HTTPS_PROXY","value":"http://proxy.example:8080"}]')" || { echo "FAIL chart: no ToolHive opt-out warning when mcp.enabled=false"; exit 1; }
 # #934: with agentgateway RBAC on (agentgateway.rbac.create true or unset) and the subchart's service account, an empty or unset
 # agentgateway.rbac.gatewayNamespaces (helm upgrade --reuse-values from before 0.8.0) is refused, unless agentgateway.rbac.allowAllGatewayNamespaces
 # is true (then NOTES warn). The truth test of agentgateway.rbac.create is the subchart's (ambit.agentgateway.rbacOn, _agentgateway.tpl):

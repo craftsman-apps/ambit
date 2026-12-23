@@ -1146,7 +1146,17 @@ def discover_parts(root: Path, chart_files: dict[str, tuple[str, str]] | None = 
                 seen.add(part.id)
                 parts.append(part)
 
-    return parts
+    # One entry per pinned part: the first source wins. values.yaml comes before the subchart archives, so an image
+    # that Ambit overrides in its own values (toolhive-operator.operator.* and registryAPI.image) is shown with the
+    # value that is really installed, not with the upstream chart default.
+    unique: list[Part] = []
+    seen_ids: set[str] = set()
+    for part in parts:
+        if part.id in seen_ids:
+            continue
+        seen_ids.add(part.id)
+        unique.append(part)
+    return unique
 
 
 # ---------------------------------------------------------------------------

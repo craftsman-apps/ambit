@@ -497,8 +497,11 @@ if not d.get("valid"):
     print("invalid " + "; ".join((d.get("errors") or [])[:3]))
 elif d.get("compatible"):
     parts = ["%d CRDs" % d.get("after_count", 0)]
-    if d.get("changed"):
-        parts.append("description/text-only changes: " + ",".join(d["changed"]))
+    text_only = [x for x in d.get("changed", []) if x not in d.get("structural_changes", []) and x not in d.get("optional_additions", [])]
+    if text_only:
+        parts.append("description/text-only changes: " + ",".join(text_only))
+    if d.get("optional_additions"):
+        parts.append("added optional fields: " + ",".join(d["optional_additions"]))
     if d.get("extra"):
         parts.append("extra CRDs: " + ",".join(d["extra"]))
     print("compatible live CRDs are compatible with the previous release (" + "; ".join(parts) + ")")

@@ -374,6 +374,12 @@ toolhive_candidate_values() {
     [[ -n "$v" ]] || { echo "toolhive_candidate_values: no operator.$k in $1" >&2; return 1; }
     out+="    $k: $v"$'\n'
   done
+  v=$(tar -xzOf "$1" toolhive-operator/values.yaml 2>/dev/null | awk '
+    /^registryAPI:/ { in_reg = 1; next }
+    in_reg && /^[^[:space:]]/ { exit }
+    in_reg && /^  image:[[:space:]]*/ { sub(/^  image:[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); gsub(/"/, ""); print; exit }')
+  [[ -n "$v" ]] || { echo "toolhive_candidate_values: no registryAPI.image in $1" >&2; return 1; }
+  out+="  registryAPI:"$'\n'"    image: $v"$'\n'
   printf %s "$out"
 }
 # upgrade_bad_counts FILE FROM TO: FILE has one line "<unix time> <HTTP status>" for every request that failed (test/upgrade.sh).

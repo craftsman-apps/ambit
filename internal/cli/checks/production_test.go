@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	ambitv1alpha1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/cli/helmx"
 	"github.com/craftsman-apps/ambit/internal/cli/kube"
 )
 
@@ -193,6 +194,14 @@ func TestP6Valkey(t *testing.T) {
 	want(t, one(t, "P6", fx{helm: vals(map[string]any{"limits": map[string]any{"enabled": true}})}), Pass, "one pod with one volume")
 	want(t, one(t, "P6", fx{helm: vals(map[string]any{"limits": map[string]any{"enabled": true, "valkey": map[string]any{"persistence": map[string]any{"enabled": false}}}})}), Warn, "loses the counts on a restart")
 	want(t, one(t, "P6", fx{helm: vals(map[string]any{"limits": map[string]any{"enabled": true, "valkey": map[string]any{"external": map[string]any{"address": "valkey:6379"}}}})}), Pass, "external Valkey valkey:6379")
+	// A release before 0.10.0 has no persistence value and no volume.
+	installed := func(v string) *fakeHelm {
+		h := vals(map[string]any{"limits": map[string]any{"enabled": true}})
+		h.rel = map[string]*helmx.Release{"ambit": {ChartVersion: v, Status: "deployed"}}
+		return h
+	}
+	want(t, one(t, "P6", fx{helm: installed("0.9.0")}), Warn, "loses the counts on a restart")
+	want(t, one(t, "P6", fx{helm: installed("0.10.0")}), Pass, "one pod with one volume")
 }
 
 func TestP7Protection(t *testing.T) {

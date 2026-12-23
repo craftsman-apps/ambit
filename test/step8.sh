@@ -414,7 +414,7 @@ echo "PASS 20f day and minute limits both used up: Retry-After $ra s (the minute
 # g) the counters are on a volume: a restart keeps the day's count (docs/budgets.md, limits.valkey.persistence). A day
 #    limit, so that the end of a minute cannot change the result.
 flush; budget_ml "userRequestsPerDay: 1"
-wait_rl "$NS" "ambit-llm.group_ml-research.user: unit=DAY requests_per_unit=1,"
+wait_rl "$NS" "ambit-llm.group_ml-research.user: unit=DAY requests_per_unit=0,"   # the Budget's 1, minus one (as above)
 hold_for_midnight 300
 day=$(( $(date -u +%s) / 86400 * 86400 ))
 gkey="ambit-llm_group_ml-research_user_user09@example.com_$day"

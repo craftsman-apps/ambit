@@ -539,6 +539,55 @@ func TestViewsRequestsStayWithThePersonWhoAsked(t *testing.T) {
 	}
 }
 
+// A request without the person annotation (made before the upgrade or with kubectl) has the address only. When the address
+// moved to another person, the requests from before the move are not theirs.
+func TestViewsOldRequestsStayWithTheEarlierHolder(t *testing.T) {
+	f := newViewsFixture(t)
+	moved := viewsTime.Add(time.Hour)
+	if _, _, err := f.keys.changeOwner(context.Background(), viewerEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Previous = append(o.Previous, PersonPrevious{Person: o.Person, Until: moved})
+		o.Person = "p-abcdefghijklmnopqrstuvwx"
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	later := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: "wiki-later", Namespace: testNS, CreationTimestamp: metav1.NewTime(moved.Add(time.Hour))},
+		Spec: v1.ServerRequestSpec{ServerName: "wiki", RequestedBy: viewerEmail, Server: v1.ServerSpec{URL: "https://wiki.example/mcp"}}}
+	if err := f.c.Create(context.Background(), later); err != nil {
+		t.Fatal(err)
+	}
+	f.person[viewerEmail] = "p-abcdefghijklmnopqrstuvwx"
+	next := f.cookie(viewerEmail, RoleViewer, "eng")
+	got := do(t, f.h, "GET", "/api/server-requests", next, nil).Body.String()
+	if strings.Contains(got, "tickets-abcde") || !strings.Contains(got, "wiki-later") {
+		t.Errorf("the present holder reads: %s", got)
+	}
+	if r := do(t, f.h, "POST", "/api/server-requests/tickets-abcde/withdraw", next, map[string]any{}); r.Code != http.StatusNotFound {
+		t.Errorf("the present holder withdraws the earlier holder's request: %d %s", r.Code, r.Body)
+	}
+}
+
+// The check of whose request it is does not pass when the request cannot be read.
+func TestViewsWithdrawNeedsTheReadOfTheRequest(t *testing.T) {
+	f := newViewsFixture(t)
+	failed := false
+	f.cat.Client = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*v1.ServerRequest); ok && !failed {
+			failed = true
+			return context.DeadlineExceeded
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	r := do(t, f.h, "POST", "/api/server-requests/tickets-abcde/withdraw", f.cookies["owner"], map[string]any{})
+	if r.Code != http.StatusInternalServerError {
+		t.Errorf("withdraw after a failed read: %d %s", r.Code, r.Body)
+	}
+	var q v1.ServerRequest
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: testNS, Name: "tickets-abcde"}, &q); err != nil || q.Status.Decision != "" {
+		t.Errorf("the request changed: %q %v", q.Status.Decision, err)
+	}
+}
+
 // An approval copies every setting of the requested server, so the people who may approve read all of them.
 func TestViewsRequestSettingsForThoseWhoApprove(t *testing.T) {
 	f := newViewsFixture(t)

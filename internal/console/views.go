@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"slices"
@@ -21,17 +22,38 @@ func seesAll(s Session) bool { return s.Role == RoleAdmin }
 func decides(s Session) bool { return s.Role == RoleApprover || s.Role == RoleAdmin }
 
 // requestedByPersonKey keeps the person who asked for a server: an address can move to another person, who must not get
-// the requests of the one before. A request from before the annotation has the address only.
+// the requests of the one before. A request from before the annotation, or made with kubectl, has the address only.
 const requestedByPersonKey = "ambitproject.dev/requested-by-person"
 
-// ownRequest says whether the signed-in person made the request.
-func ownRequest(q *v1.ServerRequest, s Session) bool {
+// holderSince is since when the present person holds the reader's address, when another person held it before; else zero.
+func (c *Catalog) holderSince(ctx context.Context, s Session) (time.Time, error) {
+	if c.Keys == nil {
+		return time.Time{}, nil
+	}
+	people, err := c.Keys.PeopleAt(ctx, s.Email)
+	if err != nil || len(people) < 2 {
+		return time.Time{}, err
+	}
+	return people[len(people)-1].Since, nil
+}
+
+// ownRequest says whether the signed-in person made the request. A request that names no person is theirs by the address,
+// unless it is older than since (holderSince).
+func ownRequest(q *v1.ServerRequest, s Session, since time.Time) bool {
 	who := q.Annotations[requestedByPersonKey]
-	return strings.EqualFold(q.Spec.RequestedBy, s.Email) && (who == "" || who == s.Person)
+	if !strings.EqualFold(q.Spec.RequestedBy, s.Email) {
+		return false
+	}
+	if who == "" {
+		return !q.CreationTimestamp.Time.Before(since)
+	}
+	return who == s.Person
 }
 
 // mayReadRequest: your own requests, and every request when you decide on them.
-func mayReadRequest(q *v1.ServerRequest, s Session) bool { return decides(s) || ownRequest(q, s) }
+func mayReadRequest(q *v1.ServerRequest, s Session, since time.Time) bool {
+	return decides(s) || ownRequest(q, s, since)
+}
 
 // addressFor is the address of the person who made or issued one of the reader's own things: an admin reads it, everyone
 // else only when it is their own.

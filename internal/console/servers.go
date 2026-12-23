@@ -571,9 +571,16 @@ func (c *Catalog) listRequests(w http.ResponseWriter, r *http.Request, s Session
 		serverErr(w, err)
 		return
 	}
+	var since time.Time
+	if !decides(s) {
+		if since, err = c.holderSince(r.Context(), s); err != nil {
+			serverErr(w, err)
+			return
+		}
+	}
 	out := []RequestView{}
 	for _, q := range qs {
-		if !mayReadRequest(&q, s) {
+		if !mayReadRequest(&q, s, since) {
 			continue
 		}
 		// ponytail: one GitHub lookup per undecided request with a pull request, on every listing.
@@ -1126,11 +1133,21 @@ func (c *Catalog) withdrawRequest(w http.ResponseWriter, r *http.Request, s Sess
 		return
 	}
 	// Whose request it is comes before every other check: a person who may not read the request learns nothing about it, and
-	// gets the answer of a name that does not exist.
+	// gets the answer of a name that does not exist. A request that cannot be read stops here.
+	since, err := c.holderSince(r.Context(), s)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
 	var other v1.ServerRequest
-	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &other); err == nil && !ownRequest(&other, s) {
+	err = c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &other)
+	if err != nil && !apierrors.IsNotFound(err) {
+		serverErr(w, err)
+		return
+	}
+	if err == nil && !ownRequest(&other, s, since) {
 		c.recordApp(r.Context(), requestEvent(AppWithdrawRefused, s, &other, "not the requester"), &other)
-		if !mayReadRequest(&other, s) {
+		if !mayReadRequest(&other, s, since) {
 			writeErr(w, http.StatusNotFound, "no server request named "+r.PathValue("name"))
 			return
 		}

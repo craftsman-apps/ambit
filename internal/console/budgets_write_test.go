@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -243,6 +244,79 @@ func TestBudgetGatewayPlaces(t *testing.T) {
 	}
 	if code := put(BudgetInput{UserRequestsPerDay: ptr.To[int64](2), GroupRequestsPerDay: ptr.To[int64](2)}); code != http.StatusBadRequest {
 		t.Fatal("a higher number above 16:", code)
+	}
+}
+
+// A second Budget of a group takes no place until it is the only one of its group, so both ways out of the pair count.
+func TestBudgetGatewayPlacesOfADuplicate(t *testing.T) {
+	h, c, auth := catalogFixture(t)
+	admin := as(auth, RoleAdmin)
+	four := v1.BudgetSpec{GroupDollarsPerDay: "5", UserDollarsPerDay: "1", GroupDollarsPerWeek: "20", UserDollarsPerWeek: "4"}
+	second := budgetWith("c", four)
+	second.Name = "c-2"
+	for _, b := range []*v1.Budget{budgetWith("a", six), budgetWith("b", six), budgetWith("c", four), second} {
+		if err := c.Create(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"c-2", "c"} { // the second one moves; the first one moves and the second one takes over
+		r := do(t, h, "PUT", "/api/budgets/"+name, admin, BudgetInput{Version: budgetV(t, c, name), Group: "d",
+			GroupDollarsPerDay: "5", UserDollarsPerDay: "1", GroupDollarsPerWeek: ptr.To("20"), UserDollarsPerWeek: ptr.To("4")})
+		if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "This change needs 20. Remove 4 limits first.") {
+			t.Errorf("moving %s: %d %s", name, r.Code, r.Body)
+		}
+	}
+}
+
+// The budgets are for admins.
+func TestBudgetReadIsForAdmins(t *testing.T) {
+	_, c, auth := catalogFixture(t)
+	h := NewServer(auth, testSPA, LoginOptions{}, &Catalog{Client: c, Namespace: testNS,
+		Budgets: budgetsOf(t, fakeValkey(t, nil), time.Date(2026, 12, 23, 13, 0, 0, 0, time.UTC))})
+	for _, role := range []string{RoleViewer, RoleApprover} {
+		if r := do(t, h, "GET", "/api/budgets", as(auth, role), nil); r.Code != http.StatusForbidden {
+			t.Errorf("%s: %d %s", role, r.Code, r.Body)
+		}
+	}
+	if r := do(t, h, "GET", "/api/budgets", as(auth, RoleAdmin), nil); r.Code != http.StatusOK {
+		t.Fatalf("admin: %d %s", r.Code, r.Body)
+	}
+}
+
+// In GitOps mode too, an edit keeps a week or month limit that it does not send, and removes one that it sends empty.
+func TestGitOpsBudgetEditOfLongWindows(t *testing.T) {
+	long := []string{"groupDollarsPerWeek: \"20\"", "userDollarsPerWeek: \"4\"", "groupDollarsPerMonth: \"80\"", "userDollarsPerMonth: \"16\""}
+	for name, tc := range map[string]struct {
+		sent *string
+		kept bool
+	}{"omitted": {nil, true}, "empty": {ptr.To(""), false}} {
+		t.Run(name, func(t *testing.T) {
+			h, c, a, repo := gitopsFixture(t)
+			budget := budgetWith("a", six)
+			if err := c.Create(t.Context(), budget); err != nil {
+				t.Fatal(err)
+			}
+			synced, err := Manifest("Budget", "a", nil, nil, budget.Spec) // the file that Git has
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo.existing = map[string]string{"ambit/budgets/a.yaml": string(synced)}
+			r := do(t, h, "PUT", "/api/budgets/a", user(a, "user10@example.com", RoleAdmin), BudgetInput{Version: budgetV(t, c, "a"), Group: "a",
+				GroupDollarsPerDay: "6", UserDollarsPerDay: "1", GroupDollarsPerWeek: tc.sent, UserDollarsPerWeek: tc.sent,
+				GroupDollarsPerMonth: tc.sent, UserDollarsPerMonth: tc.sent})
+			if r.Code >= 300 || len(repo.files) != 1 {
+				t.Fatalf("%d %s, %d files proposed", r.Code, r.Body, len(repo.files))
+			}
+			content := string(repo.files[0].Content)
+			if !strings.Contains(content, "groupDollarsPerDay: \"6\"") {
+				t.Fatalf("proposed:\n%s", content)
+			}
+			for _, line := range long {
+				if strings.Contains(content, line) != tc.kept {
+					t.Errorf("%s in the file = %v, want %v:\n%s", line, !tc.kept, tc.kept, content)
+				}
+			}
+		})
 	}
 }
 

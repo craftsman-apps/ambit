@@ -31,6 +31,7 @@ type fakeStore struct {
 	rewriteFail bool   // BGREWRITEAOF answers with an error
 	cmds        [][]string
 	conns       int
+	ttl         map[string]time.Duration // of the keys written with EX
 }
 
 // named returns the recorded commands of one name, each joined with spaces.
@@ -57,6 +58,20 @@ func (f *fakeStore) value(key string) (string, bool) {
 	defer f.mu.Unlock()
 	v, ok := f.data[key]
 	return v, ok
+}
+
+// pass lets time pass in the store: a key written with EX ends.
+func (f *fakeStore) pass(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k, left := range f.ttl {
+		if left > d {
+			f.ttl[k] = left - d
+			continue
+		}
+		delete(f.ttl, k)
+		delete(f.data, k)
+	}
 }
 
 func newFakeStore(t *testing.T, data map[string]string) (*fakeStore, string) {
@@ -154,22 +169,39 @@ func (f *fakeStore) answer(args []string) string {
 			out = append(out, get(k))
 		}
 		return array(out...)
-	case "SCAN":
+	case "SCAN": // two pages, so that a reader has to follow the cursor
 		var keys []string
 		for k := range f.data {
 			if ok, _ := path.Match(args[3], k); ok {
 				keys = append(keys, bulk(k))
 			}
 		}
-		return array(bulk("0"), array(keys...))
+		slices.Sort(keys)
+		if half := len(keys) / 2; args[1] == "0" {
+			return array(bulk("1"), array(keys[:half]...))
+		} else {
+			return array(bulk("0"), array(keys[half:]...))
+		}
 	case "SET": // SET key value [NX] [EX seconds]
 		if _, ok := f.data[args[1]]; ok && slices.Contains(args[3:], "NX") {
 			return "$-1\r\n"
 		}
 		f.data[args[1]] = args[2]
+		delete(f.ttl, args[1])
+		if i := slices.Index(args, "EX"); i > 2 {
+			seconds, err := strconv.Atoi(args[i+1])
+			if err != nil {
+				return "-ERR value is not an integer\r\n"
+			}
+			if f.ttl == nil {
+				f.ttl = map[string]time.Duration{}
+			}
+			f.ttl[args[1]] = time.Duration(seconds) * time.Second
+		}
 		return "+OK\r\n"
 	case "DEL":
 		delete(f.data, args[1])
+		delete(f.ttl, args[1])
 		return ":1\r\n"
 	case "CONFIG":
 		return array(bulk("appendonly"), bulk(f.appendonly))
@@ -394,7 +426,7 @@ func TestBudgetViewLimits(t *testing.T) {
 	}
 }
 
-// All Budgets are read on one connection with one scan.
+// All Budgets are read on one connection with one pass over the keys.
 func TestBudgetViewOneScanOnOneConnection(t *testing.T) {
 	store, addr := newFakeStore(t, nil)
 	b := budgetsOf(t, addr, time.Date(2026, 12, 23, 13, 0, 0, 0, time.UTC),
@@ -403,7 +435,8 @@ func TestBudgetViewOneScanOnOneConnection(t *testing.T) {
 	if _, err := b.views(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if scans := store.named("SCAN"); store.connections() != 1 || len(scans) != 1 || !strings.Contains(scans[0], "MATCH ambit-llm_*") {
+	// The fake store has two pages.
+	if scans := store.named("SCAN"); store.connections() != 1 || len(scans) != 2 || !strings.HasPrefix(scans[0], "SCAN 0 MATCH ambit-llm_*") || !strings.HasPrefix(scans[1], "SCAN 1 ") {
 		t.Fatalf("%d connections, scans %v", store.connections(), scans)
 	}
 }
@@ -499,6 +532,22 @@ func TestBudgetStoreRewrite(t *testing.T) {
 		}
 		if set := store.named("SET"); tc.want == 1 && !slices.ContainsFunc(set, func(s string) bool { return strings.HasSuffix(s, "NX EX 86400") }) {
 			t.Errorf("%s: %v", name, set)
+		}
+	}
+	// The next rewrite comes when a day has passed, not before.
+	daily, dailyAddr := newFakeStore(t, nil)
+	every := budgetsOf(t, dailyAddr, now)
+	every.Bundled = true
+	for _, step := range []struct {
+		after time.Duration
+		want  int
+	}{{0, 1}, {24*time.Hour - time.Second, 1}, {time.Second, 2}} {
+		daily.pass(step.after)
+		if err := every.maintain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(daily.named("BGREWRITEAOF")); got != step.want {
+			t.Fatalf("after %s more: %d rewrites, want %d", step.after, got, step.want)
 		}
 	}
 	// A refused rewrite is tried again at the next turn.

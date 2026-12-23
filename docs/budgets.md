@@ -1,7 +1,7 @@
 ---
 title: "Budgets: request and dollar limits per group and person"
 sidebar_label: "Budgets: requests and dollars"
-description: A Budget limits what a group and each person in it may use, in estimated dollars per day, week or month and in requests per day or minute. A refusal is HTTP 429.
+description: A Budget limits what a group and each person may use, in estimated dollars per day, week or month and in requests per day or minute. A refusal is HTTP 429.
 ---
 
 # Budgets: requests and dollars
@@ -48,10 +48,20 @@ spec:
   without persistence, a restart of Valkey starts the week and the month again at 0.
 - Day, week and month limits all apply: any limit that is over refuses the request.
 - Before a rollback to 0.9.0 or older, check every Budget that has a week or month limit: the older version ignores
-  them, and a save in its console removes them. Set daily limits that keep the spend you want.
+  them, and a save in its console removes them. Set daily limits that keep the spend you want. The older version
+  still shows these Budgets as Ready. A rollback of `ambit-crds` also removes the fields from a stored Budget at its next
+  write, so they can be missing after you upgrade again. Save the Budgets before the rollback
+  (`kubectl -n <namespace> get budgets -o yaml`), and set the week and month limits again after the next upgrade.
 - Ambit tells limits apart by their number. So a week or month cap can be a few units higher (at the largest value:
   lower) than you set, one unit for each other limit that would have the same number: $0.00001 for a week, $0.0001 for a
-  month. At most one more answer passes.
+  month. For each unit, at most one more answer passes.
+- A new limit counts from the moment it is in force. What was spent earlier in the same week or month is not in the
+  count, so use a lower value for the first, partial month. The same holds for a limit that you remove and set again, and
+  for the time in which a Budget was not enforced. A changed value keeps the count.
+- A limit for each person keeps the person's email address in the name of its counter: for a day limit until 24 hours
+  after the last request, for a week limit until 7 days after it, for a month limit until the end of the month (each up
+  to 5 minutes longer). Offboarding does not remove it. A new person who gets the same address in that time continues
+  the count.
 
 ## How requests are counted
 
@@ -222,8 +232,9 @@ spec:
   Not counted: `/v1/models` and MCP tool calls.
 - Each field is from 1 to 1,000,000. A Budget may have only per-minute limits. Daily and per-minute limits both
   apply: any limit that is over refuses the request.
-- The counts are kept in Valkey, which the chart installs without persistence. If Valkey restarts, the counts of the
-  current minute (and of the current day) are lost.
+- The counts are kept in Valkey. The one the chart installs keeps them on a volume, so a restart does not set them to
+  zero ([Install](install.md#your-own-clickhouse-and-valkey)). While Valkey is away, requests are not counted
+  (`limits.failureMode: FailOpen`) or are refused (`FailClosed`), and the cost of an answer that ends then is lost.
 - The console's Budgets page shows the use of the current minute. The count starts again at the next minute.
 
 ## The Budgets page
@@ -240,8 +251,9 @@ and in your own time. A limit for each person has one line per person who used s
   there is no `ambit_budget_store_write_ok` value. Without `PING` (`NOPERM`) counting still works; there is no
   `ambit_budget_store_ping_ok` value and the console logs the refusal once.
 - Once a day the console sends `BGREWRITEAOF` to the Valkey that the chart installs, when that Valkey keeps a file. The
-  file then no longer holds the keys of ended windows, so an email address leaves the disk at most one day after its last
-  counter ends. The console never sends it to an external Valkey.
+  file then no longer holds the keys of ended windows, so an email address leaves the disk about a day (in a rare case two
+  days) after its last counter ends. `BGREWRITEAOF` by hand removes it at once ([Offboarding](offboarding.md#stored-usage-data-of-the-person)).
+  The console never sends it to an external Valkey.
 
 ## Service accounts
 
@@ -261,7 +273,9 @@ The gateway takes at most 16 limits in all. Each field that is set counts as one
 limit, a per-minute limit, or a dollar limit of a day, a week or a month, each for the group or for a person. A Budget with a group limit and a person
 limit uses two.
 
-Budgets are taken oldest first (by creation time), so a new Budget never takes the limits of an older one. A Budget whose
+Budgets are taken oldest first (by creation time), so a new Budget never takes the limits of an older one.
+The opposite can happen: a limit that you add to an older Budget can push a newer Budget out. Look at the Budgets after
+such a change. A Budget whose
 limits do not fit in what is left is **not enforced**. Calls of that group go through **without its limits**, so the group can
 spend without a cap until you make room. Ambit tells admins in two places:
 

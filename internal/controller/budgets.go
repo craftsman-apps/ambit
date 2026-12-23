@@ -60,7 +60,7 @@ func EffectiveBudgets(budgets []v1.Budget) []v1.Budget { return limitlist.Effect
 // DollarGroups lists the groups whose effective Budget has a dollar limit, sorted.
 func DollarGroups(budgets []v1.Budget) []string {
 	var out []string
-	for _, b := range EffectiveBudgets(budgets) {
+	for _, b := range limitlist.EffectiveBudgets(budgets) {
 		s := b.Spec
 		if s.GroupDollarsPerDay != "" || s.UserDollarsPerDay != "" || s.GroupDollarsPerWeek != "" || s.UserDollarsPerWeek != "" ||
 			s.GroupDollarsPerMonth != "" || s.UserDollarsPerMonth != "" {
@@ -174,7 +174,7 @@ const UsagePolicyName = "ambit-llm-usage"
 func compileBudgets(budgets []v1.Budget, prices map[string]v1.ModelPrice, ns string, rl RateLimit, llmRoute string) (string, *unstructured.Unstructured, []string) {
 	costs := map[uint64]string{pricing.UnitsPerDollar: costCEL(prices), pricing.MonthUnitsPerDollar: costIn(prices, pricing.MonthUnitsPerDollar)}
 	type parts struct{ cfg, gw []any }
-	eff := EffectiveBudgets(budgets)
+	eff := limitlist.EffectiveBudgets(budgets)
 	limits := limitlist.Compile(eff)
 	byName := map[string]parts{}
 	for _, b := range eff {

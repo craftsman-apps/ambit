@@ -81,7 +81,7 @@ pinned_ok() { # the pinned version of the component under test is what runs
     clickhouse) [[ $(kubectl -n "$NS" get statefulset ambit-clickhouse -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
     collector) [[ $(kubectl -n "$NS" get deploy ambit-otel-collector -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
     ratelimit) [[ $(kubectl -n "$NS" get deploy ambit-ratelimit -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
-    valkey) [[ $(kubectl -n "$NS" get deploy ambit-valkey -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
+    valkey) [[ $(kubectl -n "$NS" get statefulset ambit-valkey -o jsonpath='{.spec.template.spec.containers[0].image}') == "$FROM" ]] ;;
     dex) image_tag_is "$(kubectl -n "$NS" get deploy ambit-dex -o jsonpath='{.spec.template.spec.containers[0].image}')" "$FROM" ;;
   esac
 }

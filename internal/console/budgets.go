@@ -659,14 +659,21 @@ func (c *Catalog) checkBudget(r *http.Request, in BudgetInput, self string) (int
 			return http.StatusConflict, fmt.Errorf("group %s already has a budget (%s); change that one", in.Group, b.Name)
 		}
 	}
-	others := 0
-	for _, b := range limitlist.EffectiveBudgets(l.Items) {
-		if b.Name != self {
-			others += placesOf(b.Spec)
+	// The whole set is counted before and after: a second Budget of a group takes places only once it governs the group.
+	places := func(budgets []v1.Budget) (n int) {
+		for _, b := range limitlist.EffectiveBudgets(budgets) {
+			n += placesOf(b.Spec)
 		}
+		return n
+	}
+	after := slices.Clone(l.Items)
+	if i := slices.IndexFunc(after, func(b v1.Budget) bool { return b.Name == self }); i >= 0 {
+		after[i].Spec = spec
+	} else {
+		after = append(after, v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: in.Name}, Spec: spec})
 	}
 	// Above the gateway's number, only a save that does not raise it goes through.
-	if needs := others + placesOf(spec); needs > limitlist.GatewayLimits && needs > others+placesOf(in.kept) {
+	if needs := places(after); needs > limitlist.GatewayLimits && needs > places(l.Items) {
 		remove, word := needs-limitlist.GatewayLimits, "limits"
 		if remove == 1 {
 			word = "limit"

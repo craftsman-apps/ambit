@@ -49,7 +49,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     const lines = page.getByTestId("problems").getByRole("status");
     await expect(lines).toHaveText([
       "Records can be missing: 2026-12-23 10:50:05 to 10:50:07 UTC. No audit collector was ready.",
-      "Records can be missing: 2026-12-23 10:49:05 to 10:49:07 UTC. The audit collector stopped while ClickHouse was not ready.",
+      "Records can be missing: 2026-12-23 10:49:05 to 10:49:07 UTC. The audit collector stopped while ClickHouse was not ready, or shortly before or after that.",
       "Records can be missing: 2026-12-23 10:48:05 to 10:48:07 UTC. The guard disappeared without a clean end.",
       "Records can be missing: 2026-12-23 10:47:05 to 10:47:07 UTC. A gateway stopped without a clean end.",
       "Records can be missing: 2026-12-23 10:46:05 to 10:46:07 UTC. A gateway stopped without a clean end.",

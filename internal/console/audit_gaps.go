@@ -63,6 +63,7 @@ const (
 	gapDownIDs    = 100              // ends kept with one time without a ready collector, and clean ends kept
 	gapBefore     = 3 * time.Second  // loss reaches this far back: a 2 s batch, a call sent before its record, whole seconds
 	gapStoreLag   = 2 * time.Second  // ClickHouse can be seen away from this long after a collector's end
+	gapStoreBack  = 45 * time.Second // a failed batch can wait this long for its next try after ClickHouse is back (30 s, plus half)
 	gapCleanFor   = 10 * time.Minute // a clean collector end waits this long for the news that ClickHouse was away
 	gapClaim      = time.Minute      // one console has this long to deliver a record before another may try
 	gapObserved   = 1000             // observations waiting while the Kubernetes API does not answer
@@ -179,7 +180,7 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 			switch {
 			case !s.AwayFrom.IsZero() && !e.At.Before(s.AwayFrom.Add(-gapStoreLag)):
 				from, reason, away = earlier(from, s.AwayFrom.Add(-gapBefore)), gapStoreAway, true
-			case !s.AwayLastFrom.IsZero() && !e.At.Before(s.AwayLastFrom.Add(-gapStoreLag)) && !e.At.After(s.AwayLastTo):
+			case !s.AwayLastFrom.IsZero() && !e.At.Before(s.AwayLastFrom.Add(-gapStoreLag)) && !e.At.After(s.AwayLastTo.Add(gapStoreBack)):
 				from, reason, away = earlier(from, s.AwayLastFrom.Add(-gapBefore)), gapStoreAway, true
 			}
 		}
@@ -225,7 +226,7 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 		added[i].From, added[i].To = added[i].From.UTC().Truncate(time.Second), added[i].To.UTC().Truncate(time.Second)
 	}
 	s.Gaps = append(s.Gaps, added...)
-	s.Clean = slices.DeleteFunc(s.Clean, func(c podEnd) bool { return s.has(c.ID) || now.Sub(c.At) > gapCleanFor })
+	s.Clean = slices.DeleteFunc(s.Clean, func(c podEnd) bool { return s.has(c.ID) || now.Sub(c.At).Abs() > gapCleanFor })
 	if n := len(s.Clean) - gapDownIDs; n > 0 {
 		s.Clean = slices.Delete(s.Clean, 0, n)
 	}

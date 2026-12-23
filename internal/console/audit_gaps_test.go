@@ -844,3 +844,43 @@ func TestAuditGapCleanEndsAreLimited(t *testing.T) {
 		t.Errorf("an end under the floor was recorded: %v", added)
 	}
 }
+
+// A batch that failed while ClickHouse was away waits for its next try, also after ClickHouse is back: a collector that
+// ends in that time loses it.
+func TestAuditGapCollectorEndsSoonAfterStoreBack(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		code     int32
+		at       int // when the collector ended; ClickHouse was ready again at -5
+		recorded []string
+	}{
+		{"clean end", 0, 0, []string{"collector store-away -33 0"}},
+		{"clean end 45 s after", 0, 40, []string{"collector store-away -33 40"}},
+		{"clean end 46 s after", 0, 41, []string{}},
+		{"unclean end", 137, 0, []string{"collector store-away -33 0"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, _, col, ch := audited()
+			r := newGapRig(fake.NewClientBuilder().Build())
+			r.see(col, gapPod("col-2", "ambit-otel-collector"), ch)
+			r.see(setReady(ch, false, gapAt(-30)))
+			r.see(setReady(ch, true, gapAt(-5)))
+			r.now = gapAt(c.at)
+			r.see(ended(col, c.code, gapAt(c.at)))
+			r.gone(ended(col, c.code, gapAt(c.at)))
+			r.want(t, c.recorded...)
+		})
+	}
+}
+
+// A clean end with a time far ahead (a wrong node clock) is not kept: it must not become a loss when ClickHouse goes
+// away later.
+func TestAuditGapCleanEndFromTheFutureIsNotKept(t *testing.T) {
+	_, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(col, gapPod("col-2", "ambit-otel-collector"), ch)
+	r.gone(ended(col, 0, gapAt(7200)))
+	r.now = gapAt(1200)
+	r.see(setReady(ch, false, gapAt(1200)))
+	r.want(t)
+}

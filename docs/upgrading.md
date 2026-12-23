@@ -86,6 +86,12 @@ The same holds for every other value that the old chart set and the new chart ch
   its cache. Set it where the provider charges more for them than for other input (Anthropic models). The new `ambit-crds`
   chart brings the field; `ambit upgrade` installs it first.
 - A Model with neither price costs what it did before.
+- **A streamed answer without token counts is charged [an estimate](budgets.md#streamed-answers-without-token-counts)**
+  (before: nothing), so a dollar limit can be used up faster. Usage and Audit show its counts as not known.
+- **A client's own `stream_options` are no longer forwarded** on a streamed `/v1/chat/completions` request: the model
+  receives `{"include_usage": true}`.
+- After a downgrade, check the cache-write prices of your Models: an older console removes a cache-write price when it
+  saves a price, and counts cache writes at the input price in Usage.
 - The console adds one column to its Usage table when it starts. No action is needed.
 
 ## What you see while an upgrade runs

@@ -893,3 +893,47 @@ func TestUpgradeWarnsThatTheValkeyVolumeIsRemoved(t *testing.T) {
 		})
 	}
 }
+
+// 0.10.0: the sections of this release stand together under one short list, and an upgrade from 0.9.0 names the list first
+// and then every one of them.
+func TestUpgradeLinksTo0100NameTheShortListAndEverySection(t *testing.T) {
+	b, err := os.ReadFile("../../docs/upgrading.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var headings []string
+	start, ended := -1, false
+	for i, l := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(l, "## ") {
+			continue
+		}
+		if !strings.HasSuffix(l, "(0.10.0)") {
+			ended = start >= 0
+			continue
+		}
+		if ended {
+			t.Errorf("line %d: %q stands apart from the other 0.10.0 sections", i+1, l)
+		}
+		if start < 0 {
+			start = i
+		}
+		headings = append(headings, strings.TrimPrefix(l, "## "))
+	}
+	const first = "To 0.10.0: what to do, in order (0.10.0)"
+	if len(headings) == 0 || headings[0] != first {
+		t.Fatalf("the first 0.10.0 section is not the short list: %q", headings)
+	}
+	got := upgradeLinks("0.9.0", "0.10.0")
+	if len(got) != len(headings)+1 { // the line that introduces them, and each section of 0.10.0
+		t.Fatalf("%d links, want %d (one for each (0.10.0) heading of docs/upgrading.md): %q", len(got), len(headings)+1, got)
+	}
+	if want := first + ": https://ambitproject.dev/docs/upgrading#to-0100-what-to-do-in-order-0100"; !strings.HasSuffix(got[1], want) {
+		t.Errorf("first link = %q, want it to end with %q", got[1], want)
+	}
+	all := strings.Join(got, "\n") + "\n"
+	for _, h := range append(headings, "To the release that keeps only a hash of the first admin password (0.10.0)") {
+		if !strings.Contains(all, h+": https://ambitproject.dev/docs/upgrading#"+anchor(h)+"\n") {
+			t.Errorf("no link for the section %q", h)
+		}
+	}
+}

@@ -77,6 +77,74 @@ Checked on 2026-12-16 with `helm template` (Helm 4.3.0): the chart of v0.8.2 wit
 
 The same holds for every other value that the old chart set and the new chart changed: for example `evidence.enabled` (a value that the old chart set to `false`), ClickHouse and collector images and limits, and the agentgateway namespaces. If you must use `--reuse-values`, add `--set` for each value that you want to move.
 
+## What you see while an upgrade runs
+
+Measured on a kind cluster for the move of ToolHive from 0.79.1 to 0.80.0 with `helm upgrade --wait`, in three upgrades. In each, one model call, one MCP `initialize` and one MCP `tools/call` ran every second through the upgrade, the test steps and the rollback (1,926 calls in all). In one of them, 8 more `initialize` requests ran every second (2,146). Other moves are described in their own sections below.
+
+- **Model calls.** In the three measured upgrades, all 642 model calls answered HTTP 200.
+- **The restart of the MCP proxies starts about 20 s after Helm has returned.** Helm returned 13 to 14 s after the start, when ToolHive's operator was running. The operator then restarted the proxy of every image MCP server, 18 to 20 s after that. The proxies restart together, and each took 6 to 12 s. A rollback does the same. A script that checks the MCP servers right after the upgrade must wait for it: it is over when `kubectl -n ambit-system get pods` shows each server's pod `Running` with no `Terminating` pod of any server, and each `deploy/<server>` runs the new runner image (`kubectl -n ambit-system get deploy <server> -o jsonpath='{.spec.template.spec.containers[0].image}'`).
+- **Which MCP calls fail during that restart.** An MCP session that was open before it ends: a `tools/call` in it answers HTTP 404 `Session not found` (once in the three upgrades, for a session that began a second before the restart); the client starts a new session. A request that reaches the gateway at the moment an old proxy has closed its port and the gateway still has its address answers HTTP 500 with the JSON-RPC error `-32603` `failed to send message` (the gateway's record says `Connect: Connection refused`; the request did not reach the server). In the 8-per-second run, 1 request failed in the restart of the upgrade and 3 within 2 s in the restart of the rollback; at 1 per second none failed. Ambit does not repeat a call for you: the client opens a new session and repeats the call when repeating it is safe. The 500 never ran a tool.
+- **Other 404s.** Removing an MCP server (step 4b of the test steps does it) ends the sessions that began before: the gateway answers 404 `session not found` to them (5 calls in the three runs; its log says `persisted target count 3 did not match initialized upstreams 2`).
+- **Audit records can arrive late, and none was lost.** The gateway sends a record to the collector, which writes it to ClickHouse in batches. Each of the 1,926 calls has its record, the 404 answers included, and so have the four 500 answers. The latest record was visible 5.9 s after its call (ClickHouse was read every 3 s, until 5 minutes after the last call). The Audit page and a query of `otel.otel_logs` can miss the newest seconds. A script that waits for a record should wait up to 2 minutes, as the test scripts do.
+
+## A local install: upgrade, and change one setting
+
+A cluster that `ambit local up` made is upgraded with `--local` (whatever your current kubectl context is):
+
+```sh
+ambit status --local        # what runs now, and which version
+ambit upgrade --local       # the CLI first, then the cluster; your settings stay
+```
+
+It upgrades both charts, usually in under a minute, and keeps your servers, access rules, agents and audit records.
+**Do not use `ambit local up` for this.** It creates and repairs the cluster, and it applies its quick-start values every
+time, so a value that you changed later (for example `protection.enabled`) is reset.
+
+To change one setting on a local install, put it in a small file and layer it over the stored values. This example turns
+on the guard, which masks card numbers, emails and national IDs in tool results (the quick-start install has it off, so
+the masking that [Concepts](concepts.md#masking) describes does not happen until you do):
+
+```sh
+cat > guard.yaml <<'EOF'
+protection:
+  enabled: true
+EOF
+ambit upgrade --local --reuse-values -f guard.yaml
+```
+
+Without `--reuse-values`, `-f` replaces all values: your other settings would go back to the defaults of the chart. After
+the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
+`enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
+on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
+
+## To 0.10.0: what to do, in order (0.10.0)
+
+This is the short list for an upgrade from 0.9.0 to 0.10.0. Each point names the section below that has the details. `ambit upgrade` prints the sections that apply to your install.
+
+**Before the upgrade**
+
+1. **With Budgets and the bundled Valkey** (`limits.enabled: true`), have a default StorageClass for a volume of 1Gi, or set `limits.valkey.persistence.enabled: false`; `ambit check --pre -f values.yaml` looks for it ([the counter volume](#to-the-release-where-the-bundled-valkey-keeps-its-counters-on-a-volume-0100)). The budget counts of the current minute and day start again, once.
+2. **Choose a time with little traffic.** Open MCP sessions end, because the proxy of every image MCP server restarts. The bundled Valkey, ClickHouse and the audit collector restart too, and sign-ins in progress start again ([ToolHive 0.81.0](#to-the-release-with-toolhive-0810-valkey-922-alpine-and-the-updated-go-and-web-libraries-0100)).
+3. **Look at your clients and scripts.** A client that is set to only a newer MCP version stops working ([one MCP version](#to-the-release-where-the-gateway-speaks-one-mcp-version-0100)). A script changes if it looks for the text "unknown resource" after a tool call ([refused tool](#to-the-release-where-a-refused-tool-has-a-clear-text-0100)) or for the old text of a Budget refusal ([spending limits](#to-the-release-with-cache-prices-in-spending-limits-0100)), reads the console API as a person who is not an admin ([catalogue](#to-the-release-where-normal-users-see-a-catalogue-without-private-fields-0100)), or reads the admin password from its Secret ([admin password](#to-the-release-that-keeps-only-a-hash-of-the-first-admin-password-0100)).
+4. **Look for server addresses that contain a user name or password,** with the command in [catalogue](#to-the-release-where-normal-users-see-a-catalogue-without-private-fields-0100).
+5. **If you use your own ClickHouse,** give the console's user the right that [deduplicated audit records](#to-the-release-with-deduplicated-audit-records-0100) names. **If you use your own Valkey,** allow `PING` ([spending limits](#to-the-release-with-cache-prices-in-spending-limits-0100)).
+6. **If you set `console.image.tag` yourself,** set it to 0.10.0 in the same upgrade.
+
+**The upgrade**
+
+7. Run `ambit upgrade` (or `ambit upgrade --local`). It applies the dependency CRDs first (ToolHive CRDs 0.81.0), then `ambit-crds` (new optional fields of `Budget`, `Model` and `Server`), then `ambit`. With Helm only, do the same steps in the same order, and use `helm upgrade --reset-then-reuse-values`, not `--reuse-values` ([which flag keeps which values](#helm-which-flag-keeps-which-values)).
+8. If you use the `ambit validate` workflow, raise its image tag to `0.10.0`.
+
+**After the upgrade**
+
+9. **Restart the gateway pods once,** so that no open event stream stays: `kubectl -n ambit-system rollout restart deploy -l 'gateway.networking.k8s.io/gateway-name in (ambit,ambit-public)'`.
+10. Check that no `MCPServer` is `Failed` (`kubectl get mcpservers -A`), that the pods are ready, and that `ambit status` and `ambit check` show no new failure. A server can restart once more, and a tool can show as changed and need an approval ([MCP 2025-11-25](#to-the-release-that-asks-servers-in-mcp-2025-11-25-0100), [newest tool list](#to-the-release-where-the-guard-uses-the-newest-tool-list-0100)).
+11. If other people could read the Secret `ambit-initial-admin` before, run `ambit admin reset-password` ([admin password](#to-the-release-that-keeps-only-a-hash-of-the-first-admin-password-0100)).
+12. Check your dollar limits and notification events ([spending limits](#to-the-release-with-cache-prices-in-spending-limits-0100)).
+13. Read the sections for the features you use: [two audit collectors](#to-the-release-with-two-audit-collectors-0100) (memory of the nodes), [the temporary folder](#to-the-release-with-a-temporary-folder-for-mcp-servers-0100), [the page for each person](#to-the-release-with-a-page-for-each-person-0100) and [reports to makers](#to-the-release-where-usage-and-crash-reports-to-makers-are-off-0100).
+
+**Rolling back.** `helm rollback` to 0.9.0 works, with work before it: save the Budgets that have a week or month limit ([spending limits](#to-the-release-with-cache-prices-in-spending-limits-0100)), and reset the ClickHouse setting of [deduplicated audit records](#to-the-release-with-deduplicated-audit-records-0100). Roll back an install made with Helm 4 with `--server-side=false` ([Rolling back an install made with Helm 4](#rolling-back-an-install-made-with-helm-4)). The budget counts start again ([the counter volume](#to-the-release-where-the-bundled-valkey-keeps-its-counters-on-a-volume-0100)), and the bootstrap admin needs one more step for a new password check ([admin password](#to-the-release-that-keeps-only-a-hash-of-the-first-admin-password-0100)).
+
 ## To the release with cache prices in spending limits (0.10.0)
 
 - **A spending limit counts cache reads at the cached price.** A Model that already has
@@ -118,46 +186,6 @@ The same holds for every other value that the old chart set and the new chart ch
   still shows these Budgets as Ready. A rollback of `ambit-crds` also removes the fields from a stored Budget at its next
   write, so they can be missing after you upgrade again. Save the Budgets before the rollback
   (`kubectl -n <namespace> get budgets -o yaml`), and set the week and month limits again after the next upgrade.
-
-## What you see while an upgrade runs
-
-Measured on a kind cluster for the move of ToolHive from 0.79.1 to 0.80.0 with `helm upgrade --wait`, in three upgrades. In each, one model call, one MCP `initialize` and one MCP `tools/call` ran every second through the upgrade, the test steps and the rollback (1,926 calls in all). In one of them, 8 more `initialize` requests ran every second (2,146). Other moves are described in their own sections below.
-
-- **Model calls.** In the three measured upgrades, all 642 model calls answered HTTP 200.
-- **The restart of the MCP proxies starts about 20 s after Helm has returned.** Helm returned 13 to 14 s after the start, when ToolHive's operator was running. The operator then restarted the proxy of every image MCP server, 18 to 20 s after that. The proxies restart together, and each took 6 to 12 s. A rollback does the same. A script that checks the MCP servers right after the upgrade must wait for it: it is over when `kubectl -n ambit-system get pods` shows each server's pod `Running` with no `Terminating` pod of any server, and each `deploy/<server>` runs the new runner image (`kubectl -n ambit-system get deploy <server> -o jsonpath='{.spec.template.spec.containers[0].image}'`).
-- **Which MCP calls fail during that restart.** An MCP session that was open before it ends: a `tools/call` in it answers HTTP 404 `Session not found` (once in the three upgrades, for a session that began a second before the restart); the client starts a new session. A request that reaches the gateway at the moment an old proxy has closed its port and the gateway still has its address answers HTTP 500 with the JSON-RPC error `-32603` `failed to send message` (the gateway's record says `Connect: Connection refused`; the request did not reach the server). In the 8-per-second run, 1 request failed in the restart of the upgrade and 3 within 2 s in the restart of the rollback; at 1 per second none failed. Ambit does not repeat a call for you: the client opens a new session and repeats the call when repeating it is safe. The 500 never ran a tool.
-- **Other 404s.** Removing an MCP server (step 4b of the test steps does it) ends the sessions that began before: the gateway answers 404 `session not found` to them (5 calls in the three runs; its log says `persisted target count 3 did not match initialized upstreams 2`).
-- **Audit records can arrive late, and none was lost.** The gateway sends a record to the collector, which writes it to ClickHouse in batches. Each of the 1,926 calls has its record, the 404 answers included, and so have the four 500 answers. The latest record was visible 5.9 s after its call (ClickHouse was read every 3 s, until 5 minutes after the last call). The Audit page and a query of `otel.otel_logs` can miss the newest seconds. A script that waits for a record should wait up to 2 minutes, as the test scripts do.
-
-## A local install: upgrade, and change one setting
-
-A cluster that `ambit local up` made is upgraded with `--local` (whatever your current kubectl context is):
-
-```sh
-ambit status --local        # what runs now, and which version
-ambit upgrade --local       # the CLI first, then the cluster; your settings stay
-```
-
-It upgrades both charts, usually in under a minute, and keeps your servers, access rules, agents and audit records.
-**Do not use `ambit local up` for this.** It creates and repairs the cluster, and it applies its quick-start values every
-time, so a value that you changed later (for example `protection.enabled`) is reset.
-
-To change one setting on a local install, put it in a small file and layer it over the stored values. This example turns
-on the guard, which masks card numbers, emails and national IDs in tool results (the quick-start install has it off, so
-the masking that [Concepts](concepts.md#masking) describes does not happen until you do):
-
-```sh
-cat > guard.yaml <<'EOF'
-protection:
-  enabled: true
-EOF
-ambit upgrade --local --reuse-values -f guard.yaml
-```
-
-Without `--reuse-values`, `-f` replaces all values: your other settings would go back to the defaults of the chart. After
-the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
-`enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
-on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 ## To the release with deduplicated audit records (0.10.0)
 
@@ -244,7 +272,7 @@ No manual step. The audit tables and the values keep their meaning; the collecto
 - **Rolling back to 0.9.0** works: one collector pod, the 5-minute retry limit and the old 256Mi limit (512Mi with the export) come back, and the PodDisruptionBudget is removed. An Argo CD Application of your own (not the one `ambit init` makes) needs `prune: true` to remove the budget; without it the budget `maxUnavailable: 1` still allows the single pod of 0.9.0 to be evicted. A batch that waits for ClickHouse is lost after 5 minutes again.
 - **Alerts.** A new warning alert `AmbitAuditQueueWaiting` fires when a collector pod's queue for ClickHouse has not been empty for 15 minutes. `AmbitAuditSenderRefused` sums the refusals of all collector pods by namespace, so a sender whose refusals alternate between the pods still fires.
 
-## To the release that keeps only a hash of the first admin password
+## To the release that keeps only a hash of the first admin password (0.10.0)
 
 **No manual step.** Sign-in of the bootstrap admin (`admin@ambit.local`) keeps working with the same password. Earlier releases wrote the password of the bootstrap admin, in plain text, into the Secret `ambit-initial-admin` (key `password`). This release keeps only a salted bcrypt hash of it (key `hash`), so a person who can read Secrets in the namespace no longer reads the password.
 
@@ -323,6 +351,32 @@ From 0.1.0 to 0.9.0 both were on, as in ClickHouse's own default config. ClickHo
 No query text and no table data is a field of the report. As with every connection, the receiver saw the address that it came from.
 
 The upgrade starts the ClickHouse Pod again, one time. With your own ClickHouse, Ambit does not set this: check `send_crash_reports` in its config. No chart value switches the bundled ClickHouse's reports on again; a rollback to 0.9.0 does.
+
+## To the release that asks servers in MCP 2025-11-25 (0.10.0)
+
+No Helm value changes. `ambit-controller` now reads the tools of a server in MCP 2025-11-25. A server from an image that
+0.9.0 locked to a newer version restarts once after the upgrade, and calls that are in progress on it end. See
+[Server versions and restarts](mcp-gateway.md#server-versions-and-restarts).
+
+If a server describes a tool differently in 2025-11-25 than in the newer version, the tool shows as changed after the
+upgrade. With `protection.enabled` it is refused until an admin approves it. If a policy of your cluster checks the
+variables of `MCPServer` objects or pods, allow `AMBIT_SERVER_RESTART`. After a rollback to 0.9.0 these servers restart
+once more, and 0.9.0 locks them again.
+
+## To the release where the guard uses the newest tool list (0.10.0)
+
+No Helm value changes. Upgrade `ambit-crds` first, then `ambit`, as always (`ambit upgrade` does both in this order):
+`Server` has a new status field, `toolsReadAt`, which `ambit-controller` writes with each read of the server's tools.
+With the older CRD the field is dropped, and a tool of a shared server that a list showed changed stays refused until an
+admin approves it or `ambit-guard` restarts. With `protection.enabled`:
+
+- After a server goes back to a tool's approved definition, the tool works again after a later read of the server's
+  tools (at most about two times `protection.toolsRefresh`) and a new tool list: [Changed tools between two reads](concepts.md#changed-tools-between-two-reads).
+- On a server with `connection`, a call is refused when the gateway cannot tell which person calls: an API key made
+  before keys named their person (make a new key), and service accounts and agents that act as themselves.
+
+With `protection.enabled`, tools that ask for more input during a call (`resultType: input_required`) are not supported
+yet: the answer is withheld, and Audit shows `unchecked-kind`.
 
 ## To 0.9.0: what to do, in order (0.9.0)
 
@@ -425,32 +479,6 @@ No Helm value changes. This section completes [the release that binds each email
 - **Offboarding.** Offboarding records get `person` (the random person ID of the address at the offboarding; no provider account ID), and the console's Offboarding page shows it. When the identity provider creates a new SCIM user with an address that was offboarded, the address is unblocked and the owner record is marked `released`: the next sign-in binds a **new** person ID (generation + 1) and adopts nothing of the former person, also when the same provider account comes back. Reactivating the same SCIM user with PATCH `active=true` is unchanged and keeps the person.
 - **Erasure.** `POST /api/capture/erase` takes an optional `person` (the current person ID or one from `previous`). When the address had more than one person the API requires it and answers `400` without it; the console dialog asks "the current person (since …)" or "the former person (until …)". The Sessions rows and the two printed statements are then limited to that person's period and records; the captured content is keyed by the email address, so erasing either person erases the captured content of the address and marks it as never captured again. After erasing the current person, the owner record keeps only `subjectHash` for each identity (`subject` is cleared), so reuse detection still works and the held-address dialog shows "an earlier account": "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash." Rows before the upgrade keep their meaning; no table is changed.
 - **Rollback.** The 0.8.x gateway policy simply ignores `ambit.person`; the old console and exports ignore the new `person` fields and columns. The erasure API's `person` field is ignored by an older console, which erases by address only.
-
-## To the release that asks servers in MCP 2025-11-25 (0.10.0)
-
-No Helm value changes. `ambit-controller` now reads the tools of a server in MCP 2025-11-25. A server from an image that
-0.9.0 locked to a newer version restarts once after the upgrade, and calls that are in progress on it end. See
-[Server versions and restarts](mcp-gateway.md#server-versions-and-restarts).
-
-If a server describes a tool differently in 2025-11-25 than in the newer version, the tool shows as changed after the
-upgrade. With `protection.enabled` it is refused until an admin approves it. If a policy of your cluster checks the
-variables of `MCPServer` objects or pods, allow `AMBIT_SERVER_RESTART`. After a rollback to 0.9.0 these servers restart
-once more, and 0.9.0 locks them again.
-
-## To the release where the guard uses the newest tool list (0.10.0)
-
-No Helm value changes. Upgrade `ambit-crds` first, then `ambit`, as always (`ambit upgrade` does both in this order):
-`Server` has a new status field, `toolsReadAt`, which `ambit-controller` writes with each read of the server's tools.
-With the older CRD the field is dropped, and a tool of a shared server that a list showed changed stays refused until an
-admin approves it or `ambit-guard` restarts. With `protection.enabled`:
-
-- After a server goes back to a tool's approved definition, the tool works again after a later read of the server's
-  tools (at most about two times `protection.toolsRefresh`) and a new tool list: [Changed tools between two reads](concepts.md#changed-tools-between-two-reads).
-- On a server with `connection`, a call is refused when the gateway cannot tell which person calls: an API key made
-  before keys named their person (make a new key), and service accounts and agents that act as themselves.
-
-With `protection.enabled`, tools that ask for more input during a call (`resultType: input_required`) are not supported
-yet: the answer is withheld, and Audit shows `unchecked-kind`.
 
 ## To the release where MCP tasks are not supported yet (0.9.0)
 

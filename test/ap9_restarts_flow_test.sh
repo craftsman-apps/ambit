@@ -253,16 +253,17 @@ ap9_wait_extras kstate '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000'
 check "extras: refreshed counts keep the original confirmed, drained and error values" "$(cat "$RAW/counts.tsv")" "kstate	2	2	2	0	0	0	false	false	3	2"
 
 # --- part 1c: ap9_wait_pod_gone only takes NotFound as gone, not any kubectl error
+# 2 seconds, not 1: with 1, a second that changes right after the deadline is set leaves no loop pass at all.
 NS=ambit-system
 kubectl() { echo "The connection to the server was refused" >&2; return 1; }
-if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: kubectl error is not gone" no yes; else check "pod-gone: kubectl error is not gone" yes yes; fi
+if ap9_wait_pod_gone gone-pod 2; then check "pod-gone: kubectl error is not gone" no yes; else check "pod-gone: kubectl error is not gone" yes yes; fi
 check_contains "pod-gone: the kubectl error is kept" "$AP9_POD_GONE_ERROR" "connection to the server was refused"
 kubectl() { echo 'Error from server (NotFound): deployments.apps "gone-pod" not found' >&2; return 1; }
-if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: another NotFound object is not gone" no yes; else check "pod-gone: another NotFound object is not gone" yes yes; fi
+if ap9_wait_pod_gone gone-pod 2; then check "pod-gone: another NotFound object is not gone" no yes; else check "pod-gone: another NotFound object is not gone" yes yes; fi
 kubectl() { echo 'Error from server (NotFound): pods "other-pod" not found' >&2; return 1; }
-if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: another pod NotFound is not gone" no yes; else check "pod-gone: another pod NotFound is not gone" yes yes; fi
+if ap9_wait_pod_gone gone-pod 2; then check "pod-gone: another pod NotFound is not gone" no yes; else check "pod-gone: another pod NotFound is not gone" yes yes; fi
 kubectl() { echo 'Error from server (NotFound): pods "gone-pod" not found' >&2; return 1; }
-if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: exact NotFound is gone" yes yes; else check "pod-gone: exact NotFound is gone" no yes; fi
+if ap9_wait_pod_gone gone-pod 2; then check "pod-gone: exact NotFound is gone" yes yes; else check "pod-gone: exact NotFound is gone" no yes; fi
 
 # --- part 2: test/restarts.sh flow with stubs
 STUB=$(mktemp -d)

@@ -805,6 +805,21 @@ if not os.environ.get("NO_RESTART"):
     check("7c ... and the refusal is recorded (oauth-sign-in / challenge-used)", wait(lambda: any(
         re.search(r'\barea"?[=:]"?oauth-sign-in\b', l) and re.search(r'\breason"?[=:]"?challenge-used\b', l)
         for l in kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since-time=" + t0).splitlines() if "refused" in l), 30))
+    # ... and a consent ticket that was removed: the consent page is open, the decision is refused and recorded, no agent is made
+    tickets = lambda: set(vk("EVAL", "return redis.call('KEYS', 'ambit:oauth:ticket:consent:*')", "0").split())
+    old_tickets = tickets()
+    b7c = Browser()
+    kind, det = sign_in(b7c, CID, "alice", consent=False)
+    mine = tickets() - old_tickets  # the ticket of this sign-in: its name comes from a random id, so it is found by what is new
+    removed = len(mine) == 1 and vk("DEL", mine.pop()) == "1"
+    form7c = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', det[1])) if kind == "consent" else {}
+    agents7c = len(console_state()["created"])
+    before7c = count_refusals("oauth-consent", "challenge-used")
+    st = post({**form7c, "action": "allow", "server": "time"}, {"Origin": ISS}, b7c)[0] if form7c else 0
+    recorded = fresh_refusal("oauth-consent", "challenge-used", before7c, 15)
+    check("7c a consent whose ticket Valkey removed is refused and recorded (oauth-consent / challenge-used), and makes no agent",
+          removed and st == 400 and recorded and len(console_state()["created"]) == agents7c,
+          (kind, removed, st, recorded, len(console_state()["created"]) - agents7c))
 console_post("/_refuse?msg=you+have+10+agents+already")
 kind, det = sign_in(Browser(), CID, "alice")
 check("7 consent: when the console refuses the agent, the platform gets access_denied and nothing is issued", kind == "error" and det.get("error") == "access_denied", (kind, det.get("error") if isinstance(det, dict) else None))

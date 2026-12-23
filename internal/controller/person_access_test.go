@@ -108,8 +108,9 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 	servers := []v1.Server{server("crm", "https://crm.example/mcp", ""), server("wiki", "https://wiki.example/mcp", ""),
 		// Refused: the app is bound to another address, so nobody reaches it, whatever a rule says.
 		server("moved", "https://elsewhere.example/mcp", "jira"),
-		// Refused: a value from a Secret of Ambit's own.
-		{ObjectMeta: om("thief"), Spec: v1.ServerSpec{Image: "x", Env: []v1.ServerEnv{{Name: "K", SecretKeyRef: &v1.SecretKeyRef{Name: "ambit-own", Key: "k"}}}}},
+		// Refused: a value from a Secret of Ambit's own. It has answered before, so nothing else keeps it out.
+		{ObjectMeta: om("thief"), Spec: v1.ServerSpec{Image: "x", Env: []v1.ServerEnv{{Name: "K", SecretKeyRef: &v1.SecretKeyRef{Name: "ambit-own", Key: "k"}}}},
+			Status: v1.ServerStatus{Conditions: []metav1.Condition{{Type: "Serving", Status: metav1.ConditionTrue}}}},
 		// Refused: on the front door without the acknowledgment.
 		{ObjectMeta: om("front"), Spec: v1.ServerSpec{URL: "https://front.example/mcp", FrontDoor: &v1.ServerFrontDoor{Enabled: true}}},
 		// An image server that has never answered is no target of the gateway yet; one that has is.
@@ -236,6 +237,21 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 		for _, server := range []string{"moved", "gone", "thief", "front", "booting"} { // refused, not there or not yet a target
 			if _, ok := got.Servers[server]; ok {
 				t.Errorf("%s: %s is listed: %+v", name, server, got.Servers[server])
+			}
+		}
+	}
+}
+
+// PersonAccessOf reads rules field by field. A new field must be read there too, or be listed here as one that lets nobody in.
+func TestPersonAccessKnowsEveryAccessField(t *testing.T) {
+	for typ, known := range map[reflect.Type][]string{
+		reflect.TypeFor[Access]():            {"AllSignedIn", "Groups", "Users"},
+		reflect.TypeFor[v1.AccessRuleSpec](): {"DisplayName", "Groups", "Users", "AllSignedIn", "Models", "Servers"},
+		reflect.TypeFor[v1.ServerAccess]():   {"Name", "Tools", "Arguments"},
+	} {
+		for i := range typ.NumField() {
+			if f := typ.Field(i).Name; !slices.Contains(known, f) {
+				t.Errorf("%s.%s: does PersonAccessOf have to read it?", typ.Name(), f)
 			}
 		}
 	}

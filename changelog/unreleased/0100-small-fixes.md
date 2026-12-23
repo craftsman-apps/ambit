@@ -1,1 +1,2 @@
 - Service accounts: `POST /api/admin/service-accounts` now keeps the `displayName` that is sent with an explicit `name`. Before, the account was stored with an empty display name.
+- Docs: the test directory in the models-per-team guide now sets `LDAP_DOMAIN` to `acme.test`, so its entries and the Dex connector match and the directory starts.

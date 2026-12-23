@@ -319,7 +319,7 @@ jobs:
       # Artifact Hub reads artifacthub-repo.yml (only the repositoryID of the verified publisher) from the tag
       # `artifacthub.io` of each chart in the registry. The file of a chart is charts/<chart>/artifacthub-repo.yml. It
       # may hold nothing but `repositoryID:` (the project publishes without names or e-mail addresses: no `owners:`).
-      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with: { version: 1.4.0 }
       - name: Artifact Hub metadata of each chart (tag artifacthub.io)
         run: |

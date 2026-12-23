@@ -458,6 +458,9 @@ evidence:
       queueBytes: 8388608  # 8 MiB
   collector:
     image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    # Collector pods. Two keep one collector ready while the other restarts or its node drains; a cluster with one node
+    # still runs both (the node rules are preferred, not required). The memory limit below is for each pod.
+    replicas: 2
     resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
 
 notifications:

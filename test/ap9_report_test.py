@@ -629,6 +629,20 @@ def test_restarts_helpers(tmp):
     check(d["available"] is True and d["drained"] is False, f"queue not empty: {d}")
     d = ap9_report.collector_drained('otelcol_exporter_queue_size{exporter="otlp"} 0\notelcol_exporter_in_flight_requests{exporter="otlp"} 0\n')
     check(d["available"] is False and d["drained"] is False, f"other exporter does not drain clickhouse: {d}")
+    # Two collector pods: every pod must be drained; the one with the work decides (in any order).
+    two = ('otelcol_exporter_queue_size{exporter="clickhouse",pod="a"} 0\n'
+           'otelcol_exporter_in_flight_requests{exporter="clickhouse",pod="a"} 0\n'
+           'otelcol_exporter_queue_size{exporter="clickhouse",pod="b"} 0\n'
+           'otelcol_exporter_in_flight_requests{exporter="clickhouse",pod="b"} 0\n')
+    d = ap9_report.collector_drained(two)
+    check(d["available"] is True and d["drained"] is True and d["queue_size"] == 0, f"two drained collectors: {d}")
+    one_busy = ('otelcol_exporter_queue_size{exporter="clickhouse",pod="a"} 0\n'
+                'otelcol_exporter_in_flight_requests{exporter="clickhouse",pod="a"} 0\n'
+                'otelcol_exporter_queue_size{exporter="clickhouse",pod="b"} 2\n'
+                'otelcol_exporter_in_flight_requests{exporter="clickhouse",pod="b"} 1\n')
+    d = ap9_report.collector_drained(one_busy)
+    check(d["available"] is True and d["drained"] is False and d["queue_size"] == 2 and d["in_flight_requests"] == 1,
+          f"one busy collector keeps the count unconfirmed: {d}")
 
 
 def test_cluster_guard(tmp):

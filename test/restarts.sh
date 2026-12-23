@@ -358,16 +358,20 @@ if not done:
 open(path, "w").write("\n".join(out) + "\n")
 PY
 }
-# ap9_collector_metrics: the collector's internal Prometheus metrics, read from the sender pod through the collector
-# pod IP (the NetworkPolicy leaves port 8888 open). Prints the metrics; returns 1 when no collector pod answers.
+# ap9_collector_metrics: the internal Prometheus metrics of every Running collector pod, read from the sender pod through
+# the pod IP (the NetworkPolicy leaves port 8888 open) and printed one after the other. Returns 1 when no collector pod
+# answers. With two collectors, a drained count needs every one of them to have an empty queue and no send in flight.
 # shellcheck disable=SC2329
 ap9_collector_metrics() {
-  local pod ip
-  pod=$(ap9_pod_for collector || true)
-  [[ -n "$pod" ]] || return 1
-  ip=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.podIP}' 2>/dev/null || true)
-  [[ -n "$ip" ]] || return 1
-  exec_pod curl -fsS --max-time 5 "http://$ip:8888/metrics" 2>/dev/null
+  local pods pod ip out
+  pods=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+  [[ -n "$pods" ]] || return 1
+  for pod in $pods; do
+    ip=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.podIP}' 2>/dev/null || true)
+    [[ -n "$ip" ]] || return 1
+    out=$(exec_pod curl -fsS --max-time 5 "http://$ip:8888/metrics" 2>/dev/null) || return 1
+    printf '%s\n' "$out"
+  done
 }
 
 # --- quiet run: the same count with no pod stopped must lose 0 records and have no duplicates

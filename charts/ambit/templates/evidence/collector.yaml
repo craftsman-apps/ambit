@@ -17,6 +17,8 @@
 {{- end }}
 {{- end }}{{ end }}
 {{- if .Values.evidence.enabled }}
+{{- $collectorReplicas := int (.Values.evidence.collector.replicas | default 2) }}
+{{- if lt $collectorReplicas 1 }}{{ fail "evidence.collector.replicas must be 1 or more" }}{{ end }}
 {{- $config := tpl (.Files.Get "files/otel-collector.yaml") . }}
 {{- /* The checksum of the config is in the name of the ConfigMap: a new config is a new ConfigMap, so a pod always starts with the config that matches its spec. Helm removes the old ConfigMap. */}}
 {{- $configName := printf "ambit-otel-collector-%s" ($config | sha256sum | trunc 10) }}
@@ -34,7 +36,7 @@ metadata:
   name: ambit-otel-collector
   labels: { app.kubernetes.io/name: ambit-otel-collector }
 spec:
-  replicas: 1
+  replicas: {{ $collectorReplicas }}
   selector:
     matchLabels: { app.kubernetes.io/name: ambit-otel-collector }
   template:
@@ -42,8 +44,25 @@ spec:
       labels: { app.kubernetes.io/name: ambit-otel-collector }
       annotations: { checksum/config: {{ $config | sha256sum | trunc 16 | quote }} }
     spec:
+      # 5 s preStop to leave the Service endpoints, plus time for the exporter to send what is queued.
+      terminationGracePeriodSeconds: 60
       automountServiceAccountToken: false
       securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      # Preferred rules only: a cluster with one node still starts both pods. Spread collectors across nodes and, when
+      # possible, keep them away from the bundled ClickHouse's node.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector: { matchLabels: { app.kubernetes.io/name: ambit-otel-collector } }
+                topologyKey: kubernetes.io/hostname
+            {{- if not (include "ambit.clickhouse.external" .) }}
+            - weight: 50
+              podAffinityTerm:
+                labelSelector: { matchLabels: { app.kubernetes.io/name: ambit-clickhouse } }
+                topologyKey: kubernetes.io/hostname
+            {{- end }}
       {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
       initContainers:
         # The CA of the export (evidence.export.otlp.tls.caSecret) is checked here, before the collector starts: a collector that is given a CA
@@ -94,6 +113,8 @@ spec:
           ports: [{ name: otlp, containerPort: 4317 }, { name: metrics, containerPort: 8888 }, { name: health, containerPort: 13133 }{{ if include "ambit.export.enabled" . }}, { name: export-metrics, containerPort: 8889 }{{ end }}]
           # Not ready until the pipelines run; until then the gateway's records would be lost (helm --wait waits for this).
           readinessProbe: { httpGet: { path: /, port: health }, periodSeconds: 2 }
+          # Removed from the Service before SIGTERM; this wait lets the gateways notice before the collector stops.
+          lifecycle: { preStop: { sleep: { seconds: 5 } } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           {{- /* With the export on, the default memory limit (256Mi) becomes 512Mi: the export queue lives in the same memory (docs/audit.md). A limit the user set is kept. */}}
           {{- $res := deepCopy .Values.evidence.collector.resources }}
@@ -121,6 +142,18 @@ spec:
         - { name: export-ca-secret, secret: { secretName: {{ .Values.evidence.export.otlp.tls.caSecret | quote }}, optional: true, items: [{ key: ca.crt, path: ca.crt }] } }
         - { name: export-ca, emptyDir: { sizeLimit: 1Mi } }
         {{- end }}
+{{- if gt $collectorReplicas 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ambit-otel-collector
+  labels: { app.kubernetes.io/name: ambit-otel-collector }
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: ambit-otel-collector }
+{{- end }}
 ---
 # The OTLP port takes records from Ambit's own senders only: the gateways' access logs, and the guard, the controller, the console,
 # the sign-in service and the front of its Hydra pods. The metrics and health ports stay open to scrapes and probes. A new sender must be added here.

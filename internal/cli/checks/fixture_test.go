@@ -86,6 +86,7 @@ type fx struct {
 	minor              string
 	values             map[string]any // check -f
 	forward            http.HandlerFunc
+	forwardPod         func(pod string) http.HandlerFunc
 	forwardErr         error
 	deep               bool
 	token              string
@@ -134,6 +135,18 @@ func (f fx) env(t *testing.T) *Env {
 			return 0, nil, f.forwardErr
 		}
 		s := httptest.NewServer(f.forward)
+		t.Cleanup(s.Close)
+		return s.Listener.Addr().(*net.TCPAddr).Port, func() {}, nil
+	}
+	e.ForwardPod = func(_ context.Context, pod string, _ int) (int, func(), error) {
+		if f.forwardErr != nil {
+			return 0, nil, f.forwardErr
+		}
+		h := f.forward
+		if f.forwardPod != nil {
+			h = f.forwardPod(pod)
+		}
+		s := httptest.NewServer(h)
 		t.Cleanup(s.Close)
 		return s.Listener.Addr().(*net.TCPAddr).Port, func() {}, nil
 	}

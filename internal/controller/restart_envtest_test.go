@@ -344,3 +344,15 @@ func TestHTTPImageServerIsNotRestarted(t *testing.T) {
 		t.Fatalf("restart value %q", v)
 	}
 }
+
+// Audit-only mode still restarts a locked server: the variable is on the MCPServer object the pass writes.
+func TestAuditOnlyModeGetsTheRestartVariable(t *testing.T) {
+	w := newRestartWorld(t)
+	r := w.controller(envClient)
+	r.AccessMode = "audit"
+	w.start(r)
+	if v, _ := w.env(); v != "1" {
+		t.Fatalf("restart value %q in audit-only mode", v)
+	}
+	w.ready(metav1.ConditionFalse, "Restarting")
+}

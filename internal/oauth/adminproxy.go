@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
@@ -37,6 +38,9 @@ const podNameExtra = "authentication.kubernetes.io/pod-name"
 // token on every admin call, and a TokenReview for each would let a burst of calls use up the client's rate limit. A refusal or
 // an error is never kept. So a token stays accepted for up to guardKeep after its pod is deleted.
 //
+// A refusal is logged with its reason (and the API server's text when it gives one; never the token), at most one line for each
+// reason in guardLogEvery.
+//
 // Calls with the same new token at the same moment share one TokenReview (singleflight). A review of a token that is not kept costs
 // the API server a call, so each source address has its own limit on them (guardReviewRate): a caller that sends many invalid tokens
 // is refused with 429 (RefusedBusy) at once, instead of using up the budget of the client that the real callers share. A kept token
@@ -48,6 +52,7 @@ type ServiceAccountGuard struct {
 	Now      func() time.Time // tests; nil is time.Now
 	// Refuse answers a refused request; nil answers with the HTTP status codes described above (the Dex proxy answers in gRPC).
 	Refuse func(w http.ResponseWriter, r *http.Request, why Refusal)
+	log    *slog.Logger // tests; nil is slog.Default()
 }
 
 // Refusal is the reason that the guard refuses a request.
@@ -90,7 +95,38 @@ const (
 	guardReviewBurst   = 10  // at once
 	guardMaxSources    = 256 // source addresses tracked; more means something else: all are dropped (they start with a full burst)
 	guardReviewTimeout = 10 * time.Second
+	// At most one log line for each reason in this time, however often a caller repeats its refused call. Refusals left out are
+	// not counted in a later line.
+	guardLogEvery    = 10 * time.Second
+	guardLogErrorMax = 200 // characters of the API server's text logged as an error value
 )
+
+// The reasons a refusal is logged with. The token and nothing of it is ever logged; the API server's text (Status.Error, or the
+// error of the review call) is cut to guardLogErrorMax characters and written as a value.
+const (
+	reasonNoToken          = "no token"
+	reasonNotAuthenticated = "not authenticated"
+	reasonWrongAudience    = "wrong audience"
+	reasonOtherAccount     = "other account"
+	reasonNoPod            = "no pod"
+	reasonCannotCheck      = "cannot check"
+	reasonBusy             = "busy"
+)
+
+// guardRefusal is both the answer to a caller (why) and what its log line says (reason, detail).
+type guardRefusal struct {
+	why    Refusal
+	reason string
+	detail string
+}
+
+// cutReviewError keeps the first guardLogErrorMax characters of text from the API server.
+func cutReviewError(text string) string {
+	if utf8.RuneCountInString(text) <= guardLogErrorMax {
+		return text
+	}
+	return string([]rune(text)[:guardLogErrorMax])
+}
 
 // Wrap guards one handler. Wrap each handler of a server separately only when they need no common state: the kept tokens and the
 // review limits are the guard's own (see Middleware).
@@ -103,10 +139,32 @@ func (g ServiceAccountGuard) Middleware() func(http.Handler) http.Handler {
 	if now == nil {
 		now = time.Now
 	}
+	logger := g.log
+	if logger == nil {
+		logger = slog.Default()
+	}
 	var mu sync.Mutex
 	kept := map[[32]byte]time.Time{}      // SHA-256 of the token: until when it is accepted
 	sources := map[string]*rate.Limiter{} // reviews of new tokens, by the caller's address
+	logged := map[string]time.Time{}      // each reason: when it was last logged
 	var flight singleflight.Group         // one review for the calls with the same new token
+	// logRefusal says why a caller was refused: one line for each reason in guardLogEvery. Repeated refusals in that time are
+	// left out, and not counted.
+	logRefusal := func(r guardRefusal) {
+		t := now()
+		mu.Lock()
+		if last, seen := logged[r.reason]; seen && t.Sub(last) < guardLogEvery {
+			mu.Unlock()
+			return
+		}
+		logged[r.reason] = t
+		mu.Unlock()
+		attrs := []any{"reason", r.reason}
+		if d := cutReviewError(r.detail); d != "" {
+			attrs = append(attrs, "error", d)
+		}
+		logger.Warn("hydra admin proxy refused a caller", attrs...)
+	}
 	allow := func(src string) bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -122,29 +180,34 @@ func (g ServiceAccountGuard) Middleware() func(http.Handler) http.Handler {
 	}
 	// check asks the API server about a token that is not kept, and keeps it when it is accepted. It runs once for all calls with the
 	// same token that arrive together, so the context is its own: one caller that goes away must not fail the others.
-	check := func(tok string, key [32]byte, src string) Refusal {
+	check := func(tok string, key [32]byte, src string) guardRefusal {
 		// A call that missed the kept tokens but joined this flight late (after another flight kept the token) must not review it again.
 		mu.Lock()
 		keptUntil, hit := kept[key]
 		mu.Unlock()
 		if hit && now().Before(keptUntil) {
-			return accepted
+			return guardRefusal{why: accepted}
 		}
 		if !allow(src) {
-			return RefusedBusy
+			return guardRefusal{RefusedBusy, reasonBusy, ""}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), guardReviewTimeout)
 		defer cancel()
 		tr := &authnv1.TokenReview{Spec: authnv1.TokenReviewSpec{Token: tok, Audiences: []string{g.Audience}}}
 		if err := g.Review(ctx, tr); err != nil {
-			slog.Error("token review failed", "err", err)
-			return RefusedCannotCheck
+			return guardRefusal{RefusedCannotCheck, reasonCannotCheck, err.Error()}
 		}
-		if !tr.Status.Authenticated || !slices.Contains(tr.Status.Audiences, g.Audience) {
-			return RefusedBadToken
+		if !tr.Status.Authenticated {
+			return guardRefusal{RefusedBadToken, reasonNotAuthenticated, tr.Status.Error}
 		}
-		if !slices.Contains(g.Subjects, tr.Status.User.Username) || len(tr.Status.User.Extra[podNameExtra]) == 0 {
-			return RefusedOtherAccount
+		if !slices.Contains(tr.Status.Audiences, g.Audience) {
+			return guardRefusal{RefusedBadToken, reasonWrongAudience, tr.Status.Error}
+		}
+		if !slices.Contains(g.Subjects, tr.Status.User.Username) {
+			return guardRefusal{RefusedOtherAccount, reasonOtherAccount, tr.Status.Error}
+		}
+		if len(tr.Status.User.Extra[podNameExtra]) == 0 {
+			return guardRefusal{RefusedOtherAccount, reasonNoPod, tr.Status.Error}
 		}
 		until := now().Add(guardKeep)
 		if exp, ok := tokenExpiry(tok); ok && exp.Before(until) {
@@ -156,12 +219,13 @@ func (g ServiceAccountGuard) Middleware() func(http.Handler) http.Handler {
 		}
 		kept[key] = until
 		mu.Unlock()
-		return accepted
+		return guardRefusal{why: accepted}
 	}
 	return func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 			if !ok || tok == "" || len(tok) > 16<<10 {
+				logRefusal(guardRefusal{why: RefusedNoToken, reason: reasonNoToken})
 				g.refuse(w, r, RefusedNoToken)
 				return
 			}
@@ -179,8 +243,9 @@ func (g ServiceAccountGuard) Middleware() func(http.Handler) http.Handler {
 					src = r.RemoteAddr
 				}
 				v, _, _ := flight.Do(string(key[:]), func() (any, error) { return check(tok, key, src), nil })
-				if why := v.(Refusal); why != accepted {
-					g.refuse(w, r, why)
+				if ref := v.(guardRefusal); ref.why != accepted {
+					logRefusal(ref)
+					g.refuse(w, r, ref.why)
 					return
 				}
 			}

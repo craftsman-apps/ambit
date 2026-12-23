@@ -1,0 +1,1 @@
+- The sign-in admin proxy now says in its log why it refused a caller (no token, not authenticated, wrong audience, another account, no pod) and, when the API server gives one, the API server's text; at most one line for each reason in 10 seconds. The token is never logged.

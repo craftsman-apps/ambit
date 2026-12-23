@@ -64,7 +64,8 @@ docker network create "$net" >/dev/null
 # The data and log directories live in the temp directory: ClickHouse writes no anonymous Docker volume, and the test
 # also runs on a machine whose Docker disk is nearly full.
 mkdir -p "$W/chdata" "$W/chlog"; chmod 777 "$W/chdata" "$W/chlog"
-docker run -d --name "$ch" --network "$net" --hostname "$ch" -e CLICKHOUSE_SKIP_USER_SETUP=1 \
+# ClickHouse runs as the caller, so that the cleanup can remove what it writes (Linux keeps the container's owner).
+docker run -d --name "$ch" --user "$(id -u):$(id -g)" --network "$net" --hostname "$ch" -e CLICKHOUSE_SKIP_USER_SETUP=1 \
   -v "$W/chdata:/var/lib/clickhouse" -v "$W/chlog:/var/log/clickhouse-server" \
   -v "$W/users-async.xml:/etc/clickhouse-server/users.d/zz-async.xml:ro" \
   -v "$W/logs.xml:/etc/clickhouse-server/config.d/zz-logs.xml:ro" \

@@ -714,6 +714,10 @@ class Failed(unittest.TestCase):
         self.assertTrue(by["restarts"]["detail"]["allowDuplicates"])
         self.assertFalse(by["restarts"]["detail"]["stops"][1]["planned"])
         self.assertEqual(len(by["restarts"]["detail"]["lost"]), 1)
+        rule = by["restarts"]["detail"]["passRule"]
+        self.assertIn("except collector+clickhouse, where store-away records are allowed and counted", rule)
+        self.assertIn("within 2 s before the container ended (1 s tolerance for whole-second times)", rule)
+        self.assertIn("including one written with no HTTP answer", rule)
 
         def g(d):
             d["stops"][0]["lost_records"] = 2

@@ -142,11 +142,18 @@ ap9_ch() {
     *) return 1 ;;
   esac
 }
-ap9_ch_stdin() { cat > /dev/null; printf 'block\taaaaaaaaaaaaaaaa\ndone\t\n'; }
+ap9_ch_stdin() {
+  local sql; sql=$(cat)
+  case "$sql" in
+    *"ifNull(sum(c)"*) printf 'block\t1\t1\t0\t0\t0\ntotal\t0\t0\t0\t0\t0\n' ;;
+    *) printf 'block\taaaaaaaaaaaaaaaa\ndone\t\n' ;;
+  esac
+}
 ap9_wait_extras k1 '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000' true >/dev/null
 check "extras: gaps ok and gap row" "$(cat "$RAW/gaps.tsv" | tr '\n' '|')" "k1	ok|k1	gap	gap-1	gateway	unclean-stop	2026-12-23T10:00:08Z	2026-12-23T10:00:10Z	2026-12-23 10:00:10.000000000|"
 check "extras: matched ok and hash row" "$(cat "$RAW/matched.tsv" | tr '\n' '|')" "k1	ok|k1	hash	aaaaaaaaaaaaaaaa|"
 check "extras: console ok row" "$(cat "$RAW/console.tsv")" "k1	ok	4	0"
+check "extras: refreshed counts row is written" "$(cat "$RAW/counts.tsv")" "k1	1	1	1	0	0	0	true	true	0	0"
 printf 'bbbbbbbbbbbbbbbb\t2026-12-23T10:01:08.100Z\t200\n' > "$RAW/hashes-k2.txt"
 ap9_ch() { return 1; }
 ap9_ch_stdin() { cat > /dev/null; return 1; }
@@ -170,18 +177,57 @@ ap9_ch() {
     *) return 1 ;;
   esac
 }
-ap9_ch_stdin() { cat > /dev/null; printf 'done\t\n'; }
+ap9_ch_stdin() {
+  local sql; sql=$(cat)
+  case "$sql" in
+    *"ifNull(sum(c)"*) printf 'block\t1\t1\t0\t0\t0\ntotal\t0\t0\t0\t0\t0\n' ;;
+    *) printf 'done\t\n' ;;
+  esac
+}
 ap9_wait_extras k3 '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000' false >/dev/null
 check_contains "extras: a late gap result is seen after another poll" "$(cat "$RAW/gaps.tsv")" "k3	gap	gap-late	gateway	unclean-stop"
 check "extras: polled more than once" "$([[ $(cat "$TMP/late.calls") -ge 2 ]] && echo yes || echo no)" yes
+
+# A late duplicate or a late record during the extra wait is read again and replaces the window's counts row.
+for case_name in dup record; do
+  RAW=$TMP/raw-late-$case_name; mkdir -p "$RAW"
+  : > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"; : > "$RAW/counts.tsv"
+  printf 'k-%s\t2\t2\t2\t0\t0\t0\ttrue\ttrue\t0\t0\n' "$case_name" > "$RAW/counts.tsv"
+  printf 'aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\t200\nbbbbbbbbbbbbbbbb\t2026-12-23T10:00:08.200Z\t200\n' > "$RAW/hashes-k-$case_name.txt"
+  : > "$TMP/late-$case_name.calls"
+  EXTRAS_STABLE=1 EXTRAS_POLL=1 EXTRAS_TIMEOUT=8
+  ap9_ch() { printf '0\t0\n'; }
+  ap9_ch_stdin() {
+    local sql n; sql=$(cat)
+    case "$sql" in
+      *"ifNull(sum(c)"*)
+        n=$(( $(cat "$TMP/late-$case_name.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$TMP/late-$case_name.calls"
+        if [[ "$case_name" == dup ]] && (( n >= 2 )); then printf 'block\t3\t2\t1\t1\t0\ntotal\t0\t0\t0\t0\t0\n'
+        elif [[ "$case_name" == record ]] && (( n >= 2 )); then printf 'block\t2\t2\t0\t0\t0\ntotal\t0\t0\t0\t0\t0\n'
+        else printf 'block\t%s\t%s\t0\t0\t0\ntotal\t0\t0\t0\t0\t0\n' "$([[ $case_name == dup ]] && echo 2 || echo 1)" "$([[ $case_name == dup ]] && echo 2 || echo 1)"; fi ;;
+      *) printf 'block\taaaaaaaaaaaaaaaa\nblock\tbbbbbbbbbbbbbbbb\ndone\t\n' ;;
+    esac
+  }
+  ap9_wait_extras "k-$case_name" '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000' false >/dev/null
+  if [[ "$case_name" == dup ]]; then
+    check "extras: a late duplicate is read again in the settled counts" "$(awk -F'\t' '{print $3" "$4" "$5}' "$RAW/counts.tsv")" "3 2 1"
+  else
+    check "extras: a late record is read again in the settled counts" "$(awk -F'\t' '{print $3" "$4" "$5}' "$RAW/counts.tsv")" "2 2 0"
+  fi
+  check "extras: late $case_name polled more than once" "$([[ $(cat "$TMP/late-$case_name.calls") -ge 2 ]] && echo yes || echo no)" yes
+done
 
 # --- part 1c: ap9_wait_pod_gone only takes NotFound as gone, not any kubectl error
 NS=ambit-system
 kubectl() { echo "The connection to the server was refused" >&2; return 1; }
 if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: kubectl error is not gone" no yes; else check "pod-gone: kubectl error is not gone" yes yes; fi
 check_contains "pod-gone: the kubectl error is kept" "$AP9_POD_GONE_ERROR" "connection to the server was refused"
+kubectl() { echo 'Error from server (NotFound): deployments.apps "gone-pod" not found' >&2; return 1; }
+if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: another NotFound object is not gone" no yes; else check "pod-gone: another NotFound object is not gone" yes yes; fi
+kubectl() { echo 'Error from server (NotFound): pods "other-pod" not found' >&2; return 1; }
+if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: another pod NotFound is not gone" no yes; else check "pod-gone: another pod NotFound is not gone" yes yes; fi
 kubectl() { echo 'Error from server (NotFound): pods "gone-pod" not found' >&2; return 1; }
-if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: NotFound is gone" yes yes; else check "pod-gone: NotFound is gone" no yes; fi
+if ap9_wait_pod_gone gone-pod 1; then check "pod-gone: exact NotFound is gone" yes yes; else check "pod-gone: exact NotFound is gone" no yes; fi
 
 # --- part 2: test/restarts.sh flow with stubs
 STUB=$(mktemp -d)

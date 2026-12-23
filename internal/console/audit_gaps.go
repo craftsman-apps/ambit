@@ -287,6 +287,34 @@ func stoppedReady(p *corev1.Pod, c corev1.ContainerStatus, now time.Time) time.T
 	return t
 }
 
+// terminatedBefore is true when a pod that is now not ready has not been ready since before this terminated container
+// started: its Ready=False condition was set no later than the container's start. The condition keeps the time of the
+// last change to False (Kubernetes updates it only when the status changes); a pod that was Ready and then stopped has a
+// False time later than the start of the container that ran.
+func terminatedBefore(p *corev1.Pod, t *corev1.ContainerStateTerminated) bool {
+	readyFalse := readyChanged(p, corev1.ConditionFalse)
+	return !t.StartedAt.IsZero() && !readyFalse.IsZero() && !readyFalse.After(t.StartedAt.Time)
+}
+
+// terminationSeen says whether prev already showed this end of the container (a pod update repeats the terminated state,
+// and a restarted container keeps it in LastTerminationState).
+func terminationSeen(prev *corev1.Pod, name string, at time.Time) bool {
+	if prev == nil || at.IsZero() {
+		return false
+	}
+	for _, c := range prev.Status.ContainerStatuses {
+		if c.Name != name {
+			continue
+		}
+		for _, t := range []*corev1.ContainerStateTerminated{c.State.Terminated, c.LastTerminationState.Terminated} {
+			if t != nil && t.FinishedAt.Time.Equal(at) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // podEnds lists the ends that p shows; prev is the pod as it was seen before (nil: not seen).
 func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 	part := auditPart(p)
@@ -306,8 +334,16 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 				lost = lost || ran(c.Name)
 			default:
 				at := t.FinishedAt.Time
+				if terminationSeen(prev, c.Name, at) {
+					continue
+				}
 				if at.IsZero() {
 					at = now
+				}
+				// A collector that ended before its pod was ever ready never received a record (the new pod starts while
+				// ClickHouse restarts and exits at start): no record. When the console cannot be sure it records it.
+				if part == partCollector && t.ExitCode != 0 && terminatedBefore(p, t) {
+					continue
 				}
 				since := at
 				if t.Reason == "Unknown" { // containerd did not see the end (the node restarted): FinishedAt is when it came back

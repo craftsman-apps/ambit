@@ -184,9 +184,40 @@ func (a *Audit) runSummaries(ctx context.Context, db execer, days, callDays int,
 			if a.DB != nil {
 				go a.EnforceRetention(ctx, days, callDays) // removes the rows older than the retention, in the background (retention_store.go)
 			}
+			go a.runDedupWindows(ctx, db, retry) // after the collector runs with synchronous inserts, in the background
 			return
 		}
 		slog.Warn("savings summaries not created yet", "err", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(retry):
+		}
+	}
+}
+
+// runDedupWindows sets the ClickHouse deduplication window on the audit tables once the running collector sends
+// synchronous inserts (async_insert=0). Mixing the window with the asynchronous inserts of an older collector can lose
+// new records in a multi-entry flush on a partitioned table (ClickHouse 26.3), so the console waits for the collector
+// rollout to finish with the new configuration. If a.DedupAllowed is nil (tests), it applies the window at once.
+func (a *Audit) runDedupWindows(ctx context.Context, db execer, retry time.Duration) {
+	logged := false
+	for ctx.Err() == nil {
+		allowed := true
+		if a.DedupAllowed != nil {
+			var err error
+			allowed, err = a.DedupAllowed(ctx)
+			if err != nil {
+				if !logged {
+					logged = true
+					slog.Warn("audit duplicates: cannot read the collector configuration yet; the deduplication window is not set", "err", err)
+				}
+				allowed = false
+			}
+		}
+		if allowed {
+			ensureDedupWindows(ctx, db)
+			return
+		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(retry):

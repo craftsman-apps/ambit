@@ -503,6 +503,9 @@ def one(kind,name): return [x for x in docs if x['kind']==kind and __import__('f
 c=yaml.safe_load(one('ConfigMap','ambit-otel-collector-*')['data']['config.yaml'])
 dep=one('Deployment','ambit-otel-collector')['spec']['template']['spec']
 $1" <<<"$2" || { echo "FAIL chart: $3"; exit 1; }; }
+exq 'e=c["exporters"]["clickhouse"]
+assert e["async_insert"] is False and e["connection_params"]=={"async_insert":"0"}, e
+assert e["sending_queue"]["batch"]=={"enabled":False}, e["sending_queue"]' "$(ex)" "the collector sends synchronous inserts (async_insert=0 on the connection), so ClickHouse block deduplication drops only a repeated block"
 exq 'p=c["service"]["pipelines"]
 assert list(p)==["logs"] and p["logs"]["exporters"]==["clickhouse"], p
 assert list(c["exporters"])==["clickhouse"] and "connectors" not in c and "transform/export" not in c["processors"], c

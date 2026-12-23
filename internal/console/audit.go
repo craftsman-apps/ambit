@@ -47,6 +47,9 @@ type Audit struct {
 	CaptureKeys *CaptureKeys
 	// People returns the persons of an address (oldest first), for the current/former choice of the Audit page; nil: none known.
 	People func(ctx context.Context, email string) ([]PersonAt, error)
+	// DedupAllowed says whether the running collector sends synchronous inserts (async_insert=0) and its rollout has
+	// finished; nil in tests means the deduplication window can be applied at once. Set by the console main.
+	DedupAllowed func(ctx context.Context) (bool, error)
 
 	sumMu sync.Mutex
 	sum   summaryState

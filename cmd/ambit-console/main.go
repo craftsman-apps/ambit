@@ -461,6 +461,9 @@ func run(ctx context.Context) error {
 		}
 		audit = console.OpenAudit(console.ClickHouse{Addr: addr, User: os.Getenv("AMBIT_CLICKHOUSE_USER"),
 			Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE"), Password: pw, TLS: tlsc})
+		audit.DedupAllowed = func(ctx context.Context) (bool, error) {
+			return console.CollectorReadyForDedup(ctx, kube, ns)
+		}
 		audit.AgentOwners = keySvc.AgentOwners
 		audit.KeyAgents = keySvc.AgentKeyPrefixes
 		audit.CaptureKeys = captureKeys

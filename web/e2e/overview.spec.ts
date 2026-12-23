@@ -308,12 +308,12 @@ test("an approver's own request is not theirs to decide; a viewer is warned abou
   await expect(strip(page).getByTestId("need-key-agent")).toContainText("An agent key stops within 7 days: bot");
 });
 
-test("a budget counts as near its limit by a week group limit; a person limit does not count", async ({ page }) => {
+test("a budget counts as near its limit by a week group limit; a low person limit does not count", async ({ page }) => {
   const s = fresh();
   s.budgets = [budget("eng", 1, {}, [
     limit("day", "requests", "group", 100, 1, 1),
     limit("week", "dollars", "group", 100, 85, 85),
-    limit("month", "dollars", "person", 10, 99, 99),
+    { ...limit("month", "dollars", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 1, percent: 10 }] },
   ])];
   await open(page, s);
   const line = strip(page).getByTestId("need-budget");
@@ -368,14 +368,27 @@ test("a budget counts as near its limit by a person's dollars too", async ({ pag
   await expect(strip(page).getByTestId("need-budget")).toContainText("eng");
 });
 
-test("a budget counts as near its limit by a person's request limit from the limits list", async ({ page }) => {
+for (const [window, word] of [["day", "daily"], ["week", "weekly"], ["month", "monthly"]] as const) {
+  test(`a budget counts as near its limit by a person's ${window} limit from the limits list at 80%`, async ({ page }) => {
+    const s = fresh();
+    s.budgets = [budget("eng", 1, {}, [
+      { ...limit(window, "requests", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 8, percent: 80 }] },
+    ])];
+    await open(page, s);
+    await expect(strip(page).getByTestId("need-budget")).toContainText(`A budget is at 80% or more of its ${word} limit: eng`);
+  });
+}
+
+test("a person below 80% of a personal day, week or month limit, or near a per-minute limit, does not count", async ({ page }) => {
   const s = fresh();
   s.budgets = [budget("eng", 1, {}, [
-    limit("day", "requests", "person", 10, 0, 0),
+    { ...limit("day", "requests", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 7, percent: 79 }] },
+    { ...limit("week", "dollars", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 7.9, percent: 79 }] },
+    { ...limit("month", "dollars", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 7.9, percent: 79 }] },
+    { ...limit("minute", "requests", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 9, percent: 90 }] },
   ])];
-  s.budgets[0].limits = [{ ...limit("day", "requests", "person", 10, 0, 0), used: null, percent: null, users: [{ email: "a@example.com", used: 9, percent: 90 }] }];
   await open(page, s);
-  await expect(strip(page).getByTestId("need-budget")).toContainText("eng");
+  await expect(strip(page).getByTestId("need-budget")).toHaveCount(0);
 });
 
 test("a budget near its limit is 'near' in the menu, not 'soon'", async ({ page }) => {

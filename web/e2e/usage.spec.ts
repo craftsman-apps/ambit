@@ -556,7 +556,7 @@ test("a long custom period (400 days) draws one bar a day, with names for every 
   await expect(page.getByTestId("usage-bars").getByRole("listitem")).toHaveCount(400);
   expect(await noSideways(page)).toBe(true);
   await page.setViewportSize(PHONE);
-  expect(await noSideways(page)).toBe(true);
+  await expect.poll(() => noSideways(page)).toBe(true);
   // dense bars keep a visible top line on the MCP segment and no side border (the outline is the 3:1 distinction)
   const mcp = page.getByTestId("usage-bars").getByRole("listitem").last().locator("span.border-accent-text");
   expect(await mcp.first().evaluate((e) => { const c = getComputedStyle(e); return [c.borderTopWidth, c.borderLeftWidth, c.borderBottomWidth]; })).toEqual(["2px", "0px", "0px"]);

@@ -966,7 +966,8 @@ d=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='NetworkPolicy' 
 r=d['spec']['ingress']
 assert r==[{'from':[{'podSelector':{'matchLabels':{'gateway.networking.k8s.io/gateway-name':'ambit'}}}],'ports':[{'port':8081}]}], r  # no port 8080 rule without the front door, none open to all pods" <<<"$dflt" || { echo "FAIL chart: the ratelimit network policy opens only port 8081, to the gateway pods, without the front door"; exit 1; }
 ! grep -q '/json: the public front door' <<<"$dflt" || { echo "FAIL chart: the ratelimit Service publishes port 8080 only with the front door"; exit 1; }
-! grep -v 'ambit-public-session-key' <<<"$dflt" | grep -q 'ambit-public' || { echo "FAIL chart: nothing of the front door is rendered by default"; exit 1; }
+# no pipe into grep -q: with pipefail an early match ends the first grep with SIGPIPE, and ! would read that as "no match"
+! grep -q 'ambit-public' <<<"$(grep -v 'ambit-public-session-key' <<<"$dflt")" || { echo "FAIL chart: nothing of the front door is rendered by default"; exit 1; }
 ! grep -q 'ambit.ingress' <<<"$dflt" || { echo "FAIL chart: no ambit.ingress attribute without the front door"; exit 1; }
 ! grep -q -- '--public-gateway' <<<"$dflt" || { echo "FAIL chart: no controller flag without the front door"; exit 1; }
 fd=$(fdt) || { echo "FAIL chart: the front door values must render"; exit 1; }

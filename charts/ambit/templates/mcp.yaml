@@ -93,7 +93,7 @@ spec:
 # One MCP version and no open event streams (docs/mcp-gateway.md, "MCP versions"). The gateway answers these requests itself,
 # after authentication, authorization and rate limits (so a request without a key or token still gets the sign-in answer),
 # and no MCP server gets them. The header x-ambit-refusal names the reason for the access log (ambit.refusal).
-# It is a policy object on purpose: the admission policy ambit-public-routes of an older release is still active during an
+# It is a policy object on purpose: the admission policy for the public routes of an older release is still active during an
 # upgrade and accepts no change of the public route.
 # 1. GET opens an event stream that was checked only when it started. The protocol allows 405.
 # 2. The version a request declares: the MCP-Protocol-Version header, else the body (_meta); a request that declares none is

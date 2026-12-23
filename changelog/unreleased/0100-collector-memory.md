@@ -1,0 +1,1 @@
+- The audit collector's default memory limit is 512Mi for each of the two collector pods (up from 256Mi without the export), so a full 64 MiB queue of audit records can wait while ClickHouse is away. A limit you set in `evidence.collector.resources.limits.memory` is kept; with less than 512Mi a long outage of ClickHouse can lose records.

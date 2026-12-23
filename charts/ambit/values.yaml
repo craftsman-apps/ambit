@@ -459,9 +459,11 @@ evidence:
   collector:
     image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
     # Collector pods. Two keep one collector ready while the other restarts or its node drains; a cluster with one node
-    # still runs both (the node rules are preferred, not required). The memory limit below is for each pod.
+    # still runs both (the node rules are preferred, not required). The memory limit below is for each pod: 512Mi keeps
+    # a full 64 MiB export queue (about 263 MiB of heap) below the memory limiter's 55% line (about 282 MiB at 512Mi);
+    # at 256Mi the limiter refused records before the queue was full when ClickHouse was away.
     replicas: 2
-    resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+    resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 512Mi } }
 
 notifications:
   # A short message to one channel when something waits for an admin or capture starts, stops or is read (docs/notifications.md).

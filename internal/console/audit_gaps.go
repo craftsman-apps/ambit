@@ -59,6 +59,7 @@ const (
 	gapStateMap  = "ambit-audit-gaps" // the ConfigMap that holds what the console knows
 	gapStateKey  = "state.json"
 	gapKept      = 200              // gaps kept in it, sent ones included (they stop a second record)
+	gapDownIDs   = 100              // ends kept with one time without a ready collector
 	gapBefore    = 2 * time.Second  // a stopped process can have lost what it took in this long before its end
 	gapClaim     = time.Minute      // one console has this long to deliver a record before another may try
 	gapObserved  = 1000             // observations waiting while the Kubernetes API does not answer
@@ -112,9 +113,10 @@ type gapState struct {
 // podEnd is one end of a container: seen in its status, or a pod that vanished while the container ran.
 type podEnd struct {
 	ID, Part string
-	At       time.Time
-	Unclean  bool // exit code other than 0, or no end state
-	Lost     bool // no end state
+	Since    time.Time // when the container stopped or the pod stopped being ready
+	At       time.Time // when it ended or was removed
+	Unclean  bool      // exit code other than 0, or no end state
+	Lost     bool      // no end state
 }
 
 type readiness struct {
@@ -134,7 +136,11 @@ func (s *gapState) has(id string) bool {
 
 // apply takes one observation into the state and returns the gaps that it completed. Applying an observation again, or
 // after another console applied it, changes nothing.
-func (s *gapState) apply(o gapObservation) []gap {
+func (s *gapState) apply(o gapObservation, now time.Time) []gap {
+	floor := s.Floor
+	if floor.After(now) { // a clock that ran ahead must not hide new events
+		floor = time.Time{}
+	}
 	var added []gap
 	if r := o.Store; r != nil {
 		switch {
@@ -151,10 +157,14 @@ func (s *gapState) apply(o gapObservation) []gap {
 		s.Down = &openGap{From: r.At, Reason: gapNoCollector}
 	}
 	for _, e := range o.Ends {
-		if s.has(e.ID) || !e.At.After(s.Floor) {
+		if s.has(e.ID) || !e.At.After(floor) {
 			continue
 		}
-		from, reason, away := e.At.Add(-gapBefore), gapUnclean, false
+		since := e.Since
+		if since.IsZero() {
+			since = e.At
+		}
+		from, reason, away := since.Add(-gapBefore), gapUnclean, false
 		if e.Lost {
 			reason = gapPodLost
 		}
@@ -178,6 +188,9 @@ func (s *gapState) apply(o gapObservation) []gap {
 			if slices.Index(gapStrength, reason) > slices.Index(gapStrength, s.Down.Reason) {
 				s.Down.Reason = reason
 			}
+			if len(s.Down.IDs) >= gapDownIDs {
+				s.Down.IDs = s.Down.IDs[1:]
+			}
 			s.Down.IDs = append(s.Down.IDs, e.ID)
 			continue
 		}
@@ -185,7 +198,7 @@ func (s *gapState) apply(o gapObservation) []gap {
 	}
 	if r := o.Collector; r != nil && r.Ready {
 		s.CollectorSeen = true
-		if d := s.Down; d != nil {
+		if d := s.Down; d != nil && !r.At.Before(d.From) { // a ready seen before the collector went away is old news
 			to := later(later(r.At, d.From), d.Last)
 			id := partCollector + "/" + strconv.FormatInt(d.From.Unix(), 10)
 			added = append(added, gap{IDs: append([]string{id}, d.IDs...), Part: partCollector, Reason: d.Reason, From: d.From, To: to})
@@ -253,6 +266,14 @@ func lostReady(p *corev1.Pod, now time.Time) time.Time {
 	return now
 }
 
+// stoppedReady is when p stopped being ready: its Ready=False transition, else lostReady.
+func stoppedReady(p *corev1.Pod, now time.Time) time.Time {
+	if t := readyChanged(p, corev1.ConditionFalse); !t.IsZero() {
+		return t
+	}
+	return lostReady(p, now)
+}
+
 // podEnds lists the ends that p shows; prev is the pod as it was seen before (nil: not seen).
 func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 	part := auditPart(p)
@@ -275,11 +296,11 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 				if at.IsZero() {
 					at = now
 				}
-				out = append(out, podEnd{ID: id + strconv.FormatInt(t.FinishedAt.Unix(), 10), Part: part, At: at, Unclean: t.ExitCode != 0})
+				out = append(out, podEnd{ID: id + strconv.FormatInt(t.FinishedAt.Unix(), 10), Part: part, Since: at, At: at, Unclean: t.ExitCode != 0})
 			}
 		}
-		if lost {
-			out = append(out, podEnd{ID: id + "lost", Part: part, At: now, Unclean: true, Lost: true})
+		if lost { // the time from when the pod stopped being ready: a node can die long before its pod is removed
+			out = append(out, podEnd{ID: id + "lost", Part: part, Since: stoppedReady(p, now), At: now, Unclean: true, Lost: true})
 		}
 	}
 	return out
@@ -438,8 +459,9 @@ func (w *AuditGaps) flush(ctx context.Context) {
 	var added []gap
 	if err := w.update(ctx, func(s *gapState) {
 		added = nil
+		now := w.now()
 		for _, o := range w.queue {
-			added = append(added, s.apply(o)...)
+			added = append(added, s.apply(o, now)...)
 		}
 	}); err != nil {
 		slog.Warn("audit gaps: the state was not written", "err", err)

@@ -286,12 +286,61 @@ func TestAuditGapKeptUntilACollectorIsReady(t *testing.T) {
 func TestAuditGapStateIsLimited(t *testing.T) {
 	var s gapState
 	for i := range gapKept + 5 {
-		s.apply(gapObservation{Ends: []podEnd{{ID: fmt.Sprint(i), Part: partGateway, At: gapAt(i), Unclean: true}}})
+		s.apply(gapObservation{Ends: []podEnd{{ID: fmt.Sprint(i), Part: partGateway, Since: gapAt(i), At: gapAt(i), Unclean: true}}}, gapAt(0))
 	}
 	if len(s.Gaps) != gapKept || !s.Floor.Equal(gapAt(4)) {
 		t.Fatalf("%d gaps, floor %v", len(s.Gaps), s.Floor)
 	}
-	if added := s.apply(gapObservation{Ends: []podEnd{{ID: "0", Part: partGateway, At: gapAt(0), Unclean: true}}}); len(added) != 0 {
+	if added := s.apply(gapObservation{Ends: []podEnd{{ID: "0", Part: partGateway, Since: gapAt(0), At: gapAt(0), Unclean: true}}}, gapAt(1000)); len(added) != 0 {
 		t.Errorf("an event that left the list was recorded again: %v", added)
+	}
+}
+
+// A floor that is later than now (a clock that ran ahead) hides nothing.
+func TestAuditGapFutureFloorIsIgnored(t *testing.T) {
+	s := gapState{Floor: gapAt(3600)}
+	added := s.apply(gapObservation{Ends: []podEnd{{ID: "e", Part: partGateway, Since: gapAt(0), At: gapAt(0), Unclean: true}}}, gapAt(1))
+	if len(added) != 1 {
+		t.Errorf("an event under a future floor was dropped: %v", added)
+	}
+}
+
+// A pod on a dead node stays Ready=True until the node controller marks it not ready, and is removed much later: the record
+// starts when it stopped being ready.
+func TestAuditGapPodLostStartsWhenItStoppedBeingReady(t *testing.T) {
+	gw, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(gw, col, ch)
+	t0 := gapAt(0)
+	r.see(setReady(gw, false, t0))
+	r.now = gapAt(3600)
+	r.gone(setReady(gw, false, t0))
+	r.want(t, "gateway pod-lost -2 3600")
+}
+
+// A ready seen by a late second console that is older than the time the collector went away does not close it.
+func TestAuditGapLateReadyDoesNotClose(t *testing.T) {
+	var s gapState
+	s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(-100)}}, gapAt(-100))
+	s.apply(gapObservation{Collector: &readiness{Ready: false, At: gapAt(10)}}, gapAt(10))
+	if added := s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(5)}}, gapAt(11)); len(added) != 0 || s.Down == nil {
+		t.Fatalf("an old ready closed the time without a collector: %v %+v", added, s.Down)
+	}
+	added := s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(20)}}, gapAt(20))
+	if len(added) != 1 || !added[0].From.Equal(gapAt(10)) || !added[0].To.Equal(gapAt(20)) {
+		t.Errorf("gap %+v", added)
+	}
+}
+
+// One time without a ready collector keeps at most 100 end ids.
+func TestAuditGapDownIDsAreCapped(t *testing.T) {
+	var s gapState
+	s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(-100)}}, gapAt(-100))
+	s.apply(gapObservation{Collector: &readiness{Ready: false, At: gapAt(0)}}, gapAt(0))
+	for i := range gapDownIDs + 50 {
+		s.apply(gapObservation{Ends: []podEnd{{ID: fmt.Sprint("end-", i), Part: partCollector, Since: gapAt(1), At: gapAt(1), Unclean: true}}}, gapAt(1))
+	}
+	if len(s.Down.IDs) != gapDownIDs || s.Down.IDs[0] != "end-50" {
+		t.Errorf("%d ids, first %q", len(s.Down.IDs), s.Down.IDs[0])
 	}
 }

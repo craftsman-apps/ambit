@@ -95,14 +95,14 @@ A refused call counts as **Refused by policy** in Audit, [Usage](usage.md), the 
 
 ## Times with missing records
 
-Audit records are kept when one part of Ambit restarts, and when Ambit is upgraded; a crash can lose the last seconds.
+Audit records are kept when one part of Ambit restarts, and when Ambit is upgraded; a crash can lose the last seconds. If the audit database is away at the moment a collector stops, the records that wait in that collector are lost.
 
 Ambit does not say how many records a crash lost: the gateway counts nothing, and a killed process takes its counters with it, so no number would be honest. It names the **time** in which records can be missing. The console watches the pods of the audit path in its namespace (the gateways, `ambit-guard`, `ambit-controller`, `ambit-auth`, the collector and the bundled ClickHouse) and writes one record with `ambit.kind = 'audit-gap'` when:
 
 | What happened | `ambit.gap.reason` | Time in the record |
 |---|---|---|
 | A container of a gateway, the guard, the controller, `ambit-auth` or the collector ended with an exit code other than 0 | `unclean-stop` | from 2 seconds before the end until the end |
-| Such a pod was removed while its container ran, so there is no end state | `pod-lost` | from 2 seconds before the removal until the removal |
+| Such a pod was removed while its container ran, so there is no end state | `pod-lost` | from 2 seconds before the pod stopped being ready until the removal |
 | No collector was ready | `no-collector` | from the last ready moment until the next one |
 | A collector ended, cleanly or not, while the bundled ClickHouse had no ready pod | `store-away` | from the moment ClickHouse was away until the end |
 
@@ -116,6 +116,8 @@ While no collector is ready the console keeps the record in the ConfigMap `ambit
 
 - A pod that was deleted while the console was not running is not seen. After its own restart the console reads the last end state of the containers that still exist, and nothing else.
 - A time without a ready collector, or without ClickHouse, that begins and ends while the console is not running is not seen.
+- A collector that was never ready gives no record: a first install has no gap before the first ready collector.
+- A pod on a dead node shows only when its pod is removed: until then the console sees it as not ready, not gone.
 - The console does not watch itself, the Hydra public front or `ambit-capture`, and not an external ClickHouse.
 - Records that are lost while the parts run (memory pressure, full queues, a refused token) give no line here; they have their own alerts.
 - The watch needs `evidence.enabled`; with it the console's service account may `get`, `list` and `watch` pods in the release namespace only.

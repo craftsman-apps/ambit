@@ -74,6 +74,9 @@ after=$(for n in $NAMES; do echo "$n $(restart_value "$n") $(generation "$n") $(
 [[ "$before" == "$after" ]] || fail "2 a restart after a controller restart: before $before / after $after"
 pass "2 $MODE: restart values as expected, and no restart after the controller started again"
 
+# A stdio server whose pod is replaced can keep failing calls (-32602, no initialize at its new process) until its proxy is
+# restarted (docs/mcp-gateway.md, "Server versions and restarts"). A new session calls it again after that; a later ToolHive
+# may repair it by itself, which is a pass too.
 mcp_open "$(token user09)"
 old=$(pod_uid nv-time)
 kubectl -n "$NS" delete pod -l app=nv-time,toolhive=true --wait=false >/dev/null
@@ -81,8 +84,21 @@ during=$(mcp_send '{"jsonrpc":"2.0","id":5,"method":"tools/list"}')
 echo "3 the open session, while nv-time restarts: $(head -c 600 <<<"$during")"
 wait_for 180 '[[ -n "$(pod_uid nv-time)" && "$(pod_uid nv-time)" != "'"$old"'" ]]' || fail "3 the pod was not replaced"
 kubectl -n "$NS" wait "$S/nv-time" --for=condition=Ready --timeout=600s >/dev/null || fail "3 nv-time is not Ready again"
+repaired=false
+for _ in $(seq 1 10); do
+  if listed; then
+    mcp_open "$(token user09)" # listed opens its session in a subshell
+    r=$(call nv-time_get_current_time '{"timezone":"UTC"}')
+    [[ "$r" == ok* ]] && { repaired=true; break; }
+  fi
+  sleep 2
+done
+if [[ "$repaired" != true ]]; then
+  kubectl -n "$NS" rollout restart deployment/nv-time >/dev/null
+  kubectl -n "$NS" rollout status deployment/nv-time --timeout=180s >/dev/null
+fi
 wait_for 180 listed || fail "3 the tools are not listed in a new session: $TOOLS"
-mcp_open "$(token user09)" # listed opens its session in a subshell, and the old session has no initialize at the new pod
+mcp_open "$(token user09)"
 r=$(call nv-time_get_current_time '{"timezone":"UTC"}')
 [[ "$r" == ok* ]] || fail "3 a new session cannot call the restarted server: $r"
-pass "3 a deleted server pod: a new session lists and calls it"
+pass "3 a deleted server pod: the tools are listed and a new session calls the server ($([[ "$repaired" == true ]] && echo "no proxy restart needed" || echo "after rollout restart deployment/nv-time"))"

@@ -24,6 +24,7 @@ import (
 	"github.com/craftsman-apps/ambit/internal/jsonwalk"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/structpb"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // maxMessage is the largest gRPC message the guard accepts and sends. agentgateway buffers MCP bodies up
@@ -36,13 +37,22 @@ func ServerOptions() []grpc.ServerOption {
 	return []grpc.ServerOption{grpc.MaxRecvMsgSize(maxMessage), grpc.MaxSendMsgSize(maxMessage), grpc.UnaryInterceptor(recoverUnary)}
 }
 
-// Pins reports the approved fingerprints of a server's tools and the current ones the controller last
-// read. pinned is false only for a per-person server without pins (no admin has read its tools): nothing is
-// hidden. A shared server without pins, or one that cannot be read, is pinned with nothing approved.
-// PerPerson says that the server can send each person other definitions (spec.connection).
+// ServerPins is what one Server object says about its tools, taken from one read of it.
+type ServerPins struct {
+	UID        types.UID // "" when the Server cannot be read
+	Connection string    // spec.connection: the server can send each person other definitions
+	Generation int64
+	// Approved and Current are the approved fingerprints and the ones the controller last read.
+	Approved, Current map[string]string
+	ReadAt            time.Time // when that read began; zero when the Server does not say
+	// Pinned is false only for a per-person server without pins (no admin has read its tools): nothing is hidden.
+	Pinned bool
+}
+
+// Pins reports the pins of a server's tools. A shared server without pins, or one that cannot be read, is pinned with
+// nothing approved.
 type Pins interface {
-	Pins(ctx context.Context, server string) (approved, current map[string]string, pinned bool)
-	PerPerson(ctx context.Context, server string) bool
+	Pins(ctx context.Context, server string) ServerPins
 }
 
 // Masker replaces personal data in text.
@@ -203,7 +213,8 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 	if len(req.ServiceNames) == 1 {
 		server, tool = req.ServiceNames[0], p.Name
 	}
-	if approved, current, pinned := g.Pins.Pins(ctx, server); pinned {
+	if p := g.Pins.Pins(ctx, server); p.Pinned {
+		approved, current := p.Approved, p.Current
 		_, inApproved := approved[tool]
 		_, inCurrent := current[tool]
 		// A name in neither map, when at least one map has tools, does not exist. Leave the refusal to the
@@ -212,8 +223,10 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 		if !inApproved && !inCurrent && (len(approved) > 0 || len(current) > 0) {
 			return g.deferTool(server, tool, "1"), nil
 		}
-		newer := g.seen.refuses(server, metadataPerson(req.MetadataContext), tool, approved[tool])
-		if fp, ok := approved[tool]; !ok || current[tool] != fp || newer {
+		person := metadataPerson(req.MetadataContext)
+		unknownPerson := p.Connection != "" && person == ""
+		newer := g.seen.refuses(p, person, tool)
+		if fp, ok := approved[tool]; !ok || current[tool] != fp || newer || unknownPerson {
 			// A changed, unapproved, once-approved or empty-pins tool that no AccessRule grants to this caller is
 			// refused by the gateway's access check instead of the pin text (issue 1088), so it gets the same answer
 			// as a tool the caller may not use and the pin text does not tell an unauthorized caller that it exists.
@@ -221,6 +234,9 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 				return g.deferTool(server, tool, "rule"), nil
 			}
 			slog.Warn("guard: refused unapproved tool", "server", server, "tool", tool)
+			if unknownPerson {
+				return deny(fmt.Sprintf("Ambit cannot tell who is calling, so it cannot check tool %s on %s; sign in again or make a new key", tool, server)), nil
+			}
 			if len(approved) == 0 {
 				return deny(fmt.Sprintf("%s has no approved tool definitions (none read yet, the last read listed none, or the Server could not be read), so tool %s is refused", server, tool)), nil
 			}
@@ -345,9 +361,11 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	// entries count once.
 	firstFP := map[string]string{}
 	clash := map[string]bool{}
+	count := map[string]int{}
 	for _, t := range tools {
 		var name string
 		_ = json.Unmarshal(t["name"], &name)
+		count[name]++
 		fp := controller.Fingerprint(name, t)
 		if first, ok := firstFP[name]; !ok {
 			firstFP[name] = fp
@@ -358,12 +376,21 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	keep := tools[:0:0]
 	listed := map[string]bool{}
 	person := metadataPerson(resp.MetadataContext)
-	// Only a tool that the Server's status names is remembered: a call to any other is refused without it.
-	remember := func(server, tool, fingerprint string, approved, current map[string]string) {
-		_, a := approved[tool]
-		_, c := current[tool]
-		if a || c {
-			g.seen.hide(server, person, tool, fingerprint, g.Pins.PerPerson(ctx, server))
+	read := map[string]ServerPins{} // one read of each Server for the whole list
+	pinsOf := func(server string) ServerPins {
+		p, ok := read[server]
+		if !ok {
+			p = g.Pins.Pins(ctx, server)
+			read[server] = p
+		}
+		return p
+	}
+	// A list that has more pages shows only a part: from then on no list of these servers removes what was remembered.
+	if next := bytes.TrimSpace(result["nextCursor"]); len(next) > 0 && !bytes.Equal(next, []byte("null")) {
+		for _, server := range resp.ServiceNames {
+			if p := pinsOf(server); p.Pinned && p.UID != "" && p.Connection != "" {
+				g.seen.paged(server, p)
+			}
 		}
 	}
 	for _, t := range tools {
@@ -373,8 +400,8 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		if clash[name] {
 			slog.Warn("guard: hid a tool name that the server lists twice with different definitions", "tool", name)
 			server, tool := split(name, resp.ServiceNames)
-			if approved, current, pinned := g.Pins.Pins(ctx, server); pinned {
-				remember(server, tool, "", approved, current)
+			if p := pinsOf(server); p.Pinned && p.UID != "" {
+				g.seen.hide(server, p, person, tool, "")
 			}
 			continue
 		}
@@ -383,18 +410,19 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		}
 		listed[name] = true
 		server, tool := split(name, resp.ServiceNames)
-		approved, current, pinned := g.Pins.Pins(ctx, server)
+		p := pinsOf(server)
+		approved, current, pinned := p.Approved, p.Current, p.Pinned
 		// A legacy approval (made before 0.5.0) is accepted until the controller moves it to the new fingerprint, which it does on its next
 		// read of the server's tools if the legacy fingerprint still matches (issue 299). Only for a tool that has no title, output schema or
 		// annotations beyond the defaults: the legacy approval did not cover those, so a tool with them waits for an approval (#676).
 		fp, live := approved[tool], controller.Fingerprint(tool, t)
 		legacyOK := fp == controller.LegacyFingerprint(tool, desc, t["inputSchema"]) && controller.DefaultsOnly(t)
 		changed := fp != live && !legacyOK
-		if pinned {
+		if pinned && p.UID != "" {
 			if changed {
-				remember(server, tool, live, approved, current)
-			} else {
-				g.seen.shown(server, person, tool, g.Pins.PerPerson(ctx, server))
+				g.seen.hide(server, p, person, tool, live)
+			} else if count[name] == 1 && len(bytes.TrimSpace(result["nextCursor"])) == 0 {
+				g.seen.shown(p, person, tool)
 			}
 		}
 		if pinned && current[tool] == "" {

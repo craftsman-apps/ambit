@@ -3,89 +3,207 @@ package guard
 import (
 	"log/slog"
 	"sync"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"google.golang.org/protobuf/types/known/structpb"
+	"k8s.io/apimachinery/pkg/types"
 )
 
-// maxSeenPersonal is how many refusals the guard remembers for single persons (per-person servers). Above it, a new one is
-// remembered for the tool as a whole, so no refusal is dropped and no entry pushes out another.
-const maxSeenPersonal = 10000
+// The guard remembers the tools that a tool list showed with a definition other than the approved one, so that it uses
+// the newest tool list when it decides on a call. It is in memory only. A refusal is never dropped to make room.
+//
+// A shared server (no connection): an entry holds until the controller has read the server's tools after the guard saw
+// the definition, and then the saved read decides again. A tool list never removes one.
+// A per-person server: the controller cannot read for each person, so an entry holds for one person until that person's
+// own list shows the approved definition.
+// Both: an approval of exactly the remembered definition removes the entry.
+const (
+	// maxSeenPersonal is how many entries for single persons the guard keeps. Above it, a new one holds for every person.
+	maxSeenPersonal = 10000
+	// maxSeenServer is how many entries one server has. Above it, every call to the server is refused.
+	maxSeenServer = 10000
+	// clockMargin is how much later than the guard saw a definition a read must have begun, by the controller's clock,
+	// to count as a later read: the two can run on different nodes.
+	clockMargin = time.Minute
+)
 
-// seenKey is one tool of one server; person is "" when the entry holds for everyone.
-type seenKey struct{ server, person, tool string }
+var seenFull = promauto.NewCounter(prometheus.CounterOpts{Name: "ambit_guard_changed_tools_full_total",
+	Help: "Changed tools that did not fit in the guard's memory, so a tool or a server is refused for every person."})
+
+type seenServer struct {
+	uid        types.UID
+	connection string
+}
+
+// seenKey is one tool; person is "" when the entry holds for everyone.
+type seenKey struct{ person, tool string }
 
 type seenEntry struct {
 	fingerprint string // of the definition a list showed; "" when no approval can match it (two definitions of one name)
-	kept        bool   // made from one person's list but holds for everyone: another person's list does not remove it
+	at          time.Time
 }
 
-// seenTools remembers the tools that a tool list showed with a definition other than the approved one, so that the guard
-// uses the newest tool list when it decides on a call. It is in memory only. Only tools
-// that the Server's status names are remembered, so the entries that hold for everyone are bounded by the Servers.
+type serverSeen struct {
+	name      string
+	entries   map[seenKey]seenEntry
+	blockedAt time.Time // when an entry did not fit in this server's maximum (zero: none)
+	paged     bool      // a tool list of this server came in pages: no one page removes an entry
+}
+
 type seenTools struct {
-	mu       sync.Mutex
-	entries  map[seenKey]seenEntry
-	personal int // entries with a person
-	max      int // of personal entries; 0 is maxSeenPersonal
+	mu           sync.Mutex
+	servers      map[seenServer]*serverSeen
+	personal     int // entries with a person, over all servers
+	maxPersonal  int // 0: maxSeenPersonal
+	maxPerServer int // 0: maxSeenServer
+	now          func() time.Time
+	lastLog      time.Time
 }
 
-// hide remembers a definition that a list showed. perPerson says that the server can send each person other definitions.
-func (s *seenTools) hide(server, person, tool, fingerprint string, perPerson bool) {
+func (s *seenTools) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func key(p ServerPins) seenServer { return seenServer{p.UID, p.Connection} }
+
+// server returns the memory of the server, made when create is set; nil otherwise. The lock is held.
+func (s *seenTools) server(name string, p ServerPins, create bool) *serverSeen {
+	m := s.servers[key(p)]
+	if m == nil && create {
+		if s.servers == nil {
+			s.servers = map[seenServer]*serverSeen{}
+		}
+		m = &serverSeen{name: name, entries: map[seenKey]seenEntry{}}
+		s.servers[key(p)] = m
+	}
+	return m
+}
+
+// readSince reports that the controller read the tools of a shared server after at.
+func readSince(p ServerPins, at time.Time) bool {
+	return p.Connection == "" && !p.ReadAt.IsZero() && p.ReadAt.After(at.Add(clockMargin))
+}
+
+// hide remembers a definition that a list showed.
+func (s *seenTools) hide(name string, p ServerPins, person, tool, fingerprint string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.entries == nil {
-		s.entries = map[seenKey]seenEntry{}
+	full, log := s.add(name, p, person, tool, fingerprint)
+	s.mu.Unlock()
+	if !full {
+		return
 	}
-	if !perPerson {
+	seenFull.Inc()
+	if log {
+		slog.Warn("guard: too many changed tools to remember each; more is refused for everyone", "server", name, "tool", tool)
+	}
+}
+
+// add stores one entry. full says that it did not fit; log that the minute since the last log line is over.
+func (s *seenTools) add(name string, p ServerPins, person, tool, fingerprint string) (full, log bool) {
+	m := s.server(name, p, true)
+	now := s.clock()
+	if p.Connection == "" {
 		person = ""
+	} else if person == "" {
+		return false, false // a call without a person is refused anyway
 	}
-	k := seenKey{server, person, tool}
-	if person != "" {
-		if _, ok := s.entries[k]; !ok {
-			max := s.max
-			if max == 0 {
-				max = maxSeenPersonal
-			}
-			if s.personal < max {
-				s.personal++
-			} else {
-				slog.Warn("guard: too many changed tools to remember per person; the tool is refused for everyone", "server", server, "tool", tool)
-				k.person = ""
-			}
+	overflow := func() {
+		full = true
+		if now.Sub(s.lastLog) >= time.Minute {
+			s.lastLog, log = now, true
 		}
 	}
-	e := seenEntry{fingerprint: fingerprint, kept: perPerson && k.person == ""}
-	if old, ok := s.entries[k]; ok && e.kept && old.fingerprint != fingerprint {
-		e.fingerprint = "" // two persons saw two definitions: approving one does not clear the other
+	k := seenKey{person, tool}
+	old, ok := m.entries[k]
+	if !ok && person != "" {
+		maximum := s.maxPersonal
+		if maximum == 0 {
+			maximum = maxSeenPersonal
+		}
+		if s.personal >= maximum {
+			overflow()
+			k.person = ""
+			old, ok = m.entries[k]
+		}
 	}
-	s.entries[k] = e
+	if ok {
+		if old.fingerprint != fingerprint {
+			fingerprint = "" // two definitions were seen: an approval of one does not remove the entry
+		}
+		m.entries[k] = seenEntry{fingerprint, now}
+		return full, log
+	}
+	maximum := s.maxPerServer
+	if maximum == 0 {
+		maximum = maxSeenServer
+	}
+	if len(m.entries) >= maximum {
+		s.expire(m, p)
+	}
+	if len(m.entries) >= maximum {
+		overflow()
+		m.blockedAt = now
+		return full, log
+	}
+	m.entries[k] = seenEntry{fingerprint, now}
+	if k.person != "" {
+		s.personal++
+	}
+	return full, log
 }
 
-// shown forgets the entry of a tool that a list showed with its approved definition.
-func (s *seenTools) shown(server, person, tool string, perPerson bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !perPerson {
-		person = ""
+// expire removes what a later read of a shared server has overtaken. The lock is held.
+func (s *seenTools) expire(m *serverSeen, p ServerPins) {
+	for k, e := range m.entries {
+		if readSince(p, e.at) {
+			s.remove(m, k)
+		}
 	}
-	k := seenKey{server, person, tool}
-	if e, ok := s.entries[k]; ok && !e.kept {
-		s.remove(k)
+	if !m.blockedAt.IsZero() && readSince(p, m.blockedAt) {
+		m.blockedAt = time.Time{}
 	}
 }
 
-// refuses reports whether a list showed this person a definition other than the approved one. An entry whose definition
-// is approved by now is removed.
-func (s *seenTools) refuses(server, person, tool, approved string) bool {
+// paged notes that a tool list of the server has more pages.
+func (s *seenTools) paged(name string, p ServerPins) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	refuse := false
-	for _, k := range []seenKey{{server, person, tool}, {server, "", tool}} {
-		e, ok := s.entries[k]
+	s.server(name, p, true).paged = true
+}
+
+// shown is told that a person's list showed a tool once, with its approved definition. It removes that person's entry of
+// a per-person server, unless the server's lists come in pages.
+func (s *seenTools) shown(p ServerPins, person, tool string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m := s.server("", p, false); m != nil && p.Connection != "" && person != "" && !m.paged {
+		s.remove(m, seenKey{person, tool})
+	}
+}
+
+// refuses reports whether what tool lists showed refuses this person's call. Entries that a later read or an approval
+// has settled are removed.
+func (s *seenTools) refuses(p ServerPins, person, tool string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.server("", p, false)
+	if m == nil {
+		return false
+	}
+	s.expire(m, p)
+	refuse := !m.blockedAt.IsZero()
+	approved := p.Approved[tool]
+	for _, k := range []seenKey{{person, tool}, {"", tool}} {
+		e, ok := m.entries[k]
 		switch {
 		case !ok:
 		case e.fingerprint != "" && e.fingerprint == approved:
-			s.remove(k)
+			s.remove(m, k)
 		default:
 			refuse = true
 		}
@@ -93,22 +211,80 @@ func (s *seenTools) refuses(server, person, tool, approved string) bool {
 	return refuse
 }
 
-func (s *seenTools) remove(k seenKey) {
-	if _, ok := s.entries[k]; !ok {
+// serverChanged applies a change of a Server: entries whose definition is approved now, or whose tool was approved and
+// is not any more, are removed. A change of the Server or of a tool's approval also removes what holds for every person
+// of a per-person server, so that a full memory has a way back. p is the Server as it is now.
+func (s *seenTools) serverChanged(p ServerPins, before map[string]string, specChanged bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.server("", p, false)
+	if m == nil {
 		return
 	}
-	delete(s.entries, k)
+	approvalChanged := false
+	for t, fp := range p.Approved {
+		approvalChanged = approvalChanged || before[t] != fp
+	}
+	for t := range before {
+		_, ok := p.Approved[t]
+		approvalChanged = approvalChanged || !ok
+	}
+	for k, e := range m.entries {
+		now, ok := p.Approved[k.tool]
+		was, had := before[k.tool]
+		settled := (had && !ok) || (ok && e.fingerprint == now)
+		if p.Connection != "" && k.person == "" {
+			settled = settled || specChanged || now != was
+		}
+		if settled {
+			s.remove(m, k)
+		}
+	}
+	if p.Connection != "" && (specChanged || approvalChanged) {
+		m.blockedAt = time.Time{}
+	}
+	s.expire(m, p)
+}
+
+// forget removes what is remembered of a Server, but not of the one in keep.
+func (s *seenTools) forget(uid types.UID, keep seenServer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, m := range s.servers {
+		if k.uid != uid || k == keep {
+			continue
+		}
+		for e := range m.entries {
+			s.remove(m, e)
+		}
+		delete(s.servers, k)
+	}
+}
+
+func (s *seenTools) remove(m *serverSeen, k seenKey) {
+	if _, ok := m.entries[k]; !ok {
+		return
+	}
+	delete(m.entries, k)
 	if k.person != "" {
 		s.personal--
 	}
 }
 
-// metadataPerson is who the gateway says the caller is, as it chooses the caller's connection: "person" (the email, or
-// the token's subject without one). A policy without it (mid-upgrade) still sends "email".
+// externalPerson is what the gateway sends as the person for a token of an issuer other than Ambit's sign-in.
+const externalPerson = "external"
+
+// metadataPerson is who the gateway verified the caller to be, as it tells the token broker: the person ID of an Ambit
+// key or sign-in. A token of another issuer has none, so its subject (the email, or the token's subject without one)
+// tells its holders apart. "" when the gateway could not tell.
 func metadataPerson(ctx *structpb.Struct) string {
-	if p := ctx.GetFields()["person"].GetStringValue(); p != "" {
-		return p
+	p := ctx.GetFields()["person"].GetStringValue()
+	if p == externalPerson {
+		subject := ctx.GetFields()["subject"].GetStringValue()
+		if subject == "" {
+			return ""
+		}
+		return externalPerson + ":" + subject
 	}
-	email, _ := metadataEmail(ctx)
-	return email
+	return p
 }

@@ -42,7 +42,7 @@ The count for a list is the number of its items with status `tested` in the rele
 | OWASP Top 10 for LLM Applications 2026 | **5** (`LLM01`, `LLM02`, `LLM03`, `LLM06`, `LLM10`; 2025: `LLM01`, `LLM02`, `LLM06`, `LLM10`, `LLM05`) | 5 (`LLM04`, `LLM05`, `LLM07`, `LLM08`, `LLM09`; 2025: `LLM03`, `LLM04`, `LLM09`, `LLM07`, `LLM08`) | 10 |
 | MITRE ATLAS v2026.11 | **30 techniques tested** | 17 listed as not in reach of a gateway (MITRE ATLAS is not a fixed top 10) | — |
 
-The cases for tool pins, argument rules and masking need the guard (`protection.enabled`). The chart default is off, and `ambit init` proposes it on; with it off, the protections that those cases test are not active in your install. Tool pins compare definitions: a server can change what a tool does without changing its definition. The guard uses the newest tool list when it decides on a call, so it sees a change after somebody has listed the tools or after the next read (`protection.toolsRefresh`); what tool lists showed it is kept in memory, per copy of the guard, and is empty after a restart.
+The cases for tool pins, argument rules and masking need the guard (`protection.enabled`). The chart default is off, and `ambit init` proposes it on; with it off, the protections that those cases test are not active in your install. Tool pins compare definitions: a server can change what a tool does without changing its definition. The guard uses the newest tool list when it decides on a call, so it sees a change after somebody has listed the tools or after the next read (`protection.toolsRefresh`); see [its limits](concepts.md#changed-tools-between-two-reads).
 
 ## OWASP Top 10 for Agentic Applications 2026
 

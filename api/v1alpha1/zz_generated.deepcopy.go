@@ -1299,6 +1299,10 @@ func (in *ServerStatus) DeepCopyInto(out *ServerStatus) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.ToolsReadAt != nil {
+		in, out := &in.ToolsReadAt, &out.ToolsReadAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

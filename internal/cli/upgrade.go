@@ -555,7 +555,9 @@ func warnGatewayNamespaces(p *out.Printer, ns string, vals map[string]any) {
 	// The subchart's defaults are true; a value that is present is read as a truth value. A null is counted as on here: with
 	// --reuse-values it removes a value that an earlier release stored, and then the subchart's default (true) applies; a warning
 	// that turns out to be too much costs less than an upgrade that fails after the CRDs are applied.
-	on := func(path string) bool { return !hasPath(vals, path) || lookup(vals, path) == nil || checks.Truthy(lookup(vals, path)) }
+	on := func(path string) bool {
+		return !hasPath(vals, path) || lookup(vals, path) == nil || checks.Truthy(lookup(vals, path))
+	}
 	if !on("agentgateway.rbac.create") || !on("agentgateway.serviceAccount.create") {
 		return
 	}

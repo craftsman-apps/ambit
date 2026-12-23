@@ -370,9 +370,13 @@ func TestMaxInFlightSlowResponse(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, line := range lines {
-		if len(line) != 16 || seen[line] {
-			t.Fatalf("session hash %q is not a unique 16 hex string", line)
+		parts := strings.Split(line, "\t")
+		if len(parts) != 2 || len(parts[0]) != 16 || seen[parts[0]] {
+			t.Fatalf("session line %q is not a unique 16 hex hash and a dispatch time", line)
 		}
-		seen[line] = true
+		if _, err := time.Parse(time.RFC3339Nano, parts[1]); err != nil {
+			t.Fatalf("session line %q has no RFC 3339 dispatch time: %v", line, err)
+		}
+		seen[parts[0]] = true
 	}
 }

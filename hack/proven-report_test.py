@@ -672,6 +672,34 @@ class Failed(unittest.TestCase):
         _, by = self.build()
         self.assertEqual(by["restarts"]["reason"], "1 audit record lost while guard was stopped")
 
+    def test_an_old_restart_report_says_not_measured_and_a_new_one_allows_a_kill_loss(self):
+        _, by = self.build()
+        self.assertTrue(by["restarts"]["detail"]["notMeasured"])
+        self.assertIn("Not measured in this report", by["restarts"]["summary"])
+
+        def f(d):
+            d.update({"pass": True, "reason": "", "allow_duplicates": True,
+                      "duplicate_rule": "duplicates allowed (ALLOW_DUPLICATES=1)", "kill_window_seconds": 2.0,
+                      "console_audit_loss_measured": True, "not_measured": [],
+                      "stops": [{"id": "gateway", "planned": True, "method": "delete-pod", "ready_after_seconds": 2.0,
+                                 "errors": 0, "lost_records": 0, "not_answered": 0},
+                                {"id": "container-gateway", "planned": False, "method": "crictl-kill",
+                                 "ready_after_seconds": 1.0, "errors": 0, "lost_records": 12, "not_answered": 0}]})
+        self.edit(os.path.join(self.proof, "suites", "restarts.json"), f)
+        _, by = self.build()
+        self.assertEqual((by["restarts"]["status"], by["restarts"]["reason"]), ("pass", ""))
+        self.assertEqual(by["restarts"]["detail"]["notMeasured"], [])
+        self.assertTrue(by["restarts"]["detail"]["allowDuplicates"])
+        self.assertFalse(by["restarts"]["detail"]["stops"][1]["planned"])
+        self.assertEqual(len(by["restarts"]["detail"]["lost"]), 1)
+
+        def g(d):
+            d["stops"][0]["lost_records"] = 2
+        self.edit(os.path.join(self.proof, "suites", "restarts.json"), g)
+        _, by = self.build()
+        self.assertEqual((by["restarts"]["status"], by["restarts"]["reason"]),
+                         ("warn", "2 audit records lost while gateway was stopped"))
+
     def test_unexplained_trivy_hits_say_how_many_hits_are_left(self):
         self.edit(os.path.join(self.scan, "scan-summary.json"), lambda d: d["tools"]["trivy"].update(remainingCriticalHigh=1))
         _, by = self.build()

@@ -34,9 +34,11 @@ const CASES: Record<string, string> = {
 };
 const PARTS: Record<string, string> = {
   gateway: 'Gateway', guard: 'Guard', collector: 'Audit collector', clickhouse: 'ClickHouse', console: 'Console', controller: 'Controller',
-  'container-gateway': 'Gateway container',
+  'collector+clickhouse': 'Collector + ClickHouse', 'clickhouse:12m': 'ClickHouse away for 12 minutes',
+  'container-gateway': 'Gateway container', 'container-collector': 'Collector container',
 };
-const HOW: Record<string, string> = {'delete-pod': 'pod deleted', 'kill-container': 'container killed'};
+const HOW: Record<string, string> = {'delete-pod': 'pod deleted', 'crictl-kill': 'container killed', 'kill-container': 'container killed',
+  rollout: 'both rolled out at once', scale: 'scaled to 0 and back'};
 
 const fmt = (n: number | null | undefined, digits = 1): string => (typeof n === 'number' ? n.toFixed(digits) : '–');
 const cap = (s: string): string => s[0].toUpperCase() + s.slice(1);

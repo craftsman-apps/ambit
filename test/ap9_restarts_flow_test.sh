@@ -96,6 +96,30 @@ ap9_wait_records deadline "$HASHES" '2026-12-16 00:00:00.000000' '2026-12-16 00:
 row=$(cat "$RAW/counts.tsv")
 check "deadline: incomplete when the exporter is not drained" "$(printf '%s' "$row" | awk -F'\t' '{print $8" "$9}')" "false false"
 
+# --- part 1b: ap9_collect_extras writes ok/gap/hash/console rows and error rows, never a zero on a failed query
+RAW=$TMP/raw-extras
+mkdir -p "$RAW"
+: > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
+printf 'aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\n' > "$RAW/hashes-k1.txt"
+ap9_ch() {
+  case "$1" in
+    *"audit-gap"*) printf 'gap-1\tgateway\tunclean-stop\t2026-12-23T10:00:08Z\t2026-12-23T10:00:10Z\t2026-12-23 10:00:10.000000000\n' ;;
+    *"SELECT DISTINCT"*) printf 'aaaaaaaaaaaaaaaa\n' ;;
+    *"count() AS records"*) printf '4\t0\n' ;;
+    *) return 1 ;;
+  esac
+}
+ap9_collect_extras k1 '2026-12-23 10:00:00.000000' '2026-12-23 10:00:40.000000' true true
+check "extras: gaps ok and gap row" "$(cat "$RAW/gaps.tsv" | tr '\n' '|')" "k1	ok|k1	gap	gap-1	gateway	unclean-stop	2026-12-23T10:00:08Z	2026-12-23T10:00:10Z	2026-12-23 10:00:10.000000000|"
+check "extras: matched ok and hash row" "$(cat "$RAW/matched.tsv" | tr '\n' '|')" "k1	ok|k1	hash	aaaaaaaaaaaaaaaa|"
+check "extras: console ok row" "$(cat "$RAW/console.tsv")" "k1	ok	4	0"
+printf 'bbbbbbbbbbbbbbbb\t2026-12-23T10:01:08.100Z\n' > "$RAW/hashes-k2.txt"
+ap9_ch() { return 1; }
+ap9_collect_extras k2 '2026-12-23 10:01:00.000000' '2026-12-23 10:01:40.000000' true true
+check_contains "extras: failed gap query is an error row" "$(cat "$RAW/gaps.tsv")" "k2	error	the audit-gap query failed"
+check_contains "extras: failed matched query is an error row" "$(cat "$RAW/matched.tsv")" "k2	error	the matched hash query failed"
+check_contains "extras: failed console query is an error row" "$(cat "$RAW/console.tsv")" "k2	error	the console record query failed"
+
 # --- part 2: test/restarts.sh flow with stubs
 STUB=$(mktemp -d)
 trap 'rm -rf "$TMP" "$STUB"' EXIT
@@ -140,6 +164,7 @@ ap9_restarts() { echo 0; }
 ap9_wait_new_pod() { AP9_READY_POD="stub-$1-pod-new"; return 0; }
 ap9_wait_restarted() { return 0; }
 ap9_crictl_kill() { return 0; }
+ap9_container_ended() { echo "2026-12-23T10:00:10.000Z"; }
 ap9_ch() { echo otel_logs; }
 ap9_wait_records() { # wid hashes_file ws we: every started request is stored
   local wid=$1 hf=$2 n=0
@@ -286,6 +311,23 @@ check "mcpfail: exit code 0" "$rc" 0
 check "mcpfail: pass false" "$(json_field "$STUB/out-mcpfail/restarts.json" pass)" False
 check_contains "mcpfail: reason names the reopen failure" "$(json_field "$STUB/out-mcpfail/restarts.json" reason)" "no MCP session through the gateway after the pod became Ready"
 check "mcpfail: ready time recorded" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("yes" if d["stops"][0]["ready_after_seconds"] is not None else "no")' "$STUB/out-mcpfail/restarts.json")" yes
+
+# A successful planned stop: pass true, planned true, allow_duplicates recorded, and old missing extras say not measured.
+rc=0
+run_restarts ok || rc=$?
+check "ok: exit code 0" "$rc" 0
+check "ok: pass true" "$(json_field "$STUB/out-ok/restarts.json" pass)" True
+check "ok: planned true" "$(json_field "$STUB/out-ok/restarts.json" stops.0.planned)" True
+check "ok: allow_duplicates true" "$(json_field "$STUB/out-ok/restarts.json" allow_duplicates)" True
+check "ok: gap not measured is reported" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("yes" if any("audit-gap record of gateway: not measured" in x for x in d["not_measured"]) else "no")' "$STUB/out-ok/restarts.json")" yes
+
+# A successful kill: planned false and the container end time recorded.
+rc=0
+run_restarts killok STOPS=kill:gateway || rc=$?
+check "killok: exit code 0" "$rc" 0
+check "killok: pass true" "$(json_field "$STUB/out-killok/restarts.json" pass)" True
+check "killok: planned false" "$(json_field "$STUB/out-killok/restarts.json" stops.0.planned)" False
+check "killok: container end recorded" "$(json_field "$STUB/out-killok/restarts.json" stops.0.container_ended)" "2026-12-23T10:00:10.000Z"
 
 # Failed sender finalization during the stop: stats cannot be read; the stop error is recorded, JSON pass false, exit 0.
 rc=0

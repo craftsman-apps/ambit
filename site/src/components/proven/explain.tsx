@@ -92,9 +92,9 @@ export const EXPLAIN: Record<string, Explain> = {
   },
   restarts: {
     tool: 'Ambit\'s measurement, on a GitHub-hosted runner',
-    is: 'While traffic runs, each part is stopped in turn: the gateway, the guard, the audit collector, ClickHouse, the console, the controller and the gateway\'s container. The test counts failed calls, lost audit records, and the time until the part is ready again.',
-    proves: 'Whether each part came back without help, and how long it took. Calls failed only while the gateway, its container or the guard was down.',
-    not: 'That no audit record is lost. Ambit delivers audit records on a best-effort basis, and this test measures the gap.',
+    is: 'While traffic runs, each part is stopped in turn: planned stops of the gateway, the guard, the collector, ClickHouse (including a 12-minute outage and a rollout of collector and ClickHouse together), the console and the controller, and kills of the gateway and collector containers. The test counts failed calls, lost audit records, the console\'s own records and the time until each part is ready again, and checks the audit-gap records.',
+    proves: 'Whether each part came back without help and how long it took; that planned stops lost no gateway audit records under the test's steady load and chart defaults; and that a kill lost only records from the last 2 seconds before the container ended, named by one audit-gap record whose time range covers them.',
+    not: 'That no audit record is ever lost. A crash can lose the last seconds (which the audit-gap record names), and delivery under memory pressure or a full queue is best effort. The console\'s own records are measured in a planned console stop only.',
   },
   rollback: {
     tool: <><code>ambit upgrade</code> and Helm, on a GitHub-hosted runner</>,

@@ -426,7 +426,7 @@ func main() {
 	sessionHeader := flag.String("session-header", "", "if set, send a unique value <session-prefix>-<n> in this header for each measured request (the warm-up sends none)")
 	sessionPrefix := flag.String("session-prefix", "", "prefix for -session-header")
 	maxInFlight := flag.Int("max-in-flight", 0, "maximum requests in flight; a measured request that arrives while the limit is reached is skipped and counted in sender.skipped (0 = no limit)")
-	sessionsFile := flag.String("sessions-file", "", "optional: write the 16 hex character session hash (SHA-256 prefix) of each measured request actually dispatched, one per line")
+	sessionsFile := flag.String("sessions-file", "", "optional: write the 16 hex character session hash (SHA-256 prefix) and the dispatch time (RFC 3339 UTC with milliseconds), tab-separated, of each measured request actually dispatched, one per line")
 	var extra headers
 	flag.Var(&extra, "header", "extra request header, Name: value (repeatable)")
 	flag.Parse()
@@ -517,7 +517,7 @@ func main() {
 	go func() { <-sig; close(stop) }()
 	i := 0
 	sessionSeq := 0
-	sender := runSchedule(start, interval, *dur, *warm, stop, tick.C, time.Now, func(scheduled, _ time.Time, measured bool) {
+	sender := runSchedule(start, interval, *dur, *warm, stop, tick.C, time.Now, func(scheduled, sent time.Time, measured bool) {
 		cohort := i % len(bodies)
 		body := bodyFor(i, bodies)
 		i++
@@ -539,7 +539,10 @@ func main() {
 				sessionSeq++
 				if sessionsW != nil {
 					h := sha256.Sum256([]byte(sessionID))
-					fmt.Fprintf(sessionsW, "%x\n", h[:8])
+					// The dispatch time is the tick time the sender used for this request (the same time the latency is
+					// measured from), written next to the hash so the restart suite can check how long before a killed
+					// container ended a lost request was sent.
+					fmt.Fprintf(sessionsW, "%x\t%s\n", h[:8], sent.UTC().Format("2006-01-02T15:04:05.000Z"))
 				}
 			}
 		}

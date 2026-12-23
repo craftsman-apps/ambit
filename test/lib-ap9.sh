@@ -199,6 +199,71 @@ ap9_crictl_kill() {
   docker exec "$node" sh -c "kill -KILL \$(crictl inspect --output go-template --template '{{.info.pid}}' $cid)" >/dev/null
 }
 
+# ap9_container_ended POD: the finishedAt time (RFC 3339, as Kubernetes writes it) of the last container that ended in
+# the pod, or empty when no end state is visible yet. Used for a killed container to check the 2 s kill window.
+ap9_container_ended() {
+  kubectl -n "$NS" get pod "$1" -o json 2>/dev/null | python3 -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+    ts = [((c.get("lastState") or {}).get("terminated") or {}).get("finishedAt", "") or ""
+          for c in ((d.get("status") or {}).get("containerStatuses") or [])]
+    ts = [t for t in ts if t]
+    print(max(ts) if ts else "")
+except Exception:
+    print("")'
+}
+
+# ap9_collect_extras WID WS WE IS_KILL CONSOLE: after a window's count is confirmed, records what the report writer needs
+# to check the new rules: the audit-gap records overlapping the window (from ClickHouse), and, for a kill, the distinct
+# dispatched hashes that have a record (so each lost hash can be looked up by dispatch time), and, for a console stop
+# with the console load, the console refusal records stored. Appends marker rows to $RAW/gaps.tsv, $RAW/matched.tsv and
+# $RAW/console.tsv: "wid ok", "wid gap ...", "wid hash H", "wid ok records suppressed" or "wid error message". A query
+# error is written as an error row, never as zero. Uses ap9_ch and $W; tests stub ap9_ch.
+ap9_collect_extras() { # wid ws we is_kill(true|false) console(true|false)
+  local wid=$1 ws=$2 we=$3 is_kill=${4:-false} console=${5:-false}
+  local sql out parsed hf
+  if [[ -n "$ws" && -n "$we" ]] && sql=$(python3 test/ap9_report.py restarts-gaps-sql --start "$ws" --end "$we" 2>/dev/null) &&
+    out=$(ap9_ch "$sql" 2>/dev/null); then
+    printf '%s\n' "$out" > "$W/ap9-gaps-row"
+    if parsed=$(python3 test/ap9_report.py restarts-gaps-parse --wid "$wid" --file "$W/ap9-gaps-row" 2>/dev/null); then
+      printf '%s\n' "$parsed" >> "$RAW/gaps.tsv"
+    else
+      printf '%s\terror\tcannot parse the audit-gap query result\n' "$wid" >> "$RAW/gaps.tsv"
+    fi
+  else
+    printf '%s\terror\tthe audit-gap query failed\n' "$wid" >> "$RAW/gaps.tsv"
+  fi
+  if [[ "$is_kill" == true ]]; then
+    hf="$RAW/hashes-$wid.txt"
+    if [[ ! -s "$hf" ]]; then
+      printf '%s\tok\n' "$wid" >> "$RAW/matched.tsv"
+    elif sql=$(python3 test/ap9_report.py restarts-matched-sql --dispatched "$hf" --start "$ws" --end "$we" 2>/dev/null) &&
+      out=$(ap9_ch "$sql" 2>/dev/null); then
+      printf '%s\n' "$out" > "$W/ap9-matched-row"
+      if parsed=$(python3 test/ap9_report.py restarts-matched-parse --wid "$wid" --file "$W/ap9-matched-row" 2>/dev/null); then
+        printf '%s\n' "$parsed" >> "$RAW/matched.tsv"
+      else
+        printf '%s\terror\tcannot parse the matched hash query result\n' "$wid" >> "$RAW/matched.tsv"
+      fi
+    else
+      printf '%s\terror\tthe matched hash query failed\n' "$wid" >> "$RAW/matched.tsv"
+    fi
+  fi
+  if [[ "$console" == true ]]; then
+    if [[ -n "$ws" && -n "$we" ]] && sql=$(python3 test/ap9_report.py restarts-console-sql --start "$ws" --end "$we" 2>/dev/null) &&
+      out=$(ap9_ch "$sql" 2>/dev/null); then
+      printf '%s\n' "$out" > "$W/ap9-console-row"
+      if parsed=$(python3 test/ap9_report.py restarts-console-parse --wid "$wid" --file "$W/ap9-console-row" 2>/dev/null); then
+        printf '%s\n' "$parsed" >> "$RAW/console.tsv"
+      else
+        printf '%s\terror\tcannot parse the console record query result\n' "$wid" >> "$RAW/console.tsv"
+      fi
+    else
+      printf '%s\terror\tthe console record query failed\n' "$wid" >> "$RAW/console.tsv"
+    fi
+  fi
+}
+
 # ap9_wait_ready_all: waits for every Deployment and StatefulSet in NS to finish its rollout (up to TIMEOUT seconds).
 ap9_wait_ready_all() { # timeout
   local end=$((SECONDS + $1)) kind name

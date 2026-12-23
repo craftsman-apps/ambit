@@ -28,7 +28,8 @@ import (
 // Hydra makes the challenge (its answer to the first authorization request passes the front), a consent's when the login
 // is accepted. The tickets live in the store the replicas share (Valkey), which keeps them on a volume with every write
 // flushed to disk; without persistence a restart loses them. A missing ticket (the step was decided, expired, or was
-// lost) is always a refusal: a restart of Valkey ends the sign-ins that were open, and never lets one be decided twice.
+// lost) is always a refusal. A restart of Valkey ends the sign-ins that were open only without persistence, and it
+// never lets a step be decided twice.
 const ticketTTL = 11 * time.Minute // Hydra's own limit for a login or consent request is 10 minutes, as are the sign-in cookies
 
 // loginTicket names a login challenge by its bytes as Hydra decodes them (padded base64url; Go's decoder skips line breaks

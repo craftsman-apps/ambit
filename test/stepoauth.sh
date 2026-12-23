@@ -914,7 +914,8 @@ fi
 #         console image of 0.8.0, which runs ambit-auth and Hydra's helpers), then this chart is applied again. The upgrade must be accepted (the route policy of 0.8.0 is
 #         still in the cluster while the new routes are applied), the pods are replaced one at a time, and sign-ins and refreshes work afterwards.
 if runs 21; then
-OACHART=(oci://ghcr.io/craftsman-apps/charts/ambit --version 0.8.0)
+.github/scripts/retry-network.sh "helm pull ambit 0.8.0" helm pull oci://ghcr.io/craftsman-apps/charts/ambit --version 0.8.0 -d "$W" >/dev/null || fail "21 the chart of 0.8.0 cannot be applied over this one (the test starts from the old shape)"
+OACHART=("$W/ambit-0.8.0.tgz")
 # with the image of 0.8.0 too (its commands and flags are those of its chart: the new image has other defaults for the ports of Hydra's APIs)
 oaset --set console.image.repository=ghcr.io/craftsman-apps/ambit-console --set console.image.tag=0.8.0 --set console.image.pullPolicy=IfNotPresent --wait --timeout 10m || fail "21 the chart of 0.8.0 cannot be applied over this one (the test starts from the old shape)"
 OACHART=(charts/ambit)

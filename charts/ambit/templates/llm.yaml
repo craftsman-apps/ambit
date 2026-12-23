@@ -85,7 +85,7 @@ spec:
           ambit_n: string(llmRequest.n)
           ambit_max_tokens: string(llmRequest.max_tokens)
           ambit_stored_input: |-
-            (has(llmRequest.previous_response_id) && llmRequest.previous_response_id != null) || (has(llmRequest.conversation) && llmRequest.conversation != null) || (has(llmRequest.prompt) && llmRequest.prompt != null) || toJson(llmRequest).matches('(?i)"(file_id|file_url)":"|"image_url":("|[{][^{}]*"url":")(https?|gs):|"source":[{][^{}]*"url":"|"type":"item_reference"') ? "1" : ""
+            (has(llmRequest.previous_response_id) && llmRequest.previous_response_id != null) || (has(llmRequest.conversation) && llmRequest.conversation != null) || (has(llmRequest.prompt) && llmRequest.prompt != null) || toJson(llmRequest).matches('(?i)"(file_id|file_url)":"|"file_data":"https?:|"(image|video|audio)_url":("|[{][^{}]*"url":")(https?|gs):|"source":[{][^{}]*"url":"|"type":"item_reference"') ? "1" : ""
 ---
 # The routing label (x-ambit-route) is set only by Ambit (ambit-router, PR 2). A client's own copy is removed at
 # the Gateway, before routing. PreRouting matters: a Gateway-level transformation in the normal phase is replaced

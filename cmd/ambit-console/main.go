@@ -613,7 +613,8 @@ func run(ctx context.Context) error {
 		if valkeyPassword != "" {
 			vk.Username, vk.Password = "default", valkeyPassword
 		}
-		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk}
+		budgets = &console.Budgets{Client: objects, Namespace: ns, Valkey: vk, Bundled: valkeyPassword != ""}
+		go budgets.Run(ctx)
 	}
 	keySvc.Sessions = auth.Sessions // a hold ends the console sessions of the address
 	if bootstrapAdmin {

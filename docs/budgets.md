@@ -1,10 +1,10 @@
 ---
-title: "Budgets: daily request and dollar limits per group and person"
-sidebar_label: "Budgets: requests and dollars per day, requests per minute"
-description: A Budget limits what a group and each person in it may use per day, in requests or estimated dollars, and per minute if you want. A refusal is HTTP 429.
+title: "Budgets: request and dollar limits per group and person"
+sidebar_label: "Budgets: requests and dollars"
+description: A Budget limits what a group and each person may use, in estimated dollars per day, week or month and in requests per day or minute. A refusal is HTTP 429.
 ---
 
-# Budgets: requests and dollars per day, requests per minute
+# Budgets: requests and dollars
 
 A `Budget` limits what one identity-provider group uses per day (UTC), for the whole group and for each
 person in it. It can count **requests**, **estimated dollars**, or both; whichever runs out first refuses the
@@ -23,7 +23,7 @@ spec:
   userRequestsPerDay: 500       # optional: also cap requests
 ```
 
-Admins can set the same fields on the console's Budgets page, which shows today's spend. Per-person dollar
+Admins can set the same fields on the console's [Budgets page](#the-budgets-page), which shows what is used of each limit. Per-person dollar
 limits count by the token's email, or by its subject (`sub`) when it has no email.
 
 ## Week and month limits
@@ -45,8 +45,6 @@ spec:
 - **Week and month limits need a counter store that keeps its data.** The Valkey that the chart installs keeps it on a
   volume (`limits.valkey.persistence.enabled`, on by default). With the volume turned off, or with an external Valkey
   without persistence, a restart of Valkey starts the week and the month again at 0.
-- Set these fields with `kubectl` or in Git. The console's Budgets page does not show them yet; a change saved there
-  keeps them.
 - Day, week and month limits all apply: any limit that is over refuses the request.
 - Before a rollback to 0.9.0 or older, check every Budget that has a week or month limit: the older version ignores
   them, and a save in its console removes them. Set daily limits that keep the spend you want. The older version
@@ -187,7 +185,23 @@ spec:
 - The counts are kept in Valkey. The one the chart installs keeps them on a volume, so a restart does not set them to
   zero ([Install](install.md#your-own-clickhouse-and-valkey)). While Valkey is away, requests are not counted
   (`limits.failureMode: FailOpen`) or are refused (`FailClosed`), and the cost of an answer that ends then is lost.
-- The console's Budgets page shows the per-minute limits but not their use: a minute's count is gone a minute later.
+- The console's Budgets page shows the use of the current minute. The count starts again at the next minute.
+
+## The Budgets page
+
+The page shows one line for each limit: what is used, the limit, the percent and the time when the limit resets, in UTC
+and in your own time. A limit for each person has one line per person who used some of it.
+
+- A line says **Counted since** a time when the counter store has counted only since then, after the window began: the
+  store lost its counts (a restart without a volume, or a new store), or Ambit was upgraded from a release without this
+  line. The console keeps this time in the key `ambit:counters-since`.
+- The form counts the [16 limits](#how-many-limits-fit) while you type and refuses a change that raises the number
+  above 16. In GitOps mode the console checks this before it opens the pull request.
+- An external Valkey needs `GET`, `MGET`, `SCAN` and `SET` for the console's user.
+- Once a day the console sends `BGREWRITEAOF` to the Valkey that the chart installs, when that Valkey keeps a file. The
+  file then no longer holds the keys of ended windows, so an email address leaves the disk about a day (in a rare case two
+  days) after its last counter ends. `BGREWRITEAOF` by hand removes it at once ([Offboarding](offboarding.md#stored-usage-data-of-the-person)).
+  The console never sends it to an external Valkey.
 
 ## Service accounts
 
@@ -203,13 +217,14 @@ ConfigMap, which Kubernetes refreshes on the kubelet's sync cycle (1 minute by d
 
 ## How many limits fit
 
-The gateway takes at most 16 limits in all. Each daily limit of a group and each daily limit of a person counts as one, and
-so does each per-minute limit and each dollar limit of a day, a week or a month. A Budget with a group limit and a person
+The gateway takes at most 16 limits in all. Each field that is set counts as one: a daily request
+limit, a per-minute limit, or a dollar limit of a day, a week or a month, each for the group or for a person. A Budget with a group limit and a person
 limit uses two.
 
 Budgets are taken oldest first (by creation time), so a new Budget never takes the limits of an older one.
 The opposite can happen: a limit that you add to an older Budget can push a newer Budget out. Look at the Budgets after
-such a change. A Budget whose
+such a change. When more than 16 limits are configured already, removing or lowering an older Budget can also change
+which newer Budget is enforced. A Budget whose
 limits do not fit in what is left is **not enforced**. Calls of that group go through **without its limits**, so the group can
 spend without a cap until you make room. Ambit tells admins in two places:
 

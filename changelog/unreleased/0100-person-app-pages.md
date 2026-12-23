@@ -1,0 +1,2 @@
+- Admins have a page for each person (`/people/<person ID>`): what they can use and which access rule allows it, their keys, agents, app connections, today's spend against budgets and their offboarding record. No email address is in the page address: addresses in the console lead to the page, and an admin can find a person under Settings → Offboarding. Each opening is recorded in the audit store.
+- Admins have a page for each app (Settings → Apps, then a row): what is set up at the provider and in Ambit, the servers that use it and the people who connected it.

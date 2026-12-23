@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { PersonLink } from "@/components/person-link";
+import { linkClass } from "@/components/detail";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
@@ -116,7 +117,7 @@ function toAddress(f: Form, page: number, protocol: boolean): AuditSearch {
   if (f.refusals) return { ...a, mode: "refusals", email: f.email.trim() || undefined };
   if (f.tests) return { ...a, mode: "tests", email: f.email.trim() || undefined };
   for (const k of ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "refusal"] as const) a[k] = f[k].trim() || undefined;
-  if (f.email.trim() && f.person) a.person = f.person;
+  if (f.person) a.person = f.person; // with the email (the choice below) or alone (a link from the person page)
   if (protocol) a.protocol = "true";
   if (page > 1) a.page = String(page);
   return a;
@@ -124,7 +125,7 @@ function toAddress(f: Form, page: number, protocol: boolean): AuditSearch {
 // The request for one page of a search. Protocol messages (tools/list, initialize) are left out unless asked for.
 const callsParams = (q: Form, offset: number, limit: number, protocol: boolean, until?: string) => new URLSearchParams({
   ...(q.invalidKey ? { invalidKey: "true" } : {
-    ...(q.email && { email: q.email }), ...(q.email && q.person && { person: q.person }), ...(q.agent && { agent: q.agent }), ...(q.platform && { platform_declared: q.platform }), ...(q.ingress && { ingress: q.ingress }),
+    ...(q.email && { email: q.email }), ...(q.person && { person: q.person }), ...(q.agent && { agent: q.agent }), ...(q.platform && { platform_declared: q.platform }), ...(q.ingress && { ingress: q.ingress }),
     ...(q.model && { model: q.model }), ...(q.server && { server: q.server }), ...(q.tool && { tool: q.tool }), ...(q.outcome && { outcome: q.outcome }),
     ...(q.key && { key: q.key }), ...(q.identity && { identity: q.identity }), ...(q.refusal && { refusal: q.refusal }), ...(!protocol && { protocol: "false" }), limit: String(limit), offset: String(offset) }),
   from: q.from, to: until ?? nextDay(q.to) });
@@ -133,7 +134,7 @@ type KeyChoice = { id: string; name: string; prefix: string; owner?: string };
 const keyText = (k: KeyChoice, all: KeyChoice[]) => `${k.name || k.prefix}${all.filter((o) => o.name === k.name).length > 1 ? ` (${[k.owner, k.prefix].filter(Boolean).join(", ")})` : ""}`;
 
 // "by a@b, of the agent x, with the model m, ..." for the empty answer.
-const describe = (q: Form, keys: KeyChoice[]) => [q.email && `by ${q.email}`, q.email && q.person && `of person ${q.person}`, q.agent && `of the agent ${q.agent}`, q.platform && `with the declared platform ${q.platform}`,
+const describe = (q: Form, keys: KeyChoice[]) => [q.email && `by ${q.email}`, q.person && `of person ${q.person}`, q.agent && `of the agent ${q.agent}`, q.platform && `with the declared platform ${q.platform}`,
   q.model && `of the model ${q.model}`, q.server && `to the server ${q.server}`, q.tool && `of the tool ${q.tool}`, q.key && `made with the key ${keys.find((k) => k.id === q.key)?.name ?? q.key}`,
   q.identity && `from ${identities.find(([v]) => v === q.identity)?.[1].toLowerCase()}`, q.outcome && `with the outcome ${q.outcome === "would-refuse" ? "would be refused" : outcomes.find(([v]) => v === q.outcome)?.[1]}`,
   q.refusal && `refused for the reason ${q.refusal}`, q.ingress && `through the ${q.ingress} entrance`].filter(Boolean).join(", ");
@@ -245,6 +246,10 @@ export function AuditPage() {
                 {people.map((p) => <option key={p.person} value={p.person}>{p.current ? `Current person (since ${personDate(p.since)})` : `Former person (until ${personDate(p.until)})`}</option>)}
               </select></label>
           )}
+          {!form.invalidKey && !form.approvals && !form.refusals && !form.tests && form.person && !form.email && (
+            <p className="col-span-full" data-testid="audit-one-person">Only calls of the person <span className="font-mono">{form.person}</span>.{" "}
+              <button type="button" className={linkClass} onClick={() => { const next = { ...form, person: "" }; setForm(next); go(next, 1, protocol); }}>Show all people</button></p>
+          )}
           {!form.invalidKey && !form.approvals && !form.refusals && !form.tests && <>
             <label><span className="mb-1 block text-muted">Model (optional)</span><input id="audit-model" className={field} maxLength={200} value={form.model} onChange={set("model")} placeholder="mock/echo" /></label>
             <label><span className="mb-1 block text-muted">MCP server (optional)</span><input id="audit-server" className={field} maxLength={200} value={form.server} onChange={set("server")} placeholder="github" /></label>
@@ -301,7 +306,7 @@ export function AuditPage() {
                   {shown.map((c, i) => (
                     <tr key={callKey(c) + i} {...ql.rowProps(callKey(c))} {...(shown.findIndex((x) => callKey(x) === callKey(c)) < i ? { tabIndex: -1 } : {})} className={ql.rowClass(callKey(c))} data-testid="audit-row">
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-small">{utc(c.time)}</td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small" data-testid="audit-person">{c.person ? <PersonLink email={c.email}>{c.person}</PersonLink> : <span className="text-muted">—</span>}</td>
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small" data-testid="audit-person">{c.person ? <PersonLink email={c.email} person={c.person}>{c.person}</PersonLink> : <span className="text-muted">—</span>}</td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono">{what(c)}{c.identity === "service account" && (
                         <span data-testid="sa-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={`Called with the service account key ${c.keyId ?? ""}`}>service account</span>)}
                         {c.agent && <span data-testid="agent-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted"

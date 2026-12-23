@@ -29,9 +29,10 @@ func (f *viewsFixture) signedIn(t *testing.T, email string, groups ...string) {
 	}
 }
 
-func (f *viewsFixture) personPage(t *testing.T, path string) (int, PersonPage, string) {
+// personPage asks for the page of a person ID, as the admin.
+func (f *viewsFixture) personPage(t *testing.T, id string) (int, PersonPage, string) {
 	t.Helper()
-	r := do(t, f.h, "GET", "/api/people/"+path, f.cookies["admin"], nil)
+	r := do(t, f.h, "GET", "/api/people/"+id, f.cookies["admin"], nil)
 	var p PersonPage
 	if r.Code == http.StatusOK {
 		if err := json.Unmarshal(r.Body.Bytes(), &p); err != nil {
@@ -40,6 +41,21 @@ func (f *viewsFixture) personPage(t *testing.T, path string) (int, PersonPage, s
 	}
 	return r.Code, p, r.Body.String()
 }
+
+// lookup asks for the person ID of an address, as the admin.
+func (f *viewsFixture) lookup(t *testing.T, email string) (int, string, string) {
+	t.Helper()
+	r := do(t, f.h, "POST", "/api/people/lookup", f.cookies["admin"], map[string]any{"email": email})
+	var found PersonRef
+	if r.Code == http.StatusOK {
+		if err := json.Unmarshal(r.Body.Bytes(), &found); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r.Code, found.Person, r.Body.String()
+}
+
+const unknownPerson = "p-zzzzzzzzzzzzzzzzzzzzzzzz"
 
 func (f *viewsFixture) move(t *testing.T, email string, at time.Time) {
 	t.Helper()
@@ -54,7 +70,7 @@ func (f *viewsFixture) move(t *testing.T, email string, at time.Time) {
 
 func TestPersonAndAppPagesAreForAdmins(t *testing.T) {
 	f := newViewsFixture(t)
-	for _, path := range []string{"/api/people/" + viewerEmail, "/api/people/nobody@example.com", "/api/apps/jira", "/api/apps/no-such-app"} {
+	for _, path := range []string{"/api/people/" + f.person[viewerEmail], "/api/people/" + unknownPerson, "/api/apps/jira", "/api/apps/no-such-app"} {
 		var texts []string
 		for _, who := range []string{"viewer", "owner", "approver"} {
 			r := do(t, f.h, "GET", path, f.cookies[who], nil)
@@ -79,10 +95,40 @@ func TestPersonAndAppPagesAreForAdmins(t *testing.T) {
 	}
 }
 
+// The lookup is for admins too, and it answers every other reader the same way, whatever the address.
+func TestPersonLookupIsForAdmins(t *testing.T) {
+	f := newViewsFixture(t)
+	var texts []string
+	for _, email := range []string{viewerEmail, "nobody@example.com"} {
+		for _, who := range []string{"viewer", "owner", "approver"} {
+			r := do(t, f.h, "POST", "/api/people/lookup", f.cookies[who], map[string]any{"email": email})
+			if r.Code != http.StatusForbidden {
+				t.Errorf("%s as %s: %d %s", email, who, r.Code, r.Body)
+			}
+			texts = append(texts, r.Body.String())
+		}
+		if r := do(t, f.h, "POST", "/api/people/lookup", nil, map[string]any{"email": email}); r.Code != http.StatusUnauthorized {
+			t.Errorf("no session: %d", r.Code)
+		}
+	}
+	if len(slices.Compact(texts)) != 1 {
+		t.Errorf("answers differ: %v", texts)
+	}
+	// A cross-site form cannot send JSON.
+	req := httptest.NewRequest("POST", "/api/people/lookup", strings.NewReader("email="+viewerEmail))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(f.cookies["admin"])
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("a form: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestPersonPageShowsWhatThePersonCanUse(t *testing.T) {
 	f := newViewsFixture(t)
 	f.signedIn(t, viewerEmail, "eng")
-	code, p, body := f.personPage(t, viewerEmail)
+	code, p, body := f.personPage(t, f.person[viewerEmail])
 	if code != http.StatusOK {
 		t.Fatal(code, body)
 	}
@@ -107,22 +153,31 @@ func TestPersonPageShowsWhatThePersonCanUse(t *testing.T) {
 			t.Errorf("the answer holds %q", secret)
 		}
 	}
-	if _, o, _ := f.personPage(t, ownerEmail); len(o.Agents) != 2 {
+	if _, o, _ := f.personPage(t, f.person[ownerEmail]); len(o.Agents) != 2 {
 		t.Errorf("the owner's agents: %+v", o.Agents)
 	}
 }
 
-func TestPersonPageAddresses(t *testing.T) {
+// An address is looked up in the body of a request, in any letter case; the page itself takes a person ID only.
+func TestPersonPageByIDAndTheLookup(t *testing.T) {
 	f := newViewsFixture(t)
 	if _, err := f.keys.BindPerson(context.Background(), "a+b@example.com", signIn1(srcAcme, "plus"), ViaConsole); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"a+b@example.com", "a%2Bb%40example.com", "A+B@Example.COM"} {
-		if code, p, body := f.personPage(t, path); code != http.StatusOK || p.Email != "a+b@example.com" {
-			t.Errorf("%s: %d %s", path, code, body)
+	code, id, body := f.lookup(t, "A+B@Example.COM")
+	if code != http.StatusOK || !personIDPattern.MatchString(id) {
+		t.Fatal(code, body)
+	}
+	if code, p, body := f.personPage(t, id); code != http.StatusOK || p.Email != "a+b@example.com" {
+		t.Errorf("%d %s", code, body)
+	}
+	for _, email := range []string{"nobody@example.com", "nightly-report@svc.ambit.internal", "not-an-address", ""} {
+		code, _, body := f.lookup(t, email)
+		if code != http.StatusNotFound || !strings.Contains(body, noSuchPerson) {
+			t.Errorf("lookup %q: %d %s", email, code, body)
 		}
 	}
-	for _, path := range []string{"nobody@example.com", "nightly-report@svc.ambit.internal", "not-an-address", "a%2Fb@example.com"} {
+	for _, path := range []string{unknownPerson, "a+b@example.com", viewerEmail, "not-an-id"} {
 		code, _, body := f.personPage(t, path)
 		if code != http.StatusNotFound || !strings.Contains(body, noSuchPerson) {
 			t.Errorf("%s: %d %s", path, code, body)
@@ -133,10 +188,35 @@ func TestPersonPageAddresses(t *testing.T) {
 func TestPersonPageShowsOnlyThePresentHolder(t *testing.T) {
 	f := newViewsFixture(t)
 	f.signedIn(t, ownerEmail, "eng")
+	earlier := f.person[ownerEmail]
 	f.move(t, ownerEmail, t0.Add(time.Hour))
-	code, p, body := f.personPage(t, ownerEmail)
+	// An earlier holder of the address answers as an unknown person does.
+	if code, _, body := f.personPage(t, earlier); code != http.StatusNotFound || !strings.Contains(body, noSuchPerson) {
+		t.Errorf("the earlier holder: %d %s", code, body)
+	}
+	if code, id, body := f.lookup(t, ownerEmail); code != http.StatusOK || id != nextPerson {
+		t.Errorf("lookup: %d %s", code, body)
+	}
+	code, p, body := f.personPage(t, nextPerson)
 	if code != http.StatusOK || p.Person != nextPerson || len(p.Agents) != 0 || len(p.Connections) != 0 || len(p.Keys) != 0 {
 		t.Errorf("the present holder reads the earlier one's things: %d %s", code, body)
+	}
+}
+
+// An address that was provisioned again has no present holder until the next sign-in.
+func TestPersonPageOfAReleasedAddress(t *testing.T) {
+	f := newViewsFixture(t)
+	if _, _, err := f.keys.changeOwner(context.Background(), viewerEmail, nil, func(o *Owner, _ bool) (bool, error) {
+		o.Released = true
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := f.personPage(t, f.person[viewerEmail]); code != http.StatusNotFound {
+		t.Errorf("page: %d %s", code, body)
+	}
+	if code, _, body := f.lookup(t, viewerEmail); code != http.StatusNotFound {
+		t.Errorf("lookup: %d %s", code, body)
 	}
 }
 
@@ -146,7 +226,7 @@ func TestPersonPageOfAnOffboardedPerson(t *testing.T) {
 	if _, err := f.keys.OffboardKeys(context.Background(), viewerEmail, "scim DELETE"); err != nil {
 		t.Fatal(err)
 	}
-	code, p, body := f.personPage(t, viewerEmail)
+	code, p, body := f.personPage(t, f.person[viewerEmail])
 	if code != http.StatusOK || p.State != "offboarded" || len(p.Models)+len(p.Servers)+len(p.Keys) != 0 {
 		t.Errorf("%d %s", code, body)
 	}
@@ -157,7 +237,7 @@ func TestPersonPageOfAnErasedPerson(t *testing.T) {
 	marks := &CaptureKeys{Kube: kubefake.NewClientset(), Namespace: testNS}
 	f.cat.Erased = marks
 	// Before capture was ever on there is nothing to hash with, and nobody is erased.
-	if code, _, body := f.personPage(t, viewerEmail); code != http.StatusOK {
+	if code, _, body := f.personPage(t, f.person[viewerEmail]); code != http.StatusOK {
 		t.Fatal(code, body)
 	}
 	if _, err := marks.EnsureSalt(context.Background()); err != nil {
@@ -174,14 +254,17 @@ func TestPersonPageOfAnErasedPerson(t *testing.T) {
 	}
 	// The holder of now was erased: gone, with the answer of an address that Ambit does not know.
 	mark(viewerEmail, time.Time{}, t0.Add(48*time.Hour))
-	if code, _, body := f.personPage(t, viewerEmail); code != http.StatusNotFound || !strings.Contains(body, noSuchPerson) {
+	if code, _, body := f.personPage(t, f.person[viewerEmail]); code != http.StatusNotFound || !strings.Contains(body, noSuchPerson) {
 		t.Errorf("an erased person: %d %s", code, body)
+	}
+	if code, _, body := f.lookup(t, viewerEmail); code != http.StatusNotFound {
+		t.Errorf("lookup of an erased person: %d %s", code, body)
 	}
 	// An earlier holder was erased: the holder of now is still shown.
 	moved := t0.Add(time.Hour)
 	f.move(t, ownerEmail, moved)
 	mark(ownerEmail, time.Time{}, moved)
-	if code, _, body := f.personPage(t, ownerEmail); code != http.StatusOK {
+	if code, _, body := f.personPage(t, nextPerson); code != http.StatusOK {
 		t.Errorf("after the erasure of an earlier holder: %d %s", code, body)
 	}
 	// The app page leaves the erased person out.
@@ -208,10 +291,11 @@ func TestPersonPageOpeningIsRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.cat.AppAudit = rec
-	f.personPage(t, "nobody@example.com")
-	do(t, f.h, "GET", "/api/people/"+viewerEmail, f.cookies["viewer"], nil)
-	f.personPage(t, viewerEmail)
-	f.personPage(t, viewerEmail)
+	f.personPage(t, unknownPerson)
+	f.lookup(t, viewerEmail) // a lookup is not an opening
+	do(t, f.h, "GET", "/api/people/"+f.person[viewerEmail], f.cookies["viewer"], nil)
+	f.personPage(t, f.person[viewerEmail])
+	f.personPage(t, f.person[viewerEmail])
 	rec.Flush()
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
@@ -250,6 +334,9 @@ func TestAppPage(t *testing.T) {
 	people := []string{}
 	for _, p := range a.People {
 		people = append(people, p.Email)
+		if p.Person != f.person[p.Email] {
+			t.Errorf("%s: person %q", p.Email, p.Person)
+		}
 	}
 	if a.Name != "jira" || !a.ClientSecretSet || a.CallbackURL != "/connections/callback" ||
 		len(a.Servers) != 2 || a.Servers[0].Name != "crm" || a.Servers[1].Name != "issues" || !slices.Equal(people, []string{rootEmail, approverEmail, ownerEmail, viewerEmail}) {
@@ -265,10 +352,10 @@ func TestAppPage(t *testing.T) {
 	}
 }
 
-// The two pages have a dot in their address (an email, or an app name): the web app answers, not the file server.
+// An app name can have a dot: the web app answers its page address, not the file server.
 func TestPersonAndAppPageAddressesReachTheWebApp(t *testing.T) {
 	f := newViewsFixture(t)
-	for _, path := range []string{"/people/user@example.com", "/settings/apps/jira.cloud"} {
+	for _, path := range []string{"/people/" + unknownPerson, "/settings/apps/jira.cloud"} {
 		if r := do(t, f.h, "GET", path, f.cookies["admin"], nil); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "<") {
 			t.Errorf("%s: %d %s", path, r.Code, r.Body)
 		}

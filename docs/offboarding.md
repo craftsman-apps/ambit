@@ -167,6 +167,8 @@ Content kept by a [capture window](concepts.md#sessions-and-capture) is also sto
 
 **What stays after an erase (owner decision D6 B).** When the erased person is the address's current person, Ambit clears `subject` in every entry of `identities` in the owner record and keeps `subjectHash`. Reuse detection still works, and the held-address list and dialog then show "an earlier account" for the known account. Nothing else in the record holds a raw account ID of that person. The proof record `erased` carries this sentence in its `detail`: "Ambit keeps a one-way hash of this person's identity provider account IDs, so that it can tell when this email address later arrives with another account. Ambit cannot read the account ID from the hash." The dialog shows the same sentence before the admin confirms.
 
+**Two records keep the address.** An erasure does not delete the owner record of the address or the offboarding record of the person. Both are Secrets in the Ambit namespace, and the owner record holds the address with its person ID. Somebody who may read those Secrets can match a person ID in an older record to the address after an erasure.
+
 The console then, in this order:
 
 1. writes the record `erase-started` to the capture audit table. If it cannot, nothing else happens;

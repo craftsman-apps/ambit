@@ -95,7 +95,7 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 			return
 		}
 		// favicon.svg and other public build files. Not a session's address: it ends with a start time that has a dot.
-		if strings.Contains(r.URL.Path, ".") && !hasPrefixOf(r.URL.Path, "/sessions/", "/people/", "/settings/apps/") {
+		if strings.Contains(r.URL.Path, ".") && !hasPrefixOf(r.URL.Path, "/sessions/", "/settings/apps/") {
 			static.ServeHTTP(w, r)
 			return
 		}

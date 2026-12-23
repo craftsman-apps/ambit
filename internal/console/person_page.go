@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -18,19 +19,26 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// The person page (issue 488), admins only: who a person is, what the rules let them use, and what is theirs. An address can
-// move to another person: the page shows the present holder only.
+// The person page (issue 488), admins only: who a person is, what the rules let them use, and what is theirs. The page is
+// addressed by the person ID, so no address is in a URL. An address can move to another person: only its present holder has
+// a page.
 
-// noSuchPerson is the one answer for an address that Ambit does not know, an erased person and a service account.
-const noSuchPerson = "Ambit knows no person with this address."
+// noSuchPerson is the one answer for a person ID or an address that Ambit does not know, an earlier holder of an address, an
+// erased person and a service account.
+const noSuchPerson = "Ambit knows no such person."
 
 // personViewedKind marks the record of one opening of a person page in otel_logs (LogAttributes['ambit.kind']).
 const personViewedKind = "person-viewed"
 
-// PersonPage is the answer of GET /api/people/{email}.
+// PersonRef is the answer of POST /api/people/lookup: the person ID of the address in the body.
+type PersonRef struct {
+	Person string `json:"person"`
+}
+
+// PersonPage is the answer of GET /api/people/{id}.
 type PersonPage struct {
 	Email       string              `json:"email"`
-	Person      string              `json:"person"` // the person ID of the present holder, for the Audit filter; "" when none
+	Person      string              `json:"person"` // for the Audit filter
 	State       string              `json:"state"`  // active, held or offboarded
 	Groups      []string            `json:"groups"`
 	GroupsAsOf  *time.Time          `json:"groupsAsOf"` // the sign-in the groups are from; null: Ambit has not read them
@@ -114,8 +122,28 @@ func (h holder) is(person string) bool {
 	return person == h.Person && person != "" || person == "" && !h.earlier
 }
 
-// errNoPerson is an address that has no person page.
+// errNoPerson is a person or an address that has no person page.
 var errNoPerson = errors.New(noSuchPerson)
+
+// holderByID returns the present holder with the person ID; errNoPerson for every other ID.
+func (c *Catalog) holderByID(ctx context.Context, id string) (holder, error) {
+	if !personIDPattern.MatchString(id) {
+		return holder{}, errNoPerson
+	}
+	owners, err := c.Keys.ownerRecords(ctx)
+	if err != nil {
+		return holder{}, err
+	}
+	i := slices.IndexFunc(owners, func(o Owner) bool { return o.Person == id })
+	if i < 0 {
+		return holder{}, errNoPerson
+	}
+	h, err := c.holder(ctx, owners[i].Email)
+	if err == nil && h.Person != id { // a released or erased holder, or the address moved just now
+		err = errNoPerson
+	}
+	return h, err
+}
 
 func (c *Catalog) holder(ctx context.Context, email string) (holder, error) {
 	o, err := c.Keys.owner(ctx, email)
@@ -170,12 +198,7 @@ func erasedHolder(ctx context.Context, k *CaptureKeys, email string, since time.
 
 func (c *Catalog) personPage(w http.ResponseWriter, r *http.Request, s Session) {
 	w.Header().Set("Cache-Control", "no-store")
-	email, ok := identity.CanonicalEmail(r.PathValue("email"))
-	if !ok {
-		writeErr(w, http.StatusNotFound, noSuchPerson)
-		return
-	}
-	h, err := c.holder(r.Context(), email)
+	h, err := c.holderByID(r.Context(), r.PathValue("id"))
 	if errors.Is(err, errNoPerson) {
 		writeErr(w, http.StatusNotFound, noSuchPerson)
 		return
@@ -184,13 +207,39 @@ func (c *Catalog) personPage(w http.ResponseWriter, r *http.Request, s Session) 
 		serverErr(w, err)
 		return
 	}
-	p, err := c.describePerson(r, email, h)
+	p, err := c.describePerson(r, h.Email, h)
 	if err != nil {
 		serverErr(w, err)
 		return
 	}
 	c.recordPersonViewed(s, h.Person)
 	writeJSON(w, http.StatusOK, p)
+}
+
+// personLookup finds the person ID of an address, which is in the body so that it is in no URL and in no access log.
+func (c *Catalog) personLookup(w http.ResponseWriter, r *http.Request, _ Session) {
+	w.Header().Set("Cache-Control", "no-store")
+	var in struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, "send the address as JSON")
+		return
+	}
+	email, ok := identity.CanonicalEmail(in.Email)
+	if !ok {
+		writeErr(w, http.StatusNotFound, noSuchPerson)
+		return
+	}
+	h, err := c.holder(r.Context(), email)
+	switch {
+	case errors.Is(err, errNoPerson) || err == nil && h.Person == "":
+		writeErr(w, http.StatusNotFound, noSuchPerson)
+	case err != nil:
+		serverErr(w, err)
+	default:
+		writeJSON(w, http.StatusOK, PersonRef{Person: h.Person})
+	}
 }
 
 // recordPersonViewed records one opening of a person page: who looked, at whom, when. It names the person by their ID, never

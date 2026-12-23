@@ -32,6 +32,7 @@ type AppServer struct {
 
 type AppPerson struct {
 	Email       string    `json:"email"`
+	Person      string    `json:"person"` // for the link to their page
 	ConnectedAt time.Time `json:"connectedAt"`
 	CheckedAt   time.Time `json:"checkedAt"`
 	State       string    `json:"state"`
@@ -87,7 +88,7 @@ func (c *Catalog) appPeople(ctx context.Context, app string) ([]AppPerson, error
 			return nil, err
 		}
 		if h.is(g.Person) {
-			out = append(out, AppPerson{Email: g.Email, ConnectedAt: g.ConnectedAt, CheckedAt: g.CheckedAt, State: g.State})
+			out = append(out, AppPerson{Email: g.Email, Person: h.Person, ConnectedAt: g.ConnectedAt, CheckedAt: g.CheckedAt, State: g.State})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Email < out[j].Email })

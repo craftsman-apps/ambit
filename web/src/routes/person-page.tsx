@@ -1,4 +1,4 @@
-// The person page (/people/<email>, admins only, issue 488): who a person is, what the access rules let them use and why, and
+// The person page (/people/<person ID>, admins only, issue 488): who a person is, what the access rules let them use and why, and
 // what is theirs. The console records each opening, so the page never reads again by itself: a new opening is a new read.
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -80,7 +80,7 @@ function Body({ p }: { p: PersonPageData }) {
   return (
     <>
       <DetailHeader name={p.email} status={<Status ready={stateTone[p.state]} text={stateText[p.state]} />}
-        actions={<Link to="/audit" search={{ email: p.email, person: p.person || undefined }} className={linkClass}>Audit of this person</Link>} />
+        actions={<Link to="/audit" search={{ person: p.person }} className={linkClass}>Audit of this person</Link>} />
       <Problems items={p.state === "active" && !p.groupsAsOf ? ["Ambit has not read this person's groups: they have not signed in. Rules for a group are not counted below."] : []} />
       <Facts items={[
         ["Groups", p.groupsAsOf
@@ -156,11 +156,11 @@ function Body({ p }: { p: PersonPageData }) {
 }
 
 export function PersonPage() {
-  const { email } = useParams({ strict: false }) as { email: string };
+  const { id } = useParams({ strict: false }) as { id: string };
   const role = useMe().data?.role;
   // Each read is one recorded opening: no read on focus, on reconnect or on a timer, and nothing kept for the next visit.
   const q = useQuery({
-    queryKey: ["person", email], enabled: role === "admin", queryFn: () => getJSON<PersonPageData>(`/api/people/${encodeURIComponent(email)}`),
+    queryKey: ["person", id], enabled: role === "admin", queryFn: () => getJSON<PersonPageData>(`/api/people/${encodeURIComponent(id)}`),
     retry: false, staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });
   const unknown = q.error instanceof ApiError && q.error.status === 404;

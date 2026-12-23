@@ -316,13 +316,13 @@
     ],
     "status": 200
   },
-  "/api/people/nobody@example.com": {
+  "/api/people/PERSON-viewer@example.com": {
     "body": {
       "error": "only admins can see this"
     },
     "status": 403
   },
-  "/api/people/viewer@example.com": {
+  "/api/people/p-zzzzzzzzzzzzzzzzzzzzzzzz": {
     "body": {
       "error": "only admins can see this"
     },

@@ -74,7 +74,7 @@ function Body({ a }: { a: AppPageData }) {
               <thead><tr className="border-b border-line"><th className={th}>Person</th><th className={th}>Connected</th><th className={th}>State</th></tr></thead>
               <tbody className="[&>tr]:border-b [&>tr]:border-line-soft">
                 {a.people.map((p) => (
-                  <tr key={p.email}><td className={td}><PersonLink email={p.email} /></td><td className={td}>{day(p.connectedAt)}</td>
+                  <tr key={p.email}><td className={td}><PersonLink email={p.email} person={p.person} /></td><td className={td}>{day(p.connectedAt)}</td>
                     <td className={td}>{p.state === "broken" ? "Needs a new connection" : p.state}</td></tr>
                 ))}
               </tbody>

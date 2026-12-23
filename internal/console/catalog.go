@@ -351,7 +351,8 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	}
 	mux.HandleFunc("GET /api/groups", admin(c.listGroups))
 	if c.Keys != nil { // the person records are kept with the personal keys
-		mux.HandleFunc("GET /api/people/{email}", admin(c.personPage))
+		mux.HandleFunc("GET /api/people/{id}", admin(c.personPage))
+		mux.HandleFunc("POST /api/people/lookup", allow("only admins can see this", c.personLookup, RoleAdmin))
 	}
 	if c.Tools != nil {
 		mux.HandleFunc("PUT /api/servers/{name}/tool-reader", allow("only admins can choose a tool reader", func(w http.ResponseWriter, r *http.Request, s Session) {

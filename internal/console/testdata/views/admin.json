@@ -320,24 +320,28 @@
           "checkedAt": "2026-10-11T09:00:00Z",
           "connectedAt": "2026-10-11T09:00:00Z",
           "email": "admin@example.com",
+          "person": "PERSON-admin@example.com",
           "state": "broken"
         },
         {
           "checkedAt": "2026-10-11T09:00:00Z",
           "connectedAt": "2026-10-11T09:00:00Z",
           "email": "approver@example.com",
+          "person": "PERSON-approver@example.com",
           "state": "broken"
         },
         {
           "checkedAt": "2026-10-11T09:00:00Z",
           "connectedAt": "2026-10-11T09:00:00Z",
           "email": "owner@example.com",
+          "person": "PERSON-owner@example.com",
           "state": "broken"
         },
         {
           "checkedAt": "2026-10-11T09:00:00Z",
           "connectedAt": "2026-10-11T09:00:00Z",
           "email": "viewer@example.com",
+          "person": "PERSON-viewer@example.com",
           "state": "broken"
         }
       ],
@@ -595,13 +599,7 @@
     ],
     "status": 200
   },
-  "/api/people/nobody@example.com": {
-    "body": {
-      "error": "Ambit knows no person with this address."
-    },
-    "status": 404
-  },
-  "/api/people/viewer@example.com": {
+  "/api/people/PERSON-viewer@example.com": {
     "body": {
       "agents": [],
       "budgets": [],
@@ -636,6 +634,12 @@
       "state": "active"
     },
     "status": 200
+  },
+  "/api/people/p-zzzzzzzzzzzzzzzzzzzzzzzz": {
+    "body": {
+      "error": "Ambit knows no such person."
+    },
+    "status": 404
   },
   "/api/prices/licence": {
     "body": "(not JSON)",

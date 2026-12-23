@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Shell, Status } from "@/components/shell";
 import { Drawer } from "@/components/drawer";
 import { inputClass } from "@/components/form";
+import { FindPerson } from "@/components/person-link";
 import { stepUpHref } from "@/lib/capture";
 import { getHeld, PeopleError, resolveHeld, sendPeoplePassword, viaWords, type HeldView, type ResolveRequest } from "@/lib/people";
 
@@ -216,6 +217,8 @@ export function OffboardingPage() {
           <h1 className="text-h1 font-semibold tracking-tight">Offboarding</h1>
           <p className="text-muted">When your identity provider deactivates someone, Ambit asks each app to revoke the grants they authorized, ends their console sessions, and blocks their gateway tokens at once. A revocation that an app does not confirm is listed below with its error.</p>
         </div>
+
+        <FindPerson />
 
         <section className="space-y-3 rounded-md border border-line p-4" aria-labelledby="held-h" data-testid="held-addresses">
           <div>

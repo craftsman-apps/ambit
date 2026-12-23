@@ -43,7 +43,7 @@ function Where({ c }: { c: Call }) {
 function CallTop({ c, n = 1, of = 1 }: { c: Call; n?: number; of?: number }) {
   const facts = callFacts(c);
   const at = facts.findIndex(([l]) => l === "What") + 1; // the server or model comes right after what the call was
-  const items: [string, React.ReactNode][] = facts.map(([l, v]) => [l, l === "Call ID" || l === "Request path" ? <span className="font-mono">{v}</span> : l === "Who" && c.email && v === c.email ? <PersonLink email={c.email} /> : v]);
+  const items: [string, React.ReactNode][] = facts.map(([l, v]) => [l, l === "Call ID" || l === "Request path" ? <span className="font-mono">{v}</span> : l === "Who" && c.email && v === c.email ? <PersonLink email={c.email} person={c.person} /> : v]);
   if (c.server || c.model) items.splice(at, 0, [c.server ? "MCP server" : "Model", <Where c={c} />]);
   return (
     <>

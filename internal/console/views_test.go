@@ -221,7 +221,7 @@ func newViewsFixture(t *testing.T) *viewsFixture {
 }
 
 // viewRoutes are the GET routes whose answers are compared, as route pattern and the paths that are asked for.
-func viewRoutes(agent string) map[string][]string {
+func viewRoutes(agent, person string) map[string][]string {
 	return map[string][]string{
 		"/api/me":                        {"/api/me"},
 		"/api/login-options":             {"/api/login-options"},
@@ -242,7 +242,7 @@ func viewRoutes(agent string) map[string][]string {
 		"/api/agents/{name}":             {"/api/agents/" + agent, "/api/agents/nightly-report", "/api/agents/no-such-agent"},
 		"/api/usage/agents":              {"/api/usage/agents", "/api/usage/agents?all=true", "/api/usage/agents?agent=" + agent, "/api/usage/agents?agent=no-such-agent"},
 		"/api/prices/licence":            {"/api/prices/licence"},
-		"/api/people/{email}":            {"/api/people/" + viewerEmail, "/api/people/nobody@example.com"},
+		"/api/people/{id}":               {"/api/people/" + person, "/api/people/p-zzzzzzzzzzzzzzzzzzzzzzzz"},
 		"/api/apps/{name}":               {"/api/apps/jira", "/api/apps/no-such-app"},
 	}
 }
@@ -268,7 +268,7 @@ func TestEveryReadRouteHasADecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := 0
-	compared := viewRoutes("x")
+	compared := viewRoutes("x", "p-x")
 	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") {
 			continue
@@ -312,7 +312,7 @@ var zonedTimeRE = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\
 func (f *viewsFixture) answers(t *testing.T, who string) map[string]any {
 	t.Helper()
 	out := map[string]any{}
-	for _, paths := range viewRoutes(f.agent) {
+	for _, paths := range viewRoutes(f.agent, f.person[viewerEmail]) {
 		for _, path := range paths {
 			r := do(t, f.h, "GET", path, f.cookies[who], nil)
 			var body any
@@ -346,7 +346,11 @@ func (f *viewsFixture) answers(t *testing.T, who string) map[string]any {
 				return at.UTC().Format(time.RFC3339)
 			})
 			_ = json.Unmarshal([]byte(text), &clean)
-			out[strings.ReplaceAll(path, f.agent, "AGENT")] = clean
+			key := strings.ReplaceAll(path, f.agent, "AGENT")
+			for email, id := range f.person {
+				key = strings.ReplaceAll(key, id, "PERSON-"+email)
+			}
+			out[key] = clean
 		}
 	}
 	return out

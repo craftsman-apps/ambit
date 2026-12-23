@@ -63,7 +63,7 @@ for _ in $(seq 1 30); do git ls-remote "http://127.0.0.1:18418/ambit-config.git"
 git ls-remote "http://127.0.0.1:18418/ambit-config.git" >/dev/null || fail "2 the git server does not answer"
 # The Argo CD images first, each pull tried 4 times with the registry's error printed: inside `helm --wait` a pull that
 # fails shows nothing for 5 minutes (#363, argocd-redis Available 0/1 with no pod events in the log).
-images=$(make -s argocd-images) || fail "2 could not list the Argo CD images (helm template failed)"
+images=$(.github/scripts/retry-network.sh "make argocd-images" make -s argocd-images) || fail "2 could not list the Argo CD images (helm template failed)"
 [[ -n $images ]] || fail "2 the list of Argo CD images is empty"
 for img in $images; do
   for try in 1 2 3 4; do
@@ -73,7 +73,7 @@ for img in $images; do
     sleep $((try * 10))
   done
 done
-make -s argocd >/dev/null || fail "2 Argo CD install"
+.github/scripts/retry-network.sh "make argocd" make -s argocd >/dev/null || fail "2 Argo CD install"
 pass "2 Argo CD on kind; the repository is $REPO"
 
 # The repository URL in the Applications is GitHub's; point it at the local server, as a fork would.

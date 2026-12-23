@@ -56,7 +56,7 @@ restore() {
 trap 'rc=$?; restore; on_exit $rc' EXIT
 
 ensure_llm_setup "$NS"
-make -s metrics-server >/dev/null
+.github/scripts/retry-network.sh "make metrics-server" make -s metrics-server >/dev/null
 kubectl -n "$NS" apply -f test/mcp/objects.yaml >/dev/null
 mcp_ready "$NS"
 # A 4-CPU CI node is nearly full at this point; a small CPU request lets the rollout's extra pod fit.

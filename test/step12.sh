@@ -116,7 +116,7 @@ argo_check() {
   id=${AMBIT_GITHUB_APP_ID:-$(cat "$HOME/.config/ambit/github-app-id" 2>/dev/null || true)}
   [[ -n "$id" && -s "$key" ]] || fail "7 the Argo CD check needs the GitHub App of step 4c (or AMBIT_SKIP_ARGO=1)"
   gapp() { uv run --no-project --with 'pyjwt[crypto]' python test/gitops/github_app.py "$id" "$key" "$repo" "$@"; }
-  make -s argocd >/dev/null
+  .github/scripts/retry-network.sh "make argocd" make -s argocd >/dev/null
   for _ in 1 2 3; do tok=$(gapp 2>/dev/null || true); [[ "$tok" == ghs_* ]] && break; sleep 3; done
   [[ "$tok" == ghs_* ]] || fail "7 no GitHub App installation token"
   inst=$(gapp --installation-id)

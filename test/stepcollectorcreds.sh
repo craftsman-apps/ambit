@@ -96,7 +96,8 @@ kubectl -n "$NS" delete pvc -l app.kubernetes.io/name=ambit-clickhouse --ignore-
 # CI checks out without tags: fetch the tag of the previous release when it is missing
 git rev-parse -q --verify "v$PREV^{commit}" >/dev/null 2>&1 || git fetch -q --depth=1 origin "refs/tags/v$PREV:refs/tags/v$PREV" || fail "0a the tag v$PREV is not here and cannot be fetched"
 git show "v$PREV:charts/ambit/values-kind.yaml" > "$W/prev-values.yaml"
-command helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version "$PREV" -n "$NS" -f "$W/prev-values.yaml" \
+.github/scripts/retry-network.sh "helm pull ambit $PREV" helm pull oci://ghcr.io/craftsman-apps/charts/ambit --version "$PREV" -d "$W" >/dev/null || fail "0a install of release $PREV"
+command helm install ambit "$W/ambit-$PREV.tgz" -n "$NS" -f "$W/prev-values.yaml" \
   --set evidence.enabled=true --set console.image.repository=ghcr.io/craftsman-apps/ambit-console --set console.image.tag="$PREV" \
   --set console.image.pullPolicy=IfNotPresent --wait --timeout 10m >/dev/null || fail "0a install of release $PREV"
 prev_rev=$(command helm history ambit -n "$NS" -o json | uv run --no-project python -c 'import sys,json; print(json.load(sys.stdin)[-1]["revision"])')

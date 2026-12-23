@@ -800,6 +800,7 @@ def test_restarts_rules(tmp):
 
 def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", confirmed=True,
                        matched_rows=None, matched_distinct=None, gaps=None, masking=(2, 2),
+                       gateway_calls=None, masking_ids=None,
                        console_answered=2, console_stored=None, allow_duplicates="1",
                        mcp_completed=2, llm_completed=2, not_measured=None):
     """Build the raw files of one upgrade audit and run ap9_report.py upgrade-audit. Four requests by default
@@ -833,9 +834,26 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
         res = {h: results.get(h, 200) for h in all_hashes}
     else:
         res = results
+    path_sessions = os.path.join(d, "path-sessions.tsv")
     with open(sessions, "w", encoding="utf-8") as f:
         for i, h in enumerate(all_hashes):
             f.write("%s\t2026-12-23T10:00:%02d.000Z\t%d\n" % (h, i, res[h] if isinstance(res, dict) else 200))
+    with open(path_sessions, "w", encoding="utf-8") as f:
+        for i, h in enumerate(all_hashes):
+            f.write("%s\t%s\t2026-12-23T10:00:%02d.000Z\t%d\n" % (
+                "llm-key" if h in llm else "mcp-mask", h, i, res[h] if isinstance(res, dict) else 200))
+    gc = {h: ("call-" + h[-2:]) for h in mcp} if gateway_calls is None else gateway_calls
+    gw_f = os.path.join(d, "gateway-calls.txt")
+    with open(gw_f, "w", encoding="utf-8") as f:
+        for h, cid in gc.items():
+            f.write("block\t%s\t%s\t1\n" % (h, cid))
+        f.write("done\t\t\t0\n")
+    mi = {("call-" + h[-2:]): 1 for h in mcp} if masking_ids is None else masking_ids
+    mi_f = os.path.join(d, "masking-ids.txt")
+    with open(mi_f, "w", encoding="utf-8") as f:
+        for cid, n in mi.items():
+            f.write("row\t%s\t%d\n" % (cid, n))
+        f.write("done\t\t0\n")
     mh = all_hashes if matched_hashes == "all" else list(matched_hashes)
     if matched_rows is None:
         matched_rows = len(all_hashes)
@@ -871,8 +889,9 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
     with open(rec, "w", encoding="utf-8") as f:
         f.write("%d\t0\n" % stored)
     out = os.path.join(d, "upgrade-audit.json")
-    args = ["upgrade-audit", "--stats", stats, "--sessions", sessions, "--counts", counts,
-            "--matched", matched, "--gaps", gaps_f, "--masking", masking_f, "--console-actions", actions,
+    args = ["upgrade-audit", "--stats", stats, "--sessions", sessions, "--path-sessions", path_sessions,
+            "--counts", counts, "--matched", matched, "--gaps", gaps_f, "--masking", masking_f,
+            "--gateway-calls", gw_f, "--masking-ids", mi_f, "--console-actions", actions,
             "--console-records", rec, "--allow-duplicates", str(allow_duplicates),
             "--previous-version", "0.9.0", "--candidate-version", "0.10.0",
             "--started", "2026-12-23T10:00:00Z", "--ended", "2026-12-23T10:05:00Z",
@@ -901,6 +920,20 @@ def test_upgrade_audit(tmp):
     check(d["pass"] is False and d["lost_records"] == 1 and d["lost_by_part"]["gateway"] == 1
           and "1 gateway audit record(s) lost during the upgrade" in d["reason"],
           f"upgrade audit 1 lost record fails: {d['reason']}")
+    # Point 3: guard records are matched per call by ambit.call_id; another call's record cannot cover a lost one.
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-missing-id", masking_ids={"call-03": 1})
+    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and d["parts"]["guard"]["lost"] == 1
+          and "1 guard audit record(s) lost" in d["reason"], f"missing masking record for a call ID fails: {d['reason']} {d['parts']['guard']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-other-call", masking_ids={"call-03": 2})
+    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and d["parts"]["guard"]["duplicate_records"] == 1
+          and "1 guard audit record(s) lost" in d["reason"], f"another call's masking record does not cover a lost call: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-empty-id", gateway_calls={h16(3): "call-03", h16(4): ""})
+    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and "empty" in d["reason"], f"an empty ambit.call_id fails: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-dup-ok", masking_ids={"call-03": 2, "call-04": 1}, allow_duplicates="1")
+    check(d["pass"] is True and d["duplicate_ok"] is True and d["parts"]["guard"]["duplicate_records"] == 1,
+          f"guard duplicate allowed with ALLOW_DUPLICATES=1: {d['reason']} {d['parts']['guard']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-dup-fail", masking_ids={"call-03": 2, "call-04": 1}, allow_duplicates="0")
+    check(d["pass"] is False and "duplicate" in d["reason"], f"guard duplicate fails with ALLOW_DUPLICATES=0: {d['reason']}")
     # No answer (result 0) is counted and shown, not a lost record.
     d, _, _ = upgrade_audit_case(tmp, "ua-noanswer", matched_hashes=[h16(1), h16(2), h16(3)],
                                  matched_rows=3, matched_distinct=3, results={h16(4): 0})
@@ -944,7 +977,7 @@ def test_upgrade_audit(tmp):
           and "1 duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0" in d["reason"],
           f"upgrade audit duplicate fails with 0: {d['reason']}")
     # Old parts: guard masking records and console refusal records lost are shown by part and fail.
-    d, _, _ = upgrade_audit_case(tmp, "ua-guard-lost", masking=(1, 1))
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-lost", masking_ids={"call-03": 1})
     check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and d["parts"]["guard"]["lost"] == 1
           and "1 guard audit record(s) lost during the upgrade" in d["reason"],
           f"guard record loss is shown by part and fails: {d['reason']}")

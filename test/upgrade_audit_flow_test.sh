@@ -83,7 +83,7 @@ ap9_ch() {
   case "$1" in
     *"audit-gap"*) : ;;
     *"count() AS records"*) printf '1\t0\n' ;;
-    *"ambit.kind'] = 'masking'"*) printf '1\t1\n' ;;
+    *"LogAttributes['ambit.call_id'] AS id"*) if [[ -s "$W/upgrade-gw-id" ]]; then printf 'row\t%s\t1\ndone\t\t0\n' "$(cat "$W/upgrade-gw-id")"; else printf 'done\t\t0\n'; fi ;;
     *) return 1 ;;
   esac
 }
@@ -95,6 +95,11 @@ ap9_ch_stdin() {
     *"SELECT 'total'"*)
       printf 'block\t1\t1\t0\t0\t0\nblock\t1\t1\t0\t0\t0\n'
       printf 'total\t0\t0\t0\t0\t2\n' ;;
+    *"LogAttributes['ambit.call_id'] AS cid"*)
+      h=$(printf '%s' "$sql" | sed -n "s/.*IN ('\\([0-9a-f]\\{16\\}\\)').*/\\1/p" | head -1)
+      cid="call-${h:0:12}"
+      printf '%s' "$cid" > "$W/upgrade-gw-id"
+      printf 'block\t%s\t%s\t1\ndone\t\t\t0\n' "$h" "$cid" ;;
     *"SELECT 'block', LogAttributes"*)
       while IFS= read -r line; do h=${line%%[[:space:]]*}; [[ -n "$h" ]] && printf 'block\t%s\n' "$h"; done < "$RAW/hashes-upgrade.txt"
       printf 'done\t\n' ;;

@@ -1617,6 +1617,52 @@ def parse_masking_output(text):
     return {"records": int(cols[0]), "distinct_call_ids": int(cols[1])}
 
 
+def parse_gateway_calls_output(text):
+    """Gateway call IDs: block rows hash, call_id, count; a done row marks success."""
+    calls = {}
+    done = False
+    for line in (text or "").splitlines():
+        line = line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        cols = line.split("\t")
+        kind = cols[0].strip()
+        if kind == "block":
+            if len(cols) < 4 or not re.fullmatch(r"[0-9a-f]{16}", cols[1].strip()) or not cols[3].strip().isdigit():
+                raise ValueError(f"unexpected gateway call row: {line!r}")
+            calls.setdefault(cols[1].strip(), []).append((cols[2].strip(), int(cols[3])))
+        elif kind == "done":
+            done = True
+        else:
+            raise ValueError(f"unexpected gateway call row: {line!r}")
+    if not done:
+        raise ValueError("the gateway call result has no done row")
+    return calls
+
+
+def parse_masking_ids_output(text):
+    """Guard masking record counts per ambit.call_id: row rows id, count and one done row."""
+    counts = {}
+    done = False
+    for line in (text or "").splitlines():
+        line = line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        cols = line.split("\t")
+        kind = cols[0].strip()
+        if kind == "row":
+            if len(cols) < 3 or not cols[1].strip() or not cols[2].strip().isdigit():
+                raise ValueError(f"unexpected masking id row: {line!r}")
+            counts[cols[1].strip()] = counts.get(cols[1].strip(), 0) + int(cols[2])
+        elif kind == "done":
+            done = True
+        else:
+            raise ValueError(f"unexpected masking id row: {line!r}")
+    if not done:
+        raise ValueError("the masking id result has no done row")
+    return counts
+
+
 def parse_console_actions(text):
     """The host console load file of the upgrade audit: one attempt per line, time TAB HTTP code (or only a code).
     401 answers asked the console for a refusal record."""
@@ -1638,7 +1684,8 @@ def parse_console_actions(text):
 
 def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, gaps_path, masking_path,
                           console_actions_path, console_records_path, allow_duplicates, previous_version,
-                          candidate_version, started, ended, upgrade_started=None, upgrade_ready=None):
+                          candidate_version, started, ended, upgrade_started=None, upgrade_ready=None,
+                          path_sessions_path=None, gateway_calls_path=None, masking_ids_path=None):
     """Build the upgrade_audit object from the raw files. Every applicable measurement is required: a missing file,
     an unconfirmed count, a failed query or a missing dispatch time/result fails the audit with a clear reason."""
     problems = []
@@ -1716,6 +1763,21 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
     if dispatched_hashes != calls_sent:
         problems.append(f"the upgrade audit session file has {dispatched_hashes} hashes but the load sent {calls_sent} requests")
     results_measured = all(h in results for h in hashes)
+    path_by_hash = {}
+    if path_sessions_path:
+        try:
+            for line in open(path_sessions_path, encoding="utf-8"):
+                cols = line.rstrip("\n").split("\t")
+                if len(cols) < 4 or not re.fullmatch(r"[0-9a-f]{16}", cols[1]):
+                    continue
+                path_by_hash[cols[1]] = cols[0]
+            missing_path = sorted(set(hashes) - set(path_by_hash))
+            if missing_path:
+                problems.append(f"the upgrade audit path sessions file has no path for {len(missing_path)} dispatched request(s)")
+        except Exception as e:
+            problems.append(f"the upgrade audit path sessions file cannot be read: {e}")
+    else:
+        problems.append("the upgrade audit path sessions file was not given")
     # Count row from ap9_wait_records.
     c = {"dispatched": None, "matched_rows": None, "matched_distinct": None, "duplicate_rows": None,
          "duplicate_hashes": None, "unrelated_rows": None, "confirmed": False, "exporter_drained": False,
@@ -1812,22 +1874,64 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
     except Exception as e:
         gap_problem = str(e)
         problems.append("the upgrade audit audit-gap result cannot be read: " + str(e))
-    # Guard masking records: one per completed MCP call (crm_get_rows masks personal data).
-    guard_expected = by_path.get("mcp-mask", {}).get("completed", 0)
-    guard = {"expected": guard_expected, "stored_records": None, "stored_distinct": None,
-             "duplicate_records": None, "lost": None}
+    # Guard: match each dispatched MCP call with HTTP 200 by its gateway ambit.call_id to a masking record with the
+    # same ambit.call_id. Another call's record cannot cover a lost one; an empty call ID fails.
+    mcp_200 = sorted(h for h in hashes if path_by_hash.get(h) == "mcp-mask" and results.get(h) == 200)
+    guard = {"expected": len(mcp_200), "stored_records": None, "stored_distinct": None,
+             "duplicate_records": 0, "duplicate_call_ids": [], "lost": 0, "lost_calls": [],
+             "extra_masking_ids": 0, "duplicate_ok": None, "reason": ""}
+    gw_calls, mask_ids = None, None
     try:
-        with open(masking_path, encoding="utf-8") as f:
-            mk = parse_masking_output(f.read())
-        guard["stored_records"] = mk["records"]
-        guard["stored_distinct"] = mk["distinct_call_ids"]
-        guard["duplicate_records"] = max(0, mk["records"] - mk["distinct_call_ids"])
-        guard["lost"] = max(0, guard_expected - mk["distinct_call_ids"])
-        if guard["lost"] > 0:
-            problems.append(f"{guard['lost']} guard audit record(s) lost during the upgrade (expected {guard_expected} "
-                            f"masking records, stored {mk['distinct_call_ids']})")
+        gw_calls = parse_gateway_calls_output(open(gateway_calls_path, encoding="utf-8").read()) if gateway_calls_path else {}
     except Exception as e:
-        problems.append(f"the guard masking record result cannot be read: {e}")
+        problems.append(f"the gateway call ID result cannot be read: {e}")
+        guard["reason"] = "the gateway call ID result cannot be read"
+    try:
+        mask_ids = parse_masking_ids_output(open(masking_ids_path, encoding="utf-8").read()) if masking_ids_path else {}
+    except Exception as e:
+        problems.append(f"the guard masking ID result cannot be read: {e}")
+        guard["reason"] = (guard["reason"] + "; " if guard["reason"] else "") + "the guard masking ID result cannot be read"
+    if gw_calls is not None and mask_ids is not None:
+        guard["stored_records"] = sum(mask_ids.values())
+        guard["stored_distinct"] = len(mask_ids)
+        matched_ids = set()
+        for h in mcp_200:
+            entries = gw_calls.get(h) or []
+            cids = [cid for cid, n in entries if n > 0]
+            reason = ""
+            if not cids:
+                reason = "no gateway record/call_id"
+            elif "" in cids:
+                reason = "empty ambit.call_id"
+            elif len(set(cids)) != 1:
+                reason = "more than one gateway ambit.call_id"
+            cid = cids[0] if len(cids) == 1 else ""
+            if not reason:
+                n = mask_ids.get(cid, 0)
+                if n == 0:
+                    reason = f"no masking record for call ID {cid}"
+                else:
+                    matched_ids.add(cid)
+                    if n > 1:
+                        guard["duplicate_records"] += n - 1
+                        guard["duplicate_call_ids"].append(cid)
+            if reason:
+                guard["lost"] += 1
+                guard["lost_calls"].append({"hash": h, "path": "mcp-mask", "time": times.get(h).isoformat() if times.get(h) else None,
+                                            "reason": reason, "call_id": cid or None})
+        guard["extra_masking_ids"] = len(set(mask_ids) - matched_ids)
+        if guard["lost"] > 0:
+            why = "; ".join(f"{c['hash']}: {c['reason']}" for c in guard["lost_calls"][:4])
+            problems.append(f"{guard['lost']} guard audit record(s) lost during the upgrade "
+                            f"(expected {len(mcp_200)} masking records matched by ambit.call_id, matched {len(matched_ids)}; {why})")
+        allow_for_guard = parse_allow_duplicates(allow_duplicates)
+        if guard["duplicate_records"] > 0 and allow_for_guard is False:
+            guard["duplicate_ok"] = False
+            problems.append(f"{guard['duplicate_records']} guard duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0")
+        elif allow_for_guard is not None:
+            guard["duplicate_ok"] = True
+    else:
+        guard["lost"] = None
     # Console's own records (refusal records of GET /api/keys without a session).
     console = {"actions_sent": None, "answered": None, "stored": None, "suppressed": None,
                "lost": None, "extra": None}
@@ -1860,6 +1964,8 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
     lost_by_part = {"gateway": lost_records, "guard": guard["lost"], "console": console["lost"]}
     if lost_records:
         problems.append(f"{lost_records} gateway audit record(s) lost during the upgrade")
+    if duplicate_ok is True and guard.get("duplicate_ok") is False:
+        duplicate_ok = False
     if allow is True:
         duplicate_rule = "duplicates allowed (ALLOW_DUPLICATES=1)"
     elif allow is False:
@@ -1904,13 +2010,30 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
         "metrics_errors": c["metrics_errors"],
         "exporter_drained": c["exporter_drained"],
         "lost_by_part": lost_by_part,
-        "parts": {"gateway": {"lost": lost_records, "records_stored": rows, "records_distinct": distinct},
+        "parts": {"gateway": {"lost": lost_records, "records_stored": rows, "records_distinct": distinct,
+                              "lost_calls": []},
                   "guard": guard, "console": console},
         "audit_gap_records": audit_gap_records,
         "audit_gap_ok": gap_ok,
         "audit_gap_problem": gap_problem,
         "store_away_gap_records": store_away,
     }
+
+
+def cmd_upgrade_gateway_calls_sql(args):
+    try:
+        print(upgrade_gateway_calls_sql(read_dispatched(args.dispatched), args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_upgrade_masking_ids_sql(args):
+    try:
+        print(upgrade_masking_ids_sql(args.start, args.end, args.pad_seconds))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
 
 
 def cmd_upgrade_audit(args):
@@ -1929,7 +2052,8 @@ def cmd_upgrade_audit(args):
     doc = compute_upgrade_audit(stats_rows, args.sessions, args.counts, args.matched, args.gaps,
                                 args.masking, args.console_actions, args.console_records,
                                 args.allow_duplicates, args.previous_version, args.candidate_version,
-                                args.started, args.ended, args.upgrade_started, args.upgrade_ready)
+                                args.started, args.ended, args.upgrade_started, args.upgrade_ready,
+                                args.path_sessions, args.gateway_calls, args.masking_ids)
     write_json(args.out, doc)
 
 
@@ -2703,6 +2827,35 @@ def restarts_masking_sql(ws, we, pad=0):
             " AND LogAttributes['ambit.kind'] = 'masking' AND LogAttributes['mcp.target'] = 'crm'")
 
 
+def upgrade_gateway_calls_sql(dispatched, ws, we, pad=0):
+    """Multi-query script on stdin: gateway call ID and row count for each dispatched MCP hash in the window."""
+    hashes = _validate_hashes(dispatched)
+    where = _hash_window_where(ws, we, pad)
+    stmts = []
+    for block in _blocks(hashes):
+        in_list = ",".join("'" + h + "'" for h in block)
+        stmts.append("SELECT 'block', LogAttributes['ambit.session.client'] AS h, LogAttributes['ambit.call_id'] AS cid, count() "
+                     "FROM otel.otel_logs WHERE " + where + " AND LogAttributes['ambit.session.client'] IN (" + in_list + ") "
+                     "GROUP BY h, cid ORDER BY h, cid")
+    stmts.append("SELECT 'done', '', '', 0")
+    return ";\n".join(stmts) + "\n"
+
+
+def upgrade_masking_ids_sql(ws, we, pad=0):
+    """Query: guard masking record count for each ambit.call_id of crm calls in the window."""
+    _check_window_times(ws, we)
+    pad = _check_pad(pad)
+    lo = "toDateTime64('" + ws + "', 9, 'UTC')"
+    hi = "toDateTime64('" + we + "', 9, 'UTC')"
+    if pad:
+        lo += f" - INTERVAL {pad} SECOND"
+        hi += f" + INTERVAL {pad} SECOND"
+    return ("SELECT 'row', LogAttributes['ambit.call_id'] AS id, count() FROM otel.otel_logs "
+            "WHERE LogAttributes['ambit.kind'] = 'masking' AND LogAttributes['mcp.target'] = 'crm' "
+            "AND LogAttributes['ambit.call_id'] != '' AND Timestamp >= " + lo + " AND Timestamp <= " + hi +
+            " GROUP BY id ORDER BY id;\nSELECT 'done', '', 0")
+
+
 def parse_console_output(text):
     line = (text or "").strip().splitlines()
     if not line:
@@ -2977,9 +3130,24 @@ def main():
     pcd.add_argument("--file", required=True)
     pcd.set_defaults(func=cmd_collector_drain)
 
+    pgc = sub.add_parser("upgrade-gateway-calls-sql", help="print the ClickHouse script for gateway call IDs of MCP hashes")
+    pgc.add_argument("--dispatched", required=True)
+    pgc.add_argument("--start", required=True)
+    pgc.add_argument("--end", required=True)
+    pgc.add_argument("--pad-seconds", type=int, default=0)
+    pgc.set_defaults(func=cmd_upgrade_gateway_calls_sql)
+    pmi = sub.add_parser("upgrade-masking-ids-sql", help="print the ClickHouse query for guard masking counts per call ID")
+    pmi.add_argument("--start", required=True)
+    pmi.add_argument("--end", required=True)
+    pmi.add_argument("--pad-seconds", type=int, default=0)
+    pmi.set_defaults(func=cmd_upgrade_masking_ids_sql)
+
     pua = sub.add_parser("upgrade-audit", help="build upgrade_audit for rollback.json from the load and ClickHouse results")
     pua.add_argument("--stats", default="", help="TSV rows: path and load stats JSON file")
     pua.add_argument("--sessions", default="")
+    pua.add_argument("--path-sessions", default="")
+    pua.add_argument("--gateway-calls", default="")
+    pua.add_argument("--masking-ids", default="")
     pua.add_argument("--counts", default="")
     pua.add_argument("--matched", default="")
     pua.add_argument("--gaps", default="")

@@ -504,7 +504,7 @@ upgrade_audit_not_measured() { # reason
     --started "${UPGRADE_AUDIT_STARTED:-}" --ended "${UPGRADE_AUDIT_ENDED:-}" --out "$RAW/upgrade-audit.json"
 }
 upgrade_audit_collect() {
-  local load_ok=$1 masking_sql out rc
+  local load_ok=$1 gateway_sql masking_sql out rc
   UPGRADE_AUDIT_ENDED=$(ap9_now)
   UPGRADE_AUDIT_ENDED_SQL=$(upgrade_time_sql)
   if [[ "$load_ok" != 1 ]]; then
@@ -512,17 +512,27 @@ upgrade_audit_collect() {
     return 0
   fi
   cat "$RAW/upgrade-llm.hashes" "$RAW/upgrade-mcp.hashes" > "$RAW/hashes-upgrade.txt"
+  : > "$RAW/upgrade-path-sessions.tsv"
+  awk '{print "llm-key\t" $0}' "$RAW/upgrade-llm.hashes" >> "$RAW/upgrade-path-sessions.tsv"
+  awk '{print "mcp-mask\t" $0}' "$RAW/upgrade-mcp.hashes" >> "$RAW/upgrade-path-sessions.tsv"
   : > "$RAW/counts.tsv"
   printf 'llm-key\t%s\nmcp-mask\t%s\n' "$RAW/upgrade-llm.json" "$RAW/upgrade-mcp.json" > "$RAW/upgrade-load.tsv"
   ap9_wait_records upgrade "$RAW/hashes-upgrade.txt" "$UPGRADE_AUDIT_STARTED_SQL" "$UPGRADE_AUDIT_ENDED_SQL"
   : > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
   ap9_wait_extras upgrade "$UPGRADE_AUDIT_STARTED_SQL" "$UPGRADE_AUDIT_ENDED_SQL" true
-  masking_sql=$(python3 test/ap9_report.py restarts-masking-sql --start "$UPGRADE_AUDIT_STARTED_SQL" --end "$UPGRADE_AUDIT_ENDED_SQL" \
+  gateway_sql=$(python3 test/ap9_report.py upgrade-gateway-calls-sql --dispatched "$RAW/upgrade-mcp.hashes" \
+    --start "$UPGRADE_AUDIT_STARTED_SQL" --end "$UPGRADE_AUDIT_ENDED_SQL" --pad-seconds "$MATCH_WINDOW_PAD_SECONDS" 2>/dev/null) || gateway_sql=""
+  if [[ -n "$gateway_sql" ]] && out=$(printf '%s\n' "$gateway_sql" | ap9_ch_stdin 2>/dev/null) && [[ -n "$out" ]]; then
+    printf '%s\n' "$out" > "$RAW/upgrade-gateway-calls.txt"
+  else
+    printf 'error\n' > "$RAW/upgrade-gateway-calls.txt"
+  fi
+  masking_sql=$(python3 test/ap9_report.py upgrade-masking-ids-sql --start "$UPGRADE_AUDIT_STARTED_SQL" --end "$UPGRADE_AUDIT_ENDED_SQL" \
     --pad-seconds "$MATCH_WINDOW_PAD_SECONDS" 2>/dev/null) || masking_sql=""
   if [[ -n "$masking_sql" ]] && out=$(ap9_ch "$masking_sql" 2>/dev/null) && [[ -n "$out" ]]; then
-    printf '%s\n' "$out" > "$RAW/upgrade-masking.txt"
+    printf '%s\n' "$out" > "$RAW/upgrade-masking-ids.txt"
   else
-    printf 'error\n' > "$RAW/upgrade-masking.txt"
+    printf 'error\n' > "$RAW/upgrade-masking-ids.txt"
   fi
   if awk -F'\t' '$1=="upgrade" && $2=="ok"{found=1} END{exit !found}' "$RAW/console.tsv"; then
     awk -F'\t' '$1=="upgrade" && $2=="ok"{print $3"\t"$4}' "$RAW/console.tsv" > "$RAW/upgrade-console-records.txt"
@@ -530,7 +540,8 @@ upgrade_audit_collect() {
     cp "$RAW/console.tsv" "$RAW/upgrade-console-records.txt"
   fi
   python3 test/ap9_report.py upgrade-audit --stats "$RAW/upgrade-load.tsv" --sessions "$RAW/hashes-upgrade.txt" \
-    --counts "$RAW/counts.tsv" --matched "$RAW/matched.tsv" --gaps "$RAW/gaps.tsv" --masking "$RAW/upgrade-masking.txt" \
+    --path-sessions "$RAW/upgrade-path-sessions.tsv" --gateway-calls "$RAW/upgrade-gateway-calls.txt" --masking-ids "$RAW/upgrade-masking-ids.txt" \
+    --counts "$RAW/counts.tsv" --matched "$RAW/matched.tsv" --gaps "$RAW/gaps.tsv" \
     --console-actions "$RAW/upgrade-console.tsv" --console-records "$RAW/upgrade-console-records.txt" \
     --allow-duplicates "$ALLOW_DUPLICATES" --previous-version "$PREVIOUS" --candidate-version "$CANDIDATE_VERSION" \
     --started "$UPGRADE_AUDIT_STARTED" --ended "$UPGRADE_AUDIT_ENDED" \

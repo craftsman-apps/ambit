@@ -1034,10 +1034,12 @@ after_upgrade_vmcp() {
 # ---------------------------------------------------------------------------------------------------------------------------
 # 1 · Ambit $PREV with plain Helm (as docs/install.md says), then ambit upgrade
 R=https://github.com/craftsman-apps/ambit/releases/download/v$PREV
-curl -fsSL "$R/crds.yaml" -o "$W/crds.yaml" && curl -fsSL "$R/quickstart.yaml" -o "$W/quickstart-prev.yaml" || fail "1 download v$PREV"
+curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "$R/crds.yaml" -o "$W/crds.yaml" && curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 "$R/quickstart.yaml" -o "$W/quickstart-prev.yaml" || fail "1 download v$PREV"
 kubectl apply --server-side --force-conflicts -f "$W/crds.yaml" >/dev/null
-helm install ambit-crds "oci://ghcr.io/craftsman-apps/charts/ambit-crds" --version "$PREV" -n "$NS" --create-namespace --wait >/dev/null || fail "1 helm install ambit-crds $PREV"
-helm install ambit "oci://ghcr.io/craftsman-apps/charts/ambit" --version "$PREV" -n "$NS" -f "$W/quickstart-prev.yaml" --set "console.url=http://console.localtest.me:$PORT" \
+.github/scripts/retry-network.sh "helm pull ambit-crds $PREV" helm pull oci://ghcr.io/craftsman-apps/charts/ambit-crds --version "$PREV" -d "$W" >/dev/null || fail "1 helm install ambit-crds $PREV"
+helm install ambit-crds "$W/ambit-crds-$PREV.tgz" -n "$NS" --create-namespace --wait >/dev/null || fail "1 helm install ambit-crds $PREV"
+.github/scripts/retry-network.sh "helm pull ambit $PREV" helm pull oci://ghcr.io/craftsman-apps/charts/ambit --version "$PREV" -d "$W" >/dev/null || fail "1 helm install ambit $PREV"
+helm install ambit "$W/ambit-$PREV.tgz" -n "$NS" -f "$W/quickstart-prev.yaml" --set "console.url=http://console.localtest.me:$PORT" \
   --wait --timeout 10m >/dev/null || fail "1 helm install ambit $PREV"
 if [[ $PREV == 0.7.* ]]; then   # WA_PREVIOUS=0.8.0 or later has them already
   [[ -z $(kubectl get ns "$NS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}') ]] || fail "1 the old release has a Pod Security label already"

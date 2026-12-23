@@ -186,20 +186,18 @@ func catalogServer(srv v1.Server, v ServerView, rules []string) CatalogServer {
 // CatalogConfig is Config for a person who does not decide on anything: without the Git repository and branch, which only
 // the pages of admins and approvers name.
 type CatalogConfig struct {
-	Mode         string `json:"mode"`
-	Namespace    string `json:"namespace"`
-	AccessMode   string `json:"accessMode"`
-	ModeSince    string `json:"modeSince,omitempty"`
-	RulesVersion string `json:"rulesVersion,omitempty"`
-	RulesSince   string `json:"rulesSince,omitempty"`
-	Version      string `json:"version,omitempty"`
-	TestCalls    bool   `json:"testCalls,omitempty"`
-	TestModels   bool   `json:"testModels,omitempty"`
+	Mode       string `json:"mode"`
+	Namespace  string `json:"namespace"`
+	AccessMode string `json:"accessMode"`
+	ModeSince  string `json:"modeSince,omitempty"`
+	Version    string `json:"version,omitempty"`
+	TestCalls  bool   `json:"testCalls,omitempty"`
+	TestModels bool   `json:"testModels,omitempty"`
 }
 
 func catalogConfig(c Config) CatalogConfig {
-	return CatalogConfig{Mode: c.Mode, Namespace: c.Namespace, AccessMode: c.AccessMode, ModeSince: c.ModeSince, RulesVersion: c.RulesVersion,
-		RulesSince: c.RulesSince, Version: c.Version, TestCalls: c.TestCalls, TestModels: c.TestModels}
+	return CatalogConfig{Mode: c.Mode, Namespace: c.Namespace, AccessMode: c.AccessMode, ModeSince: c.ModeSince,
+		Version: c.Version, TestCalls: c.TestCalls, TestModels: c.TestModels}
 }
 
 // Why a grant is broken. The text of a failed renewal also holds what the provider or the network said, which can name an

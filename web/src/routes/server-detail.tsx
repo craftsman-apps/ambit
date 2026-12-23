@@ -212,7 +212,7 @@ function Tools({ s }: { s: ServerView }) {
   return (
     <Section id="tools" title="Tools">
       <p className="mb-2 text-small text-muted">Clients see these tools as <span className="font-mono">{s.name}_&lt;tool&gt;</span>.</p>
-      {duplicate && <p className="mb-3 text-small text-warn" role="status" data-testid="tools-duplicate">{s.toolsReadMessage}</p>}
+      {duplicate && <p className="mb-3 text-small text-warn" role="status" data-testid="tools-duplicate">{s.toolsReadMessage ?? "The server lists a tool name twice, so that tool is hidden."}</p>}
       {admin ? <ChangedTools key={s.name} s={s} /> : <WaitingTools s={s} />}
       {admin && s.connection && (
         <p className="mb-3 flex flex-wrap items-center gap-2 text-small" data-testid={`reader-${s.name}`}>

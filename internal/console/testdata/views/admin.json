@@ -559,25 +559,6 @@
         "requestedAt": "2026-10-11T08:00:00Z",
         "requestedBy": "private-asker@example.com",
         "serverName": "billing",
-        "settings": {
-          "args": [
-            "--private-argument"
-          ],
-          "env": [
-            {
-              "name": "MODE",
-              "value": "private-mode"
-            },
-            {
-              "name": "TOKEN",
-              "secretKeyRef": {
-                "key": "token",
-                "name": "private-env-secret"
-              }
-            }
-          ],
-          "mcpPort": 9000
-        },
         "state": "",
         "transport": "streamable-http",
         "url": "https://private-billing.example/mcp"
@@ -601,7 +582,21 @@
         "settings": {
           "args": [
             "--private-argument"
-          ]
+          ],
+          "env": [
+            {
+              "name": "MODE",
+              "value": "private-mode"
+            },
+            {
+              "name": "TOKEN",
+              "secretKeyRef": {
+                "key": "token",
+                "name": "private-env-secret"
+              }
+            }
+          ],
+          "mcpPort": 9000
         },
         "state": "PullRequestUnknown",
         "transport": "streamable-http",

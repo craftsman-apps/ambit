@@ -147,13 +147,13 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
   const own = q.requestedBy === me;
   return (
     <div className="rounded-md border border-line bg-surface p-3" data-testid={`request-${q.serverName}`}>
-      <p className="font-medium [overflow-wrap:anywhere]">{q.displayName || q.serverName}</p>
+      <p className="font-medium [overflow-wrap:anywhere]">{showHidden(q.displayName || q.serverName)}</p>
       <p className="text-small text-muted [overflow-wrap:anywhere]">{q.displayName && <><span className="font-mono">{q.serverName}</span> · </>}asked by {q.requestedBy} · {q.transport}</p>
-      <p className="mt-1 break-all font-mono text-small">{q.url || q.image}</p>
-      {q.connection && <p className="text-small text-muted">Each user signs in to {app} with their own account.</p>}
+      <p className="mt-1 break-all font-mono text-small">{showHidden(q.url || q.image)}</p>
+      {q.connection && <p className="text-small text-muted">Each user signs in to {showHidden(app ?? "")} with their own account.</p>}
       {q.settings && <Settings s={q.settings} />}
-      {q.reason && <p className="mt-2">“{q.reason}”</p>}
-      {q.note && <p className="mt-2 text-small text-warn">Earlier approval: {q.note}.</p>}
+      {q.reason && <p className="mt-2">“{showHidden(q.reason)}”</p>}
+      {q.note && <p className="mt-2 text-small text-warn">Earlier approval: {showHidden(q.note)}.</p>}
       {q.approvingBy && <p role="status" className="mt-2 text-small text-warn" data-testid={`approving-${q.serverName}`}>Being approved by {q.approvingBy} now. The decision comes in a moment.</p>}
       {canDecide && !own && (
         <div className="mt-3 space-y-2">

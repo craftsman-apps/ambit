@@ -24,6 +24,7 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/apprecord"
 	"github.com/craftsman-apps/ambit/internal/validate"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -483,7 +484,7 @@ func logModelAdded(in ModelAddInput, s Session, mode string) {
 	if in.Credentials == "entered" {
 		secret = llmSecretPrefix + in.Name
 	}
-	slog.Info("model added", "model", in.Name, "provider", in.Provider, "modelID", in.Model, "baseURL", in.BaseURL, "credentials", in.Credentials,
+	slog.Info("model added", "model", in.Name, "provider", in.Provider, "modelID", in.Model, "baseURL", apprecord.HideUserInfo(in.BaseURL), "credentials", in.Credentials,
 		"credentialsRef", secret, "mode", mode, "by", s.Email)
 }
 

@@ -123,18 +123,26 @@ type RequestInput struct {
 var remoteURLRE = regexp.MustCompile(`^https?://[^/?#]+(/[^?#]*)?$`)
 
 // hasUserInfo says whether the address has a user name or password before the host. Such an address is refused: addresses
-// are stored, shown and written to the audit, so they are no place for a secret.
+// are stored, shown and written to the audit, so they are no place for a secret. It reads the text, because the CRD takes
+// addresses that url.Parse refuses.
 func hasUserInfo(raw string) bool {
-	u, err := url.Parse(raw)
-	return err == nil && u.User != nil
+	_, rest, _ := strings.Cut(raw, "://")
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.Contains(rest, "@")
 }
+
+// asciiOnly is the rest of the error of an address that validURL refuses.
+const asciiOnly = " Use printable ASCII only: a host with other letters is written in its xn-- form."
 
 const noUserInfo = "must not contain a user name or password (the part before @): an address is not a safe place for a secret"
 
 // validURL parses a server or app URL fully: the pattern alone lets through a bad port ("host:bad"),
-// a bad escape ("%zz") or an empty host, which later code would trip over.
+// a bad escape ("%zz") or an empty host, which later code would trip over. Only printable ASCII is taken: a space, a
+// character that is not visible or a letter that looks like another one would show the approver another address.
 func validURL(raw string) bool {
-	if !remoteURLRE.MatchString(raw) {
+	if !remoteURLRE.MatchString(raw) || strings.ContainsFunc(raw, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
 		return false
 	}
 	u, err := url.Parse(raw)
@@ -539,7 +547,7 @@ func inRepoAddMessage(repository, name, orElse string) string {
 
 func requestView(q v1.ServerRequest) RequestView {
 	v := RequestView{Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
-		URL: q.Spec.Server.URL, Connection: q.Spec.Server.Connection,
+		URL: apprecord.HideUserInfo(q.Spec.Server.URL), Connection: q.Spec.Server.Connection,
 		Transport: q.Spec.Server.Transport, Reason: q.Spec.Reason, RequestedBy: q.Spec.RequestedBy, RequestedAt: q.CreationTimestamp.Time,
 		Decision: q.Status.Decision, DecidedBy: q.Status.DecidedBy, Comment: q.Status.Comment, PullRequest: q.Status.PullRequest}
 	v.ApprovingBy = claimedBy(&q)
@@ -587,7 +595,7 @@ func (c *Catalog) listRequests(w http.ResponseWriter, r *http.Request, s Session
 		state, note := c.followPR(r.Context(), &q)
 		v := requestView(q)
 		v.State, v.Note = state, note
-		if decides(s) {
+		if decides(s) && q.Status.Decision == "" { // read while there is something to decide
 			v.Settings = requestSettings(q.Spec.Server)
 		}
 		out = append(out, v)
@@ -627,7 +635,7 @@ func (c *Catalog) validateRequest(r *http.Request, in *RequestInput) error {
 	case hasUserInfo(in.URL):
 		return badField("url", "The URL "+noUserInfo+".")
 	case in.URL != "" && !validURL(in.URL):
-		return badField("url", "The URL must look like https://host/path, without a query string or a fragment (#).")
+		return badField("url", "The URL must look like https://host/path, without a query string or a fragment (#)."+asciiOnly)
 	case in.URL != "" && strings.HasPrefix(in.URL, "http://") && !plainHTTPOK(in.URL):
 		return badField("url", "Use https for a server outside the cluster. Plain http is only for services inside the cluster (*.svc).")
 	case in.URL != "" && in.Transport == "stdio":
@@ -955,6 +963,9 @@ func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v
 func approvalRefusal(q *v1.ServerRequest, ownSecrets []string) *fieldError {
 	if hasUserInfo(q.Spec.Server.URL) {
 		return badField("url", "The URL of this request "+noUserInfo+". Deny this request, and ask the requester to make a new one without them.")
+	}
+	if u := q.Spec.Server.URL; u != "" && !validURL(u) {
+		return badField("url", "The URL of this request is not a valid address."+asciiOnly+" Deny this request, and ask the requester to make a new one.")
 	}
 	if v1.ServerNameRefused(q.Spec.ServerName, q.Spec.Server) {
 		return badField("serverName", "The server name %q ends in -proxy or -headless. A server that runs from an image and speaks streamable-http or sse cannot have such a name: its Services would be named like those of another server. Deny this request, and ask the requester to make a new request under another name.", q.Spec.ServerName)

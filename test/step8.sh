@@ -334,6 +334,33 @@ c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorizatio
 wait_spent $(( s0 + 3 )) "11d a complete stream with the client's own stream_options"; sleep 2
 [[ "$(spent)" == $(( s0 + 3 )) ]] || fail "11d charged twice: $(spent) after $s0"
 pass "11d a client's stream_options are replaced: the answer is charged once by the real counts (3 units)"
+# 11e · the estimate reads the request's Content-Length, so the gateway must accept a request only when the length matches
+#       the body: HTTP/1.1 answers 400, HTTP/2 resets the stream. Nothing is charged.
+# h1_status TOKEN BODY OFF: the status line for an HTTP/1.1 request whose Content-Length is OFF bytes from the body's
+h1_status() {
+  uv run --no-project python -I - "$HOST_PORT" "$@" <<'PY'
+import socket, sys
+port, token, body, off = sys.argv[1], sys.argv[2], sys.argv[3].encode(), int(sys.argv[4])
+s = socket.create_connection(("127.0.0.1", int(port)), timeout=20)
+s.sendall((f"POST /v1/chat/completions HTTP/1.1\r\nHost: llm.localtest.me:{port}\r\nAuthorization: Bearer {token}\r\n"
+           f"Content-Type: application/json\r\nContent-Length: {len(body) + off}\r\nConnection: close\r\n\r\n").encode() + body)
+if off > 0:
+    s.shutdown(socket.SHUT_WR)  # the body ends before the declared length
+print(s.recv(4096).split(b"\r\n")[0].decode(errors="replace"))
+PY
+}
+s0=$(spent); b=$(chat mock/echo CUT)
+h2() { command curl -s -o /dev/null -w '%{http_code}' --max-time 20 --http2-prior-knowledge -H "Authorization: Bearer $M" \
+  -H 'Content-Type: application/json' -H "Content-Length: $1" --data-binary "$b" "$MOCK/chat/completions"; }
+for off in -10 10; do
+  r=$(h1_status "$M" "$b" "$off") || r="no answer"
+  [[ "$r" == "HTTP/1.1 400"* ]] || fail "11e HTTP/1.1, length off by $off: $r"
+  rc=0; c=$(h2 $(( ${#b} + off ))) || rc=$?
+  [[ "$c" == 000 && $rc != 0 && $rc != 28 ]] || fail "11e HTTP/2, length off by $off: status $c, curl exit $rc (want a reset stream)"
+done
+sleep 5
+[[ "$(spent)" == "$s0" ]] || fail "11e a refused request was charged: $(spent) after $s0"
+pass "11e a Content-Length that does not match the body is refused (HTTP/1.1 and HTTP/2), nothing charged"
 kubectl -n "$NS" delete -f test/llm/router.yaml >/dev/null
 kubectl -n "$NS" delete "models.$G" mock-native >/dev/null
 kubectl -n "$NS" delete accessrules.$G ml-research-mock-native >/dev/null

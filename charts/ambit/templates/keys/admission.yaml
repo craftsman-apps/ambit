@@ -21,9 +21,10 @@
 {{- $thRbac := (((index .Values "toolhive-operator") | default dict).operator | default dict).rbac | default dict }}
 {{- if and .Values.mcp.enabled (ne ($thRbac.scope | default "cluster") "namespace") }}{{ fail (printf "toolhive-operator.operator.rbac.scope is %q: Ambit needs \"namespace\". With \"cluster\" the ToolHive operator can start workloads in every namespace, outside Ambit's admission policies. Set toolhive-operator.operator.rbac.scope=namespace and list the namespaces for MCP servers in toolhive-operator.operator.rbac.allowedNamespaces (it must include %q)" ($thRbac.scope | default "cluster") .Release.Namespace) }}{{ end }}
 {{- $console := printf "system:serviceaccount:%s:ambit-console" $ns }}
-{{- $labels := list "ambitproject.dev/key" "ambitproject.dev/key-owner-record" "ambitproject.dev/key-event" "ambitproject.dev/agent" "ambitproject.dev/agent-stops" "ambitproject.dev/oauth-rotation" }}
+{{- $labels := list "ambitproject.dev/key" "ambitproject.dev/key-owner-record" "ambitproject.dev/key-event" "ambitproject.dev/agent" "ambitproject.dev/agent-stops" "ambitproject.dev/oauth-rotation" "ambitproject.dev/audit-gaps" }}
 # Personal API keys: key Secrets, owner records (Secrets) and key events (ConfigMaps) carry a label that starts with
-# ambitproject.dev/key. Agent records (ConfigMaps, label ambitproject.dev/agent) are fenced the same way. ambit-keys-writer lets only the console's service account (with a pod name) write them, and
+# ambitproject.dev/key. Agent records (ConfigMaps, label ambitproject.dev/agent) are fenced the same way, and the audit
+# gaps ConfigMap (labels and name) so that a delete of many objects is fenced too. ambit-keys-writer lets only the console's service account (with a pod name) write them, and
 # lets the namespace controller and the garbage collector delete them (so a namespace with keys can always be
 # deleted). Which console pod writes is decided by the key Lease inside the console (leader election, one replica,
 # maxSurge 0, hourly repair). A holder check against the Lease in admission was removed: the API server's parameter

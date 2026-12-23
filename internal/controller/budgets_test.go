@@ -102,8 +102,8 @@ var testPrices = map[string]v1.ModelPrice{
 
 func TestCostCEL(t *testing.T) {
 	want := `[{"gpt-4.1": [150000u, 600000u], "mock/echo": [1000000u, 4000000u]}[llm.requestModel]].map(p, ` +
-		`[llm.streaming && !has(response.code) && !(has(llm.inputTokens) && has(llm.outputTokens) && has(llm.finishReasons))].map(c, ` +
-		`[c && !has(llm.inputTokens) ? (has(metadata.ambit_content_length) && string(metadata.ambit_content_length).matches("^[0-9]{1,18}$") ? math.least(uint(metadata.ambit_content_length) / 4u, 8388608u) : 131072u) : uint(llm.inputTokens)].map(i, ` +
+		`[llm.streaming && !has(response.code) && !(has(llm.inputTokens) && uint(llm.inputTokens) > 0u && has(llm.outputTokens) && has(llm.finishReasons))].map(c, ` +
+		`[c && !(has(llm.inputTokens) && uint(llm.inputTokens) > 0u) ? (has(metadata.ambit_content_length) && string(metadata.ambit_content_length).matches("^[0-9]{1,18}$") ? math.least(uint(metadata.ambit_content_length) / 4u, 8388608u) : 131072u) : uint(llm.inputTokens)].map(i, ` +
 		`[has(llm.cachedInputTokens) ? math.least(uint(llm.cachedInputTokens), i) : 0u].map(r, ` +
 		`[has(llm.cacheCreationInputTokens) ? math.least(uint(llm.cacheCreationInputTokens), i - r) : 0u].map(w, ` +
 		`[c ? math.greatest(has(llm.outputTokens) ? uint(llm.outputTokens) : 0u, (has(llm.params.max_tokens) && string(llm.params.max_tokens).matches("^[1-9][0-9]{0,17}$") ? math.least(uint(llm.params.max_tokens), 8192u) : 8192u)) : uint(llm.outputTokens)].map(o, ` +

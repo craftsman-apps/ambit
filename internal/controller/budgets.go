@@ -139,7 +139,7 @@ func costCEL(prices map[string]v1.ModelPrice) string {
 	}
 	// Reads and writes are parts of llm.inputTokens (for every provider); neither is cut below zero.
 	return let("p", "{"+strings.Join(entries, ", ")+"}[llm.requestModel]", let("c", cutAnswer,
-		let("i", "c && !has(llm.inputTokens) ? "+inputEstimate+" : uint(llm.inputTokens)",
+		let("i", "c && !("+hasInput+") ? "+inputEstimate+" : uint(llm.inputTokens)",
 			let("r", "has(llm.cachedInputTokens) ? math.least(uint(llm.cachedInputTokens), i) : 0u",
 				let("w", "has(llm.cacheCreationInputTokens) ? math.least(uint(llm.cacheCreationInputTokens), i - r) : 0u",
 					let("o", "c ? math.greatest(has(llm.outputTokens) ? uint(llm.outputTokens) : 0u, "+outputEstimate+") : uint(llm.outputTokens)",
@@ -154,7 +154,9 @@ const ContentLengthKey = "ambit_content_length"
 // The parts of the estimate. None of them may fail: a failing cost expression charges nothing. No part reads the request
 // body: the gateway would keep it for the whole answer and show it in its debug trace.
 const (
-	cutAnswer = "llm.streaming && !has(response.code) && !(has(llm.inputTokens) && has(llm.outputTokens) && has(llm.finishReasons))"
+	// hasInput: a provider sent an input count. 0 is not one (a usage object without counts reads as 0): every call has input.
+	hasInput  = "has(llm.inputTokens) && uint(llm.inputTokens) > 0u"
+	cutAnswer = "llm.streaming && !has(response.code) && !(" + hasInput + " && has(llm.outputTokens) && has(llm.finishReasons))"
 
 	// Four bytes a token. Without a usable length, 131072 tokens. 8388608 is the largest body the gateway takes (32 MiB) / 4,
 	// which also keeps tokens x price inside 64 bits.

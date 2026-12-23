@@ -200,6 +200,8 @@ func TestCostOfAStreamedAnswer(t *testing.T) {
 			map[string]any{"inputTokens": uint64(50), "outputTokens": uint64(1)}, 50 + 81920},
 		{"no finish reason and more output reported than the maximum",
 			map[string]any{"inputTokens": uint64(50), "outputTokens": uint64(9000)}, 50 + 90000},
+		{"a finish reason, and a usage object with no counts in it (both read as 0)",
+			map[string]any{"inputTokens": uint64(0), "outputTokens": uint64(0), "finishReasons": done}, 1000 + 81920},
 		{"only the input count", map[string]any{"inputTokens": uint64(50), "finishReasons": done}, 50 + 81920},
 		{"only the output count: the input is estimated", map[string]any{"outputTokens": uint64(3), "finishReasons": done}, 1000 + 81920},
 	} {

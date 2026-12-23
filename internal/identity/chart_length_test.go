@@ -118,6 +118,7 @@ func TestAccessLogMarksUnknownCounts(t *testing.T) {
 		{"ended before any count", map[string]any{"streaming": true}, 200, "true"},
 		{"the finish chunk, not the usage chunk", map[string]any{"streaming": true, "finishReasons": done}, 200, "true"},
 		{"Anthropic messages, the first counts only", map[string]any{"streaming": true, "inputTokens": 5, "outputTokens": 1}, 200, "true"},
+		{"a usage object with no counts in it", map[string]any{"streaming": true, "inputTokens": 0, "outputTokens": 0, "finishReasons": done}, 200, "true"},
 		{"refused", map[string]any{"streaming": true}, 429, ""},
 		{"not streamed", map[string]any{"streaming": false}, 200, ""},
 	} {

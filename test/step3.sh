@@ -258,7 +258,7 @@ q = chr(34)
 s = sys.stdin.read().replace(chr(92) + q, q)  # undo JSON escaping of the CEL text
 prices = {"gpt-4.1": (2000000, 8000000), "us.anthropic.claude-sonnet-4-5-20250929-v1:0": (3300000, 16500000),
           "anthropic.claude-sonnet-4-5-20250929-v1:0": (3000000, 15000000)}
-print("yes" if all(f"{q}{m}{q}: {p}u" in s for m, ps in prices.items() for p in ps) else "")' <<<"$pol")
+print("yes" if all(f"{q}{m}{q}: [{i}u, {o}u" in s for m, (i, o) in prices.items()) else "")' <<<"$pol")
   [[ -n "$ok" ]] && break; sleep 1
 done
 [[ -n "$ok" ]] || fail "12 the cost expression does not charge the cloud models' prices"
@@ -312,14 +312,12 @@ kubectl -n "$NS" wait "budgets.$G" test-vertex --for=condition=Ready --timeout=6
 ok=""
 for _ in $(seq 1 30); do
   pol=$(kubectl -n "$NS" get agentgatewaypolicies -l app.kubernetes.io/managed-by=ambit -o json)
-  ok=$(uv run --no-project python -c 'import sys, re
+  ok=$(uv run --no-project python -c 'import sys
 q = chr(34)
 s = sys.stdin.read().replace(chr(92) + q, q)
-# The cost expression multiplies inputTokens by one price map and outputTokens by the other: check each side.
-m = re.search(r"inputTokens\) \* \{(.*?)\}\[llm\.requestModel\].*?outputTokens\) \* \{(.*?)\}\[llm\.requestModel\]", s)
+# The cost expression has one list of prices per model: input, then output.
 prices = {"gemini-2.5-pro": (1250000, 10000000), "claude-sonnet-4-5@20250929": (3000000, 15000000)}
-ok = m and all(f"{q}{k}{q}: {i}u" in m.group(1) and f"{q}{k}{q}: {o}u" in m.group(2) for k, (i, o) in prices.items())
-print("yes" if ok else "")' <<<"$pol")
+print("yes" if all(f"{q}{k}{q}: [{i}u, {o}u" in s for k, (i, o) in prices.items()) else "")' <<<"$pol")
   [[ -n "$ok" ]] && break; sleep 1
 done
 [[ -n "$ok" ]] || fail "13 the cost expression does not charge the Vertex AI models' prices"

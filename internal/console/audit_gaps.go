@@ -92,10 +92,11 @@ type gap struct {
 
 // openGap is the time without a ready collector that has not ended yet.
 type openGap struct {
-	From   time.Time `json:"from"`
-	Last   time.Time `json:"last,omitzero"` // the latest end of a container that is part of it
-	Reason string    `json:"reason"`
-	IDs    []string  `json:"ids,omitempty"`
+	From       time.Time `json:"from"`
+	NotReadyAt time.Time `json:"notReadyAt,omitzero"` // when the collector was seen not ready; From can move back for an end
+	Last       time.Time `json:"last,omitzero"`       // the latest end of a container that is part of it
+	Reason     string    `json:"reason"`
+	IDs        []string  `json:"ids,omitempty"`
 }
 
 type gapState struct {
@@ -146,7 +147,7 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 		switch {
 		case r.Ready:
 			s.StoreSeen = true
-			if !s.AwayFrom.IsZero() {
+			if !s.AwayFrom.IsZero() && !r.At.Before(s.AwayFrom) { // a ready before the outage is old news
 				s.AwayLastFrom, s.AwayLastTo, s.AwayFrom = s.AwayFrom, later(r.At, s.AwayFrom), time.Time{}
 			}
 		case s.StoreSeen && s.AwayFrom.IsZero() && !r.At.Before(s.AwayLastTo):
@@ -154,7 +155,7 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 		}
 	}
 	if r := o.Collector; r != nil && !r.Ready && s.CollectorSeen && s.Down == nil && !r.At.Before(s.UpAt) {
-		s.Down = &openGap{From: r.At, Reason: gapNoCollector}
+		s.Down = &openGap{From: r.At, NotReadyAt: r.At, Reason: gapNoCollector}
 	}
 	for _, e := range o.Ends {
 		if s.has(e.ID) || !e.At.After(floor) {
@@ -198,11 +199,17 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 	}
 	if r := o.Collector; r != nil && r.Ready {
 		s.CollectorSeen = true
-		if d := s.Down; d != nil && !r.At.Before(d.From) { // a ready seen before the collector went away is old news
-			to := later(later(r.At, d.From), d.Last)
-			id := partCollector + "/" + strconv.FormatInt(d.From.Unix(), 10)
-			added = append(added, gap{IDs: append([]string{id}, d.IDs...), Part: partCollector, Reason: d.Reason, From: d.From, To: to})
-			s.UpAt, s.Down = to, nil
+		if d := s.Down; d != nil {
+			notReady := d.NotReadyAt
+			if notReady.IsZero() { // state of an older console
+				notReady = d.From
+			}
+			if !r.At.Before(notReady) { // a ready seen before the collector stopped or became not ready is old news
+				to := later(later(r.At, d.From), d.Last)
+				id := partCollector + "/" + strconv.FormatInt(d.From.Unix(), 10)
+				added = append(added, gap{IDs: append([]string{id}, d.IDs...), Part: partCollector, Reason: d.Reason, From: d.From, To: to})
+				s.UpAt, s.Down = to, nil
+			}
 		}
 	}
 	for i := range added {
@@ -266,12 +273,17 @@ func lostReady(p *corev1.Pod, now time.Time) time.Time {
 	return now
 }
 
-// stoppedReady is when p stopped being ready: its Ready=False transition, else lostReady.
-func stoppedReady(p *corev1.Pod, now time.Time) time.Time {
-	if t := readyChanged(p, corev1.ConditionFalse); !t.IsZero() {
-		return t
+// stoppedReady is when p stopped being ready: its Ready=False transition (or lostReady), but not earlier than the start of
+// the container that ran, so a pod that went not ready before its container restarted loses nothing before that start.
+func stoppedReady(p *corev1.Pod, c corev1.ContainerStatus, now time.Time) time.Time {
+	t := readyChanged(p, corev1.ConditionFalse)
+	if t.IsZero() {
+		t = lostReady(p, now)
 	}
-	return lostReady(p, now)
+	if c.State.Running != nil && c.State.Running.StartedAt.Time.After(t) {
+		t = c.State.Running.StartedAt.Time
+	}
+	return t
 }
 
 // podEnds lists the ends that p shows; prev is the pod as it was seen before (nil: not seen).
@@ -300,7 +312,7 @@ func podEnds(prev, p *corev1.Pod, deleted bool, now time.Time) []podEnd {
 			}
 		}
 		if lost { // the time from when the pod stopped being ready: a node can die long before its pod is removed
-			out = append(out, podEnd{ID: id + "lost", Part: part, Since: stoppedReady(p, now), At: now, Unclean: true, Lost: true})
+			out = append(out, podEnd{ID: id + "lost", Part: part, Since: stoppedReady(p, c, now), At: now, Unclean: true, Lost: true})
 		}
 	}
 	return out
@@ -474,6 +486,14 @@ func (w *AuditGaps) flush(ctx context.Context) {
 	}
 }
 
+// gapID is the name of a gap's record: its first id, or "" for a gap without one (skipped, never sent).
+func gapID(g gap) string {
+	if len(g.IDs) == 0 {
+		return ""
+	}
+	return g.IDs[0]
+}
+
 // send delivers the records that wait, when a collector is ready.
 func (w *AuditGaps) send(ctx context.Context) {
 	if !w.ready[partCollector] || w.Deliver == nil {
@@ -484,10 +504,12 @@ func (w *AuditGaps) send(ctx context.Context) {
 		claimed = nil
 		now := w.now().UTC()
 		for i := range s.Gaps {
-			if g := &s.Gaps[i]; !g.Sent && now.Sub(g.Claimed) > gapClaim {
-				g.Claimed = now
-				claimed = append(claimed, *g)
+			g := &s.Gaps[i]
+			if g.Sent || len(g.IDs) == 0 || now.Sub(g.Claimed) <= gapClaim {
+				continue
 			}
+			g.Claimed = now
+			claimed = append(claimed, *g)
 		}
 	}); err != nil || len(claimed) == 0 {
 		if err != nil {
@@ -501,13 +523,19 @@ func (w *AuditGaps) send(ctx context.Context) {
 			slog.Warn("audit gaps: the record waits for the collector", "err", err)
 			break
 		}
-		sent[g.IDs[0]] = true
+		sent[gapID(g)] = true
 	}
 	if err := w.update(ctx, func(s *gapState) {
 		for i := range s.Gaps {
 			g := &s.Gaps[i]
-			if slices.ContainsFunc(claimed, func(c gap) bool { return c.IDs[0] == g.IDs[0] }) {
-				g.Sent, g.Claimed = g.Sent || sent[g.IDs[0]], time.Time{}
+			id := gapID(*g)
+			if id == "" || !slices.ContainsFunc(claimed, func(c gap) bool { return gapID(c) == id }) {
+				continue
+			}
+			g.Claimed = time.Time{}
+			if sent[id] {
+				g.Sent = true
+				g.IDs = g.IDs[:1] // the record's name only: the state stays small after delivery
 			}
 		}
 	}); err != nil {
@@ -516,7 +544,7 @@ func (w *AuditGaps) send(ctx context.Context) {
 }
 
 func gapRecord(g gap) *logspb.LogRecord {
-	return otlplog.Record(g.To, AuditGapKind, otlplog.Str("ambit.kind", AuditGapKind), otlplog.Str("ambit.gap.id", g.IDs[0]),
+	return otlplog.Record(g.To, AuditGapKind, otlplog.Str("ambit.kind", AuditGapKind), otlplog.Str("ambit.gap.id", gapID(g)),
 		otlplog.Str("ambit.gap.part", g.Part), otlplog.Str("ambit.gap.reason", g.Reason),
 		otlplog.Str("ambit.gap.from", g.From.Format(time.RFC3339)), otlplog.Str("ambit.gap.to", g.To.Format(time.RFC3339)))
 }

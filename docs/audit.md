@@ -114,7 +114,7 @@ While no collector is ready the console keeps the record in the ConfigMap `ambit
 
 **Limits.** No line does not prove that no record is missing:
 
-- A pod that was deleted while the console was not running is not seen. After its own restart the console reads the last end state of the containers that still exist, and nothing else.
+- A pod that was deleted while the console was not running is not seen. After its own restart the console reads the last end state of the containers that still exist, and nothing else. A deletion that the console saw but had not yet written to the ConfigMap `ambit-audit-gaps` when the console stopped is lost too.
 - A time without a ready collector, or without ClickHouse, that begins and ends while the console is not running is not seen.
 - A collector that was never ready gives no record: a first install has no gap before the first ready collector.
 - A pod on a dead node shows only when its pod is removed: until then the console sees it as not ready, not gone.

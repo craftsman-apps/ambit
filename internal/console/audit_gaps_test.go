@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -342,5 +343,91 @@ func TestAuditGapDownIDsAreCapped(t *testing.T) {
 	}
 	if len(s.Down.IDs) != gapDownIDs || s.Down.IDs[0] != "end-50" {
 		t.Errorf("%d ids, first %q", len(s.Down.IDs), s.Down.IDs[0])
+	}
+}
+
+// A ClickHouse ready seen by a late second console that is older than the time ClickHouse went away does not close it.
+func TestAuditGapLateStoreReadyDoesNotClose(t *testing.T) {
+	var s gapState
+	s.apply(gapObservation{Store: &readiness{Ready: true, At: gapAt(-100)}}, gapAt(-100))
+	s.apply(gapObservation{Store: &readiness{Ready: false, At: gapAt(10)}}, gapAt(10))
+	if s.AwayFrom.IsZero() {
+		t.Fatal("ClickHouse is not away after its not-ready observation")
+	}
+	s.apply(gapObservation{Store: &readiness{Ready: true, At: gapAt(5)}}, gapAt(11))
+	if s.AwayFrom.IsZero() || !s.AwayLastTo.IsZero() {
+		t.Fatalf("a ready before the outage closed it: awayFrom %v, last %v-%v", s.AwayFrom, s.AwayLastFrom, s.AwayLastTo)
+	}
+	s.apply(gapObservation{Store: &readiness{Ready: true, At: gapAt(20)}}, gapAt(20))
+	if !s.AwayFrom.IsZero() || !s.AwayLastFrom.Equal(gapAt(10)) || !s.AwayLastTo.Equal(gapAt(20)) {
+		t.Errorf("away %v, last %v-%v", s.AwayFrom, s.AwayLastFrom, s.AwayLastTo)
+	}
+}
+
+// An end merged into an open outage moves the record's start back; a late ready seen before the collector became not ready
+// must still not close it, and the next real ready does.
+func TestAuditGapLateReadyAfterCollectorEndDoesNotClose(t *testing.T) {
+	var s gapState
+	s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(-100)}, Store: &readiness{Ready: true, At: gapAt(-100)}}, gapAt(-100))
+	s.apply(gapObservation{Store: &readiness{Ready: false, At: gapAt(-60)}}, gapAt(-60))
+	s.apply(gapObservation{Collector: &readiness{Ready: false, At: gapAt(0)}}, gapAt(0))
+	s.apply(gapObservation{Ends: []podEnd{{ID: "col/1", Part: partCollector, Since: gapAt(0), At: gapAt(0), Unclean: true}}}, gapAt(0))
+	if s.Down == nil || !s.Down.From.Equal(gapAt(-60)) || s.Down.Reason != gapStoreAway {
+		t.Fatalf("open outage %+v", s.Down)
+	}
+	if added := s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(-30)}}, gapAt(1)); len(added) != 0 || s.Down == nil {
+		t.Fatalf("a ready from before the collector stopped closed the outage: %v %+v", added, s.Down)
+	}
+	added := s.apply(gapObservation{Collector: &readiness{Ready: true, At: gapAt(5)}}, gapAt(5))
+	if len(added) != 1 || !added[0].From.Equal(gapAt(-60)) || !added[0].To.Equal(gapAt(5)) || added[0].Reason != gapStoreAway {
+		t.Errorf("gap %+v", added)
+	}
+}
+
+// A pod-lost record starts no earlier than the start of the container that ran when the pod was removed.
+func TestAuditGapPodLostNotBeforeContainerStarted(t *testing.T) {
+	gw, _, _, col, ch := audited()
+	r := newGapRig(fake.NewClientBuilder().Build())
+	r.see(gw, col, ch)
+	t0 := gapAt(0)
+	r.see(setReady(gw, false, t0))
+	restarted := setReady(gw, false, t0)
+	restarted.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(gapAt(10))}}
+	r.see(restarted)
+	r.now = gapAt(3600)
+	r.gone(restarted)
+	r.want(t, "gateway pod-lost 8 3600")
+}
+
+// A gap without an id is skipped (never a panic), and a gap that was sent keeps only the first id.
+func TestAuditGapSendSkipsEmptyIDAndKeepsFirstID(t *testing.T) {
+	state, err := json.Marshal(gapState{Gaps: []gap{
+		{Part: partGateway, Reason: gapUnclean, From: gapAt(0), To: gapAt(1)},
+		{IDs: []string{"ok/1", "extra-1", "extra-2"}, Part: partGateway, Reason: gapUnclean, From: gapAt(2), To: gapAt(3)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: gapStateMap, Namespace: "ambit-system"},
+		Data: map[string]string{gapStateKey: string(state)}}).Build()
+	r := newGapRig(c)
+	r.ready = map[string]bool{partCollector: true}
+	r.send(context.Background())
+	if len(r.sent) != 1 || r.sent[0]["ambit.gap.id"] != "ok/1" {
+		t.Fatalf("sent %v", r.sent)
+	}
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "ambit-system", Name: gapStateMap}, cm); err != nil {
+		t.Fatal(err)
+	}
+	var got gapState
+	if err := json.Unmarshal([]byte(cm.Data[gapStateKey]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Gaps) != 2 || got.Gaps[0].Sent || len(got.Gaps[0].IDs) != 0 {
+		t.Errorf("gap without an id changed: %+v", got.Gaps)
+	}
+	if g := got.Gaps[1]; !g.Sent || len(g.IDs) != 1 || g.IDs[0] != "ok/1" {
+		t.Errorf("sent gap not trimmed: %+v", g)
 	}
 }

@@ -662,7 +662,7 @@ class Failed(unittest.TestCase):
                                   "calls_sent": 4, "answered": 4, "records_stored": 4, "lost_records": 0,
                                   "lost_by_part": {"gateway": 0, "guard": 0, "console": 0}, "duplicate_records": 0,
                                   "not_connected_requests": 0, "unanswered_requests": 0, "unanswered_without_record": 0,
-                                  "audit_gap_ok": True, "store_away_gap_records": 1,
+                                  "audit_gap_ok": True, "store_away_gap_records": 1, "not_restarted": ["gateway", "clickhouse"],
                                   "audit_gap_records": [{"part": "collector", "reason": "store-away"}]}
         self.edit(os.path.join(self.proof, "suites", "rollback.json"), f)
         _, by = self.build()
@@ -672,6 +672,8 @@ class Failed(unittest.TestCase):
         self.assertEqual((ua["notConnected"], ua["unanswered"]), (0, 0))
         self.assertIn("Upgrade audit: 4 requests sent, 4 answered, 4 records stored, lost: gateway 0, guard 0, console 0", by["rollback"]["summary"])
         self.assertIn("Upgrade audit passed.", by["rollback"]["summary"])
+        self.assertIn("Not restarted by this upgrade: gateway, clickhouse.", by["rollback"]["summary"])
+        self.assertEqual(ua["notRestarted"], ["gateway", "clickhouse"])
         self.assertEqual(by["rollback"]["status"], "pass")
         self.assertIn("1 store-away", by["rollback"]["summary"])
 

@@ -56,10 +56,12 @@
 # started,ended,upgrade_started,upgrade_ready,calls_sent,answered,not_answered,statuses,by_path,records_stored,
 # records_distinct,missing_records,lost_records,not_connected_requests,not_connected_without_record,unanswered_requests,
 # unanswered_without_record,duplicate_records,duplicate_hashes,allow_duplicates,duplicate_rule,duplicate_ok,count_confirmed,
-# lost_by_part,parts,mcp_sessions,lost_records_list,skipped_limit,audit_gap_records,audit_gap_ok,store_away_gap_records}.
+# lost_by_part,not_restarted,parts,mcp_sessions,lost_records_list,skipped_limit,audit_gap_records,audit_gap_ok,store_away_gap_records}.
 # parts records before/after pod UID and container start, stop/ready times and before/during/after calls for
-# gateway, guard, collector, console and clickhouse; guard matches per ambit.call_id, console counts per time slot
-# (counted, not matched), each lost record lists part/path/time/restarted part; a failed upgrade still writes the
+# gateway, guard, collector, console and clickhouse. guard, collector and console must restart; gateway and clickhouse
+# must be present and are listed in not_restarted when they stay. Guard matches per ambit.call_id (cut calls are listed
+# as not verified). A console record belongs to the request whose time span contains it, after the clock difference
+# measured once against ClickHouse; only a 401 requires one. Each lost record lists part/path/time/restarted part; a failed upgrade still writes the
 # counts with measured=false. The upgrade audit runs the restart suite's
 # load tool at UPGRADE_RATE per path from UPGRADE_BEFORE seconds before ambit upgrade until UPGRADE_AFTER seconds after all
 # workloads are ready, then counts with the same block queries (lost_records must be 0; a request with result 0, nothing
@@ -630,9 +632,10 @@ UPGRADE_AUDIT_STARTED=$(ap9_now)
 UPGRADE_AUDIT_STARTED_SQL=$(upgrade_time_sql)
 UPGRADE_STARTED_AT=""
 UPGRADE_READY_AT=""
-UPGRADE_LOAD_EPOCH=$(ap9_epoch)
 UPGRADE_LOAD_OK=1
+upgrade_clock_measure
 upgrade_load_start "rb${PREFIX}-upgrade" || UPGRADE_LOAD_OK=0
+UPGRADE_LOAD_EPOCH=$(ap9_epoch) # after the MCP session and the load processes are up
 if [[ "$UPGRADE_LOAD_OK" == 1 ]]; then
   UPGRADE_CMD_EARLIEST=$(python3 -c 'import sys; print(round(float(sys.argv[1])+float(sys.argv[2]),3))' "$UPGRADE_LOAD_EPOCH" "$UPGRADE_BEFORE")
   upgrade_wait_until "$UPGRADE_CMD_EARLIEST"
@@ -657,17 +660,19 @@ AMB_PLAIN_RC=skipped; AMB_PLAIN2_RC=""; AMB_CONTROLLER_STEPS=false; AMB_FORCED_A
 CRDS_PLAIN_RC=skipped; CRDS_PLAIN2_RC=""; CRDS_CONTROLLER_STEPS=false; CRDS_FORCED_ATTEMPTED=false; CRDS_FORCED_RC=""; CRDS_FINAL_RC=skipped; CRDS_FAIL_REASON=""
 if [[ "$up_rc" == 0 || "$up_rc" == 3 ]]; then
   record after_upgrade upgrade_command true "ambit upgrade exit $up_rc in ${UP_SECS}s; attempts: ambit $PREV_AMBIT_REV->$NEW_AMBIT_REV ambit-crds $PREV_CRDS_REV->$NEW_CRDS_REV"
-  UPGRADE_READY_OK=1
-  ap9_wait_ready_all "$READY_TIMEOUT" || UPGRADE_READY_OK=0
+  UPGRADE_NOT_READY=""
+  ap9_wait_ready_all "$READY_TIMEOUT" || UPGRADE_NOT_READY="workloads were not ready within ${READY_TIMEOUT}s after ambit upgrade"
+  upgrade_parts_settled "$READY_TIMEOUT" || UPGRADE_NOT_READY=${UPGRADE_NOT_READY:-"old pods were not gone within ${READY_TIMEOUT}s after ambit upgrade"}
   UPGRADE_READY_EPOCH=$(ap9_epoch)
   UPGRADE_READY_AT=$(ap9_now)
   upgrade_parts_snapshot "$RAW/upgrade-parts-after.tsv"
   upgrade_parts_watch_stop
+  cat "$RAW/upgrade-parts-after.tsv" >> "$RAW/upgrade-parts-samples.tsv" || true
   run_phase_checks after_upgrade "$CHART_VERSION" "$CANDIDATE_IMAGE"
   UPGRADE_AFTER_UNTIL=$(python3 -c 'import sys; print(round(float(sys.argv[1])+float(sys.argv[2]),3))' "$UPGRADE_READY_EPOCH" "$UPGRADE_AFTER")
   upgrade_wait_until "$UPGRADE_AFTER_UNTIL"
   if upgrade_load_stop; then UPGRADE_LOAD_STOPPED=1; else UPGRADE_LOAD_STOPPED=0; fi
-  upgrade_audit_collect "$UPGRADE_LOAD_STOPPED"
+  upgrade_audit_collect "$UPGRADE_LOAD_STOPPED" "$UPGRADE_NOT_READY"
 else
   record after_upgrade upgrade_command false "ambit upgrade exit $up_rc: $(tail -c 180 "$RAW/logs/ambit-upgrade.log" | tr '\n\t' '  ')"
   for c in model_call mcp_tool_call audit_records_arrive approved_tools_unchanged budget_ready agent_key_works installed_versions console_image; do

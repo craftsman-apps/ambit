@@ -111,7 +111,7 @@ function Result({check, report}: {check: Check; report: Report}): ReactNode {
       const state = rollbackState(d.phases);
       const ua = d.upgradeAudit;
       const audit = ua?.measured === true
-        ? ` Upgrade audit: ${ua.sent ?? '–'} requests sent, ${ua.answered ?? '–'} answered, ${ua.recordsStored ?? '–'} records stored, lost: gateway ${ua.lostByPart?.gateway ?? '–'}, guard ${ua.lostByPart?.guard ?? '–'}, console ${ua.lostByPart?.console ?? '–'}; ${ua.duplicates ?? '–'} duplicates, no answer: ${ua.notConnected ?? '–'} not connected, ${ua.unanswered ?? '–'} written without answer (${ua.unansweredWithoutRecord ?? '–'} without a record), audit-gap ${ua.auditGapOk === true ? 'ok' : ua.auditGapOk === false ? 'failed' : 'not measured'}${ua.storeAwayGapRecords ? ` (${ua.storeAwayGapRecords} store-away)` : ''}. ${ua.pass === true ? 'Upgrade audit passed.' : 'Upgrade audit failed.'}`
+        ? ` Upgrade audit: ${ua.sent ?? '–'} requests sent, ${ua.answered ?? '–'} answered, ${ua.recordsStored ?? '–'} records stored, lost: gateway ${ua.lostByPart?.gateway ?? '–'}, guard ${ua.lostByPart?.guard ?? '–'}, console ${ua.lostByPart?.console ?? '–'}; ${ua.duplicates ?? '–'} duplicates, no answer: ${ua.notConnected ?? '–'} not connected, ${ua.unanswered ?? '–'} written without answer (${ua.unansweredWithoutRecord ?? '–'} without a record), audit-gap ${ua.auditGapOk === true ? 'ok' : ua.auditGapOk === false ? 'failed' : 'not measured'}${ua.storeAwayGapRecords ? ` (${ua.storeAwayGapRecords} store-away)` : ''}.${ua.notRestarted?.length ? ` Not restarted by this upgrade: ${ua.notRestarted.join(', ')}.` : ''} ${ua.pass === true ? 'Upgrade audit passed.' : 'Upgrade audit failed.'}`
         : ' Upgrade audit records: not measured in this report.';
       return <>{count(d.checks) ?? '–'} checks {state === 'passed' ? 'passed in all three phases' : state === 'failed' ? 'ran; at least one phase failed' : 'are not recorded for the phases'}, with release {d.previous ?? 'not named'} as the previous release.{audit}</>;
     }
@@ -328,6 +328,7 @@ export default function ProvenOverview({data}: {data: OverviewData}): ReactNode 
               rollback.upgradeAudit.auditGapOk === true ? `ok${rollback.upgradeAudit.storeAwayGapRecords ? ` (${rollback.upgradeAudit.storeAwayGapRecords} store-away)` : ''}` : rollback.upgradeAudit.auditGapOk === false ? 'failed' : 'not measured',
             ]]} />
           ) : <p className="tfoot">Upgrade audit records: not measured in this report.</p>}
+          {rollback.upgradeAudit?.notRestarted?.length ? <p className="tfoot">Not restarted by this upgrade: {rollback.upgradeAudit.notRestarted.join(', ')}.</p> : null}
         </>) : null}
       </div></section>
 

@@ -143,6 +143,7 @@ function Detail({check, report}: {check: Check; report: Report}): ReactNode {
                 `${ua.lostByPart?.gateway ?? '–'} / ${ua.lostByPart?.guard ?? '–'} / ${ua.lostByPart?.console ?? '–'}`,
                 ua.duplicates ?? '–', `${ua.notConnected ?? '–'} / ${ua.unanswered ?? '–'}`, ua.auditGapOk === true ? `ok${ua.storeAwayGapRecords ? ` (${ua.storeAwayGapRecords} store-away)` : ''}` : ua.auditGapOk === false ? 'failed' : 'not measured']]} />
           ) : <p className="note">Upgrade audit records: not measured in this report.</p>}
+          {ua?.notRestarted?.length ? <p className="note">Not restarted by this upgrade: {ua.notRestarted.join(', ')}.</p> : null}
         </>
       );
     }

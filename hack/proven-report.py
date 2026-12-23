@@ -686,6 +686,7 @@ def rollback_check(proof_dir, summary, raw):
               "recordsStored": raw_ua.get("records_stored"), "lostRecords": raw_ua.get("lost_records"),
               "lostByPart": raw_ua.get("lost_by_part"), "duplicates": raw_ua.get("duplicate_records"),
               "duplicateRule": raw_ua.get("duplicate_rule"),
+              "notRestarted": raw_ua.get("not_restarted") or [],
               "notConnected": raw_ua.get("not_connected_requests"),
               "unanswered": raw_ua.get("unanswered_requests"),
               "unansweredWithoutRecord": raw_ua.get("unanswered_without_record"),
@@ -703,6 +704,7 @@ def rollback_check(proof_dir, summary, raw):
             f"{ua.get('duplicates')} duplicates, no answer: {ua.get('notConnected')} not connected, "
             f"{ua.get('unanswered')} written without answer ({ua.get('unansweredWithoutRecord')} without a record), "
             f"audit-gap {ua.get('auditGapOk')} ({ua.get('storeAwayGapRecords')} store-away). "
+            + (f"Not restarted by this upgrade: {', '.join(ua['notRestarted'])}. " if ua.get("notRestarted") else "")
             + ("Upgrade audit passed." if ua.get("pass") else "Upgrade audit failed.")) if ua["measured"] else (
             "Upgrade audit: not measured in this report" + (": " + ua["reason"] if ua.get("reason") and "not measured" not in ua["reason"] else "") + ".")
     detail = {"phases": phases, "checks": len(doc.get("checks") or []),

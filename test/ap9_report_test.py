@@ -801,12 +801,14 @@ def test_restarts_rules(tmp):
 def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", confirmed=True,
                        matched_rows=None, matched_distinct=None, gaps=None, masking=(2, 2),
                        gateway_calls=None, masking_ids=None,
-                       console_answered=2, console_stored=None, console_actions=None, console_records=None,
+                       console_actions=None, console_records=None,
                        allow_duplicates="1", session_times=None, restarts=None, skipped=0, mcp_sessions=None,
-                       per_path=2, mcp_completed=None, llm_completed=None, not_measured=None, claim_failed=""):
-    """Build the raw files of one upgrade audit and run ap9_report.py upgrade-audit. Four requests by default
-    (2 llm-key, 2 mcp-mask), all matched and stored once, one masking record per completed MCP call and two
-    answered console actions stored once."""
+                       per_path=3, mcp_completed=None, llm_completed=None, not_measured=None, claim_failed="",
+                       ok=None, clock=(0, 100), parts_missing=()):
+    """Build the raw files of one upgrade audit and run ap9_report.py upgrade-audit. Six requests by default
+    (3 llm-key h16(1-3), 3 mcp-mask h16(4-6)), all matched and stored once, one masking record per successful MCP
+    call. guard, collector and console restart (stop +2 s, ready +5 s) with calls before, during and after; the
+    console actions are (start_ms, end_ms, code), relative to the base time."""
     d = os.path.join(tmp, name)
     os.makedirs(d, exist_ok=True)
     llm = [h16(1 + i) for i in range(per_path)]
@@ -843,21 +845,31 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
     path_sessions = os.path.join(d, "path-sessions.tsv")
     import datetime
     base_ms = int(datetime.datetime(2026, 12, 23, 10, 0, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
-    times_ms = session_times if session_times is not None else [base_ms + i * 1000 for i in range(len(all_hashes))]
+    default_offsets = [1000, 3000, 7000] if per_path == 3 else [i * 1000 for i in range(per_path)]
+    times_ms = session_times if session_times is not None else (
+        [base_ms + t for t in default_offsets] + [base_ms + t + 200 for t in default_offsets])
+    okd = {h: (1 if (res[h] if isinstance(res, dict) else 200) == 200 else 0) for h in all_hashes}
+    okd.update(ok or {})
     def rfc(ms):
         return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (ms % 1000)
     with open(sessions, "w", encoding="utf-8") as f:
         for i, h in enumerate(all_hashes):
-            f.write("%s\t%s\t%d\n" % (h, rfc(times_ms[i]), res[h] if isinstance(res, dict) else 200))
+            f.write("%s\t%s\t%d\t%d\n" % (h, rfc(times_ms[i]), res[h] if isinstance(res, dict) else 200, okd[h]))
     with open(path_sessions, "w", encoding="utf-8") as f:
         for i, h in enumerate(all_hashes):
-            f.write("%s\t%s\t%s\t%d\n" % (
-                "llm-key" if h in llm else "mcp-mask", h, rfc(times_ms[i]), res[h] if isinstance(res, dict) else 200))
+            f.write("%s\t%s\t%s\t%d\t%d\n" % (
+                "llm-key" if h in llm else "mcp-mask", h, rfc(times_ms[i]), res[h] if isinstance(res, dict) else 200,
+                okd[h]))
     # Part snapshots before, after and samples: every part has one stable pod unless restarts says otherwise.
     def part_row(part, ms, uid, start, ready=1, deleting=0):
         return "%d\t%s\t%s-pod\t%s\t%d\t%d\tc=%s\n" % (ms, part, part, uid, ready, deleting, start)
     parts = {"gateway": "gw", "guard": "gu", "collector": "co", "console": "cn", "clickhouse": "ch"}
-    restarts = restarts or {}
+    window = {"stop_ms": base_ms + 2000, "ready_ms": base_ms + 5000}
+    given = restarts or {}
+    restarts = {part: given.get(part, window) for part in ("guard", "collector", "console")}
+    restarts.update({k: v for k, v in given.items() if v})
+    restarts = {k: v for k, v in restarts.items() if v}
+    parts = {k: v for k, v in parts.items() if k not in parts_missing}
     before_f = os.path.join(d, "parts-before.tsv")
     after_f = os.path.join(d, "parts-after.tsv")
     samples_f = os.path.join(d, "parts-samples.tsv")
@@ -867,8 +879,9 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
     with open(after_f, "w", encoding="utf-8") as f:
         for part, uid in parts.items():
             r = restarts.get(part)
-            f.write(part_row(part, base_ms + (r["ready_ms"] if r else 5000), (uid + "-new") if r else (uid + "-old"),
-                             "2026-12-23T10:00:02Z" if r else "2026-12-23T09:00:00Z"))
+            f.write(part_row(part, (r["ready_ms"] if r else base_ms + 5000), (uid + "-new") if r else (uid + "-old"),
+                             "2026-12-23T10:00:02Z" if r else "2026-12-23T09:00:00Z",
+                             ready=0 if r and r.get("never_ready") else 1))
     with open(samples_f, "w", encoding="utf-8") as f:
         for part, uid in parts.items():
             r = restarts.get(part)
@@ -878,7 +891,7 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
             f.write(part_row(part, stop_ms - 500, uid + "-old", "2026-12-23T09:00:00Z"))
             f.write(part_row(part, stop_ms, uid + "-old", "2026-12-23T09:00:00Z", ready=0, deleting=1))
             f.write(part_row(part, ready_ms - 500, uid + "-new", "2026-12-23T10:00:02Z", ready=0))
-            f.write(part_row(part, ready_ms, uid + "-new", "2026-12-23T10:00:02Z", ready=1))
+            f.write(part_row(part, ready_ms, uid + "-new", "2026-12-23T10:00:02Z", ready=0 if r.get("never_ready") else 1))
     sess_f = os.path.join(d, "mcp-sessions.tsv")
     with open(sess_f, "w", encoding="utf-8") as f:
         for ms in (mcp_sessions if mcp_sessions is not None else [base_ms - 2000]):
@@ -924,26 +937,26 @@ def upgrade_audit_case(tmp, name, *, matched_hashes="all", results="default", co
     with open(masking_f, "w", encoding="utf-8") as f:
         f.write("%d\t%d\n" % masking if masking is not None else "error\n")
     actions = os.path.join(d, "console-actions.tsv")
-    acts = console_actions if console_actions is not None else [(1000000 + i * 10000, 401) for i in range(console_answered)]
+    acts = console_actions if console_actions is not None else (
+        [(500, 600, 401), (3000, 3100, 503), (8000, 8100, 401)])
     with open(actions, "w", encoding="utf-8") as f:
-        for ms, code in acts:
-            f.write("%d\t%s\n" % (ms, code))
+        for start, end, code in acts:
+            f.write("%d\t%d\t%s\n" % (base_ms + start, base_ms + end, code))
     rec = os.path.join(d, "console-records.tsv")
-    if console_records is not None:
-        times = list(console_records)
-    elif console_stored is not None:
-        times = [ms for ms, code in acts if code == 401][:console_stored]
-    else:
-        times = [ms for ms, code in acts if code == 401]
+    times = console_records if console_records is not None else [start + 50 for start, _, code in acts if code == 401]
     with open(rec, "w", encoding="utf-8") as f:
         for ms in times:
-            f.write("row\t%d\t0\n" % ms)
+            f.write("row\t%d\t0\n" % (base_ms + ms + (clock[0] if clock else 0)))
         f.write("done\t\t0\n")
+    clock_f = os.path.join(d, "clock.tsv")
+    if clock is not None:
+        with open(clock_f, "w", encoding="utf-8") as f:
+            f.write("%d\t%d\n" % clock)
     out = os.path.join(d, "upgrade-audit.json")
     args = ["upgrade-audit", "--stats", stats, "--sessions", sessions, "--path-sessions", path_sessions,
             "--counts", counts, "--matched", matched, "--gaps", gaps_f, "--masking", masking_f,
             "--gateway-calls", gw_f, "--masking-ids", mi_f, "--console-actions", actions,
-            "--console-records", rec, "--allow-duplicates", str(allow_duplicates), *part_args,
+            "--console-records", rec, "--clock", clock_f, "--allow-duplicates", str(allow_duplicates), *part_args,
             "--previous-version", "0.9.0", "--candidate-version", "0.10.0",
             "--started", "2026-12-23T10:00:00Z", "--ended", "2026-12-23T10:05:00Z",
             "--out", out]
@@ -964,48 +977,70 @@ def test_upgrade_audit(tmp):
     check(d["previous_version"] == "0.9.0" and d["candidate_version"] == "0.10.0"
           and d["started"] == "2026-12-23T10:00:00Z" and d["ended"] == "2026-12-23T10:05:00Z",
           "upgrade audit records versions and start/end")
-    check(d["calls_sent"] == 4 and d["answered"] == 4 and d["records_stored"] == 4 and d["lost_records"] == 0
+    check(d["calls_sent"] == 6 and d["answered"] == 6 and d["records_stored"] == 6 and d["lost_records"] == 0
           and d["duplicate_records"] == 0 and d["lost_by_part"] == {"gateway": 0, "guard": 0, "console": 0},
           f"upgrade audit counts: {d.get('lost_by_part')}")
     # 1 lost gateway record fails with a clear reason naming gateway.
-    d, _, _ = upgrade_audit_case(tmp, "ua-lost", matched_hashes=[h16(1), h16(2), h16(3)],
-                                 matched_rows=3, matched_distinct=3)
+    d, _, _ = upgrade_audit_case(tmp, "ua-lost", matched_hashes=[h16(i) for i in (1, 2, 3, 4, 5)],
+                                 matched_rows=5, matched_distinct=5)
     check(d["pass"] is False and d["lost_records"] == 1 and d["lost_by_part"]["gateway"] == 1
           and "1 gateway audit record(s) lost during the upgrade" in d["reason"],
           f"upgrade audit 1 lost record fails: {d['reason']}")
     # A failed upgrade still writes the measured counts, with measured=false for the claim.
     d, _, _ = upgrade_audit_case(tmp, "ua-claim-failed", claim_failed="ambit upgrade exited 1")
-    check(d["measured"] is False and d["pass"] is False and d["calls_sent"] == 4 and d["records_stored"] == 4
+    check(d["measured"] is False and d["pass"] is False and d["calls_sent"] == 6 and d["records_stored"] == 6
           and d["lost_records"] == 0 and "not measured: ambit upgrade exited 1" in d["reason"],
           f"a failed upgrade still carries the counts: {d}")
-    # Point 3: guard records are matched per call by ambit.call_id; another call's record cannot cover a lost one.
-    d, _, _ = upgrade_audit_case(tmp, "ua-guard-missing-id", masking_ids={"call-03": 1})
-    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and d["parts"]["guard"]["lost"] == 1
-          and "1 guard audit record(s) lost" in d["reason"], f"missing masking record for a call ID fails: {d['reason']} {d['parts']['guard']}")
-    d, _, _ = upgrade_audit_case(tmp, "ua-guard-other-call", masking_ids={"call-03": 2})
-    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and d["parts"]["guard"]["duplicate_records"] == 1
-          and "1 guard audit record(s) lost" in d["reason"], f"another call's masking record does not cover a lost call: {d['reason']}")
-    d, _, _ = upgrade_audit_case(tmp, "ua-guard-empty-id", gateway_calls={h16(3): "call-03", h16(4): ""})
+    # Guard records are matched per call by ambit.call_id; another call's record cannot cover a lost one.
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-missing-id", masking_ids={"call-04": 1, "call-05": 1})
+    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and "1 guard audit record(s) lost" in d["reason"],
+          f"missing masking record for a call ID fails: {d['reason']} {d['parts']['guard']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-other-call", masking_ids={"call-04": 2, "call-05": 1})
+    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and d["parts"]["guard"]["duplicate_records"] == 1,
+          f"another call's masking record does not cover a lost call: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-empty-id",
+                                 gateway_calls={h16(4): "call-04", h16(5): "", h16(6): "call-06"})
     check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and "empty" in d["reason"], f"an empty ambit.call_id fails: {d['reason']}")
-    d, _, _ = upgrade_audit_case(tmp, "ua-guard-dup-ok", masking_ids={"call-03": 2, "call-04": 1}, allow_duplicates="1")
+    dup = {"call-04": 2, "call-05": 1, "call-06": 1}
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-dup-ok", masking_ids=dup, allow_duplicates="1")
     check(d["pass"] is True and d["duplicate_ok"] is True and d["parts"]["guard"]["duplicate_records"] == 1,
           f"guard duplicate allowed with ALLOW_DUPLICATES=1: {d['reason']} {d['parts']['guard']}")
-    d, _, _ = upgrade_audit_case(tmp, "ua-guard-dup-fail", masking_ids={"call-03": 2, "call-04": 1}, allow_duplicates="0")
+    d, _, _ = upgrade_audit_case(tmp, "ua-guard-dup-fail", masking_ids=dup, allow_duplicates="0")
     check(d["pass"] is False and "duplicate" in d["reason"], f"guard duplicate fails with ALLOW_DUPLICATES=0: {d['reason']}")
-    # No answer (result 0) is counted and shown, not a lost record.
-    d, _, _ = upgrade_audit_case(tmp, "ua-noanswer", matched_hashes=[h16(1), h16(2), h16(3)],
-                                 matched_rows=3, matched_distinct=3, results={h16(4): 0})
+    # A 200 that is an MCP error (success 0) asks for no masking record and proves no coverage.
+    d, _, _ = upgrade_audit_case(tmp, "ua-mcp-error", ok={h16(6): 0}, masking_ids={"call-04": 1, "call-05": 1})
+    check(d["parts"]["guard"]["expected"] == 2 and d["lost_by_part"]["guard"] == 0
+          and d["parts"]["guard"]["phases"]["mcp-mask"]["after"] == 0 and d["pass"] is False
+          and "no successful mcp-mask call after" in d["reason"],
+          f"a 200 with an MCP error is not a successful call: {d['reason']} {d['parts']['guard']}")
+    # No answer (result 0) is counted and shown, not a lost record. (h16(3) is the llm call after the restart, so a
+    # fourth call keeps the coverage: use an llm call that is not the only one of its phase.)
+    five = [h16(i) for i in (1, 2, 3, 4, 5, 6, 7)]
+    times4 = [1798020000000 + t for t in (1000, 3000, 7000, 7500, 1200, 3200, 7200, 7700)]
+    d, _, _ = upgrade_audit_case(tmp, "ua-noanswer", per_path=4, session_times=times4,
+                                 matched_hashes=five, matched_rows=7, matched_distinct=7, results={h16(8): 0})
     check(d["pass"] is True and d["lost_records"] == 0 and d["missing_records"] == 1
           and d["not_connected_requests"] == 1 and d["not_connected_without_record"] == 1,
           f"requests without an HTTP answer are shown and not lost: {d['reason']} {d}")
-    # H1: a request written with no HTTP answer (result -1) without a record is counted in its own column and lost.
-    d, _, _ = upgrade_audit_case(tmp, "ua-written-no-answer", matched_hashes=[h16(1), h16(2), h16(3)],
-                                 matched_rows=3, matched_distinct=3, results={h16(4): -1})
+    # A request written with no HTTP answer (result -1) without a record is counted in its own column and lost.
+    d, _, _ = upgrade_audit_case(tmp, "ua-written-no-answer", per_path=4, session_times=times4,
+                                 matched_hashes=five, matched_rows=7, matched_distinct=7, results={h16(8): -1})
     check(d["pass"] is False and d["lost_records"] == 1 and d["lost_by_part"]["gateway"] == 1
           and d["unanswered_requests"] == 1 and d["unanswered_without_record"] == 1
           and d["not_connected_requests"] == 0 and d["not_connected_without_record"] == 0
           and "1 gateway audit record(s) lost during the upgrade" in d["reason"],
           f"a result -1 request without a record is lost in the upgrade audit: {d['reason']} {d}")
+    # A cut MCP call (-1) with a gateway record and no masking record is not verified; it fails in a guard restart.
+    d, _, _ = upgrade_audit_case(tmp, "ua-cut-outside", per_path=4, results={h16(8): -1}, session_times=[
+        1798020000000 + t for t in (1000, 3000, 7000, 7500, 1200, 3200, 7200, 30000)],
+        masking_ids={"call-05": 1, "call-06": 1, "call-07": 1})
+    check(d["pass"] is True and [c["hash"] for c in d["parts"]["guard"]["not_verified"]] == [h16(8)],
+          f"a cut MCP call outside a guard restart is listed as not verified: {d['reason']} {d['parts']['guard']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-cut-inside", per_path=4, results={h16(8): -1}, session_times=[
+        1798020000000 + t for t in (1000, 3000, 7000, 7500, 1200, 3200, 7200, 4000)],
+        masking_ids={"call-05": 1, "call-06": 1, "call-07": 1})
+    check(d["pass"] is False and "not verified" in d["reason"],
+          f"a cut MCP call in a guard restart fails: {d['reason']}")
     # No measurement fails with not measured.
     d, _, _ = upgrade_audit_case(tmp, "ua-not-measured", not_measured="ambit upgrade exited 1")
     check(d["measured"] is False and d["pass"] is False and "not measured: ambit upgrade exited 1" in d["reason"]
@@ -1026,63 +1061,84 @@ def test_upgrade_audit(tmp):
     check(d["pass"] is True and d["audit_gap_ok"] is True and d["store_away_gap_records"] == 1
           and len(d["audit_gap_records"]) == 1, f"store-away gap during the upgrade is allowed and shown: {d['reason']}")
     # Duplicates with ALLOW_DUPLICATES 1 and 0.
-    d, _, _ = upgrade_audit_case(tmp, "ua-dup-allowed", matched_rows=5, matched_distinct=4, allow_duplicates="1")
+    d, _, _ = upgrade_audit_case(tmp, "ua-dup-allowed", matched_rows=7, matched_distinct=6, allow_duplicates="1")
     check(d["pass"] is True and d["duplicate_records"] == 1 and d["duplicate_ok"] is True
           and d["allow_duplicates"] is True and "ALLOW_DUPLICATES=1" in d["duplicate_rule"],
           f"upgrade audit duplicate allowed with 1: {d['reason']}")
-    d, _, _ = upgrade_audit_case(tmp, "ua-dup-fail", matched_rows=5, matched_distinct=4, allow_duplicates="0")
+    d, _, _ = upgrade_audit_case(tmp, "ua-dup-fail", matched_rows=7, matched_distinct=6, allow_duplicates="0")
     check(d["pass"] is False and d["duplicate_ok"] is False
           and "1 duplicate audit record(s) during the upgrade with ALLOW_DUPLICATES=0" in d["reason"],
           f"upgrade audit duplicate fails with 0: {d['reason']}")
-    # Point 4: console requests have no per-request mark, so records are counted in time slots (counted, not matched).
-    d, _, _ = upgrade_audit_case(tmp, "ua-console-slots", console_actions=[(1000, 401), (2000, 401)],
-                                 console_records=[1000, 1000])
-    check(d["pass"] is False and d["lost_by_part"]["console"] == 1 and d["parts"]["console"]["extra"] == 1
-          and d["parts"]["console"]["mode"] == "counted, not matched"
-          and "counted, not matched" in d["reason"], f"console surplus and shortage in different slots fail: {d['reason']} {d['parts']['console']}")
-    d, _, _ = upgrade_audit_case(tmp, "ua-console-noanswer", console_actions=[(1000, 401), (2000, 0), (3000, 401)],
-                                 console_records=[1000, 3000])
-    check(d["pass"] is True and d["parts"]["console"]["mode"] == "counted, not matched"
-          and d["parts"]["console"]["not_answered"] == [2000], f"a console request without an answer is listed: {d['reason']} {d['parts']['console']}")
-    d, _, _ = upgrade_audit_case(tmp, "ua-console-extra", console_actions=[(1000, 401), (2000, 401)],
-                                 console_records=[1000, 2000, 2000])
-    check(d["pass"] is False and d["parts"]["console"]["extra"] == 1 and "surplus" in d["reason"],
-          f"a console surplus record fails its slot: {d['reason']} {d['parts']['console']}")
-    # Point 2: parts restarted with load before, during and after pass; a restarted part without load phases fails.
+    # Console: only a 401 asks for a record; 502, 503 and 000 are listed as no console answer.
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-noanswer", console_actions=[
+        (500, 600, 401), (2500, 2600, 502), (3000, 3100, 503), (4000, 4100, "000"), (8000, 8100, 401)])
+    con = d["parts"]["console"]
+    check(d["pass"] is True and [a["code"] for a in con["not_answered"]] == ["502", "503", "000"] and con["lost"] == 0,
+          f"502, 503 and 000 ask for no record: {d['reason']} {con}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-cut-record", console_actions=[
+        (500, 600, 401), (3000, 8000, "000"), (10000, 10100, 401)], console_records=[550, 3500, 10050])
+    check(d["pass"] is True, f"the record of a cut request belongs to that request: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-lost", console_records=[550])
+    check(d["pass"] is False and d["lost_by_part"]["console"] == 1 and "1 console audit record(s) lost" in d["reason"],
+          f"console record loss is shown by part and fails: {d['reason']}")
+    # A record of another moment does not cover a lost one: it is left over and the 401 stays without a record.
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-elsewhere", console_records=[550, 20000])
+    con = d["parts"]["console"]
+    check(d["pass"] is False and con["lost"] == 1 and con["extra"] == 1, f"a left-over record covers nothing: {con}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-double", console_records=[550, 560, 8050])
+    check(d["pass"] is False and d["parts"]["console"]["extra"] == 1, f"a second record of a request fails: {d['reason']}")
+    # The measured clock difference moves the records; the tolerance is the only slack.
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-clock", clock=(-90000, 100))
+    check(d["pass"] is True and d["parts"]["console"]["clock"] == {"offset_ms": -90000, "tolerance_ms": 100},
+          f"records are matched with the measured clock difference: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-outside-tolerance", console_records=[750, 8050])
+    check(d["pass"] is False and d["parts"]["console"]["lost"] == 1, f"150 ms after the request is outside 100 ms: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-ambiguous", clock=(0, 1500))
+    check(d["pass"] is False and "not measured" in d["reason"] and "clock" in d["reason"],
+          f"a tolerance wider than the request spacing is not measured: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-noclock", clock=None)
+    check(d["pass"] is False and "clock" in d["reason"], f"no clock measurement fails: {d['reason']}")
+    # The console needs a 401 before and after its replacement and an attempt during it.
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-no-attempt", console_actions=[(500, 600, 401), (8000, 8100, 401)])
+    check(d["pass"] is False and "console" in d["reason"] and "during" in d["reason"], f"no attempt during: {d['reason']}")
+    d, _, _ = upgrade_audit_case(tmp, "ua-console-no-after", console_actions=[(500, 600, 401), (3000, 3100, 503)])
+    check(d["pass"] is False and "after" in d["reason"], f"no 401 after: {d['reason']}")
+    # Parts: guard, collector and console must restart; gateway and ClickHouse must be there and are named.
+    d, _, _ = upgrade_audit_case(tmp, "ua-parts-ok")
+    check(d["pass"] is True and d["not_restarted"] == ["gateway", "clickhouse"],
+          f"parts that did not restart are named: {d['reason']} {d.get('not_restarted')}")
+    for part in ("guard", "collector", "console"):
+        d, _, _ = upgrade_audit_case(tmp, "ua-norestart-" + part, restarts={part: False})
+        check(d["pass"] is False and f"not measured: part {part} did not restart" in d["reason"],
+              f"{part} without a restart fails: {d['reason']}")
+    for part in ("gateway", "clickhouse", "guard"):
+        d, _, _ = upgrade_audit_case(tmp, "ua-missing-" + part, parts_missing=(part,))
+        check(d["pass"] is False and f"part {part} was not found" in d["reason"], f"missing {part} fails: {d['reason']}")
     base = 1798020000000
-    d, _, _ = upgrade_audit_case(tmp, "ua-restart-ok", per_path=3,
-                                 restarts={"gateway": {"stop_ms": base + 2000, "ready_ms": base + 5000}},
-                                 session_times=[base + 1000, base + 2500, base + 6000, base + 1200, base + 3000, base + 7000])
-    check(d["pass"] is True and d["parts"]["gateway"]["restarted"] is True
-          and d["parts"]["clickhouse"]["status"] == "not restarted in this upgrade"
-          and d["parts"]["gateway"]["phases"]["llm-key"] == {"before": 1, "during": 1, "after": 1}
-          and d["parts"]["gateway"]["phases"]["mcp-mask"] == {"before": 1, "during": 1, "after": 1},
+    d, _, _ = upgrade_audit_case(tmp, "ua-restart-gateway", restarts={"gateway": {"stop_ms": base + 2000, "ready_ms": base + 5000}})
+    check(d["pass"] is True and d["not_restarted"] == ["clickhouse"]
+          and d["parts"]["gateway"]["phases"]["llm-key"] == {"before": 1, "during": 1, "after": 1},
           f"restarted parts with load in all phases pass: {d['reason']} {d['parts']['gateway']}")
-    d, _, _ = upgrade_audit_case(tmp, "ua-restart-missing-phase", per_path=3,
-                                 restarts={"gateway": {"stop_ms": base + 1000, "ready_ms": base + 9000}},
-                                 session_times=[base + 1000, base + 2500, base + 3500, base + 1200, base + 3000, base + 4000])
+    d, _, _ = upgrade_audit_case(tmp, "ua-restart-missing-phase",
+                                 restarts={"gateway": {"stop_ms": base + 1000, "ready_ms": base + 9000}})
     check(d["pass"] is False and d["parts"]["gateway"]["phases"]["llm-key"]["after"] == 0
-          and "not measured" in d["reason"], f"a restarted part with no call after ready fails: {d['reason']} {d['parts']['gateway']}")
+          and "not measured" in d["reason"], f"a restarted part with no call after ready fails: {d['reason']}")
     d, _, _ = upgrade_audit_case(tmp, "ua-restart-skipped", skipped=1)
     check(d["pass"] is False and "skipped" in d["reason"], f"skipped requests fail the limit: {d['reason']}")
-    # Point 6: each lost record lists its part, path, dispatch time and the part that restarted then.
-    d, _, _ = upgrade_audit_case(tmp, "ua-lost-detail", per_path=3, matched_hashes=[h16(1), h16(2), h16(3), h16(4), h16(5)],
-                                 matched_rows=5, matched_distinct=5,
-                                 restarts={"gateway": {"stop_ms": base + 2500, "ready_ms": base + 3500}},
-                                 session_times=[base + 1000, base + 1500, base + 6000, base + 1200, base + 2000, base + 3000])
+    # Each lost record lists its part, path, dispatch time and the part that restarted then.
+    d, _, _ = upgrade_audit_case(tmp, "ua-lost-detail", matched_hashes=[h16(i) for i in (1, 2, 3, 4, 6)],
+                                 matched_rows=5, matched_distinct=5, masking_ids={"call-04": 1, "call-05": 1, "call-06": 1},
+                                 restarts={"gateway": {"stop_ms": base + 2000, "ready_ms": base + 5000}})
     entries = d["lost_records_list"]
     check(len(entries) == 1 and entries[0]["part"] == "gateway" and entries[0]["path"] == "mcp-mask"
-          and entries[0]["time"] == "2026-12-23T10:00:03.000Z" and entries[0]["restarted_part"] == "gateway",
+          and entries[0]["time"] == "2026-12-23T10:00:03.200Z" and "gateway" in entries[0]["restarted_part"],
           f"a lost record lists part, path, time and restarted part: {entries}")
-    # Old parts: guard masking records and console refusal records lost are shown by part and fail.
-    d, _, _ = upgrade_audit_case(tmp, "ua-guard-lost", masking_ids={"call-03": 1})
-    check(d["pass"] is False and d["lost_by_part"]["guard"] == 1 and d["parts"]["guard"]["lost"] == 1
-          and "1 guard audit record(s) lost during the upgrade" in d["reason"],
-          f"guard record loss is shown by part and fails: {d['reason']}")
-    d, _, _ = upgrade_audit_case(tmp, "ua-console-lost", console_answered=2, console_stored=1)
-    check(d["pass"] is False and d["lost_by_part"]["console"] == 1 and d["parts"]["console"]["lost"] == 1
-          and "1 console audit record(s) lost during the upgrade" in d["reason"],
-          f"console record loss is shown by part and fails: {d['reason']}")
+    # A part whose ready time was not recorded must not stop the report from being written.
+    d, _, _ = upgrade_audit_case(tmp, "ua-lost-no-ready", matched_hashes=[h16(i) for i in (1, 2, 3, 4, 6)],
+                                 matched_rows=5, matched_distinct=5,
+                                 restarts={"gateway": {"stop_ms": base + 2000, "ready_ms": base + 5000, "never_ready": True}})
+    check(d["pass"] is False and d["lost_records_list"][0]["restarted_part"] is not None
+          and "stop/ready time was not recorded" in d["reason"], f"a missing ready time still writes the report: {d['reason']}")
 
 
 def test_rollback_writer(tmp):

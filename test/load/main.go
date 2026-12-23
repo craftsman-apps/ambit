@@ -158,10 +158,15 @@ func statsOf(offered, completed, errs []int, lat [][]float64, statuses map[int]i
 }
 
 // sessionLine is one line of -sessions-file: the 16 hex character session hash, the dispatch time (RFC 3339 UTC
-// with milliseconds) and the result: the HTTP status; 0 when nothing of the request was written to a connection
-// (dial refused or failed); -1 when something was written (fully or partly) and no HTTP answer came.
-func sessionLine(hash string, dispatched time.Time, status int) string {
-	return fmt.Sprintf("%s\t%s\t%d", hash, dispatched.UTC().Format("2006-01-02T15:04:05.000Z"), status)
+// with milliseconds), the result: the HTTP status; 0 when nothing of the request was written to a connection
+// (dial refused or failed); -1 when something was written (fully or partly) and no HTTP answer came; and 1 when the
+// tool counts the request as successful, else 0 (a 200 can carry an MCP error).
+func sessionLine(hash string, dispatched time.Time, status int, ok bool) string {
+	success := 0
+	if ok {
+		success = 1
+	}
+	return fmt.Sprintf("%s\t%s\t%d\t%d", hash, dispatched.UTC().Format("2006-01-02T15:04:05.000Z"), status, success)
 }
 
 // headers is a repeated -header "Name: value" flag (an MCP session id, an Accept header).
@@ -593,7 +598,7 @@ func main() {
 				return
 			}
 			if sessionsW != nil && sessionHash != "" {
-				fmt.Fprintln(sessionsW, sessionLine(sessionHash, sessionTime, status))
+				fmt.Fprintln(sessionsW, sessionLine(sessionHash, sessionTime, status, ok))
 			}
 			statuses[status]++
 			if answers != nil {

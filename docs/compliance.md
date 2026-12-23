@@ -274,7 +274,7 @@ These limits come from the current release. Tell your auditor about the ones tha
 - **The agentgateway controller can read Secrets in every namespace of the cluster.** Its ClusterRole reads namespaces, pods, services, ConfigMaps and Secrets (get, list, watch) in every namespace, and nodes, endpoint slices, CRDs and the Gateway API resources, to resolve backend Services, TLS certificates and policy references ([Install](install.md#pod-security-and-service-accounts)). A cluster that must not allow this cluster-wide read access should give Ambit its own cluster.
 - **Capture costs gateway work while a window is active.** The gateway prepares the content fields for model calls on that Gateway, also for calls outside the scope, and sends its own `traceparent` header to every provider and MCP server. In tests the cost was small.
 - **Notice to the people is your duty.** Ambit never tells a captured person. Capture may need a legal basis, notice to employees and, in some countries, the consent of a works council. Ambit gives no legal advice.
-- **One console replica**, and the chart's Valkey keeps no data after a restart (budget counters return to zero).
+- **One console replica.** The chart's Valkey keeps the budget counters on a volume (`limits.valkey.persistence`). The volume holds personal data: see [Install](install.md#your-own-clickhouse-and-valkey).
 - **Not yet tested with real accounts:** Azure OpenAI, Amazon Bedrock and Vertex AI. There is no 24-hour soak test yet.
 - **Alpha.** The API is `ambitproject.dev/v1alpha1` and can change between releases.
 

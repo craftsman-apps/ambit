@@ -39,9 +39,9 @@ restore() {
 trap 'rc=$?; restore; on_exit $rc' EXIT
 
 ensure_llm_setup "$NS"
-kubectl -n "$NS" rollout status deploy/ambit-ratelimit deploy/ambit-valkey --timeout=180s >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-ratelimit statefulset/ambit-valkey --timeout=180s >/dev/null
 # 0 · the bundled Valkey requires a password: a client without it gets NOAUTH.
-out=$(kubectl -n "$NS" exec deploy/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; valkey-cli PING' 2>&1 || true)
+out=$(kubectl -n "$NS" exec statefulset/ambit-valkey -- sh -c 'unset REDISCLI_AUTH; valkey-cli PING' 2>&1 || true)
 [[ "$out" == *NOAUTH* ]] || fail "0 a Valkey client without the password was not refused: $out"
 pass "0 the bundled Valkey requires a password: valkey-cli without REDISCLI_AUTH gets NOAUTH"
 flush
@@ -585,14 +585,23 @@ new_minute; f3=$(ask_m "$M" mock/echo f3); rb=$(retry_after f3)
 [[ "$f1/$f2/$f3" == "200/429/429" ]] && (( ra <= 60 && rb > 60 )) ||
   fail "20f day and minute both used up: $f1/$f2/$f3, Retry-After $ra then $rb (want 200/429/429, at most 60, then over 60)"
 echo "PASS 20f day and minute limits both used up: Retry-After $ra s (the minute), then $rb s in the next minute (the day)"
-# g) the counters are in Valkey without persistence: a restart forgets this minute's count (docs/budgets.md)
-flush; budget_ml "userRequestsPerMinute: 1"
-wait_rl "$NS" "ambit-llm.rpm_group_ml-research.rpm_user: unit=MINUTE requests_per_unit=1,"
-new_minute; g1=$(ask_m "$M" mock/echo g1); g2=$(ask_m "$M" mock/echo g2)
-kubectl -n "$NS" rollout restart deploy/ambit-valkey >/dev/null; kubectl -n "$NS" rollout status deploy/ambit-valkey --timeout=120s >/dev/null
-g3=""; for _ in $(seq 1 20); do g3=$(ask_m "$M" mock/echo g3); [[ "$g3" == 200 ]] && break; sleep 2; done
-[[ "$g1/$g2/$g3" == "200/429/200" ]] || fail "20g Valkey restart: $g1/$g2/$g3 (want 200/429/200)"
+# g) the counters are on a volume: a restart keeps the day's count (docs/budgets.md, limits.valkey.persistence). A day
+#    limit, so that the end of a minute cannot change the result.
+flush; budget_ml "userRequestsPerDay: 1"
+wait_rl "$NS" "ambit-llm.group_ml-research.user: unit=DAY requests_per_unit=0,"   # the Budget's 1, minus one (as above)
+hold_for_midnight 300
+day=$(( $(date -u +%s) / 86400 * 86400 ))
+gkey="ambit-llm_group_ml-research_user_user09@example.com_$day"
+g1=$(ask_m "$M" mock/echo g1); g2=$(ask_m "$M" mock/echo g2)
+[[ "$g1/$g2" == "200/429" ]] || fail "20g day limit 1: $g1/$g2 (want 200/429)"
+before=$(valkey_cli GET "$gkey" 2>/dev/null | tr -d '\r')
+[[ -n "$before" && "$before" != 0 ]] || fail "20g the day counter in Valkey is '$before' before the restart"
+kubectl -n "$NS" rollout restart statefulset/ambit-valkey >/dev/null; kubectl -n "$NS" rollout status statefulset/ambit-valkey --timeout=120s >/dev/null
+after=$(valkey_cli GET "$gkey" 2>/dev/null | tr -d '\r')
+[[ "$after" == "$before" ]] || fail "20g the day counter after the Valkey restart is '$after', was '$before'"
+g3=""; for _ in $(seq 1 20); do g3=$(ask_m "$M" mock/echo g3); [[ "$g3" == 429 ]] && break; sleep 2; done
+[[ "$g3" == 429 ]] || fail "20g a call after the Valkey restart with the day limit used up got $g3 (want 429; calls pass until the ratelimit service connects again)"
 kubectl -n "$NS" delete "budgets.$G" ml --ignore-not-found >/dev/null
-pass "20g a Valkey restart forgets the minute's count: $g1, $g2, then $g3 after the restart"
+pass "20g a Valkey restart keeps the day's count: $g1, $g2, the counter is $before before and $after after the restart, then $g3"
 
 done_step 8

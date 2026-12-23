@@ -83,6 +83,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.9.0", "To the release where `ambit check` lists workloads made from ToolHive objects that use Ambit's own Secrets (0.9.0)"},
 	{"0.9.0", "To the release where the chart refuses an empty gatewayNamespaces (0.9.0)"},
 	{"0.9.0", "To the release where the controller writes the collector target of the access log (0.9.0)"},
+	{"0.10.0", "To the release where the bundled Valkey keeps its counters on a volume (0.10.0)"},
 	{"0.10.0", "To the release with ToolHive 0.81.0, Valkey 9.2.2-alpine and the updated Go and web libraries (0.10.0)"},
 	{"0.10.0", "To the release where the gateway speaks one MCP version (0.10.0)"},
 	{"0.10.0", "To the release where a refused tool has a clear text (0.10.0)"},
@@ -346,6 +347,7 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 	a.warnServerNames(ctx, p, c, h)
 	a.warnToolHiveWorkloads(ctx, p, c, h)
 	a.warnAuditOn(ctx, p, c, h, app, vals)
+	a.warnValkeyVolume(ctx, p, c, h, app, vals)
 	warnGatewayNamespaces(p, ns, vals)
 	if f.dryRun {
 		p.Line("%s (dry run)", target)
@@ -498,6 +500,41 @@ func (a *app) warnAuditOn(ctx context.Context, p *out.Printer, c *kube.Clients, 
 			p.Line("  The ClickHouse volume would stay pending: mark a StorageClass as default, or keep the audit trail off.")
 		}
 	}
+}
+
+// valkeyVolumeOn is the first release whose bundled Valkey keeps its counters on a volume.
+const valkeyVolumeOn = "0.10.0"
+
+// warnValkeyVolume says, before the question, that this upgrade gives the bundled Valkey a volume (and when the cluster has
+// no default StorageClass for it, R4), or that it removes the volume it has.
+func (a *app) warnValkeyVolume(ctx context.Context, p *out.Printer, c *kube.Clients, h helmx.Client, rel *helmx.Release, vals map[string]any) {
+	now := !semverLess(rel.ChartVersion, valkeyVolumeOn)
+	if now {
+		// Does the release have the volume? Its computed values say; when they cannot be read, nothing is said.
+		all, err := h.Values(rel.Name, true)
+		now = err == nil && wantsValkeyVolume(all)
+	}
+	next := wantsValkeyVolume(vals)
+	switch {
+	case now && !next:
+		p.Line("%s This upgrade removes the volume of the bundled Valkey (ambit-valkey-data) and the data on it: the budget counts start again.", p.Mark("warn"))
+		return
+	case !semverLess(rel.ChartVersion, valkeyVolumeOn) || !next:
+		return
+	}
+	p.Line("%s The bundled Valkey keeps the budget counters on a volume since %s: %s of the default StorageClass. The counts of the current day start again once, at this upgrade.", p.Mark("warn"), valkeyVolumeOn, sizeOr(vals, "limits.valkey.persistence.size", "1Gi"))
+	only := map[string]any{"evidence": map[string]any{"enabled": false}, "limits": vals["limits"]} // R4 for this volume alone
+	if r, ok := checks.RunID(ctx, a.checksEnv(c, h, only), "R4"); ok && r.Status == checks.Fail {
+		p.Line("%s %s %s", p.Mark("warn"), r.ID, r.Message)
+		p.Line("  The volume would stay pending: mark a StorageClass as default, or set limits.valkey.persistence.enabled to false.")
+	}
+}
+
+// wantsValkeyVolume says that the chart makes the volume of the bundled Valkey with these values.
+func wantsValkeyVolume(vals map[string]any) bool {
+	on, _ := lookup(vals, "limits.enabled").(bool)
+	host, _ := lookup(vals, "limits.valkey.external.address").(string)
+	return on && host == "" && lookup(vals, "limits.valkey.persistence.enabled") != false
 }
 
 // warnGatewayNamespaces says, before the question, that the chart of 0.9.0 refuses these values: agentgateway.rbac.gatewayNamespaces

@@ -95,15 +95,15 @@ tests:
   # Valkey down fires after 1 minute, critical; the rendered failure mode is FailClosed (test/alerts.sh).
   - interval: 1m
     input_series:
-      - series: 'kube_deployment_status_replicas_available{namespace="ambit-system",deployment="ambit-valkey"}'
+      - series: 'kube_statefulset_status_replicas_ready{namespace="ambit-system",statefulset="ambit-valkey"}'
         values: '1 0x5'
-      - series: 'kube_deployment_spec_replicas{namespace="ambit-system",deployment="ambit-valkey"}'
+      - series: 'kube_statefulset_replicas{namespace="ambit-system",statefulset="ambit-valkey"}'
         values: '1x5'
     alert_rule_test:
       - eval_time: 3m
         alertname: AmbitBudgetStoreDown
         exp_alerts:
-          - exp_labels: { severity: critical, namespace: ambit-system, deployment: ambit-valkey }
+          - exp_labels: { severity: critical, namespace: ambit-system, statefulset: ambit-valkey }
             exp_annotations:
               summary: "ambit-valkey is down: budgets are not enforced"
               description: "limits.failureMode is FailClosed: the gateway refuses LLM and MCP requests until it is back."

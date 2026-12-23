@@ -191,6 +191,31 @@ spec:
                         - shorten
                         type: string
                     type: object
+                  temporaryFolder:
+                    description: 'TemporaryFolder gives the container of an image one folder it can write to; the rest of its file system stays
+
+                      read-only. Files in it are lost when the server restarts. Off unless set.'
+                    properties:
+                      mountPath:
+                        default: /tmp
+                        description: MountPath is where the folder appears in the container. It cannot be a system folder or a folder inside one.
+                        maxLength: 256
+                        pattern: ^(/[A-Za-z0-9._-]+)+$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: mountPath cannot have . or .. in it
+                          rule: '!self.split(''/'').exists(p, p == ''.'' || p == ''..'')'
+                        - message: mountPath cannot be a system folder or a folder inside one
+                          rule: '!(self.split(''/'').size() > 1 && self.split(''/'')[1] in [''bin'',''boot'',''dev'',''etc'',''lib'',''lib32'',''lib64'',''libx32'',''proc'',''run'',''sbin'',''sys'',''usr'']) && self != ''/var'' && self != ''/var/run'' && !self.startsWith(''/var/run/'')'
+                      sizeMiB:
+                        description: SizeMiB is the size limit in MiB. Kubernetes evicts the pod of a server that writes more and starts a new one.
+                        format: int32
+                        maximum: 1024
+                        minimum: 1
+                        type: integer
+                    required:
+                    - sizeMiB
+                    type: object
                   transport:
                     default: stdio
                     description: How the server itself talks MCP. stdio servers are wrapped by ToolHive's proxy.
@@ -209,6 +234,8 @@ spec:
                   rule: has(self.image) != has(self.url)
                 - message: env and args set up the container of an image; a remote server (url) has none
                   rule: has(self.image) || (!has(self.env) && !has(self.args))
+                - message: temporaryFolder is a folder in the container of an image; a remote server (url) has none
+                  rule: has(self.image) || !has(self.temporaryFolder)
                 - message: two variables cannot take their value from the same Secret (ToolHive mounts one key of a Secret); use one Secret for each
                   rule: '!has(self.env) || self.env.all(a, !has(a.secretKeyRef) || self.env.exists_one(b, has(b.secretKeyRef) && b.secretKeyRef.name == a.secretKeyRef.name))'
                 - message: 'connection needs a remote server (url), or an image whose transport is streamable-http or sse: a per-user token cannot reach a stdio server'
@@ -226,6 +253,8 @@ spec:
             x-kubernetes-validations:
             - message: a server request cannot be changed; make a new one
               rule: self == oldSelf
+            - message: a server request cannot ask for a temporaryFolder; an admin sets it when they add the server
+              rule: '!has(self.server.temporaryFolder)'
           status:
             description: ServerRequestStatus records the decision. Once made, it cannot change.
             properties:

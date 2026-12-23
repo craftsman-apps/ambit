@@ -241,7 +241,7 @@ func requestSettings(s v1.ServerSpec) *RequestSettings {
 // that is in neither list.
 var (
 	shownServerFields   = []string{"image", "url", "connection", "transport", "displayName", "env", "args", "mcpPort", "resultCompression"}
-	droppedServerFields = []string{"frontDoor"}
+	droppedServerFields = []string{"frontDoor", "temporaryFolder"}
 )
 
 // unshownSettings are the fields that an approval would copy and that the approver does not see.

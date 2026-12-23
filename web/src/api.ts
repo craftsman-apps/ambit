@@ -74,6 +74,7 @@ export type ServerView = {
   name: string; displayName: string; connection: string; transport: string; ready: string;
   // Admins only: where it runs, the status text, who asked for it and who approved it.
   image?: string; url?: string; message?: string; requestedBy?: string; approvedBy?: string; addedBy?: string; reader?: string;
+  temporaryFolder?: TemporaryFolder;
   toolsReadMessage?: string; toolChanges?: ToolChange[]; toolsVersion?: string;
   // Everyone but an admin: the approved tools only, the changed ones by name, and newTools, the count of never approved ones.
   tools: Tool[]; changedTools: string[]; newTools?: number;
@@ -107,7 +108,8 @@ export type Config = {
 };
 // The answer to a press of a test button (docs/maintainers/console-test-key.md): plain words, never a key.
 export type TestResult = { kind: "tools" | "call"; outcome: "answered" | "refused" | "failed" | "reached"; text: string; ms: number; keyId?: string };
-export type RequestInput = { serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string };
+export type TemporaryFolder = { sizeMiB: number; mountPath?: string };
+export type RequestInput = { serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string; temporaryFolder?: TemporaryFolder };
 export type MyAccess = {
   groups: string[]; models: string[];
   servers: { server: string; allTools: boolean; tools: string[]; rules: string[] }[];

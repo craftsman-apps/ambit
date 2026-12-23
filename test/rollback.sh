@@ -56,7 +56,11 @@
 # started,ended,upgrade_started,upgrade_ready,calls_sent,answered,not_answered,statuses,by_path,records_stored,
 # records_distinct,missing_records,lost_records,not_connected_requests,not_connected_without_record,unanswered_requests,
 # unanswered_without_record,duplicate_records,duplicate_hashes,allow_duplicates,duplicate_rule,duplicate_ok,count_confirmed,
-# lost_by_part,parts,audit_gap_records,audit_gap_ok,store_away_gap_records}. The upgrade audit runs the restart suite's
+# lost_by_part,parts,mcp_sessions,lost_records_list,skipped_limit,audit_gap_records,audit_gap_ok,store_away_gap_records}.
+# parts records before/after pod UID and container start, stop/ready times and before/during/after calls for
+# gateway, guard, collector, console and clickhouse; guard matches per ambit.call_id, console counts per time slot
+# (counted, not matched), each lost record lists part/path/time/restarted part; a failed upgrade still writes the
+# counts with measured=false. The upgrade audit runs the restart suite's
 # load tool at UPGRADE_RATE per path from UPGRADE_BEFORE seconds before ambit upgrade until UPGRADE_AFTER seconds after all
 # workloads are ready, then counts with the same block queries (lost_records must be 0; a request with result 0, nothing
 # written to a connection, is counted in not_connected_requests and not lost; a request with result -1, written with no
@@ -276,7 +280,7 @@ kubectl -n "$NS" create secret generic ambit-llm-mock --from-literal=Authorizati
 kubectl -n "$NS" apply -f test/llm/mock.yaml >/dev/null
 kubectl -n "$NS" rollout status deploy/mock-llm --timeout=240s >/dev/null || fail "mock-llm did not become Ready"
 kubectl -n "$NS" apply -f test/mcp/objects.yaml >/dev/null
-kubectl -n "$NS" apply -f test/protection/objects.yaml >/dev/null
+sed "s#image: ambit-whoami:dev#image: $WHOAMI_IMAGE#" test/protection/objects.yaml | kubectl -n "$NS" apply -f - >/dev/null
 kubectl -n "$NS" rollout status deploy/crm --timeout=240s >/dev/null || fail "crm (ambit-whoami) did not become Ready"
 kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: $G/v1alpha1
@@ -635,6 +639,9 @@ if [[ "$UPGRADE_LOAD_OK" == 1 ]]; then
 else
   echo "  upgrade audit: load did not start; the upgrade audit will be not measured" >&2
 fi
+rm -f "$RAW/upgrade-parts-before.tsv" "$RAW/upgrade-parts-after.tsv"
+upgrade_parts_snapshot "$RAW/upgrade-parts-before.tsv"
+upgrade_parts_watch_start
 
 # --- upgrade to the candidate with the CLI
 echo "=== ambit upgrade to candidate $CANDIDATE_VERSION (chart $CHART_VERSION, image $CANDIDATE_IMAGE)"
@@ -650,10 +657,12 @@ AMB_PLAIN_RC=skipped; AMB_PLAIN2_RC=""; AMB_CONTROLLER_STEPS=false; AMB_FORCED_A
 CRDS_PLAIN_RC=skipped; CRDS_PLAIN2_RC=""; CRDS_CONTROLLER_STEPS=false; CRDS_FORCED_ATTEMPTED=false; CRDS_FORCED_RC=""; CRDS_FINAL_RC=skipped; CRDS_FAIL_REASON=""
 if [[ "$up_rc" == 0 || "$up_rc" == 3 ]]; then
   record after_upgrade upgrade_command true "ambit upgrade exit $up_rc in ${UP_SECS}s; attempts: ambit $PREV_AMBIT_REV->$NEW_AMBIT_REV ambit-crds $PREV_CRDS_REV->$NEW_CRDS_REV"
-  ap9_wait_ready_all "$READY_TIMEOUT" || true
+  UPGRADE_READY_OK=1
+  ap9_wait_ready_all "$READY_TIMEOUT" || UPGRADE_READY_OK=0
   UPGRADE_READY_EPOCH=$(ap9_epoch)
   UPGRADE_READY_AT=$(ap9_now)
-  upgrade_mcp_session || true
+  upgrade_parts_snapshot "$RAW/upgrade-parts-after.tsv"
+  upgrade_parts_watch_stop
   run_phase_checks after_upgrade "$CHART_VERSION" "$CANDIDATE_IMAGE"
   UPGRADE_AFTER_UNTIL=$(python3 -c 'import sys; print(round(float(sys.argv[1])+float(sys.argv[2]),3))' "$UPGRADE_READY_EPOCH" "$UPGRADE_AFTER")
   upgrade_wait_until "$UPGRADE_AFTER_UNTIL"
@@ -668,9 +677,11 @@ else
   for c in rollback_ambit rollback_ambit_crds model_call mcp_tool_call audit_records_arrive audit_records_survive controller_fields_restored dependency_crds_compatible_with_previous audit_store_readable approved_tools_unchanged budget_ready agent_key_works installed_versions console_image; do
     record after_rollback "$c" skipped "not run: ambit upgrade exited $up_rc"
   done
-  upgrade_load_stop || true
+  upgrade_parts_snapshot "$RAW/upgrade-parts-after.tsv"
+  upgrade_parts_watch_stop
+  if upgrade_load_stop; then UPGRADE_LOAD_STOPPED=1; else UPGRADE_LOAD_STOPPED=0; fi
   UPGRADE_AUDIT_ENDED=$(ap9_now)
-  upgrade_audit_not_measured "ambit upgrade exited $up_rc"
+  upgrade_audit_collect "$UPGRADE_LOAD_STOPPED" "ambit upgrade exited $up_rc"
 fi
 
 # --- roll back: ambit first, then ambit-crds (reverse of the upgrade order). Client-side on Helm 4; an invalid

@@ -1663,6 +1663,80 @@ def parse_masking_ids_output(text):
     return counts
 
 
+UPGRADE_PART_PATHS = {"gateway": ("llm-key", "mcp-mask"), "guard": ("mcp-mask",),
+                      "collector": ("llm-key", "mcp-mask"), "console": ("console",),
+                      "clickhouse": ("llm-key", "mcp-mask")}
+
+
+def read_part_rows(path):
+    """Part snapshot TSV rows: time_ms, part, pod, uid, ready, deleting, container starts."""
+    parts = {}
+    for line in open(path, encoding="utf-8"):
+        cols = line.rstrip("\n").split("\t")
+        if len(cols) < 7 or not cols[0].isdigit():
+            continue
+        parts.setdefault(cols[1], []).append({
+            "ms": int(cols[0]), "pod": cols[2], "uid": cols[3], "ready": cols[4] == "1",
+            "deleting": cols[5] == "1", "starts": cols[6]})
+    return parts
+
+
+def part_identity_set(rows):
+    return sorted({(r["uid"], r["starts"]) for r in rows})
+
+
+def compute_part_restarts(before_parts, after_parts, sample_rows):
+    """Per part: before/after pod UIDs and container starts, stop/ready times and whether it restarted."""
+    out = {}
+    samples_by_part = {}
+    for r in sample_rows:
+        samples_by_part.setdefault(r["part"], []).append(r)
+    for part in UPGRADE_PART_PATHS:
+        before = before_parts.get(part) or []
+        after = after_parts.get(part) or []
+        bset, aset = part_identity_set(before), part_identity_set(after)
+        restarted = bset != aset
+        rows = sorted(samples_by_part.get(part, []), key=lambda r: r["ms"])
+        stop_ms = ready_ms = None
+        if restarted:
+            for r in rows:
+                ident = (r["uid"], r["starts"])
+                if ident in bset and (not r["ready"] or r["deleting"]):
+                    stop_ms = r["ms"] if stop_ms is None else min(stop_ms, r["ms"])
+            if stop_ms is None:
+                for ms in sorted({r["ms"] for r in rows}):
+                    snap = [r for r in rows if r["ms"] == ms]
+                    if part_identity_set(snap) != bset:
+                        stop_ms = ms
+                        break
+            if stop_ms is None and rows:
+                stop_ms = rows[0]["ms"]
+            if stop_ms is not None:
+                for ms in sorted({r["ms"] for r in rows}):
+                    if ms < stop_ms:
+                        continue
+                    snap = [r for r in rows if r["ms"] == ms]
+                    ids = {(r["uid"], r["starts"]) for r in snap if r["ready"] and not r["deleting"]}
+                    if set(aset).issubset(ids) and not (set(bset) & {(r["uid"], r["starts"]) for r in snap}):
+                        ready_ms = ms
+                        break
+        out[part] = {
+            "restarted": restarted,
+            "status": "restarted" if restarted else "not restarted in this upgrade",
+            "before": [{"pod": r["pod"], "pod_uid": r["uid"], "container_starts": r["starts"]} for r in before],
+            "after": [{"pod": r["pod"], "pod_uid": r["uid"], "container_starts": r["starts"]} for r in after],
+            "stop_time_ms": stop_ms, "ready_time_ms": ready_ms,
+            "stop_time": iso_ms(stop_ms), "ready_time": iso_ms(ready_ms),
+        }
+    return out
+
+
+def iso_ms(ms):
+    if ms is None:
+        return None
+    return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (ms % 1000)
+
+
 def parse_console_actions(text):
     """The host console load file of the upgrade audit: one attempt per line, time (milliseconds) TAB HTTP code.
     401 answers asked the console for a refusal record; 000/0 means no answer came (listed, counted, not matched)."""
@@ -1725,7 +1799,9 @@ def parse_console_record_rows(text):
 def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, gaps_path, masking_path,
                           console_actions_path, console_records_path, allow_duplicates, previous_version,
                           candidate_version, started, ended, upgrade_started=None, upgrade_ready=None,
-                          path_sessions_path=None, gateway_calls_path=None, masking_ids_path=None):
+                          path_sessions_path=None, gateway_calls_path=None, masking_ids_path=None,
+                          parts_before_path=None, parts_after_path=None, part_samples_path=None,
+                          mcp_sessions_path=None):
     """Build the upgrade_audit object from the raw files. Every applicable measurement is required: a missing file,
     an unconfirmed count, a failed query or a missing dispatch time/result fails the audit with a clear reason."""
     problems = []
@@ -1804,6 +1880,7 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
         problems.append(f"the upgrade audit session file has {dispatched_hashes} hashes but the load sent {calls_sent} requests")
     results_measured = all(h in results for h in hashes)
     path_by_hash = {}
+    path_records = []
     if path_sessions_path:
         try:
             for line in open(path_sessions_path, encoding="utf-8"):
@@ -1811,6 +1888,13 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
                 if len(cols) < 4 or not re.fullmatch(r"[0-9a-f]{16}", cols[1]):
                     continue
                 path_by_hash[cols[1]] = cols[0]
+                dt = parse_dispatch_time(cols[2])
+                try:
+                    res = int(cols[3])
+                except ValueError:
+                    res = None
+                path_records.append({"path": cols[0], "hash": cols[1],
+                                     "ms": int(dt.timestamp() * 1000) if dt else None, "result": res})
             missing_path = sorted(set(hashes) - set(path_by_hash))
             if missing_path:
                 problems.append(f"the upgrade audit path sessions file has no path for {len(missing_path)} dispatched request(s)")
@@ -1865,7 +1949,7 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
                         f"metrics_errors={c['metrics_errors']}, exporter_drained={c['exporter_drained']}, "
                         f"rows={rows}, distinct={distinct}{extra})")
     duplicate = missing = lost_records = not_connected_requests = not_connected_without_record = None
-    unanswered_requests = unanswered_without_record = None
+    unanswered_requests = unanswered_without_record = missing_hashes = None
     if confirmed and rows is not None and distinct is not None:
         duplicate = rows - distinct
         missing = dispatched_hashes - distinct
@@ -1957,7 +2041,9 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
                         guard["duplicate_call_ids"].append(cid)
             if reason:
                 guard["lost"] += 1
-                guard["lost_calls"].append({"hash": h, "path": "mcp-mask", "time": times.get(h).isoformat() if times.get(h) else None,
+                guard["lost_calls"].append({"part": "guard", "hash": h, "path": "mcp-mask",
+                                            "time": iso_ms(int(times[h].timestamp() * 1000)) if times.get(h) else None,
+                                            "time_ms": int(times[h].timestamp() * 1000) if times.get(h) else None,
                                             "reason": reason, "call_id": cid or None})
         guard["extra_masking_ids"] = len(set(mask_ids) - matched_ids)
         if guard["lost"] > 0:
@@ -1978,10 +2064,12 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
     console = {"actions_sent": None, "answered": None, "stored": None, "suppressed": None,
                "lost": None, "extra": None, "mode": "counted, not matched", "slots": None,
                "slot_results": [], "not_answered": [], "lost_calls": []}
+    console_action_list = []
     try:
         with open(console_actions_path, encoding="utf-8") as f:
             ca = parse_console_actions(f.read())
         acts = ca["actions"]
+        console_action_list = acts
         console["actions_sent"] = ca["sent"]
         console["answered"] = ca["answered"]
         console["not_answered"] = [a["time"] for a in acts if a["code"] in ("000", "0")]
@@ -2005,7 +2093,8 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
             if code == "401":
                 if n == 0:
                     lost += 1
-                    console["lost_calls"].append({"path": "console", "time": a["time"], "reason": "no refusal record in slot"})
+                    console["lost_calls"].append({"part": "console", "path": "console", "time_ms": a["time"],
+                                                  "time": iso_ms(a["time"]), "reason": "no refusal record in slot"})
                 elif n > 1:
                     extra += n - 1
             elif code in ("000", "0"):
@@ -2014,7 +2103,8 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
             else:
                 if n == 0:
                     lost += 1
-                    console["lost_calls"].append({"path": "console", "time": a["time"], "reason": f"status {code} action has no refusal record in slot"})
+                    console["lost_calls"].append({"part": "console", "path": "console", "time_ms": a["time"],
+                                                  "time": iso_ms(a["time"]), "reason": f"status {code} action has no refusal record in slot"})
                 elif n > 1:
                     extra += n - 1
             slot_results.append({"time": a["time"], "code": code, "records": n})
@@ -2032,6 +2122,82 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
                             f"(counted, not matched: surplus records in a time slot)")
     except Exception as e:
         problems.append(f"the console record result cannot be read: {e}")
+    # Point 2: part snapshots (before/after pod UID and container starts), stop/ready times and load phases.
+    parts_out = {}
+    part_restarts = {}
+    try:
+        if not (parts_before_path and parts_after_path and part_samples_path):
+            raise ValueError("part snapshots were not given")
+        before_p = read_part_rows(parts_before_path)
+        after_p = read_part_rows(parts_after_path)
+        sample_rows = []
+        for path in [part_samples_path]:
+            for line in open(path, encoding="utf-8"):
+                cols = line.rstrip("\n").split("\t")
+                if len(cols) >= 7 and cols[0].isdigit():
+                    sample_rows.append({"ms": int(cols[0]), "part": cols[1], "pod": cols[2], "uid": cols[3],
+                                        "ready": cols[4] == "1", "deleting": cols[5] == "1", "starts": cols[6]})
+        part_restarts = compute_part_restarts(before_p, after_p, sample_rows)
+    except Exception as e:
+        problems.append(f"the upgrade audit part snapshots cannot be read: {e}")
+    if calls_skipped > 0:
+        problems.append(f"{calls_skipped} skipped request(s) during the upgrade audit (limit 0)")
+    if part_restarts:
+        for part, pr in part_restarts.items():
+            pr["phases"] = {}
+            pr["measured"] = True
+            if pr["restarted"]:
+                if pr["stop_time_ms"] is None or pr["ready_time_ms"] is None:
+                    pr["measured"] = False
+                    problems.append(f"not measured: part {part} restarted but its stop/ready time was not recorded")
+                else:
+                    stop_ms, ready_ms = pr["stop_time_ms"], pr["ready_time_ms"]
+                    for path_name in UPGRADE_PART_PATHS[part]:
+                        if path_name == "console":
+                            ok_times = [a["time"] for a in console_action_list if a["code"] == "401" and a["time"] is not None]
+                        else:
+                            ok_times = [r["ms"] for r in path_records if r["path"] == path_name and r["result"] == 200 and r["ms"] is not None]
+                        ph = {"before": sum(1 for t in ok_times if t < stop_ms),
+                              "during": sum(1 for t in ok_times if stop_ms <= t <= ready_ms),
+                              "after": sum(1 for t in ok_times if t > ready_ms)}
+                        pr["phases"][path_name] = ph
+                        for phase in ("before", "during", "after"):
+                            if ph[phase] == 0:
+                                pr["measured"] = False
+                                problems.append(f"not measured: part {part} restarted ({iso_ms(stop_ms)} to {iso_ms(ready_ms)}) "
+                                                f"has no successful {path_name} call {phase} its restart")
+            parts_out[part] = pr
+    # Point 6: every lost record names its part, path, dispatch time and the part that restarted at that time.
+    gateway_lost = []
+    if missing_hashes is not None and results_measured:
+        for h in sorted(missing_hashes):
+            if results.get(h) == 0:
+                continue
+            ms = int(times[h].timestamp() * 1000) if h in times else None
+            gateway_lost.append({"part": "gateway", "hash": h, "path": path_by_hash.get(h),
+                                 "time_ms": ms, "time": iso_ms(ms),
+                                 "result": results.get(h)})
+    def restarted_at(ms):
+        if ms is None or not parts_out:
+            return None
+        names = [p for p, pr in parts_out.items()
+                 if pr.get("restarted") and pr.get("stop_time_ms") is not None
+                 and pr["stop_time_ms"] <= ms <= pr["ready_time_ms"]]
+        return ", ".join(names) if names else None
+    for entry in gateway_lost + (guard.get("lost_calls") or []) + (console.get("lost_calls") or []):
+        entry["restarted_part"] = restarted_at(entry.get("time_ms"))
+    lost_records_list = gateway_lost + (guard.get("lost_calls") or []) + (console.get("lost_calls") or [])
+    # MCP sessions opened during the upgrade audit (each new session with its time).
+    mcp_sessions = []
+    try:
+        with open(mcp_sessions_path, encoding="utf-8") as f:
+            for line in f:
+                cols = line.rstrip("\n").split("\t")
+                if cols and cols[0].isdigit():
+                    mcp_sessions.append({"time_ms": int(cols[0]), "time": iso_ms(int(cols[0]))})
+    except Exception as e:
+        if mcp_sessions_path:
+            problems.append(f"the MCP session times cannot be read: {e}")
     lost_by_part = {"gateway": lost_records, "guard": guard["lost"], "console": console["lost"]}
     if lost_records:
         problems.append(f"{lost_records} gateway audit record(s) lost during the upgrade")
@@ -2081,9 +2247,17 @@ def compute_upgrade_audit(stats_rows, sessions_path, counts_path, matched_path, 
         "metrics_errors": c["metrics_errors"],
         "exporter_drained": c["exporter_drained"],
         "lost_by_part": lost_by_part,
-        "parts": {"gateway": {"lost": lost_records, "records_stored": rows, "records_distinct": distinct,
-                              "lost_calls": []},
-                  "guard": guard, "console": console},
+        "parts": {
+            "gateway": {**parts_out.get("gateway", {}), "lost": lost_records, "records_stored": rows,
+                        "records_distinct": distinct, "lost_calls": gateway_lost},
+            "guard": {**parts_out.get("guard", {}), **guard},
+            "console": {**parts_out.get("console", {}), **console},
+            "collector": parts_out.get("collector", {}),
+            "clickhouse": parts_out.get("clickhouse", {}),
+        },
+        "mcp_sessions": mcp_sessions,
+        "lost_records_list": lost_records_list,
+        "skipped_limit": 0,
         "audit_gap_records": audit_gap_records,
         "audit_gap_ok": gap_ok,
         "audit_gap_problem": gap_problem,
@@ -2132,7 +2306,13 @@ def cmd_upgrade_audit(args):
                                 args.masking, args.console_actions, args.console_records,
                                 args.allow_duplicates, args.previous_version, args.candidate_version,
                                 args.started, args.ended, args.upgrade_started, args.upgrade_ready,
-                                args.path_sessions, args.gateway_calls, args.masking_ids)
+                                args.path_sessions, args.gateway_calls, args.masking_ids,
+                                args.parts_before, args.parts_after, args.part_samples, args.mcp_sessions)
+    if args.claim_failed:
+        doc["measured"] = False
+        doc["pass"] = False
+        doc["reason"] = "not measured: " + args.claim_failed + (("; " + doc["reason"]) if doc.get("reason") else "")
+        doc["claim_failed"] = args.claim_failed
     write_json(args.out, doc)
 
 
@@ -3230,6 +3410,10 @@ def main():
     pua.add_argument("--stats", default="", help="TSV rows: path and load stats JSON file")
     pua.add_argument("--sessions", default="")
     pua.add_argument("--path-sessions", default="")
+    pua.add_argument("--parts-before", default="")
+    pua.add_argument("--parts-after", default="")
+    pua.add_argument("--part-samples", default="")
+    pua.add_argument("--mcp-sessions", default="")
     pua.add_argument("--gateway-calls", default="")
     pua.add_argument("--masking-ids", default="")
     pua.add_argument("--counts", default="")
@@ -3246,6 +3430,7 @@ def main():
     pua.add_argument("--upgrade-started", default="")
     pua.add_argument("--upgrade-ready", default="")
     pua.add_argument("--not-measured", default=None, help="write measured=false with this reason instead")
+    pua.add_argument("--claim-failed", default="", help="compute the numbers, then mark the claim not measured for this reason")
     pua.add_argument("--out", required=True)
     pua.set_defaults(func=cmd_upgrade_audit)
 

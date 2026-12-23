@@ -108,6 +108,23 @@ ap9_ch_stdin() {
   esac
 }
 
+# Part snapshot helper reads pod UID, container start, ready and deleting for the five parts.
+kubectl() {
+  cat <<'JSON'
+{"items":[
+ {"metadata":{"name":"gw-1","uid":"u-gw","labels":{"gateway.networking.k8s.io/gateway-name":"ambit"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"c","state":{"running":{"startedAt":"2026-12-23T09:00:00Z"}}}]}},
+ {"metadata":{"name":"guard-1","uid":"u-gu","labels":{"app.kubernetes.io/name":"ambit-guard"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"c","state":{"running":{"startedAt":"2026-12-23T09:00:00Z"}}}]}},
+ {"metadata":{"name":"col-1","uid":"u-co","labels":{"app.kubernetes.io/name":"ambit-otel-collector"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"c","state":{"running":{"startedAt":"2026-12-23T09:00:00Z"}}}]}},
+ {"metadata":{"name":"con-1","uid":"u-cn","labels":{"app.kubernetes.io/name":"ambit-console"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"c","state":{"running":{"startedAt":"2026-12-23T09:00:00Z"}}}]}},
+ {"metadata":{"name":"ambit-clickhouse-0","uid":"u-ch","labels":{}},"status":{"conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"c","state":{"running":{"startedAt":"2026-12-23T09:00:00Z"}}}]}}
+]}
+JSON
+}
+rm -f "$TMP/parts-snap.tsv"; upgrade_parts_snapshot "$TMP/parts-snap.tsv"
+check "flow: part snapshot records five parts" "$(awk -F'\t' 'NF==7{print $2}' "$TMP/parts-snap.tsv" | sort | tr '\n' ' ')" "clickhouse collector console gateway guard "
+check "flow: part snapshot records UID and container start" "$(awk -F'\t' '$2=="gateway"{print $4" "$5" "$7}' "$TMP/parts-snap.tsv")" "u-gw 1 c=2026-12-23T09:00:00Z"
+unset -f kubectl
+
 # Point 1: upgrade_wait_until sleeps until the target epoch and returns at once for a past time.
 t0=$(python3 -c 'import time; print(time.time())')
 upgrade_wait_until "$(python3 -c 'import sys; print(float(sys.argv[1]) + 0.4)' "$t0")" || { echo "FAIL flow: upgrade_wait_until failed"; exit 1; }
@@ -126,6 +143,11 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 upgrade_load_stop || { echo "FAIL flow: upgrade_load_stop failed"; exit 1; }
+: > "$RAW/upgrade-parts-before.tsv"; : > "$RAW/upgrade-parts-after.tsv"; : > "$RAW/upgrade-parts-samples.tsv"
+for part in gateway guard collector console clickhouse; do
+  printf '1000\t%s\t%s-pod\t%s-uid\t1\t0\tc=2026-12-23T09:00:00Z\n' "$part" "$part" "$part" >> "$RAW/upgrade-parts-before.tsv"
+  printf '1000\t%s\t%s-pod\t%s-uid\t1\t0\tc=2026-12-23T09:00:00Z\n' "$part" "$part" "$part" >> "$RAW/upgrade-parts-after.tsv"
+done
 upgrade_audit_collect 1
 python3 - "$RAW/upgrade-audit.json" <<'PY' || exit 1
 import json, sys

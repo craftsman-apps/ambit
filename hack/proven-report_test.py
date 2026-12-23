@@ -105,6 +105,7 @@ class Full(unittest.TestCase):
         self.assertFalse(c["detail"]["upgradeAudit"]["measured"])
         self.assertIn("Upgrade audit: not measured in this report", c["summary"])
         self.assertIn("upgrade audit: not measured", c["detail"]["notMeasured"])
+        self.assertEqual(c["status"], "warn")
 
     def test_the_strip_has_the_eight_marks_in_order_with_the_launch_wording(self):
         got = [(m["id"], m["value"]) for m in self.report["marks"]]
@@ -310,7 +311,7 @@ class Missing(unittest.TestCase):
         self.assertEqual(by["restarts"]["status"], "not_run")
         self.assertIn("restarts.json is missing", by["restarts"]["reason"])
         self.assertIsNone(by["restarts"]["value"])
-        self.assertEqual(by["rollback"]["status"], "pass")
+        self.assertEqual(by["rollback"]["status"], "warn")
 
     def test_an_unreadable_file_is_not_run_with_the_error(self):
         with tempfile.TemporaryDirectory() as d:
@@ -660,14 +661,18 @@ class Failed(unittest.TestCase):
                                   "candidate_version": "0.10.0", "started": "2026-12-23T10:00:00Z", "ended": "2026-12-23T10:05:00Z",
                                   "calls_sent": 4, "answered": 4, "records_stored": 4, "lost_records": 0,
                                   "lost_by_part": {"gateway": 0, "guard": 0, "console": 0}, "duplicate_records": 0,
-                                  "not_connected_requests": 0, "audit_gap_ok": True, "store_away_gap_records": 1,
+                                  "not_connected_requests": 0, "unanswered_requests": 0, "unanswered_without_record": 0,
+                                  "audit_gap_ok": True, "store_away_gap_records": 1,
                                   "audit_gap_records": [{"part": "collector", "reason": "store-away"}]}
         self.edit(os.path.join(self.proof, "suites", "rollback.json"), f)
         _, by = self.build()
         ua = by["rollback"]["detail"]["upgradeAudit"]
         self.assertTrue(ua["measured"] and ua["pass"])
         self.assertEqual(ua["lostByPart"], {"gateway": 0, "guard": 0, "console": 0})
-        self.assertIn("Upgrade audit: 4 requests sent, 4 answered, 4 records stored, 0 lost", by["rollback"]["summary"])
+        self.assertEqual((ua["notConnected"], ua["unanswered"]), (0, 0))
+        self.assertIn("Upgrade audit: 4 requests sent, 4 answered, 4 records stored, lost: gateway 0, guard 0, console 0", by["rollback"]["summary"])
+        self.assertIn("Upgrade audit passed.", by["rollback"]["summary"])
+        self.assertEqual(by["rollback"]["status"], "pass")
         self.assertIn("1 store-away", by["rollback"]["summary"])
 
     def test_lost_records_warn_and_a_failed_restart_suite_fails(self):

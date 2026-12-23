@@ -60,8 +60,10 @@ const (
 	gapStateLabel = "ambitproject.dev/audit-gaps" // fences it for the console only by name and by collection (admission policy)
 	gapStateKey   = "state.json"
 	gapKept       = 200              // gaps kept in it, sent ones included (they stop a second record)
-	gapDownIDs    = 100              // ends kept with one time without a ready collector
-	gapBefore     = 2 * time.Second  // a stopped process can have lost what it took in this long before its end
+	gapDownIDs    = 100              // ends kept with one time without a ready collector, and clean ends kept
+	gapBefore     = 3 * time.Second  // loss reaches this far back: a 2 s batch, a call sent before its record, whole seconds
+	gapStoreLag   = 2 * time.Second  // ClickHouse can be seen away from this long after a collector's end
+	gapCleanFor   = 10 * time.Minute // a clean collector end waits this long for the news that ClickHouse was away
 	gapClaim      = time.Minute      // one console has this long to deliver a record before another may try
 	gapObserved   = 1000             // observations waiting while the Kubernetes API does not answer
 	gapTick       = 5 * time.Second  // how often the state is written and records are sent
@@ -110,15 +112,17 @@ type gapState struct {
 	AwayLastTo    time.Time `json:"awayLastTo,omitzero"`
 	Floor         time.Time `json:"floor,omitzero"` // events up to here are no longer in Gaps and are not recorded again
 	Gaps          []gap     `json:"gaps,omitempty"`
+	Clean         []podEnd  `json:"clean,omitempty"` // clean collector ends of the last minutes: losses if the store was away
 }
 
 // podEnd is one end of a container: seen in its status, or a pod that vanished while the container ran.
 type podEnd struct {
-	ID, Part string
-	Since    time.Time // when the container stopped or the pod stopped being ready
-	At       time.Time // when it ended or was removed
-	Unclean  bool      // exit code other than 0, or no end state
-	Lost     bool      // no end state
+	ID      string    `json:"id"`
+	Part    string    `json:"part"`
+	Since   time.Time `json:"since"`             // when the container stopped or the pod stopped being ready
+	At      time.Time `json:"at"`                // when it ended or was removed
+	Unclean bool      `json:"unclean,omitempty"` // exit code other than 0, or no end state
+	Lost    bool      `json:"lost,omitempty"`    // no end state
 }
 
 type readiness struct {
@@ -158,7 +162,8 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 	if r := o.Collector; r != nil && !r.Ready && s.CollectorSeen && s.Down == nil && !r.At.Before(s.UpAt) {
 		s.Down = &openGap{From: r.At, NotReadyAt: r.At, Reason: gapNoCollector}
 	}
-	for _, e := range o.Ends {
+	// The kept clean ends are looked at again: ClickHouse can be known to have been away only now.
+	for _, e := range slices.Concat(s.Clean, o.Ends) {
 		if s.has(e.ID) || !e.At.After(floor) {
 			continue
 		}
@@ -172,13 +177,16 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 		}
 		if e.Part == partCollector {
 			switch {
-			case !s.AwayFrom.IsZero() && !e.At.Before(s.AwayFrom):
-				from, reason, away = s.AwayFrom, gapStoreAway, true
-			case !s.AwayLastFrom.IsZero() && !e.At.Before(s.AwayLastFrom) && !e.At.After(s.AwayLastTo):
-				from, reason, away = s.AwayLastFrom, gapStoreAway, true
+			case !s.AwayFrom.IsZero() && !e.At.Before(s.AwayFrom.Add(-gapStoreLag)):
+				from, reason, away = storeAwayFrom(from, s.AwayFrom, e.At), gapStoreAway, true
+			case !s.AwayLastFrom.IsZero() && !e.At.Before(s.AwayLastFrom.Add(-gapStoreLag)) && !e.At.After(s.AwayLastTo):
+				from, reason, away = storeAwayFrom(from, s.AwayLastFrom, e.At), gapStoreAway, true
 			}
 		}
 		if !e.Unclean && !away {
+			if e.Part == partCollector && s.StoreSeen && !slices.ContainsFunc(s.Clean, func(c podEnd) bool { return c.ID == e.ID }) {
+				s.Clean = append(s.Clean, e)
+			}
 			continue
 		}
 		// The end of the collector and the time without a ready collector are one event: one record.
@@ -217,6 +225,10 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 		added[i].From, added[i].To = added[i].From.UTC().Truncate(time.Second), added[i].To.UTC().Truncate(time.Second)
 	}
 	s.Gaps = append(s.Gaps, added...)
+	s.Clean = slices.DeleteFunc(s.Clean, func(c podEnd) bool { return s.has(c.ID) || now.Sub(c.At) > gapCleanFor })
+	if n := len(s.Clean) - gapDownIDs; n > 0 {
+		s.Clean = slices.Delete(s.Clean, 0, n)
+	}
 	for len(s.Gaps) > gapKept {
 		i := max(slices.IndexFunc(s.Gaps, func(g gap) bool { return g.Sent }), 0)
 		if !s.Gaps[i].Sent {
@@ -226,6 +238,15 @@ func (s *gapState) apply(o gapObservation, now time.Time) []gap {
 		s.Gaps = slices.Delete(s.Gaps, i, i+1)
 	}
 	return added
+}
+
+// storeAwayFrom is where a store-away record starts: when ClickHouse went away, or before, when that was seen only after the
+// collector's end.
+func storeAwayFrom(before, away, end time.Time) time.Time {
+	if away.After(end) {
+		return before
+	}
+	return away
 }
 
 func later(a, b time.Time) time.Time {

@@ -46,21 +46,27 @@ proto:
 
 # Argo CD v3.5.3 with Ambit's health check, for GitOps mode (step 4c).
 argocd:
-	helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm --version $(ARGOCD_CHART_VERSION) \
+	@set -e; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	  .github/scripts/retry-network.sh "helm pull argo-cd" helm pull argo-cd --repo https://argoproj.github.io/argo-helm --version $(ARGOCD_CHART_VERSION) -d "$$d" >/dev/null; \
+	  helm upgrade --install argocd "$$d"/argo-cd-*.tgz \
 	  -n argocd --create-namespace -f deploy/argocd/values-kind.yaml \
 	  $(foreach k,Model Server AccessRule,--set-file 'configs.cm.resource\.customizations\.health\.ambitproject\.dev_$(k)=deploy/argocd/health.lua') \
 	  --wait --timeout 5m
 
 # The images of that Argo CD install, one per line (test/gitops/init-argocd.sh pulls them first, with retries).
 argocd-images:
-	@set -e; out=$$(helm template argocd argo-cd --repo https://argoproj.github.io/argo-helm --version $(ARGOCD_CHART_VERSION) \
+	@set -e; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	  .github/scripts/retry-network.sh "helm pull argo-cd" helm pull argo-cd --repo https://argoproj.github.io/argo-helm --version $(ARGOCD_CHART_VERSION) -d "$$d" >/dev/null; \
+	  out=$$(helm template argocd "$$d"/argo-cd-*.tgz \
 	  -n argocd -f deploy/argocd/values-kind.yaml); \
 	  echo "$$out" | sed -nE 's/^[[:space:]-]*image:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/p' | sort -u
 
 # metrics-server v0.9.0 (chart 3.14.0) for `kubectl top` in the step 10 soak. kind kubelets use
 # self-signed certificates, hence --kubelet-insecure-tls (kind only).
 metrics-server:
-	helm upgrade --install metrics-server metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ --version 3.14.0 \
+	@set -e; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	  .github/scripts/retry-network.sh "helm pull metrics-server" helm pull metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ --version 3.14.0 -d "$$d" >/dev/null; \
+	  helm upgrade --install metrics-server "$$d"/metrics-server-*.tgz \
 	  -n kube-system --set 'args={--kubelet-insecure-tls}' --wait --timeout 5m
 
 kind-down:

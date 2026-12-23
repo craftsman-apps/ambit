@@ -3,6 +3,7 @@ package controller
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/pricing"
@@ -14,6 +15,8 @@ type PersonGrant struct {
 	Rule  string `json:"rule"`
 	Via   string `json:"via"` // "everyone", "group" or "address"
 	Group string `json:"group,omitempty"`
+	// Limited: the rule lets the tool be called only with certain arguments.
+	Limited bool `json:"limited,omitempty"`
 }
 
 // PersonServer is what a person may use of one server.
@@ -81,7 +84,7 @@ func PersonAccessOf(in PersonAccessInput) PersonAccess {
 	kept, _ := BindServers(in.Servers, in.Conns)
 	kept, _ = RefuseOwnSecrets(kept, append(slices.Clone(in.OwnSecrets), v1.ReferencedSecrets(models, in.Conns)...))
 	kept, _ = GateFrontDoor(kept)
-	kept = slices.DeleteFunc(slices.Clone(kept), func(s v1.Server) bool { _, ok := target(s); return !ok })
+	kept = slices.DeleteFunc(slices.Clone(kept), func(s v1.Server) bool { _, ok := target(s); return !ok || !joins(s) })
 	sorted := slices.Clone(in.Rules)
 	for i, r := range sorted {
 		if c := meta.FindStatusCondition(r.Status.Conditions, "Ready"); c != nil && c.Reason == reasonArgumentLimits {
@@ -105,9 +108,16 @@ func PersonAccessOf(in PersonAccessInput) PersonAccess {
 			if s.Tools == nil {
 				s.Tools = map[string][]PersonGrant{}
 			}
-			s.All = append(s.All, grantsOf(a.all, r.Name, email, groups)...)
+			grantsFor := func(x Access, tool string) []PersonGrant {
+				grants := grantsOf(x, r.Name, email, groups)
+				for i := range grants {
+					grants[i].Limited = limitedGrant(r.Spec, name, tool)
+				}
+				return grants
+			}
+			s.All = append(s.All, grantsFor(a.all, "")...)
 			for tool, x := range a.tools {
-				if grants := grantsOf(x, r.Name, email, groups); len(grants) > 0 {
+				if grants := grantsFor(x, tool); len(grants) > 0 {
 					s.Tools[tool] = append(s.Tools[tool], grants...)
 				}
 			}
@@ -116,13 +126,37 @@ func PersonAccessOf(in PersonAccessInput) PersonAccess {
 			}
 		}
 	}
-	// A router answers only through a model: one whose default and targets are all closed to the person refuses every request.
+	// A router answers only through a model: one whose default and served routes are all closed to the person refuses every
+	// request. A router that the gateway does not serve answers nobody (its status says so).
+	byObject := map[string]v1.Model{}
+	for _, m := range models {
+		byObject[m.Name] = m
+	}
 	for _, r := range routers {
+		ready := meta.FindStatusCondition(r.Status.Conditions, "Ready")
+		served := ready == nil || !slices.Contains(unservedRouter, ready.Reason)
+		classified := r.Spec.Classifier.Type == "LLM" && (ready == nil || !strings.Contains(ready.Message, msgNoClassifier))
+		routes, _, _, _ := keptRoutes(r, byObject, classified)
 		usable := len(out.Models[r.Spec.Default]) > 0 ||
-			slices.ContainsFunc(r.Spec.Routes, func(rt v1.RouterRoute) bool { return len(out.Models[rt.Model]) > 0 })
-		if !usable {
+			slices.ContainsFunc(routes, func(rt v1.RouterRoute) bool { return len(out.Models[rt.Model]) > 0 })
+		if !served || !usable {
 			delete(out.Models, r.Name)
 		}
 	}
 	return out
+}
+
+// limitedGrant says whether every entry of the rule that gives the tool of the server ("" for all tools) has argument limits.
+func limitedGrant(spec v1.AccessRuleSpec, server, tool string) bool {
+	limited := false
+	for _, sa := range spec.Servers {
+		if sa.Name != server || tool == "" && len(sa.Tools) > 0 || tool != "" && !slices.Contains(sa.Tools, tool) {
+			continue
+		}
+		if len(sa.Arguments) == 0 {
+			return false
+		}
+		limited = true
+	}
+	return limited
 }

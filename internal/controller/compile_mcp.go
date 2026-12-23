@@ -81,6 +81,11 @@ func compileServers(servers []v1.Server, rules []v1.AccessRule) []*unstructured.
 	return out
 }
 
+// joins says whether a server is a target of the gateway: a remote one, or an image server that has answered once.
+func joins(s v1.Server) bool {
+	return s.Spec.URL != "" || meta.IsStatusConditionTrue(s.Status.Conditions, "Serving")
+}
+
 // mcpBackend is one multiplexing backend over servers, and the policy that decides who may call which tool on it.
 func mcpBackend(name string, servers []v1.Server, access map[string]*serverAccess) []*unstructured.Unstructured {
 	var refs []metav1.OwnerReference
@@ -94,7 +99,7 @@ func mcpBackend(name string, servers []v1.Server, access map[string]*serverAcces
 		}
 		// agentgateway opens each session by contacting every target: an image server joins once it has answered
 		// (Serving, set by the reconciler), so a booting one does not slow every user's new session.
-		if s.Spec.URL != "" || meta.IsStatusConditionTrue(s.Status.Conditions, "Serving") {
+		if joins(s) {
 			targets = append(targets, map[string]any{"name": s.Name, "static": t})
 		}
 		clauses = append(clauses, serverClauses(s.Name, access[s.Name])...)

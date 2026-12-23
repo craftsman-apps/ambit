@@ -88,25 +88,41 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 		// No price, and group ops has a dollar budget: refused to its members.
 		{ObjectMeta: om("unpriced"), Spec: v1.ModelSpec{Provider: "OpenAI", Model: "no-such-model"}}}
 	router := func(name, def string, targets ...string) v1.ModelRouter {
-		r := v1.ModelRouter{ObjectMeta: om(name), Spec: v1.ModelRouterSpec{Default: def}}
+		r := v1.ModelRouter{ObjectMeta: om(name), Spec: v1.ModelRouterSpec{Default: def, Classifier: v1.RouterClassifier{Type: "Rules"}}}
 		for _, m := range targets {
 			r.Spec.Routes = append(r.Spec.Routes, v1.RouterRoute{Model: m, Keywords: []string{"x"}})
 		}
 		return r
 	}
 	routers := []v1.ModelRouter{router("auto", "nemotron"), router("locked", "secretive", "unused"), router("partly", "secretive", "nemotron")}
+	// Each of these has a route to a model that eng may use, and the gateway does not take it: the classifier type is None, a
+	// category route has no classifier, ambit-router is not installed, or the router is not served at all.
+	ignored, noClassifier, notInstalled, notServed := router("ignored", "secretive", "nemotron"), router("no-classifier", "secretive"),
+		router("not-installed", "secretive"), router("not-served", "no-such-model", "nemotron")
+	ignored.Spec.Classifier.Type = ""
+	category := v1.RouterRoute{Model: "nemotron", Category: "code"}
+	noClassifier.Spec.Routes = []v1.RouterRoute{category}
+	notInstalled.Spec.Routes, notInstalled.Spec.Classifier = []v1.RouterRoute{category}, v1.RouterClassifier{Type: "LLM",
+		Categories: []v1.RouterCategory{{Name: "code", Description: "programs"}}}
+	routers = append(routers, ignored, noClassifier, notInstalled, notServed)
 	servers := []v1.Server{server("crm", "https://crm.example/mcp", ""), server("wiki", "https://wiki.example/mcp", ""),
 		// Refused: the app is bound to another address, so nobody reaches it, whatever a rule says.
 		server("moved", "https://elsewhere.example/mcp", "jira"),
 		// Refused: a value from a Secret of Ambit's own.
 		{ObjectMeta: om("thief"), Spec: v1.ServerSpec{Image: "x", Env: []v1.ServerEnv{{Name: "K", SecretKeyRef: &v1.SecretKeyRef{Name: "ambit-own", Key: "k"}}}}},
 		// Refused: on the front door without the acknowledgment.
-		{ObjectMeta: om("front"), Spec: v1.ServerSpec{URL: "https://front.example/mcp", FrontDoor: &v1.ServerFrontDoor{Enabled: true}}}}
+		{ObjectMeta: om("front"), Spec: v1.ServerSpec{URL: "https://front.example/mcp", FrontDoor: &v1.ServerFrontDoor{Enabled: true}}},
+		// An image server that has never answered is no target of the gateway yet; one that has is.
+		{ObjectMeta: om("booting"), Spec: v1.ServerSpec{Image: "x"}},
+		{ObjectMeta: om("serving"), Spec: v1.ServerSpec{Image: "x"}, Status: v1.ServerStatus{Conditions: []metav1.Condition{{Type: "Serving", Status: metav1.ConditionTrue}}}}}
 	conns := []v1.Connection{{ObjectMeta: om("jira"), Spec: v1.ConnectionSpec{ServerURL: "https://jira.example/mcp"}}}
 	rules := []v1.AccessRule{
 		rule("all", v1.AccessRuleSpec{AllSignedIn: true, Models: []string{"gemma"}}),
-		rule("eng", v1.AccessRuleSpec{Groups: []string{"eng"}, Models: []string{"nemotron", "auto", "locked", "partly"},
-			Servers: []v1.ServerAccess{{Name: "crm", Tools: []string{"get"}}, {Name: "moved"}, {Name: "thief"}, {Name: "front"}}}),
+		rule("eng", v1.AccessRuleSpec{Groups: []string{"eng"}, Models: []string{"nemotron", "auto", "locked", "partly", "ignored", "no-classifier", "not-installed", "not-served"},
+			Servers: []v1.ServerAccess{{Name: "crm", Tools: []string{"get"}}, {Name: "moved"}, {Name: "thief"}, {Name: "front"}, {Name: "booting"}, {Name: "serving"}}}),
+		// Argument limits that are enforced: the grant of that tool says so, the other one does not.
+		rule("args", v1.AccessRuleSpec{Groups: []string{"eng"}, Servers: []v1.ServerAccess{
+			{Name: "crm", Tools: []string{"delete"}, Arguments: []v1.ArgumentRule{{Name: "id", OneOf: []string{"1"}}}}, {Name: "crm", Tools: []string{"search"}}}}),
 		// The controller dropped the limited grant: protection is off.
 		{ObjectMeta: om("limited"), Spec: v1.AccessRuleSpec{Groups: []string{"ops"}, Models: []string{"unpriced"},
 			Servers: []v1.ServerAccess{{Name: "wiki", Tools: []string{"delete"}, Arguments: []v1.ArgumentRule{{Name: "id", OneOf: []string{"1"}}}}}},
@@ -119,14 +135,32 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 	kept, _ := BindServers(servers, conns)
 	kept, _ = RefuseOwnSecrets(kept, own)
 	kept, _ = GateFrontDoor(kept)
-	compiled, dropped := WithoutArgumentLimits(rules)
+	compiled, dropped := slices.Clone(rules), map[string][]string{}
+	for i, r := range compiled {
+		if r.Name == "limited" {
+			without, d := WithoutArgumentLimits(compiled[i : i+1])
+			compiled[i], dropped = without[0], d
+		}
+	}
 	var routerNames []string
 	for _, r := range routers {
 		routerNames = append(routerNames, r.Name)
 	}
 	res := Compile(models, kept, compiled, RouteRef{Name: "llm"}, routerNames...)
 	ApplyDropped(&res, dropped)
-	RefuseUnpriced(&res, models, pricing.ByModel(models), dollar)
+	refused := RefuseUnpriced(&res, models, pricing.ByModel(models), dollar)
+	conds, _ := CompileRouters(routers, models, &res, RouteRef{Name: "llm"}, refused, ClassifierInput{})
+	for i := range routers {
+		routers[i].Status.Conditions = []metav1.Condition{conds[routers[i].Name]}
+	}
+	lines := map[string][]string{} // the targets of each router that the gateway has
+	for _, o := range res.Objects {
+		if name := o.GetLabels()[RouterLabel]; name != "" {
+			for _, l := range targets(t, o) {
+				lines[name] = append(lines[name], l[1])
+			}
+		}
+	}
 	access := func(email string, groups ...string) PersonAccess {
 		return PersonAccessOf(PersonAccessInput{Models: models, Routers: routers, Servers: servers, Conns: conns, Rules: rules,
 			OwnSecrets: own, DollarGroups: dollar, Email: email, Groups: groups})
@@ -138,7 +172,7 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 		switch {
 		case o.GetKind() == "AgentgatewayPolicy" && o.GetName() == MCPBackendName+"-access":
 			mcpExpr = es[0]
-		case o.GetKind() == "AgentgatewayModel" && len(es) == 1:
+		case o.GetKind() == "AgentgatewayModel" && o.GetLabels()[RouterLabel] == "" && len(es) == 1:
 			modelExpr[o.GetName()] = es[0]
 		}
 	}
@@ -157,14 +191,14 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 		for name := range modelExpr {
 			want := may(name)
 			// A router answers only through a model: with none that the person may use, every request is refused.
-			if i := slices.IndexFunc(routers, func(r v1.ModelRouter) bool { return r.Name == name }); i >= 0 {
-				want = want && (may(routers[i].Spec.Default) || slices.ContainsFunc(routers[i].Spec.Routes, func(rt v1.RouterRoute) bool { return may(rt.Model) }))
+			if slices.Contains(routerNames, name) {
+				want = want && slices.ContainsFunc(lines[name], may)
 			}
 			if (len(got.Models[name]) > 0) != want {
 				t.Errorf("%s, model %s: page %v, gateway %v", p.email, name, got.Models[name], want)
 			}
 		}
-		for _, s := range []string{"crm", "wiki", "moved", "gone", "thief", "front"} {
+		for _, s := range []string{"crm", "wiki", "moved", "gone", "thief", "front", "serving"} {
 			for _, tool := range []string{"get", "search", "delete"} {
 				want := allows(t, mcpExpr, p.email, p.groups, s, tool)
 				listed := len(got.Servers[s].All) > 0 || len(got.Servers[s].Tools[tool]) > 0
@@ -188,12 +222,18 @@ func TestPersonAccessIsWhatTheGatewayPolicyAllows(t *testing.T) {
 	if want := []PersonGrant{{Rule: "eng", Via: "group", Group: "eng"}}; !reflect.DeepEqual(ann.Servers["crm"].Tools["get"], want) {
 		t.Errorf("crm get: %+v", ann.Servers["crm"].Tools["get"])
 	}
+	if want := []PersonGrant{{Rule: "args", Via: "group", Group: "eng", Limited: true}}; !reflect.DeepEqual(ann.Servers["crm"].Tools["delete"], want) {
+		t.Errorf("crm delete: %+v", ann.Servers["crm"].Tools["delete"])
+	}
+	if want := []PersonGrant{{Rule: "args", Via: "group", Group: "eng"}}; !reflect.DeepEqual(ann.Servers["crm"].Tools["search"], want) {
+		t.Errorf("crm search: %+v", ann.Servers["crm"].Tools["search"])
+	}
 	bo := access("bo@x.com")
 	if want := []PersonGrant{{Rule: "bo", Via: "address"}}; !reflect.DeepEqual(bo.Models["secretive"], want) {
 		t.Errorf("secretive: %+v", bo.Models["secretive"])
 	}
 	for name, got := range map[string]PersonAccess{"ann": ann, "bo": bo} {
-		for _, server := range []string{"moved", "gone", "thief", "front"} { // refused, and not there
+		for _, server := range []string{"moved", "gone", "thief", "front", "booting"} { // refused, not there or not yet a target
 			if _, ok := got.Servers[server]; ok {
 				t.Errorf("%s: %s is listed: %+v", name, server, got.Servers[server])
 			}

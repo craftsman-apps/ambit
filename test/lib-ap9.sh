@@ -418,6 +418,317 @@ PYCOUNTS
   fi
 }
 
+# --- upgrade audit: load under the upgrade, using the restart suite's load tool, block queries and helpers.
+upgrade_time_sql() { python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f"))'; }
+upgrade_time_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
+# The difference between the host clock and ClickHouse, measured once: offset (ClickHouse minus host) and tolerance
+# (half the round trip of the query), both in milliseconds. No file when the query fails.
+upgrade_clock_measure() {
+  local t0 t1 ch
+  rm -f "$RAW/upgrade-clock.tsv"
+  t0=$(upgrade_time_ms)
+  ch=$(ap9_ch "SELECT toUnixTimestamp64Milli(now64(3))" 2>/dev/null) || return 0
+  t1=$(upgrade_time_ms)
+  [[ "$ch" =~ ^[0-9]+$ ]] || return 0
+  printf '%s\t%s\n' $((ch - (t0 + t1) / 2)) $(((t1 - t0) / 2 + 1)) > "$RAW/upgrade-clock.tsv"
+}
+upgrade_wait_until() { # target_epoch
+  python3 - "$1" <<'PYWAIT'
+import sys, time
+target = float(sys.argv[1])
+while True:
+    left = target - time.time()
+    if left <= 0:
+        break
+    time.sleep(min(left, 0.5))
+PYWAIT
+}
+UPGRADE_LLM_PID=""; UPGRADE_MCP_PID=""; UPGRADE_TOKEN_PID=""; UPGRADE_CONSOLE_PID=""; UPGRADE_SESSION_PID=""; UPGRADE_PARTS_PID=""
+upgrade_load_cleanup() {
+  local p
+  for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID" "$UPGRADE_TOKEN_PID" "$UPGRADE_CONSOLE_PID" "$UPGRADE_SESSION_PID" "$UPGRADE_PARTS_PID"; do
+    [[ -n "$p" ]] && kill -KILL "$p" 2>/dev/null || true
+  done
+  for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID" "$UPGRADE_TOKEN_PID" "$UPGRADE_CONSOLE_PID" "$UPGRADE_SESSION_PID" "$UPGRADE_PARTS_PID"; do
+    [[ -n "$p" ]] && wait "$p" 2>/dev/null || true
+  done
+  UPGRADE_LLM_PID=""; UPGRADE_MCP_PID=""; UPGRADE_TOKEN_PID=""; UPGRADE_CONSOLE_PID=""; UPGRADE_SESSION_PID=""; UPGRADE_PARTS_PID=""
+}
+# The collector metrics read through the API server pod proxy (rollback.sh has no sender pod).
+ap9_collector_metrics() {
+  local pods pod out
+  pods=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-otel-collector --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+  [[ -n "$pods" ]] || return 1
+  for pod in $pods; do
+    out=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8888/proxy/metrics" 2>/dev/null) || return 1
+    [[ -n "$out" ]] || return 1
+    printf '%s\n' "$out"
+  done
+}
+upgrade_mcp_session() {
+  local t code sid
+  t=$(token user01 2>/dev/null || true)
+  [[ -n "$t" ]] || return 1
+  printf '%s' "$t" > "$W/upgrade-jwt.session.tmp" && mv "$W/upgrade-jwt.session.tmp" "$W/upgrade-jwt" || return 1
+  code=$(command curl -s -D "$W/upgrade-mcp-hdr" -o /dev/null -w '%{http_code}' --max-time 15 -H "Authorization: Bearer $t" -H 'Content-Type: application/json' -H "$ACCEPT" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"upgrade-audit","version":"1"}}}' "$MCP" 2>/dev/null) || code=000
+  [[ "$code" == 200 ]] || return 1
+  sid=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$W/upgrade-mcp-hdr" | tr -d '\r')
+  [[ -n "$sid" ]] || return 1
+  printf '%s' "$sid" > "$W/upgrade-mcp-sid.tmp" && mv "$W/upgrade-mcp-sid.tmp" "$W/upgrade-mcp-sid" || return 1
+  printf '%s\tok\n' "$(upgrade_time_ms)" >> "$RAW/upgrade-mcp-sessions.tsv" 2>/dev/null || true
+}
+upgrade_token_loop() {
+  local t
+  while [[ ! -f "$W/upgrade.stop-token" ]]; do
+    sleep "$JWT_REFRESH_SECONDS"
+    [[ -f "$W/upgrade.stop-token" ]] && break
+    t=$(token user01 2>/dev/null || true)
+    if [[ -n "$t" ]]; then printf '%s' "$t" > "$W/upgrade-jwt.loop.tmp" && mv "$W/upgrade-jwt.loop.tmp" "$W/upgrade-jwt" || true; fi
+  done
+}
+upgrade_console_action() { # file
+  local f=$1 at code
+  at=$(upgrade_time_ms)
+  code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE/api/keys" 2>/dev/null)
+  [[ -n "$code" ]] || code=000
+  printf '%s\t%s\t%s\n' "$at" "$(upgrade_time_ms)" "$code" >> "$f"
+}
+upgrade_console_start() {
+  local f=$1 i
+  : > "$f"
+  (
+    while [[ ! -f "$W/upgrade.stop-console" ]]; do
+      upgrade_console_action "$f"
+      if [[ -f "$W/upgrade-console-burst" ]]; then
+        rm -f "$W/upgrade-console-burst"
+        # More requests around the console restart, within the refusal burst (5 tokens): 4 more after this one,
+        # 2 s apart so that each record has only one request it can belong to.
+        for i in 1 2 3 4; do
+          [[ -f "$W/upgrade.stop-console" ]] && break
+          sleep 2
+          upgrade_console_action "$f"
+        done
+      fi
+      for ((i = 0; i < CONSOLE_INTERVAL; i++)); do
+        [[ -f "$W/upgrade.stop-console" ]] && break
+        (( i >= 2 )) && [[ -f "$W/upgrade-console-burst" ]] && break
+        sleep 1
+      done
+    done
+  ) >/dev/null 2>&1 &
+  UPGRADE_CONSOLE_PID=$!
+}
+upgrade_session_loop() {
+  local code
+  while [[ ! -f "$W/upgrade.stop-session" ]]; do
+    sleep 0.5
+    [[ -f "$W/upgrade.stop-session" ]] && break
+    code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 3 \
+      -H "Authorization: Bearer $(cat "$W/upgrade-jwt" 2>/dev/null || true)" -H 'Content-Type: application/json' -H "$ACCEPT" \
+      -H "Mcp-Session-Id: $(cat "$W/upgrade-mcp-sid" 2>/dev/null || true)" \
+      -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' "$MCP" 2>/dev/null) || code=000
+    [[ "$code" == 200 ]] && continue
+    while [[ ! -f "$W/upgrade.stop-session" ]]; do
+      if upgrade_mcp_session; then break; fi
+      sleep 0.5
+    done
+  done
+}
+upgrade_parts_snapshot() { # outfile (append)
+  local pods="$1.pods.json"
+  kubectl -n "$NS" get pods -o json > "$pods" 2>/dev/null || return 0
+  python3 - "$1" "$(upgrade_time_ms)" "$pods" <<'PYPARTS'
+import json, sys
+out, ms, pods_path = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    d = json.load(open(pods_path, encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+rows = []
+for p in d.get("items", []):
+    md = p.get("metadata") or {}
+    labels = md.get("labels") or {}
+    part = None
+    if labels.get("gateway.networking.k8s.io/gateway-name") == "ambit":
+        part = "gateway"
+    elif labels.get("app.kubernetes.io/name") == "ambit-guard":
+        part = "guard"
+    elif labels.get("app.kubernetes.io/name") == "ambit-otel-collector":
+        part = "collector"
+    elif labels.get("app.kubernetes.io/name") == "ambit-console":
+        part = "console"
+    elif md.get("name") == "ambit-clickhouse-0":
+        part = "clickhouse"
+    if part is None:
+        continue
+    st = p.get("status") or {}
+    ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in (st.get("conditions") or []))
+    starts = []
+    for c in st.get("containerStatuses") or []:
+        state = c.get("state") or {}
+        last = c.get("lastState") or {}
+        s = ((state.get("running") or {}).get("startedAt") or (state.get("terminated") or {}).get("startedAt")
+             or (last.get("terminated") or {}).get("startedAt") or "")
+        starts.append("%s=%s" % (c.get("name", ""), s))
+    rows.append("\t".join([ms, part, md.get("name", ""), md.get("uid", ""), "1" if ready else "0",
+                           "1" if md.get("deletionTimestamp") else "0", ";".join(sorted(starts))]))
+with open(out, "a", encoding="utf-8") as f:
+    for r in rows:
+        f.write(r + "\n")
+PYPARTS
+}
+# Waits until a pod list shows all five parts, every pod ready and none terminating (the old pods are gone).
+upgrade_parts_settled() { # timeout
+  local end=$((SECONDS + $1)) f="$W/upgrade-parts-settle.tsv"
+  while :; do
+    rm -f "$f"
+    upgrade_parts_snapshot "$f"
+    awk -F'\t' '$5 != 1 || $6 != 0 {bad = 1} {seen[$2] = 1} END {for (p in seen) n++; exit !(n == 5 && !bad)}' "$f" 2>/dev/null && return 0
+    (( SECONDS < end )) || return 1
+    sleep "${UPGRADE_POLL_SECONDS:-1}"
+  done
+}
+upgrade_parts_watch_start() {
+  : > "$RAW/upgrade-parts-samples.tsv"
+  (
+    while [[ ! -f "$W/upgrade.stop-parts" ]]; do
+      upgrade_parts_snapshot "$RAW/upgrade-parts-samples.tsv"
+      if [[ ! -f "$W/upgrade-console-restart-seen" ]] && python3 - "$RAW/upgrade-parts-before.tsv" "$RAW/upgrade-parts-samples.tsv" <<'PYCONSOLE'
+import sys
+def ids(path):
+    out = {}
+    for line in open(path, encoding="utf-8"):
+        c = line.rstrip("\n").split("\t")
+        if len(c) >= 7 and c[1] == "console":
+            out[c[3]] = c[6]
+    return sorted(out.items())
+try:
+    before = ids(sys.argv[1])
+    last = {}
+    for line in open(sys.argv[2], encoding="utf-8"):
+        c = line.rstrip("\n").split("\t")
+        if len(c) >= 7 and c[1] == "console":
+            last[c[3]] = c[6]
+    sys.exit(0 if before and sorted(last.items()) != before else 1)
+except Exception:
+    sys.exit(1)
+PYCONSOLE
+      then touch "$W/upgrade-console-burst" "$W/upgrade-console-restart-seen"; fi
+      sleep "${UPGRADE_POLL_SECONDS:-1}"
+    done
+  ) >/dev/null 2>&1 &
+  UPGRADE_PARTS_PID=$!
+}
+upgrade_parts_watch_stop() {
+  touch "$W/upgrade.stop-parts"
+  if [[ -n "$UPGRADE_PARTS_PID" ]]; then
+    kill "$UPGRADE_PARTS_PID" 2>/dev/null || true
+    wait "$UPGRADE_PARTS_PID" 2>/dev/null || true
+    UPGRADE_PARTS_PID=""
+  fi
+}
+upgrade_load_start() { # runid
+  local runid=$1
+  rm -f "$W/upgrade.stop-load" "$W/upgrade.stop-token" "$W/upgrade.stop-console" "$W/upgrade.stop-session" "$W/upgrade.stop-parts" \
+    "$RAW/upgrade-llm.hashes" "$RAW/upgrade-mcp.hashes" "$RAW/upgrade-llm.json" "$RAW/upgrade-mcp.json" "$RAW/upgrade-console.tsv"
+  : > "$RAW/upgrade-mcp-sessions.tsv"
+  upgrade_mcp_session || return 1
+  printf '%s' "$MODEL_KEY" > "$W/upgrade-model-key"
+  "$W/load" -url "$MODEL_GW" -rate "$UPGRADE_RATE" -duration 2h -warmup 0s -token-file "$W/upgrade-model-key" -body-file "$W/upgrade-llm.json" \
+    -session-header x-claude-code-session-id -session-prefix "${runid}-llm-key" -sessions-file "$RAW/upgrade-llm.hashes" \
+    -timeout 10s -max-in-flight 512 -stats-file "$RAW/upgrade-llm.json" > "$RAW/upgrade-llm.out" 2> "$RAW/upgrade-llm.err" &
+  UPGRADE_LLM_PID=$!
+  "$W/load" -url "$MCP" -rate "$UPGRADE_RATE" -duration 2h -warmup 0s -token-file "$W/upgrade-jwt" -body-file "$W/upgrade-mcp.json" -mcp \
+    -header "$ACCEPT" -mcp-session-file "$W/upgrade-mcp-sid" -session-header x-claude-code-session-id -session-prefix "${runid}-mcp-mask" \
+    -sessions-file "$RAW/upgrade-mcp.hashes" -timeout 10s -max-in-flight 512 -stats-file "$RAW/upgrade-mcp.json" > "$RAW/upgrade-mcp.out" 2> "$RAW/upgrade-mcp.err" &
+  UPGRADE_MCP_PID=$!
+  ( upgrade_token_loop ) >/dev/null 2>&1 &
+  UPGRADE_TOKEN_PID=$!
+  upgrade_console_start "$RAW/upgrade-console.tsv"
+  ( upgrade_session_loop ) >/dev/null 2>&1 &
+  UPGRADE_SESSION_PID=$!
+  return 0
+}
+upgrade_load_stop() {
+  local p end alive early=0
+  # A load process that already ended did not measure the whole window, even when it wrote its files.
+  for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID"; do [[ -n "$p" ]] && ! kill -0 "$p" 2>/dev/null && early=1; done
+  touch "$W/upgrade.stop-console" "$W/upgrade.stop-token" "$W/upgrade.stop-load" "$W/upgrade.stop-session"
+  for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID"; do [[ -n "$p" ]] && kill -TERM "$p" 2>/dev/null || true; done
+  end=$((SECONDS + 60))
+  while (( SECONDS < end )); do
+    alive=0
+    for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID"; do [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null && alive=1; done
+    (( alive == 0 )) && break
+    sleep 1
+  done
+  for p in "$UPGRADE_LLM_PID" "$UPGRADE_MCP_PID"; do
+    if [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null; then kill -KILL "$p" 2>/dev/null || true; fi
+    [[ -n "$p" ]] && wait "$p" 2>/dev/null || true
+  done
+  # The console loop ends by itself at its stop file, so that an open request is still written down.
+  for p in "$UPGRADE_TOKEN_PID" "$UPGRADE_SESSION_PID"; do [[ -n "$p" ]] && kill "$p" 2>/dev/null || true; done
+  for p in "$UPGRADE_TOKEN_PID" "$UPGRADE_CONSOLE_PID" "$UPGRADE_SESSION_PID"; do [[ -n "$p" ]] && wait "$p" 2>/dev/null || true; done
+  UPGRADE_LLM_PID=""; UPGRADE_MCP_PID=""; UPGRADE_TOKEN_PID=""; UPGRADE_CONSOLE_PID=""; UPGRADE_SESSION_PID=""
+  [[ $early == 0 && -s "$RAW/upgrade-llm.json" && -s "$RAW/upgrade-mcp.json" && -s "$RAW/upgrade-llm.hashes" && -s "$RAW/upgrade-mcp.hashes" ]]
+}
+upgrade_audit_not_measured() { # reason
+  python3 test/ap9_report.py upgrade-audit --not-measured "$1" --previous-version "$PREVIOUS" --candidate-version "$CANDIDATE_VERSION" \
+    --started "${UPGRADE_AUDIT_STARTED:-}" --ended "${UPGRADE_AUDIT_ENDED:-}" --out "$RAW/upgrade-audit.json"
+}
+upgrade_audit_collect() {
+  local load_ok=$1 claim_reason=${2:-} gateway_sql masking_sql out rc
+  UPGRADE_AUDIT_ENDED=$(ap9_now)
+  UPGRADE_AUDIT_ENDED_SQL=$(upgrade_time_sql)
+  if [[ "$load_ok" != 1 ]]; then
+    upgrade_audit_not_measured "${claim_reason:+$claim_reason; }the upgrade audit load did not run to its stop or did not write its stats"
+    return 0
+  fi
+  cat "$RAW/upgrade-llm.hashes" "$RAW/upgrade-mcp.hashes" > "$RAW/hashes-upgrade.txt"
+  : > "$RAW/upgrade-path-sessions.tsv"
+  awk '{print "llm-key\t" $0}' "$RAW/upgrade-llm.hashes" >> "$RAW/upgrade-path-sessions.tsv"
+  awk '{print "mcp-mask\t" $0}' "$RAW/upgrade-mcp.hashes" >> "$RAW/upgrade-path-sessions.tsv"
+  : > "$RAW/counts.tsv"
+  printf 'llm-key\t%s\nmcp-mask\t%s\n' "$RAW/upgrade-llm.json" "$RAW/upgrade-mcp.json" > "$RAW/upgrade-load.tsv"
+  ap9_wait_records upgrade "$RAW/hashes-upgrade.txt" "$UPGRADE_AUDIT_STARTED_SQL" "$UPGRADE_AUDIT_ENDED_SQL"
+  : > "$RAW/gaps.tsv"; : > "$RAW/matched.tsv"; : > "$RAW/console.tsv"
+  ap9_wait_extras upgrade "$UPGRADE_AUDIT_STARTED_SQL" "$UPGRADE_AUDIT_ENDED_SQL" true
+  gateway_sql=$(python3 test/ap9_report.py upgrade-gateway-calls-sql --dispatched "$RAW/upgrade-mcp.hashes" \
+    --start "$UPGRADE_AUDIT_STARTED_SQL" --end "$UPGRADE_AUDIT_ENDED_SQL" --pad-seconds "$MATCH_WINDOW_PAD_SECONDS" 2>/dev/null) || gateway_sql=""
+  if [[ -n "$gateway_sql" ]] && out=$(printf '%s\n' "$gateway_sql" | ap9_ch_stdin 2>/dev/null) && [[ -n "$out" ]]; then
+    printf '%s\n' "$out" > "$RAW/upgrade-gateway-calls.txt"
+  else
+    printf 'error\n' > "$RAW/upgrade-gateway-calls.txt"
+  fi
+  masking_sql=$(python3 test/ap9_report.py upgrade-masking-ids-sql --start "$UPGRADE_AUDIT_STARTED_SQL" --end "$UPGRADE_AUDIT_ENDED_SQL" \
+    --pad-seconds "$MATCH_WINDOW_PAD_SECONDS" 2>/dev/null) || masking_sql=""
+  if [[ -n "$masking_sql" ]] && out=$(printf '%s\n' "$masking_sql" | ap9_ch_stdin 2>/dev/null) && [[ -n "$out" ]]; then
+    printf '%s\n' "$out" > "$RAW/upgrade-masking-ids.txt"
+  else
+    printf 'error\n' > "$RAW/upgrade-masking-ids.txt"
+  fi
+  local console_sql
+  console_sql=$(python3 test/ap9_report.py upgrade-console-times-sql --start "$UPGRADE_AUDIT_STARTED_SQL" --end "$UPGRADE_AUDIT_ENDED_SQL" \
+    --pad-seconds "$MATCH_WINDOW_PAD_SECONDS" 2>/dev/null) || console_sql=""
+  if [[ -n "$console_sql" ]] && out=$(printf '%s\n' "$console_sql" | ap9_ch_stdin 2>/dev/null) && [[ -n "$out" ]]; then
+    printf '%s\n' "$out" > "$RAW/upgrade-console-records.txt"
+  else
+    printf 'error\n' > "$RAW/upgrade-console-records.txt"
+  fi
+  python3 test/ap9_report.py upgrade-audit --stats "$RAW/upgrade-load.tsv" --sessions "$RAW/hashes-upgrade.txt" \
+    --path-sessions "$RAW/upgrade-path-sessions.tsv" --gateway-calls "$RAW/upgrade-gateway-calls.txt" --masking-ids "$RAW/upgrade-masking-ids.txt" \
+    --parts-before "$RAW/upgrade-parts-before.tsv" --parts-after "$RAW/upgrade-parts-after.tsv" --part-samples "$RAW/upgrade-parts-samples.tsv" \
+    --mcp-sessions "$RAW/upgrade-mcp-sessions.tsv" \
+    --counts "$RAW/counts.tsv" --matched "$RAW/matched.tsv" --gaps "$RAW/gaps.tsv" \
+    --console-actions "$RAW/upgrade-console.tsv" --console-records "$RAW/upgrade-console-records.txt" --clock "$RAW/upgrade-clock.tsv" \
+    --allow-duplicates "$ALLOW_DUPLICATES" --previous-version "$PREVIOUS" --candidate-version "$CANDIDATE_VERSION" \
+    --started "$UPGRADE_AUDIT_STARTED" --ended "$UPGRADE_AUDIT_ENDED" \
+    --upgrade-started "${UPGRADE_STARTED_AT:-}" --upgrade-ready "${UPGRADE_READY_AT:-}" \
+    --claim-failed "$claim_reason" --out "$RAW/upgrade-audit.json"
+}
+
+
 # ap9_wait_ready_all: waits for every Deployment and StatefulSet in NS to finish its rollout (up to TIMEOUT seconds).
 ap9_wait_ready_all() { # timeout
   local end=$((SECONDS + $1)) kind name

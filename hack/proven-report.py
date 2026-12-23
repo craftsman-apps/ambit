@@ -677,9 +677,50 @@ def rollback_check(proof_dir, summary, raw):
         return not_run("rollback", "reliable", title, problem)
     ok = doc.get("pass") is True
     phases = {k: bool((v or {}).get("passed")) for k, v in (doc.get("phases") or {}).items()}
-    return check("rollback", "reliable", title, "pass" if ok else "fail", "Upgrade and rollback checked" if ok else "A check failed",
-                 "The previous release is installed, upgraded to this release with ambit upgrade, and rolled back; the same checks run before, after the upgrade and after the rollback.",
-                 "" if ok else str(doc.get("reason") or "a rollback check failed"), {"phases": phases, "checks": len(doc.get("checks") or []), "previous": (doc.get("previous") or {}).get("chart_version")},
+    raw_ua = doc.get("upgrade_audit")
+    if isinstance(raw_ua, dict) and raw_ua.get("measured") is True:
+        ua = {"measured": True, "pass": raw_ua.get("pass") is True,
+              "previousVersion": raw_ua.get("previous_version"), "candidateVersion": raw_ua.get("candidate_version"),
+              "started": raw_ua.get("started"), "ended": raw_ua.get("ended"),
+              "sent": raw_ua.get("calls_sent"), "answered": raw_ua.get("answered"),
+              "recordsStored": raw_ua.get("records_stored"), "lostRecords": raw_ua.get("lost_records"),
+              "lostByPart": raw_ua.get("lost_by_part"), "duplicates": raw_ua.get("duplicate_records"),
+              "duplicateRule": raw_ua.get("duplicate_rule"),
+              "notRestarted": raw_ua.get("not_restarted") or [],
+              "notConnected": raw_ua.get("not_connected_requests"),
+              "unanswered": raw_ua.get("unanswered_requests"),
+              "unansweredWithoutRecord": raw_ua.get("unanswered_without_record"),
+              "noAnswer": (raw_ua.get("not_connected_requests") or 0) + (raw_ua.get("unanswered_requests") or 0),
+              "auditGapRecords": raw_ua.get("audit_gap_records"), "auditGapOk": raw_ua.get("audit_gap_ok"),
+              "storeAwayGapRecords": raw_ua.get("store_away_gap_records"),
+              "reason": raw_ua.get("reason") or ""}
+    elif isinstance(raw_ua, dict):
+        ua = {"measured": False, "reason": raw_ua.get("reason") or "not measured"}
+    else:
+        ua = {"measured": False, "reason": "not measured in this report (the report has no upgrade_audit)"}
+    lb = ua.get("lostByPart") or {}
+    note = ("Upgrade audit: " + f"{ua.get('sent')} requests sent, {ua.get('answered')} answered, {ua.get('recordsStored')} records stored, "
+            f"lost: gateway {lb.get('gateway')}, guard {lb.get('guard')}, console {lb.get('console')}; "
+            f"{ua.get('duplicates')} duplicates, no answer: {ua.get('notConnected')} not connected, "
+            f"{ua.get('unanswered')} written without answer ({ua.get('unansweredWithoutRecord')} without a record), "
+            f"audit-gap {ua.get('auditGapOk')} ({ua.get('storeAwayGapRecords')} store-away). "
+            + (f"Not restarted by this upgrade: {', '.join(ua['notRestarted'])}. " if ua.get("notRestarted") else "")
+            + ("Upgrade audit passed." if ua.get("pass") else "Upgrade audit failed.")) if ua["measured"] else (
+            "Upgrade audit: not measured in this report" + (": " + ua["reason"] if ua.get("reason") and "not measured" not in ua["reason"] else "") + ".")
+    detail = {"phases": phases, "checks": len(doc.get("checks") or []),
+              "previous": (doc.get("previous") or {}).get("chart_version"),
+              "upgradeAudit": ua, "notMeasured": ([] if ua["measured"] else ["upgrade audit: not measured"])}
+    if not ok:
+        status = "fail"
+    elif not ua["measured"]:
+        status = "warn"
+    elif ua.get("pass") is not True:
+        status = "fail"
+    else:
+        status = "pass"
+    return check("rollback", "reliable", title, status, "Upgrade and rollback checked" if status == "pass" else ("Upgrade audit not measured" if status == "warn" else "A check failed"),
+                 "The previous release is installed, upgraded to this release with ambit upgrade, and rolled back; the same checks run before, after the upgrade and after the rollback. " + note,
+                 "" if ok and status == "pass" else (str(doc.get("reason") or note if not ok else note)), detail,
                  raw=raw.add("rollback.json", path))
 
 

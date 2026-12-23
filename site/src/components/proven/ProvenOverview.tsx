@@ -109,7 +109,11 @@ function Result({check, report}: {check: Check; report: Report}): ReactNode {
     }
     case 'rollback': {
       const state = rollbackState(d.phases);
-      return <>{count(d.checks) ?? '–'} checks {state === 'passed' ? 'passed in all three phases' : state === 'failed' ? 'ran; at least one phase failed' : 'are not recorded for the phases'}, with release {d.previous ?? 'not named'} as the previous release.</>;
+      const ua = d.upgradeAudit;
+      const audit = ua?.measured === true
+        ? ` Upgrade audit: ${ua.sent ?? '–'} requests sent, ${ua.answered ?? '–'} answered, ${ua.recordsStored ?? '–'} records stored, lost: gateway ${ua.lostByPart?.gateway ?? '–'}, guard ${ua.lostByPart?.guard ?? '–'}, console ${ua.lostByPart?.console ?? '–'}; ${ua.duplicates ?? '–'} duplicates, no answer: ${ua.notConnected ?? '–'} not connected, ${ua.unanswered ?? '–'} written without answer (${ua.unansweredWithoutRecord ?? '–'} without a record), audit-gap ${ua.auditGapOk === true ? 'ok' : ua.auditGapOk === false ? 'failed' : 'not measured'}${ua.storeAwayGapRecords ? ` (${ua.storeAwayGapRecords} store-away)` : ''}.${ua.notRestarted?.length ? ` Not restarted by this upgrade: ${ua.notRestarted.join(', ')}.` : ''} ${ua.pass === true ? 'Upgrade audit passed.' : 'Upgrade audit failed.'}`
+        : ' Upgrade audit records: not measured in this report.';
+      return <>{count(d.checks) ?? '–'} checks {state === 'passed' ? 'passed in all three phases' : state === 'failed' ? 'ran; at least one phase failed' : 'are not recorded for the phases'}, with release {d.previous ?? 'not named'} as the previous release.{audit}</>;
     }
     case 'versions': {
       const c = currency(report.versions);
@@ -316,6 +320,15 @@ export default function ProvenOverview({data}: {data: OverviewData}): ReactNode 
         {rollback ? (<>
           <h3 className="mh">Upgrade and rollback</h3>
           <p className="lede" style={{fontSize: 16}}>Release {rollback.previous} installed, upgraded to v{report.version} with <code>ambit upgrade</code>, and rolled back to {rollback.previous}. {rollbackState(rollback.phases) === 'passed' ? `The same ${rollback.checks} checks passed before the upgrade, after the upgrade and after the rollback.` : rollbackState(rollback.phases) === 'failed' ? 'At least one phase failed.' : 'The phases are not recorded in the report.'}</p>
+          {rollback.upgradeAudit?.measured === true ? (
+            <Box label="Upgrade audit" head={['Previous release', 'Requests sent', 'Answered', 'Records stored', 'Lost: gateway / guard / console', 'Duplicates', 'No answer: not connected / written', 'Audit-gap']} rows={[[
+              rollback.upgradeAudit.previousVersion ?? '–', rollback.upgradeAudit.sent ?? '–', rollback.upgradeAudit.answered ?? '–', rollback.upgradeAudit.recordsStored ?? '–',
+              `${rollback.upgradeAudit.lostByPart?.gateway ?? '–'} / ${rollback.upgradeAudit.lostByPart?.guard ?? '–'} / ${rollback.upgradeAudit.lostByPart?.console ?? '–'}`,
+              rollback.upgradeAudit.duplicates ?? '–', `${rollback.upgradeAudit.notConnected ?? '–'} / ${rollback.upgradeAudit.unanswered ?? '–'}`,
+              rollback.upgradeAudit.auditGapOk === true ? `ok${rollback.upgradeAudit.storeAwayGapRecords ? ` (${rollback.upgradeAudit.storeAwayGapRecords} store-away)` : ''}` : rollback.upgradeAudit.auditGapOk === false ? 'failed' : 'not measured',
+            ]]} />
+          ) : <p className="tfoot">Upgrade audit records: not measured in this report.</p>}
+          {rollback.upgradeAudit?.notRestarted?.length ? <p className="tfoot">Not restarted by this upgrade: {rollback.upgradeAudit.notRestarted.join(', ')}.</p> : null}
         </>) : null}
       </div></section>
 

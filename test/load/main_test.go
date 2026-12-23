@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -57,6 +58,38 @@ func TestHeaderFlag(t *testing.T) {
 	}
 	if h.Set("no colon") == nil || h.Set(": empty name") == nil {
 		t.Fatal("a header without a name was accepted")
+	}
+}
+
+// -mcp-session-file is read for each request, so a caller can replace the MCP session ID during a long run (for
+// example after an upgrade restarted the gateway).
+func TestMCPSessionFileReadPerRequest(t *testing.T) {
+	got := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Get("Mcp-Session-Id")
+		w.WriteHeader(200)
+		w.Write([]byte(`{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+	}))
+	defer srv.Close()
+	f := filepath.Join(t.TempDir(), "sid")
+	if err := os.WriteFile(f, []byte("sid-one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec := requestSpec{url: srv.URL, body: []byte(`{}`), mcp: true, mcpSessionFile: f}
+	if ok, status, _, _, cause := doRequest(srv.Client(), spec); !ok || status != 200 {
+		t.Fatalf("first request: ok=%v status=%d cause=%q", ok, status, cause)
+	}
+	if sid := <-got; sid != "sid-one" {
+		t.Fatalf("first Mcp-Session-Id = %q, want sid-one", sid)
+	}
+	if err := os.WriteFile(f, []byte("sid-two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ok, status, _, _, cause := doRequest(srv.Client(), spec); !ok || status != 200 {
+		t.Fatalf("second request: ok=%v status=%d cause=%q", ok, status, cause)
+	}
+	if sid := <-got; sid != "sid-two" {
+		t.Fatalf("second Mcp-Session-Id = %q, want sid-two", sid)
 	}
 }
 
@@ -372,8 +405,8 @@ func TestMaxInFlightSlowResponse(t *testing.T) {
 	seen := map[string]bool{}
 	for _, line := range lines {
 		parts := strings.Split(line, "\t")
-		if len(parts) != 3 || len(parts[0]) != 16 || seen[parts[0]] {
-			t.Fatalf("session line %q is not a unique 16 hex hash, a dispatch time and an HTTP status", line)
+		if len(parts) != 4 || len(parts[0]) != 16 || seen[parts[0]] {
+			t.Fatalf("session line %q is not a unique 16 hex hash, a dispatch time, an HTTP status and a success mark", line)
 		}
 		if _, err := time.Parse(time.RFC3339Nano, parts[1]); err != nil {
 			t.Fatalf("session line %q has no RFC 3339 dispatch time: %v", line, err)
@@ -390,14 +423,18 @@ func TestMaxInFlightSlowResponse(t *testing.T) {
 // result 0 requests from lost records; a -1 request without a record counts as lost.
 func TestSessionLineResult(t *testing.T) {
 	ts := time.Date(2026, 12, 23, 10, 0, 8, 100*int(time.Millisecond), time.UTC)
-	if got := sessionLine("aaaaaaaaaaaaaaaa", ts, 0); got != "aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\t0" {
+	if got := sessionLine("aaaaaaaaaaaaaaaa", ts, 0, false); got != "aaaaaaaaaaaaaaaa\t2026-12-23T10:00:08.100Z\t0\t0" {
 		t.Fatalf("not-written session line = %q", got)
 	}
-	if got := sessionLine("cccccccccccccccc", ts, -1); got != "cccccccccccccccc\t2026-12-23T10:00:08.100Z\t-1" {
+	if got := sessionLine("cccccccccccccccc", ts, -1, false); got != "cccccccccccccccc\t2026-12-23T10:00:08.100Z\t-1\t0" {
 		t.Fatalf("written-no-answer session line = %q", got)
 	}
-	if got := sessionLine("bbbbbbbbbbbbbbbb", ts, 502); got != "bbbbbbbbbbbbbbbb\t2026-12-23T10:00:08.100Z\t502" {
+	if got := sessionLine("bbbbbbbbbbbbbbbb", ts, 502, false); got != "bbbbbbbbbbbbbbbb\t2026-12-23T10:00:08.100Z\t502\t0" {
 		t.Fatalf("HTTP status session line = %q", got)
+	}
+	// The last column is the tool's own success: a 200 with an MCP error is 200 and 0.
+	if got := sessionLine("dddddddddddddddd", ts, 200, true); got != "dddddddddddddddd\t2026-12-23T10:00:08.100Z\t200\t1" {
+		t.Fatalf("successful session line = %q", got)
 	}
 }
 

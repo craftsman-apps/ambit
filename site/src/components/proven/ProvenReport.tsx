@@ -132,10 +132,21 @@ function Detail({check, report}: {check: Check; report: Report}): ReactNode {
           {d.passRule ? <p className="note"><b>Rule of the suite.</b> {d.passRule}</p> : null}
         </>
       );
-    case 'rollback':
+    case 'rollback': {
+      const ua = d.upgradeAudit;
       return (
-        <p className="note">Previous release {d.previous ?? 'not named'}; {d.checks} checks in all phases: {Object.entries<boolean>(d.phases ?? {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v ? 'passed' : 'failed'}`).join(', ')}.</p>
+        <>
+          <p className="note">Previous release {d.previous ?? 'not named'}; {d.checks} checks in all phases: {Object.entries<boolean>(d.phases ?? {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v ? 'passed' : 'failed'}`).join(', ')}.</p>
+          {ua?.measured === true ? (
+            <Table head={['Previous release', 'Requests sent', 'Answered', 'Records stored', 'Lost: gateway / guard / console', 'Duplicates', 'No answer: not connected / written', 'Audit-gap']}
+              rows={[[ua.previousVersion ?? '–', ua.sent ?? '–', ua.answered ?? '–', ua.recordsStored ?? '–',
+                `${ua.lostByPart?.gateway ?? '–'} / ${ua.lostByPart?.guard ?? '–'} / ${ua.lostByPart?.console ?? '–'}`,
+                ua.duplicates ?? '–', `${ua.notConnected ?? '–'} / ${ua.unanswered ?? '–'}`, ua.auditGapOk === true ? `ok${ua.storeAwayGapRecords ? ` (${ua.storeAwayGapRecords} store-away)` : ''}` : ua.auditGapOk === false ? 'failed' : 'not measured']]} />
+          ) : <p className="note">Upgrade audit records: not measured in this report.</p>}
+          {ua?.notRestarted?.length ? <p className="note">Not restarted by this upgrade: {ua.notRestarted.join(', ')}.</p> : null}
+        </>
       );
+    }
     default:
       return null;
   }

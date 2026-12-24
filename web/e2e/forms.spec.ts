@@ -136,6 +136,23 @@ test("model: each mistake is shown next to its field with the reason, and the bu
   await expect(form.getByRole("alert").filter({ hasText: "The name is too long: at most 100 characters (you typed 101)." })).toBeVisible();
 });
 
+test("model: a base URL with a user name or password is refused next to its field", async ({ page }) => {
+  const sent = await setup(page);
+  await signIn(page);
+  await page.goto("/models");
+  await page.getByRole("button", { name: "Add model" }).click();
+  const form = page.getByRole("form", { name: "Add model" });
+  await form.getByLabel("Name", { exact: true }).fill("Self hosted");
+  await form.getByLabel("Model ID").fill("local-model");
+  await form.getByLabel("Base URL").fill("https://user:secret@vllm.models.svc:8000/v1");
+  await form.getByLabel("API key").fill("sk-not-a-real-key");
+  await expect(form.getByRole("alert").filter({ hasText: "The base URL must not contain a user name or password" })).toBeVisible();
+  await form.getByRole("button", { name: "Create model" }).click();
+  expect(sent).toHaveLength(0);
+  await form.getByLabel("Base URL").fill("http://vllm.models.svc:8000/v1");
+  await expect(form.getByRole("alert").filter({ hasText: "The base URL must not contain" })).toHaveCount(0);
+});
+
 test("model: an answer from the server is shown next to its field in plain words, until the field is changed", async ({ page }) => {
   await setup(page, { answers: { "/api/models": [{ status: 400, body: { error: "Pin the key: the provider refused it.", field: "key" } }, { status: 500 }] } });
   await signIn(page);

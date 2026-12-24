@@ -111,7 +111,8 @@ func appAuditFixture(t *testing.T, gitops *GitOps) (http.Handler, client.Client,
 		Spec:   v1.ServerSpec{Image: timeDigest, Transport: "stdio"},
 		Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "get_current_time", Fingerprint: "new", Definition: "{}"}}, ApprovedTools: []v1.ToolPin{{Name: "get_current_time", Fingerprint: "old"}}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(timeSrv).
-		WithStatusSubresource(&v1.Server{}, &v1.ServerRequest{}).Build()
+		WithStatusSubresource(&v1.Server{}, &v1.ServerRequest{}).
+		WithInterceptorFuncs(withRequestUIDs(interceptor.Funcs{})).Build()
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
 	return NewServer(auth, testSPA, LoginOptions{}, &Catalog{Client: c, Namespace: testNS, GitOps: gitops, AppAudit: rec}), c, auth, sink
 }
@@ -156,7 +157,7 @@ func TestAppRequestAndApprovalAreRecorded(t *testing.T) {
 	}
 
 	// A viewer cannot approve; the requester cannot approve their own request. Both attempts are recorded, without the comment.
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user02, DecisionInput{Comment: "secret text"}); r.Code != http.StatusForbidden {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user02, DecisionInput{UID: req.UID, Comment: "secret text"}); r.Code != http.StatusForbidden {
 		t.Fatalf("viewer approve: %d", r.Code)
 	}
 	got = sink.last()
@@ -165,21 +166,21 @@ func TestAppRequestAndApprovalAreRecorded(t *testing.T) {
 		got["ambit.app.requested_by"] != "user01@example.com" || got["@severity"] != "WARN" || got["ambit.app.comment"] != "" {
 		t.Errorf("viewer refusal: %v", got)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user02, DecisionInput{}); r.Code != http.StatusForbidden {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user02, DecisionInput{UID: req.UID}); r.Code != http.StatusForbidden {
 		t.Fatalf("viewer deny: %d", r.Code)
 	}
 	if got := sink.last(); got["ambit.app.action"] != "deny-refused" {
 		t.Errorf("viewer deny refusal: %v", got)
 	}
 	user01a := user(a, "user01@example.com", RoleApprover) // the requester, later made an approver
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user01a, DecisionInput{}); r.Code != http.StatusForbidden {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user01a, DecisionInput{UID: req.UID}); r.Code != http.StatusForbidden {
 		t.Fatalf("self-approve: %d", r.Code)
 	}
 	if got := sink.last(); got["ambit.app.action"] != "approve-refused" || got["ambit.app.refused_reason"] != "own request" || got["ambit.actor.role"] != "approver" {
 		t.Errorf("self-approval refusal: %v", got)
 	}
 
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user11, DecisionInput{Comment: "digest checked"}); r.Code != 200 {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user11, DecisionInput{UID: req.UID, Comment: "digest checked"}); r.Code != 200 {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	got = sink.last()
@@ -191,7 +192,7 @@ func TestAppRequestAndApprovalAreRecorded(t *testing.T) {
 		}
 	}
 	// A second decision is refused: already approved.
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user11, DecisionInput{}); r.Code != http.StatusConflict {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user11, DecisionInput{UID: req.UID}); r.Code != http.StatusConflict {
 		t.Fatalf("deny after approve: %d", r.Code)
 	}
 	if got := sink.last(); got["ambit.app.action"] != "deny-refused" || got["ambit.app.refused_reason"] != "already approved" {
@@ -212,7 +213,7 @@ func TestAppDenialAndUnknownRequestAreRecorded(t *testing.T) {
 	h, _, a, sink := appAuditFixture(t, nil)
 	user01, user11 := user(a, "user01@example.com", RoleViewer), user(a, "user11@example.com", RoleAdmin)
 	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user01, RequestInput{ServerName: "jira", URL: "https://mcp.example.com/v1/mcp"}).Body.String())
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user11, DecisionInput{Comment: "use the official server"}); r.Code != 200 {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/deny", user11, DecisionInput{UID: req.UID, Comment: "use the official server"}); r.Code != 200 {
 		t.Fatalf("deny: %d %s", r.Code, r.Body)
 	}
 	got := sink.last()
@@ -220,7 +221,7 @@ func TestAppDenialAndUnknownRequestAreRecorded(t *testing.T) {
 		got["ambit.app.url"] != "https://mcp.example.com/v1/mcp" || got["ambit.app.comment"] != "use the official server" || got["ambit.app.image"] != "" {
 		t.Errorf("denied: %v", got)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/nothing-x1/approve", user11, DecisionInput{}); r.Code != http.StatusNotFound {
+	if r := do(t, h, "POST", "/api/server-requests/nothing-x1/approve", user11, DecisionInput{UID: "some-uid"}); r.Code != http.StatusNotFound {
 		t.Fatalf("unknown: %d", r.Code)
 	}
 	if got := sink.last(); got["ambit.app.action"] != "approve-refused" || got["ambit.app.request"] != "nothing-x1" || got["ambit.app.refused_reason"] != "no such request" {
@@ -261,7 +262,7 @@ func TestGitOpsApprovalIsRecordedAtTheMerge(t *testing.T) {
 	h, c, a, sink := appAuditFixture(t, &GitOps{Repo: repo, Repository: "acme/config", Branch: "main", Dir: "ambit"})
 	user01, user11 := user(a, "user01@example.com", RoleViewer), user(a, "user11@example.com", RoleApprover)
 	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user01, RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user11, DecisionInput{Comment: "ok"}); r.Code != http.StatusAccepted {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user11, DecisionInput{UID: req.UID, Comment: "ok"}); r.Code != http.StatusAccepted {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	if got := sink.last(); got["ambit.app.action"] != "pull-request-opened" || got["ambit.app.pull_request"] != "https://github.com/acme/config/pull/1" || got["ambit.app.comment"] != "ok" {
@@ -308,7 +309,7 @@ func TestAppRecordDoesNotWaitForTheCollector(t *testing.T) {
 	viewer, approver := user(a, "user01@example.com", RoleViewer), user(a, "user11@example.com", RoleApprover)
 	start := time.Now()
 	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", viewer, RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
-	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", approver, DecisionInput{}); r.Code != 200 {
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", approver, DecisionInput{UID: req.UID}); r.Code != 200 {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	if d := time.Since(start); d > time.Second {

@@ -49,9 +49,9 @@ export const rules = [
 ];
 export const requests = [
   { name: "req-time", serverName: "time", displayName: "Time", image: timeSrv.image, url: "", connection: "", transport: "stdio", reason: "Engineering needs the time.", requestedBy: "user07@example.com",
-    requestedAt: "2026-11-02T10:00:00Z", decision: "Approved", decidedBy: "user10@example.com", decidedAt: "2026-11-03T10:00:00Z", comment: "Fine for engineering.", pullRequest: "", state: "", note: "" },
+    requestedAt: "2026-11-02T10:00:00Z", decision: "Approved", decidedBy: "user10@example.com", decidedAt: "2026-11-03T10:00:00Z", comment: "Fine for engineering.", pullRequest: "", state: "", note: "", uid: "uid-req-time" },
   { name: "req-jira", serverName: "jira", displayName: "Jira", image: "", url: "https://mcp.atlassian.example/v1/mcp", connection: "atlassian", transport: "streamable-http", reason: "Triage.", requestedBy: "user08@example.com",
-    requestedAt: "2026-12-02T10:00:00Z", decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: "" },
+    requestedAt: "2026-12-02T10:00:00Z", decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: "", uid: "uid-req-jira" },
 ];
 
 export type Setup = { role?: "admin" | "approver" | "viewer"; approvers?: { email: string; role: string }[]; gitops?: boolean; requests?: object[]; models?: object[]; servers?: object[]; agents?: object[]; agentsStatus?: number; dropAgent?: { name: string; value: boolean }; modelsDelayMs?: number; modelsStatus?: number; rulesFail?: { value: boolean }; seen?: { method: string; path: string; body?: unknown }[]; dropAfter?: { name: string; value: boolean }; testCalls?: boolean; testModels?: boolean; testAnswer?: { status: number; body: object }; approve?: { answer: object; after: object[] } };

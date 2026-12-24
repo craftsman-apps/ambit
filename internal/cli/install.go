@@ -189,7 +189,7 @@ func (a *app) install(ctx context.Context, f installFlags) error {
 	}
 
 	// 4-7. Dependency CRDs, charts, wait, production checks.
-	err = a.applyAndCheck(ctx, p, c, h, charts, vals, plan, update, f.timeout, "installed", "ambit install", defaultNames, helmx.ApplyOptions{})
+	err = a.applyAndCheck(ctx, p, c, h, charts, vals, plan, update, f.timeout, "installed", "ambit install", defaultNames, helmx.ApplyOptions{}, false)
 	if err != nil && err != exitCode(out.ExitProductionFailed) { // an installed and healthy Ambit with a failed checklist still gets its admin
 		return err
 	}
@@ -317,7 +317,7 @@ func stepper(p *out.Printer) func(string, func() error) error {
 
 // applyAndCheck is steps 4 to 7 of install and upgrade.
 func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients, h helmx.Client, charts local.Charts, vals map[string]any,
-	plan *crdPlan, update bool, timeout time.Duration, done, again string, names relNames, opts helmx.ApplyOptions) error {
+	plan *crdPlan, update bool, timeout time.Duration, done, again string, names relNames, opts helmx.ApplyOptions, verifyImages bool) error {
 	step := stepper(p)
 	ns := a.g.namespace
 	if err := step("Dependency CRDs (Gateway API, agentgateway, ToolHive): "+plan.summary(update), func() error {
@@ -379,11 +379,29 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 		}
 		return err
 	}
-	if all, err := h.Values(names.app, true); err == nil {
+	all, allErr := h.Values(names.app, true)
+	var images imageVerification
+	imageWarning := ""
+	if verifyImages {
+		images = consoleImageCheck(ctx, c, ns, all, allErr, charts.Version)
+		switch {
+		case images.Problem != "":
+			p.Line("%s %s", p.Mark("warn"), images.Problem)
+			imageWarning = fmt.Sprintf("but the Ambit Deployments do not run the image of %s (see above)", charts.Version)
+		case images.Unchecked != "":
+			p.Line("%s %s", p.Mark("warn"), images.Unchecked)
+			imageWarning = "but the images of the Ambit Deployments were not checked (see above)"
+		}
+	}
+	if allErr == nil {
 		if console, _ := all["console"].(map[string]any); isLocaltestURL(fmt.Sprint(console["url"])) {
 			// The same rule as ambit check: a local try has no production checklist.
 			p.Line("Production checklist: skipped, because console.url is under localtest.me (ambit check --production shows it)")
-			p.Line("%s Ambit %s is %s in context %s, namespace %s", p.Mark("ok"), chartVersion(charts), done, c.Context, ns)
+			if imageWarning != "" {
+				p.Line("%s Ambit %s is %s in context %s, namespace %s, %s", p.Mark("warn"), chartVersion(charts), done, c.Context, ns, imageWarning)
+			} else {
+				p.Line("%s Ambit %s is %s in context %s, namespace %s", p.Mark("ok"), chartVersion(charts), done, c.Context, ns)
+			}
 			return nil
 		}
 	}
@@ -393,6 +411,10 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 	if checks.ExitCode(results, false) != 0 {
 		p.Line("%s Ambit %s is %s in context %s, namespace %s, and healthy; the production checklist has failures (exit 3)", p.Mark("warn"), chartVersion(charts), done, c.Context, ns)
 		return exitCode(out.ExitProductionFailed)
+	}
+	if imageWarning != "" {
+		p.Line("%s Ambit %s is %s in context %s, namespace %s, %s", p.Mark("warn"), chartVersion(charts), done, c.Context, ns, imageWarning)
+		return nil
 	}
 	p.Line("%s Ambit %s is %s in context %s, namespace %s", p.Mark("ok"), chartVersion(charts), done, c.Context, ns)
 	return nil

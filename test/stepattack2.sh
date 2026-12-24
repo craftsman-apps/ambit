@@ -234,9 +234,10 @@ spec:
         secretKeyRef: { name: ambit-console-keys, key: token }
 YAML
 REQ_CREATED=1
+REQ_UID=$(kubectl -n "$NS" get "serverrequests.$G" "$FIX-ownsecret-req" -o jsonpath='{.metadata.uid}')
 sign_in keycloak user11 user11-test-pass || fail "ghsa-r4pq user11 sign-in"
 SINCE=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
-code=$(api POST "/api/server-requests/$FIX-ownsecret-req/approve" '{}')
+code=$(api POST "/api/server-requests/$FIX-ownsecret-req/approve" "{\"uid\":\"$REQ_UID\"}")
 [[ "$code" == 400 ]] || fail "ghsa-r4pq approving a request whose env names ambit-console-keys answered HTTP $code: $(cat "$W/api")"
 python3 - "$W/api" <<'PY' || fail "ghsa-r4pq the approval refusal does not name the field env and the Secret: $(cat "$W/api")"
 import json, sys

@@ -23,6 +23,6 @@ dependencies:
     version: v1.8.1
     repository: oci://cr.agentgateway.dev/charts
   - name: toolhive-operator
-    version: 0.81.0
+    version: 0.82.0
     repository: oci://ghcr.io/stacklok/toolhive
     condition: mcp.enabled

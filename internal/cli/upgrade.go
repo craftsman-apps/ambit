@@ -98,6 +98,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.10.0", "To the release where usage and crash reports to makers are off (0.10.0)"},
 	{"0.10.0", "To the release that asks servers in MCP 2025-11-25 (0.10.0)"},
 	{"0.10.0", "To the release where the guard uses the newest tool list (0.10.0)"},
+	{"0.11.0", "To the release with ToolHive 0.82.0 and the ToolHive registry API v1.10.0 (0.11.0)"},
 }
 
 type upgradeFlags struct {

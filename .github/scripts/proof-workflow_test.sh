@@ -108,6 +108,15 @@ mutate("pairlimit", "        id: stress_compare\n        if: ${{ !cancelled() &&
 mutate("joblimit", "    timeout-minutes: 360\n", "    timeout-minutes: 300\n")
 mutate("pairgate", 'DOWNLOADS: "measure=', 'DOWNLOADS: "load=${{ steps.dl_load.outcome }} measure=')
 mutate("pairdir", 'path: "${{ runner.temp }}/load" }', "path: ambit-proven }")
+def in_job(name, job, old, new):  # change the first `old` of the job `job`
+    a = t.index(f"\n  {job}:\n"); b = t.index(old, a)
+    open(f"{sys.argv[2]}/{name}.yml", "w").write(t[:b] + new + t[b + len(old):])
+in_job("p99measure", "measure", "      OPENROUTER_KEY_FILE: /nonexistent\n", "      OPENROUTER_KEY_FILE: /nonexistent\n      P99_LIMIT_MS: \"60000\"\n")
+mutate("p99all", '  RUNNER_LABEL', '  P99_LIMIT_MS: "60000"\n  RUNNER_LABEL')
+in_job("stopsjob", "restarts", "      OPENROUTER_KEY_FILE: /nonexistent\n", "      OPENROUTER_KEY_FILE: /nonexistent\n      STOPS: gateway\n")
+mutate("stressfixed", 'stress: "${{ steps.stress.outcome }}"', 'stress: success')
+mutate("stressunjudged", " stress=${{ steps.stress.outcome }}\"", "\"")
+mutate("stressoff", "        id: stress\n        if: steps.upgrade.outcome == 'success'\n", "        id: stress\n        if: ${{ false }}\n")
 a = t.index("      # ---- 2."); c = t.index("      - name: The job fails without a rollback verdict")
 pre = t.rindex("      - name: The end of the job (runner-rollback.json)", 0, a)
 open(f"{sys.argv[2]}/pairfirst.yml", "w").write(t[:pre] + t[a:c] + t[pre:a] + t[c:])
@@ -143,7 +152,8 @@ for v in fresh:"not a fresh installation" nodelete:"is deleted before" flight:"M
   softgate:"the collect job and the step that judges it" softlast:"the restarts job and the step that judges it" conclusion:"steps.<id>.outcome" \
   exit0:"exits with its status" ref:"the restarts job and the step that judges it" mainref:"the restarts job checks out the commit" \
   stops:"default settings" rule:"no other suite setting" contracts:"does not run test/contracts.sh" podsec:"does not run .github/scripts/pod-security.sh" \
-  norollback:"does not run PREVIOUS" callresult:"collect takes ATTACK_CALL" nodownload:"download of proof-restarts" noattackdl:"download of proof-attack"; do
+  norollback:"does not run PREVIOUS" callresult:"collect takes ATTACK_CALL" p99measure:"the measure job sets no other suite setting" p99all:"the workflow sets no other suite setting" \
+  stopsjob:"the restarts job sets no other suite setting" stressfixed:"result of the stress step reaches" stressunjudged:"result of the stress step reaches" stressoff:"result of the stress step reaches" nodownload:"download of proof-restarts" noattackdl:"download of proof-attack"; do
   f=${v%%:*}; msg=${v#*:}
   if python3 -I .github/scripts/proof-workflow_test.py "$tmp/$f.yml" 2>"$tmp/err"; then echo "FAIL: $f must fail the test"; exit 1; fi
   grep -q "$msg" "$tmp/err" || { echo "FAIL: $f: '$msg' is not named"; cat "$tmp/err"; exit 1; }

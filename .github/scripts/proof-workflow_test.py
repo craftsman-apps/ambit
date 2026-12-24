@@ -236,8 +236,13 @@ def main():
         check(re.search("^" + re.escape(run), where, re.M) is not None, f"a suite step does not run {run.strip()}")
     check(set(env_of(restarts[rpos["restarts"]])) == {"OUT"} and set(env_of(rollback[bpos["rollback"]])) == {"PREVIOUS", "CANDIDATE_IMAGE", "AMBIT_BIN", "OUT"},
           "the restarts and rollback suites run with their default settings")
-    check(re.findall(r"^      ([A-Z0-9_]+):", bjob.split("    steps:")[0], re.M) == ["PROOF", "RUNNER_JSON", "PREVIOUS_TAG", "OPENROUTER_KEY_FILE", "MAX_IN_FLIGHT"],
-          "the rollback job sets no other suite setting")
+    for name, more in (("measure", []), ("restarts", []), ("rollback", ["MAX_IN_FLIGHT"])):
+        header = "\n".join(block(text, f"  {name}:", None)).split("    steps:")[0]
+        check(re.findall(r"^      ([A-Z0-9_]+):", header, re.M) == ["PROOF", "RUNNER_JSON", "PREVIOUS_TAG", "OPENROUTER_KEY_FILE"] + more, f"the {name} job sets no other suite setting")
+    check(re.findall(r"^  ([A-Z0-9_]+):", text.split("\nenv:\n")[1].split("\njobs:")[0], re.M)
+          == ["BENCH_RATES", "BENCH_RUNS", "BENCH_DURATION", "BENCH_WARMUP", "BENCH_SETTLE", "RUNNER_LABEL"], "the workflow sets no other suite setting")
+    check('stress: "${{ steps.stress.outcome }}"' in "\n".join(block(text, "  measure:", None)) and "stress=${{ steps.stress.outcome }}" in steps[-1]
+          and "        if: steps.upgrade.outcome == 'success'\n" in stress, "the result of the stress step reaches the job's verdict and collect")
     for key, value in (("M_CONTRACTS", "measure.outputs.contracts"), ("M_PODSEC", "measure.outputs.pod-security"), ("M_BENCH_PREVIOUS", "measure.outputs.bench-previous"),
                        ("M_BENCH_CANDIDATE", "measure.outputs.bench-candidate"), ("ATTACK_CALL", "attack-tests.result")):
         check(f"{key}: ${{{{ needs.{value} }}}}\n" in collect_job, f"collect takes {key} from {value}")

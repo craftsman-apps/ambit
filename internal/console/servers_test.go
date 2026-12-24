@@ -90,7 +90,8 @@ func TestRequestApproveCreatesServer(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "everything"}, &srv); err != nil {
 		t.Fatal(err)
 	}
-	if srv.Spec.Image != echoDigest || srv.Annotations[approvedByKey] != "user11@example.com" || srv.Annotations[requestedByKey] != "user01@example.com" || srv.Annotations[requestKey] != req.Name {
+	if srv.Spec.Image != echoDigest || srv.Annotations[approvedByKey] != "user11@example.com" || srv.Annotations[requestedByKey] != "user01@example.com" ||
+		srv.Annotations[requestKey] != req.Name || srv.Annotations[requestUIDKey] != req.UID {
 		t.Fatalf("server %+v %v", srv.Spec, srv.Annotations)
 	}
 	var q v1.ServerRequest

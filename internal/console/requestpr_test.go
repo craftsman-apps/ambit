@@ -16,10 +16,12 @@ import (
 type stateRepo struct {
 	recordingRepo
 	states map[string]PullRequestState
+	calls  int
 	err    error
 }
 
 func (r *stateRepo) PullRequestByBranch(_ context.Context, b string) (PullRequestState, bool, error) {
+	r.calls++
 	st, ok := r.states[b]
 	return st, ok, r.err
 }

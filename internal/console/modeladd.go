@@ -522,7 +522,18 @@ func validateModelOffline(ctx context.Context, m *v1.Model) ([]string, error) {
 func modelView(m v1.Model) ModelView {
 	return ModelView{Name: m.Name, DisplayName: m.Spec.DisplayName, Model: m.Spec.Model, Provider: m.Spec.Provider,
 		AllowedGroups: nonNil(m.Status.AllowedGroups), AllowedUsers: nonNil(m.Status.AllowedUsers), Ready: "Unknown", Price: m.Spec.Price,
-		BaseURL: apprecord.HideUserInfo(m.Spec.BaseURL)}
+		BaseURL: apprecord.HideUserInfo(m.Spec.BaseURL), AdditionalBaseURLs: sanitizedAdditionalBaseURLs(m)}
+}
+
+// sanitizedAdditionalBaseURLs returns the non-empty base URLs of the model's additional endpoints, with credentials hidden.
+func sanitizedAdditionalBaseURLs(m v1.Model) []string {
+	var out []string
+	for _, e := range m.Spec.AdditionalEndpoints {
+		if e.BaseURL != "" {
+			out = append(out, apprecord.HideUserInfo(e.BaseURL))
+		}
+	}
+	return out
 }
 
 // dropSecret deletes the Secret this request created, and only that exact one (UID precondition).

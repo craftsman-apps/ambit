@@ -19,8 +19,16 @@ test.describe("model page", () => {
   test("a model whose base URL contains a user name or password says what to change", async ({ page }) => {
     await setup(page, { models: [{ ...glm, baseURL: "https://***@vllm.example/v1" }] });
     await page.goto("/models/z-ai-glm-5-3");
-    await expect(page.getByTestId("problems")).toContainText("The base URL contains a user name or password");
+    await expect(page.getByTestId("problems")).toContainText("A base URL contains a user name or password");
     await expect(page.getByTestId("problems")).toContainText("Change spec.baseURL");
+  });
+
+  test("credentials in an additional endpoint's base URL get the same notice", async ({ page }) => {
+    await setup(page, { models: [{ ...glm, baseURL: "http://vllm.example/v1", additionalBaseURLs: ["https://***@vllm2.example/v1"] }] });
+    await page.goto("/models/z-ai-glm-5-3");
+    await expect(page.getByTestId("problems")).toContainText("A base URL contains a user name or password");
+    await expect(page.getByTestId("problems")).toContainText("spec.additionalEndpoints[].baseURL");
+    await expect(page.getByTestId("model-additional-base-urls")).toContainText("https://***@vllm2.example/v1");
   });
 
   test("the test snippet uses the name clients send and the gateway address, and explains each answer", async ({ page }) => {

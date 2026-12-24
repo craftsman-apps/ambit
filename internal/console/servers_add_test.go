@@ -35,7 +35,7 @@ func TestAdminAddsServerDirectly(t *testing.T) {
 	}
 	srv, ok := getServer(t, c, "everything")
 	if !ok || srv.Spec.Image != echoDigest || srv.Spec.Transport != "stdio" || srv.Annotations[addedByKey] != "admin@ambit.local" ||
-		srv.Annotations[approvedByKey] != "" || srv.Annotations[requestedByKey] != "" || srv.Annotations[requestKey] != "" {
+		srv.Annotations[approvedByKey] != "" || srv.Annotations[requestedByKey] != "" || srv.Annotations[requestKey] != "" || srv.Annotations[requestUIDKey] != "" {
 		t.Fatalf("server %+v %v", srv.Spec, srv.Annotations)
 	}
 	got := sink.last()
@@ -194,7 +194,11 @@ func TestRequesterWithdrawsAWaitingRequest(t *testing.T) {
 		verb string
 		ck   *http.Cookie
 	}{{"approve", approver}, {"deny", approver}, {"withdraw", user01}} {
-		if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/"+step.verb, step.ck, DecisionInput{}); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "already withdrawn") {
+		in := DecisionInput{}
+		if step.verb != "withdraw" {
+			in.UID = req.UID
+		}
+		if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/"+step.verb, step.ck, in); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "already withdrawn") {
 			t.Errorf("%s after withdraw: %d %s", step.verb, r.Code, r.Body)
 		}
 	}

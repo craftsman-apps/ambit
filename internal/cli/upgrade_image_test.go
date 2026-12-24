@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // setConsoleImage makes the fake cluster's ambit-controller Deployment run image, as after an upgrade that kept a pinned tag.
@@ -113,5 +116,77 @@ func TestUpgradeWarnsAboutOldConsoleImageTagInValuesFile(t *testing.T) {
 	code, s := r.run("upgrade", "-f", r.path("values.yaml"), "--yes")
 	if code != 0 || !strings.Contains(s, "console.image.tag is 0.4.0") {
 		t.Fatalf("exit %d\n%s", code, s)
+	}
+}
+
+// clearConsoleContainers removes every container from the cluster's Deployments, so no expected container is found.
+func clearConsoleContainers(t *testing.T, r *installRig) {
+	t.Helper()
+	list, err := r.kube.AppsV1().Deployments("ambit-system").List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range list.Items {
+		d := &list.Items[i]
+		d.Spec.Template.Spec.Containers, d.Spec.Template.Spec.InitContainers = nil, nil
+		if _, err := r.kube.AppsV1().Deployments("ambit-system").Update(context.Background(), d, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Issue 1293: when the images cannot be checked, the upgrade says so and ends with a warning, never a plain success.
+func TestUpgradeWarnsWhenConsoleImagesWereNotChecked(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		breakIt   func(*testing.T, *installRig)
+		want      string
+		valuesArg bool
+	}{
+		{"deployments cannot be listed", func(_ *testing.T, r *installRig) {
+			applied, unlabelled := false, 0
+			r.helm.afterApply = func(string) { // r.run's default also makes the namespace; do it here
+				applied = true
+				_, _ = r.kube.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ambit-system"}}, metav1.CreateOptions{})
+			}
+			r.kube.PrependReactor("list", "deployments", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if !applied {
+					return false, nil, nil
+				}
+				if la, ok := action.(k8stesting.ListAction); ok && la.GetListRestrictions().Labels.Empty() {
+					unlabelled++
+					if unlabelled == 2 { // the first is WaitWorkloads; the second is the image check
+						return true, nil, errors.New("deployments is forbidden")
+					}
+				}
+				return false, nil, nil
+			})
+		}, "the Deployments could not be listed", false},
+		{"stored values cannot be read", func(_ *testing.T, r *installRig) {
+			r.helm.valuesErr = errors.New("secrets is forbidden")
+		}, "the stored values could not be read", true},
+		{"no expected containers", clearConsoleContainers, "no container in namespace ambit-system runs the image from", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRig(t)
+			r.helm.list = installed("0.4.0", "deployed", time.Now().Add(-time.Hour))
+			tc.breakIt(t, r)
+			args := []string{"upgrade", "--yes"}
+			if tc.valuesArg {
+				args = append(args, "-f", r.path("values.yaml"))
+			}
+			code, s := r.run(args...)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, s)
+			}
+			for _, want := range []string{"The images of the Ambit Deployments were not checked", tc.want, "! Ambit 0.5.0 is upgraded", "were not checked (see above)"} {
+				if !strings.Contains(s, want) {
+					t.Errorf("missing %q\n%s", want, s)
+				}
+			}
+			if strings.Contains(s, "✓ Ambit 0.5.0 is upgraded") {
+				t.Errorf("the upgrade ends with a plain success\n%s", s)
+			}
+		})
 	}
 }

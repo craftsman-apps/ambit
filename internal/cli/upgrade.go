@@ -457,26 +457,41 @@ func imageRepoTag(image string) (repo, tag string, digestOnly bool) {
 	return base, "", hasDigest
 }
 
-// consoleImageProblem compares the images of the Ambit Deployments with the version of the chart (#1293). It lists
-// only containers whose repository is the console image repository; a digest-only image and the right tag pass.
-func consoleImageProblem(ctx context.Context, c *kube.Clients, ns string, all map[string]any, allErr error, target string) string {
+// imageVerification is the result of checking the Ambit Deployments against the version of the chart (#1293).
+// Problem is a confirmed mismatch; Unchecked says why the images could not be checked. At most one is set.
+type imageVerification struct {
+	Problem   string
+	Unchecked string
+}
+
+// consoleImageCheck compares the images of the Ambit Deployments with the version of the chart (#1293). It lists
+// only containers whose repository is the console image repository; a digest-only image and the right tag pass. A
+// failed read of the values or list of Deployments, or no container from the console repository, is Unchecked: never
+// reported as a confirmed pass.
+func consoleImageCheck(ctx context.Context, c *kube.Clients, ns string, all map[string]any, allErr error, target string) imageVerification {
 	if target == "dev" || target == "" {
-		return ""
+		return imageVerification{}
+	}
+	if allErr != nil {
+		return imageVerification{Unchecked: fmt.Sprintf("The images of the Ambit Deployments were not checked: the stored values could not be read (%v)", allErr)}
 	}
 	repo := "ghcr.io/craftsman-apps/ambit-console"
-	if allErr == nil {
-		if r, ok := lookup(all, "console.image.repository").(string); ok && r != "" {
-			repo = r
-		}
+	if r, ok := lookup(all, "console.image.repository").(string); ok && r != "" {
+		repo = r
 	}
 	deps, err := c.Kube.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return ""
+		return imageVerification{Unchecked: fmt.Sprintf("The images of the Ambit Deployments were not checked: the Deployments could not be listed (%v)", err)}
 	}
 	var bad []string
+	checked := 0
 	check := func(deploy string, name, image string) {
 		r, tag, digestOnly := imageRepoTag(image)
-		if r != repo || (tag == "" && digestOnly) || tag == target {
+		if r != repo {
+			return
+		}
+		checked++
+		if (tag == "" && digestOnly) || tag == target {
 			return
 		}
 		bad = append(bad, fmt.Sprintf("%s (%s) runs %s", deploy, name, image))
@@ -489,11 +504,14 @@ func consoleImageProblem(ctx context.Context, c *kube.Clients, ns string, all ma
 			check(d.Name, ct.Name, ct.Image)
 		}
 	}
+	if checked == 0 {
+		return imageVerification{Unchecked: fmt.Sprintf("The images of the Ambit Deployments were not checked: no container in namespace %s runs the image from %s", ns, repo)}
+	}
 	if len(bad) == 0 {
-		return ""
+		return imageVerification{}
 	}
 	sort.Strings(bad)
-	return fmt.Sprintf("The Ambit Deployments do not run the image of %s: %s", target, strings.Join(bad, "; "))
+	return imageVerification{Problem: fmt.Sprintf("The Ambit Deployments do not run the image of %s: %s", target, strings.Join(bad, "; "))}
 }
 
 // warnServerNames shows, before the question, the Servers that check H10 names: a Server that runs from an image, speaks

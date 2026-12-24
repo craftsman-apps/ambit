@@ -858,6 +858,7 @@ func TestUpgradeWarnsAboutTheValkeyVolume(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newInstallRig(t)
 			version = "0.10.0" // the CLI, and so the chart it installs; the rig puts the old value back
+			setConsoleImage(t, r, "ghcr.io/craftsman-apps/ambit-console:0.10.0")
 			r.helm.list, r.helm.values = installed(tc.from, "deployed", time.Now()), map[string]map[string]any{"ambit/user": tc.values}
 			r.ctrl = fakeCtrl(nil)
 			code, s := r.run("upgrade", "--yes")
@@ -885,6 +886,7 @@ func TestUpgradeWarnsThatTheValkeyVolumeIsRemoved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newInstallRig(t)
 			version = "0.10.0"
+			setConsoleImage(t, r, "ghcr.io/craftsman-apps/ambit-console:0.10.0")
 			r.helm.list, r.helm.values = installed("0.10.0", "deployed", time.Now()), map[string]map[string]any{"ambit/user": limits(nil), "ambit/all": limits(nil)}
 			os.WriteFile(r.path("f.yaml"), []byte(tc.file), 0o600)
 			code, s := r.run("upgrade", "--yes", "-f", r.path("f.yaml"))

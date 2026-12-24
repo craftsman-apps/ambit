@@ -380,19 +380,25 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 		return err
 	}
 	all, allErr := h.Values(names.app, true)
-	imageProblem := ""
+	var images imageVerification
+	imageWarning := ""
 	if verifyImages {
-		imageProblem = consoleImageProblem(ctx, c, ns, all, allErr, charts.Version)
-		if imageProblem != "" {
-			p.Line("%s %s", p.Mark("warn"), imageProblem)
+		images = consoleImageCheck(ctx, c, ns, all, allErr, charts.Version)
+		switch {
+		case images.Problem != "":
+			p.Line("%s %s", p.Mark("warn"), images.Problem)
+			imageWarning = fmt.Sprintf("but the Ambit Deployments do not run the image of %s (see above)", charts.Version)
+		case images.Unchecked != "":
+			p.Line("%s %s", p.Mark("warn"), images.Unchecked)
+			imageWarning = "but the images of the Ambit Deployments were not checked (see above)"
 		}
 	}
 	if allErr == nil {
 		if console, _ := all["console"].(map[string]any); isLocaltestURL(fmt.Sprint(console["url"])) {
 			// The same rule as ambit check: a local try has no production checklist.
 			p.Line("Production checklist: skipped, because console.url is under localtest.me (ambit check --production shows it)")
-			if imageProblem != "" {
-				p.Line("%s Ambit %s is %s in context %s, namespace %s, but the Ambit Deployments do not run the image of %s (see above)", p.Mark("warn"), chartVersion(charts), done, c.Context, ns, charts.Version)
+			if imageWarning != "" {
+				p.Line("%s Ambit %s is %s in context %s, namespace %s, %s", p.Mark("warn"), chartVersion(charts), done, c.Context, ns, imageWarning)
 			} else {
 				p.Line("%s Ambit %s is %s in context %s, namespace %s", p.Mark("ok"), chartVersion(charts), done, c.Context, ns)
 			}
@@ -406,8 +412,8 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 		p.Line("%s Ambit %s is %s in context %s, namespace %s, and healthy; the production checklist has failures (exit 3)", p.Mark("warn"), chartVersion(charts), done, c.Context, ns)
 		return exitCode(out.ExitProductionFailed)
 	}
-	if imageProblem != "" {
-		p.Line("%s Ambit %s is %s in context %s, namespace %s, but the Ambit Deployments do not run the image of %s (see above)", p.Mark("warn"), chartVersion(charts), done, c.Context, ns, charts.Version)
+	if imageWarning != "" {
+		p.Line("%s Ambit %s is %s in context %s, namespace %s, %s", p.Mark("warn"), chartVersion(charts), done, c.Context, ns, imageWarning)
 		return nil
 	}
 	p.Line("%s Ambit %s is %s in context %s, namespace %s", p.Mark("ok"), chartVersion(charts), done, c.Context, ns)

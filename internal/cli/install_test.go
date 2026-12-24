@@ -72,7 +72,9 @@ func newInstallRig(t *testing.T, objs ...runtime.Object) *installRig {
 		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ambit-system", Labels: labels},
 			Spec: appsv1.DeploymentSpec{Replicas: &one}, Status: appsv1.DeploymentStatus{ReadyReplicas: 1, UpdatedReplicas: 1}}
 	}
-	cs := fake.NewSimpleClientset(append([]runtime.Object{ready("ambit-controller", nil),
+	controller := ready("ambit-controller", nil)
+	controller.Spec.Template.Spec.Containers = []corev1.Container{{Name: "controller", Image: "ghcr.io/craftsman-apps/ambit-console:" + version}}
+	cs := fake.NewSimpleClientset(append([]runtime.Object{controller,
 		ready("ambit", map[string]string{"gateway.networking.k8s.io/gateway-name": "ambit"})}, objs...)...)
 	cs.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &k8sversion.Info{Major: "1", Minor: "31", GitVersion: "v1.31.2"}
 	r := &installRig{t: t, helm: &fakeHelm{}, kube: cs, kc: kc, dir: dir,

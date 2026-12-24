@@ -221,7 +221,7 @@ func TestAppDenialAndUnknownRequestAreRecorded(t *testing.T) {
 		got["ambit.app.url"] != "https://mcp.example.com/v1/mcp" || got["ambit.app.comment"] != "use the official server" || got["ambit.app.image"] != "" {
 		t.Errorf("denied: %v", got)
 	}
-	if r := do(t, h, "POST", "/api/server-requests/nothing-x1/approve", user11, DecisionInput{}); r.Code != http.StatusNotFound {
+	if r := do(t, h, "POST", "/api/server-requests/nothing-x1/approve", user11, DecisionInput{UID: "some-uid"}); r.Code != http.StatusNotFound {
 		t.Fatalf("unknown: %d", r.Code)
 	}
 	if got := sink.last(); got["ambit.app.action"] != "approve-refused" || got["ambit.app.request"] != "nothing-x1" || got["ambit.app.refused_reason"] != "no such request" {

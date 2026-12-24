@@ -35,15 +35,16 @@ const (
 	ToolsRefused      = "tools-approve-refused"
 )
 
-// Annotations on a Server. The console sets requested-by and server-request when an approval creates the Server (added-by
-// instead, when an admin adds it directly), and
+// Annotations on a Server. The console sets requested-by, approved-by, server-request and server-request-uid when an
+// approval creates the Server (added-by instead, when an admin adds it directly), and
 // removed-by and removed-by-role just before it deletes the Server for a signed-in person, so the controller can name
 // that person in the removal record.
 const (
 	AnnRequestedBy   = "ambitproject.dev/requested-by"
 	AnnApprovedBy    = "ambitproject.dev/approved-by"
 	AnnRequest       = "ambitproject.dev/server-request"
-	AnnAddedBy       = "ambitproject.dev/added-by" // an admin added the Server directly: no request, no approval
+	AnnRequestUID    = "ambitproject.dev/server-request-uid" // UID of the ServerRequest; a replacement request needs a new Server
+	AnnAddedBy       = "ambitproject.dev/added-by"           // an admin added the Server directly: no request, no approval
 	AnnRemovedBy     = "ambitproject.dev/removed-by"
 	AnnRemovedByRole = "ambitproject.dev/removed-by-role"
 )

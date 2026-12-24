@@ -43,8 +43,8 @@ export type ModelView = {
   allowedGroups: string[]; allowedUsers: string[]; allSignedIn: boolean; ready: string; message?: string;
   price: ModelPrice | null;
   // Admins only. keySecret: the Secret of credentialsRef ("" with the gateway's cloud identity). consoleKey: the console
-  // created it for this model, so an admin can change the key.
-  keySecret?: string; consoleKey?: boolean; baseURL?: string;
+  // created it for this model, so an admin can change the key. baseURL and additionalBaseURLs hide a user name or password.
+  keySecret?: string; consoleKey?: boolean; baseURL?: string; additionalBaseURLs?: string[];
 };
 // A model's price and the suggestion from LiteLLM's list (admins only).
 export type PriceInfo = {

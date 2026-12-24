@@ -3,9 +3,11 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -127,17 +129,52 @@ func TestDecisionOnAReplacedRequestIsRefused(t *testing.T) {
 	}
 }
 
-// Issue 1247: a model's base URL with a user name or password is refused next to its field.
+// Issue 1247: a model's base URL with a user name or password is refused next to its field, for every address form.
 func TestAddModelRefusesUserInfoInBaseURL(t *testing.T) {
-	e := modelFixture(t, false, interceptor.Funcs{})
-	in := enteredInput("op1abcde", "selfhosted")
-	in.BaseURL = "https://user:secret@vllm.example/v1"
-	r := do(t, e.h, "POST", "/api/models", e.ck, in)
-	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "user name or password") || strings.Contains(r.Body.String(), "user:secret") {
-		t.Fatalf("base URL with user info: %d %s", r.Code, r.Body)
-	}
-	if ms, secs := e.models(t), e.secrets(t); len(ms) != 0 || len(secs) != 0 {
-		t.Fatalf("something was created: %v %v", ms, secs)
+	for _, tc := range []struct {
+		name     string
+		url      string
+		refused  bool
+		secrets  []string
+		wantText string
+	}{
+		{"user name only", "https://alice@vllm.example/v1", true, []string{"alice"}, "user name or password"},
+		{"password only", "https://:s3cr3t@vllm.example/v1", true, []string{"s3cr3t"}, "user name or password"},
+		{"percent escapes", "https://al%40ice:p%3Ass@vllm.example/v1", true, []string{"al%40ice", "p%3Ass"}, "user name or password"},
+		{"space in password", "https://alice:pa ss@vllm.example/v1", true, []string{"alice", "pa ss"}, "user name or password"},
+		{"IPv6 with credentials", "https://alice:s3cr3t@[2001:db8::1]:8443/v1", true, []string{"alice", "s3cr3t"}, "user name or password"},
+		{"IPv6 without credentials", "https://[2001:db8::1]:8443/v1", false, nil, ""},
+		{"at sign in the path", "https://vllm.example/v1/models/@team", false, nil, ""},
+		{"upper case scheme with credentials", "HTTPS://alice:s3cr3t@vllm.example/v1", true, []string{"alice", "s3cr3t"}, "user name or password"},
+		{"missing scheme with credentials", "alice:s3cr3t@vllm.example/v1", true, []string{"alice", "s3cr3t"}, "must look like"},
+		{"scheme relative with credentials", "//alice:s3cr3t@vllm.example/v1", true, []string{"alice", "s3cr3t"}, "must look like"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := modelFixture(t, false, interceptor.Funcs{})
+			in := enteredInput("op1abcde", "selfhosted")
+			in.BaseURL = tc.url
+			r := do(t, e.h, "POST", "/api/models", e.ck, in)
+			if !tc.refused {
+				if r.Code != http.StatusCreated {
+					t.Fatalf("base URL %q: %d %s", tc.url, r.Code, r.Body)
+				}
+				if ms := e.models(t); len(ms) != 1 || ms[0].Spec.BaseURL != tc.url {
+					t.Fatalf("model stored %+v, want base URL %q", ms, tc.url)
+				}
+				return
+			}
+			if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), tc.wantText) {
+				t.Fatalf("base URL with user info: %d %s", r.Code, r.Body)
+			}
+			for _, secret := range tc.secrets {
+				if strings.Contains(r.Body.String(), secret) || strings.Contains(e.logs.String(), secret) {
+					t.Errorf("the refusal or log carries the credential %q: %s / %s", secret, r.Body, e.logs)
+				}
+			}
+			if ms, secs := e.models(t), e.secrets(t); len(ms) != 0 || len(secs) != 0 {
+				t.Fatalf("something was created: %v %v", ms, secs)
+			}
+		})
 	}
 }
 
@@ -145,16 +182,244 @@ func TestAddModelRefusesUserInfoInBaseURL(t *testing.T) {
 func TestModelViewCarriesASanitizedBaseURL(t *testing.T) {
 	h, c, a := serversFixture(t)
 	m := &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "selfhosted", Namespace: testNS},
-		Spec: v1.ModelSpec{Provider: "OpenAI", Model: "local-model", BaseURL: "https://user:secret@vllm.example/v1"}}
+		Spec: v1.ModelSpec{Provider: "OpenAI", Model: "local-model", BaseURL: "https://user:secret@vllm.example/v1",
+			AdditionalEndpoints: []v1.ModelEndpoint{{BaseURL: "https://epuser:epsecret@vllm2.example/v1"}, {BaseURL: "http://plain.example/v1"}}}}
 	if err := c.Create(t.Context(), m); err != nil {
 		t.Fatal(err)
 	}
 	r := do(t, h, "GET", "/api/models", user(a, "user10@example.com", RoleAdmin), nil)
-	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"baseURL":"https://***@vllm.example/v1"`) || strings.Contains(r.Body.String(), "user:secret") {
-		t.Fatalf("admin models: %d %s", r.Code, r.Body)
+	body := r.Body.String()
+	for _, want := range []string{`"baseURL":"https://***@vllm.example/v1"`, `"additionalBaseURLs":["https://***@vllm2.example/v1","http://plain.example/v1"]`} {
+		if r.Code != http.StatusOK || !strings.Contains(body, want) {
+			t.Fatalf("admin models missing %q: %d %s", want, r.Code, body)
+		}
+	}
+	for _, secret := range []string{"user:secret", "epuser", "epsecret"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("admin models carry %q: %s", secret, body)
+		}
 	}
 	r = do(t, h, "GET", "/api/models", user(a, "user01@example.com", RoleViewer, "eng"), nil)
-	if strings.Contains(r.Body.String(), "baseURL") || strings.Contains(r.Body.String(), "user:secret") {
-		t.Fatalf("viewer models carry the base URL: %s", r.Body)
+	body = r.Body.String()
+	for _, secret := range []string{"baseURL", "additionalBaseURLs", "user:secret", "epuser", "epsecret", "vllm.example", "vllm2.example", "plain.example"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("viewer models carry %q: %s", secret, body)
+		}
+	}
+}
+
+// Issue 1247: a decision without a UID is refused before the request is read, so it cannot touch a replacement.
+func TestDecisionWithoutUIDIsRefusedBeforeTheLookup(t *testing.T) {
+	for _, verb := range []string{"approve", "deny"} {
+		t.Run(verb, func(t *testing.T) {
+			gets, writes := 0, 0
+			h, _, a := raceFixture(t, nil, interceptor.Funcs{
+				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*v1.ServerRequest); ok {
+						gets++
+					}
+					return cl.Get(ctx, key, obj, opts...)
+				},
+				SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					if _, ok := obj.(*v1.ServerRequest); ok {
+						writes++
+					}
+					return cl.SubResource(sub).Update(ctx, obj, opts...)
+				},
+			})
+			r := do(t, h, "POST", "/api/server-requests/anything/"+verb, user(a, "user11@example.com", RoleApprover), map[string]any{})
+			if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "UID") || !strings.Contains(r.Body.String(), "Reload the page") {
+				t.Fatalf("%s without uid: %d %s", verb, r.Code, r.Body)
+			}
+			if gets != 0 || writes != 0 {
+				t.Fatalf("%s without uid read %d times and wrote status %d times", verb, gets, writes)
+			}
+		})
+	}
+}
+
+// Issue 1247: a replacement request whose pull request is already merged is refused for its UID before followPR can
+// decide it, with no status write.
+func TestDecisionOnAReplacementWithAMergedPullRequestDoesNotWriteStatus(t *testing.T) {
+	for _, verb := range []string{"approve", "deny"} {
+		t.Run(verb, func(t *testing.T) {
+			const branch = "ambit/add-server-everything-1700000000"
+			repo := &stateRepo{states: map[string]PullRequestState{branch: {PullRequest: PullRequest{Number: 7, Branch: branch}, Merged: true, MergedAt: time.Now()}}}
+			writes := 0
+			h, c, a := raceFixture(t, &GitOps{Repo: repo, Repository: "acme/config", Branch: "main", Dir: "ambit"},
+				interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					if _, ok := obj.(*v1.ServerRequest); ok {
+						writes++
+					}
+					return cl.SubResource(sub).Update(ctx, obj, opts...)
+				}})
+			req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
+			var old v1.ServerRequest
+			if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: req.Name}, &old); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Delete(t.Context(), &old); err != nil {
+				t.Fatal(err)
+			}
+			replacement := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: testNS, UID: types.UID("replacement-uid")},
+				Spec: v1.ServerRequestSpec{ServerName: "everything", RequestedBy: "user01@example.com", Server: v1.ServerSpec{Image: timeDigest, Transport: "stdio"}}}
+			if err := c.Create(t.Context(), replacement); err != nil {
+				t.Fatal(err)
+			}
+			var rep v1.ServerRequest
+			if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: req.Name}, &rep); err != nil {
+				t.Fatal(err)
+			}
+			rep.Status = v1.ServerRequestStatus{PullRequestBranch: branch, PullRequestBy: "user11@example.com"}
+			if err := c.Status().Update(t.Context(), &rep); err != nil {
+				t.Fatal(err)
+			}
+			r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/"+verb, user(a, "user11@example.com", RoleApprover), map[string]any{"uid": req.UID})
+			if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "replaced after you opened the page") || !strings.Contains(r.Body.String(), "Reload the page") {
+				t.Fatalf("%s on a replacement: %d %s", verb, r.Code, r.Body)
+			}
+			if writes != 0 || repo.calls != 0 {
+				t.Fatalf("%s wrote status %d times and followed the pull request %d times", verb, writes, repo.calls)
+			}
+			got := requestOf(t, c, req.Name)
+			if got.Status.Decision != "" || got.Status.PullRequestBranch != branch || got.Status.PullRequestBy != "user11@example.com" || got.Status.DecidedAt != nil {
+				t.Fatalf("the replacement changed: %+v", got.Status)
+			}
+		})
+	}
+}
+
+// Issue 1247: a replacement request with the same names cannot inherit the approval of the Server that the first
+// request made.
+func TestApprovalOnAReplacementRequestDoesNotInheritAnotherServersApproval(t *testing.T) {
+	h, c, a := serversFixture(t)
+	user01 := user(a, "user01@example.com", RoleViewer)
+	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user01, RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: req.UID}); r.Code != http.StatusOK {
+		t.Fatalf("first approval: %d %s", r.Code, r.Body)
+	}
+	var old v1.ServerRequest
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: req.Name}, &old); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(t.Context(), &old); err != nil {
+		t.Fatal(err)
+	}
+	replacement := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: testNS, UID: types.UID("replacement-uid")},
+		Spec: v1.ServerRequestSpec{ServerName: "everything", RequestedBy: "user01@example.com", Server: v1.ServerSpec{Image: timeDigest, Transport: "stdio"}}}
+	if err := c.Create(t.Context(), replacement); err != nil {
+		t.Fatal(err)
+	}
+	r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user12@example.com", RoleApprover), DecisionInput{UID: uidOfRequest(t, c, req.Name)})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "already exists for another request") || !strings.Contains(r.Body.String(), "deny this request") {
+		t.Fatalf("replacement approval: %d %s", r.Code, r.Body)
+	}
+	got := requestOf(t, c, req.Name)
+	if got.Status.Decision != "" || got.Status.PullRequestBy != "" || got.Status.DecidedAt != nil {
+		t.Fatalf("the replacement was decided: %+v", got.Status)
+	}
+	srv, ok := getServer(t, c, "everything")
+	if !ok || srv.Spec.Image != echoDigest || srv.Annotations[requestUIDKey] != req.UID {
+		t.Fatalf("the first server changed: %+v %v", srv.Spec, srv.Annotations)
+	}
+}
+
+// Issue 1247: recovery from a failed or duplicate create requires both the request name and the request UID annotation.
+func TestServerRecoveryRequiresTheSameRequestUID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ann  func(reqName, uid string) map[string]string
+	}{
+		{"different request UID", func(name, _ string) map[string]string {
+			return map[string]string{requestKey: name, requestUIDKey: "old-request-uid"}
+		}},
+		{"missing request UID", func(name, _ string) map[string]string { return map[string]string{requestKey: name} }},
+		{"another request", func(_, _ string) map[string]string {
+			return map[string]string{requestKey: "other-request", requestUIDKey: "other-uid"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, c, a := serversFixture(t)
+			req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
+			if err := c.Create(t.Context(), &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "everything", Namespace: testNS, Annotations: tc.ann(req.Name, req.UID)},
+				Spec: v1.ServerSpec{Image: timeDigest, Transport: "stdio"}}); err != nil {
+				t.Fatal(err)
+			}
+			r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: req.UID})
+			if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "already exists for another request") || !strings.Contains(r.Body.String(), "deny this request") {
+				t.Fatalf("approval: %d %s", r.Code, r.Body)
+			}
+			got := requestOf(t, c, req.Name)
+			if got.Status.Decision != "" || got.Status.PullRequestBy != "" || got.Status.DecidedAt != nil {
+				t.Fatalf("the request was decided: %+v", got.Status)
+			}
+			if srv, ok := getServer(t, c, "everything"); !ok || srv.Spec.Image != timeDigest {
+				t.Fatalf("the existing server changed: %+v", srv)
+			}
+		})
+	}
+	t.Run("create error with another server", func(t *testing.T) {
+		h, c, a := raceFixture(t, nil, interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*v1.Server); ok {
+				return errors.New("connection reset by peer")
+			}
+			return cl.Create(ctx, obj, opts...)
+		}})
+		req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
+		if err := c.Create(t.Context(), &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "everything", Namespace: testNS, Annotations: map[string]string{requestKey: "other-request", requestUIDKey: "other-uid"}},
+			Spec: v1.ServerSpec{Image: timeDigest, Transport: "stdio"}}); err != nil {
+			t.Fatal(err)
+		}
+		r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: req.UID})
+		if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "already exists for another request") {
+			t.Fatalf("approval after a lost create: %d %s", r.Code, r.Body)
+		}
+		if got := requestOf(t, c, req.Name); got.Status.PullRequestBy != "" || got.Status.DecidedAt != nil || got.Status.Decision != "" {
+			t.Fatalf("claim left behind: %+v", got.Status)
+		}
+	})
+}
+
+// proposalListRepo refuses to open a pull request and lists other open pull requests, for lost-answer recovery tests.
+type proposalListRepo struct {
+	recordingRepo
+	open    []PullRequest
+	openErr error
+}
+
+func (r *proposalListRepo) OpenPullRequest(context.Context, string, string, string, FileChange) (PullRequest, error) {
+	return PullRequest{}, r.openErr
+}
+func (r *proposalListRepo) OpenPullRequests(context.Context) ([]PullRequest, error) {
+	return r.open, nil
+}
+
+// Issue 1247: GitOps recovery from a lost answer takes only a pull request with the same request UID.
+func TestGitOpsRecoveryRequiresTheSameRequestUID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		uid  string
+	}{
+		{"different request UID", "old-request-uid"},
+		{"missing request UID", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &proposalListRepo{openErr: errors.New("connection reset by peer"),
+				open: []PullRequest{{Number: 5, URL: "u5", Branch: "ambit/add-server-everything-1796471842", Author: "user11@example.com", RequestUID: tc.uid}}}
+			g, f := gitopsRace(repo, interceptor.Funcs{})
+			h, c, a := raceFixture(t, g, f)
+			req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: timeDigest}).Body.String())
+			r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{UID: req.UID})
+			if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "already adds everything for another request") || !strings.Contains(r.Body.String(), "deny this request") {
+				t.Fatalf("approval: %d %s", r.Code, r.Body)
+			}
+			got := requestOf(t, c, req.Name)
+			if got.Status.PullRequest != "" || got.Status.PullRequestBranch != "" || got.Status.PullRequestBy != "" || got.Status.DecidedAt != nil || got.Status.Decision != "" {
+				t.Fatalf("the request is linked or claimed: %+v", got.Status)
+			}
+			if len(repo.files) != 0 {
+				t.Fatalf("a pull request was opened: %+v", repo.files)
+			}
+		})
 	}
 }

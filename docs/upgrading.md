@@ -81,7 +81,7 @@ The same holds for every other value that the old chart set and the new chart ch
 
 If your values set `console.image.tag` to a version other than the one you upgrade to, `ambit upgrade` names the tag and the new version before it asks `Upgrade? [y/N]`. Set `console.image.tag` to the new version in your values file and pass it with `-f` (with `--reuse-values` to keep the other stored values), or with Helm: `--reset-then-reuse-values --set console.image.tag=<version>`. With `--yes` or no terminal it prints the warning and goes on.
 
-After the upgrade, `ambit upgrade` reads the containers of the Ambit Deployments and ends with a warning instead of a success when they do not run the new image. A mirror with the right tag, an image named by digest and a tag followed by a digest give no warning.
+After the upgrade, `ambit upgrade` reads the containers of the Ambit Deployments and ends with a warning instead of a success when they do not run the new image, or when the images were not checked (the stored values could not be read, the Deployments could not be listed, or no container runs the console image repository). A mirror with the right tag, an image named by digest and a tag followed by a digest give no warning.
 
 ## What you see while an upgrade runs
 

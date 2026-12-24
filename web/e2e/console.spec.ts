@@ -235,8 +235,9 @@ test("Audit lists MCP app requests and refused approvals", async ({ page }) => {
   const name = `ui-audit-${Date.now().toString(36)}`;
   const req = await page.request.post("/api/server-requests", { data: { serverName: name, url: "https://mcp.example.com/audit" } });
   expect(req.status()).toBe(201);
-  const reqName = (await req.json()).name;
-  expect((await page.request.post(`/api/server-requests/${reqName}/approve`, { data: {} })).status()).toBe(403); // own request
+  const created = await req.json();
+  const reqName = created.name;
+  expect((await page.request.post(`/api/server-requests/${reqName}/approve`, { data: { uid: created.uid } })).status()).toBe(403); // own request
 
   await goTo(page, "Audit");
   await page.locator("#audit-mode").selectOption("approvals");

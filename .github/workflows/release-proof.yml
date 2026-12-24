@@ -7,7 +7,8 @@ name: release-proof
 #     (test/bench.sh); then `ambit upgrade` (built from the candidate) moves the same cluster to the candidate (the upgrade a
 #     customer makes), and the candidate is measured with the same settings, on the same cluster, right after the previous
 #     release. Both benches start after the same settle step (every pod Ready, then the same fixed wait: SETTLE of
-#     test/bench.sh). Only then does the candidate run the Pod Security check and test/contracts.sh. A comparison of two
+#     test/bench.sh). Only then does the candidate run the Pod Security check, test/contracts.sh and test/stress.sh (the
+#     breaking point, a check). A comparison of two
 #     releases is fair only when both were measured under the same conditions: before this order, the previous release was
 #     measured first on a fresh cluster and the candidate second, on another cluster, after the upgrade and the contracts, and
 #     every case of the candidate looked slower (the direct baselines, which do not pass Ambit, were 2.4 to 4 times slower at
@@ -15,8 +16,10 @@ name: release-proof
 #     every run (bench/*/runs.tsv, node-cpu.log); hack/proven-report.py shows the comparison only when the direct baselines of
 #     the two releases agree.
 #   - restarts: the previous release, `ambit upgrade`, then test/restarts.sh on the upgraded candidate.
-#   - rollback: test/rollback.sh on a fresh cluster; then test/stress.sh for the candidate and for the previous release, on
-#     this one machine (suites/stress.json and suites/stress-previous.json; only the candidate's is a check).
+#   - rollback: test/rollback.sh on a fresh cluster, and the upload of its verdict; then, for information, test/stress.sh
+#     for the candidate and for the previous release on this one machine (suites/stress-compare.json and
+#     suites/stress-previous.json, artifact proof-load-limit). The pair never fails the run. It starts from fresh clusters,
+#     so it is not comparable with suites/stress.json.
 #   Each job uploads its own files and then fails when one of its suites failed, so that "rerun failed jobs" repeats only
 #   that job. A pass=false is always investigated first; a rerun without a finding is only for a GitHub machine problem.
 #     With measure_only (a dispatch only) the run does only plan, measure, restarts, rollback and collect, under the name
@@ -28,8 +31,9 @@ name: release-proof
 #     Until packages AP6 and AP7 are in the commit, the plan job sees that their files are missing and these two jobs are
 #     skipped with a notice.
 #   - collect: one artifact ambit-proven-<commit> with runner.json (the machine of the speed numbers), runner-restarts.json,
-#     runner-rollback.json, the bench results of both versions, the suite results (stress, stress-previous, restarts,
-#     rollback, pod-security, attack-results) and summary.json. The run fails when any suite or job failed.
+#     runner-rollback.json, the bench results of both versions, the suite results (stress, restarts, rollback,
+#     pod-security, attack-results), the pair of load limits (stress-compare, stress-previous) and summary.json. The run
+#     fails when any suite or job failed.
 # release.yml (job proof) stops a release tag when no successful run of this workflow exists for the tagged commit. The run
 # is named "release-proof <commit>" so that it can be found (.github/scripts/proof-find.sh). The numbers say "measured on a
 # GitHub-hosted runner": the runner's label, image, CPU and memory are in runner.json.
@@ -142,14 +146,15 @@ jobs:
   measure:
     needs: plan
     runs-on: ubuntu-latest
-    # Above the sum of the step limits below, as in the two other jobs with a cluster.
-    timeout-minutes: 350
+    # Above the sum of the step limits below, as in the two other jobs with a cluster. 360 is the most a hosted job can have.
+    timeout-minutes: 360
     permissions: { contents: read }
     outputs:
       contracts: "${{ steps.contracts.outcome }}"
       pod-security: "${{ steps.podsec.outcome }}"
       bench-previous: "${{ steps.bench_previous.outcome }}"
       bench-candidate: "${{ steps.bench_candidate.outcome }}"
+      stress: "${{ steps.stress.outcome }}"
     env:
       PROOF: ${{ github.workspace }}/ambit-proven
       RUNNER_JSON: ${{ github.workspace }}/ambit-proven/runner.json
@@ -159,7 +164,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
       - uses: ./.github/actions/proof-setup
-        timeout-minutes: 30
+        timeout-minutes: 20
         with:
           runner-json: ${{ env.RUNNER_JSON }}
           about: "the previous release and the candidate were measured one after the other in the same job, on the same runner"
@@ -173,7 +178,7 @@ jobs:
       - name: The previous release, installed from the published charts
         id: install_previous
         if: steps.cluster1.outcome == 'success'
-        timeout-minutes: 30
+        timeout-minutes: 20
         run: .github/scripts/proof-previous.sh install "${PREVIOUS_TAG#v}" "$RUNNER_TEMP/previous"
       # AMBIT_CHART and AMBIT_EXTRA_VALUES (test/lib.sh) keep the previous chart and image when the suite runs `helm upgrade ambit charts/ambit`.
       # SETTLE: the bench waits until every pod is Ready and then BENCH_SETTLE seconds, as it does for the candidate below.
@@ -197,7 +202,7 @@ jobs:
       - name: ambit upgrade to the candidate
         id: upgrade
         if: steps.install_previous.outcome == 'success'
-        timeout-minutes: 30
+        timeout-minutes: 20
         run: .github/scripts/proof-upgrade.sh
       # The same bench, the same settings, the same SETTLE; no AMBIT_CHART, so the suite's `helm upgrade` keeps the candidate chart.
       - name: "Candidate: test/bench.sh"
@@ -254,8 +259,24 @@ jobs:
           path: ${{ runner.temp }}/attack-contracts
           retention-days: 7
           if-no-files-found: warn
+
+      # AP9: stress on the upgraded candidate cluster, after everything that needs a healthy gateway: the suite raises the load
+      # until the gateway fails. It writes $OUT/stress.json and exits 0 when it wrote it (pass is read from the file); a
+      # non-zero exit is a setup error.
+      - name: "Candidate: test/stress.sh (breaking point)"
+        id: stress
+        if: steps.upgrade.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 45
+        env:
+          OUT: "${{ github.workspace }}/ambit-proven/suites"
+          # The sender pod shares the runner's 4 CPUs with Ambit. With the default 2048 requests in flight a fast runner reaches
+          # 800 req/s with 8-10 s latencies, the sender skips ticks and the step is an invalid measurement, not a breaking point
+          # ("breaking point unknown"); 32768 in flight lets the rate be sent as planned until the candidate itself fails.
+          MAX_IN_FLIGHT: "32768"
+        run: test/stress.sh
       - name: "Cluster 1: diagnostics"
-        if: ${{ !cancelled() && (steps.cluster1.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.bench_previous.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' || steps.contracts.outcome == 'failure' || steps.bench_candidate.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.cluster1.outcome == 'failure' || steps.install_previous.outcome == 'failure' || steps.bench_previous.outcome == 'failure' || steps.upgrade.outcome == 'failure' || steps.fixtures.outcome == 'failure' || steps.contracts.outcome == 'failure' || steps.bench_candidate.outcome == 'failure' || steps.stress.outcome == 'failure') }}
         run: |
           kubectl get pods -A -o wide || true
           kubectl -n ambit-system get events --sort-by=.lastTimestamp | tail -60 || true
@@ -281,12 +302,13 @@ jobs:
       - name: The job fails when a suite of it failed
         if: ${{ !cancelled() }}
         env:
-          OUTCOMES: "bench-previous=${{ steps.bench_previous.outcome }} contracts=${{ steps.contracts.outcome }} pod-security=${{ steps.podsec.outcome }} bench-candidate=${{ steps.bench_candidate.outcome }}"
+          OUTCOMES: "bench-previous=${{ steps.bench_previous.outcome }} contracts=${{ steps.contracts.outcome }} pod-security=${{ steps.podsec.outcome }} bench-candidate=${{ steps.bench_candidate.outcome }} stress=${{ steps.stress.outcome }}"
         run: |
           rc=0
           for o in $OUTCOMES; do
             [ "${o#*=}" = success ] || { echo "::error::${o%=*} ended with: ${o#*=}"; rc=1; }
           done
+          jq -e '.pass == true' "$PROOF/suites/stress.json" >/dev/null || { echo "::error::stress: stress.json has no pass=true"; rc=1; }
           exit "$rc"
 
   # Restarts under load (test/restarts.sh) on an UPGRADED candidate: its own cluster, the previous release, then `ambit upgrade`,
@@ -370,12 +392,11 @@ jobs:
             echo "::error::restarts: the step ended with $OUTCOME, or restarts.json has no pass=true"; exit 1
           fi
 
-  # Rollback to the previous release, then the load limit of both versions. About 40 minutes, the shortest of the three jobs
-  # with a cluster: that is why the load limit is here. test/stress.sh raises the load until the gateway fails (out of memory
-  # at the high steps), so it must not run between the two benches, and here the rollback suite has its verdict and its cluster
-  # is deleted before the first stress run. The previous release and the candidate run it on this one machine with the same
-  # settings, each on a fresh cluster, so that the limit of one is not moved by what the other left behind. The candidate runs
-  # first: its verdict is a check of the release; the previous release is information only.
+  # Rollback to the previous release, and after its verdict is uploaded, the pair of load limits: test/stress.sh of the
+  # candidate and of the previous release on this one machine, with the same settings, each on a fresh cluster. About 40
+  # minutes, the shortest of the three jobs with a cluster: that is why the pair is here. The pair is information only, so none
+  # of its steps can fail the job, and it has its own artifact. The check of the candidate's breaking point is in the job
+  # measure; the pair starts from fresh clusters, so its numbers are not comparable with suites/stress.json.
   rollback:
     needs: plan
     runs-on: ubuntu-latest
@@ -385,7 +406,6 @@ jobs:
     permissions: { contents: read }
     outputs:
       rollback: "${{ steps.rollback.outcome }}"
-      stress: "${{ steps.stress.outcome }}"
     env:
       PROOF: ${{ github.workspace }}/ambit-proven
       RUNNER_JSON: ${{ github.workspace }}/ambit-proven/runner-rollback.json
@@ -393,7 +413,8 @@ jobs:
       OPENROUTER_KEY_FILE: /nonexistent
       # The sender pod shares the runner's 4 CPUs with Ambit. With the default 2048 requests in flight a fast runner reaches
       # 800 req/s with 8-10 s latencies, the sender skips ticks and the step is an invalid measurement, not a breaking point
-      # ("breaking point unknown"); 32768 in flight lets the rate be sent as planned until the release under test fails.
+      # ("breaking point unknown"); 32768 in flight lets the rate be sent as planned until the release under test fails. The same
+      # value as for the stress step of the job measure.
       MAX_IN_FLIGHT: "32768"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -402,7 +423,7 @@ jobs:
         timeout-minutes: 30
         with:
           runner-json: ${{ env.RUNNER_JSON }}
-          about: "the rollback suite, then the load limit of the candidate and of the previous release, on the same runner"
+          about: "the rollback suite ran on this runner; after its upload, the job measured the load limit of both releases for information"
 
       # ---- 1. Rollback to the previous release: a fresh cluster with no Ambit release
       - name: "Rollback cluster: kind on the runner"
@@ -434,34 +455,45 @@ jobs:
         timeout-minutes: 10
         run: .github/scripts/proof-cluster.sh delete
 
-      # ---- 2. The load limit of the candidate, on an upgraded cluster
+      - name: The end of the job (runner-rollback.json)
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/scripts/proof-runner.py end "$RUNNER_JSON"
+      - name: What the job measured
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-rollback
+          path: ${{ github.workspace }}/ambit-proven
+          retention-days: 7
+          if-no-files-found: error
+
+      # ---- 2. The pair of load limits, for information. Every step continues on error and has a time limit, and writes only to
+      # $RUNNER_TEMP/load: proof-load.py writes the result of the suite, or "not measured" with the reason, and exits 0.
       - name: "Candidate load cluster: kind on the runner"
         id: cluster_candidate
         if: ${{ !cancelled() }}
+        continue-on-error: true
         timeout-minutes: 10
         run: .github/scripts/proof-cluster.sh create
       - name: "Candidate load cluster: the previous release, then ambit upgrade"
         id: upgrade
         if: ${{ !cancelled() && steps.cluster_candidate.outcome == 'success' }}
-        timeout-minutes: 30
+        continue-on-error: true
+        timeout-minutes: 20
         run: |
           .github/scripts/proof-previous.sh install "${PREVIOUS_TAG#v}" "$RUNNER_TEMP/previous"
           .github/scripts/proof-upgrade.sh
-      # AP9: the suite writes $OUT/stress.json and exits 0 when it wrote it (pass is read from the file); a non-zero exit is a
-      # setup error.
-      - name: "Candidate: test/stress.sh (breaking point)"
-        id: stress
+      - name: "Load limit of the candidate (information only)"
+        id: stress_compare
         if: ${{ !cancelled() && steps.upgrade.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 45
-        env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }
-        run: test/stress.sh
+        timeout-minutes: 25
+        run: .github/scripts/proof-load.py stress-compare "$RUNNER_TEMP/load"
       - name: "Candidate load cluster: delete"
         if: ${{ !cancelled() && steps.cluster_candidate.outcome != 'skipped' }}
+        continue-on-error: true
         timeout-minutes: 10
         run: .github/scripts/proof-cluster.sh delete
-
-      # ---- 3. The load limit of the previous release: information beside the candidate's, never a pass rule
       - name: "Previous load cluster: kind on the runner"
         id: cluster_previous
         if: ${{ !cancelled() }}
@@ -476,53 +508,39 @@ jobs:
         run: .github/scripts/proof-previous.sh install "${PREVIOUS_TAG#v}" "$RUNNER_TEMP/previous-load"
       # The same suite and settings. AMBIT_CHART keeps the previous chart when the suite runs `helm upgrade ambit charts/ambit`,
       # and CANDIDATE_IMAGE is the published image that the installation already pulled.
-      - name: "Previous release: test/stress.sh (breaking point)"
+      - name: "Load limit of the previous release (information only)"
         id: stress_previous
         if: ${{ !cancelled() && steps.install_previous.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 20
+        timeout-minutes: 25
         env:
           AMBIT_CHART: ${{ runner.temp }}/previous-load/ambit
-          OUT: ${{ runner.temp }}/stress-previous
         run: |
           version=${PREVIOUS_TAG#v}
-          mkdir -p "$PROOF/suites/raw"
-          CANDIDATE_IMAGE="ghcr.io/craftsman-apps/ambit-console:$version" CANDIDATE_VERSION="$version" test/stress.sh
-          # The suite records the commit of the checkout, which is the candidate: the version under test here is the tag.
-          jq --arg tag "$PREVIOUS_TAG" '.candidate.commit = $tag' "$OUT/stress.json" > "$PROOF/suites/stress-previous.json"
-          cp -R "$OUT/raw/stress" "$PROOF/suites/raw/stress-previous"
+          CANDIDATE_IMAGE="ghcr.io/craftsman-apps/ambit-console:$version" CANDIDATE_VERSION="$version" COMMIT="$PREVIOUS_TAG" \
+            .github/scripts/proof-load.py stress-previous "$RUNNER_TEMP/load"
       - name: "Previous load cluster: delete"
         if: ${{ !cancelled() && steps.cluster_previous.outcome != 'skipped' }}
         continue-on-error: true
         timeout-minutes: 10
         run: .github/scripts/proof-cluster.sh delete
-
-      - name: The end of the job (runner-rollback.json)
+      - name: The pair of load limits
         if: ${{ !cancelled() }}
-        run: python3 -I .github/scripts/proof-runner.py end "$RUNNER_JSON"
-      - name: What the job measured
-        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: proof-rollback
-          path: ${{ github.workspace }}/ambit-proven
+          name: proof-load-limit
+          path: ${{ runner.temp }}/load
           retention-days: 7
-          if-no-files-found: error
-      - name: The job fails without a verdict of pass=true for rollback and stress
+          if-no-files-found: warn
+      - name: The job fails without a rollback verdict of pass=true
         if: ${{ !cancelled() }}
-        env:
-          OUTCOMES: "rollback=${{ steps.rollback.outcome }} stress=${{ steps.stress.outcome }}"
-          PREVIOUS_LOAD: "${{ steps.stress_previous.outcome }}"
+        env: { OUTCOME: "${{ steps.rollback.outcome }}" }
         run: |
-          [ "$PREVIOUS_LOAD" = success ] || echo "::warning::the load limit of the previous release was not measured (step: $PREVIOUS_LOAD); it is information, not a check"
-          rc=0
-          for o in $OUTCOMES; do
-            name=${o%=*}
-            if [ "${o#*=}" != success ] || ! jq -e '.pass == true' "$PROOF/suites/$name.json" >/dev/null; then
-              echo "::error::$name: the step ended with ${o#*=}, or $name.json has no pass=true"; rc=1
-            fi
-          done
-          exit "$rc"
+          if [ "$OUTCOME" != success ] || ! jq -e '.pass == true' "$PROOF/suites/rollback.json" >/dev/null; then
+            echo "::error::rollback: the step ended with $OUTCOME, or rollback.json has no pass=true"; exit 1
+          fi
 
   # ci.yml on the release candidate through workflow_call (design/ap5.md section 4.4, decided A): every e2e part, workload-accounts and
   # cli-partial in parallel, each writing its attack-*.jsonl records to AMBIT_ATTACK_DIR (the upload of the records is in ci.yml).
@@ -612,13 +630,27 @@ jobs:
         if: ${{ !cancelled() && needs.plan.outputs.attack == 'true' }}
         continue-on-error: true
         with: { name: proof-attack, path: ambit-proven }
+      # The pair of load limits is information only. Its own folder first, so that this download cannot change a result of the run.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: dl_load
+        continue-on-error: true
+        with: { name: proof-load-limit, path: "${{ runner.temp }}/load" }
+      - name: The load limits of both releases (information only)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          mkdir -p ambit-proven/suites/raw
+          for name in stress-compare stress-previous; do
+            cp "$RUNNER_TEMP/load/suites/$name.json" ambit-proven/suites/ || echo "::warning::no $name.json: that load limit was not measured"
+            if [ -d "$RUNNER_TEMP/load/suites/raw/$name" ]; then cp -R "$RUNNER_TEMP/load/suites/raw/$name" ambit-proven/suites/raw/; fi
+          done
       - name: summary.json
         id: summary
         continue-on-error: true
         env:
           M_CONTRACTS: ${{ needs.measure.outputs.contracts }}
           M_PODSEC: ${{ needs.measure.outputs.pod-security }}
-          M_STRESS: ${{ needs.rollback.outputs.stress }}
+          M_STRESS: ${{ needs.measure.outputs.stress }}
           M_RESTARTS: ${{ needs.restarts.outputs.restarts }}
           M_ROLLBACK: ${{ needs.rollback.outputs.rollback }}
           M_BENCH_PREVIOUS: ${{ needs.measure.outputs.bench-previous }}
@@ -642,7 +674,7 @@ jobs:
           # Also when a suite failed (summary.py exits 1): the job summary lists every suite and its reason.
           if [ -f ambit-proven/summary.json ]; then
             jq -r '"Measured on a GitHub-hosted runner (" + .label + ")\n" + (.suites | to_entries | map("- " + .key + ": " + .value.status + (if .value.reason != "" then " (" + .value.reason + ")" else "" end)) | join("\n"))' ambit-proven/summary.json >> "$GITHUB_STEP_SUMMARY"
-            jq -r '.load_limit | to_entries[] | "- load limit, " + .key + " release: " + (if .value == null then "not measured"
+            jq -r '.load_limit | to_entries[] | "- load limit (information only), " + .key + " release " + .value.version + ": " + (if .value.status != "measured" then "not measured (" + .value.reason + ")"
               else (.value.paths | to_entries | map(.key + " passed " + (.value.last_passed_rate // "none" | tostring) + " and failed " + (.value.first_failed_rate // "none" | tostring) + " requests per second") | join("; "))
                 + " (" + .value.cpu_model + ")" end)' ambit-proven/summary.json >> "$GITHUB_STEP_SUMMARY"
           fi

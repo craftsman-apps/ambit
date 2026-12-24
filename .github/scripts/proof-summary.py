@@ -12,7 +12,8 @@ The directory holds what the run collected:
                                  and the cpu columns are "-" when no sample fell in the run)
   bench/candidate/runs.tsv       the same for the candidate
   suites/stress.json restarts.json rollback.json     test/stress.sh, restarts.sh, rollback.sh (field `pass`)
-  suites/stress-previous.json    test/stress.sh of the previous release on the same machine; shown under load_limit, never a check
+  suites/stress-compare.json     the pair of load limits (proof-load.py): test/stress.sh of the candidate and of the previous
+  suites/stress-previous.json    release on one machine; shown under load_limit, never a check
   suites/pod-security.json       .github/scripts/pod-security.sh (the findings that no exception explains)
   attack-results.json            hack/attack-report.py (optional until AP6 and AP7 are merged)
 
@@ -118,19 +119,30 @@ def suite_from_file(name, directory, rel):
     return {"status": "fail", "reason": str(doc.get("reason") or "pass is not true")}
 
 
-def load_limit(path):
-    """What test/stress.sh found for one release: the breaking point of each path and the processor it was measured on.
-    None without a result. Information only (the previous release is never a check): the suite "stress" judges the candidate."""
+def load_limit(directory, name, version):
+    """One release of the pair of load limits (proof-load.py): the breaking point of each path and the processor it was
+    measured on, or "not measured" and why. Information only: the suite "stress" judges the candidate. Never raises."""
+    path = os.path.join(directory, "suites", name)
+    missing = {"version": version, "status": "not measured"}
+    if not os.path.exists(path):
+        return {**missing, "reason": "no result file: the steps of this load limit did not run or did not end"}
     doc, _ = read_json(path)
     try:
-        points = {name: p.get("breaking_point") or {} for name, p in doc["paths"].items()}
-        return {
+        if "not_measured" in doc:
+            return {**missing, "reason": str(doc["not_measured"])}
+        points = {path_: p.get("breaking_point") or {} for path_, p in doc["paths"].items()}
+        entry = {
+            "version": version,
+            "status": "measured",
             "cpu_model": str((doc.get("machine") or {}).get("cpu_model") or "processor not recorded"),
             "pass": doc.get("pass") is True,
-            "paths": {name: {k: b.get(k) for k in ("last_passed_rate", "first_failed_rate")} for name, b in points.items()},
+            "paths": {path_: {k: b.get(k) for k in ("last_passed_rate", "first_failed_rate")} for path_, b in points.items()},
         }
-    except (AttributeError, KeyError, TypeError):  # no file, or an unexpected shape: it must not stop summary.json
-        return None
+        if not entry["pass"]:
+            entry["reason"] = str(doc.get("reason") or "")
+        return entry
+    except (AttributeError, KeyError, TypeError):
+        return {**missing, "reason": "the result file has an unexpected shape"}
 
 
 def attack_status(directory, commit):
@@ -260,8 +272,8 @@ def main(argv=None):
         "failed": failed,
         "suites": suites,
         "bench": bench,
-        "load_limit": {which: load_limit(os.path.join(args.dir, "suites", name))
-                       for which, name in (("previous", "stress-previous.json"), ("candidate", "stress.json"))},
+        "load_limit": {"previous": load_limit(args.dir, "stress-previous.json", args.previous),
+                       "candidate": load_limit(args.dir, "stress-compare.json", args.candidate)},
     }
     out = args.out or os.path.join(args.dir, "summary.json")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)

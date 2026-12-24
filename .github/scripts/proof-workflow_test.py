@@ -7,12 +7,14 @@ cluster and the candidate second, on another cluster, after the upgrade and test
 because of that order (the direct baselines, which do not pass Ambit, were 2.4 to 4 times slower at the 99th percentile too).
 This test checks:
   - the job measure: install previous -> bench previous -> ambit upgrade -> bench candidate -> Pod Security, fixtures,
-    contracts, on one cluster; the previous release is installed once; nothing runs between the two benches except
-    `ambit upgrade`; both benches get the same RATES, RUNS, DURATION, WARMUP and SETTLE, from the same env values of the
-    workflow, and only the previous one keeps the previous chart (AMBIT_CHART, AMBIT_EXTRA_VALUES);
+    contracts, test/stress.sh, on one cluster; the previous release is installed once; nothing runs between the two benches
+    except `ambit upgrade`; both benches get the same RATES, RUNS, DURATION, WARMUP and SETTLE, from the same env values of
+    the workflow, and only the previous one keeps the previous chart (AMBIT_CHART, AMBIT_EXTRA_VALUES); its stress.json is
+    the check of the breaking point;
   - the job restarts: its own cluster, the previous release, `ambit upgrade`, then test/restarts.sh;
-  - the job rollback: test/rollback.sh on its own cluster, deleted before the load limit of the candidate (upgraded) and of
-    the previous release, each on its own cluster, with the same settings; only the candidate's result is stress.json;
+  - the job rollback: test/rollback.sh on its own cluster, and its verdict is uploaded; after the upload, the pair of load
+    limits for information: the candidate (upgraded) and the previous release, each on its own cluster, with the same
+    settings; no step of the pair can fail the job, and it writes nothing into the results of the run;
   - each of the three jobs uploads its results before the step that fails it, and collect takes all three;
   - the preset gate (#961) is a step of the plan job, after proof-plan.sh, with no secret, skipped in a measure-only run, and a
     failed gate fails the step; the three jobs and the attack jobs wait for the plan job, so no cluster starts after a failed gate;
@@ -60,10 +62,12 @@ def env_of(step):
     if not m:
         return {}
     if m.group(1).startswith("{"):
-        return {k.strip(): v.strip().strip('"') for k, v in re.findall(r"([A-Z_]+):\s*([^,}]+)", m.group(1))}
+        return {k.strip(): v.strip().strip('"') for k, v in re.findall(r"([A-Z0-9_]+):\s*([^,}]+)", m.group(1))}
     out = {}
     for line in step[m.end():].splitlines()[1:]:
-        e = re.match(r"^          ([A-Za-z_]+): (.*)$", line)
+        if line.startswith("          #"):
+            continue
+        e = re.match(r"^          ([A-Za-z0-9_]+): (.*)$", line)
         if not e:
             break
         out[e.group(1)] = e.group(2).strip().strip('"')
@@ -87,7 +91,7 @@ def main():
     by_id = {i: s for i, s in zip(ids, steps) if i}
     pos = {i: n for n, i in enumerate(ids) if i}
 
-    order = ["cluster1", "install_previous", "bench_previous", "upgrade", "bench_candidate", "podsec", "fixtures", "contracts"]
+    order = ["cluster1", "install_previous", "bench_previous", "upgrade", "bench_candidate", "podsec", "fixtures", "contracts", "stress"]
     for i in order:
         check(i in pos, f"the measure job has no step with id {i}")
     if all(i in pos for i in order):
@@ -139,8 +143,12 @@ def main():
     check(count(steps, r"proof-cluster\.sh create") == 1 and count(steps, r"proof-cluster\.sh delete") == 1, "the measure job has one kind cluster")
     check(count(steps, r"proof-previous\.sh install") == 1,
           "the previous release is installed once (proof-previous.sh install): the candidate is reached by `ambit upgrade` on the same cluster")
-    check(count(steps, r"test/(stress|restarts|rollback)\.sh\n") == 0 and not any(f"run: test/{s}.sh" in "\n".join(steps) for s in ("stress", "restarts", "rollback")),
-          "the measure job runs no stress, restarts or rollback suite: the stress suite kills the gateway and must not be near the benches")
+    check(count(steps, r"run: test/stress\.sh\b") == 1 and count(steps, r"run: test/(restarts|rollback)\.sh") == 0,
+          "the measure job runs test/stress.sh once, and no restarts or rollback suite")
+    stress = by_id.get("stress", "")
+    check("        run: test/stress.sh" in stress and "timeout-minutes: 45" in stress
+          and env_of(stress) == {"OUT": "${{ github.workspace }}/ambit-proven/suites", "MAX_IN_FLIGHT": "32768"},
+          "the candidate's breaking point (the check of the release) is measured with OUT and MAX_IN_FLIGHT 32768 and no other setting")
     check("run: .github/scripts/proof-upgrade.sh" in by_id.get("upgrade", ""), "the measure job upgrades with proof-upgrade.sh (ambit upgrade)")
 
     restarts, rpos, _ = job("restarts", "  rollback:")
@@ -153,31 +161,49 @@ def main():
     check(count(restarts, r"proof-cluster\.sh create") == 1 and count(restarts, r"proof-previous\.sh install") == 1, "the restarts job has one cluster and one previous release")
 
     rollback, bpos, bjob = job("rollback", "  # ci.yml on the release candidate through workflow_call (design/ap5.md section 4.4, decided A): every e2e part, workload-accounts and")
-    order_b = ["cluster_rollback", "rollback", "cluster_candidate", "upgrade", "stress", "cluster_previous", "install_previous", "stress_previous"]
+    order_b = ["cluster_rollback", "rollback", "cluster_candidate", "upgrade", "stress_compare", "cluster_previous", "install_previous", "stress_previous"]
     in_order("rollback", bpos, order_b)
     check(count(rollback, r"proof-cluster\.sh create") == 3 and count(rollback, r"proof-cluster\.sh delete") == 3, "the rollback job has three clusters, each deleted")
+
+    def uploads(steps_, artifact):
+        return next((n for n, s in enumerate(steps_) if f"name: {artifact}\n" in s + "\n" and "upload-artifact" in s), -1)
+
+    verdict_at, pair_at = uploads(rollback, "proof-rollback"), uploads(rollback, "proof-load-limit")
     if all(i in bpos for i in order_b):
-        for first, second in (("rollback", "cluster_candidate"), ("stress", "cluster_previous")):
+        for first, second in (("rollback", "cluster_candidate"), ("stress_compare", "cluster_previous")):
             check(count(rollback[bpos[first]:bpos[second]], r"proof-cluster\.sh delete") == 1, f"the cluster of {first} is deleted before {second}")
-        cand_env, prev_env = env_of(rollback[bpos["stress"]]), env_of(rollback[bpos["stress_previous"]])
-        check(set(cand_env) == {"OUT"} and set(prev_env) == {"OUT", "AMBIT_CHART"},
-              f"both load limits run with the same settings (the job's env): candidate {sorted(cand_env)}, previous {sorted(prev_env)}")
-        check("/ambit-proven/suites\" }" in rollback[bpos["stress"]] and "runner.temp" in prev_env.get("OUT", "")
-              and '> "$PROOF/suites/stress-previous.json"' in rollback[bpos["stress_previous"]],
-              "the candidate's result is suites/stress.json; the previous release's is suites/stress-previous.json")
-        check("proof-upgrade.sh" in rollback[bpos["upgrade"]], "the candidate's load limit is measured on an upgraded candidate")
-        check('CANDIDATE_IMAGE="ghcr.io/craftsman-apps/ambit-console:$version" CANDIDATE_VERSION="$version" test/stress.sh\n' in rollback[bpos["stress_previous"]],
+        check(bpos["rollback"] < verdict_at < bpos["cluster_candidate"], "the verdict of rollback is uploaded before the pair of load limits starts")
+        check(bpos["stress_previous"] < pair_at, "the pair uploads proof-load-limit after both load limits")
+        pair = rollback[verdict_at + 1:-1]
+        for s in pair:
+            what = step_id(s) or step_name(s) or s.splitlines()[0].strip()
+            check("        continue-on-error: true\n" in s + "\n" and "        timeout-minutes: " in s and "!cancelled()" in s,
+                  f"a step of the pair cannot fail the job or hang (continue-on-error, a time limit, !cancelled()): {what}")
+            check("$PROOF" not in s and "ambit-proven" not in s, f"the pair writes nothing into the results of the run: {what}")
+        compare, previous = rollback[bpos["stress_compare"]], rollback[bpos["stress_previous"]]
+        check(env_of(compare) == {} and set(env_of(previous)) == {"AMBIT_CHART"},
+              f"both load limits of the pair run with the same settings (the job's env): candidate {sorted(env_of(compare))}, previous {sorted(env_of(previous))}")
+        check('        run: .github/scripts/proof-load.py stress-compare "$RUNNER_TEMP/load"' in compare
+              and '.github/scripts/proof-load.py stress-previous "$RUNNER_TEMP/load"' in previous,
+              "the pair is measured by proof-load.py: stress-compare.json and stress-previous.json")
+        check("proof-upgrade.sh" in rollback[bpos["upgrade"]], "the candidate's load limit of the pair is measured on an upgraded candidate")
+        check('CANDIDATE_IMAGE="ghcr.io/craftsman-apps/ambit-console:$version" CANDIDATE_VERSION="$version" COMMIT="$PREVIOUS_TAG"' in previous,
               "the previous load limit runs the published image of the previous release")
-        for i in ("cluster_previous", "install_previous", "stress_previous"):
-            check("        continue-on-error: true\n" in rollback[bpos[i]] + "\n", f"{i} is information only (continue-on-error)")
-    check(re.search(r'^      MAX_IN_FLIGHT: "32768"$', bjob, re.M) is not None, "MAX_IN_FLIGHT is set once, for both load limits")
+    check(re.search(r'^      MAX_IN_FLIGHT: "32768"$', bjob, re.M) is not None, "MAX_IN_FLIGHT is set once, for both load limits of the pair")
+
+    # the limits: a step that hangs ends at its own limit, before the limit of the job
+    for name, steps_ in (("measure", steps), ("restarts", restarts), ("rollback", rollback)):
+        limit = re.search(r"^    timeout-minutes: (\d+)$", "\n".join(block(text, f"  {name}:", None)).split("    steps:")[0], re.M)
+        total = sum(int(m) for s in steps_ for m in re.findall(r"^        timeout-minutes: (\d+)$", s, re.M))
+        check(limit is not None and total < int(limit.group(1)) <= 360, f"the {name} job's limit is above the sum of its step limits ({total}) and at most 360")
 
     # each job: the upload, then the step that fails the job
     for name, steps_, artifact, fails in (("measure", steps, "proof-measure", "The job fails when a suite of it failed"),
                                           ("restarts", restarts, "proof-restarts", "The job fails without a restarts verdict of pass=true"),
-                                          ("rollback", rollback, "proof-rollback", "The job fails without a verdict of pass=true for rollback and stress")):
-        upload = next((n for n, s in enumerate(steps_) if f"name: {artifact}\n" in s + "\n" and "upload-artifact" in s), -1)
-        check(upload != -1 and upload == len(steps_) - 2 and step_name(steps_[-1]) == fails and "if: ${{ !cancelled() }}" in steps_[-1],
+                                          ("rollback", rollback, "proof-rollback", "The job fails without a rollback verdict of pass=true")):
+        upload = uploads(steps_, artifact)
+        # in rollback the pair of load limits stands between the two: none of its steps can fail the job (checked above)
+        check(upload != -1 and (upload == len(steps_) - 2 or name == "rollback") and step_name(steps_[-1]) == fails and "if: ${{ !cancelled() }}" in steps_[-1],
               f"the {name} job uploads {artifact} and then has the step `{fails}`")
     collect_job = "\n".join(block(text, "  collect:", None))
     check("needs: [plan, measure, restarts, rollback, attack-tests, attack-join]" in collect_job
@@ -185,9 +211,17 @@ def main():
           "collect waits for all jobs and runs also after a failed or skipped one")
     for artifact in ("proof-measure", "proof-restarts", "proof-rollback"):
         check(f"with: {{ name: {artifact}, path: ambit-proven }}" in collect_job, f"collect downloads {artifact} into ambit-proven")
-    for key, value in (("M_STRESS", "needs.rollback.outputs.stress"), ("M_RESTARTS", "needs.restarts.outputs.restarts"), ("M_ROLLBACK", "needs.rollback.outputs.rollback"),
+    for key, value in (("M_STRESS", "needs.measure.outputs.stress"), ("M_RESTARTS", "needs.restarts.outputs.restarts"), ("M_ROLLBACK", "needs.rollback.outputs.rollback"),
                        ("MEASURE", "needs.measure.result"), ("RESTARTS", "needs.restarts.result"), ("ROLLBACK", "needs.rollback.result")):
         check(f"{key}: ${{{{ {value} }}}}\n" in collect_job, f"collect takes {key} from {value}")
+
+    # the pair of load limits is information only: its own folder, then only its two results are copied, and no gate reads it
+    load = next((s for s in steps_of(collect_job.splitlines()) if "proof-load-limit" in s), "")
+    copy = next((s for s in steps_of(collect_job.splitlines()) if step_name(s).startswith("The load limits of both releases")), "")
+    check("continue-on-error: true" in load and 'path: "${{ runner.temp }}/load" }' in load, "collect downloads proof-load-limit into its own folder and may miss it")
+    check("continue-on-error: true" in copy and "for name in stress-compare stress-previous; do" in copy,
+          "collect copies only stress-compare and stress-previous from the pair, and cannot fail on it")
+    check("dl_load" not in collect_job.split("      - name: The run fails")[-1], "the gate of collect does not read the pair of load limits")
 
     # A step or job that judges must not swallow its own failure, and every job tests the planned commit with the suites as they are.
     check(".conclusion }}" not in text, "a result is read from steps.<id>.outcome: with continue-on-error the conclusion is always success")

@@ -84,10 +84,12 @@ kind is decided by the tag number, so the number is a release decision.
    is the one the release commit contains.
    The run installs the previous release from its published charts and image and measures it with `test/bench.sh`, then runs
    `ambit upgrade` to the commit on the same cluster (the upgrade a customer makes) and measures it with `test/bench.sh` and the
-   same settings, both after the same settle step; then it runs the Pod Security check and `test/contracts.sh` (job `measure`).
-   At the same time the job `restarts` upgrades its own cluster the same way and runs the restart suite, and the job `rollback`
-   runs the rollback to the previous release and then the breaking-point suite, for the candidate and for the previous release
-   on the same machine. Each of the three jobs uploads its results and then fails when a suite of it failed. Find the cause of a
+   same settings, both after the same settle step; then it runs the Pod Security check, `test/contracts.sh` and the
+   breaking-point suite (job `measure`). At the same time the job `restarts` upgrades its own cluster the same way and runs the
+   restart suite, and the job `rollback` runs the rollback to the previous release. After it has uploaded the rollback result,
+   the job `rollback` also runs the breaking-point suite for the candidate and for the previous release on the same machine,
+   for information only: it never fails the run, and it is not comparable with `stress.json`, because it starts from fresh
+   clusters. Each of the three jobs uploads its results and then fails when a suite of it failed. Find the cause of a
    failed suite before you use "Re-run failed jobs"; without a finding, re-run only for a problem of the GitHub machine.
    When GitHub gave no macOS machine for the first try of the attack tests, "Re-run failed jobs" is needed, also when the
    second try passed.
@@ -99,8 +101,8 @@ kind is decided by the tag number, so the number is a release decision.
    versions; the label "measured on a GitHub-hosted runner"), `runner.json` (runner label, image, CPU, memory, kind and
    Kubernetes versions, start and end time of the machine of the benches; `runner-restarts.json` and `runner-rollback.json` for
    the two other jobs), `bench/previous` and `bench/candidate` (`runs.tsv` with the sender lag and node CPU of each run, `node-cpu.log`, `summary.md`) and `suites/`
-   (`stress.json`, `stress-previous.json`, `restarts.json`, `rollback.json`, `pod-security.json`; with the attack tests also
-   `attack-results.json`).
+   (`stress.json`, `restarts.json`, `rollback.json`, `pod-security.json`; `stress-compare.json` and `stress-previous.json`,
+   the two load limits for information; with the attack tests also `attack-results.json`).
    The artifact is kept 90 days. Do not push the tag when the run failed: fix the cause, and run it again on the new commit.
    The first job of a full run, `plan`, runs the preset gate (`go run ./cmd/presetcheck gate`, the same check as `release-build.yml`) on the
    commit, before any cluster starts; a measure-only run skips it. Before any tag, release candidate tags (`v0.9.0-rc.1`) included, confirm that the

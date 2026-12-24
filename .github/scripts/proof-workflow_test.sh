@@ -97,9 +97,20 @@ def mutate(name, old, new):
     assert old in t, (name, old)
     open(f"{sys.argv[2]}/{name}.yml", "w").write(t.replace(old, new, 1))
 mutate("fresh", "        id: upgrade\n        timeout-minutes: 30\n        run: .github/scripts/proof-upgrade.sh\n      - name: \"Candidate: test/restarts.sh", "        id: upgrade\n        timeout-minutes: 30\n        run: true\n      - name: \"Candidate: test/restarts.sh")
-mutate("nodelete", "        run: .github/scripts/proof-cluster.sh delete\n\n      # ---- 2.", "        run: true\n\n      # ---- 2.")
-mutate("flight", '      MAX_IN_FLIGHT: "32768"\n', "")
-mutate("stressenv", '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }\n        run: test/stress.sh', '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites", RUNS: "1" }\n        run: test/stress.sh')
+mutate("nodelete", "        run: .github/scripts/proof-cluster.sh delete\n\n      - name: The end of the job (runner-rollback.json)", "        run: true\n\n      - name: The end of the job (runner-rollback.json)")
+mutate("flight", '\n      MAX_IN_FLIGHT: "32768"\n', "\n")
+mutate("stressenv", '          MAX_IN_FLIGHT: "32768"\n        run: test/stress.sh', '          MAX_IN_FLIGHT: "32768"\n          RUNS: "1"\n        run: test/stress.sh')
+mutate("nostress", "        run: test/stress.sh\n", "        run: true\n")
+mutate("pairenv", "          AMBIT_CHART: ${{ runner.temp }}/previous-load/ambit\n", "          AMBIT_CHART: ${{ runner.temp }}/previous-load/ambit\n          P99_LIMIT_MS: \"60000\"\n")
+mutate("pairwrites", 'stress-compare "$RUNNER_TEMP/load"', 'stress-compare "$PROOF"')
+mutate("pairlimit", "        id: stress_compare\n        if: ${{ !cancelled() && steps.upgrade.outcome == 'success' }}\n        continue-on-error: true\n        timeout-minutes: 25\n",
+       "        id: stress_compare\n        if: ${{ !cancelled() && steps.upgrade.outcome == 'success' }}\n        continue-on-error: true\n")
+mutate("joblimit", "    timeout-minutes: 360\n", "    timeout-minutes: 300\n")
+mutate("pairgate", 'DOWNLOADS: "measure=', 'DOWNLOADS: "load=${{ steps.dl_load.outcome }} measure=')
+mutate("pairdir", 'path: "${{ runner.temp }}/load" }', "path: ambit-proven }")
+a = t.index("      # ---- 2."); c = t.index("      - name: The job fails without a rollback verdict")
+pre = t.rindex("      - name: The end of the job (runner-rollback.json)", 0, a)
+open(f"{sys.argv[2]}/pairfirst.yml", "w").write(t[:pre] + t[a:c] + t[pre:a] + t[c:])
 mutate("devimage", 'CANDIDATE_IMAGE="ghcr.io/craftsman-apps/ambit-console:$version"', "CANDIDATE_IMAGE=ambit-console:dev")
 mutate("gating", "        id: stress_previous\n        if: ${{ !cancelled() && steps.install_previous.outcome == 'success' }}\n        continue-on-error: true\n", "        id: stress_previous\n        if: ${{ !cancelled() && steps.install_previous.outcome == 'success' }}\n")
 def last_step(name, new):  # change the step `name`
@@ -113,7 +124,7 @@ mutate("ref", '  restarts:\n    needs: plan', '  restarts:\n    needs: plan\n   
 a = t.index("\n  restarts:\n"); old = 'with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }'
 b = t.index(old, a); open(f"{sys.argv[2]}/mainref.yml", "w").write(t[:b] + 'with: { ref: main, persist-credentials: false }' + t[b + len(old):])
 mutate("stops", '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites" }\n        run: test/restarts.sh', '        env: { OUT: "${{ github.workspace }}/ambit-proven/suites", STOPS: gateway }\n        run: test/restarts.sh')
-mutate("rule", '      MAX_IN_FLIGHT: "32768"\n', '      MAX_IN_FLIGHT: "32768"\n      P99_LIMIT_MS: "60000"\n')
+mutate("rule", '\n      MAX_IN_FLIGHT: "32768"\n', '\n      MAX_IN_FLIGHT: "32768"\n      P99_LIMIT_MS: "60000"\n')
 mutate("contracts", "          test/contracts.sh\n", "          true\n")
 mutate("podsec", "          .github/scripts/pod-security.sh --output", "          true # --output")
 mutate("norollback", '          PREVIOUS="${PREVIOUS#v}" test/rollback.sh\n', "          true\n")
@@ -125,9 +136,10 @@ mutate("nocollect", "needs: [plan, measure, restarts, rollback, attack-tests, at
 mutate("result", "RESTARTS: ${{ needs.restarts.result }}", "RESTARTS: success")
 mutate("joinwait", "needs: [plan, measure, attack-tests]\n", "needs: [plan, measure, restarts, attack-tests]\n")
 PY
-for v in fresh:"not a fresh installation" nodelete:"is deleted before" flight:"MAX_IN_FLIGHT" stressenv:"same settings" noupload:"uploads proof-restarts" \
+for v in fresh:"not a fresh installation" nodelete:"is deleted before" flight:"MAX_IN_FLIGHT" stressenv:"no other setting" nostress:"runs test/stress.sh once" pairenv:"run with the same settings" \
+  pairwrites:"writes nothing into the results" pairlimit:"cannot fail the job or hang" joblimit:"limit is above" pairgate:"does not read the pair" pairdir:"into its own folder" pairfirst:"uploaded before the pair" noupload:"uploads proof-restarts" \
   nocollect:"collect waits for all jobs" result:"collect takes RESTARTS" joinwait:"attack-join does not wait" \
-  devimage:"published image of the previous release" gating:"stress_previous is information only" \
+  devimage:"published image of the previous release" gating:"cannot fail the job or hang" \
   softgate:"the collect job and the step that judges it" softlast:"the restarts job and the step that judges it" conclusion:"steps.<id>.outcome" \
   exit0:"exits with its status" ref:"the restarts job and the step that judges it" mainref:"the restarts job checks out the commit" \
   stops:"default settings" rule:"no other suite setting" contracts:"does not run test/contracts.sh" podsec:"does not run .github/scripts/pod-security.sh" \
@@ -143,8 +155,9 @@ python3 -I - .github/workflows/release-proof.yml "$tmp" <<'PY'
 import sys, textwrap
 t = open(sys.argv[1]).read()
 for file, name in (("fail-measure", "The job fails when a suite of it failed"), ("fail-restarts", "The job fails without a restarts verdict of pass=true"),
-                   ("fail-rollback", "The job fails without a verdict of pass=true for rollback and stress"),
-                   ("gate", "The run fails when a suite failed, a job did not succeed or a file is missing")):
+                   ("fail-rollback", "The job fails without a rollback verdict of pass=true"),
+                   ("gate", "The run fails when a suite failed, a job did not succeed or a file is missing"),
+                   ("copy", "The load limits of both releases (information only)")):
     a = t.index(f"      - name: {name}\n")
     b = t.index("        run: |\n", a) + len("        run: |\n")
     lines = []
@@ -161,11 +174,15 @@ want() { # want <rc> <name> <script> [VAR=value...]: run the step in $tmp/job
   echo "ok   $name"
 }
 P="$tmp/job/ambit-proven"; mkdir -p "$P/suites"
-ok_measure="bench-previous=success contracts=success pod-security=success bench-candidate=success"
-want 0 "measure: every suite step passed" fail-measure OUTCOMES="$ok_measure"
-want 1 "measure: a failed bench fails the job" fail-measure OUTCOMES="${ok_measure/bench-previous=success/bench-previous=failure}"
-want 1 "measure: a skipped candidate bench fails the job" fail-measure OUTCOMES="${ok_measure/bench-candidate=success/bench-candidate=skipped}"
+ok_measure="bench-previous=success contracts=success pod-security=success bench-candidate=success stress=success"
 verdicts() { for s in restarts rollback stress; do echo '{"pass":true}' > "$P/suites/$s.json"; done; }
+verdicts
+want 0 "measure: every suite step passed" fail-measure PROOF="$P" OUTCOMES="$ok_measure"
+want 1 "measure: a failed bench fails the job" fail-measure PROOF="$P" OUTCOMES="${ok_measure/bench-previous=success/bench-previous=failure}"
+want 1 "measure: a skipped candidate bench fails the job" fail-measure PROOF="$P" OUTCOMES="${ok_measure/bench-candidate=success/bench-candidate=skipped}"
+want 1 "measure: a failed stress step fails the job" fail-measure PROOF="$P" OUTCOMES="${ok_measure/ stress=success/ stress=failure}"
+echo '{"pass":false}' > "$P/suites/stress.json"; want 1 "measure: stress pass=false fails the job" fail-measure PROOF="$P" OUTCOMES="$ok_measure"
+rm "$P/suites/stress.json"; want 1 "measure: no stress verdict fails the job" fail-measure PROOF="$P" OUTCOMES="$ok_measure"
 verdicts
 want 0 "restarts: pass=true" fail-restarts PROOF="$P" OUTCOME=success
 want 1 "restarts: a failed step" fail-restarts PROOF="$P" OUTCOME=failure
@@ -173,13 +190,20 @@ want 1 "restarts: a skipped step" fail-restarts PROOF="$P" OUTCOME=skipped
 echo '{"pass":false}' > "$P/suites/restarts.json"; want 1 "restarts: pass=false fails the job" fail-restarts PROOF="$P" OUTCOME=success
 rm "$P/suites/restarts.json"; want 1 "restarts: no verdict fails the job" fail-restarts PROOF="$P" OUTCOME=success
 verdicts
-both="rollback=success stress=success"
-want 0 "rollback: both verdicts pass" fail-rollback PROOF="$P" OUTCOMES="$both" PREVIOUS_LOAD=success
-want 0 "rollback: the load limit of the previous release is not a check" fail-rollback PROOF="$P" OUTCOMES="$both" PREVIOUS_LOAD=failure
-grep -q '^::warning::the load limit of the previous release was not measured' "$tmp/out" || { echo "FAIL: no warning"; cat "$tmp/out"; exit 1; }
-want 1 "rollback: a skipped stress step" fail-rollback PROOF="$P" OUTCOMES="rollback=success stress=skipped" PREVIOUS_LOAD=success
-echo '{"pass":false}' > "$P/suites/stress.json"; want 1 "rollback: stress pass=false fails the job" fail-rollback PROOF="$P" OUTCOMES="$both" PREVIOUS_LOAD=success
-verdicts; rm "$P/suites/rollback.json"; want 1 "rollback: no rollback verdict fails the job" fail-rollback PROOF="$P" OUTCOMES="$both" PREVIOUS_LOAD=success
+want 0 "rollback: pass=true" fail-rollback PROOF="$P" OUTCOME=success
+want 1 "rollback: a failed step" fail-rollback PROOF="$P" OUTCOME=failure
+want 1 "rollback: a skipped step" fail-rollback PROOF="$P" OUTCOME=skipped
+echo '{"pass":false}' > "$P/suites/rollback.json"; want 1 "rollback: pass=false fails the job" fail-rollback PROOF="$P" OUTCOME=success
+rm "$P/suites/rollback.json"; want 1 "rollback: no verdict fails the job" fail-rollback PROOF="$P" OUTCOME=success
+verdicts
+mkdir -p "$tmp/rt/load/suites/raw/stress-compare"
+echo '{}' > "$tmp/rt/load/suites/stress-compare.json"; echo '{}' > "$tmp/rt/load/suites/restarts.json"
+echo x > "$tmp/rt/load/suites/raw/stress-compare/summary.log"
+echo '{"pass":true}' > "$P/suites/restarts.json"
+want 0 "collect: a missing half of the pair of load limits is not an error" copy RUNNER_TEMP="$tmp/rt"
+[ -f "$P/suites/stress-compare.json" ] && [ -f "$P/suites/raw/stress-compare/summary.log" ] || { echo "FAIL: the load limit was not copied"; exit 1; }
+jq -e '.pass == true' "$P/suites/restarts.json" >/dev/null || { echo "FAIL: the pair's download overwrote a result of the run"; exit 1; }
+echo "ok   only the load limit results are copied from the pair"
 
 all=(SUMMARY=success MEASURE=success RESTARTS=success ROLLBACK=success "DOWNLOADS=measure=success restarts=success rollback=success attack=success")
 files() { local f; for f in runner.json runner-restarts.json runner-rollback.json; do echo '{}' > "$P/$f"; done; }

@@ -34,7 +34,7 @@ function OwnLimit({ l, missing }: { l: MyBudgetLimit; missing: boolean }) {
         : l.state && !missing
           ? <Status ready={stateReady[l.state]} text={stateText[l.state]} />
           : <span className="text-small text-muted" data-testid="my-limit-unknown">Use not known</span>}
-      <p className="text-small text-muted">Resets {when(l.resetsAt)} ({yours(l.resetsAt)} your time).</p>
+      <p className="text-small text-muted">Resets {when(l.resetsAt)} ({yours(l.resetsAt)} your time).{l.countedSince && ` Counted since ${when(l.countedSince)}.`}</p>
     </li>
   );
 }

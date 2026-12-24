@@ -138,7 +138,7 @@ Use `retry-after` to know when the limit ends: the seconds to midnight UTC for a
 
 Open **Budgets** as an admin. Each budget shows one line for each limit: what is used, the percent and the time when the limit resets, for the group and for each person ([The Budgets page](../budgets.md#the-budgets-page)). A refused request is recorded in **Audit** like any other call.
 
-Every signed-in person sees their own use on the Overview's **Your budget** card: their own use of each person limit with estimated dollars, the state of each group limit without an amount, and when it resets ([Your own budget](../budgets.md#your-own-budget)). A person refused with 429 can open it to see which limit they reached and when it starts again. The same answer is `GET /api/me/budget` with a console session; `GET /api/budgets` is the admin list for every group.
+Every person who is not an admin sees their own use on the Overview's **Your budget** card: their own use of each person limit with estimated dollars, the state of each group limit without an amount, and when it resets ([Your own budget](../budgets.md#your-own-budget)). A person refused with 429 can open it to see which limit they reached and when it starts again. Every signed-in person, admins too, can read the same answer with `GET /api/me/budget` and a console session; `GET /api/budgets` is the admin list for every group.
 
 ## Get a message before a limit is reached
 

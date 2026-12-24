@@ -118,7 +118,8 @@ export type MyAccess = {
 // when unknown, never 0). A group limit has state only: never the group's limit, use or percent.
 export type MyBudgetLimit = {
   per: "person" | "group"; window: "month" | "week" | "day" | "minute"; kind: "dollars" | "requests";
-  limit?: number; used?: number | null; percent?: number | null; state?: "available" | "almost used" | "reached"; resetsAt: string;
+  limit?: number; used?: number | null; percent?: number | null; state?: "available" | "almost used" | "reached";
+  resetsAt: string; countedSince?: string;
 };
 export type MyBudgetView = { group: string; enforced: boolean; limits: MyBudgetLimit[] };
 export type MyBudget = { budgets: MyBudgetView[]; countsMissing: boolean };
@@ -191,7 +192,7 @@ export const useRules = (o?: Fresh) => useQuery({ queryKey: ["rules"], ...o, que
 export type UserUse = { email: string; used: number; spent: number };
 // One limit of a Budget with what is used of it in the current window: used for the whole group, users for a person limit.
 export type BudgetLimit = { window: "month" | "week" | "day" | "minute"; kind: "dollars" | "requests"; per: "group" | "person"; limit: number;
-  used: number | null; percent: number | null; users?: { email: string; used: number; percent: number }[]; resetsAt: string; countedSince?: string };
+  used: number | null; percent: number | null; users?: { email: string; used: number; percent: number }[]; resetsAt: string; countedSince?: string; unknown?: boolean };
 export type BudgetView = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: UserUse[];
   groupDollarLimit: string; userDollarLimit: string; groupSpent: number; groupMinuteLimit?: number | null; userMinuteLimit?: number | null;
   groupWeekDollarLimit?: string; userWeekDollarLimit?: string; groupMonthDollarLimit?: string; userMonthDollarLimit?: string; limits?: BudgetLimit[]; places?: number;

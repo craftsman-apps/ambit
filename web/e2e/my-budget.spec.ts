@@ -14,7 +14,7 @@ const AGENTS_SENTENCE = "Calls of your agents that act for you count as your own
 const near = {
   budgets: [{
     group: "eng", enforced: true, limits: [
-      { per: "group", window: "month", kind: "dollars", state: "available", resetsAt: "2027-01-01T00:00:00Z" },
+      { per: "group", window: "month", kind: "dollars", state: "available", resetsAt: "2027-01-01T00:00:00Z", countedSince: "2026-12-23T09:14:00Z" },
       { per: "person", window: "week", kind: "dollars", limit: 50, used: 41, percent: 82, resetsAt: "2026-12-28T00:00:00Z" },
       { per: "group", window: "day", kind: "requests", state: "almost used", resetsAt: "2026-12-24T00:00:00Z" },
       { per: "person", window: "minute", kind: "requests", limit: 10, used: 4, percent: 40, resetsAt: "2026-12-23T13:05:00Z" },
@@ -122,6 +122,8 @@ test("near the limit: a person bar, an estimated amount and a group state with n
   const card = page.getByTestId("my-budget");
   const rows = card.getByTestId("my-limit");
   await expect(rows).toHaveCount(4);
+  // The same Counted since sentence as on the Budgets page, for a store that was emptied inside the window.
+  await expect(rows.nth(0)).toContainText("Counted since 2026-12-23 09:14 UTC.");
   const week = rows.nth(1);
   await expect(week).toContainText("Your dollars this week");
   await expect(week).toContainText("82%");

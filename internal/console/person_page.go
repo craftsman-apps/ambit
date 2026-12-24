@@ -21,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -206,19 +207,28 @@ type erasures struct {
 	marks map[string][]erasePeriod
 }
 
+// readErasures reads the pubkeys ConfigMap once for the salt and the erased marks: the console's plain kube client is
+// limited to 5 requests a second, and the admin pages and the own-budget route share it with erasures and key cleanup.
 func readErasures(ctx context.Context, k *CaptureKeys) (erasures, error) {
 	if k == nil {
 		return erasures{}, nil
 	}
-	salt, err := k.Salt(ctx)
-	if errors.Is(err, ErrCaptureNoSalt) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
 		return erasures{}, nil
 	}
 	if err != nil {
 		return erasures{}, err
 	}
-	marks, err := k.ErasedMarkScopes(ctx)
-	return erasures{salt, marks}, err
+	salt := decodeSalt(cm.Data)
+	if salt == nil {
+		return erasures{}, nil // ErrCaptureNoSalt: nothing was ever captured
+	}
+	marks, err := erasedMarks(cm.Data)
+	if err != nil {
+		return erasures{}, err
+	}
+	return erasures{salt, marks}, nil
 }
 
 // covers says whether the person who holds the address since then was erased. The mark of an earlier holder's erasure ends at
@@ -520,7 +530,7 @@ func (c *Catalog) personBudgets(ctx context.Context, email string, h holder, gro
 			users := l.Users
 			l.Users = nil
 			own := l.Per == "person"
-			if b.CountsMissing || own && h.earlier && !h.since.Before(limitlist.WindowStart(l.Window, now)) {
+			if l.Unknown || b.CountsMissing || own && h.earlier && !h.since.Before(limitlist.WindowStart(l.Window, now)) {
 				l.Used, l.Percent = nil, nil
 				continue
 			}

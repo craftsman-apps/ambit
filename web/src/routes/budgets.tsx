@@ -52,6 +52,7 @@ export function BudgetNotes({ b }: { b: Pick<BudgetView, "ready" | "message" | "
 // use of the person whose page it is on, and no list of people.
 export function Limit({ l, missing, onePerson }: { l: BudgetLimit; missing: boolean; onePerson?: boolean }) {
   const users = l.users ?? [];
+  const unknown = !!l.unknown || missing;
   const person = (u: (typeof users)[number]) => (
     <li key={u.email} className="flex flex-wrap items-center justify-between gap-2"><span className="break-all">{u.email}</span><Used l={l} used={u.used} percent={u.percent} /></li>
   );
@@ -59,8 +60,10 @@ export function Limit({ l, missing, onePerson }: { l: BudgetLimit; missing: bool
     <li className="space-y-1 py-2" data-testid="limit">
       <h3 className="font-medium">{limitTitle(l)}</h3>
       {l.per === "group" || onePerson
-        ? <div>{l.used != null && !missing ? <Used l={l} used={l.used} percent={l.percent ?? 0} /> : <span className="text-small text-muted">{limitText(l)}{onePerson && ", use not known"}</span>}</div>
-        : !missing && (users.length === 0 ? <p className="text-small text-muted">Nobody has used it in this window.</p> : (
+        ? <div>{!unknown && l.used != null ? <Used l={l} used={l.used} percent={l.percent ?? 0} /> : <span className="text-small text-muted">{limitText(l)}{(unknown || onePerson) && ", use not known"}</span>}</div>
+        : unknown
+        ? <p className="text-small text-muted" data-testid="limit-unknown">Use not known.</p>
+        : users.length === 0 ? <p className="text-small text-muted">Nobody has used it in this window.</p> : (
           <>
             <ul className="space-y-1">{users.slice(0, SHOWN).map(person)}</ul>
             {users.length > SHOWN && (
@@ -70,7 +73,7 @@ export function Limit({ l, missing, onePerson }: { l: BudgetLimit; missing: bool
               </details>
             )}
           </>
-        ))}
+      )}
       <p className="text-small text-muted">Resets {when(l.resetsAt)} ({yours(l.resetsAt)} your time).{l.countedSince && ` Counted since ${when(l.countedSince)}.`}</p>
     </li>
   );

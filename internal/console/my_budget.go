@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
@@ -47,6 +48,8 @@ type MyBudgetLimit struct {
 	Percent  *int      `json:"percent,omitempty"` // a person limit only
 	State    string    `json:"state,omitempty"`   // a group limit only: "available", "almost used" or "reached"
 	ResetsAt time.Time `json:"resetsAt"`
+	// CountedSince: the store has counted only since then, after the window began (the store was emptied).
+	CountedSince *time.Time `json:"countedSince,omitempty"`
 }
 
 func (c *Catalog) myBudget(w http.ResponseWriter, r *http.Request, s Session) {
@@ -94,8 +97,37 @@ func (h ownUseHistory) hidden(window string, now time.Time) bool {
 	return false
 }
 
+// erasureCacheTTL is how long the own-budget route keeps the pubkeys ConfigMap's salt and marks in memory. The plain
+// kube client is limited to 5 requests a second and is shared with erasures and key cleanup, so the Overview must not
+// spend a read for every open page.
+const erasureCacheTTL = 30 * time.Second
+
+// erasureCache holds only the content of the pubkeys ConfigMap (the salt and the erased marks), never a person's history or
+// use. One call reads the ConfigMap while the others wait and then use the stored value.
+type erasureCache struct {
+	mu      sync.Mutex
+	at      time.Time
+	erased  erasures
+	fetched bool
+}
+
+func (c *Catalog) cachedErasures(ctx context.Context) (erasures, error) {
+	c.erasureCache.mu.Lock()
+	defer c.erasureCache.mu.Unlock()
+	if c.erasureCache.fetched && time.Since(c.erasureCache.at) < erasureCacheTTL {
+		return c.erasureCache.erased, nil
+	}
+	erased, err := readErasures(ctx, c.Erased)
+	if err != nil {
+		return erasures{}, err
+	}
+	c.erasureCache.at, c.erasureCache.erased, c.erasureCache.fetched = time.Now(), erased, true
+	return erased, nil
+}
+
 // readOwnUseHistory reads the owner record and the erasure marks directly, also when the present holder was erased and
-// holder() answers errNoPerson: the address's earlier and erased holders still share its counters.
+// holder() answers errNoPerson: the address's earlier and erased holders still share its counters. The owner record is read
+// for every call; only the pubkeys ConfigMap (salt and marks) is cached, for this route.
 func (c *Catalog) readOwnUseHistory(ctx context.Context, email, sessionPerson string, h *ownUseHistory) error {
 	o, err := c.Keys.owner(ctx, email)
 	switch {
@@ -115,7 +147,7 @@ func (c *Catalog) readOwnUseHistory(ctx context.Context, email, sessionPerson st
 			h.hideAll = true
 		}
 	}
-	erased, err := readErasures(ctx, c.Erased)
+	erased, err := c.cachedErasures(ctx)
 	if err != nil {
 		return err
 	}
@@ -147,19 +179,31 @@ func (c *Catalog) ownBudget(ctx context.Context, b *Budgets, s Session) (MyBudge
 	if !ok {
 		email = strings.ToLower(strings.TrimSpace(s.Email))
 	}
+	groups := map[string]bool{}
+	for _, g := range s.Groups {
+		groups[g] = true
+	}
+	// The history of the address (owner record and erasure marks) is read only when an enforced Budget with a person limit
+	// applies to the session's groups: a group-only or not-enforced Budget needs no per-person use.
+	needHistory := false
+	for _, bu := range eff {
+		if !enforced[bu.Name] || !groups[bu.Spec.Group] {
+			continue
+		}
+		if slices.ContainsFunc(compiled[bu.Spec.Group], func(l limitlist.Limit) bool { return l.Scope == "user" }) {
+			needHistory = true
+			break
+		}
+	}
 	// The counters are kept by address. When the address moved to another person or a holder was erased, a window in which
 	// that holder used it is not this person's count. A session that names another person than the present holder gets no
 	// own use.
 	var history ownUseHistory
-	if c.Keys != nil {
+	if c.Keys != nil && needHistory {
 		if err := c.readOwnUseHistory(ctx, email, s.Person, &history); err != nil {
 			slog.Warn("my budget: the holder of the address is not known", "err", err)
 			history.hideAll = true
 		}
-	}
-	groups := map[string]bool{}
-	for _, g := range s.Groups {
-		groups[g] = true
 	}
 	type readSpec struct {
 		view   int
@@ -188,13 +232,13 @@ func (c *Catalog) ownBudget(ctx context.Context, b *Budgets, s Session) (MyBudge
 				row.Per = "person"
 				row.Limit = &cap
 			}
-			p := readSpec{view: budgetIndex, limit: len(v.Limits), spec: l, cap: cap, person: l.Scope == "user"}
+			p := readSpec{view: budgetIndex, limit: len(v.Limits), spec: l, cap: cap, person: l.Scope == "user", hidden: !enforced[bu.Name]}
 			if l.Scope == "group" {
 				p.key = l.Key(budgetDomain, bu.Spec.Group, "", now)
-				p.hidden = !keyIsMine(patterns, p.key, bu.Spec.Group, l, "")
+				p.hidden = p.hidden || !keyIsMine(patterns, p.key, bu.Spec.Group, l, "")
 			} else {
 				p.key = l.Key(budgetDomain, bu.Spec.Group, email, now)
-				p.hidden = !keyIsMine(patterns, p.key, bu.Spec.Group, l, email) || history.hidden(l.Window, now)
+				p.hidden = p.hidden || !keyIsMine(patterns, p.key, bu.Spec.Group, l, email) || history.hidden(l.Window, now)
 			}
 			v.Limits = append(v.Limits, row)
 			reads = append(reads, p)
@@ -209,6 +253,9 @@ func (c *Catalog) ownBudget(ctx context.Context, b *Budgets, s Session) (MyBudge
 		}
 		seen[p.key] = true
 		keys = append(keys, p.key)
+	}
+	if len(keys) > 0 {
+		keys = append(keys, countersSinceKey) // the store was emptied: from when does it count?
 	}
 	values, err := b.readExact(ctx, keys)
 	if err != nil {
@@ -246,8 +293,22 @@ func (c *Catalog) ownBudget(ctx context.Context, b *Budgets, s Session) (MyBudge
 			limit.State = "available"
 		}
 	}
+	var countedSince time.Time
+	if values != nil {
+		if raw, ok := values[countersSinceKey]; ok {
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+				countedSince = time.Unix(n, 0).UTC()
+			}
+		}
+	}
 	// Month, week, day, minute; dollars before requests; the group's limit before the person's (the order they came in).
 	for i := range out.Budgets {
+		for j := range out.Budgets[i].Limits {
+			l := &out.Budgets[i].Limits[j]
+			if out.Budgets[i].Enforced && !countedSince.IsZero() && countedSince.After(limitlist.WindowStart(l.Window, now)) {
+				l.CountedSince = &countedSince
+			}
+		}
 		slices.SortStableFunc(out.Budgets[i].Limits, func(a, b MyBudgetLimit) int {
 			return cmp.Or(slices.Index(windows, a.Window)-slices.Index(windows, b.Window), strings.Compare(a.Kind, b.Kind))
 		})

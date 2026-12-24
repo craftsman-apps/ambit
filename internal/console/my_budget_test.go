@@ -8,13 +8,18 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	limitlist "github.com/craftsman-apps/ambit/internal/budget"
+	"github.com/craftsman-apps/ambit/internal/capture"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
 )
 
@@ -319,7 +324,8 @@ func TestMyBudgetStoreUnreachable(t *testing.T) {
 	}
 }
 
-// A Budget whose limits the gateway does not take is not enforced, and its admin-only reason is not sent.
+// A Budget whose limits the gateway does not take is not enforced, and its admin-only reason is not sent. Its counters
+// are not read: the limits have no used, percent or state (never 0 or available).
 func TestMyBudgetNotEnforcedWithoutReason(t *testing.T) {
 	f := newViewsFixture(t)
 	ten := v1.BudgetSpec{Group: "ops", GroupRequestsPerDay: ptr.To[int64](10), UserRequestsPerDay: ptr.To[int64](5),
@@ -331,11 +337,21 @@ func TestMyBudgetNotEnforcedWithoutReason(t *testing.T) {
 		GroupDollarsPerMonth: "100", UserDollarsPerMonth: "50"})
 	eng.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "TooManyLimits", Message: "not enforced: admin-only reason"}}
 	f.setMyBudgets(t, map[string]string{}, first, eng)
+	store, addr := newFakeStore(t, nil)
+	f.cat.Budgets.Valkey = Valkey{Addr: addr}
 	got, body := myBudgetOf(t, f, f.cookies["viewer"])
 	if len(got.Budgets) != 1 || got.Budgets[0].Group != "eng" || got.Budgets[0].Enforced || len(got.Budgets[0].Limits) != 8 {
 		t.Fatalf("answer: %+v (%s)", got, body)
 	}
-	for _, forbidden := range []string{"admin-only", "TooManyLimits", "not enforced:", "message", "reason"} {
+	for _, l := range got.Budgets[0].Limits {
+		if l.Used != nil || l.Percent != nil || l.State != "" || l.CountedSince != nil {
+			t.Errorf("not-enforced limit has a count: %+v", l)
+		}
+	}
+	if mgets := store.named("MGET"); len(mgets) != 0 {
+		t.Errorf("the counters of a not-enforced Budget were read: %v", mgets)
+	}
+	for _, forbidden := range []string{"admin-only", "TooManyLimits", "not enforced:", "message", "reason", `"used":0`, `"percent":0`, `"state":`, `"available"`} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("answer holds %q: %s", forbidden, body)
 		}
@@ -465,22 +481,19 @@ func TestMyBudgetHostileGroupNameAndEmail(t *testing.T) {
 		if strings.Contains(body, "77") {
 			t.Errorf("hostile group's answer holds a personal count: %s", body)
 		}
-		// On the admin page the key belongs to the hostile group only; eng shows no person alice@example.com.
+		// On the admin page both enforced limits that can write the key show the use as not known, not 0 or 77.
 		views := decodeAs[[]BudgetView](t, do(t, f.h, "GET", "/api/budgets", f.cookies["admin"], nil).Body.String())
 		for _, v := range views {
 			switch v.Group {
 			case "eng":
-				for _, l := range v.Limits {
-					for _, u := range l.Users {
-						if u.Email == alice {
-							t.Errorf("eng shows alice from the hostile group's key: %+v", u)
-						}
-					}
+				l := limitAtBudget(t, v, "person", "day", "requests")
+				if !l.Unknown || l.Used != nil || len(l.Users) != 0 {
+					t.Errorf("eng limit shows a count instead of unknown: %+v", l)
 				}
 			case hostile.Spec.Group:
 				l := limitAtBudget(t, v, "group", "day", "requests")
-				if l.Used == nil || *l.Used != 77 {
-					t.Errorf("hostile group's own total: %+v", l)
+				if !l.Unknown || l.Used != nil || l.Percent != nil {
+					t.Errorf("hostile group's limit shows a count instead of unknown: %+v", l)
 				}
 			}
 		}
@@ -499,16 +512,14 @@ func TestMyBudgetHostileGroupNameAndEmail(t *testing.T) {
 		for _, v := range views {
 			switch v.Group {
 			case "eng":
-				for _, lim := range v.Limits {
-					for _, u := range lim.Users {
-						if u.Email == "ops" {
-							t.Errorf("eng shows the fake person ops: %+v", u)
-						}
-					}
+				lim := limitAtBudget(t, v, "person", "week", "dollars")
+				if !lim.Unknown || len(lim.Users) != 0 {
+					t.Errorf("eng shows a count instead of unknown for the shared key: %+v", lim)
 				}
 			case hostile.Spec.Group:
-				if lim := limitAtBudget(t, v, "group", "week", "dollars"); lim.Used == nil || *lim.Used != 10 {
-					t.Errorf("hostile group's own total: %+v", lim)
+				lim := limitAtBudget(t, v, "group", "week", "dollars")
+				if !lim.Unknown || lim.Used != nil || lim.Percent != nil {
+					t.Errorf("hostile group's limit shows a count instead of unknown: %+v", lim)
 				}
 			}
 		}
@@ -714,7 +725,208 @@ func TestMyBudgetReadsExactKeysWithoutScan(t *testing.T) {
 		t.Errorf("the endpoint wrote to the store: %v", sets)
 	}
 	mgets := store.named("MGET")
-	if len(mgets) != 1 || !strings.Contains(mgets[0], "ambit-llm_group_eng_") || !strings.Contains(mgets[0], "ambit-llm_group_eng_user_"+viewerEmail+"_") {
+	if len(mgets) != 1 || !strings.Contains(mgets[0], "ambit-llm_group_eng_") || !strings.Contains(mgets[0], "ambit-llm_group_eng_user_"+viewerEmail+"_") ||
+		!strings.Contains(mgets[0], countersSinceKey) {
 		t.Errorf("MGET of exact keys: %v", mgets)
+	}
+}
+
+// A store that was emptied inside a window: each limit carries countedSince after the window began, and the page shows
+// the same Counted since sentence as the Budgets page. The minute began after the store was emptied, so it has none.
+func TestMyBudgetCountedSince(t *testing.T) {
+	f := newViewsFixture(t)
+	eng := aBudget("eng", allWindows)
+	week := myBudgetLimit(t, eng, "user", "dollars", "week")
+	month := myBudgetLimit(t, eng, "group", "dollars", "month")
+	day := myBudgetLimit(t, eng, "group", "requests", "day")
+	minute := myBudgetLimit(t, eng, "user", "requests", "minute")
+	since := time.Date(2026, 12, 23, 12, 0, 30, 0, time.UTC) // after month, week and day began, before this minute
+	data := map[string]string{
+		countersSinceKey: strconv.FormatInt(since.Unix(), 10),
+		week.Key(budgetDomain, "eng", viewerEmail, myBudgetNow):   myBudgetUnits(week, 4),
+		month.Key(budgetDomain, "eng", "", myBudgetNow):           myBudgetUnits(month, 1200),
+		day.Key(budgetDomain, "eng", "", myBudgetNow):             "120",
+		minute.Key(budgetDomain, "eng", viewerEmail, myBudgetNow): "0",
+	}
+	f.setMyBudgets(t, data, eng)
+	got, body := myBudgetOf(t, f, f.cookies["viewer"])
+	if len(got.Budgets) != 1 || got.CountsMissing {
+		t.Fatalf("%s", body)
+	}
+	for _, key := range [][3]string{{"group", "month", "dollars"}, {"person", "week", "dollars"}, {"group", "day", "requests"}} {
+		l := limitAt(t, got.Budgets[0], key[0], key[1], key[2])
+		if l.CountedSince == nil || !l.CountedSince.Equal(since) {
+			t.Errorf("%v countedSince = %v, want %v", key, l.CountedSince, since)
+		}
+	}
+	if l := limitAt(t, got.Budgets[0], "person", "minute", "requests"); l.CountedSince != nil {
+		t.Errorf("minute countedSince = %v, want none", l.CountedSince)
+	}
+	if !strings.Contains(body, `"countedSince":"2026-12-23T12:00:30Z"`) {
+		t.Errorf("answer has no countedSince: %s", body)
+	}
+}
+
+// Finding 1: the own-budget route reads the pubkeys ConfigMap only when an enforced Budget with a person limit applies to
+// the session's groups, once for 40 calls at the same time, and never for a person without a Budget.
+func TestMyBudgetErasureReadIsConditionalAndCached(t *testing.T) {
+	ctx := context.Background()
+	kube := kubefake.NewClientset()
+	var reads atomic.Int32
+	kube.PrependReactor("get", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.(k8stesting.GetAction).GetName() == capture.PubKeysConfigMap {
+			reads.Add(1)
+		}
+		return false, nil, nil
+	})
+	marks := &CaptureKeys{Kube: kube, Namespace: testNS}
+	if _, err := marks.EnsureSalt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h, err := marks.SubjectHash(ctx, viewerEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := marks.MarkErasedPeriod(ctx, h, time.Time{}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	f := newViewsFixture(t)
+	f.cat.Erased = &CaptureKeys{Kube: kube, Namespace: testNS}
+	eng := aBudget("eng", v1.BudgetSpec{Group: "eng", UserRequestsPerDay: ptr.To[int64](10)})
+	f.setMyBudgets(t, map[string]string{}, eng)
+	f.oauthSignIn(t, viewerEmail, "eng")
+	reads.Store(0)
+	var wg sync.WaitGroup
+	codes := make(chan int, 40)
+	for range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest("GET", "/api/me/budget", nil)
+			req.AddCookie(f.cookies["viewer"])
+			w := httptest.NewRecorder()
+			f.h.ServeHTTP(w, req)
+			codes <- w.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	for code := range codes {
+		if code != http.StatusOK {
+			t.Errorf("call answered %d", code)
+		}
+	}
+	if got := reads.Load(); got != 1 {
+		t.Errorf("40 calls at the same time read the pubkeys ConfigMap %d times, want 1", got)
+	}
+	// A person with no Budget reads it not at all.
+	noBudget := newViewsFixture(t)
+	noBudget.cat.Erased = &CaptureKeys{Kube: kube, Namespace: testNS}
+	reads.Store(0)
+	for range 40 {
+		if got, body := myBudgetOf(t, noBudget, noBudget.cookies["viewer"]); len(got.Budgets) != 0 {
+			t.Fatalf("without a Budget: %s", body)
+		}
+	}
+	if got := reads.Load(); got != 0 {
+		t.Errorf("a person without a Budget read the pubkeys ConfigMap %d times, want 0", got)
+	}
+	// A Budget with only a group limit, or one that is not enforced, reads it not at all either.
+	groupOnly := newViewsFixture(t)
+	groupOnly.cat.Erased = &CaptureKeys{Kube: kube, Namespace: testNS}
+	b := aBudget("eng", v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](10)})
+	groupOnly.setMyBudgets(t, map[string]string{}, b)
+	reads.Store(0)
+	if got, body := myBudgetOf(t, groupOnly, groupOnly.cookies["viewer"]); len(got.Budgets) != 1 {
+		t.Fatalf("group only: %s", body)
+	}
+	if got := reads.Load(); got != 0 {
+		t.Errorf("a group-only Budget read the pubkeys ConfigMap %d times, want 0", got)
+	}
+	ten := v1.BudgetSpec{Group: "ops", GroupRequestsPerDay: ptr.To[int64](10), UserRequestsPerDay: ptr.To[int64](5),
+		GroupDollarsPerDay: "10", UserDollarsPerDay: "5", GroupDollarsPerWeek: "50", UserDollarsPerWeek: "20",
+		GroupDollarsPerMonth: "100", UserDollarsPerMonth: "50", GroupRequestsPerMinute: ptr.To[int64](50), UserRequestsPerMinute: ptr.To[int64](10)}
+	notEnforced := newViewsFixture(t)
+	notEnforced.cat.Erased = &CaptureKeys{Kube: kube, Namespace: testNS}
+	off := aBudget("eng", v1.BudgetSpec{Group: "eng", UserRequestsPerDay: ptr.To[int64](10), GroupDollarsPerDay: "1", UserDollarsPerDay: "1",
+		GroupDollarsPerWeek: "1", UserDollarsPerWeek: "1", GroupDollarsPerMonth: "1", UserDollarsPerMonth: "1"})
+	notEnforced.setMyBudgets(t, map[string]string{}, aBudget("aaa", ten), off)
+	reads.Store(0)
+	if got, body := myBudgetOf(t, notEnforced, notEnforced.cookies["viewer"]); len(got.Budgets) != 1 || got.Budgets[0].Enforced {
+		t.Fatalf("not enforced: %s", body)
+	}
+	if got := reads.Load(); got != 0 {
+		t.Errorf("a not-enforced Budget read the pubkeys ConfigMap %d times, want 0", got)
+	}
+}
+
+// Finding 2: two enforced limits that can write the same key show the use as not known on both Budgets cards and on the
+// person page, not 0; when the other Budget is not enforced, the enforced limit shows the person's use.
+func TestBudgetViewTwoEnforcedLimitsOneKey(t *testing.T) {
+	f := newViewsFixture(t)
+	f.oauthSignIn(t, viewerEmail, "eng")
+	eng := aBudget("eng", v1.BudgetSpec{Group: "eng", UserRequestsPerDay: ptr.To[int64](10)})
+	other := aBudget("other", v1.BudgetSpec{Group: "eng_user_viewer@example.com", GroupRequestsPerDay: ptr.To[int64](100)})
+	key := myBudgetLimit(t, eng, "user", "requests", "day").Key(budgetDomain, "eng", viewerEmail, myBudgetNow)
+	if key != myBudgetLimit(t, other, "group", "requests", "day").Key(budgetDomain, other.Spec.Group, "", myBudgetNow) {
+		t.Fatal("the test setup did not collide the keys")
+	}
+	f.setMyBudgets(t, map[string]string{key: "50"}, eng, other)
+	views := decodeAs[[]BudgetView](t, do(t, f.h, "GET", "/api/budgets", f.cookies["admin"], nil).Body.String())
+	for _, v := range views {
+		var l BudgetLimit
+		switch v.Group {
+		case "eng":
+			l = limitAtBudget(t, v, "person", "day", "requests")
+		case other.Spec.Group:
+			l = limitAtBudget(t, v, "group", "day", "requests")
+		default:
+			continue
+		}
+		if !l.Unknown || l.Used != nil || l.Percent != nil || len(l.Users) != 0 {
+			t.Errorf("%s limit shows a count instead of unknown: %+v", v.Group, l)
+		}
+		if v.CountsMissing {
+			t.Errorf("%s says the store is unreachable", v.Group)
+		}
+	}
+	// The person page of the viewer shows the use as not known, not 0.
+	_, p, body := f.personPage(t, f.person[viewerEmail])
+	if len(p.Budgets) != 1 || p.Budgets[0].Limits[0].Used != nil || !p.Budgets[0].Limits[0].Unknown ||
+		useLines(p.Budgets[0].Limits) != "day requests person of 10: not known, resets 12-24 00:00" {
+		t.Fatalf("person page: %s", body)
+	}
+}
+
+// Finding 2, second case: only the enforced Budget writes the key, so a longer name of a Budget the gateway does not take
+// cannot hide the person from the Budgets page or the person page.
+func TestBudgetViewNotEnforcedLongerGroupDoesNotTakeKey(t *testing.T) {
+	f := newViewsFixture(t)
+	f.oauthSignIn(t, viewerEmail, "eng")
+	ten := v1.BudgetSpec{Group: "ops", GroupRequestsPerDay: ptr.To[int64](10), UserRequestsPerDay: ptr.To[int64](5),
+		GroupDollarsPerDay: "10", UserDollarsPerDay: "5", GroupDollarsPerWeek: "50", UserDollarsPerWeek: "20",
+		GroupDollarsPerMonth: "100", UserDollarsPerMonth: "50", GroupRequestsPerMinute: ptr.To[int64](50), UserRequestsPerMinute: ptr.To[int64](10)}
+	first := aBudget("aaa", ten)
+	eng := aBudget("eng", v1.BudgetSpec{Group: "eng", UserRequestsPerDay: ptr.To[int64](10)})
+	other := aBudget("other", v1.BudgetSpec{Group: "eng_user_viewer@example.com", GroupRequestsPerDay: ptr.To[int64](100),
+		GroupDollarsPerDay: "1", UserDollarsPerDay: "1", GroupDollarsPerWeek: "1", UserDollarsPerWeek: "1", GroupDollarsPerMonth: "1", UserDollarsPerMonth: "1"})
+	key := myBudgetLimit(t, eng, "user", "requests", "day").Key(budgetDomain, "eng", viewerEmail, myBudgetNow)
+	if key != myBudgetLimit(t, aBudget("tmp", v1.BudgetSpec{Group: other.Spec.Group, GroupRequestsPerDay: other.Spec.GroupRequestsPerDay}), "group", "requests", "day").Key(budgetDomain, other.Spec.Group, "", myBudgetNow) {
+		t.Fatal("the test setup did not collide the keys")
+	}
+	f.setMyBudgets(t, map[string]string{key: "50"}, first, eng, other)
+	views := decodeAs[[]BudgetView](t, do(t, f.h, "GET", "/api/budgets", f.cookies["admin"], nil).Body.String())
+	for _, v := range views {
+		if v.Group != "eng" {
+			continue
+		}
+		l := limitAtBudget(t, v, "person", "day", "requests")
+		if l.Unknown || len(l.Users) != 1 || l.Users[0].Email != viewerEmail || l.Users[0].Used != 50 {
+			t.Errorf("eng card does not show the viewer: %+v", l)
+		}
+	}
+	_, p, body := f.personPage(t, f.person[viewerEmail])
+	if len(p.Budgets) != 1 || useLines(p.Budgets[0].Limits) != "day requests person of 10: 50 (500%), resets 12-24 00:00" {
+		t.Fatalf("person page: %s", body)
 	}
 }

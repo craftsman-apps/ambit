@@ -267,10 +267,11 @@ and in your own time. A limit for each person has one line per person who used s
 
 ## Your own budget
 
-Every signed-in person can see their own budget: the **Your budget** card on the Overview (under **What you can use** for a
-person who is not an admin), and `GET /api/me/budget` with a console session. The person and the groups come from the
-session only: no parameter, header or body can name another person or group. The answer lists each effective Budget of one
-of the person's groups (from the last sign-in; a group removed at the identity provider shows until the next sign-in).
+Every signed-in person can read their own budget with `GET /api/me/budget` and a console session; a person who is not an
+admin also sees the **Your budget** card on the Overview under **What you can use**. The person and the groups come from
+the session only: no parameter, header or body can name another person or group. The answer lists each effective Budget of
+one of the person's groups (from the last sign-in; a group removed at the identity provider shows until the next
+sign-in).
 
 - For each **person** limit: the window (`minute`, `day`, `week` or `month`), the kind (`dollars` or `requests`), the
   limit, the person's own use, the percent and when it starts again. Dollar amounts are estimates.
@@ -278,11 +279,15 @@ of the person's groups (from the last sign-in; a group removed at the identity p
   limit), `almost used` (80% or more) or `reached` (100% or more). The answer and the page do not show the group's limit,
   use or percent: in a small group they would show what another person used.
 - No other person's name, email or use is in the answer. A Budget that the gateway does not enforce (`enforced: false`) is
-  shown as **Not enforced**, without the reason.
+  shown as **Not enforced**, without the reason; the counters of a Budget that is not enforced are not read.
 - When the counter store cannot be read, `countsMissing` is true and the use is unknown: the answer omits `used`,
   `percent` and `state`, and the page shows **Use is not known**, never 0. The same holds for a window in which an earlier
   holder of the address used the counter, and for a counter key that could belong to another group or person (below).
 - No Budget applies to the person: `budgets` is empty and the card says so in one line.
+- When the counter store was emptied inside a window, a limit carries `countedSince` and the page says **Counted since**
+  the time, as on the [Budgets page](#the-budgets-page).
+
+In a very small group, a person can work out the group's limit from their own calls between "almost used" and "reached".
 
 The counter keys are read by exact key (one `MGET`, no `SCAN`): the key of a person limit carries the session's address.
 The values are the same counters that the gateway checks, so they show what a refusal is based on; answers that are still
@@ -298,11 +303,13 @@ an email address also has. So one key string can belong to two parts: for exampl
 `eng_spend_week_user_ops` is the same string as the key of a person named `ops` in group `eng`. The key format is
 unchanged, so a running count stays across the upgrade. Instead:
 
-- `GET /api/me/budget` trusts a key only when no other limit of any effective Budget can write the same string; otherwise
-  it reports that limit's use as unknown (never another person's count).
-- The admin Budgets page assigns every key to one group: the group with the longest name among the Budgets whose limits
-  can write it. In the example the group `eng_spend_week_user_ops` gets its own total, and group `eng` shows no person
-  `ops`.
+- `GET /api/me/budget` trusts a key only when no other enforced limit of any effective Budget can write the same string;
+  otherwise it reports that limit's use as unknown. A count that a deleted Budget with such a name left in the same
+  window is shown, because the gateway enforces it.
+- The admin Budgets page gives a key first to the limits of enforced Budgets (a real limit before the four daily patterns
+  read for display), and among them to the group with the longest name; when two enforced limits can write the same key,
+  both show the use as not known. In the example the group `eng_spend_week_user_ops` gets its own total, and group `eng`
+  shows no person `ops`.
 
 ## Service accounts
 

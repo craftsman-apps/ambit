@@ -112,6 +112,8 @@ type Catalog struct {
 	// AccessMode is the --access-mode value of this install ("enforce" or "audit"); /api/config uses it only
 	// until the controller has published ambit-access-mode.
 	AccessMode string
+	// erasureCache keeps the pubkeys ConfigMap's salt and marks for the own-budget route for about 30 seconds.
+	erasureCache erasureCache
 }
 
 // Config tells the console UI how changes are applied.

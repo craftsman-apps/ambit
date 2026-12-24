@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { type Setup, requests, setup, snap, panel, row, signInIfLive } from "./detail-mock";
+import { goTo, menu } from "./nav";
 
 // /servers/new (issue 486, 477): Add server for admins, Request a server for everyone else, the warning when no other
 // approver is known, Withdraw, and the queue in the right column. Every API answer is a mock (see detail-mock.ts).
@@ -276,6 +277,63 @@ test.describe("Withdraw and the queue", () => {
     o.requests = [requests[1]];
     await readAgain(page);
     await expect(card.getByRole("button", { name: "Deny" })).toBeDisabled();
+  });
+
+  test("the request that was shown is still known after leaving the page inside the console", async ({ page }) => {
+    const o: Setup = { requests: [requests[1]] };
+    await setup(page, o);
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeEnabled();
+    o.requests = [replacement];
+    // Overview reads the list too, so the new request is already there when the person comes back.
+    const read = page.waitForResponse("**/api/server-requests");
+    await goTo(page, "Overview");
+    await read;
+    await goTo(page, "MCP servers");
+    await expect(card.getByRole("alert")).toContainText("This request was replaced");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeDisabled();
+    await expect(card).not.toContainText("mcp.replaced.example");
+  });
+
+  test("another person who signs in after a sign-out does not get the request that the first one was shown", async ({ page }) => {
+    await setup(page, { requests: [requests[1]] });
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeEnabled();
+    // Sign out posts a form and the sign-in comes back through redirects: both load the page. This answer stands for both.
+    await page.route("**/auth/logout", (route) => route.fulfill({ contentType: "text/html", body: '<meta http-equiv="refresh" content="0;url=/servers">' }));
+    await page.unroute("**/api/**");
+    await setup(page, { role: "approver", requests: [replacement] });
+    await menu(page).getByRole("button", { name: "Account" }).click();
+    await menu(page).getByRole("button", { name: "Sign out" }).click();
+    await expect(card).toContainText("mcp.replaced.example");
+    await expect(card.getByRole("button", { name: "Deny" })).toBeEnabled();
+    await expect(card.getByRole("alert")).toHaveCount(0);
+  });
+
+  test("Show the new request does not move Approve, and the second click of a double click decides nothing", async ({ page }) => {
+    const o: Setup & { seen: NonNullable<Setup["seen"]> } = { requests: [requests[1]], seen: [] };
+    await setup(page, o);
+    await page.goto("/servers");
+    const card = page.getByTestId("request-jira");
+    const approve = card.getByRole("button", { name: "Approve jira" });
+    await expect(approve).toBeEnabled();
+    o.requests = [replacement];
+    await readAgain(page);
+    await expect(approve).toBeDisabled();
+    const before = (await approve.boundingBox())!;
+    await card.getByRole("button", { name: "Show the new request" }).click();
+    await expect(approve).toBeEnabled();
+    const after = (await approve.boundingBox())!;
+    expect(Math.abs(after.y - before.y)).toBeLessThan(before.height);
+    // A new request with more text can still move Approve under the pointer, so a second click does not decide.
+    await page.mouse.move(after.x + after.width / 2, after.y + after.height / 2);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await card.getByLabel("Comment for the requester").fill("read it");
+    await approve.click();
+    await expect.poll(() => seenPosts(o.seen).map((s) => s.body)).toEqual([{ comment: "read it", uid: "uid-req-jira-new" }]);
   });
 
   test("a withdrawn request is in Decisions, and a name that is a server links to its History", async ({ page }) => {

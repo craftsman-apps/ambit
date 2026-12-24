@@ -15,6 +15,10 @@ import { showHidden } from "@/lib/tool-diff";
 import { ServerQuickLook } from "@/routes/server-detail";
 import { WithdrawButton } from "@/routes/server-new";
 
+// Each request as a card first showed it. Outside the page: the person can leave it inside the console and come back. A
+// page load empties it, and sign-out, sign-in and a change of person all load the page (lib/session.ts).
+const shownRequests = new Map<string, RequestView>();
+
 const th = "px-3 py-2.5 text-left font-mono text-label font-medium uppercase tracking-[.1em] text-muted";
 const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-body outline-none focus:border-accent";
 
@@ -33,8 +37,6 @@ export function ServersPage() {
   const servers = useServers();
   const requests = useRequests();
   const [queueOpen, setQueueOpen] = useState(false);
-  // Each request as a card of this page first showed it. Kept here because a card goes away (the quick look takes its column).
-  const seen = useRef(new Map<string, RequestView>()).current;
   const tablet = useLayout() === "tablet";
   const waiting = (requests.data ?? []).filter((q) => !q.decision && !q.state);
   const decided = (requests.data ?? []).filter((q) => q.decision || q.state);
@@ -57,7 +59,7 @@ export function ServersPage() {
             <h2 className="mb-2 text-h2 font-semibold">{queueTitle} {(canDecide || waiting.length > 0) && <span className="font-mono text-muted">{waiting.length}</span>}</h2>
             {waiting.length === 0 && <p className="text-muted">{canDecide ? "Nothing is waiting." : "You have no request that waits."}</p>}
             <div className="space-y-3">
-              {waiting.map((q) => <PendingCard key={q.name} q={q} seen={seen} me={me.data?.email ?? ""} canDecide={canDecide} />)}
+              {waiting.map((q) => <PendingCard key={q.name} q={q} me={me.data?.email ?? ""} canDecide={canDecide} />)}
             </div>
           </div>}>
         <section className="min-w-0 space-y-6 p-5">
@@ -139,11 +141,11 @@ function ServerRow({ s, ql, admin }: { s: ServerView; ql: ReturnType<typeof useQ
   );
 }
 
-function PendingCard({ q: latest, seen, me, canDecide }: { q: RequestView; seen: Map<string, RequestView>; me: string; canDecide: boolean }) {
+function PendingCard({ q: latest, me, canDecide }: { q: RequestView; me: string; canDecide: boolean }) {
   // The list is read again while the page is open, and a request can be replaced under the same name. The card keeps
   // showing the one that the person read, and decides nothing, until they ask for the new one (#1247).
-  const [first, setFirst] = useState(() => seen.get(latest.name) ?? latest);
-  useEffect(() => { seen.set(first.name, first); }, [seen, first]);
+  const [first, setFirst] = useState(() => shownRequests.get(latest.name) ?? latest);
+  useEffect(() => { shownRequests.set(first.name, first); }, [first]);
   const replaced = latest.uid !== first.uid;
   const q = replaced ? { ...first, approvingBy: "" } : latest;
   const card = useRef<HTMLDivElement>(null);
@@ -155,7 +157,9 @@ function PendingCard({ q: latest, seen, me, canDecide }: { q: RequestView; seen:
     onSuccess: () => qc.invalidateQueries(),
   });
   const own = q.requestedBy === me;
-  const showNew = () => { setFirst(latest); setComment(""); decide.reset(); card.current?.focus(); };
+  const showNew = () => { setFirst(latest); setComment(""); decide.reset(); card.current?.focus({ preventScroll: true }); };
+  // The second click of a double click decides nothing: after "Show the new request" the buttons can be under the pointer.
+  const decideOn = (e: React.MouseEvent, d: "approve" | "deny") => { if (e.detail < 2) decide.mutate(d); };
   return (
     <div ref={card} tabIndex={-1} className="rounded-md border border-line bg-surface p-3" data-testid={`request-${q.serverName}`}>
       <p className="font-medium [overflow-wrap:anywhere]">{showHidden(q.displayName || q.serverName)}</p>
@@ -166,19 +170,13 @@ function PendingCard({ q: latest, seen, me, canDecide }: { q: RequestView; seen:
       {q.reason && <p className="mt-2">“{showHidden(q.reason)}”</p>}
       {q.note && <p className="mt-2 text-small text-warn">Earlier approval: {showHidden(q.note)}.</p>}
       {q.approvingBy && <p role="status" className="mt-2 text-small text-warn" data-testid={`approving-${q.serverName}`}>Being approved by {q.approvingBy} now. The decision comes in a moment.</p>}
-      {replaced && (
-        <div className="mt-3 space-y-2">
-          <p role="alert" className="text-small text-warn">This request was replaced after you opened the page. Show the new request, read it and decide again.</p>
-          <Button variant="outline" className="w-auto" onClick={showNew}>Show the new request</Button>
-        </div>
-      )}
       {canDecide && !own && (
         <div className="mt-3 space-y-2">
           <input id={`comment-${q.name}`} aria-label="Comment for the requester" className={field} value={comment}
             onChange={(e) => setComment(e.target.value)} placeholder="Comment (optional)" />
           <div className="flex flex-wrap gap-2">
-            <Button className="w-auto" disabled={replaced || decide.isPending || !!q.approvingBy} onClick={() => decide.mutate("approve")}>Approve {q.serverName}</Button>
-            <Button variant="outline" className="w-auto" disabled={replaced || decide.isPending || !!q.approvingBy} onClick={() => decide.mutate("deny")}>Deny</Button>
+            <Button className="w-auto" disabled={replaced || decide.isPending || !!q.approvingBy} onClick={(e) => decideOn(e, "approve")}>Approve {q.serverName}</Button>
+            <Button variant="outline" className="w-auto" disabled={replaced || decide.isPending || !!q.approvingBy} onClick={(e) => decideOn(e, "deny")}>Deny</Button>
           </div>
           <p className="text-small text-muted">{q.url ? "Approving lets the gateway reach this URL." : "Approving starts exactly this image digest."} Access still needs a rule.</p>
         </div>
@@ -187,6 +185,13 @@ function PendingCard({ q: latest, seen, me, canDecide }: { q: RequestView; seen:
         <div className="mt-2 space-y-2">
           <p className="text-small text-muted">You asked for this, so another approver decides.</p>
           <WithdrawButton name={q.name} serverName={q.serverName} busy={replaced || !!q.approvingBy} />
+        </div>
+      )}
+      {/* Below the buttons: when this block goes, Approve stays where it is. */}
+      {replaced && (
+        <div className="mt-3 space-y-2">
+          <p role="alert" className="text-small text-warn">This request was replaced after you opened the page. Show the new request, read it and decide again.</p>
+          <Button variant="outline" className="w-auto" onClick={showNew}>Show the new request</Button>
         </div>
       )}
       {decide.isError && <p className="mt-2 text-bad">{decide.error.message}</p>}

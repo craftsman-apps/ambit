@@ -127,7 +127,7 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 - **`POST /api/server-requests/{name}/approve` and `POST /api/server-requests/{name}/deny` need `uid` in the body.** Read the request first and send the `uid` that `GET /api/server-requests` gives for it, after you read it. A request without `uid` gets 400. A request whose `uid` is not the one of the request that now has this name gets 409. In both cases nothing is decided. A script that approves or denies must send `uid`.
 - **Load open console tabs again** after the upgrade. A page from before the upgrade does not send `uid`, so its Approve and Deny are refused.
-- **A model base URL with a user name or password** (`https://name:secret@host/v1`), in `baseURL` or in `additionalEndpoints`, is now refused when a model is added. An existing Model keeps working. The command below prints the namespace and the name of each such Model, not the address:
+- **A model base URL with a user name or password** (`https://name:secret@host/v1`), is now refused when a model is added in the console. A Model from kubectl or Git is not refused. The page of a Model with such an address, also in `additionalEndpoints`, says what to change, and the Model keeps working. The command below prints the namespace and the name of each such Model, not the address:
 
 ```sh
 kubectl get models.ambitproject.dev -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{" "}{.spec.baseURL}{" "}{.spec.additionalEndpoints[*].baseURL}{"\n"}{end}' | grep -E '://[^/?# ]*@' | cut -d' ' -f1

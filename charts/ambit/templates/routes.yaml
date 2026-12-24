@@ -11,28 +11,61 @@ spec:
   hostnames:
     - {{ .Values.console.host | quote }}
   rules:
-    # Only the Dex paths that browsers and the CLI use. Every other Dex path (the user info, token introspection and device
-    # endpoints, and the rest) is not routed: it falls to the console below, which answers 404 for everything under /dex/.
+    # The Gateway passes to Dex only the methods and parameters that Ambit's sign-in uses.
+    # Dex v2.46.1 handlers and paths: discovery.go (openid-configuration, keys); authflow/authorize.go and login.go
+    # (/auth and /auth/<connector>, GET/HEAD; password.go /auth/<connector>/login, GET/HEAD/POST); callback.go
+    # (/callback and /callback/<connector>, GET for OAuth/OIDC and POST for SAML; approval GET/POST in consent.go;
+    # grants.go /token POST; /static and /theme from http.FileServer, GET/HEAD). Every other method or path under
+    # /dex falls to the dex-refused rule below, which answers 404 from the Gateway.
     # A prefix matches whole path segments (/dex/auth and /dex/auth/..., not /dex/authx). The Range header is removed:
     # Dex serves /dex/static and /dex/theme from files and does not need partial requests. Dex always gets the form content
     # type from the Gateway: each request body on these paths is a form.
-    - matches:
-        - path: { type: Exact, value: /dex/.well-known/openid-configuration }
-        - path: { type: Exact, value: /dex/keys }
-        - { method: POST, path: { type: Exact, value: /dex/token } }
-        - path: { type: PathPrefix, value: /dex/auth }
-        - path: { type: PathPrefix, value: /dex/callback }
-        - path: { type: Exact, value: /dex/approval }
-        - path: { type: PathPrefix, value: /dex/static }
-        - path: { type: PathPrefix, value: /dex/theme }
+    - name: dex-pages
+      matches:
+        - { method: GET, path: { type: Exact, value: /dex/.well-known/openid-configuration } }
+        - { method: HEAD, path: { type: Exact, value: /dex/.well-known/openid-configuration } }
+        - { method: GET, path: { type: Exact, value: /dex/keys } }
+        - { method: HEAD, path: { type: Exact, value: /dex/keys } }
+        - { method: GET, path: { type: Exact, value: /dex/approval } }
+        - { method: POST, path: { type: Exact, value: /dex/approval } }
       filters:
         - type: RequestHeaderModifier
           requestHeaderModifier: { remove: [Range], set: [{ name: Content-Type, value: application/x-www-form-urlencoded }] }
       backendRefs:
         - name: ambit-dex
           port: 5556
+    - name: dex-auth
+      matches:
+        - { method: GET, path: { type: PathPrefix, value: /dex/auth } }
+        - { method: HEAD, path: { type: PathPrefix, value: /dex/auth } }
+        # The password form: only /dex/auth/<connector>/login takes POST (one connector segment and /login).
+        - { method: POST, path: { type: RegularExpression, value: "^/dex/auth/[^/]+/login$" } }
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier: { remove: [Range], set: [{ name: Content-Type, value: application/x-www-form-urlencoded }] }
+      backendRefs:
+        - name: ambit-dex
+          port: 5556
+    - name: dex-assets
+      matches:
+        - { method: GET, path: { type: PathPrefix, value: /dex/callback } }
+        - { method: POST, path: { type: PathPrefix, value: /dex/callback } }
+        - { method: GET, path: { type: PathPrefix, value: /dex/static } }
+        - { method: HEAD, path: { type: PathPrefix, value: /dex/static } }
+        - { method: GET, path: { type: PathPrefix, value: /dex/theme } }
+        - { method: HEAD, path: { type: PathPrefix, value: /dex/theme } }
+        - { method: POST, path: { type: Exact, value: /dex/token } }
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier: { remove: [Range], set: [{ name: Content-Type, value: application/x-www-form-urlencoded }] }
+      backendRefs:
+        - name: ambit-dex
+          port: 5556
+    - name: dex-refused
+      matches:
+        - path: { type: RegularExpression, value: "^/dex(/.*)?$" }
     - matches:
-        - path: { type: PathPrefix, value: / }
+        - path: { type: RegularExpression, value: "^/.*$" }
       backendRefs:
         - name: ambit-console
           port: 8080
@@ -48,3 +81,47 @@ spec:
     transformation:
       request:
         set: [{ name: x-ambit-client-address, value: "string(source.address)" }]
+---
+{{- $dexParams := list "back" "client_id" "code_challenge" "code_challenge_method" "connector_id" "hmac" "login" "max_age" "nonce" "password" "prompt" "redirect_uri" "remember_me" "req" "response_type" "scope" "state" }}
+{{- $dexParamList := $dexParams | toJson }}
+# The parameter names of /dex/auth and below: the authorization request Ambit's console sends (client_id, response_type,
+# redirect_uri, scope, state, nonce, code_challenge, code_challenge_method, connector_id, max_age, prompt), the password
+# form (login, password, remember_me) and what Dex adds between its own pages (back, req, hmac, and state/back on the
+# password page). Names are compared after form decoding; a name that cannot be decoded is refused.
+# The length is in bytes of the path and query: the longest address of a sign-in is 505 bytes on the console.example.com
+# console address (740 with a 253-character host and a 30-character connector id).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: { name: ambit-dex-auth-request }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-console, sectionName: dex-auth }]
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - 'size(request.pathAndQuery) <= 2048'
+          - {{ printf `(request.pathAndQuery.contains("?") ? request.pathAndQuery.split("?", 2)[1] : "").matches("^([^%%]|%%[0-9A-Fa-f]{2})*$") && (request.pathAndQuery.contains("?") ? request.pathAndQuery.split("?", 2)[1] : "").split("&").all(p, p == "" || (url.decode(p.split("=", 2)[0]).replace("+", " ") in %s))` $dexParamList | quote }}
+          - {{ printf `request.method != "POST" || (string(request.body).matches("^([^%%]|%%[0-9A-Fa-f]{2})*$") && string(request.body).split("&").all(p, p == "" || (url.decode(p.split("=", 2)[0]).replace("+", " ") in %s)))` $dexParamList | quote }}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: { name: ambit-dex-address-limit }
+spec:
+  targetRefs:
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-console, sectionName: dex-pages }
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-console, sectionName: dex-assets }
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - 'size(request.pathAndQuery) <= 2048'
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: { name: ambit-dex-refused }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-console, sectionName: dex-refused }]
+  traffic:
+    directResponse: { status: 404 }

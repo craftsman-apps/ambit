@@ -97,18 +97,22 @@ After the pod of a server restarts:
 
 **A `stdio` server after its pod or container restarts.** When the pod of a `stdio` server is replaced, or only its container ends and starts again (a crash, or too little memory), ToolHive's proxy in front of it keeps the answer to `initialize` that it got from the old process. The new process never gets an `initialize`, and some servers (for example the time and the Terraform server) then refuse every request, also in a new session. Ambit repairs this by itself:
 
-1. The controller sees that the server's pod, or its container, is not the one of the last good read of the tools, while the proxy is the same. It reads the tools at once, not at the next refresh.
+1. The controller sees that the server's pod, or its container, is not the one of the last good read of the tools, while the proxy is the same. It reads the tools at once, not at the next refresh; when many servers were replaced at the same time, it reads them one after the other.
 2. When the read works, the controller reads once more 30 seconds after it saw the change, because the old process can still give the first answer (a forced deletion of the pod). When that read works too, nothing else happens.
 3. When the read fails twice, 10 seconds apart, the controller asks ToolHive for a restart of the server's proxy (the annotation `mcpserver.toolhive.stacklok.dev/restarted-at` on the `MCPServer`). The server's pod is not replaced.
 
+When the proxy was replaced together with the server (for example a drained node), nothing is restarted. If the read then fails, the controller records the two new pods, and repairs as above when the server's pod or container is replaced again.
+
 Calls to that one server are cut for some seconds while the proxy restarts, and a client must open a new session. Other servers are not affected. You see the restart and its time in the condition `ProxyRestarted` of the `Server` and in the event `ProxyRestarted` (`kubectl -n <namespace> describe server <server name>`).
 
-Ambit restarts a proxy at most once for each new pod or container, waits 10 minutes between two restarts, and stops after 3 restarts without a good read of the tools. Then the `Server` shows `Ready=False`, reason `ProxyRestartsStopped`, until a read works.
+Ambit restarts a proxy at most once for each new pod or container, waits 10 minutes between two restarts, and stops after 3 restarts without a good read of the tools. Then the `Server` shows `Ready=False`, reason `ProxyRestartsStopped`, until a read works. When ToolHive has not made a restart 2 minutes after Ambit asked for it and the tools cannot be read, the `Server` shows `Ready=False`, reason `ProxyNotRestarted`, until a read works.
 
 You still need the command below in these cases:
 
 - The `Server` shows `ProxyRestartsStopped`. Look at the server's pod first (why it ends again and again).
+- The `Server` shows `ProxyNotRestarted`. Look first at the ToolHive operator and at the proxy's pods (why no new one starts).
 - The server already answered this way before you upgraded to this release, or before Ambit had read its tools once: Ambit has nothing to compare with.
+- The proxy and the server were both replaced, and the server's pod or container was replaced once more before Ambit had read the tools through the new proxy.
 - The server's pod was replaced again less than 10 minutes after a restart, and you do not want to wait.
 
 ```sh

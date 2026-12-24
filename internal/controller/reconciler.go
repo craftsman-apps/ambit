@@ -82,6 +82,7 @@ type Reconciler struct {
 	Events        record.EventRecorder
 	mcpServers    map[types.UID]*unstructured.Unstructured // each Server's own MCPServer, as this pass read it
 	repairWatches map[types.UID]repairWatch
+	repairTurns   repairTurns
 	admitAt       map[types.UID]time.Time // when to ask a server that has not answered its MCP introduction again
 	admitWait     map[types.UID]time.Duration
 	// ArgumentLimits is true when ambit-guard runs (protection on) and enforces argument limits.
@@ -888,6 +889,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	}
 	seen := map[types.UID]bool{}
 	var noReader []v1.Server
+	r.repairTurns.begin()
 	for i := range servers.Items {
 		s := &servers.Items[i]
 		seen[s.UID] = true
@@ -976,7 +978,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 			// on the retry instead of reusing the stored list until the next refresh.
 			delete(r.toolsRead, s.UID)
 			statusErrs = append(statusErrs, err)
-		} else if c.Reason == "ProxyRestartsStopped" {
+		} else if c.Reason == "ProxyRestartsStopped" || c.Reason == "ProxyNotRestarted" {
 			if old := meta.FindStatusCondition(saved.Items[i].Status.Conditions, "Ready"); old == nil || old.Reason != c.Reason {
 				r.event(s, corev1.EventTypeWarning, c.Reason, c.Message)
 			}
@@ -1474,7 +1476,9 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 			if ref.Kind == "Server" {
 				owner[o.GetName()] = ref.UID
 				r.restarts.done[ref.UID] = readRestartEnv(o)
-				r.mcpServers[ref.UID] = o
+				if o.GetName() == ref.Name { // another object with the same owner is not the Server's proxy
+					r.mcpServers[ref.UID] = o
+				}
 			}
 		}
 	}

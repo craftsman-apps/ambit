@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -106,10 +107,15 @@ func (w *repairWorld) later(r *Reconciler, d time.Duration) reconcile.Result {
 // pod creates a pod of the server ("time-0") or of its proxy, with one running container.
 func (w *repairWorld) pod(name string, ready bool) {
 	w.t.Helper()
+	w.podOf("time", name, ready)
+}
+
+func (w *repairWorld) podOf(server, name string, ready bool) {
+	w.t.Helper()
 	w.pods++
-	labels := map[string]string{"app": "time", "toolhive": "true"}
-	if name != "time-0" {
-		labels = map[string]string{"app": "mcpserver", "app.kubernetes.io/name": "mcpserver", "app.kubernetes.io/instance": "time", "toolhive": "true", "toolhive-name": "time"}
+	labels := map[string]string{"app": server, "toolhive": "true"}
+	if name != server+"-0" {
+		labels = map[string]string{"app": "mcpserver", "app.kubernetes.io/name": "mcpserver", "app.kubernetes.io/instance": server, "toolhive": "true", "toolhive-name": server}
 	}
 	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.ns, Labels: labels},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "mcp", Image: "example.com/x", Env: []corev1.EnvVar{{Name: "TOKEN", Value: "secret-value"}}}}}}
@@ -132,6 +138,19 @@ func (w *repairWorld) status(name string, ready bool, containerID string) {
 	p.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: c}},
 		ContainerStatuses: []corev1.ContainerStatus{{Name: "mcp", ContainerID: containerID, Ready: ready,
 			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}}}}}
+	if err := envClient.Status().Update(w.t.Context(), &p); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// finish: the pod stays listed, evicted or ended for good.
+func (w *repairWorld) finish(name string, phase corev1.PodPhase) {
+	w.t.Helper()
+	var p corev1.Pod
+	if err := envClient.Get(w.t.Context(), client.ObjectKey{Namespace: w.ns, Name: name}, &p); err != nil {
+		w.t.Fatal(err)
+	}
+	p.Status.Phase = phase
 	if err := envClient.Status().Update(w.t.Context(), &p); err != nil {
 		w.t.Fatal(err)
 	}
@@ -529,6 +548,8 @@ func TestProxyRepairDoesNotRestart(t *testing.T) {
 		"a proxy container that started again": func(w *repairWorld, _ *Reconciler) { w.replaceServer(); w.endContainer(w.proxyName()) },
 		"a server scaled to 0":                 func(w *repairWorld, _ *Reconciler) { w.delete("time-0") },
 		"a server pod that is not ready":       func(w *repairWorld, _ *Reconciler) { w.delete("time-0"); w.pod("time-0", false) },
+		"a server pod that has failed":         func(w *repairWorld, _ *Reconciler) { w.replaceServer(); w.finish("time-0", corev1.PodFailed) },
+		"a server pod that has succeeded":      func(w *repairWorld, _ *Reconciler) { w.replaceServer(); w.finish("time-0", corev1.PodSucceeded) },
 		"a proxy that is not ready": func(w *repairWorld, _ *Reconciler) {
 			w.replaceServer()
 			w.status(w.proxyName(), false, "containerd://2")
@@ -885,7 +906,7 @@ func TestPodCacheDropsTheSpec(t *testing.T) {
 			Annotations:   map[string]string{"kubectl.kubernetes.io/last-applied-configuration": "secret-value"},
 			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "x"}}},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Env: []corev1.EnvVar{{Name: "TOKEN", Value: "secret-value"}}}}},
-		Status: corev1.PodStatus{Message: "secret-value", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, Message: "secret-value"}},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed, Message: "secret-value", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, Message: "secret-value"}},
 			ContainerStatuses: []corev1.ContainerStatus{{Name: "mcp", ContainerID: "containerd://1", Ready: true, Image: "secret-value",
 				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: "secret-value"}}}}},
 	})
@@ -896,8 +917,15 @@ func TestPodCacheDropsTheSpec(t *testing.T) {
 	if text := fmt.Sprintf("%+v", p); strings.Contains(text, "secret-value") {
 		t.Fatalf("kept: %s", text)
 	}
-	if p.Name != "time-0" || p.UID != "u" || p.ResourceVersion != "7" || p.Labels["app"] != "time" || podIdentity(p) != "u/containerd://1" {
+	if p.Name != "time-0" || p.UID != "u" || p.ResourceVersion != "7" || p.Labels["app"] != "time" || p.Status.Phase != corev1.PodFailed {
 		t.Fatalf("dropped too much: %+v", p)
+	}
+	if id := podIdentity(p); id != "" {
+		t.Fatalf("a failed pod has the identity %q", id)
+	}
+	p.Status.Phase = corev1.PodRunning
+	if id := podIdentity(p); id != "u/containerd://1" {
+		t.Fatalf("identity %q", id)
 	}
 }
 
@@ -942,4 +970,270 @@ func TestProxyRepairReactsToPodChanges(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// A proxy pod that was evicted, or ended for good, stays listed beside the one that serves.
+func TestProxyRepairIgnoresAFinishedProxyPod(t *testing.T) {
+	for _, phase := range []corev1.PodPhase{corev1.PodFailed, corev1.PodSucceeded} {
+		t.Run(string(phase), func(t *testing.T) {
+			w := newRepairWorld(t, stdioSpec())
+			r := w.controller()
+			w.start(r)
+			w.pod("time-proxy-old", false)
+			w.finish("time-proxy-old", phase)
+			w.fault(r)
+			if w.restartedAt() == "" {
+				t.Fatal("no restart")
+			}
+		})
+	}
+}
+
+// edit writes the state annotation as somebody with the right to write MCPServers can.
+func (w *repairWorld) edit(value string) {
+	w.t.Helper()
+	o := w.mcpServer()
+	patch := client.MergeFrom(o.DeepCopy())
+	a := o.GetAnnotations()
+	a[repairAnnotation] = value
+	o.SetAnnotations(a)
+	if err := envClient.Patch(w.t.Context(), o, patch); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *repairWorld) stored() (p proxyRepair) {
+	w.t.Helper()
+	if err := json.Unmarshal([]byte(w.mcpServer().GetAnnotations()[repairAnnotation]), &p); err != nil {
+		w.t.Fatal(err)
+	}
+	return p
+}
+
+// with is the state on record with one change.
+func (w *repairWorld) with(change func(*proxyRepair)) string {
+	w.t.Helper()
+	p := w.stored()
+	change(&p)
+	b, err := json.Marshal(p)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestReadRepairChecksWhatItReads(t *testing.T) {
+	long := "2026-01-01T00:00:00." + strings.Repeat("0", 40000) + "Z"
+	for value, want := range map[string]proxyRepair{
+		`{"server":"a","proxy":"b","restartedAt":"2026-01-02T03:04:05Z","restarts":2}`: {Server: "a", Proxy: "b", RestartedAt: "2026-01-02T03:04:05Z", Restarts: 2},
+		`{"server":"a","restartedAt":"` + strings.Repeat("x", 40000) + `"}`:            {Server: "a"},
+		`{"server":"a","restartedAt":"ask your admin"}`:                                {Server: "a"},
+		`{"server":"a","restartedAt":"` + long + `"}`:                                  {Server: "a", RestartedAt: "2026-01-01T00:00:00Z"},
+		`{"server":"a","proxy":"b","restarts":-1000}`:                                  {},
+		`{"server":"a","proxy":"b","restarts":"many"}`:                                 {},
+		`{"server":"a"`: {},
+		`[1]`:           {},
+		``:              {},
+	} {
+		o := &unstructured.Unstructured{Object: map[string]any{}}
+		o.SetAnnotations(map[string]string{repairAnnotation: value})
+		if got := readRepair(o); got != want {
+			t.Errorf("%.80q: %+v, want %+v", value, got, want)
+		}
+	}
+}
+
+func TestProxyRepairWithAStateSomebodyEdited(t *testing.T) {
+	t.Run("a restart time that is very long", func(t *testing.T) {
+		w := newRepairWorld(t, stdioSpec())
+		r := w.controller()
+		w.start(r)
+		w.edit(w.with(func(p *proxyRepair) { p.RestartedAt = strings.Repeat("x", 40000) }))
+		w.later(r, time.Hour) // every pass saves the status
+		if c := meta.FindStatusCondition(w.server().Status.Conditions, "ProxyRestarted"); c != nil {
+			t.Fatalf("ProxyRestarted %.200s", c.Message)
+		}
+		w.fault(r)
+		if w.restartedAt() == "" {
+			t.Fatal("no restart")
+		}
+	})
+	t.Run("a restart time in the future is no wait", func(t *testing.T) {
+		w := newRepairWorld(t, stdioSpec())
+		r := w.controller()
+		w.start(r)
+		w.edit(w.with(func(p *proxyRepair) { p.RestartedAt = w.now.Add(24 * time.Hour).UTC().Format(time.RFC3339) }))
+		w.fault(r)
+		if w.restartedAt() == "" {
+			t.Fatal("no restart")
+		}
+	})
+	t.Run("a restart time in the future does not hide the limit", func(t *testing.T) {
+		w := newRepairWorld(t, stdioSpec())
+		r := w.controller()
+		w.start(r)
+		w.edit(w.with(func(p *proxyRepair) {
+			p.RestartedAt, p.Restarts = w.now.Add(24*time.Hour).UTC().Format(time.RFC3339), repairLimit
+		}))
+		w.fault(r)
+		w.ready(metav1.ConditionFalse, "ProxyRestartsStopped")
+	})
+	t.Run("a count below zero", func(t *testing.T) {
+		w := newRepairWorld(t, stdioSpec())
+		r := w.controller()
+		w.start(r)
+		w.edit(w.with(func(p *proxyRepair) { p.Restarts = -1000 }))
+		w.fault(r) // nothing is known, so there is nothing to compare with
+		if v := w.restartedAt(); v != "" {
+			t.Fatalf("restarted %q", v)
+		}
+		w.healed()
+		w.later(r, toolsRetry) // the next good read records the pods anew
+		if n := w.stored().Restarts; n != 0 {
+			t.Fatalf("%d restarts on record", n)
+		}
+		w.fault(r)
+		if n := w.stored().Restarts; n != 1 {
+			t.Fatalf("%d restarts on record", n)
+		}
+	})
+}
+
+// A read says nothing about the new process when it began within 30 s of the change, however late it ended.
+func TestProxyRepairCountsFromWhenTheReadBegan(t *testing.T) {
+	w := newRepairWorld(t, stdioSpec())
+	r := w.controller()
+	w.start(r)
+	w.replaceServer()
+	w.during = func() { w.mu.Lock(); w.now = w.now.Add(repairConfirm + 2*time.Second); w.mu.Unlock() }
+	w.pass(r) // the old process answers, late
+	w.stale()
+	w.pass(r)
+	w.later(r, repairRetry)
+	if w.restartedAt() == "" {
+		t.Fatal("the late answer was taken as proof")
+	}
+}
+
+// A node is drained: many servers are replaced at once and none answers. A read without an answer takes 15 s, and
+// access changes wait for the pass, so a pass makes one forced read, and every server gets its turn.
+func TestProxyRepairMakesOneForcedReadInAPass(t *testing.T) {
+	const n = 12
+	w := newRepairWorld(t, stdioSpec())
+	names := []string{"time"}
+	for i := 1; i < n; i++ {
+		name := fmt.Sprintf("time%02d", i)
+		names = append(names, name)
+		if err := envClient.Create(t.Context(), &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.ns}, Spec: stdioSpec()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := w.controller()
+	var asked []string
+	list := r.ListTools
+	r.ListTools = func(ctx context.Context, s v1.Server) ([]v1.Tool, error) {
+		w.mu.Lock()
+		asked = append(asked, s.Name)
+		w.mu.Unlock()
+		return list(ctx, s)
+	}
+	w.pass(r)
+	for _, name := range names {
+		setMCPServerReady(t, w.ns, name, true)
+		w.podOf(name, name+"-0", true)
+		w.podOf(name, name+"-proxy", true)
+	}
+	for range 3 {
+		w.pass(r)
+	}
+	for _, name := range names {
+		w.delete(name + "-0")
+		w.podOf(name, name+"-0", true)
+	}
+	w.stale()
+	asked = nil
+	seen := map[string]bool{}
+	for i := range n {
+		res := w.later(r, 15*time.Second) // as long as a read without an answer
+		if i == 0 && (len(asked) != 1 || res.RequeueAfter <= 0 || res.RequeueAfter > time.Second) {
+			t.Fatalf("first pass: %d reads %v, the next pass in %v", len(asked), asked, res.RequeueAfter)
+		}
+		for _, name := range asked {
+			seen[name] = true
+		}
+	}
+	if len(seen) != n {
+		t.Fatalf("%d passes read %d of %d servers: %v", n, len(seen), n, asked)
+	}
+}
+
+// The node with both pods goes away, the server ends once more as it starts, and the new proxy holds what it got
+// from the process before.
+func TestProxyRepairAfterBothPodsAndThenTheServerAgain(t *testing.T) {
+	w := newRepairWorld(t, stdioSpec())
+	r := w.controller()
+	w.start(r)
+	w.replaceServer()
+	w.replaceProxy()
+	w.stale()
+	w.pass(r)
+	w.later(r, repairRetry)
+	w.later(r, time.Hour)
+	if v := w.restartedAt(); v != "" {
+		t.Fatalf("restarted for a proxy that was replaced: %q", v)
+	}
+	w.endContainer("time-0")
+	w.pass(r)
+	w.later(r, repairRetry)
+	if w.restartedAt() == "" {
+		t.Fatal("no restart")
+	}
+}
+
+// ToolHive does not make the restart: the operator does not run, or the new proxy pod finds no room.
+func TestProxyRepairSaysWhenARestartIsNotMade(t *testing.T) {
+	w := newRepairWorld(t, stdioSpec())
+	r := w.controller()
+	w.start(r)
+	w.fault(r)
+	w.took("")
+	w.later(r, repairSettle-2*time.Second) // a slow restart is no news
+	w.ready(metav1.ConditionTrue, "Running")
+	w.later(r, 3*time.Second)
+	c := w.ready(metav1.ConditionFalse, "ProxyNotRestarted")
+	if command := "kubectl -n " + w.ns + " rollout restart deployment/time"; !strings.Contains(c.Message, command) {
+		t.Fatal(c.Message)
+	}
+	if !w.took("ProxyNotRestarted") {
+		t.Fatal("no event")
+	}
+	w.later(r, time.Hour)
+	if w.took("ProxyNotRestarted") {
+		t.Fatal("the event is repeated on every pass")
+	}
+	w.healed()
+	w.later(r, toolsRetry)
+	w.ready(metav1.ConditionTrue, "Running")
+}
+
+// The map of MCPServers is by the owning Server: another object with the same owner is not the Server's.
+func TestProxyRepairReadsTheServersOwnMCPServer(t *testing.T) {
+	w := newRepairWorld(t, stdioSpec())
+	r := w.controller()
+	w.start(r)
+	o := w.mcpServer().DeepCopy()
+	o.SetName("zz-time")
+	o.SetResourceVersion("")
+	o.SetUID("")
+	o.SetLabels(nil)
+	o.SetAnnotations(nil)
+	o.SetManagedFields(nil)
+	unstructured.RemoveNestedField(o.Object, "status")
+	if err := envClient.Create(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	w.fault(r)
+	if w.restartedAt() == "" {
+		t.Fatal("no restart")
+	}
 }
